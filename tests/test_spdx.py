@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Every source file under src/, tests/, scripts/ and hub/ names its licence in its first lines:
+"""Every source file under src/, tests/, scripts/, hub/ and verifiers/ names its licence in its
+first lines:
 `SPDX-License-Identifier: Apache-2.0` (CONTRIBUTING.md, "Licence"), after a shebang or an HTML
 doctype. Vendored third-party files keep their own headers, and the API snippets are shown to
 readers verbatim (the /docs landing), so neither carries one."""
@@ -30,7 +31,7 @@ VERBATIM = ("src/mendari/dashboard/snippets/",)
 
 def sources() -> list[str]:
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "src", "tests", "scripts", "hub"],
+        ["git", "ls-files", "-z", "src", "tests", "scripts", "hub", "verifiers"],
         cwd=ROOT, capture_output=True, check=True,
     ).stdout.decode()  # fmt: skip
     return [

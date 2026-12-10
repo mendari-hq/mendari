@@ -25,6 +25,7 @@ It keeps the shape of the gate code, so that its tests are measured by mutation
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import json
 import re
@@ -69,6 +70,7 @@ REGISTRY_LOG = "registry"
 EVENT_LABELS = {ENGINE_LOG: "mendari.log-leaf/1", REGISTRY_LOG: "mendari.registry-log-leaf/1"}
 BRIDGE_LABEL = "mendari.log-bridge/1"
 KEY_LEAF_LABEL = "mendari.log-key-leaf/1"
+ENTRY_LABEL = "mendari.log-entry/1"  # of a trust entry's hash (7.4)
 
 KEYS_FORMAT = "mendari.log-keys/1"
 INTRODUCTION_FORMAT = "mendari.log-key/1"
@@ -92,13 +94,15 @@ HINT_BYTES = 4
 MAX_TEXT_BYTES = 255
 MAX_ENTRY_BYTES = 1024
 MAX_KEY_LEAF_BYTES = 16_448
-MAX_PROOF_HASHES = 63
+MAX_INCLUSION_HASHES = 63
+MAX_CONSISTENCY_HASHES = 64
 MAX_NOTE_BYTES = 16 * 1024
+MAX_HEAD_LINE_BYTES = 128 * 1024  # of `heads.jsonl`: a note each of whose bytes is escaped fits
 MAX_SIGNATURES = 4
 MAX_RECEIPT_BYTES = 32 * 1024
-MAX_KEYS_BYTES = 256 * 1024
+MAX_KEYS_BYTES = 4 * 1024 * 1024
 MAX_ENTRY_KEYS = 2
-MAX_INTRODUCTIONS = 16
+MAX_INTRODUCTIONS = 256  # in a log's life (7.4)
 MAX_RECALLS_BYTES = 16 * 1024 * 1024
 MAX_DEPTH = 256  # how deep JSON's arrays and objects nest (section 3)
 MAX_WHOLE = 2**63 - 1
@@ -110,11 +114,13 @@ TILE_WIDTH = 256
 TILE_HEIGHT = 8
 
 # Milliseconds: how far ahead of its own clock a signer signs (section 7.1) and a verifier
-# accepts (10.3), how often a client checks the export, and how old a registry's head may be.
+# accepts (10.3), how often a client checks the export, and how old a registry's head may be: the
+# most, which is the default, and the least a site may set (10.6).
 SIGNER_AHEAD_MS = 300_000
 CLOCK_AHEAD_MS = 600_000
 EXPORT_EVERY_MS = 3_600_000
 MAX_HEAD_AGE_MS = 21_600_000
+MIN_HEAD_AGE_MS = 300_000
 
 # The answers a caller can check (section 9.3), the first of them the decision itself.
 ROUTES = (
@@ -126,8 +132,22 @@ NOT_DECIDED = frozenset({"outputs", "notice", "receipt", "replay"})
 
 DECISION_CREATED = "decision.created"
 AGENT_PUBLISHED = "agent.published"
+AGENT_YANKED = "agent.yanked"
 
 _UNIT = "\x1f"
+_NO_HASH = "0" * 64  # a chain's, before its first event
+# Ed25519 (7.2): the field's prime, and `y` of each of the 8 points whose order divides 8, two of
+# which share each of the last three. A test derives them from the curve's arithmetic.
+_FIELD = 2**255 - 19
+_SMALL_ORDER = frozenset(
+    {
+        1,
+        _FIELD - 1,
+        0,
+        0x7A03AC9277FDC74EC6CC392CFA53202A0F67100D760B3CBA4FD84D3D706A17C7,
+        0x05FC536D880238B13933C6D305ACDFD5F098EFF289F4C345B027B2C28F95E826,
+    }
+)
 _MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _DAYS_TO_1970 = 719_162  # from 0001-01-01, in the proleptic Gregorian calendar
 _TIME = re.compile(
@@ -280,6 +300,13 @@ def _object(value: Any, must: frozenset[str], may: frozenset[str]) -> dict[str, 
     return value
 
 
+def _member(value: Any, name: str) -> Any:
+    """One member of an object, where each is read in its turn."""
+    if not isinstance(value, dict) or name not in value:
+        raise LogRefused(MALFORMED)
+    return value[name]
+
+
 def _text(value: Any) -> str:
     if not isinstance(value, str):
         raise LogRefused(MALFORMED)
@@ -386,7 +413,7 @@ def ms(time: str) -> int:
     if found is None:
         raise LogRefused(TIME)
     year, month, day, hour, minute, second, milli = [int(part) for part in found.groups()]
-    if not 1 <= month <= 12 or not 1 <= day <= _month_days(year, month):
+    if year < 1 or not 1 <= month <= 12 or not 1 <= day <= _month_days(year, month):
         raise LogRefused(TIME)
     if hour > 23 or minute > 59 or second > 59:
         raise LogRefused(TIME)
@@ -455,6 +482,13 @@ def _leaf_hash(text: str) -> bytes:
     return bytes.fromhex(text)
 
 
+def _check_unsplit(leaf: EventLeaf) -> None:
+    """Neither the subject nor the kind holds U+001F, which the chain's hash puts between them: one
+    `event_hash` would fit two events."""
+    if _UNIT in leaf.subject or _UNIT in leaf.kind:
+        raise LogRefused(LEAF)
+
+
 def encoded(leaf: EventLeaf | Bridge | KeyLeaf) -> bytes:
     """A leaf's entry, or `leaf` where a field has another form or is past its cap."""
     if isinstance(leaf, KeyLeaf):
@@ -470,6 +504,7 @@ def encoded(leaf: EventLeaf | Bridge | KeyLeaf) -> bytes:
             + _leaf_text(leaf.time)
             + _leaf_hash(leaf.head_hash)
         )
+    _check_unsplit(leaf)
     entry = (
         _leaf_text(EVENT_LABELS[leaf.log])
         + _leaf_u64(leaf.seq)
@@ -516,7 +551,7 @@ def _taken_u64(data: bytes, start: int) -> tuple[int, int]:
 
 def decoded(entry: bytes, log: str) -> EventLeaf | Bridge | KeyLeaf:
     """The leaf `entry` holds in a log of kind `log`, or `leaf`: another label, a field past its
-    cap or cut short, or bytes left over."""
+    cap or cut short, U+001F in a subject or a kind, or bytes left over."""
     label, at = _taken_text(entry, 0, MAX_TEXT_BYTES)
     leaf: EventLeaf | Bridge | KeyLeaf
     cap = MAX_ENTRY_BYTES
@@ -543,6 +578,7 @@ def decoded(entry: bytes, log: str) -> EventLeaf | Bridge | KeyLeaf:
         leaf = EventLeaf(
             log, seq, time, org, subject, kind, org_prev, prev_hash.hex(), hashed.hex(), nonce
         )
+        _check_unsplit(leaf)
     else:
         raise LogRefused(LEAF)
     if at != len(entry) or at > cap:
@@ -636,9 +672,9 @@ def verify_inclusion(
 ) -> None:
     """Leaf hash `leaf` is at `index` of the tree of `size` with that root (6.3), or
     `inclusion`."""
-    if len(proof) > MAX_PROOF_HASHES:
+    if len(proof) > MAX_INCLUSION_HASHES:
         raise LogRefused(TOO_LARGE, index)
-    if not 0 <= index < size:
+    if not 0 <= index < size or any([len(held) != HASH_BYTES for held in proof]):
         raise LogRefused(INCLUSION, index)
     fn, sn, r = index, size - 1, leaf
     for p in proof:
@@ -689,7 +725,7 @@ def verify_consistency(
     first: int, second: int, proof: Sequence[bytes], first_root: bytes, second_root: bytes
 ) -> None:
     """The tree of `first` leaves starts the tree of `second` (6.4), or `consistency`."""
-    if len(proof) > MAX_PROOF_HASHES:
+    if len(proof) > MAX_CONSISTENCY_HASHES:
         raise LogRefused(TOO_LARGE, second)
     if first == second and not proof and first_root == second_root:
         return
@@ -751,7 +787,9 @@ def read_key(value: Any) -> VerifierKey:
     """The verifier key a string writes: only as `key_text` writes it."""
     text = _text(value)
     parts = text.split("+", 2)
-    name, held = _checked_origin(parts[0]), parts[-1]
+    if len(parts) != 3:
+        raise LogRefused(MALFORMED)
+    name, held = _checked_origin(parts[0]), parts[2]
     if held.startswith(ML_DSA_65_PREFIX):
         public = _unb64(held.removeprefix(ML_DSA_65_PREFIX))
         key = VerifierKey(name, ML_DSA_65_KEY, public)
@@ -774,14 +812,17 @@ def public_of(name: str, private: Ed25519PrivateKey | MLDSA65PrivateKey) -> Veri
 
 
 def read_note(note: str) -> Note:
-    """A note's text and its signature lines, or `malformed`; `too_large` past a cap."""
+    """A note's text and its signature lines, or `malformed`; `too_large` past a cap, the lines
+    counted before the last is seen to be ended."""
     _capped(note, MAX_NOTE_BYTES)
     text, blank, signed_by = note.rpartition("\n\n")
-    if not blank or not signed_by.endswith("\n"):
+    if not blank:
         raise LogRefused(MALFORMED)
     lines = signed_by.removesuffix("\n").split("\n")
     if len(lines) > MAX_SIGNATURES:
         raise LogRefused(TOO_LARGE)
+    if not signed_by.endswith("\n"):
+        raise LogRefused(MALFORMED)
     return Note(text + "\n", tuple([_read_signature(line) for line in lines]))
 
 
@@ -805,7 +846,19 @@ def signed(text: str, name: str, signers: Iterable[Ed25519PrivateKey | MLDSA65Pr
     return text + "\n" + "".join(lines)
 
 
+def _sound(data: bytes) -> bool:
+    """Whether the first 32 bytes, a key's or a signature's, are a point's canonical encoding and
+    the point is not of small order (7.2). `x` is 0 only where `y` is 1 or -1, so the sign bit of
+    an `x` of 0 needs no look of its own. Whether there is such a point is OpenSSL's to say."""
+    y = int.from_bytes(data, "little") % 2**255
+    return y < _FIELD and y not in _SMALL_ORDER
+
+
 def _verifies(key: VerifierKey, signature: bytes, text: str) -> bool:
+    """Whether the signature is the key's. OpenSSL checks Ed25519's equation without the cofactor,
+    the bytes of `R` and `S < L`; it takes the points that `_sound` refuses."""
+    if key.algorithm == ED25519_KEY and not (_sound(key.public) and _sound(signature)):
+        return False
     try:
         if key.algorithm == ED25519_KEY:
             Ed25519PublicKey.from_public_bytes(key.public).verify(signature, text.encode())
@@ -911,11 +964,12 @@ class TrustEntry:
 
 @dataclass(frozen=True)
 class Introduction:
-    """A new key of an origin, from a tree size on, and the note that introduces it: its text,
-    which is what was signed, and the whole of it."""
+    """A new key of an origin, from a tree size on, the hash of the trust entry it was made against,
+    and the note that introduces it: its text, which is what was signed, and the whole of it."""
 
     origin: str
     start: int
+    after: bytes
     key: VerifierKey
     time: int
     text: str
@@ -936,34 +990,60 @@ def _sorted_keys(keys: Iterable[VerifierKey]) -> tuple[VerifierKey, ...]:
     return tuple(sorted(keys, key=lambda key: key.algorithm))
 
 
-def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
-    """A trust entry of verifier keys written as strings."""
-    if kind not in EVENT_LABELS or start < 1:
+def _key_of(origin: str, value: Any) -> VerifierKey:
+    """A verifier key written as a string, whose name is the origin."""
+    key = read_key(value)
+    if key.name != origin:
+        raise LogRefused(MALFORMED)
+    return key
+
+
+def _entry_read(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
+    """The root entry something served says, its verifier keys written as strings."""
+    if kind not in EVENT_LABELS or not 1 <= start <= MAX_WHOLE:
         raise LogRefused(MALFORMED)
     if len(keys) > MAX_ENTRY_KEYS:
         raise LogRefused(TOO_LARGE)
-    held = _sorted_keys([read_key(key) for key in keys])
-    algorithms = {key.algorithm for key in held}
-    if len(algorithms) != len(held) or {key.name for key in held} != {origin}:
+    held = _sorted_keys([_key_of(origin, key) for key in keys])
+    if not held or len({key.algorithm for key in held}) != len(held):
         raise LogRefused(MALFORMED)
     return TrustEntry(origin, kind, start, held)
 
 
-def introduction_text(origin: str, start: int, key: VerifierKey, time: int) -> str:
-    return f"{INTRODUCTION_FORMAT}\n{origin}\nfrom {start}\n{key_text(key)}\ntime {time}\n"
+def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
+    """The trust entry a verifier is configured with, its verifier keys written as strings. One in
+    another form is a mistake of the configuration, with no code (7.4): `ValueError`."""
+    try:
+        return _entry_read(origin, kind, start, keys)
+    except LogRefused:
+        raise ValueError("a trust entry that is not in its form") from None
+
+
+def entry_hash(entry: TrustEntry) -> bytes:
+    """The hash of a trust entry, by which an introduction says which one it was made against."""
+    named = [ENTRY_LABEL, entry.origin, entry.kind]
+    said = b"".join([_framed(text.encode()) for text in named])
+    counted = entry.start.to_bytes(8) + len(entry.keys).to_bytes(4)
+    keys = b"".join([_framed(key_text(key).encode()) for key in entry.keys])
+    return hashlib.sha256(said + counted + keys).digest()
+
+
+def introduction_text(entry: TrustEntry, start: int, key: VerifierKey, time: int) -> str:
+    """What the introduction of `key` from `start` on says, made against `entry`."""
+    made = f"{INTRODUCTION_FORMAT}\n{entry.origin}\nfrom {start}\nafter {_b64(entry_hash(entry))}\n"
+    return f"{made}{key_text(key)}\ntime {time}\n"
 
 
 def read_introduction(note: str) -> Introduction:
     """What an introduction's note says; its signatures are `introduced`'s to check."""
     text = read_note(note).text
-    lines = _lines(text, 5)
+    lines = _lines(text, 6)
     if lines[0] != INTRODUCTION_FORMAT:
         raise LogRefused(MALFORMED)
     origin, start = _checked_origin(lines[1]), _whole(_named(lines[2], "from"), 1)
-    key, time = read_key(lines[3]), _whole(_named(lines[4], "time"), 0)
-    if key.name != origin:
-        raise LogRefused(MALFORMED)
-    return Introduction(origin, start, key, time, text, note)
+    after = _hash(_named(lines[3], "after"))
+    key, time = _key_of(origin, lines[4]), _whole(_named(lines[5], "time"), 0)
+    return Introduction(origin, start, after, key, time, text, note)
 
 
 def _entry_made(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
@@ -975,11 +1055,15 @@ def _entry_made(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
 
 def introduced(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
     """The entry an introduction makes of the one in force before it, where it is valid: later
-    than it (`keys`), of its origin, signed by every key of it and by the new key."""
+    than it (`keys`), of its origin, made against it (`keys`), signed by every key of it and by the
+    new key. So of one signer's introductions only the first ones, all of them and in their order,
+    hold from its root: a list with one left out is refused, and shows no fork."""
     if introduction.start <= entry.start:
         raise LogRefused(KEYS)
     if introduction.origin != entry.origin:
         raise LogRefused(ORIGIN)
+    if introduction.after != entry_hash(entry):
+        raise LogRefused(KEYS)
     note = read_note(introduction.note)
     _check_signed(note, entry.keys, None)
     _check_signed(note, (introduction.key,), None)
@@ -990,8 +1074,11 @@ def entry_in_force(
     entry: TrustEntry, introductions: Iterable[Introduction], size: int
 ) -> TrustEntry:
     """The entry that governs a head of `size`: `entry` with each accepted introduction whose
-    `from` is at most that applied. Where `entry` is later than the root, the introductions up to
-    its own `from` change nothing of it: `checked_keys` holds that they make it."""
+    `from` is at most that applied. Below its own `from` no entry is held (`missing_signature`, at
+    the size). Where `entry` is later than the root, the introductions up to its own `from` change
+    nothing of it: `checked_keys` holds that they make it."""
+    if size < entry.start:
+        raise LogRefused(MISSING_SIGNATURE, size)
     for introduction in introductions:
         if introduction.start <= size:
             entry = _entry_made(entry, introduction)
@@ -1001,19 +1088,23 @@ def entry_in_force(
 def checked_keys(data: bytes, entry: TrustEntry) -> LogKeys:
     """A `mendari.log-keys/1` document whose introductions each hold against the entry before
     it, and whose root is the trust entry, or one of whose introductions makes it where it is
-    later than the root (10.4, step 1)."""
+    later than the root (10.4, step 1). Its members are read in the page's order, and the others
+    an object holds are refused after its own: of two faults the first read gives the code."""
     if len(data) > MAX_KEYS_BYTES:
         raise LogRefused(TOO_LARGE)
-    document = _object(parsed(data), _KEYS_MEMBERS, _NONE_MORE)
-    if document["format"] != KEYS_FORMAT:
+    document = parsed(data)
+    if _member(document, "format") != KEYS_FORMAT:
         raise LogRefused(MALFORMED)
-    origin, kind = _checked_origin(_text(document["origin"])), _text(document["kind"])
-    held = _object(document["root"], _ROOT_MEMBERS, _NONE_MORE)
-    root = trust_entry(origin, kind, _count(held["from"], 1), _list(held["keys"]))
-    notes = _list(document["introductions"])
+    origin = _checked_origin(_text(_member(document, "origin")))
+    kind, held = _text(_member(document, "kind")), _member(document, "root")
+    start, keys = _count(_member(held, "from"), 1), _list(_member(held, "keys"))
+    root = _entry_read(origin, kind, start, keys)
+    _object(held, _ROOT_MEMBERS, _NONE_MORE)
+    notes = _list(_member(document, "introductions"))
     if len(notes) > MAX_INTRODUCTIONS:
         raise LogRefused(TOO_LARGE)
     introductions = tuple([read_introduction(_text(note)) for note in notes])
+    _object(document, _KEYS_MEMBERS, _NONE_MORE)
     if (origin, kind) != (entry.origin, entry.kind):
         raise LogRefused(ORIGIN)
     if entry.start <= root.start and root != entry:
@@ -1040,7 +1131,7 @@ def root_entry(note: str, acceptance: bytes) -> TrustEntry:
     origin = _checked_origin(lines[1])
     if _named(lines[2], "kind") != REGISTRY_LOG:
         raise LogRefused(MALFORMED)
-    entry = trust_entry(origin, REGISTRY_LOG, 1, [lines[3]])
+    entry = _entry_read(origin, REGISTRY_LOG, 1, [lines[3]])
     _whole(_named(lines[4], "time"), 0)
     _check_signed(held, (VerifierKey(origin, ED25519_KEY, acceptance),), None)
     return entry
@@ -1052,8 +1143,6 @@ def verify_head(note: str, entry: TrustEntry, introductions: Sequence[Introducti
     head = read_head(held.text, entry.kind)
     if head.origin != entry.origin:
         raise LogRefused(ORIGIN, head.size)
-    if head.size < entry.start:
-        raise LogRefused(MISSING_SIGNATURE, head.size)
     _check_signed(held, entry_in_force(entry, introductions, head.size).keys, head.size)
     return head
 
@@ -1339,8 +1428,8 @@ def verify_receipt(
     pending: bytes | None = None,
     answer: Answer | None = None,
 ) -> Proved:
-    """A receipt, steps 1 to 8 of 10.2, with the pending receipt and the answer where a caller
-    has them. Step 9 is the client's: `client_head` with the receipt's head."""
+    """A receipt alone, steps 1 to 8 of 10.2, with the pending receipt and the answer where a
+    caller has them. Who keeps a state for the origin gives it to `client_receipt` instead."""
     return _proved(read_receipt(data), entry, introductions, pending, answer)
 
 
@@ -1348,20 +1437,32 @@ def verify_receipt(
 
 
 @dataclass(frozen=True)
+class ForkEvidence:
+    """What shows two histories of one origin, the client's own side first: two heads' notes,
+    where their sizes differ the consistency proof that shows the fork, and the notes of the
+    introductions the client held then, by which and its trust entry anyone verifies the two
+    heads; or the notes of two lists of introductions past the client's trust entry."""
+
+    heads: tuple[str, ...] = ()
+    proof: tuple[bytes, ...] = ()
+    held: tuple[str, ...] = ()
+    lists: tuple[tuple[str, ...], ...] = ()
+
+
+@dataclass(frozen=True)
 class Client:
     """What a client keeps of an origin: its trust entry; the last head it accepted and its note
     (`K`; `None` and the empty string before any); the introductions it accepted (`I`); each head
     it accepted that no export it checked covers, as its size and the client's clock then (`U`);
-    the evidence of a fork, as the two sides' notes and, between heads of two sizes, the proof (in
-    base64) that shows it; and whether it reported a roll back since it kept a head of this size.
-    """
+    the evidence of a fork, which refuses everything after it until a person clears it; and whether
+    it reported a roll back since it kept a head of this size."""
 
     entry: TrustEntry
     note: str = ""
     head: Head | None = None
     introductions: tuple[Introduction, ...] = ()
     uncovered: tuple[tuple[int, int], ...] = ()
-    evidence: tuple[tuple[str, ...], ...] = ()
+    evidence: ForkEvidence | None = None
     rolled_back: bool = False
 
 
@@ -1387,14 +1488,14 @@ def _with_keys(client: Client, log_keys: bytes) -> Outcome:
     theirs = tuple([held for held in listed if held.start > client.entry.start])
     both = min(len(ours), len(theirs))
     if [held.text for held in ours[:both]] != [held.text for held in theirs[:both]]:
-        sides = [tuple([held.note for held in side]) for side in (ours, theirs)]
-        return Outcome(replace(client, evidence=tuple(sides)), FORK)
+        sides = tuple([tuple([held.note for held in side]) for side in (ours, theirs)])
+        return Outcome(replace(client, evidence=ForkEvidence(lists=sides)), FORK)
     return Outcome(replace(client, introductions=ours + theirs[len(ours) :]))
 
 
 def _prepared(client: Client, log_keys: bytes | None) -> Outcome:
     """The client before a head: refused since a fork, or with the introductions served."""
-    if client.evidence:
+    if client.evidence is not None:
         return Outcome(client, FORK)
     return Outcome(client) if log_keys is None else _with_keys(client, log_keys)
 
@@ -1424,13 +1525,19 @@ def _compared(client: Client, note: str, head: Head, proof: Sequence[bytes]) -> 
     if kept is None or code is None:
         return None
     if code == FORK:
-        between = [] if kept.size == head.size else [tuple([_b64(held) for held in proof])]
-        client = replace(client, evidence=((client.note,), (note,), *between))
+        between = () if kept.size == head.size else tuple(proof)
+        held = tuple([introduction.note for introduction in client.introductions])
+        client = replace(client, evidence=ForkEvidence((client.note, note), between, held))
     return Outcome(client, code, head.size)
 
 
 def _updated(
-    client: Client, note: str, head: Head, clock: int, proof: Sequence[bytes], newest: bool
+    client: Client,
+    note: str,
+    head: Head,
+    clock: int,
+    proof: Sequence[bytes],
+    newest: bool = False,
 ) -> Outcome:
     """Steps 3 to 6 of 10.3, for a head verified and within the clock's bound."""
     apart = _compared(client, note, head, proof)
@@ -1476,6 +1583,34 @@ def client_head(
     return _updated(client, note, head, clock, proof, newest)
 
 
+def client_receipt(
+    client: Client,
+    data: bytes,
+    clock: int,
+    *,
+    proof: Sequence[bytes] = (),
+    log_keys: bytes | None = None,
+    pending: bytes | None = None,
+    answer: Answer | None = None,
+) -> tuple[Outcome, Proved | None]:
+    """The client given a receipt, and what the receipt proves where there is no code: refused
+    since a fork, or with the introductions served, then 10.2 whole. The head of a receipt refused
+    in steps 1 to 8 is not kept, and one a receipt holds is never offered as the newest."""
+    prepared = _prepared(client, log_keys)
+    if prepared.code is not None:
+        return prepared, None
+    client = prepared.client
+    try:
+        proved = verify_receipt(
+            data, client.entry, client.introductions, pending=pending, answer=answer
+        )
+        check_clock(proved.head, clock)
+    except LogRefused as refused:
+        return Outcome(client, refused.code, refused.at), None
+    updated = _updated(client, proved.note, proved.head, clock, proof)
+    return updated, proved if updated.code is None else None
+
+
 def client_export(
     client: Client,
     note: str,
@@ -1487,7 +1622,8 @@ def client_export(
 ) -> Outcome:
     """The client's export check, steps 7 to 10: the export's newest head and its key document,
     from one snapshot, and the consistency proof between that head and the one kept. `every` is
-    `T`. Where the proof fails the export covers nothing, and a head that has waited longer than
+    `T`. Every head that waits is looked at: the client's own clock may have been set back between
+    two. Where the proof fails the export covers nothing, and a head that has waited longer than
     `T` is still said: the engine, which serves the proof, cannot put that off."""
     prepared = _prepared(client, log_keys)
     if prepared.code is not None:
@@ -1502,9 +1638,9 @@ def client_export(
     if apart is None:
         waiting = tuple([held for held in client.uncovered if held[0] > head.size])
         apart = Outcome(replace(client, uncovered=waiting))
-    uncovered = apart.client.uncovered
-    if apart.code != FORK and uncovered and clock - uncovered[0][1] > every:
-        return Outcome(apart.client, STALE_EXPORT, uncovered[0][0])
+    late = [size for size, received in apart.client.uncovered if clock - received > every]
+    if apart.code != FORK and late:
+        return Outcome(apart.client, STALE_EXPORT, late[0])
     return apart
 
 
@@ -1528,12 +1664,24 @@ def _exported(files: Mapping[str, bytes], path: str) -> bytes:
     return data
 
 
+def _capped_line(line: bytes) -> bytes:
+    if len(line) > MAX_HEAD_LINE_BYTES:
+        raise LogRefused(TOO_LARGE)
+    return line
+
+
+def _exported_note(line: bytes) -> str:
+    return _text(_object(parsed(_capped_line(line)), _HEAD_MEMBERS, _NONE_MORE)["note"])
+
+
 def _exported_notes(data: bytes) -> list[str]:
-    """The notes of `heads.jsonl`, oldest first."""
-    lines = data.split(b"\n")
-    if lines.pop() != b"" or not lines:
+    """The notes of `heads.jsonl`, oldest first: each line whole before the next, so that a
+    verifier that reads the file a line at a time gives the same code."""
+    *lines, rest = data.split(b"\n")
+    notes = [_exported_note(line) for line in lines]
+    if _capped_line(rest) or not notes:
         raise LogRefused(MALFORMED)
-    return [_text(_object(parsed(line), _HEAD_MEMBERS, _NONE_MORE)["note"]) for line in lines]
+    return notes
 
 
 def _exported_heads(
@@ -1590,14 +1738,19 @@ def _exported_entries(files: Mapping[str, bytes], hashes: Sequence[bytes]) -> li
     return entries
 
 
-def _bridge_of(entry: bytes, trusted: TrustEntry) -> Bridge:
+def _bridge_of(entry: bytes, trusted: TrustEntry) -> tuple[Bridge, int | None]:
+    """Leaf 0, and its time in milliseconds where the log was opened on a chain that had an event:
+    a bridge has a `seq`, a time and a hash, or none of them (5.2)."""
     try:
         leaf = decoded(entry, trusted.kind)
+        time = ms(leaf.time) if isinstance(leaf, Bridge) and leaf.time else None
     except LogRefused:
         raise LogRefused(BRIDGE, 0) from None
     if not isinstance(leaf, Bridge) or leaf.origin != trusted.origin:
         raise LogRefused(BRIDGE, 0)
-    return leaf
+    if len({leaf.seq != 0, time is not None, leaf.head_hash != _NO_HASH}) != 1:
+        raise LogRefused(BRIDGE, 0)
+    return leaf, time
 
 
 def _ms_at(time: str, index: int) -> int:
@@ -1609,39 +1762,63 @@ def _ms_at(time: str, index: int) -> int:
 
 def _walked(
     entries: Sequence[bytes], trusted: TrustEntry, introductions: Sequence[Introduction]
-) -> tuple[list[int | None], int]:
-    """Step 6, the leaves in order: the time of the newest event leaf at or before each index
-    (`None` before the first), and the number of organizations' streams."""
+) -> tuple[list[int | None], list[Recall], int]:
+    """Step 6, the leaves in order, the first event against the bridge: the time of the newest
+    event leaf at or before each index (`None` before the first), a registry's recalls, and the
+    number of organizations' streams. A registry recalls a version in its form, and once: a
+    recalled list that said otherwise would be refused by every client (10.6)."""
     notes = {introduction.start - 1: introduction.note for introduction in introductions}
-    chained = _bridge_of(entries[0], trusted).head_hash
-    previous: EventLeaf | None = None
+    bridge, latest = _bridge_of(entries[0], trusted)
+    chained, seq = bridge.head_hash, bridge.seq
     newest: list[int | None] = [None]
+    recalled: dict[str, Recall] = {}
     streams: dict[str, int] = {}
     for index, entry in enumerate(entries[1:], 1):
         leaf = _leaf_at(entry, trusted.kind, index)
-        latest = newest[-1]
         if isinstance(leaf, Bridge):
             raise LogRefused(LEAF, index)
         if isinstance(leaf, KeyLeaf):
             if notes.pop(index, None) != leaf.introduction:
                 raise LogRefused(KEYS, index)
-            newest.append(latest)
+            newest.append(newest[-1])
             continue
         if leaf.prev_hash != chained:
             raise LogRefused(CHAIN, index)
-        if previous is not None and leaf.seq <= previous.seq:
+        if leaf.seq <= seq:
             raise LogRefused(ORDER, index)
         time = _ms_at(leaf.time, index)
         if latest is not None and time < latest:
             raise LogRefused(TIME, index)
         if leaf.org_prev != streams.get(leaf.org, 0):
             raise LogRefused(ORG_WALK, index)
-        chained, previous, streams[leaf.org] = leaf.event_hash, leaf, index
+        if (trusted.kind, leaf.kind) == (REGISTRY_LOG, AGENT_YANKED):
+            if _VERSION.match(leaf.subject) is None or leaf.subject in recalled:
+                raise LogRefused(LEAF, index)
+            recalled[leaf.subject] = Recall(leaf.subject, index, leaf.event_hash)
+        chained, seq, latest, streams[leaf.org] = leaf.event_hash, leaf.seq, time, index
         newest.append(time)
     missing = [index for index in notes if index < len(entries)]
     if missing:
         raise LogRefused(KEYS, missing[0])
-    return newest, len(set(streams) - {""})
+    return newest, list(recalled.values()), len(set(streams) - {""})
+
+
+def _check_heads(
+    heads: Sequence[Head], newest: Sequence[int | None], recalled: Sequence[Recall]
+) -> None:
+    """Step 7, each head against the leaves it covers: its time, then on a registry's log its
+    `recalls`. The recalls are sorted again only for a head that covers more of them."""
+    indices = [recall.index for recall in recalled]
+    count, said = 0, recalls_hash(())
+    for head in heads:
+        time = newest[head.size - 1]
+        if time is not None and head.time < time:
+            raise LogRefused(TIME, head.size)
+        covered = bisect.bisect_left(indices, head.size)
+        if covered != count:
+            count, said = covered, recalls_hash(sorted(recalled[:covered], key=_recall_line))
+        if head.recalls not in (None, said):
+            raise LogRefused(RECALLS, head.size)
 
 
 def verify_log(files: Mapping[str, bytes], entry: TrustEntry) -> LogReport:
@@ -1661,11 +1838,8 @@ def verify_log(files: Mapping[str, bytes], entry: TrustEntry) -> LogReport:
     for head in heads:
         if root_at(levels, head.size) != head.root:
             raise LogRefused(FORK, head.size)
-    newest, streams = _walked(_exported_entries(files, hashes), entry, introductions)
-    for head in heads:
-        covered = newest[head.size - 1]
-        if covered is not None and head.time < covered:
-            raise LogRefused(TIME, head.size)
+    newest, recalled, streams = _walked(_exported_entries(files, hashes), entry, introductions)
+    _check_heads(heads, newest, recalled)
     return LogReport(last.size, len(heads), streams)
 
 
@@ -1703,8 +1877,9 @@ def verify_stream(
     for held, leaf in leaves:
         _check_event(leaf, held.payload, held.index)
     for held, leaf in leaves:
-        key = stream_key(entry.kind, parsed(held.payload.encode()), leaf.subject)
-        if leaf.org != org or key != org:
+        if leaf.org != org:
+            raise LogRefused(ORG_WALK, held.index)
+        if stream_key(entry.kind, parsed(held.payload.encode()), leaf.subject) != org:
             raise LogRefused(ORG_WALK, held.index)
     before = None
     for held, leaf in leaves:
@@ -1784,9 +1959,13 @@ def read_recalls(data: bytes) -> RecallList:
     return RecallList(_text(document["origin"]), _count(document["size"], 1), recalls)
 
 
+def _recall_line(recall: Recall) -> bytes:
+    return f"{recall.version} {recall.event_hash}".encode()
+
+
 def recalls_hash(recalls: Sequence[Recall]) -> bytes:
     """What a registry's head says of its recalled versions, listed in the order given."""
-    lines = [_framed(f"{held.version} {held.event_hash}".encode()) for held in recalls]
+    lines = [_framed(_recall_line(held)) for held in recalls]
     counted = _framed(RECALLS_LABEL.encode()) + len(lines).to_bytes(4)
     return hashlib.sha256(counted + b"".join(lines)).digest()
 
@@ -1810,7 +1989,7 @@ def _check_published(client: Client, pull: Pull) -> None:
     if receipt.note != pull.note:
         raise LogRefused(INCLUSION, receipt.index)
     proved = _proved(receipt, client.entry, client.introductions, None, None)
-    agent, _, version = pull.version.rpartition("@")
+    agent, version = pull.version.split("@")
     named = {
         "agent": agent,
         "version": version,
@@ -1829,7 +2008,15 @@ def verify_pull(
 ) -> Outcome:
     """The client after a pull, and the code of why the version is refused. A registry whose
     newest head is smaller than the one kept is refused every time (`rolled_back`): its list
-    could leave out a recall the client's head covers."""
+    could leave out a recall the client's head covers. A `max_age` past the page's bounds, a version
+    in no form of one and a trust entry of an engine's log are the caller's mistakes, not the
+    registry's: `ValueError`, before anything else, evidence held included."""
+    if not MIN_HEAD_AGE_MS <= max_age <= MAX_HEAD_AGE_MS:
+        raise ValueError("a maximum head age is from 300,000 to 21,600,000 ms")
+    if _VERSION.match(pull.version) is None:
+        raise ValueError("a version to pull is <namespace>/<name>@<version>")
+    if client.entry.kind != REGISTRY_LOG:
+        raise ValueError("a pull is checked against the trust entry of a registry's log")
     prepared = _prepared(client, pull.log_keys)
     if prepared.code is not None:
         return prepared

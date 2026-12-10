@@ -3,7 +3,8 @@
 [tool.hatch.build.targets.sdist]): the package, the agent it bundles (`agents/`), the README,
 the licence, its NOTICE and the build file. Exit 1, naming each stray entry, if it holds anything
 else (the tests, which read repository files the sdist leaves out and so run from a clone;
-project notes, agent or CI configuration, deploy templates, the websites), or if it lacks a file
+project notes, agent or CI configuration, deploy templates, the websites,
+the log's second verifier), or if it lacks a file
 git tracks under the included folders.
 
 With `--wheel`, the wheel built from it is checked too: it holds every file git tracks in the

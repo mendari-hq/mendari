@@ -790,6 +790,34 @@ jobs:
           tail -50 /tmp/zap/hub.log 2>/dev/null || true
           tail -100 /tmp/zap/zap.log /tmp/zap/zap.out 2>/dev/null || true
 
+  log-verifiers:
+    # The log's second verifier (verifiers/log, TypeScript), built from docs/spec/log.md and its
+    # vectors alone: every vector in Node, then the same compiled module over them in Chromium.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15  # about a minute of tests; the rest is Chromium's install
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: verifiers/log/package-lock.json
+      - run: npm ci
+        working-directory: verifiers/log
+      - name: Its development tools have no critical advisories (npm audit); it ships no dependency
+        run: npm audit --audit-level=critical
+        working-directory: verifiers/log
+      - run: npm run typecheck
+        working-directory: verifiers/log
+      - run: npm test
+        working-directory: verifiers/log
+      - run: npx playwright install --with-deps chromium
+        working-directory: verifiers/log
+      - run: npm run test:browser
+        working-directory: verifiers/log
+
   hub-e2e:
     # The v0.5 exit: on a clean machine, `pip install mendari && mendari pull
     # mendari/portal-message-agent` works. The wheel, built from the sdist, stands in for PyPI until

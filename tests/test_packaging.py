@@ -52,6 +52,7 @@ def test_the_check_refuses_project_notes_and_configuration() -> None:
         "notes/overnight-log.md",
         "docs/index.md",
         "hub/package.json",
+        "verifiers/log/package.json",
         "web/index.html",
         "deploy/onprem/.env.example",
         ".github/workflows/ci.yml",

@@ -64,7 +64,7 @@ def head(leaf: bytes, recalls: bytes | None = None) -> str:
 
 HEAD = head(LEAF)
 INTRODUCTION = log_format.signed(
-    log_format.introduction_text(ORIGIN, 3, NEXT_KEY, CLOCK), ORIGIN, [SIGNER, NEXT]
+    log_format.introduction_text(ENTRY, 3, NEXT_KEY, CLOCK), ORIGIN, [SIGNER, NEXT]
 )
 KEYS = {
     "format": "mendari.log-keys/1",
@@ -136,9 +136,9 @@ def near(whole: str) -> st.SearchStrategy[str]:
 
 
 NOTE_PIECES = (
-    ORIGIN, "\n", "\n\n", "— ", "-", "+", " ", "time ", "from ", "kind registry", "recalls ", "0",
-    "1", "18446744073709551616", "mendari.log-key/1", "mendari.log-root/1", "AAAA", "=", "\r",
-    "\x00", "A" * 43 + "=", log_format.key_text(KEY), LONE,
+    ORIGIN, "\n", "\n\n", "— ", "-", "+", " ", "time ", "from ", "after ", "kind registry",
+    "recalls ", "0", "1", "18446744073709551616", "mendari.log-key/1", "mendari.log-root/1",
+    "AAAA", "=", "\r", "\x00", "A" * 43 + "=", log_format.key_text(KEY), LONE,
 )  # fmt: skip
 notes = wild_text | near(HEAD) | near(INTRODUCTION) | joined(*NOTE_PIECES)
 NOTE_FORMS = (
@@ -331,6 +331,22 @@ def test_client(case: tuple[str, bytes | None, list[bytes]]) -> None:
         client = outcome.client
     outcome = log_format.client_export(client, note, log_keys or b"", CLOCK, proof=proof)
     assert outcome.code is None or outcome.code in CODES
+
+
+@fuzz(
+    st.tuples(documents(RECEIPT), documents(KEYS) | st.none(), hashes),
+    examples=[(encoded(RECEIPT), None, []), (encoded(RECEIPT), encoded(KEYS), []), (b"x", b"", [])],
+)
+def test_client_receipt(case: tuple[bytes, bytes | None, list[bytes]]) -> None:
+    sent, log_keys, proof = case
+    client = log_format.Client(ENTRY)
+    for _ in range(2):
+        outcome, proved = log_format.client_receipt(
+            client, sent, CLOCK, proof=proof, log_keys=log_keys
+        )
+        assert outcome.code is None or outcome.code in CODES
+        assert (proved is None) == (outcome.code is not None)
+        client = outcome.client
 
 
 ARCHIVE = b"an archive"

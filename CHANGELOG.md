@@ -14,12 +14,26 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   receipts, what a client keeps, a registry pull), and a module that checks each of them with the
   standard library and pyca/cryptography only. **No engine writes a log yet, and nothing the
   engine runs imports the module.** The vectors (`tests/vectors/log/`, made by
-  `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 13
-  files of cases, 11 honest logs and 52 tampered ones, each code of the page given by one at
-  least, and cases with two faults that hold the order the page checks in. The trees and proofs
+  `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 14
+  files of cases, 19 honest logs and 119 tampered ones, each code of the page given by one at
+  least, and cases with two faults that hold the order the page checks in. A key's introduction
+  commits to the trust entry it was made against, so that nobody without a key can leave one out of
+  a log's list, reorder it or make an honest signer look like two. The trees and proofs
   are those Go's `golang.org/x/mod/sumdb/tlog` gives. The module's tests are measured by mutation
   with the gate code's. A test holds, on SQLite and on Postgres, straight and through PgBouncer,
   that a reader of the chain never sees an event after a later one (`tests/test_log_order.py`).
+- **A second verifier of the log** (E5 phase 1, ADR-0039; `verifiers/log/`): TypeScript, written
+  from `docs/spec/log.md` and the vectors alone by an engineer who had not read
+  `mendari/log_format.py`, with no runtime dependency. It gives every vector's result, the honest
+  and the tampered logs among them, in Node and, the same compiled module, in Chromium (the CI
+  job `log-verifiers`), but for 29 cases that need an ML-DSA-65 signature verified: those it
+  answers "unsupported", never valid, and a test holds their list exact until its library is
+  chosen. A code at another place than the vector's fails, as does a member of a vector that its
+  runner does not read. Its command line checks an export directory or a receipt: it reads regular
+  files alone, and of each no more than its check needs (`heads.jsonl` in parts, no further than
+  its first line past the cap), so that a hostile folder cannot hang it or fill the memory. It is
+  in no package or image, and the browser is an environment its tests run in, not a feature of the
+  product.
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused
   as any other version not in the form.

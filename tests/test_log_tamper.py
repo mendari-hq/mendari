@@ -13,12 +13,15 @@ from typing import Any
 import pytest
 
 from mendari import log_format as lf
+from tests.support import log_writer as w
 from tests.support.log_cases import LOGS, directory, entry_of
 
 HONEST = {
     "honest", "honest-271", "honest-bridge-empty", "honest-rotation", "honest-heartbeat",
     "honest-skew", "honest-rotation-pending", "honest-clock-jump", "honest-two-keys",
-    "honest-held", "honest-registry",
+    "honest-held", "honest-registry", "honest-bridge-edge", "honest-recalls",
+    "honest-heads-line", "honest-published-digits", "honest-engine-yanked",
+    "honest-companion", "honest-key-back", "honest-later-entry",
 }  # fmt: skip
 TAMPERED = {
     "rewrite", "rewrite-unsigned", "cut", "cut-earlier", "fork", "reorder", "reorder-fresh",
@@ -28,12 +31,31 @@ TAMPERED = {
     "rotation-pending-covered", "checkpoint-other", "head-earlier", "bridge-cut", "bridge-again",
     "tiles-past-head", "tile-changed", "bundle-longer", "registry-recall-hidden",
     "heads-member-twice", "keys-missing", "bundle-missing", "no-bridge", "tile-longer",
+    "heads-empty", "heads-not-ended", "heads-blank-line", "heads-member-more", "heads-no-note",
+    "heads-line-long", "heads-more-not-ended", "checkpoint-cut", "backdate-head-last",
+    "backdate-head-key", "entry-longest",
+    "bundle-cut", "bundle-short", "bridge-no-seq", "bridge-no-time", "bridge-no-hash",
+    "bridge-seq-alone", "bridge-time-alone", "bridge-hash-alone", "bridge-bad-time",
+    "first-seq", "first-time", "first-seq-after-key", "first-time-after-key",
+    "recalls-left-out", "recalls-late", "recalls-early", "recalls-dropped-later",
+    "recalls-of-none", "recalls-in-chain-order", "recalls-other-version", "recalls-other-event",
+    "org-skip-own", "org-skip-own-first", "org-skip-registry", "rotation-leaf-line-more",
+    "rotation-keys-line-more", "rotation-no-leaves", "heads-missing", "checkpoint-missing",
+    "bundle-length-past-end", "recall-other-digits", "recall-no-version", "recall-twice",
+    # The key document altered by someone with no key (§7.4, `after`).
+    "companion-first-out", "companion-middle-out", "companion-two-out", "companion-turned",
+    "companion-last-out", "key-back-first-out", "key-back-middle-out", "key-back-two-out",
+    "key-back-turned", "key-back-last-out", "later-entry-early-head",
     # Two faults, of which the order of §10.4 names one.
     "keys-before-heads", "heads-parsed-first", "cut-wrong-key", "fork-earlier",
     "heads-before-checkpoint", "checkpoint-before-tiles", "tiles-before-fork",
     "fork-before-entries", "entries-before-leaves", "chain-before-order", "order-before-time",
     "time-before-walk", "leaves-in-order", "keys-after-leaves", "keys-before-times",
-    "leaves-before-times",
+    "leaves-before-times", "time-before-recalls", "recalls-before-next-time",
+    "heads-line-long-cut", "heads-line-before-long", "heads-long-not-ended",
+    "keys-before-heads-missing", "heads-before-checkpoint-missing",
+    "checkpoint-missing-before-tiles", "walk-before-recall", "recall-before-next-walk",
+    "recall-before-times", "recall-before-recalls",
 }  # fmt: skip
 
 
@@ -61,9 +83,7 @@ def test_a_tampered_log_is_refused_with_its_code_where_it_was_changed(name: str)
     expect = expected(LOGS / name)
     with pytest.raises(lf.LogRefused) as refused:
         lf.verify_log(directory(LOGS / name), entry_of(expect["entry"]))
-    assert refused.value.code == expect["error"]
-    if "at" in expect:
-        assert refused.value.at == expect["at"]
+    assert (refused.value.code, refused.value.at) == (expect["error"], expect.get("at"))
 
 
 BASES = ("honest-271", "honest-rotation")
@@ -149,3 +169,31 @@ def test_the_heads_file_is_whole_lines_of_one_note_each() -> None:
     ):
         found = refused_at("honest-rotation", {**files, "heads.jsonl": changed})
         assert found == ("malformed", None), changed[:40]
+
+
+def test_a_wrong_tile_two_levels_up_is_the_tiles_fault() -> None:
+    """The smallest log with a tile of level 2 has 65,536 leaves. Its bundles are left out, so that
+    an export whose tiles all hold is refused at its first leaf (step 5), and one whose level-2
+    tile does not before that (step 3), at no leaf."""
+    levels = [w.leaf_hash(b"one entry, 65,536 times")]
+    for _ in range(16):
+        levels.append(w.node(levels[-1], levels[-1]))
+    key = w.Key("old")
+    origin = "engine.example/mendari/log"
+    trusted = w.entry(origin, key)
+    sent = w.note(w.head_text(origin, 65_536, levels[16], 1), origin, key)
+    files = {f"tile/0/{number:03}": levels[0] * 256 for number in range(256)}
+    files |= {"tile/1/000": levels[8] * 256, "tile/2/000.p/1": levels[16]}
+    files |= {"log-keys.json": w.log_keys(trusted).encode(), "checkpoint": sent.encode()}
+    files["heads.jsonl"] = json.dumps({"note": sent}).encode() + b"\n"
+
+    def place(changed: dict[str, bytes]) -> tuple[str, int | None]:
+        with pytest.raises(lf.LogRefused) as refused:
+            lf.verify_log(changed, entry_of(trusted))
+        return refused.value.code, refused.value.at
+
+    assert place(files) == ("tiles", 0)
+    for wrong in (levels[15], levels[16] * 2, b""):
+        assert place({**files, "tile/2/000.p/1": wrong}) == ("tiles", None)
+    del files["tile/2/000.p/1"]
+    assert place(files) == ("tiles", None)

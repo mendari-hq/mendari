@@ -3,13 +3,15 @@
 ## Status
 Accepted, 2026-12-09, by the owner. Proposed on 2026-12-08, revised the same day after two
 independent design reviews (one of cryptographic and protocol soundness, one of cost, yield and
-fit), and again after a focused re-check of those fixes. Nothing is built yet. Drafted
-for wave E5 of the engineering program (`notes/engineering.md`, "E5. The log"; statement 6 of
-`docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`), and its
-round trips, marks and pools checked again at 0.4.2 (`9c3d441a`): unchanged. Its specification
-is `docs/spec/log.md`, its test vectors are planned in `notes/plans/e5-log-vectors.md`, and
-its build plan is `notes/plans/e5-log.md`. The defaults the revision settled are listed under
-"Defaults settled", each with the alternative it was chosen over.
+fit), and again after a focused re-check of those fixes. The format, its two verifiers and its
+vectors are built (point 9; spec §13), and no engine writes a log yet; what building them settled is
+written into the points it changes (introductions, on 2026-12-10: point 4). Drafted for wave E5 of
+the engineering program (`notes/engineering.md`, "E5. The log"; statement 6 of
+`docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`), and its round trips,
+marks and pools checked again at 0.4.2 (`9c3d441a`): unchanged. Its specification is
+`docs/spec/log.md`, its test vectors are planned in `notes/plans/e5-log-vectors.md`, and its build
+plan is `notes/plans/e5-log.md`. The defaults the revision settled are listed under "Defaults
+settled", each with the alternative it was chosen over.
 
 Every figure below says whether it was **measured** or **estimated**, and how. Times were
 measured on 2026-12-08 on the shared development machine, first at a load average of about 30
@@ -185,9 +187,11 @@ All organizations of a deployment share one tree, as they share one chain.
   tampered ones fail.
 - **The old chain's head is leaf 0**, the bridge: `framed("mendari.log-bridge/1") ||
   framed(origin) || u64(seq) || framed(time) || head_hash`, the chain's last event when the
-  migration opens the log (point 12). Leaf 1's `prev_hash` must equal it. So every daily
-  checkpoint signed before the log still proves what it proved, and a rewrite of anything
-  before the bridge breaks leaf 0 and every head after it.
+  migration opens the log (point 12), or 0, no time and 32 zero bytes for an empty chain. The
+  first event leaf follows it as any event follows the one before: its `prev_hash` equals
+  `head_hash`, its `seq` is greater and its time not earlier. So every daily checkpoint signed
+  before the log still proves what it proved, and a rewrite of anything before the bridge breaks
+  leaf 0 and every head after it.
 - **Stored as C2SP tiles** (`tlog-tiles`, height 8): a full tile never changes, and a set of
   tiles is a static tree anyone can fetch and check. A partial tile has one row, replaced in
   the same write that widens it (spec §8; the plan's `log_tiles`).
@@ -304,7 +308,9 @@ All organizations of a deployment share one tree, as they share one chain.
   - What a verifier requires comes from its trust entry, never from the head: every key of
     the entry in force at the head's size must sign, and a line from a key it holds that fails
     is refused (spec §7.5). So stripping the ML-DSA-65 line from a head whose entry holds an
-    ML-DSA-65 key fails.
+    ML-DSA-65 key fails, for every verifier that was shown that key's introduction: nobody without
+    a key can take it out of the list ("Keys over time", below), and a verifier served only the
+    list from before it is not protected by that key (spec §12).
   - **ML-DSA-65 is a Mendari-named key type** (spec §7.2), outside C2SP's assigned type
     bytes, until C2SP assigns one: its key id hashes the name `mendari-mldsa65`, not a type
     byte, so no verifier takes it for a C2SP-assigned type, and a C2SP verifier ignores its
@@ -314,14 +320,28 @@ All organizations of a deployment share one tree, as they share one chain.
     verifier accepts it once its library is chosen, which is a phase item (point 9). No signer
     makes an ML-DSA-65 line before both accept it (ADR-0035, verifiers before signers).
 - **Keys over time** (spec §7.4). A trust entry is the origin, the log's kind, and one key per
-  algorithm. A new key is brought in by an **introduction**, a signed note that names the
-  tree size from which it governs (`from`), signed by every key of the entry before it **and
-  by the new key** (proof of possession). It replaces the entry's key of the same algorithm,
-  or adds one of an algorithm the entry lacks. The integrator writes it into the log as a leaf
-  of its own (`mendari.log-key-leaf/1`) at index `from - 1`, so the first head that covers it
-  is the first the new entry signs, and a rogue introduction is as public as any head. A head
-  of size below `from` is checked against the entry before it, and only those: a retired key
-  can sign nothing that a verifier holding the introduction accepts for a later size.
+  algorithm. A new key is brought in by an **introduction**, a signed note that names the tree size
+  from which it governs (`from`), signed by every key of the entry before it **and by the new key**
+  (proof of possession), and that commits to the entry it was made against, by the hash of that
+  entry's origin, kind, `from` and keys (its line `after`). It replaces the entry's key of the same
+  algorithm, or adds one of an algorithm the entry lacks. The integrator writes it into the log as a
+  leaf of its own (`mendari.log-key-leaf/1`) at index `from - 1`, so the first head that covers it
+  is the first the new entry signs, and a rogue introduction is as public as any head. A head of
+  size below `from` is checked against the entry before it, and only those: a retired key can sign
+  nothing that a verifier holding the introduction accepts for a later size.
+  - **Why `after`** (added on 2026-12-10, before any log was written). Signatures alone let an
+    introduction hold after any entry of the same keys. Once a key came back, or a companion of the
+    other algorithm was added, someone with no key could leave an introduction out of the list and
+    what was left still held: an honest signer looked like two (`fork`, which locks a client until a
+    person clears it, with "evidence" of it), or the ML-DSA-65 key was never heard of and its line
+    could be stripped. With `after`, the only lists that hold from the root are the signer's own,
+    whole or cut at the end. The introduction names the entry and not the introduction before it, so
+    that a verifier that starts from a later entry checks the next with what it holds.
+  - **What it does not give.** A list cut at its end holds: it is an old list, and says nothing of
+    its age. The export check is what brings a client the newest (point 6).
+  - **How many.** A log takes 256 introductions in its life, in a key document of 4 MiB: a new key
+    every month for 21 years. Past that nobody who holds its root could verify it, and the key leaf
+    could not be taken back, so the signer refuses the one too many (spec §7.4).
 - **The key** is its own, `MENDARI_LOG_KEY` (an Ed25519 seed in base64, as the checkpoint's),
   not the checkpoint's or the release key: a key signs one kind of statement. The site's
   installer makes it. Unset, the integrator still builds the tree and signs nothing; receipts
@@ -439,19 +459,24 @@ All organizations of a deployment share one tree, as they share one chain.
   the roots from both sides). An export behind the client's head is only checked for a fork.
   - **`stale_export` counts from what the client received.** For each head it accepts with a
     new size the client keeps that size and its own clock at the time; any such head older
-    than an hour by that clock that no exported head covers is `stale_export`. Checking only
+    than an hour by that clock that no exported head covers is `stale_export` (so a clock that
+    was ahead and then set right puts the report off by as much). Checking only
     the last head kept would never fire for a client that keeps receiving heads, since each
     one replaces the last: an operator could serve it a fork that starts after the exported
     size and never export past that size.
   - **Keys from the export.** The client applies introductions taken from the export's
-    `log-keys.json`, or checks any it took from the engine against that list at the next
-    export check, and keeps those it accepted: a key an accepted introduction replaced counts
-    for nothing after its `from`, and two lists of introductions of which neither extends the
-    other are `fork`. So a thief of a retired key cannot introduce a key of its own to a
-    client whose last head predates the rotation, once that client has seen the export's list.
-  - Two heads shown to be two histories are `fork`, and the client keeps both notes (and the
-    consistency proof that shows it, where their sizes differ), a proof that the signer showed
-    two histories, and refuses every later receipt from that origin until a person clears it.
+    `log-keys.json`, or checks any it took from the engine against that list at the next export
+    check, and keeps those it accepted: a key an accepted introduction replaced counts for nothing
+    after its `from`, and two lists of introductions that both hold and of which neither extends the
+    other are `fork`: only a key of the log makes the second. A list someone altered without one
+    does not hold (`keys`), and changes nothing the client keeps. So a thief of a retired key cannot
+    introduce a key of its own to a client whose last head predates the rotation, once that client
+    has seen the export's list.
+  - Two heads shown to be two histories are `fork`, and the client keeps both notes, the
+    consistency proof that shows it, where their sizes differ, and the introductions it held, by
+    which anyone with the trust entry verifies heads signed since a key was replaced: a proof that
+    the signer showed two histories. It then answers `fork` to everything from that origin (a receipt, an export
+    check, a pull), before any other check, until a person clears it.
     A consistency proof is not signed, so one that only fails refuses the head it came with
     (`consistency`) and can be fetched again: nobody without a key can lock a client out of an
     honest log (spec §10.3). So the locked store acts as a weak
@@ -513,8 +538,11 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 - **Where.** `verifiers/log/`, its own package: TypeScript compiled by `tsc`, Node 24 as the hub,
   SHA-256 and Ed25519 from WebCrypto, which Node 24 and current browsers provide, and no
   runtime dependency. ML-DSA-65 needs a library: one is chosen, pinned and reviewed in a phase
-  of its own before any signer makes an ML-DSA-65 line; until then the TypeScript verifier
-  refuses a trust entry that holds an ML-DSA-65 key, and says why.
+  of its own before any signer makes an ML-DSA-65 line. Until then the TypeScript verifier takes
+  a trust entry that holds an ML-DSA-65 key: it holds the key and its signature lines to their
+  forms, refuses a head or an introduction that lacks one it must have, and ends as
+  `unsupported`, which is neither valid nor refused, wherever the result rests on such a
+  signature.
 - **No shared code.** It is written from `docs/spec/log.md` alone, by an engineer who did not
   write the first. A test fails if any of its files reads a file outside its folder but
   `tests/vectors/log/`, and if the first verifier's module is named in it. The vectors are
@@ -524,13 +552,14 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   so recomputing `event_hash` needs no JSON parsing; the parser is needed only for an answer's
   commitment and for reading a payload's `org`, which keeps its surface small. A command line
   (`verify-dir`, `verify-receipt`) and an ES module.
-- **What CI runs (job `log-verifiers`):** both verifiers over every vector; then the engine
-  builds a log on SQLite and on Postgres, exports it, makes receipts under each PHI mode, and
-  each verifier checks the other's input, the tamper corpus included; then the TypeScript
-  module runs the vectors in Chromium, which is what the program asks ("also runs in a
-  browser"). The first verifier is `mendari/log_format.py`, standalone as `release_format.py`
-  is: standard library and pyca/cryptography only, held by an import contract, and measured by
-  mutation with the gate code (`[tool.mutmut]`).
+- **What CI runs.** Today the job `log-verifiers` runs the TypeScript verifier over every vector,
+  the tamper corpus included, in Node and then, the same compiled module, in Chromium, which is what
+  the program asks ("also runs in a browser"); the Python verifier runs over the same vectors in the
+  test suite. Once the engine writes a log, the job also has it build one on SQLite and on Postgres,
+  export it and make receipts under each PHI mode, and both verifiers check them and must agree. The
+  first verifier is `mendari/log_format.py`, standalone as `release_format.py` is: standard library
+  and pyca/cryptography only, held by an import contract, and measured by mutation with the gate
+  code (`[tool.mutmut]`).
 - **Not in the console.** The console does not check receipts in E5. The operator's server
   serves both the page and the code that would check it, and can clear what the browser kept,
   so a check there adds no assurance against the operator; it would also put a build artifact
@@ -548,15 +577,20 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 - **The recalled set in every head.** The registry's head has a `recalls` line: the hash of the
   sorted list of every recalled version with its `agent.yanked` event's hash, up to that head
   (spec §10.6). A version is recalled at most once and nothing un-recalls one (the registry
-  refuses a second recall, `hub/registry.py`), so the set only grows. `agent.yanked` is a public
+  refuses a second recall, `hub/registry.py`), so the set only grows. A recall of a subject that
+  is no version in the spec's form would make every client refuse the list for good: releases up to
+  0.4.2 took a version in another script's digits, so the log opens only where no such version is
+  left to recall (the plan, phase 4), and a log that holds such a recall is refused (spec §10.4
+  step 6). `agent.yanked` is a public
   kind: its payload is the recall record the registry already serves with the version
   (`yank`). The list is served beside the head (`GET /v1/log/recalls`).
-- **What the client checks on every pull:** the head's signatures against the entry it trusts
-  for that registry; its age, at most 6 hours by default (`MENDARI_REGISTRY_MAX_HEAD_AGE_S`,
-  which a site may set lower, to 5 minutes at least) and no more than 10 minutes ahead of the
-  client's clock; consistency with the last head it kept; the recalled list against the head's
-  hash, refusing a recalled version whatever else the registry says; and the receipt of the
-  version's `agent.published` event, **with its payload**, whose `agent`, `version`,
+- **What the client checks on every pull:** the registry's key document, where it serves one,
+  before the head, so that the first pull after a key is replaced passes; the head's signatures
+  against the entry it trusts for that registry; its age, at most 6 hours by default
+  (`MENDARI_REGISTRY_MAX_HEAD_AGE_S`, which a site may set lower, to 5 minutes at least) and no more
+  than 10 minutes ahead of the client's clock; consistency with the last head it kept; the recalled
+  list against the head's hash, refusing a recalled version whatever else the registry says; and the
+  receipt of the version's `agent.published` event, **with its payload**, whose `agent`, `version`,
   `archive_sha256` and `digest` must be those of the archive the client downloaded and
   computed (`artifact`). Inclusion of some published leaf is not enough: the leaf must be the
   archive's.
@@ -566,8 +600,9 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   - a rollback is a smaller head;
   - a recall withheld by a stale head fails its age;
   - a recall withheld by a fresh head whose `recalls` line leaves it out is a signed statement
-    that the leaves disprove: anyone holding the registry's public entries and their
-    `agent.yanked` payloads recomputes the set;
+    that the leaves disprove: anyone holding the registry's entries recomputes the set from the
+    `subject` and the `event_hash` of its `agent.yanked` leaves, and the check of a whole export
+    does so for every head (`recalls`, spec §10.4 step 7);
   - another archive served under a valid receipt fails `artifact`.
   The client alone does not catch a recall hidden by a fork shown only to it; two clients or a
   witness comparing heads do. Stated, not hidden.
@@ -788,6 +823,10 @@ stays at 326 of 600).
 - **The answer's commitment over a JCS (RFC 8785) text.** Rejected: Mendari's canonical JSON
   is Python's, already chained for every record, and JCS writes numbers otherwise (`1e-7`,
   `1`). The specification states Mendari's form, and the second verifier keeps lexemes.
+- **An introduction that commits to the text of the one before it**, or to nothing. To nothing, a
+  list with an introduction left out could hold (point 4). To the text before, a verifier that holds
+  a later trust entry could not check the next introduction without the one that made its entry.
+  Rejected for the hash of the entry, which every verifier holds.
 - **Key introductions as chained events.** They would be in the chain as well, but each
   rotation would add an exclusive session and an event kind. Rejected for a leaf of the log's
   own, which the log alone needs.

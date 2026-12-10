@@ -191,7 +191,8 @@ tests and the vectors, pinned exactly, reviewed; the not-yet-run list empties.
   (`/api/internal/log`: the hosted scheduled integration), root `vercel.json` (its schedule, at
   the interval the platform's plan allows), `server/health_routes.py` and `dashboard/system.js`
   (the lag), `alerts.py` (`log.lagging`, `log.order`, `log.untrusted`, `log.clock`);
-- `cli.py`: `mendari log rotate-key` (an introduction at the next batch, signed by both keys);
+- `cli.py`: `mendari log rotate-key` (an introduction at the next batch, signed by both keys; refused
+  where the key document has no room for it: 256 introductions, 4 MiB, spec §7.4);
 - `settings.py`, `install.py`, `deploy/site/mendari-site` and both settings tables:
   `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY` (for a rotation), `MENDARI_LOG_BATCH_MS`,
   `MENDARI_LOG_LAG_ALERT_S`, `MENDARI_LOG_ORIGIN`;
@@ -316,9 +317,29 @@ the published event; the last head; `MENDARI_REGISTRY_MAX_HEAD_AGE_S`, 6 hours b
 root `vercel.json` (the registry's hourly head, where the registry runs under `app.py`),
 `tests/pins/mendari-registry-4.json`.
 
+**Versions in another form, before the log opens** (spec §10.6). Releases 0.1.0 to 0.4.2 took a
+version whose digits are another script's (`\d`), up to 64 characters and so past 255 bytes of
+subject, and `recall` does not check the form of what it recalls. Before the log that harms
+nothing, and refusing the recall of such a version would leave it in use. In the log one such
+recall would stop every pull for good. So the migration to `mendari-registry/4` names every
+stored version in another form that is not deleted, and refuses while there is one: the
+operator deletes it (`mendari registry delete`; a deletion is listed as a recall, `/v1/yanks`).
+After it, `recall`, and every other write that chains an event about a version, refuses a
+subject in another form.
+
+**To settle before this phase: what was chained before the log opened.** Spec §10.6 takes the
+recalled set from `agent.yanked` **leaves** and the published event from an `agent.published`
+leaf. Versions published or recalled before the bridge have neither: as written, a pull of one
+published before has no receipt, and one recalled before is in no head's `recalls`. Nothing here
+says which is meant (the registry's whole chain made leaves at the opening, or a rule for what
+the bridge covers).
+
 **Tests:**
 
-- `tests/test_registry_log.py`: every registry write becomes a leaf; the namespace stream,
+- `tests/test_registry_log.py`: the migration refuses a stored version in another form, names it,
+  and passes once it is deleted; a recall, and every event about a version, of a subject in another
+  form is refused once the log is open, and chains nothing;
+  every registry write becomes a leaf; the namespace stream,
   each leaf's `org` the stream key of spec §4 (the namespace) for an `agent.published` event
   whose payload `org` is `null` and for one whose namespace is claimed (payload `org` the
   claiming organization's id), and each receipt of them verifies;

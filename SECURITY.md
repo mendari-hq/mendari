@@ -482,7 +482,8 @@ threat, its mitigation and the test that checks it. The CI job `security` runs:
 - `pip-audit` on the locked Python dependencies (pip-audit itself is locked in the `dev` group);
 - `npm audit` on the Hub website: its runtime dependencies at `high`, and all of them, dev tools
   included, at `critical` (a dev tool never reaches the site, and a high advisory in one with no
-  fixed version must not stop every change);
+  fixed version must not stop every change). The job `log-verifiers` runs it on the log's second
+  verifier (`verifiers/log`), which has dev tools alone, at `critical`;
 - an OWASP ZAP scan of the running API with sign-in on, where medium and high risks fail (the
   rate limits run in `log` mode there, so the scan is counted, not refused).
 

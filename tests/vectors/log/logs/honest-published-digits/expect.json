@@ -1,0 +1,14 @@
+{
+ "entry": {
+  "origin": "hub.example/mendari/registry-log",
+  "kind": "registry",
+  "from": 1,
+  "keys": [
+   "hub.example/mendari/registry-log+0edd8c6a+AW4P3epGRfCTDHb4xxOPaz59CeQSQEw/K0uGOC+mGpPa"
+  ]
+ },
+ "valid": true,
+ "leaves": 3,
+ "heads": 1,
+ "streams": 1
+}

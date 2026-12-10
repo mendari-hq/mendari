@@ -77,6 +77,7 @@ docker compose up --build                 # HAPI FHIR + engine + worker sandbox,
 MENDARI_SITE_E2E=1 uv run pytest tests/test_site_e2e.py -n0 -p no:cacheprovider
 docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/mendari-site /mnt/jobs.sh
 # The Hub (hub/, Next.js) against a seeded local registry, as CI's hub-site job: npm ci, lint, typecheck, build, test.
+# The log's second verifier (verifiers/log), as CI's log-verifiers job: npm ci, npm run typecheck, npm test, npm run test:browser.
 ```
 
 ## Rules of the codebase

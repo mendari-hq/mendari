@@ -455,6 +455,7 @@ src/mendari/
 tests/            the test suite (tests/fixtures/ holds synthetic fixtures only, the agents it decides with among them; tests/support/ makes them)
 docs/             guides, spec, operations, security, decision records (the documentation site)
 hub/              the Agent Hub website (Next.js), a front end to a registry
+verifiers/log/    a second verifier of the log (TypeScript), from its specification and vectors alone
 web/              the public page, mendari.co (static HTML and CSS)
 deploy/           the one-machine install (site/), on-premises, Kubernetes and Vercel templates, a status page's checks
 scripts/          checks and generators that CI runs

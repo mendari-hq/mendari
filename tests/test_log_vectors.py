@@ -9,6 +9,7 @@ one thing; and the trees, their proofs and their roots are those Go's `sumdb/tlo
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from typing import Any
@@ -36,43 +37,7 @@ def test_each_case_gives_its_output_or_its_error(name: str, case: dict[str, Any]
         return
     with pytest.raises(lf.LogRefused) as refused:
         FILES[name](case["input"])
-    assert refused.value.code == case["error"]
-    if "at" in case:
-        assert refused.value.at == case["at"]
-
-
-# The codes said of the head at its size, and those said of the leaf at its index; any other is
-# said of no place.
-OF_THE_HEAD = {"origin", "missing_signature", "signature", "time", "stale", "fork", "rolled_back"}
-OF_THE_HEAD |= {"recalls", "consistency"}
-OF_THE_LEAF = {"inclusion", "leaf", "event_hash", "answer", "artifact"}
-
-
-def place_of(name: str, case: dict[str, Any]) -> int | None:
-    """The index or the size a refusal is said at: the case's own, where it names one."""
-    given, code = case["input"], case["error"]
-    if "at" in case:
-        return int(case["at"])
-    if name in ("inclusion", "consistency"):
-        return int(given["index" if name == "inclusion" else "second"])
-    long_proof = code == "too_large" and len(given.get("receipt", "")) in range(1, 32 * 1024)
-    if code in OF_THE_LEAF or long_proof:
-        return int(json.loads(given["receipt"])["index"])
-    if code not in OF_THE_HEAD:
-        return None
-    note = given["note"] if "note" in given else json.loads(given["receipt"])["head"]
-    return int(note.split("\n")[1])
-
-
-@pytest.mark.parametrize("name", ["inclusion", "consistency", "note", "receipt", "registry"])
-def test_each_refusal_names_the_index_or_the_size_it_is_of(name: str) -> None:
-    refusals = [case for case in vector(name)["cases"] if "error" in case]
-    assert refusals
-    for case in refusals:
-        with pytest.raises(lf.LogRefused) as refused:
-            FILES[name](case["input"])
-        found = refused.value.code, refused.value.at
-        assert found == (case["error"], place_of(name, case)), case["name"]
+    assert (refused.value.code, refused.value.at) == (case["error"], case.get("at"))
 
 
 def codes_of_the_spec() -> set[str]:
@@ -113,6 +78,8 @@ def test_every_file_is_read_and_every_case_is_named_once() -> None:
         cases = vector(name)["cases"]
         names = [case["name"] for case in cases]
         assert names and len(names) == len(set(names)), name
+        # pytest finds no test by an id with a backslash in it, and mutmut asks for each by its id.
+        assert not [named for named in names if "\\" in named], name
         for case in cases:
             assert set(case) <= {"name", "from", "input", "output", "error", "at"}, case["name"]
             assert ("output" in case) != ("error" in case), case["name"]
@@ -132,6 +99,22 @@ def test_each_negative_case_names_the_valid_case_it_changes() -> None:
                 assert case["from"] in valid, (name, named)
             if "from" in case:
                 assert case["from"] in valid, (name, named)
+
+
+def test_the_evidence_of_every_fork_convinces_whoever_holds_the_trust_entry() -> None:
+    """Where the client had taken introductions, only with those kept beside the two heads."""
+    needed = 0
+    for name, case in CASES:
+        for step in steps_of(case):
+            if step["fork"] is None:
+                continue
+            entry = log_cases.entry_of(case["input"]["entry"])
+            evidence = log_cases.evidence_of(step["fork"])
+            assert log_cases.shows_two_histories(evidence, entry), (name, case["name"])
+            if evidence.held:
+                alone = dataclasses.replace(evidence, held=())
+                needed += not log_cases.shows_two_histories(alone, entry)
+    assert needed >= 6
 
 
 def test_the_proofs_made_are_the_proofs_of_the_vectors() -> None:
