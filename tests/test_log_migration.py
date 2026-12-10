@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: Apache-2.0
+"""`mendari-engine/5` (ADR-0039, points 3 and 12): the tables of the log, its origin, and its
+bridge, the chain's head as the migration reads it in the transaction that raises the mark.
+
+A store this tree made, with its events, is taken back to an older mark (`downgrade`) and migrated;
+the bridge names the chain's last event; nothing chained before it changes; the chain verifies, and
+a log signed from there is held by the specification's verifier. That 0.4.0 and 0.4.1, and every
+release before them, are refused once it has run is `tests/test_older_releases.py`'s (`-m older`).
+
+Every message is synthetic."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from mendari import AuditStore, Decision
+from mendari.cli import main
+from mendari.core.agent import Agent
+from mendari.core.audit import ENGINE_SCHEMA, LOG_ORIGIN
+from mendari.core.log.integrator import Integrator, Turn
+from mendari.errors import MendariError, NotMigrated
+from mendari.log_format import Bridge
+from tests.conftest import message
+from tests.support.log_tables import direct, leaves, trusted, verified
+from tests.support.released import catalog, contents, downgrade, mark_of
+
+KEY = bytes(range(32))
+TEXT = "Synthetic: a refill of the blood pressure tablets, please."
+
+
+def origin(target: str) -> str:
+    with direct(target) as db:
+        rows = db.all("SELECT value FROM settings WHERE name = ?", (LOG_ORIGIN,))
+    return str(rows[0][0])
+
+
+def chain(target: str) -> list[tuple[Any, ...]]:
+    """Each event as its hash is of it, with the hashes."""
+    columns = "seq, decision_id, event, payload, created_at, prev_hash, hash"
+    with direct(target) as db:
+        return db.all(f"SELECT {columns} FROM audit_events ORDER BY seq")
+
+
+def bridge(target: str) -> Bridge:
+    """The log's only leaf, as its migration left it."""
+    (only,) = leaves(target)
+    assert isinstance(only, Bridge)
+    return only
+
+
+@pytest.mark.parametrize("found", [1, 2, 3, 4])
+def test_a_chain_migrates_behind_its_bridge(
+    db_target: str, triage_agent: Agent, found: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with AuditStore(db_target) as store:
+        decide = Decision(triage_agent, store=store)
+        for _ in range(3):
+            decide(message(TEXT))
+    made = catalog(db_target)
+    downgrade(db_target, "engine", to=found)
+    before = chain(db_target)
+    assert main(["migrate", "--db", db_target]) == 0
+    assert f"migrated from /{found} to /5" in capsys.readouterr().out
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark == "mendari-engine/5"
+    assert catalog(db_target) == made
+    assert chain(db_target) == before
+    seq, _, _, _, time, _, head = before[-1]
+    assert bridge(db_target) == Bridge(origin(db_target), seq, time, head)
+
+    with AuditStore(db_target) as store:
+        verification = store.verify()
+        assert verification["ok"] is True and verification["head"] == head
+        Decision(triage_agent, store=store)(message(TEXT))
+        after = chain(db_target)
+        assert after[: len(before)] == before
+        assert Integrator(store, KEY).turn() == Turn(leaves=len(after) - len(before), signed=True)
+        assert store.verify()["ok"] is True
+    assert verified(db_target, KEY).leaves == len(after) - len(before) + 1
+
+
+def test_a_new_database_opens_its_log_on_an_empty_chain(db_target: str) -> None:
+    AuditStore(db_target).close()
+    assert bridge(db_target) == Bridge(origin(db_target), 0, "", "0" * 64)
+    rows = contents(db_target)
+    AuditStore(db_target).close()
+    assert contents(db_target) == rows
+
+
+def test_an_open_not_told_to_migrate_opens_no_log(db_target: str) -> None:
+    AuditStore(db_target).close()
+    downgrade(db_target, "engine", to=4)
+    schema, rows = catalog(db_target), contents(db_target)
+    with AuditStore(db_target) as store:
+        with pytest.raises(NotMigrated):
+            Integrator(store, KEY).turn()
+        assert store.verify()["ok"] is True  # what the older mark holds, with no log to check
+    with AuditStore(db_target, read_only=True) as store:
+        assert store.verify()["ok"] is True
+    assert (catalog(db_target), contents(db_target)) == (schema, rows)
+
+
+@pytest.mark.parametrize(
+    "public, given, said",
+    [
+        ("", "", "localhost/mendari/log"),
+        ("https://Decide.Example.org/", "", "decide.example.org/mendari/log"),
+        ("http://10.0.0.7:8443/base", "", "10.0.0.7:8443/mendari/log"),
+        ("https://decide.example.org", "example.org/clinic", "example.org/clinic"),
+    ],
+)
+def test_the_origin_is_fixed_when_the_log_is_opened(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, public: str, given: str, said: str
+) -> None:
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", public)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", given)
+    AuditStore(db_target).close()
+    assert origin(db_target) == said
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://moved.example.org")
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "moved.example.org/log")
+    with AuditStore(db_target, migrate=True) as store:
+        assert Integrator(store, KEY).turn().signed
+    assert origin(db_target) == said == trusted(db_target, KEY).origin
+    assert verified(db_target, KEY).leaves == 1
+
+
+@pytest.mark.parametrize("given", ["with space", "a+b", "mendari.example/log", "x" * 256, "é"])
+def test_an_origin_no_head_could_name_opens_nothing(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", given)
+    with pytest.raises(MendariError, match="MENDARI_LOG_ORIGIN"):
+        AuditStore(db_target)
+    monkeypatch.delenv("MENDARI_LOG_ORIGIN")
+    AuditStore(db_target).close()  # nothing was made: it is made now, whole
+    assert mark_of(db_target, "engine") == ENGINE_SCHEMA.mark
+
+
+def test_an_origin_is_kept_as_it_is_written(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is written with the schema, in the statement's own text: its quotes are its own."""
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "o'brien.example/a;b--%s/?")
+    AuditStore(db_target).close()
+    assert origin(db_target) == "o'brien.example/a;b--%s/?"
