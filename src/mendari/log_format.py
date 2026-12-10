@@ -970,7 +970,8 @@ def entry_in_force(
     entry: TrustEntry, introductions: Iterable[Introduction], size: int
 ) -> TrustEntry:
     """The entry that governs a head of `size`: `entry` with each accepted introduction whose
-    `from` is at most that applied."""
+    `from` is at most that applied. Where `entry` is later than the root, the introductions up to
+    its own `from` change nothing of it: `checked_keys` holds that they make it."""
     for introduction in introductions:
         if introduction.start <= size:
             entry = _entry_made(entry, introduction)
@@ -978,8 +979,9 @@ def entry_in_force(
 
 
 def checked_keys(data: bytes, entry: TrustEntry) -> LogKeys:
-    """A `mendari.log-keys/1` document whose root is the trust entry and whose introductions
-    each hold against the entry before it (10.4, step 1)."""
+    """A `mendari.log-keys/1` document whose introductions each hold against the entry before
+    it, and whose root is the trust entry, or one of whose introductions makes it where it is
+    later than the root (10.4, step 1)."""
     if len(data) > MAX_KEYS_BYTES:
         raise LogRefused(TOO_LARGE)
     document = _object(parsed(data), _KEYS_MEMBERS, _NONE_MORE)
@@ -994,10 +996,13 @@ def checked_keys(data: bytes, entry: TrustEntry) -> LogKeys:
     introductions = tuple([read_introduction(_text(note)) for note in notes])
     if (origin, kind) != (entry.origin, entry.kind):
         raise LogRefused(ORIGIN)
-    if root != entry:
+    if entry.start <= root.start and root != entry:
         raise LogRefused(KEYS)
+    made = [root]
     for introduction in introductions:
-        entry = introduced(entry, introduction)
+        made.append(introduced(made[-1], introduction))
+    if entry not in made:
+        raise LogRefused(KEYS)
     return LogKeys(origin, kind, root, introductions)
 
 

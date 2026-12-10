@@ -126,9 +126,8 @@ def test_the_trees_and_proofs_are_those_go_s_sumdb_gave() -> None:
     assert {sumdb["leaf_hash_rule"], *(vector(name)["leaf_hash_rule"] for name in files)} == {RULE}
     roots = {int(size): root for size, root in sumdb["roots"].items()}
     ours = {case["input"]["size"]: case["output"]["root"] for case in vector("tree")["cases"]}
-    both = set(ours) & set(roots)
-    assert {*range(1, 65), 255, 256, 257} <= both
-    assert {size: ours[size] for size in both} == {size: roots[size] for size in both}
+    assert len(ours) == 70
+    assert {size: roots[size] for size in ours} == ours  # every tree of the vectors
     compared = 0
     proofs = {(held["size"], held["index"]): held["path"] for held in sumdb["inclusion"]}
     for case in vector("inclusion")["cases"]:
@@ -138,7 +137,7 @@ def test_the_trees_and_proofs_are_those_go_s_sumdb_gave() -> None:
             place = (given["size"], given["index"])
             assert proofs.get(place, given["proof"]) == given["proof"], case["name"]
             compared += place in proofs
-    assert compared
+    assert compared == len(proofs) == 165  # every valid proof of the vectors, and no other
     compared = 0
     proofs = {(held["first"], held["second"]): held["path"] for held in sumdb["consistency"]}
     for case in vector("consistency")["cases"]:
@@ -147,7 +146,18 @@ def test_the_trees_and_proofs_are_those_go_s_sumdb_gave() -> None:
             place = (given["first"], given["second"])
             assert proofs.get(place, given["proof"]) == given["proof"], case["name"]
             compared += place in proofs
-    assert compared
+    assert compared == 137
+    leaves = log_cases.ruled(300)[0]
+    for held in sumdb["inclusion"]:
+        if held["size"] <= 300:
+            path = [bytes.fromhex(p) for p in held["path"]]
+            root = bytes.fromhex(roots[held["size"]])
+            lf.verify_inclusion(held["index"], held["size"], leaves[held["index"]], path, root)
+    for held in sumdb["consistency"]:  # with the two roots Go gave
+        first, second = held["first"], held["second"]
+        path = [bytes.fromhex(p) for p in held["path"]]
+        both = bytes.fromhex(roots[first]), bytes.fromhex(roots[second])
+        lf.verify_consistency(first, second, path, *both)
 
 
 def test_the_vectors_ml_dsa_65_signer_is_pyca_s() -> None:

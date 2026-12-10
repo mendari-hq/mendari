@@ -693,7 +693,9 @@ Given an export directory (§8.2) and the log's root trust entry, in this order:
    `origin` and `kind` are the entry's (`origin`); its `root` equals the entry, its keys in any
    order (`keys`); its introductions are in increasing `from` (`keys`) and each is valid against
    the entry in force before it (§7.4; `missing_signature`, `signature`), each introduction
-   checked whole before the next.
+   checked whole before the next. Where the verifier's entry has a greater `from` than `root`
+   (§7.4, a later entry), `root` need not equal it: the introductions are checked from `root`,
+   and then one of them MUST make the verifier's entry, its `from` and its keys (`keys`).
 2. **Heads.** `heads.jsonl` parses whole first: one line or more, each ended by `\n` and an
    object with the one member `note` (`malformed`). Then, in its order, each head `j`:
    1. verify it (§10.1);

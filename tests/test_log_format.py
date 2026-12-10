@@ -188,6 +188,7 @@ def test_every_subject_the_code_makes_is_within_a_leaf_s_cap() -> None:
     name, version = "n" * 63, "1.2.3-" + "r" * 58
     assert registry._NAME.match(name) and not registry._NAME.match(name + "n")
     assert registry._VERSION.match(version) and not registry._VERSION.match(version + "r")
+    assert not registry._VERSION.match("\u0661.2.3")  # a digit of two bytes is no version's
     subject = registry._version_subject(name, name, version)
     assert len(subject.encode()) == 192
     leaf = event(log="registry", org=name, subject=subject)
@@ -434,6 +435,29 @@ def test_a_verifier_that_holds_a_later_entry_refuses_what_is_before_it() -> None
         "missing_signature",
         4,
     )
+
+
+def test_a_later_entry_is_one_the_document_s_introductions_make() -> None:
+    first, second = introduction(NEW, 10, OLD, NEW), introduction(OTHER, 20, NEW, OTHER)
+    later = lf.trust_entry(ORIGIN, "engine", 10, [text_of(NEW)])
+    keys = lf.checked_keys(keys_of(first, second), later)
+    assert keys.root == ENTRY and [held.start for held in keys.introductions] == [10, 20]
+    held = [lf.entry_in_force(later, keys.introductions, size) for size in (10, 19, 20)]
+    assert held[:2] == [later, later]
+    assert held[2] == lf.trust_entry(ORIGIN, "engine", 20, [text_of(OTHER)])
+
+    def code(start: int, key: Ed25519PrivateKey, *listed: str, **changed: Any) -> str:
+        entry = lf.trust_entry(ORIGIN, "engine", start, [text_of(key)])
+        return refusal(lf.checked_keys, keys_of(*listed, **changed), entry)[0]
+
+    assert code(10, NEW) == "keys"  # a list that ends before the entry
+    assert code(10, OTHER, first, second) == code(11, NEW, first, second) == "keys"
+    unsigned = introduction(OTHER, 20, OLD, OTHER)
+    assert code(10, NEW, first, unsigned) == "missing_signature"
+    assert code(10, OTHER, introduction(NEW, 10, NEW)) == "missing_signature"  # its check first
+    root = {"from": 10, "keys": [text_of(OLD)]}  # no later than the root: they are compared first
+    assert code(10, NEW, introduction(NEW, 11, NEW), root=root) == "keys"
+    assert code(9, NEW, introduction(NEW, 11, NEW), root=root) == "keys"
 
 
 def test_an_introduction_needs_the_entry_before_it_and_the_new_key() -> None:

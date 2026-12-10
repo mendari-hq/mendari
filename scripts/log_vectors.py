@@ -655,6 +655,14 @@ def keys_cases() -> Cases:
     cases.gives(after, with_head(head(1000, NEW), successor), accepted(1000))
     held = "a head at a later entry's from"
     cases.gives(held, with_head(head(1000, NEW), None, later), accepted(1000))
+    onward = log_keys(ENTRY, to_new, introduction(ORIGIN, 2000, OTHER, T0, NEW, OTHER))
+    held_list = "a later entry, the document's root before it"
+    cases.gives(held_list, at(1999, onward, later), {"entry": later})
+    cases.gives(
+        "a later entry, an introduction past it applied",
+        at(2000, onward, later),
+        {"entry": entry(ORIGIN, OTHER, start=2000)},
+    )
 
     def root_note(*signers: Key, kind: str = "registry") -> Case:
         text = f"mendari.log-root/1\n{HUB}\nkind {kind}\n{OLD.text(HUB)}\ntime {T0}\n"
@@ -716,6 +724,11 @@ def keys_cases() -> Cases:
     )
     below = with_head(head(999, NEW), None, later)
     cases.refuses("a head below a held entry's from", held, below, missing)
+    for name, unmade in (
+        ("a later entry of a key no introduction makes", entry(ORIGIN, THIEF, start=1000)),
+        ("a later entry from a size no introduction is", entry(ORIGIN, NEW, start=999)),
+    ):
+        cases.refuses(name, held_list, at(1999, onward, unmade), "keys")
     three = log_keys(entry(ORIGIN, OLD, COMPANION, OTHER))
     cases.refuses("three keys in an entry", "one key", at(1, three), "too_large")
     many = [introduction(ORIGIN, 2 + n, NEW, T0, OLD, NEW) for n in range(17)]
@@ -1183,16 +1196,16 @@ class Story:
         self.states.append(state)
         return self
 
-    def given(self) -> Case:
-        return {"entry": ENTRY, "steps": self.steps}
+    def given(self, trusted: Case) -> Case:
+        return {"entry": trusted, "steps": self.steps}
 
 
 def client_cases() -> Cases:
     cases = Cases("client")
     t, m = T0, MINUTE
 
-    def gives(name: str, story: Story, from_: str | None = None) -> None:
-        cases.gives(name, story.given(), {"after": story.states})
+    def gives(name: str, story: Story, from_: str | None = None, trusted: Case = ENTRY) -> None:
+        cases.gives(name, story.given(trusted), {"after": story.states})
         if from_ is not None:
             held = cases.held.pop()
             cases.held.append({"name": name, "from": from_, **held})
@@ -1252,6 +1265,21 @@ def client_cases() -> Cases:
             keys=with_new,
             clock=t + 3 * m,
         ),
+    )
+    waiting = [(200, t + m)]
+    gives(
+        "a trust entry later than the export's root",
+        Story()
+        .engine(200, t + m, after((200, t + m), waiting), by=NEW)
+        .export(200, t + m, after((200, t + m), [], [150, 300]), kept=200, by=NEW, keys=with_both)
+        .engine(
+            300,
+            t + 2 * m,
+            after((300, t + 2 * m), [(300, t + 2 * m)], [150, 300]),
+            kept=200,
+            by=OTHER,
+        ),
+        trusted=entry(ORIGIN, NEW, start=150),
     )
     gives(
         "an exported head by a key only the export introduces",
