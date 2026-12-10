@@ -482,6 +482,7 @@ CONSTANTS: dict[str, Any] = {
     },
     "mendari.log_format.BRIDGE_LABEL": "mendari.log-bridge/1",
     "mendari.log_format.KEY_LEAF_LABEL": "mendari.log-key-leaf/1",
+    "mendari.log_format.ENTRY_LABEL": "mendari.log-entry/1",
     "mendari.log_format.KEYS_FORMAT": "mendari.log-keys/1",
     "mendari.log_format.INTRODUCTION_FORMAT": "mendari.log-key/1",
     "mendari.log_format.ROOT_FORMAT": "mendari.log-root/1",
@@ -749,6 +750,7 @@ DATACLASSES: dict[str, dict[str, Any]] = {
         "fields": {
             "origin": REQUIRED,
             "start": REQUIRED,
+            "after": REQUIRED,
             "key": REQUIRED,
             "time": REQUIRED,
             "text": REQUIRED,
@@ -1366,6 +1368,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "class Introduction",
         "origin: str",
         "start: int",
+        "after: bytes",
         "key: VerifierKey",
         "time: int",
         "text: str",

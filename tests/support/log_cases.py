@@ -331,6 +331,8 @@ def pulled(client: lf.Client, given: dict[str, Any]) -> lf.Outcome:
         digest=given["digest"],
         log_keys=given["log_keys"].encode() if "log_keys" in given else None,
     )
+    if "max_age" not in given:
+        return lf.verify_pull(client, pull, given["clock"])
     return lf.verify_pull(client, pull, given["clock"], max_age=given["max_age"])
 
 
@@ -350,7 +352,7 @@ def pulls(given: dict[str, Any]) -> Any:
     held = lf.Client(entry_of(given["entry"]))
     shown = []
     for step in given["steps"]:
-        outcome = pulled(held, step)
+        outcome = after(held, step) if "source" in step else pulled(held, step)
         held = outcome.client
         shown.append(outcome_shown(outcome))
     return {"after": shown}

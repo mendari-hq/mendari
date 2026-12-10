@@ -58,14 +58,20 @@ def note_of(
     )
 
 
+def since(start: int, *keys: Ed25519PrivateKey | MLDSA65PrivateKey) -> lf.TrustEntry:
+    """The entry of `keys` from `start` on."""
+    return lf.trust_entry(ORIGIN, "engine", start, [text_of(key) for key in keys])
+
+
 def introduction(
     new: Ed25519PrivateKey | MLDSA65PrivateKey,
     start: int,
     *by: Ed25519PrivateKey | MLDSA65PrivateKey,
-    origin: str = ORIGIN,
+    after: lf.TrustEntry = ENTRY,
 ) -> str:
-    text = lf.introduction_text(origin, start, lf.public_of(origin, new), NOW)
-    return lf.signed(text, origin, list(by))
+    """The introduction of `new`, made against the entry `after` and signed `by` those keys."""
+    text = lf.introduction_text(after, start, lf.public_of(after.origin, new), NOW)
+    return lf.signed(text, after.origin, list(by))
 
 
 def keys_of(*introductions: str, **changed: Any) -> bytes:
@@ -482,7 +488,7 @@ def test_a_whole_number_is_held_at_its_bound() -> None:
 
 def test_the_entry_in_force_is_each_introduction_s_from_its_size() -> None:
     added = introduction(COMPANION, 10, OLD, COMPANION)
-    replaced = introduction(NEW, 20, OLD, COMPANION, NEW)
+    replaced = introduction(NEW, 20, OLD, COMPANION, NEW, after=since(10, OLD, COMPANION))
     keys = lf.checked_keys(keys_of(added, replaced), ENTRY)
     assert (keys.origin, keys.kind, keys.root) == (ORIGIN, "engine", ENTRY)
 
@@ -493,6 +499,17 @@ def test_the_entry_in_force_is_each_introduction_s_from_its_size() -> None:
     assert held(1) == held(9) == (1, [text_of(OLD)])
     assert held(10) == held(19) == (10, [text_of(OLD), text_of(COMPANION)])
     assert held(20) == held(10**9) == (20, [text_of(NEW), text_of(COMPANION)])
+    assert refusal(lf.entry_in_force, ENTRY, keys.introductions, 0) == ("missing_signature", 0)
+
+
+def test_a_later_entry_is_in_force_at_no_size_before_its_own() -> None:
+    first = introduction(NEW, 10, OLD, NEW)
+    second = introduction(OTHER, 20, NEW, OTHER, after=since(10, NEW))
+    for listed in (first, second), (first,), ():
+        read = [lf.read_introduction(note) for note in listed]
+        assert lf.entry_in_force(since(10, NEW), read, 10) == since(10, NEW)
+        refused = refusal(lf.entry_in_force, since(10, NEW), read, 9)
+        assert refused == ("missing_signature", 9)
 
 
 def test_a_verifier_that_holds_a_later_entry_refuses_what_is_before_it() -> None:
@@ -505,8 +522,9 @@ def test_a_verifier_that_holds_a_later_entry_refuses_what_is_before_it() -> None
 
 
 def test_a_later_entry_is_one_the_document_s_introductions_make() -> None:
-    first, second = introduction(NEW, 10, OLD, NEW), introduction(OTHER, 20, NEW, OTHER)
-    later = lf.trust_entry(ORIGIN, "engine", 10, [text_of(NEW)])
+    later = since(10, NEW)
+    first = introduction(NEW, 10, OLD, NEW)
+    second = introduction(OTHER, 20, NEW, OTHER, after=later)
     keys = lf.checked_keys(keys_of(first, second), later)
     assert keys.root == ENTRY and [held.start for held in keys.introductions] == [10, 20]
     held = [lf.entry_in_force(later, keys.introductions, size) for size in (10, 19, 20)]
@@ -519,34 +537,70 @@ def test_a_later_entry_is_one_the_document_s_introductions_make() -> None:
 
     assert code(10, NEW) == "keys"  # a list that ends before the entry
     assert code(10, OTHER, first, second) == code(11, NEW, first, second) == "keys"
-    unsigned = introduction(OTHER, 20, OLD, OTHER)
+    unsigned = introduction(OTHER, 20, OLD, OTHER, after=later)
     assert code(10, NEW, first, unsigned) == "missing_signature"
     assert code(10, OTHER, introduction(NEW, 10, NEW)) == "missing_signature"  # its check first
     root = {"from": 10, "keys": [text_of(OLD)]}  # no later than the root: they are compared first
-    assert code(10, NEW, introduction(NEW, 11, NEW), root=root) == "keys"
-    assert code(9, NEW, introduction(NEW, 11, NEW), root=root) == "keys"
+    unsigned = introduction(NEW, 11, NEW, after=since(10, OLD))
+    assert code(10, NEW, unsigned, root=root) == code(9, NEW, unsigned, root=root) == "keys"
 
 
 def test_an_introduction_needs_the_entry_before_it_and_the_new_key() -> None:
     def code(*listed: str) -> str:
         return refusal(lf.checked_keys, keys_of(*listed), ENTRY)[0]
 
-    good = introduction(NEW, 10, OLD, NEW)
+    good, made = introduction(NEW, 10, OLD, NEW), since(10, NEW)
     assert code(introduction(NEW, 10, OLD)) == "missing_signature"
     assert code(introduction(NEW, 10, NEW)) == "missing_signature"
     assert code(forged(introduction(NEW, 10, OLD), NEW, 64)) == "signature"
     assert code(forged(introduction(NEW, 10, NEW), OLD, 64)) == "signature"
-    assert code(good, introduction(OTHER, 10, NEW, OTHER)) == "keys"
-    assert code(good, introduction(OTHER, 9, OLD, OTHER)) == "keys"
-    assert code(good, introduction(OTHER, 11, OLD, OTHER)) == "missing_signature"
+    assert code(good, introduction(OTHER, 10, NEW, OTHER, after=made)) == "keys"
+    assert code(good, introduction(OTHER, 9, OLD, OTHER, after=made)) == "keys"
+    assert code(good, introduction(OTHER, 11, OLD, OTHER, after=made)) == "missing_signature"
     assert code(introduction(NEW, 1, OLD, NEW)) == "keys"  # no later than the root
-    assert code(introduction(NEW, 10, OLD, NEW, origin="other.example/log")) == "origin"
+    name = "other.example/log"
+    elsewhere = lf.trust_entry(name, "engine", 1, [text_of(OLD, name)])
+    assert code(introduction(NEW, 10, OLD, NEW, after=elsewhere)) == "origin"
     in_turn = (introduction(NEW, 10, OLD), introduction(OTHER, 9, OLD, OTHER))
     assert code(*in_turn) == "missing_signature"  # each in turn: the first one's fault first
 
 
+def test_the_hash_of_an_entry_is_of_all_it_holds_and_of_nothing_else() -> None:
+    def framed(text: str) -> bytes:
+        return len(text.encode()).to_bytes(4, "big") + text.encode()
+
+    last = 2**63 - 1
+    for entry, start, keys in (
+        (ENTRY, 1, [text_of(OLD)]),
+        (BOTH, 1, [text_of(OLD), text_of(COMPANION)]),
+        (since(last, COMPANION, OLD), last, [text_of(OLD), text_of(COMPANION)]),
+    ):
+        said = framed("mendari.log-entry/1") + framed(ORIGIN) + framed("engine")
+        said += start.to_bytes(8, "big") + len(keys).to_bytes(4, "big")
+        said += b"".join(framed(key) for key in keys)
+        assert lf.entry_hash(entry) == hashlib.sha256(said).digest()
+
+
+def test_an_introduction_holds_only_after_the_entry_it_was_made_against() -> None:
+    """Its origin is compared before that, and who signed it after."""
+    against = [since(2, OLD), since(1, NEW), BOTH, dataclasses.replace(ENTRY, kind="registry")]
+    for entry in against:
+        for by in ((OLD, NEW), (NEW,), (OTHER,)):
+            made = lf.read_introduction(introduction(NEW, 10, *by, after=entry))
+            assert made.after == lf.entry_hash(entry) != lf.entry_hash(ENTRY)
+            assert refusal(lf.introduced, ENTRY, made) == ("keys", None)
+    name = "other.example/log"
+    elsewhere = lf.trust_entry(name, "engine", 1, [text_of(OLD, name)])
+    made = lf.read_introduction(introduction(NEW, 10, OTHER, after=elsewhere))
+    assert refusal(lf.introduced, ENTRY, made) == ("origin", None)
+    good = lf.read_introduction(introduction(NEW, 10, OLD, NEW))
+    assert lf.introduced(ENTRY, good) == since(10, NEW)
+
+
 def test_an_introduction_s_text_in_another_form_is_malformed() -> None:
     text = lf.read_note(introduction(NEW, 10, OLD, NEW)).text
+    made = base64.b64encode(lf.entry_hash(ENTRY)).decode()
+    assert text.split("\n")[2:4] == ["from 10", f"after {made}"]
     assert lf.read_introduction(introduction(NEW, 10, OLD, NEW)).time == NOW
     at_the_epoch = lf.signed(text.replace(f"time {NOW}", "time 0"), ORIGIN, [OLD, NEW])
     assert lf.read_introduction(at_the_epoch).time == 0
@@ -556,7 +610,9 @@ def test_an_introduction_s_text_in_another_form_is_malformed() -> None:
         text.replace("from 10", "from 010"), text.replace("from 10", "to 10"),
         text.replace("time ", "at "), text + "more\n", text.replace(f"time {NOW}\n", ""),
         text.replace(text_of(NEW), "key"), text.replace(f"\n{ORIGIN}\n", "\na b\n"), elsewhere,
-        text.replace("from 10", "10"), text.replace("time ", ""),
+        text.replace("from 10", "10"), text.replace("time ", ""), text.replace("after ", ""),
+        text.replace("after ", "after  "), text.replace("=\n", "\n", 1),
+        text.replace("after ", "after AAAA"), text.replace(f"after {made}\n", ""),
         text.replace("log-key/1", "log-key/2").replace(f"\n{ORIGIN}\n", f"\n{'o' * 256}\n"),
     ):  # fmt: skip
         note = lf.signed(changed, ORIGIN, [OLD, NEW])
@@ -586,11 +642,11 @@ def test_a_key_document_is_held_to_its_members_and_its_caps() -> None:
     assert code(keys_of(), elsewhere) == "origin"
     three = [text_of(OLD), text_of(NEW), text_of(OTHER)]
     assert code(keys_of(root={"from": 1, "keys": three})) == "too_large"
-    sixteen, signer = [], OLD
+    sixteen, signer, held = [], OLD, ENTRY
     for n in range(17):
         new = Ed25519PrivateKey.from_private_bytes(bytes([10 + n]) * 32)
-        sixteen.append(introduction(new, 10 + n, signer, new))
-        signer = new
+        sixteen.append(introduction(new, 10 + n, signer, new, after=held))
+        signer, held = new, since(10 + n, new)
     assert len(lf.checked_keys(keys_of(*sixteen[:16]), ENTRY).introductions) == 16
     assert code(keys_of(*sixteen)) == "too_large"
     padded = keys_of(good)
@@ -854,7 +910,7 @@ def test_what_is_signed_after_a_rotation_is_checked_with_the_introductions() -> 
     assert lf.verify_stream(head, ENTRY, "default", served, introductions=taken) == 3
     refused = refusal(lf.verify_stream, head, ENTRY, "default", served)
     assert refused == ("missing_signature", 4)
-    listed = keys_of(note, kind="registry")
+    listed = keys_of(introduction(NEW, 2, OLD, NEW, after=REGISTRY), kind="registry")
     code, client = pulled(5, lf.Client(REGISTRY), by=NEW, log_keys=listed)
     assert code is None and client.head is not None
     assert pulled(5, lf.Client(REGISTRY), by=NEW)[0] == "missing_signature"
@@ -999,7 +1055,8 @@ def test_two_lists_of_introductions_that_disagree_are_kept_as_evidence() -> None
 
 def test_an_introduction_held_keeps_its_form_and_what_is_past_the_list_is_added() -> None:
     """Anyone can add a line to a note: what was signed is compared, and nothing held changes."""
-    one, two = introduction(NEW, 25, OLD, NEW), introduction(OTHER, 30, NEW, OTHER)
+    one = introduction(NEW, 25, OLD, NEW)
+    two = introduction(OTHER, 30, NEW, OTHER, after=since(25, NEW))
     lined = one + "\N{EM DASH} anyone AAAAAAA=\n"
     note = tree_note(HONEST, 20)
     held = lf.client_head(lf.Client(ENTRY), note, NOW, log_keys=keys_of(one)).client
@@ -1010,9 +1067,9 @@ def test_an_introduction_held_keeps_its_form_and_what_is_past_the_list_is_added(
 
 
 def test_a_client_of_a_later_entry_holds_and_shows_only_what_is_past_it() -> None:
-    one, two = introduction(NEW, 5, OLD, NEW), introduction(OTHER, 30, NEW, OTHER)
-    rogue = introduction(COMPANION, 25, NEW, COMPANION)
-    later = lf.trust_entry(ORIGIN, "engine", 5, [text_of(NEW)])
+    later, one = since(5, NEW), introduction(NEW, 5, OLD, NEW)
+    two = introduction(OTHER, 30, NEW, OTHER, after=later)
+    rogue = introduction(COMPANION, 25, NEW, COMPANION, after=later)
     note = lf.signed(lf.read_note(tree_note(HONEST, 20)).text, ORIGIN, [NEW])
     held = lf.client_head(lf.Client(later), note, NOW, log_keys=keys_of(one, two)).client
     assert [i.note for i in held.introductions] == [two]
@@ -1240,10 +1297,10 @@ def history(parts: int, *turns: tuple[int, Ed25519PrivateKey]) -> History:
     """The leaves are one history's up to `parts`, and this one's own from it."""
     entries = [bytes([n, n >= parts]) for n in range(40)]
     entries[1] = DECIDED
-    made, by = [], OLD
+    made, by, held = [], OLD, ENTRY
     for start, key in turns:
-        made.append((start, introduction(key, start, by, key), key))
-        by = key
+        made.append((start, introduction(key, start, by, key, after=held), key))
+        by, held = key, since(start, key)
     return History(lf.tree_levels([lf.leaf_hash(entry) for entry in entries]), tuple(made))
 
 
@@ -1482,16 +1539,12 @@ def test_a_registry_behind_the_kept_head_is_refused_every_time() -> None:
     assert pulled(5, client)[0] is None
 
 
-def test_a_pulled_version_is_what_follows_the_last_at_sign() -> None:
-    assert pulled(5, lf.Client(REGISTRY), agent="acme/a@b")[0] is None
-
-
 def test_a_pull_takes_the_registry_s_keys_and_refuses_after_a_fork() -> None:
-    listed = keys_of(introduction(NEW, 30, OLD, NEW), kind="registry")
+    listed = keys_of(introduction(NEW, 30, OLD, NEW, after=REGISTRY), kind="registry")
     code, client = pulled(5, lf.Client(REGISTRY), log_keys=listed)
     assert code is None and len(client.introductions) == 1
     assert pulled(5, client, log_keys=b"")[0] == "malformed"
-    other = keys_of(introduction(OTHER, 30, OLD, OTHER), kind="registry")
+    other = keys_of(introduction(OTHER, 30, OLD, OTHER, after=REGISTRY), kind="registry")
     code, client = pulled(5, client, log_keys=other)
     assert code == "fork" and pulled(5, client) == ("fork", client)
 
@@ -1507,6 +1560,26 @@ def test_a_maximum_age_past_its_bounds_is_the_caller_s_mistake() -> None:
             ValueError, match=r"^a maximum head age is from 300,000 to 21,600,000 ms$"
         ):
             lf.verify_pull(forked, pull, NOW, max_age=age)
+
+
+def test_a_pull_of_no_version_or_by_an_engine_s_entry_is_the_caller_s_mistake() -> None:
+    """As a maximum age is: no code, and before anything else, a fork held included."""
+    evidence = lf.ForkEvidence(("a", "b"))
+    good = lf.Pull("a/b@1.0.0", "", (), b"", b"", b"", "", log_keys=b"{")
+    for client in (lf.Client(REGISTRY), lf.Client(REGISTRY, evidence=evidence)):
+        code = "malformed" if client.evidence is None else "fork"
+        assert lf.verify_pull(client, good, NOW) == lf.Outcome(client, code)
+        for version in ("", "a/b", "a/b@1.0", "a@1.0.0", "a/b@c@1.0.0", "a/b@1.0.0\n", "A/b@1.0.0"):
+            pull = dataclasses.replace(good, version=version)
+            with pytest.raises(
+                ValueError, match=r"^a version to pull is <namespace>/<name>@<version>$"
+            ):
+                lf.verify_pull(client, pull, NOW)
+    for client in (lf.Client(ENTRY), lf.Client(ENTRY, evidence=evidence)):
+        with pytest.raises(
+            ValueError, match=r"^a pull is checked against the trust entry of a registry's log$"
+        ):
+            lf.verify_pull(client, good, NOW)
 
 
 def test_a_head_that_adds_no_recall_costs_no_sort(monkeypatch: pytest.MonkeyPatch) -> None:

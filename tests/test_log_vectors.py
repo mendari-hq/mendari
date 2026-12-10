@@ -78,6 +78,8 @@ def test_every_file_is_read_and_every_case_is_named_once() -> None:
         cases = vector(name)["cases"]
         names = [case["name"] for case in cases]
         assert names and len(names) == len(set(names)), name
+        # pytest finds no test by an id with a backslash in it, and mutmut asks for each by its id.
+        assert not [named for named in names if "\\" in named], name
         for case in cases:
             assert set(case) <= {"name", "from", "input", "output", "error", "at"}, case["name"]
             assert ("output" in case) != ("error" in case), case["name"]

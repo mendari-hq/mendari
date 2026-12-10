@@ -21,6 +21,7 @@ HONEST = {
     "honest-skew", "honest-rotation-pending", "honest-clock-jump", "honest-two-keys",
     "honest-held", "honest-registry", "honest-bridge-edge", "honest-recalls",
     "honest-heads-line", "honest-published-digits", "honest-engine-yanked",
+    "honest-companion", "honest-key-back", "honest-later-entry",
 }  # fmt: skip
 TAMPERED = {
     "rewrite", "rewrite-unsigned", "cut", "cut-earlier", "fork", "reorder", "reorder-fresh",
@@ -41,6 +42,10 @@ TAMPERED = {
     "org-skip-own", "org-skip-own-first", "org-skip-registry", "rotation-leaf-line-more",
     "rotation-keys-line-more", "rotation-no-leaves", "heads-missing", "checkpoint-missing",
     "bundle-length-past-end", "recall-other-digits", "recall-no-version", "recall-twice",
+    # The key document altered by someone with no key (§7.4, `after`).
+    "companion-first-out", "companion-middle-out", "companion-two-out", "companion-turned",
+    "companion-last-out", "key-back-first-out", "key-back-middle-out", "key-back-two-out",
+    "key-back-turned", "key-back-last-out", "later-entry-early-head",
     # Two faults, of which the order of §10.4 names one.
     "keys-before-heads", "heads-parsed-first", "cut-wrong-key", "fork-earlier",
     "heads-before-checkpoint", "checkpoint-before-tiles", "tiles-before-fork",

@@ -30,6 +30,10 @@
 {"name": "a space for the T", "from": "a day's last millisecond", "input": {"time": "1970-01-01 23:59:59.999+00:00"}, "error": "time"},
 {"name": "a digit that is not ASCII", "from": "the epoch", "input": {"time": "197\u0660-01-01T00:00:00.000+00:00"}, "error": "time"},
 {"name": "a final newline", "from": "the epoch", "input": {"time": "1970-01-01T00:00:00.000+00:00\n"}, "error": "time"},
+{"name": "a letter before the year", "from": "the epoch", "input": {"time": "x1970-01-01T00:00:00.000+00:00"}, "error": "time"},
+{"name": "a digit before the year", "from": "the epoch", "input": {"time": "11970-01-01T00:00:00.000+00:00"}, "error": "time"},
+{"name": "a space before the year", "from": "the epoch", "input": {"time": " 1970-01-01T00:00:00.000+00:00"}, "error": "time"},
+{"name": "a space after the offset", "from": "the epoch", "input": {"time": "1970-01-01T00:00:00.000+00:00 "}, "error": "time"},
 {"name": "the empty text", "from": "the epoch", "input": {"time": ""}, "error": "time"},
 {"name": "the year 0000", "from": "the first year", "input": {"time": "0000-12-31T23:59:59.999+00:00"}, "error": "time"}
 ]}

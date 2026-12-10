@@ -70,6 +70,7 @@ REGISTRY_LOG = "registry"
 EVENT_LABELS = {ENGINE_LOG: "mendari.log-leaf/1", REGISTRY_LOG: "mendari.registry-log-leaf/1"}
 BRIDGE_LABEL = "mendari.log-bridge/1"
 KEY_LEAF_LABEL = "mendari.log-key-leaf/1"
+ENTRY_LABEL = "mendari.log-entry/1"  # of a trust entry's hash (7.4)
 
 KEYS_FORMAT = "mendari.log-keys/1"
 INTRODUCTION_FORMAT = "mendari.log-key/1"
@@ -963,11 +964,12 @@ class TrustEntry:
 
 @dataclass(frozen=True)
 class Introduction:
-    """A new key of an origin, from a tree size on, and the note that introduces it: its text,
-    which is what was signed, and the whole of it."""
+    """A new key of an origin, from a tree size on, the hash of the trust entry it was made against,
+    and the note that introduces it: its text, which is what was signed, and the whole of it."""
 
     origin: str
     start: int
+    after: bytes
     key: VerifierKey
     time: int
     text: str
@@ -1008,19 +1010,31 @@ def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> Trus
     return TrustEntry(origin, kind, start, held)
 
 
-def introduction_text(origin: str, start: int, key: VerifierKey, time: int) -> str:
-    return f"{INTRODUCTION_FORMAT}\n{origin}\nfrom {start}\n{key_text(key)}\ntime {time}\n"
+def entry_hash(entry: TrustEntry) -> bytes:
+    """The hash of a trust entry, by which an introduction says which one it was made against."""
+    named = [ENTRY_LABEL, entry.origin, entry.kind]
+    said = b"".join([_framed(text.encode()) for text in named])
+    counted = entry.start.to_bytes(8) + len(entry.keys).to_bytes(4)
+    keys = b"".join([_framed(key_text(key).encode()) for key in entry.keys])
+    return hashlib.sha256(said + counted + keys).digest()
+
+
+def introduction_text(entry: TrustEntry, start: int, key: VerifierKey, time: int) -> str:
+    """What the introduction of `key` from `start` on says, made against `entry`."""
+    made = f"{INTRODUCTION_FORMAT}\n{entry.origin}\nfrom {start}\nafter {_b64(entry_hash(entry))}\n"
+    return f"{made}{key_text(key)}\ntime {time}\n"
 
 
 def read_introduction(note: str) -> Introduction:
     """What an introduction's note says; its signatures are `introduced`'s to check."""
     text = read_note(note).text
-    lines = _lines(text, 5)
+    lines = _lines(text, 6)
     if lines[0] != INTRODUCTION_FORMAT:
         raise LogRefused(MALFORMED)
     origin, start = _checked_origin(lines[1]), _whole(_named(lines[2], "from"), 1)
-    key, time = _key_of(origin, lines[3]), _whole(_named(lines[4], "time"), 0)
-    return Introduction(origin, start, key, time, text, note)
+    after = _hash(_named(lines[3], "after"))
+    key, time = _key_of(origin, lines[4]), _whole(_named(lines[5], "time"), 0)
+    return Introduction(origin, start, after, key, time, text, note)
 
 
 def _entry_made(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
@@ -1032,11 +1046,15 @@ def _entry_made(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
 
 def introduced(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
     """The entry an introduction makes of the one in force before it, where it is valid: later
-    than it (`keys`), of its origin, signed by every key of it and by the new key."""
+    than it (`keys`), of its origin, made against it (`keys`), signed by every key of it and by the
+    new key. So of one signer's introductions only the first ones, all of them and in their order,
+    hold from its root: a list with one left out is refused, and shows no fork."""
     if introduction.start <= entry.start:
         raise LogRefused(KEYS)
     if introduction.origin != entry.origin:
         raise LogRefused(ORIGIN)
+    if introduction.after != entry_hash(entry):
+        raise LogRefused(KEYS)
     note = read_note(introduction.note)
     _check_signed(note, entry.keys, None)
     _check_signed(note, (introduction.key,), None)
@@ -1047,8 +1065,11 @@ def entry_in_force(
     entry: TrustEntry, introductions: Iterable[Introduction], size: int
 ) -> TrustEntry:
     """The entry that governs a head of `size`: `entry` with each accepted introduction whose
-    `from` is at most that applied. Where `entry` is later than the root, the introductions up to
-    its own `from` change nothing of it: `checked_keys` holds that they make it."""
+    `from` is at most that applied. Below its own `from` no entry is held (`missing_signature`, at
+    the size). Where `entry` is later than the root, the introductions up to its own `from` change
+    nothing of it: `checked_keys` holds that they make it."""
+    if size < entry.start:
+        raise LogRefused(MISSING_SIGNATURE, size)
     for introduction in introductions:
         if introduction.start <= size:
             entry = _entry_made(entry, introduction)
@@ -1113,8 +1134,6 @@ def verify_head(note: str, entry: TrustEntry, introductions: Sequence[Introducti
     head = read_head(held.text, entry.kind)
     if head.origin != entry.origin:
         raise LogRefused(ORIGIN, head.size)
-    if head.size < entry.start:
-        raise LogRefused(MISSING_SIGNATURE, head.size)
     _check_signed(held, entry_in_force(entry, introductions, head.size).keys, head.size)
     return head
 
@@ -1961,7 +1980,7 @@ def _check_published(client: Client, pull: Pull) -> None:
     if receipt.note != pull.note:
         raise LogRefused(INCLUSION, receipt.index)
     proved = _proved(receipt, client.entry, client.introductions, None, None)
-    agent, _, version = pull.version.rpartition("@")
+    agent, version = pull.version.split("@")
     named = {
         "agent": agent,
         "version": version,
@@ -1980,10 +1999,15 @@ def verify_pull(
 ) -> Outcome:
     """The client after a pull, and the code of why the version is refused. A registry whose
     newest head is smaller than the one kept is refused every time (`rolled_back`): its list
-    could leave out a recall the client's head covers. A `max_age` past the page's bounds is the
-    caller's mistake, not the registry's: `ValueError`."""
+    could leave out a recall the client's head covers. A `max_age` past the page's bounds, a version
+    in no form of one and a trust entry of an engine's log are the caller's mistakes, not the
+    registry's: `ValueError`, before anything else, evidence held included."""
     if not MIN_HEAD_AGE_MS <= max_age <= MAX_HEAD_AGE_MS:
         raise ValueError("a maximum head age is from 300,000 to 21,600,000 ms")
+    if _VERSION.match(pull.version) is None:
+        raise ValueError("a version to pull is <namespace>/<name>@<version>")
+    if client.entry.kind != REGISTRY_LOG:
+        raise ValueError("a pull is checked against the trust entry of a registry's log")
     prepared = _prepared(client, pull.log_keys)
     if prepared.code is not None:
         return prepared

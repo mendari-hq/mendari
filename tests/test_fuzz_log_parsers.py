@@ -64,7 +64,7 @@ def head(leaf: bytes, recalls: bytes | None = None) -> str:
 
 HEAD = head(LEAF)
 INTRODUCTION = log_format.signed(
-    log_format.introduction_text(ORIGIN, 3, NEXT_KEY, CLOCK), ORIGIN, [SIGNER, NEXT]
+    log_format.introduction_text(ENTRY, 3, NEXT_KEY, CLOCK), ORIGIN, [SIGNER, NEXT]
 )
 KEYS = {
     "format": "mendari.log-keys/1",
@@ -136,9 +136,9 @@ def near(whole: str) -> st.SearchStrategy[str]:
 
 
 NOTE_PIECES = (
-    ORIGIN, "\n", "\n\n", "— ", "-", "+", " ", "time ", "from ", "kind registry", "recalls ", "0",
-    "1", "18446744073709551616", "mendari.log-key/1", "mendari.log-root/1", "AAAA", "=", "\r",
-    "\x00", "A" * 43 + "=", log_format.key_text(KEY), LONE,
+    ORIGIN, "\n", "\n\n", "— ", "-", "+", " ", "time ", "from ", "after ", "kind registry",
+    "recalls ", "0", "1", "18446744073709551616", "mendari.log-key/1", "mendari.log-root/1",
+    "AAAA", "=", "\r", "\x00", "A" * 43 + "=", log_format.key_text(KEY), LONE,
 )  # fmt: skip
 notes = wild_text | near(HEAD) | near(INTRODUCTION) | joined(*NOTE_PIECES)
 NOTE_FORMS = (

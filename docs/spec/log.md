@@ -1,9 +1,9 @@
 # The log: `mendari.log/1`
 
-Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). The verifier
-(`mendari/log_format.py`) and the test vectors (§13) are built; no engine writes a log yet. This
-page is normative: a second implementer builds from it alone. Where it and the record disagree,
-this page is the one to fix.
+Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). Two verifiers, in Python
+(`mendari/log_format.py`) and in TypeScript (`verifiers/log/`), and the test vectors (§13) are
+built; no engine writes a log yet, and no release holds the format. This page is normative: a second
+implementer builds from it alone. Where it and the record disagree, this page is the one to fix.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in the
 [agent manifest spec](agent-manifest.md).
@@ -419,7 +419,9 @@ A verifier holds, for each origin it trusts, a **trust entry**: the origin, the 
 a log's first entry), and one verifier key per algorithm (one at least, two at most), each under
 the origin's name. It comes from configuration; for the hosted service, from the root entry
 published in its locked store (ADR-0039 point 6); for a registry, as below. It never comes from a
-head, and never from an engine's API on first use.
+head, and never from an engine's API on first use. How a verifier is given it is the verifier's
+own: an entry in another form than this is a mistake of its configuration, with which it refuses to
+run, and has no code.
 
 A log publishes its keys as `mendari.log-keys/1`:
 
@@ -435,25 +437,55 @@ An **introduction** is a signed note whose text is
     mendari.log-key/1\n
     <origin>\n
     from <size>\n
+    after <b64(entry hash)>\n
     <verifier key of the new key>\n
     time <unix milliseconds>\n
 
-It is valid against entry E, the entry in force at size `from - 1`, if and only if `from` is
-greater than E's `from`, and the note is accepted (§7.5) against E **and** carries a valid
-signature by the new key (proof of possession: `missing_signature` or `signature` otherwise).
-Its `from` is at least 1 and the new key's name is the origin, or its text does not parse
-(`malformed`). The **entry it makes** is E with `from` set to the introduction's, and the new key in
-place of E's key of the same algorithm, or added where E has none of that algorithm. Introductions
-are listed in increasing `from`, strictly (`keys`). The **entry in force at size `s`** is the root
-entry with every introduction whose `from` is at most `s` applied in order. A verifier holding
-a later entry than the root starts from it, and refuses a head of a size below its `from`
-(`missing_signature`): it holds no key for that part of the log. A client applies only the
-introductions it accepted, and keeps them (§10.3, "Introductions"): once it holds one, the key
-it replaced counts for no head at or past its `from`, whatever list a server serves after.
+six lines, then each read in its order. Its `from` is at least 1, what follows `after ` is 32 bytes
+in base64, and the new key's name is the origin, or its text does not parse (`malformed`). The
+**entry hash** names the trust entry the introduction was made against:
+
+    entry hash = H(framed(text("mendari.log-entry/1"))
+                   || framed(text(<origin>)) || framed(text(<kind>)) || u64(<from>)
+                   || u32(n) || framed(text(k_1)) || ... || framed(text(k_n)))
+
+of that entry's own origin, `kind` and `from`, and of its `n` keys (1 or 2), each `k` a verifier key
+as §7.3 writes it, Ed25519's before ML-DSA-65's whatever order a document lists them in. (It is of a
+trust entry, not of a leaf's entry of §5: the caps of an entry's texts do not bound it.)
+
+An introduction is valid against entry E, the entry in force at size `from - 1`, if and only if its
+`from` is greater than E's `from` (`keys`), its origin is E's (`origin`), its `after` is the entry
+hash of E (`keys`), and the note is accepted (§7.5) against E **and** carries a valid signature by
+the new key (proof of possession: `missing_signature` or `signature` otherwise). The **entry it
+makes** is E with `from` set to the introduction's, and the new key in place of E's key of the same
+algorithm, or added where E has none of that algorithm. Introductions are listed in increasing
+`from`, strictly (`keys`). The **entry in force at size `s`** is the root entry with every
+introduction whose `from` is at most `s` applied in order. A verifier holding a later entry than the
+root starts from it. It holds no key for the part of the log before, so at a size below its entry's
+`from` no entry is in force: `missing_signature`, at that size, where the entry is looked up, after
+the head's origin is compared (§7.5) and before any signature line. A client applies only the
+introductions it accepted, and keeps them (§10.3, "Introductions"): once it holds one, the key it
+replaced counts for no head at or past its `from`, whatever list a server serves after.
 
 Every introduction is also in the log, as the key leaf (§5.3) at index `from - 1`, byte for
 byte as `log-keys.json` lists it, so the first head that covers it is the first the new entry
 signs, and a rogue introduction is as public as any head (`keys`, §10.4).
+
+**Why an introduction names the entry before it.** Without `after`, an introduction would hold
+after any entry whose keys signed it. Someone with no key could leave one out of a list: where a key
+came back, or a key of the other algorithm was added, what is left could hold by every signature.
+That list would make an honest signer look like two (`fork`), or leave out an ML-DSA-65 key and so
+let its line be stripped from every head. With `after`, an introduction holds after one entry only,
+and to come to an entry that is not its root a list needs the introduction that made it, which names
+the one before. So of one signer's introductions, the lists that hold from its root are that
+signer's own list, whole or cut at its **end**, and no other: none left out, moved, repeated or
+taken from another log. It is the entry that is named and not the introduction before it, so that a
+verifier holding a later entry checks the next introduction with what it has. A list cut at its end
+does hold: it is what the log served before its last introductions (§12, a list cut at its end).
+
+A log MUST NOT give out two introductions made against one entry, with two texts: each holds, and
+together they are two histories (`fork`, §10.3). So a signer gives an introduction to nobody before
+it is committed as the log's next.
 
 **A registry pinned on first use** holds only its acceptance key (an Ed25519 key, `hub/`). It
 serves a **root introduction** of its log, a signed note whose text is
@@ -492,10 +524,13 @@ A head is checked against the entry in force at its size (§7.4). Lines from key
 hold are ignored, as C2SP signed notes require. A missing signature from a key E holds is
 `missing_signature`; a bad one is `signature`. Every key of E is looked for first, then every
 line of a key of E is verified, so a head with one signature missing and another bad is
-`missing_signature`. For an introduction the order is: its text, its `from` (`keys`), its origin,
-E's keys, then the new key. So stripping the ML-DSA-65 line from a head whose entry holds an
-ML-DSA-65 key makes it fail (no downgrade, ADR-0035 point 3), and a key an introduction replaced
-signs nothing a verifier accepts at a size from that introduction's `from` on.
+`missing_signature`. For an introduction the order is: its text, its `from` (`keys`), its origin
+(`origin`), its `after` (`keys`), E's keys, then the new key. So stripping the ML-DSA-65 line from a
+head whose entry holds an ML-DSA-65 key makes it fail (no downgrade, ADR-0035 point 3), and a key an
+introduction replaced signs nothing at a size from that introduction's `from` on. Both are so for
+every verifier that holds the introduction, in its entry or applied to it, and nobody without a key
+makes one lose it or pass it over (§7.4). A verifier that was never shown the introduction of an
+ML-DSA-65 key is not protected by that key (§12, a list cut at its end).
 
 ## 8. Tiles, entry bundles and the export
 
@@ -648,6 +683,8 @@ A decision's `decision.created` payload holds `answer_sha256`:
   - `O`: the answer's `outputs` member where it has one, else `{}`.
 - `canonical`: §3, over the view's members as received, with each number's lexeme kept.
 
+An answer has no cap: it is what the caller asked for and already holds (§11, what has no cap).
+
 A caller checks its answer by recomputing `answer_sha256` from the bytes it received and the
 salt, and comparing it with the payload's (§10.2, step 7). Without the salt, no one can tell
 from `answer_sha256` what the answer was. A CDS Hooks answer holds cards and a
@@ -726,25 +763,29 @@ A client keeps, for each origin:
 
 **A client that holds evidence of a fork** answers `fork` to every head, receipt, export check and
 pull (§10.6) of that origin, before any other check and with its state as it was, until a person
-clears it.
+clears it. Only a caller's mistake, which is no check of the log, comes before it (§10.6).
 
-**Introductions.** A client takes introductions only from a `mendari.log-keys/1` document `L`
-that passes §10.4 step 1 against its trust entry (`malformed`, `origin`, `keys`,
-`missing_signature`, `signature`). Of `L` it takes only the introductions whose `from` is greater
-than its trust entry's, all of them where that entry is the root: those before were signed by
-keys it does not trust, and whoever alters `L` can cut or replace them. `I` and what it takes of
-`L` MUST agree: the texts of one MUST be a prefix of the texts of the other (`fork`). An
-introduction's **text** is what was signed (§7.2). Its signature lines are not compared: anyone
-can add a line by another key, or change their order, and the note stays valid (§7.5). Two valid
-lists of one origin of which neither is a prefix of the other were signed by the keys in force at
-the first place they differ, for two histories: both are kept as evidence. The client then adds
-to `I` what `L` has past it, and keeps the notes it holds as they are. Introductions taken stay
-taken where the head that came with them is then refused.
+**Introductions.** A client takes introductions only from a `mendari.log-keys/1` document `L` that
+passes §10.4 step 1 against its trust entry (`malformed`, `origin`, `keys`, `missing_signature`,
+`signature`). Of `L` it takes only the introductions whose `from` is greater than its trust entry's,
+all of them where that entry is the root: those before are already in its entry, and whoever alters
+`L` can cut them, at any entry of the list up to the client's own, with that entry as `root`. (They
+can replace none: each names the entry before it, §7.4.) `I` and what it takes of `L` MUST agree:
+the texts of one MUST be a prefix of the texts of the other (`fork`). An introduction's **text** is
+what was signed (§7.2). Its signature lines are not compared: anyone can add a line by another key,
+or change their order, and the note stays valid (§7.5). Two valid lists of one origin of which
+neither is a prefix of the other were signed by the keys in force at the first place they differ,
+both against one entry, for two histories: both are kept as evidence. One signer's list that someone
+altered without its keys is never that: it fails step 1, `I` and all the state stay as they were,
+and the honest list is taken when it is next served. The client then adds to `I` what `L` has past
+it, and keeps the notes it holds as they are. Introductions taken stay taken where the head that
+came with them is then refused.
 
 It takes `L` from the export at every export check (step 7). Between them it MAY take `L` from the
 engine (`GET /api/log/keys`); what it took so is checked against the export's at the next
-export check, by the same rule. So an introduction signed with a key that a later introduction
-retired is refused (`fork`) by every client that holds the later one, and once a client holds
+export check, by the same rule. So an introduction that a retired key signs against the entry it
+was a key of, a second one against that entry, is refused (`fork`) by every client that holds the
+first, and once a client holds
 an introduction, the key it replaced signs nothing that client accepts at or past its `from`
 (§7.5).
 
@@ -820,8 +861,8 @@ moved when the clock goes back: that would put the report off again at every suc
 On `fork`, the client keeps as evidence, its own side first, then the one served:
 
 - of two heads, both notes, the consistency proof that shows the fork where their sizes differ, and
-  `I` as notes, what was taken with the served head included. Without `I`, a head signed by a key introduced since the trust
-  entry would be `missing_signature` to whoever holds that entry alone;
+  `I` as notes, what was taken with the served head included. Without `I`, a head signed by a key
+  introduced since the trust entry would be `missing_signature` to whoever holds that entry alone;
 - of two lists of introductions, both lists past its trust entry, as their notes.
 
 Whoever holds the trust entry checks it so. Two heads: the introductions are valid from the trust
@@ -830,26 +871,29 @@ with the first `n` of them, for some `n` from 0 to all (it may have accepted tha
 took the others); and the two compared (above) are `fork`. Two lists: each is valid from the trust
 entry on, and neither's texts are a prefix of the other's. Each of these is a proof, checkable by
 anyone with the trust entry, that the signer showed two histories, and nobody makes one without a
-key the client trusts or trusted: two signed heads of one size that say two things; two signed heads
-and a proof that leads to the larger one's root from another smaller tree; two lists of signed
-texts. Two notes of different sizes with no such proof are only a suspicion, until someone
-recomputes both roots from the tiles.
+key the client trusts or trusted: what an honest signer signed makes none, however it is put
+together (§7.4). They are two signed heads of one size that say two things; two signed heads and a
+proof that leads to the larger one's root from another smaller tree; or two lists of signed texts. Two notes of different sizes with no such
+proof are only a suspicion, until someone recomputes both roots from the tiles.
 
 ### 10.4 A whole log, from an export directory alone
 
-Given an export directory (§8.2) and the log's root trust entry, in this order. Each file is looked
-for when the step that reads it comes to it, not before: `log-keys.json` at the start of step 1,
-`heads.jsonl` at the start of step 2, and `checkpoint` once the last head of step 2 is verified and
-compared. One that is missing is `malformed` there.
+Given an export directory (§8.2) and a trust entry of the log, its root or a later one, in this
+order. With a later one, every head of a size below its `from` is refused (`missing_signature`, at
+its size, in step 2; §7.4): an export that holds such a head is checked whole only with the root, or
+with an entry no later than its first head. The leaves are checked from leaf 0 either way. Each file
+is looked for when the step that reads it comes to it, not before: `log-keys.json` at the start of
+step 1, `heads.jsonl` at the start of step 2, and `checkpoint` once the last head of step 2 is
+verified and compared. One that is missing is `malformed` there.
 
 1. **Keys.** `log-keys.json` parses, in the order of §3 and the text of each introduction with it
    (`malformed`, and `too_large` past a cap). Its `origin` and `kind` are the entry's (`origin`);
    its `root` equals the entry, its keys in any order (`keys`); its introductions are in increasing
-   `from` (`keys`) and each is valid against the entry in force before it (§7.4;
-   `missing_signature`, `signature`), each introduction checked whole before the next. Where the
-   verifier's entry has a greater `from` than `root` (§7.4, a later entry), `root` need not equal
-   it: the introductions are checked from `root`, and then one of them MUST make the verifier's
-   entry, its `from` and its keys (`keys`).
+   `from` (`keys`) and each is valid against the entry in force before it (§7.4, in the order of
+   §7.5; `keys`, `origin`, `missing_signature`, `signature`), each introduction checked whole before
+   the next. Where the verifier's entry has a greater `from` than `root` (§7.4, a later entry),
+   `root` need not equal it: the introductions are checked from `root`, and then one of them MUST
+   make the verifier's entry, its `from` and its keys (`keys`).
 2. **Heads.** `heads.jsonl` parses whole first, one line or more, each line whole before the next:
    it is not past its cap (`too_large`, ended or not), is ended by `\n`, and is an object with the
    one member `note` (`malformed`). So no export makes a verifier read one line without bound.
@@ -971,8 +1015,11 @@ this order is the one above. It holds an `index` to its form only, and does not 
 
 Given the client's state for the registry's origin (§10.3), the client's clock, its maximum head
 age (21,600,000 ms, 6 hours, by default; a site MAY set it lower, to 300,000 ms, 5 minutes, at
-least), and a version to pull, in this order. A maximum age outside those bounds is the caller's
-mistake and no failure of the registry: a verifier refuses to run with it, and gives no code.
+least), and a version to pull (`<namespace>/<name>@<version>`), in this order. A maximum age outside
+those bounds, a version to pull in another form than the one above, and a trust entry whose `kind`
+is not `registry` are the caller's mistakes and no failure of the registry: a verifier refuses to
+run with one, before everything else, the evidence of a fork it may hold included, gives no code,
+and leaves its state as it was.
 
 1. Where the registry serves its `mendari.log-keys/1` document, take it (§10.3, "Introductions");
    then fetch the newest head and verify it (§10.1). In the other order, the first pull after a key
@@ -980,9 +1027,12 @@ mistake and no failure of the registry: a verifier refuses to run with it, and g
 2. Its `time` is not more than 600,000 ms after the client's clock (`time`; a head refused so
    may pass later, §12, a clock that jumped), and not more than the maximum head age before it
    (`stale`).
-3. Update the client state (§10.3 steps 3 to 6). A head smaller than the kept one refuses the pull
-   (`rolled_back`), each time and not once: its list could leave out a recall the kept head
-   covers.
+3. Update the client state (§10.3 steps 3 to 6, whole, the head offered as the newest). A head
+   smaller than the kept one, once shown consistent with it, refuses the pull (`rolled_back`), each
+   time and not once, whether the client reported `rolled_back` before or not: its list could leave
+   out a recall the kept head covers. §10.3 step 6 counts it as reported all the same: the same
+   smaller head given to the client apart from a pull gives no code after that, until it keeps a
+   larger head. A head refused before this step, a stale one among them, reports nothing.
 4. Fetch the recalled list for that head's size (`malformed` as above); its `size` and origin are
    the head's (`recalls`); its hash, over the list in the order served, is the head's `recalls`
    (`recalls`). If the version is in it, the pull is refused (`recalled`), whatever else the
@@ -1014,9 +1064,9 @@ introduction or a root introduction, and an entry, an answer or a time checked a
 | `malformed` | Not valid JSON, not a note, a field missing, extra or of the wrong form; a text, outside an entry, that is not UTF-8 or holds U+0000; a number lexeme JSON does not allow; a non-canonical number of a head | None |
 | `too_large` | Past a cap of the table below | None; a proof past its cap, where `inclusion` or `consistency` would have it |
 | `origin` | An origin the trust entry does not name, or that differs between a receipt and its head | The head's size |
-| `missing_signature` | A key of the entry in force did not sign, or a new key did not sign its introduction | The head's size |
+| `missing_signature` | A key of the entry in force did not sign, or a new key did not sign its introduction; a size below the trust entry's `from`, at which no entry is in force | The head's size, or the size the entry was looked up for |
 | `signature` | A signature by a key of the entry in force does not verify, or is by a key no signature verifies under (§7.2) | The head's size |
-| `keys` | Keys out of order, a root that is not the trust entry, an introduction with no key leaf, or a key leaf that is not its introduction | The index of the key leaf, there or missing (`from - 1`); none for a fault of the document |
+| `keys` | Introductions out of order, or one made against another entry than the one before it; a root that is not the trust entry, or a list that does not make it; an introduction with no key leaf, or a key leaf that is not its introduction | The index of the key leaf, there or missing (`from - 1`); none for a fault of the document |
 | `leaf` | An entry with an unknown label, cut short, with left-over bytes, a field past its cap, a text that is not UTF-8 or holds U+0000, or U+001F in an event's `subject` or `kind`; a leaf of another type than the one called for; on a registry's log, a recall of no version or of one recalled before (§10.4 step 6) | The leaf's index |
 | `event_hash` | The event recomputed is not the leaf's; a payload's `org` is not the leaf's; a full receipt names another event than its pending one | The leaf's index |
 | `answer` | The answer's commitment recomputed is not the payload's | The leaf's index |
@@ -1052,6 +1102,11 @@ it holds, and a list past its cap whatever its members are. The caps of an entry
 | A receipt | 32 KiB |
 | `mendari.log-keys/1` | 256 KiB; 2 keys an entry; 16 introductions |
 | `mendari.registry-recalls/1` | 16 MiB |
+
+**What has no cap**: an answer (§9.3), an archive, how many heads, leaves and tiles an export holds,
+how many leaves a stream has, and how many heads wait in `U`. A verifier MAY have a limit of its own
+there (its memory is one). Past it, it gives no verdict: neither valid, nor a code of this section,
+which would say that something is wrong with the log.
 
 ## 12. What the log does not prove
 
@@ -1097,6 +1152,16 @@ it holds, and a list past its cap whatever its members are. The caps of an entry
   the jump was. Where the signer's own clock ran ahead when it signed, verifiers refuse its
   heads while it is ahead, and once its clock is back the previous head's time is ahead of it:
   it holds as above.
+- **A list cut at its end.** A `mendari.log-keys/1` document without its last introductions is valid:
+  it is the one the log served before them. Whoever stands between a verifier and the log can serve
+  that older list, and nothing in it says it is old. A verifier that was never shown an introduction
+  goes by the entry before it: it refuses the honest heads a new key signed in an old one's place
+  (`missing_signature`), would accept one the replaced key signed, and is not protected by an
+  ML-DSA-65 key it never saw introduced: a head past that introduction, its ML-DSA-65 line stripped,
+  is accepted on its Ed25519 line. A client that took the introduction keeps it (§10.3), whatever
+  list it is served after. A check of a whole export finds the cut: a head fails
+  (`missing_signature`), or, where the heads verify without the new key, the introduction's key leaf
+  is in the log and not in the list (`keys`, §10.4 step 6).
 - **The key holder can sign a fork.** The engine holds the log's key. A fork is caught when two
   holders of two heads compare them (§10.3), or when a client compares what it was served with
   the export, at least once every `T`; a fork that is never exported and shown to one party
@@ -1112,14 +1177,15 @@ The vectors are in `tests/vectors/log/` (the files and what each covers:
       {"name": "<what it checks>", "input": {...}, "output": {...}},
       {"name": "<what it checks>", "input": {...}, "error": "<code of §11>", "at": <index or size>}]}
 
-A case with `output` MUST give exactly that output; a case with `error` MUST fail with that
-code, at the place `at` (§11) and no other; with no `at`, the failure has no place. A negative case
-also names the valid case it changes (`from`). A case of `client.json` (a client's heads, receipts
-and export checks) or of `pulls.json` (a client's registry pulls) is a sequence: its `output` lists
-the client's state after each step, the evidence of a fork it holds with it, and the code and the
-place of a step that gave one. A whole number is written in its digits, up to 2^64 - 1, past what a
-float holds. Bytes are `b64`, hashes `hex` where §4 uses hex and `b64` where a head does, as each
-case names. An implementation conforms when it gives every case's output or error.
+A case with `output` MUST give exactly that output; a case with `error` MUST fail with that code, at
+the place `at` (§11) and no other; with no `at`, the failure has no place. A negative case also
+names the valid case it changes (`from`). A case of `client.json` (a client's heads, receipts and
+export checks) or of `pulls.json` (a client's registry pulls, and heads given to it between them) is
+a sequence: its `output` lists the client's state after each step, the evidence of a fork it holds
+with it, and the code and the place of a step that gave one. A whole number is written in its
+digits, up to 2^64 - 1, past what a float holds. Bytes are `b64`, hashes `hex` where §4 uses hex and
+`b64` where a head does, as each case names. An implementation conforms when it gives every case's
+output or error.
 
 `tree-sumdb.json` has no `cases`: it holds the roots and the proofs that another implementation
 (Go's `sumdb/tlog`) gave for the trees of `tree.json`, and the folder's `README.md` says how each is

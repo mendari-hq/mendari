@@ -123,15 +123,29 @@ def head_text(origin: str, size: int, root: bytes, time: int, recalls: bytes | N
     return text if recalls is None else text + f"recalls {b64(recalls)}\n"
 
 
-def introduction(origin: str, start: int, new: Key, time: int, *signers: Key) -> str:
-    text = f"mendari.log-key/1\n{origin}\nfrom {start}\n{new.text(origin)}\ntime {time}\n"
-    return note(text, origin, *signers)
-
-
 def entry(origin: str, *keys: Key, kind: str = "engine", start: int = 1) -> dict[str, Any]:
     """A trust entry as the vectors write one."""
     texts = [key.text(origin) for key in keys]
     return {"origin": origin, "kind": kind, "from": start, "keys": texts}
+
+
+def entry_hash(trusted: dict[str, Any]) -> bytes:
+    """The hash of a trust entry (§7.4), its Ed25519 key first whatever order it lists them in."""
+    keys = sorted(trusted["keys"], key=lambda key: "+mendari-mldsa65:" in key)
+    named = framed("mendari.log-entry/1") + framed(trusted["origin"]) + framed(trusted["kind"])
+    counted = u64(trusted["from"]) + len(keys).to_bytes(4, "big")
+    return h(named + counted + b"".join(framed(key) for key in keys))
+
+
+def introduction_text(trusted: dict[str, Any], start: int, new: Key, time: int) -> str:
+    """What an introduction made against a trust entry says (§7.4)."""
+    origin, after = trusted["origin"], b64(entry_hash(trusted))
+    told = f"mendari.log-key/1\n{origin}\nfrom {start}\nafter {after}\n"
+    return told + f"{new.text(origin)}\ntime {time}\n"
+
+
+def introduction(trusted: dict[str, Any], start: int, new: Key, time: int, *signers: Key) -> str:
+    return note(introduction_text(trusted, start, new, time), trusted["origin"], *signers)
 
 
 def log_keys(trusted: dict[str, Any], *introductions: str) -> str:

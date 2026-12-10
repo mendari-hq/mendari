@@ -58,11 +58,13 @@ from tests.support.log_writer import (  # noqa: E402
     canonical,
     drawn,
     entry,
+    entry_hash,
     exported,
     framed,
     h,
     head_text,
     introduction,
+    introduction_text,
     key_hint,
     key_text,
     laid,
@@ -85,7 +87,7 @@ ORIGIN = "engine.example/mendari/log"
 HUB = "hub.example/mendari/registry-log"
 OLD, NEW, OTHER, THIEF = Key("old"), Key("new"), Key("other"), Key("thief")
 FOURTH = Key("fourth")
-COMPANION = Key("companion", "mldsa65")
+COMPANION, SECOND = Key("companion", "mldsa65"), Key("second companion", "mldsa65")
 ACCEPTANCE = Key("acceptance")
 ENTRY = entry(ORIGIN, OLD)
 BOTH = entry(ORIGIN, OLD, COMPANION)
@@ -163,6 +165,14 @@ def canonical_cases() -> Cases:
         '{"":5,"B":4,"a":7,"a/b":6,"b":3,"\\uffff":2,"\\ud83d\\ude00":1}',
     )
     gives("the named escapes", '"\\u0008\\u0009\\u000a\\u000c\\u000d"', '"\\b\\t\\n\\f\\r"')
+    for letter in "bfnrt":
+        gives(f"the escape of one letter, {letter}, kept", f'"\\{letter}"', f'"\\{letter}"')
+    gives("keys that part at their second character", '{"ab":1,"aa":2}', '{"aa":2,"ab":1}')
+    gives(
+        "a key, and that key with U+0000 after it",
+        '{"a\\u0000":1,"a":2}',
+        '{"a":2,"a\\u0000":1}',
+    )
     gives("a quote, a backslash and a solidus", '"\\"\\\\\\/"', '"\\"\\\\/"')
     gives("U+0001 and U+0000, escaped", '"\\u0001\\u0000"', '"\\u0001\\u0000"')
     gives("U+007F is escaped, U+007E is not", '"~\x7f"', '"~\\u007f"')
@@ -280,6 +290,10 @@ def time_cases() -> Cases:
             "197\N{ARABIC-INDIC DIGIT ZERO}-01-01T00:00:00.000+00:00",
         ),
         ("a final newline", "the epoch", "1970-01-01T00:00:00.000+00:00\n"),
+        ("a letter before the year", "the epoch", "x1970-01-01T00:00:00.000+00:00"),
+        ("a digit before the year", "the epoch", "11970-01-01T00:00:00.000+00:00"),
+        ("a space before the year", "the epoch", " 1970-01-01T00:00:00.000+00:00"),
+        ("a space after the offset", "the epoch", "1970-01-01T00:00:00.000+00:00 "),
         ("the empty text", "the epoch", ""),
         ("the year 0000", "the first year", "0000-12-31T23:59:59.999+00:00"),
     ):
@@ -387,7 +401,7 @@ def leaf_cases() -> Cases:
     gives("the bridge of an empty chain", Opened(ORIGIN))
     bridge = Opened(ORIGIN, 4183, stamp(T0 - 1000), h(b"the chain's last event").hex())
     gives("the bridge of a chain", bridge)
-    key_leaf = KeyMade(introduction(ORIGIN, 1000, NEW, T0, OLD, NEW))
+    key_leaf = KeyMade(introduction(ENTRY, 1000, NEW, T0, OLD, NEW))
     gives("a key leaf", key_leaf)
     gives("a key leaf of 16,448 bytes", KeyMade("k" * 16_418))
     assert len(KeyMade("k" * 16_418).entry()) == 16_448
@@ -480,6 +494,8 @@ def leaf_cases() -> Cases:
     label = framed(LABELS["engine"])
     refuses("an unknown label", data.replace(label, framed("mendari.log-leaf/2")))
     refuses("the label of another kind of log", data, kind="registry")
+    unknown = framed("mendari.log-key-leaf/2") + framed("x")
+    refuses("an unknown label before one text, as a key leaf has", unknown, "a key leaf")
     refuses("one byte left over", data + b"\0")
     refuses("the last field one byte short", data[:-1])
     org = framed("default")
@@ -852,6 +868,8 @@ def note_cases() -> Cases:
 
     cases.refuses("no final newline", one, of(good[:-1]), "malformed")
     cases.refuses("a blank line after the signatures", one, of(good + "\n"), "malformed")
+    spaced = good[:-1] + " x\n"
+    cases.refuses("a word after the last line's signature", one, of(spaced), "malformed")
     zeroed = good + line("x\0", b"0000", bytes(64))
     cases.refuses("U+0000 in the line of a key not held", one, of(zeroed), "malformed")
     for name, unnamed in (
@@ -923,7 +941,7 @@ def note_cases() -> Cases:
     malformed("an origin with a plus sign", text.replace(ORIGIN, "engine+example/log"), edges)
     malformed("an origin with U+007F", text.replace(ORIGIN, "engine\x7fexample/log"), edges)
     malformed("an empty origin", text.replace(ORIGIN, ""))
-    introduced = introduction(ORIGIN, 1000, NEW, T0, OLD, NEW)
+    introduced = introduction(ENTRY, 1000, NEW, T0, OLD, NEW)
     cases.refuses("an introduction given as a head", one, of(introduced), "malformed")
 
     padding = line("x", b"0000", bytes(12_900))
@@ -971,6 +989,8 @@ def note_cases() -> Cases:
     cases.refuses("an origin of 256 bytes and a line more (two codes)", one, of(sent), "malformed")
     cases.refuses("a note of 17 KiB, cut (two codes)", one, of(long[:-1]), "too_large")
     cases.refuses("a note of 17 KiB with U+0000 (two codes)", one, of("\0" + long), "too_large")
+    zeroed = "\0" + five
+    cases.refuses("five lines after U+0000 (two codes)", "four lines", of(zeroed), "malformed")
     unread = five.replace("\N{EM DASH}", "-", 1)
     cases.refuses("five lines, one in no form (two codes)", "four lines", of(unread), "too_large")
     sent = note(head_text(other, 0, SHOWN_ROOT, T0), other, OLD)
@@ -1030,11 +1050,237 @@ def note_cases() -> Cases:
 # -- keys.json ------------------------------------------------------------------------------------
 
 
+def made_by(trusted: Case, start: int, new: Key) -> Case:
+    """The entry an introduction makes of the one before it (§7.4)."""
+    origin = trusted["origin"]
+    mark = "+mendari-mldsa65:"
+    same = [mark in held for held in trusted["keys"]]
+    others = [
+        held
+        for held, hybrid in zip(trusted["keys"], same, strict=True)
+        if hybrid != (new.algorithm == "mldsa65")
+    ]
+    keys = sorted([*others, new.text(origin)], key=lambda key: mark in key)
+    return {**trusted, "from": start, "keys": keys}
+
+
+def turned_over(trusted: Case, *turns: tuple[int, Key]) -> list[str]:
+    """One signer's list: each key from its size, against the entry the ones before it make, and
+    signed by every key of that entry and by itself. The root's own key is `OLD`."""
+    made, by = [], {"ed25519": OLD}
+    for start, new in turns:
+        signers = dict.fromkeys([*by.values(), new])
+        made.append(introduction(trusted, start, new, T0, *signers))
+        trusted, by = made_by(trusted, start, new), {**by, new.algorithm: new}
+    return made
+
+
+# Lists in which an introduction left out leaves others that its entry's keys, and the new key,
+# signed: a companion added, then the Ed25519 key replaced; and keys that come back.
+WITH_COMPANION = ((150, COMPANION), (200, NEW), (300, SECOND), (400, OTHER))
+COMES_BACK = ((150, NEW), (200, OLD), (300, OTHER), (400, OLD))
+AGAIN = ((150, OLD), (200, NEW), (300, NEW), (400, OTHER))
+HISTORIES = (
+    ("a companion added, then the key replaced", WITH_COMPANION),
+    ("a key that comes back", COMES_BACK),
+    ("keys introduced again", AGAIN),
+)
+
+
+def altered_lists(turns: Sequence[tuple[int, Key]]) -> list[tuple[str, list[str]]]:
+    """What someone with no key makes of a signer's list, from it and from the list of a registry
+    of the same origin, keys and sizes."""
+    one, two, three, four = turned_over(ENTRY, *turns)
+    elsewhere = turned_over({**ENTRY, "kind": "registry"}, *turns)
+    return [
+        ("its first left out", [two, three, four]),
+        ("its second left out", [one, three, four]),
+        ("its third left out", [one, two, four]),
+        ("its first two left out", [three, four]),
+        ("its second and third left out", [one, four]),
+        ("all but its last left out", [four]),
+        ("two of it in the other order", [two, one, three, four]),
+        ("one of it twice", [one, one, two, three, four]),
+        ("its first another kind of log's", [elsewhere[0], two, three, four]),
+        ("its last another kind of log's", [one, two, three, elsewhere[3]]),
+    ]
+
+
+def made_against_the_entry(cases: Cases, made: str) -> None:
+    """An introduction commits to the entry it is made against (§7.4, `after`)."""
+
+    def at(size: int, keys: str, trusted: Case = ENTRY) -> Case:
+        return {"entry": trusted, "log_keys": keys, "size": size}
+
+    later, both = entry(ORIGIN, NEW, start=1000), "an introduction against an entry of two keys"
+    from_both = introduction(BOTH, 2000, NEW, T0, OLD, COMPANION, NEW)
+    replaced = {"entry": entry(ORIGIN, NEW, COMPANION, start=2000)}
+    cases.gives(both, at(2000, log_keys(BOTH, from_both), BOTH), replaced)
+    turned = log_keys({**BOTH, "keys": BOTH["keys"][::-1]}, from_both)
+    name = f"{both}, the root's in the other order"
+    cases.gives(name, at(2000, turned, BOTH), replaced)
+    hub = introduction(REGISTRY, 1000, NEW, T0, OLD, NEW)
+    of_hub = {"entry": entry(HUB, NEW, kind="registry", start=1000)}
+    cases.gives(
+        "an introduction of a registry's log", at(1000, log_keys(REGISTRY, hub), REGISTRY), of_hub
+    )
+
+    # The line itself. Every key that must sign did.
+    text = introduction_text(ENTRY, 1000, NEW, T0)
+    said = b64(entry_hash(ENTRY))
+
+    def saying(after: str, *signers: Key) -> str:
+        return note(text.replace(f"after {said}\n", after), ORIGIN, *(signers or (OLD, NEW)))
+
+    key = OLD.text(ORIGIN)
+    named = framed("mendari.log-entry/1") + framed(ORIGIN) + framed("engine")
+    counted = u64(1) + (1).to_bytes(4, "big")
+    assert entry_hash(ENTRY) == h(named + counted + framed(key))
+    unlabelled = named.replace(b"log-entry/1", b"log-entry/2")
+    for name, other in (
+        ("of another size", entry_hash({**ENTRY, "from": 2})),
+        ("of another key", entry_hash(entry(ORIGIN, OTHER))),
+        ("with a companion more", entry_hash(BOTH)),
+        ("with no key", entry_hash({**ENTRY, "keys": []})),
+        ("of another kind of log", entry_hash({**ENTRY, "kind": "registry"})),
+        ("of another origin, its key the same", entry_hash({**ENTRY, "origin": HUB})),
+        ("that it makes itself", entry_hash(later)),
+        ("under another label", h(unlabelled + counted + framed(key))),
+        ("hashed with no count of its keys", h(named + u64(1) + framed(key))),
+        ("of 32 zero bytes", bytes(32)),
+    ):
+        wrong = log_keys(ENTRY, saying(f"after {b64(other)}\n"))
+        cases.refuses(f"an introduction after an entry {name}", made, at(1000, wrong), "keys")
+    one_less = introduction(ENTRY, 2000, NEW, T0, OLD, COMPANION, NEW)
+    cases.refuses(
+        "an introduction after an entry with a companion less",
+        both,
+        at(2000, log_keys(BOTH, one_less), BOTH),
+        "keys",
+    )
+    swapped_keys = b"".join(framed(held) for held in (COMPANION.text(ORIGIN), key))
+    swapped_hash = h(named + u64(1) + (2).to_bytes(4, "big") + swapped_keys)
+    told = introduction_text(BOTH, 2000, NEW, T0).replace(b64(entry_hash(BOTH)), b64(swapped_hash))
+    cases.refuses(
+        "an introduction after an entry, the ML-DSA-65 key hashed first",
+        both,
+        at(2000, log_keys(BOTH, note(told, ORIGIN, OLD, COMPANION, NEW)), BOTH),
+        "keys",
+    )
+    loose = said[:-2] + chr(ord(said[-2]) + 1) + "="
+    for name, after in (
+        ("no line after", ""),
+        ("an after with no word before it", f"{said}\n"),
+        ("an after of 31 bytes", f"after {b64(entry_hash(ENTRY)[:31])}\n"),
+        ("an after of 33 bytes", f"after {b64(entry_hash(ENTRY) + bytes(1))}\n"),
+        ("an after in hex", f"after {entry_hash(ENTRY).hex()}\n"),
+        ("an after with no padding", f"after {said.rstrip('=')}\n"),
+        ("an after whose last character holds more bits", f"after {loose}\n"),
+        ("two lines after", f"after {said}\n" * 2),
+    ):
+        unread = log_keys(ENTRY, saying(after))
+        cases.refuses(f"an introduction with {name}", made, at(1000, unread), "malformed")
+    lines = text.splitlines(keepends=True)
+    moved = "".join([*lines[:3], lines[4], lines[3], lines[5]])
+    unread = log_keys(ENTRY, note(moved, ORIGIN, OLD, NEW))
+    cases.refuses("an introduction's after past its key", made, at(1000, unread), "malformed")
+
+    # Two codes: the text's lines in their order; then `after`, E's keys, the new key.
+    past = "o" * 256
+    for name, changed, error in (
+        (
+            "an introduction's origin of 256 bytes, its after in no form",
+            text.replace(f"\n{ORIGIN}\n", f"\n{past}\n").replace("after ", ""),
+            "too_large",
+        ),
+        (
+            "an introduction's after in no form, its key's name of 256 bytes",
+            text.replace("after ", "").replace(NEW.text(ORIGIN), NEW.text(past)),
+            "malformed",
+        ),
+    ):
+        unread = log_keys(ENTRY, note(changed, ORIGIN, OLD, NEW))
+        cases.refuses(f"{name} (two codes)", made, at(1000, unread), error)
+    wrong_line = f"after {b64(entry_hash(BOTH))}\n"
+    for name, unsigned in (
+        ("not signed by the entry's key", saying(wrong_line, NEW)),
+        ("not signed by the new key", saying(wrong_line, OLD)),
+        (
+            "the entry's key's line failing",
+            saying(wrong_line, NEW) + line(ORIGIN, OLD.hint(ORIGIN), bytes(64)),
+        ),
+    ):
+        given = at(1000, log_keys(ENTRY, unsigned))
+        cases.refuses(
+            f"an introduction after another entry, {name} (two codes)", made, given, "keys"
+        )
+    unsigned = introduction(ENTRY, 1000, NEW, T0, NEW)
+    misplaced = introduction(ENTRY, 2000, OTHER, T0, NEW, OTHER)
+    for name, listed, error in (
+        (
+            "an introduction not signed, the next after another entry",
+            (unsigned, misplaced),
+            "missing_signature",
+        ),
+        (
+            "an introduction after another entry, the next not signed",
+            (saying(wrong_line), introduction(later, 2000, OTHER, T0, OTHER)),
+            "keys",
+        ),
+    ):
+        given = at(1000, log_keys(ENTRY, *listed))
+        cases.refuses(f"{name} (two codes)", made, given, error)
+
+    # Whole lists of one signer, as it made them and as someone with no key alters them.
+    for named_so, turns in HISTORIES:
+        whole, trusted = turned_over(ENTRY, *turns), ENTRY
+        for n, (start, new) in enumerate(turns, 1):
+            trusted = made_by(trusted, start, new)
+            name = f"{named_so}: the first {n} of its list"
+            cases.gives(name, at(500, log_keys(ENTRY, *whole[:n])), {"entry": trusted})
+        for name, listed in altered_lists(turns):
+            given = at(500, log_keys(ENTRY, *listed))
+            cases.refuses(
+                f"{named_so}: {name}", f"{named_so}: the first 4 of its list", given, "keys"
+            )
+
+
+def without_the_companion(cases: Cases) -> None:
+    """A head whose ML-DSA-65 line was stripped, with lists that leave its key's introduction out:
+    only a list cut at its end hides it, and then the key it was introduced beside signs (§7.5)."""
+    whole = turned_over(ENTRY, *WITH_COMPANION[:2])
+
+    def with_head(size: int, listed: Sequence[str], *signers: Key) -> Case:
+        sent = note(head_text(ORIGIN, size, SHOWN_ROOT, T0), ORIGIN, *signers)
+        return {"entry": ENTRY, "log_keys": log_keys(ENTRY, *listed), "note": sent}
+
+    signed_by_both = "a head by the new key and the companion introduced before it"
+    shown = shown_head(ORIGIN, 250, SHOWN_ROOT, T0)
+    cases.gives(signed_by_both, with_head(250, whole, NEW, COMPANION), shown)
+    stripped = f"{signed_by_both}, its ML-DSA-65 line stripped"
+    missing = "missing_signature"
+    cases.refuses(stripped, signed_by_both, with_head(250, whole, NEW), missing)
+    for name, listed, error in (
+        ("the companion's introduction left out", whole[1:], "keys"),
+        ("the list cut to the companion's introduction", whole[:1], missing),
+        ("the list cut whole", [], missing),
+    ):
+        given = with_head(250, listed, NEW)
+        cases.refuses(f"{stripped}, {name}", signed_by_both, given, error)
+    cases.gives(
+        "a head by the root's key past a companion's introduction, the list cut before it",
+        with_head(250, [], OLD),
+        shown,
+    )
+
+
 def keys_cases() -> Cases:
     cases = Cases("keys")
-    to_new = introduction(ORIGIN, 1000, NEW, T0, OLD, NEW)
-    to_both = introduction(ORIGIN, 1000, COMPANION, T0, OLD, COMPANION)
-    from_both = introduction(ORIGIN, 2000, NEW, T0, OLD, COMPANION, NEW)
+    to_new = introduction(ENTRY, 1000, NEW, T0, OLD, NEW)
+    to_both = introduction(ENTRY, 1000, COMPANION, T0, OLD, COMPANION)
+    hybrid = entry(ORIGIN, OLD, COMPANION, start=1000)
+    from_hybrid = introduction(hybrid, 2000, NEW, T0, OLD, COMPANION, NEW)
+    from_both = introduction(BOTH, 2000, NEW, T0, OLD, COMPANION, NEW)
     successor = log_keys(ENTRY, to_new)
 
     def at(size: int, keys: str, trusted: Case = ENTRY) -> Case:
@@ -1054,14 +1300,13 @@ def keys_cases() -> Cases:
     cases.gives("the entry in force at 999", at(999, successor), {"entry": ENTRY})
     made = "the entry in force at 1,000"
     cases.gives(made, at(1000, successor), {"entry": later})
-    at_zero = log_keys(ENTRY, introduction(ORIGIN, 1000, NEW, 0, OLD, NEW))
+    at_zero = log_keys(ENTRY, introduction(ENTRY, 1000, NEW, 0, OLD, NEW))
     cases.gives("an introduction of time 0", at(1000, at_zero), {"entry": later})
-    hybrid = entry(ORIGIN, OLD, COMPANION, start=1000)
     added = "an ML-DSA-65 companion added"
     cases.gives(added, at(1000, log_keys(ENTRY, to_both)), {"entry": hybrid})
     cases.gives(
         "a key of two replaced, the other kept",
-        at(2000, log_keys(ENTRY, to_both, from_both)),
+        at(2000, log_keys(ENTRY, to_both, from_hybrid)),
         {"entry": entry(ORIGIN, NEW, COMPANION, start=2000)},
     )
     two = "an introduction signed by both keys of an entry"
@@ -1075,7 +1320,7 @@ def keys_cases() -> Cases:
     cases.gives(after, with_head(head(1000, NEW), successor), accepted(1000))
     held = "a head at a later entry's from"
     cases.gives(held, with_head(head(1000, NEW), None, later), accepted(1000))
-    onward = log_keys(ENTRY, to_new, introduction(ORIGIN, 2000, OTHER, T0, NEW, OTHER))
+    onward = log_keys(ENTRY, to_new, introduction(later, 2000, OTHER, T0, NEW, OTHER))
     held_list = "a later entry, the document's root before it"
     cases.gives(held_list, at(1999, onward, later), {"entry": later})
     cases.gives(
@@ -1135,11 +1380,11 @@ def keys_cases() -> Cases:
     )
 
     def listed(*signers: Key) -> Case:
-        return at(1000, log_keys(ENTRY, introduction(ORIGIN, 1000, NEW, T0, *signers)))
+        return at(1000, log_keys(ENTRY, introduction(ENTRY, 1000, NEW, T0, *signers)))
 
     cases.refuses("an introduction by the new key only", made, listed(NEW), missing)
     cases.refuses("an introduction by the old key only", made, listed(OLD), missing)
-    partly = log_keys(BOTH, introduction(ORIGIN, 2000, NEW, T0, OLD, NEW))
+    partly = log_keys(BOTH, introduction(BOTH, 2000, NEW, T0, OLD, NEW))
     cases.refuses("an introduction by one key of two", two, at(2000, partly, BOTH), missing)
     text, _, _ = to_new.partition("\n\n")
     text += "\n"
@@ -1147,8 +1392,8 @@ def keys_cases() -> Cases:
     cases.refuses(
         "a new key's line that fails", made, at(1000, log_keys(ENTRY, unproved)), "signature"
     )
-    second = introduction(ORIGIN, 999, OTHER, T0, NEW, OTHER)
-    same = introduction(ORIGIN, 1000, OTHER, T0, NEW, OTHER)
+    second = introduction(later, 999, OTHER, T0, NEW, OTHER)
+    same = introduction(later, 1000, OTHER, T0, NEW, OTHER)
     cases.refuses(
         "introductions out of order", made, at(1000, log_keys(ENTRY, to_new, second)), "keys"
     )
@@ -1168,7 +1413,7 @@ def keys_cases() -> Cases:
     cases.refuses("a root with more keys than the entry", "one key", at(1, log_keys(BOTH)), "keys")
     moved = log_keys({**ENTRY, "from": 2})
     cases.refuses("a root of the entry's key from another size", "one key", at(2, moved), "keys")
-    at_root = introduction(ORIGIN, 1, NEW, T0, OLD, NEW)
+    at_root = introduction(ENTRY, 1, NEW, T0, OLD, NEW)
     cases.refuses(
         "an introduction from the root's own size", made, at(1000, log_keys(ENTRY, at_root)), "keys"
     )
@@ -1267,6 +1512,11 @@ def keys_cases() -> Cases:
     ):
         cases.refuses(name, "one key", at(1, log_keys({**ENTRY, **changes})), "malformed")
 
+    parted = ORIGIN + "\nx"
+    keyed = {"origin": parted, "keys": [key_text(parted, "ed25519", OLD.public)]}
+    name = "an origin with a newline in it, its key's name the same"
+    cases.refuses(name, "one key", at(1, log_keys({**ENTRY, **keyed})), "malformed")
+
     def told(changed: str, *signers: Key, name: str = ORIGIN, root: Case = ENTRY) -> Case:
         """The list of one introduction of this text."""
         return at(1000, log_keys(root, note(changed, name, *signers)))
@@ -1290,14 +1540,14 @@ def keys_cases() -> Cases:
 
     # Two codes: the order of section 7.4, and of section 10.4 step 1.
     elsewhere = "other.example/mendari/log"
-    away = introduction(elsewhere, 1000, NEW, T0, OLD, NEW)
+    away = introduction(entry(elsewhere, OLD), 1000, NEW, T0, OLD, NEW)
     cases.refuses(
         "an introduction of another origin (two codes)",
         made,
         at(1000, log_keys(ENTRY, away)),
         "origin",
     )
-    away = introduction(elsewhere, 1, NEW, T0, OLD, NEW)
+    away = introduction(entry(elsewhere, OLD), 1, NEW, T0, OLD, NEW)
     cases.refuses(
         "an introduction of another origin, no later than the root (two codes)",
         made,
@@ -1318,7 +1568,7 @@ def keys_cases() -> Cases:
         at(1000, log_keys(ENTRY, new_bad)),
         missing,
     )
-    in_turn = log_keys(ENTRY, introduction(ORIGIN, 1000, NEW, T0, NEW), second)
+    in_turn = log_keys(ENTRY, introduction(ENTRY, 1000, NEW, T0, NEW), second)
     cases.refuses(
         "an introduction not signed, the next out of order (two codes)",
         made,
@@ -1337,7 +1587,7 @@ def keys_cases() -> Cases:
         held_list,
         at(
             1999,
-            log_keys(ENTRY, introduction(ORIGIN, 1000, NEW, T0, NEW)),
+            log_keys(ENTRY, introduction(ENTRY, 1000, NEW, T0, NEW)),
             entry(ORIGIN, THIEF, start=1000),
         ),
         missing,
@@ -1459,8 +1709,7 @@ def keys_cases() -> Cases:
         )
     three = log_keys(entry(ORIGIN, OLD, COMPANION, OTHER))
     cases.refuses("three keys in an entry", "one key", at(1, three), "too_large")
-    turns = [(OLD, NEW), (NEW, OLD)] * 9
-    many = [introduction(ORIGIN, 2 + n, turns[n][1], T0, *turns[n]) for n in range(17)]
+    many = turned_over(ENTRY, *[(2 + n, (NEW, OLD)[n % 2]) for n in range(17)])
     most = "16 introductions"
     cases.gives(most, at(17, log_keys(ENTRY, *many[:16])), {"entry": entry(ORIGIN, OLD, start=17)})
     cases.refuses("17 introductions", most, at(17, log_keys(ENTRY, *many)), "too_large")
@@ -1476,6 +1725,15 @@ def keys_cases() -> Cases:
         at(1, log_keys({**ENTRY, "keys": ["x"] * 3})),
         "too_large",
     )
+    # An entry looked up for a size below the trust entry's: no key is held for it.
+    at_from = "the entry in force at a later entry's from"
+    cases.gives(at_from, {"entry": later, "log_keys": None, "size": 1000}, {"entry": later})
+    for name, document in (("", None), (", the document's root before it", onward)):
+        below = {"entry": later, "log_keys": document, "size": 999}
+        name = f"the entry in force below a later entry's from{name}"
+        cases.refuses(name, at_from, below, missing, 999)
+    made_against_the_entry(cases, made)
+    without_the_companion(cases)
     return cases
 
 
@@ -1691,7 +1949,7 @@ def receipt_cases() -> Cases:
         # decision of another id.
         event("engine", "review.resolved", "default", ids[0], answered(off), seq=6),
         event("engine", "decision.created", "default", DECISION, answered(off), seq=7),
-        KeyMade(introduction(ORIGIN, 8, NEW, T0, OLD, NEW)),
+        KeyMade(introduction(ENTRY, 8, NEW, T0, OLD, NEW)),
         event("engine", "decision.created", "north-clinic", "d-9", seq=8),
     ]
     leaves = laid(Opened(ORIGIN), rest)
@@ -2302,8 +2560,8 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
     trust entry. Nobody needs a key for the changes that must leave a client as it was."""
     t, m = T0, MINUTE
     one = [(100, t)]
-    to_new = introduction(ORIGIN, 150, NEW, t, OLD, NEW)
-    further = introduction(ORIGIN, 300, OTHER, t + m, NEW, OTHER)
+    to_new = introduction(ENTRY, 150, NEW, t, OLD, NEW)
+    further = introduction(entry(ORIGIN, NEW, start=150), 300, OTHER, t + m, NEW, OTHER)
     with_new = log_keys(ENTRY, to_new)
     text = to_new.partition("\n\n")[0] + "\n"
     lined = to_new + line("anyone", b"0000", b"1")
@@ -2321,7 +2579,7 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
             covered = after((100, t), [], [150, 300])
             story.export(100, t, covered, kept=100, keys=both, clock=t + m)
             gives(f"one introduction, {name} to the one {where}", story)
-    again = log_keys(ENTRY, introduction(ORIGIN, 150, NEW, t + 1, OLD, NEW))
+    again = log_keys(ENTRY, introduction(ENTRY, 150, NEW, t + 1, OLD, NEW))
     disagreeing = after((100, t), one, [150], fork="lists", code="fork")
     gives(
         "one introduction signed at two times: two texts",
@@ -2334,7 +2592,7 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
     # A client whose trust entry is later than the root: the part of the list before its entry
     # was signed by keys it does not trust, and whoever alters the list can cut it anywhere.
     later = entry(ORIGIN, OTHER, start=300)
-    onward = introduction(ORIGIN, 400, FOURTH, t, OTHER, FOURTH)
+    onward = introduction(later, 400, FOURTH, t, OTHER, FOURTH)
     whole = log_keys(ENTRY, to_new, further, onward)
     head, waiting = (350, t), [(350, t)]
 
@@ -2343,17 +2601,25 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
 
     for name, cut in (
         ("its first introduction cut", log_keys(entry(ORIGIN, NEW, start=150), further, onward)),
-        (
-            "its first introduction cut, the root from 7",
-            log_keys(entry(ORIGIN, NEW, start=7), further, onward),
-        ),
         ("cut to the client's own entry", log_keys(later, onward)),
     ):
         story = holding()
         story.engine(350, t, after(head, waiting, [400]), kept=350, by=OTHER, keys=cut)
         story.export(350, t, after(head, [], [400]), kept=350, by=OTHER, keys=whole)
         gives(f"a later entry, and the list served with {name}", story, trusted=later)
-    rogue = introduction(ORIGIN, 360, THIEF, t, OTHER, THIEF)
+    # Cut at no entry of the list: the root is not the one the next introduction was made against.
+    held_at = after(head, waiting, [400])
+    story = holding()
+    moved = log_keys(entry(ORIGIN, NEW, start=7), further, onward)
+    story.engine(350, t, {**held_at, "code": "keys"}, kept=350, by=OTHER, keys=moved)
+    story.export(350, t, after(head, [], [400]), kept=350, by=OTHER, keys=whole)
+    gives(
+        "a later entry, and the list served with its first introduction cut, the root from 7",
+        story,
+        "a later entry, and the list served with its first introduction cut",
+        trusted=later,
+    )
+    rogue = introduction(later, 360, THIEF, t, OTHER, THIEF)
     gives(
         "a later entry, and two introductions past it",
         holding().engine(
@@ -2382,13 +2648,109 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
         ),
         from_,
     )
-    rogue_list = log_keys(ENTRY, introduction(ORIGIN, 120, THIEF, t, OLD, THIEF))
+    rogue_list = log_keys(ENTRY, introduction(ENTRY, 120, THIEF, t, OLD, THIEF))
     gives(
         "a list that does not agree, with a head by another key (two codes)",
         Story()
         .engine(100, t, after((100, t), one, [150]), keys=with_new)
         .export(200, t + m, disagreeing, kept=100, by=OTHER, keys=rogue_list),
         from_,
+    )
+
+
+def lists_altered(gives: Gives) -> None:
+    """A signer's list that someone with no key altered (§7.4, `after`): it is no list, so a client
+    that holds the honest one is shown no fork, keeps no evidence and stays as it was, and one that
+    holds none takes nothing of it."""
+    t, m = T0, MINUTE
+    one = [(100, t)]
+
+    def starts(turns: Sequence[tuple[int, Key]]) -> list[int]:
+        return [start for start, _ in turns]
+
+    for named_so, turns in (
+        (HISTORIES[0][0], WITH_COMPANION[:2]),
+        (HISTORIES[1][0], COMES_BACK),
+        (HISTORIES[2][0], AGAIN),
+    ):
+        notes = turned_over(ENTRY, *turns)
+        honest, taken = log_keys(ENTRY, *notes), after((100, t), one, starts(turns))
+        refused, unheld = {**taken, "code": "keys"}, after(None, code="keys")
+        served = f"{named_so}: the list, whole and cut at its end"
+        story = Story().engine(
+            100, t, after((100, t), one, starts(turns[:1])), keys=log_keys(ENTRY, notes[0])
+        )
+        story.engine(100, t, taken, kept=100, keys=honest, clock=t + m)
+        story.engine(100, t, taken, kept=100, keys=log_keys(ENTRY), clock=t + m)
+        story.export(100, t, {**taken, "U": []}, kept=100, keys=log_keys(ENTRY, notes[0]))
+        gives(served, story)
+        altered = [("its first left out", notes[1:])] if len(turns) == 2 else altered_lists(turns)
+        for name, listed in altered:
+            sent = log_keys(ENTRY, *listed)
+            story = Story().engine(100, t, taken, keys=honest)
+            story.engine(100, t, refused, kept=100, keys=sent, clock=t + m)
+            story.receipt(100, t, refused, kept=100, keys=sent, clock=t + m, tree=TREE)
+            story.export(100, t, refused, kept=100, keys=sent, clock=t + m)
+            story.export(100, t, {**taken, "U": []}, kept=100, keys=honest, clock=t + m)
+            gives(f"{named_so}: the list held, then served with {name}", story, served)
+            story = Story().engine(100, t, unheld, keys=sent).export(100, t, unheld, keys=sent)
+            story.engine(100, t, taken, keys=honest)
+            gives(f"{named_so}: none held, the list served with {name}", story, served)
+
+    # A trust entry later than the root, made by the first introduction.
+    later, sizes = entry(ORIGIN, NEW, start=150), starts(COMES_BACK[1:])
+    first, second, third, last = turned_over(ENTRY, *COMES_BACK)
+    thief, hub = entry(ORIGIN, THIEF), turned_over({**ENTRY, "kind": "registry"}, *COMES_BACK)
+    honest = log_keys(ENTRY, first, second, third, last)
+    kept, waiting = (160, t), [(160, t)]
+    taken = after(kept, waiting, sizes)
+    whole = "a later entry of a key that comes back: the list, and cut to that entry"
+    story = Story().engine(160, t, taken, by=NEW, keys=honest)
+    cut = log_keys(later, second, third)
+    gives(whole, story.engine(160, t, taken, by=NEW, kept=160, keys=cut), trusted=later)
+    for name, sent in (
+        ("the next left out", log_keys(ENTRY, first, third, last)),
+        ("the next left out, cut to that entry", log_keys(later, third, last)),
+        ("the next two left out", log_keys(ENTRY, first, last)),
+        ("one in the middle left out", log_keys(ENTRY, first, second, last)),
+        ("the next two in the other order", log_keys(ENTRY, first, third, second, last)),
+        ("the next another kind of log's", log_keys(ENTRY, first, hub[1], third, last)),
+        ("the one that made it left out", log_keys(ENTRY, second, third, last)),
+        ("another root", log_keys(thief, first, second, third, last)),
+        ("another root, from that entry's size", log_keys({**thief, "from": 150}, second)),
+        ("the root an entry after it", log_keys(entry(ORIGIN, OLD, start=200), third, last)),
+    ):
+        story = Story().engine(160, t, taken, by=NEW, keys=honest)
+        refused = {**taken, "code": "keys"}
+        story.engine(160, t, refused, by=NEW, kept=160, keys=sent, clock=t + m)
+        story.export(160, t, refused, by=NEW, kept=160, keys=sent, clock=t + m)
+        story.export(160, t, {**taken, "U": []}, by=NEW, kept=160, keys=honest, clock=t + m)
+        gives(f"a later entry held with the list past it, then {name}", story, whole, trusted=later)
+        unheld = after(None, code="keys")
+        story = Story().engine(160, t, unheld, by=NEW, keys=sent)
+        gives(
+            f"a later entry held alone, then the list served with {name}",
+            story.engine(160, t, taken, by=NEW, keys=honest),
+            whole,
+            trusted=later,
+        )
+
+    # The companion's line stripped from a head, and its introduction left out: a new client.
+    to_companion, to_new = turned_over(ENTRY, *WITH_COMPANION[:2])
+    text = head_text(ORIGIN, 250, TREE.root(250), t)
+    stripped, signed = note(text, ORIGIN, NEW), note(text, ORIGIN, NEW, COMPANION)
+    honest = log_keys(ENTRY, to_companion, to_new)
+    missing = after(None, code="missing_signature")
+    story = Story().engine(
+        250, t, after(None, code="keys"), sent=stripped, keys=log_keys(ENTRY, to_new)
+    )
+    story.engine(250, t, missing, sent=stripped)
+    story.engine(250, t, {**missing, "I": [150, 200]}, sent=stripped, keys=honest)
+    story.engine(250, t, after((250, t), [(250, t)], [150, 200]), sent=signed)
+    gives(
+        "a head with its companion's line stripped, and that key's introduction left out",
+        story,
+        f"{HISTORIES[0][0]}: the list, whole and cut at its end",
     )
 
 
@@ -2438,6 +2800,14 @@ def proofs_that_fail(
         "the export behind, its own tree giving the proof",
         first().export(60, t + m, after((100, t), one, code="consistency"), kept=100, tree=split),
         behind,
+    )
+    gives(
+        "a proof of 65 hashes with a smaller head, said at that head's size",
+        first()
+        .engine(60, t - m, after((100, t), one, code="too_large"), proof=many, clock=t + m)
+        .export(60, t - m, after((100, t), one, code="too_large"), proof=many, clock=t + m)
+        .engine(60, t - m, after((100, t), one, code="rolled_back"), kept=100, clock=t + m),
+        larger,
     )
     late = t + HOUR + 1
     gives(
@@ -2526,7 +2896,7 @@ def receipts_given(gives: Gives) -> None:
         .receipt(60, t - m, held, kept=100, clock=t + m),
         smaller,
     )
-    to_new = introduction(ORIGIN, 150, NEW, t, OLD, NEW)
+    to_new = introduction(ENTRY, 150, NEW, t, OLD, NEW)
     with_new = log_keys(ENTRY, to_new)
     rotated = "the first receipt after a key was replaced, the key document served with it"
     turned = after((200, t + m), two, [150])
@@ -2617,7 +2987,7 @@ def receipts_given(gives: Gives) -> None:
         .receipt(200, t + m, broken, sent=waiting, keys="{"),
         larger,
     )
-    other_list = log_keys(ENTRY, introduction(ORIGIN, 160, OTHER, t, OLD, OTHER))
+    other_list = log_keys(ENTRY, introduction(ENTRY, 160, OTHER, t, OLD, OTHER))
     taken = after((100, t), one, [150])
     gives(
         "a receipt in no form, with a key document that does not agree (two codes)",
@@ -2650,8 +3020,8 @@ def forks_after_a_rotation(gives: Gives, split: Tree, from_: str) -> None:
     """Two heads that a key introduced since the trust entry signed: whoever holds that entry
     alone verifies them with the introductions kept beside them (§10.3)."""
     t, m = T0, MINUTE
-    to_new = introduction(ORIGIN, 150, NEW, t, OLD, NEW)
-    further = introduction(ORIGIN, 180, OTHER, t, NEW, OTHER)
+    to_new = introduction(ENTRY, 150, NEW, t, OLD, NEW)
+    further = introduction(entry(ORIGIN, NEW, start=150), 180, OTHER, t, NEW, OTHER)
     with_new, with_both = log_keys(ENTRY, to_new), log_keys(ENTRY, to_new, further)
     waiting = [(200, t)]
     turned = after((200, t), waiting, [150])
@@ -2728,7 +3098,7 @@ def client_cases() -> Cases:
         .engine(100, t + m, after((100, t + m), [(100, t + m)]))
         .export(60, t, after((100, t + m), [(100, t + m)]), kept=100, clock=t + 2 * m),
     )
-    to_new = introduction(ORIGIN, 150, NEW, t, OLD, NEW)
+    to_new = introduction(ENTRY, 150, NEW, t, OLD, NEW)
     with_new = log_keys(ENTRY, to_new)
     rotated = "across a rotation, the introduction taken from the export"
     gives(
@@ -2739,7 +3109,7 @@ def client_cases() -> Cases:
             200, t + 2 * m, after((200, t + 2 * m), [(200, t + 2 * m)], [150]), kept=100, by=NEW
         ),
     )
-    further = introduction(ORIGIN, 300, OTHER, t + m, NEW, OTHER)
+    further = introduction(entry(ORIGIN, NEW, start=150), 300, OTHER, t + m, NEW, OTHER)
     with_both = log_keys(ENTRY, to_new, further)
     agreeing = "the engine's introductions, agreeing with the export's either way"
     gives(
@@ -2781,6 +3151,7 @@ def client_cases() -> Cases:
         trusted=entry(ORIGIN, NEW, start=150),
     )
     introductions_compared(gives, first, rotated)
+    lists_altered(gives)
     gives(
         "an exported head by a key only the export introduces",
         first().export(200, t + m, after((100, t), [], [150]), kept=100, by=NEW, keys=with_new),
@@ -2970,8 +3341,8 @@ def client_cases() -> Cases:
     gives("a client kept on a fork past the exported size", trapped, behind)
 
     # A key replaced at 1,000, and an introduction the retired key signed for a thief.
-    replaced = log_keys(ENTRY, introduction(ORIGIN, 1000, NEW, t, OLD, NEW))
-    rogue = log_keys(ENTRY, introduction(ORIGIN, 901, THIEF, t, OLD, THIEF))
+    replaced = log_keys(ENTRY, introduction(ENTRY, 1000, NEW, t, OLD, NEW))
+    rogue = log_keys(ENTRY, introduction(ENTRY, 901, THIEF, t, OLD, THIEF))
     stolen = forked(900)
 
     def holding() -> Story:
@@ -2996,7 +3367,7 @@ def client_cases() -> Cases:
         rotated,
     )
     served = Story().engine(100, t, after((100, t), [(100, t)], [150]), keys=with_new)
-    other_list = log_keys(ENTRY, introduction(ORIGIN, 160, OTHER, t, OLD, OTHER))
+    other_list = log_keys(ENTRY, introduction(ENTRY, 160, OTHER, t, OLD, OTHER))
     disagreeing = after((100, t), [(100, t)], [150], fork="lists", code="fork")
     served.export(100, t, disagreeing, kept=100, keys=other_list, clock=t + m)
     gives("the engine's list not a prefix of the export's", served, agreeing)
@@ -3416,6 +3787,18 @@ def registry_cases() -> list[Cases]:
     least = pull(clock=time + 5 * MINUTE, max_age=5 * MINUTE)
     cases.gives("a head five minutes old, the lowest maximum age", least, accepted(size, time))
 
+    def by_default(clock: int) -> Case:
+        return {k: v for k, v in pull(clock=clock).items() if k != "max_age"}
+
+    unsaid = "a head six hours old, the maximum age not given"
+    cases.gives(unsaid, by_default(time + 6 * HOUR), accepted(size, time))
+    late = by_default(time + 6 * HOUR + 1)
+    cases.refuses(
+        "a head six hours and a millisecond old, the maximum age not given", unsaid, late, "stale"
+    )
+    late = by_default(time + 7 * 24 * HOUR)
+    cases.refuses("a head seven days old, the maximum age not given", unsaid, late, "stale")
+
     # What `hub/registry.py` takes for a version, at its edges.
     edges = (
         f"{'n' * 63}/{'0' * 63}@1.0.0",
@@ -3450,7 +3833,7 @@ def registry_cases() -> list[Cases]:
     cases.gives(unsorted, backwards, accepted(size, time))
 
     # A key replaced since the client's last pull: it takes the key document before the head.
-    to_new = introduction(HUB, size + 1, NEW, time, OLD, NEW)
+    to_new = introduction(REGISTRY, size + 1, NEW, time, OLD, NEW)
     turned = laid(Opened(HUB), [*rest[: size - 1], KeyMade(to_new), rest[-1]])
     served, after_it = log_keys(REGISTRY, to_new), time + MINUTE
     rotation: Case = {
@@ -3527,6 +3910,9 @@ def registry_cases() -> list[Cases]:
         ("no version", "a/b"),
         ("a version not in the registry's form", "a/b@1.0"),
         ("a version of four numbers", "a/b@1.0.0.0"),
+        ("a version with no first number", "a/b@.1.0"),
+        ("a version with no second number", "a/b@1..0"),
+        ("a version with no third number", "a/b@1.0."),
         ("a version with an empty suffix", "a/b@1.0.0-"),
         ("a version with two suffixes", "a/b@1.0.0-a+b"),
         ("a version in other digits", "a/b@1.0.\N{ARABIC-INDIC DIGIT ONE}"),
@@ -3546,6 +3932,10 @@ def registry_cases() -> list[Cases]:
         ("an item whose event_hash is of 31 bytes", {**listed[0], "event_hash": RECORD[2:]}),
         ("an item whose event_hash is of 33 bytes", {**listed[0], "event_hash": RECORD + "00"}),
         ("an item whose event_hash is in upper case", {**listed[0], "event_hash": RECORD.upper()}),
+        (
+            "an item whose event_hash has a newline in it",
+            {**listed[0], "event_hash": "a" * 62 + "\na"},
+        ),
     ):
         cases.refuses(name, was, pull(said=[item, *listed[1:]]), "malformed")
     for member in listed[0]:
@@ -3719,6 +4109,65 @@ def registry_cases() -> list[Cases]:
         (larger, after((size + 1, grown_at), both)),
         from_=two,
     )
+
+    # Pulls and heads given apart, by one client: the roll back is said once of a head, and refuses
+    # each pull whether it was said or not.
+    def as_head(made: Case, newest: bool = True) -> Case:
+        """The head of a pull, given as `client.json` gives one."""
+        held_ = {name: made[name] for name in ("note", "clock", "proof")}
+        return {"source": "engine", "newest": newest, **held_}
+
+    kept_small = after(head_, one)
+    kept_large = after((size + 1, grown_at), both)
+    of_larger = pull(at=5, when=time, proof=proof_between(tree, 5, size + 1), clock=clock)
+    refused_large = {**kept_large, "code": "rolled_back"}
+    mixed = "a pull and a head given in turn, each larger or the same"
+    told(
+        mixed,
+        (as_head(pull()), kept_small),
+        (pull(), kept_small),
+        (as_head(larger), kept_large),
+        (pull(at=size + 1, when=grown_at), kept_large),
+    )
+    told(
+        "a smaller head pulled, then given: the pull said it",
+        (pull(), kept_small),
+        (smaller, back),
+        (as_head(smaller), kept_small),
+        (smaller, back),
+        (as_head(larger), kept_large),
+        (as_head(of_larger), refused_large),
+        (of_larger, refused_large),
+        from_=mixed,
+    )
+    told(
+        "a smaller head given, then pulled: refused all the same",
+        (as_head(pull()), kept_small),
+        (as_head(smaller), back),
+        (smaller, back),
+        (as_head(smaller), kept_small),
+        (larger, kept_large),
+        (of_larger, refused_large),
+        (as_head(of_larger), kept_large),
+        from_=mixed,
+    )
+    told(
+        "a smaller head not the newest given, then pulled, then given as the newest",
+        (pull(), kept_small),
+        (as_head(smaller, newest=False), kept_small),
+        (smaller, back),
+        (as_head(smaller), kept_small),
+        from_=mixed,
+    )
+    too_old = {**smaller, "clock": time + 6 * HOUR + 1}
+    told(
+        "a smaller head too old to pull, then given: the pull did not come to it",
+        (pull(), kept_small),
+        (too_old, {**kept_small, "code": "stale"}),
+        (as_head(too_old), back),
+        (as_head(too_old), kept_small),
+        from_=mixed,
+    )
     told(
         "a version refused, its head kept",
         (pull(version="a/b@1.0.9"), after(head_, one, code="recalled")),
@@ -3869,6 +4318,7 @@ def logs() -> dict[str, bytes]:
 
     opened_on_a_chain(made)
     rotations(made)
+    lists_in_an_export(made)
     tampered(made, specs, base, heads)
     fresh(made, specs)
     cut_to_the_head(made, base, heads)
@@ -3881,7 +4331,7 @@ def opened_on_a_chain(made: Logs) -> None:
     """The bridge's own form (§5.2), and the first event leaf against it (§10.4 step 6)."""
     specs, keys = events(3), log_keys(ENTRY)
     at, time = T0 - 60_000, T0 + HOUR
-    key_note = introduction(ORIGIN, 2, NEW, T0, OLD, NEW)
+    key_note = introduction(ENTRY, 2, NEW, T0, OLD, NEW)
 
     def opening(opened: Opened, first: Event = specs[0], rotated: bool = False) -> dict[str, bytes]:
         made_first: list[Event | KeyMade] = [KeyMade(key_note)] if rotated else []
@@ -3915,22 +4365,27 @@ def opened_on_a_chain(made: Logs) -> None:
 
 def rotations(made: Logs) -> None:
     """A key replaced at size 101: its key leaf at index 100."""
-    note_of = introduction(ORIGIN, 101, NEW, T0 + 100 * 7000, OLD, NEW)
+    note_of = introduction(ENTRY, 101, NEW, T0 + 100 * 7000, OLD, NEW)
     keys = log_keys(ENTRY, note_of)
-    before, later = events(99), events(39, 100)
-    leaves = laid(CHAINED, [*before, KeyMade(note_of), *later])
+    before, rest = events(99), events(39, 100)
+    leaves = laid(CHAINED, [*before, KeyMade(note_of), *rest])
     heads = [log_head(leaves, 50), log_head(leaves, 100)]
     heads += [log_head(leaves, size, NEW) for size in (101, 120, 140)]
     made.valid("honest-rotation", exported(leaves, keys, heads), 140, 5)
     pending = leaves[:100]
     made.valid("honest-rotation-pending", exported(pending, keys, heads[:2]), 100, 2)
+    # A verifier that holds the entry from 101 on, and no key for the heads before it.
+    later = entry(ORIGIN, NEW, start=101)
+    made.valid("honest-later-entry", exported(leaves, keys, heads[2:]), 140, 3, later)
+    files = exported(leaves, keys, heads)
+    made.refused("later-entry-early-head", files, "missing_signature", 50, later)
 
     old_key = [*heads[:3], log_head(leaves, 120), heads[4]]
     made.refused("rotation-old-key", exported(leaves, keys, old_key), "missing_signature", 120)
     # The last leaf it covers is the key leaf: its time is held to the event before that.
     early = [heads[0], log_head(leaves, 101, NEW, time=newest(leaves[:100]) - 1), *heads[3:]]
     made.refused("backdate-head-key", exported(leaves, keys, early), "time", 101)
-    alone = log_keys(ENTRY, introduction(ORIGIN, 101, NEW, T0 + 100 * 7000, OLD))
+    alone = log_keys(ENTRY, introduction(ENTRY, 101, NEW, T0 + 100 * 7000, OLD))
     made.refused("rotation-not-cosigned", exported(leaves, alone, heads), "missing_signature")
     without = laid(CHAINED, events(139))
     again = [*heads[:2], *(log_head(without, size, NEW) for size in (101, 120, 140))]
@@ -3945,24 +4400,56 @@ def rotations(made: Logs) -> None:
     made.refused("keys-before-times", exported(without, keys, [*heads[:2], early]), "keys", 100)
     # One introduction, with a line more by a key not held: its key leaf is compared whole.
     lined = note_of + line("anyone", b"0000", b"1")
-    unlike = laid(CHAINED, [*before, KeyMade(lined), *later])
+    unlike = laid(CHAINED, [*before, KeyMade(lined), *rest])
     again = [*heads[:2], log_head(unlike, 140, NEW)]
     made.refused("rotation-leaf-line-more", exported(unlike, keys, again), "keys", 100)
     files = exported(leaves, log_keys(ENTRY, lined), heads)
     made.refused("rotation-keys-line-more", files, "keys", 100)
     # Two key leaves missing: the first is said.
-    early_two = [introduction(ORIGIN, 3, NEW, T0, OLD, NEW)]
-    early_two.append(introduction(ORIGIN, 4, OTHER, T0, NEW, OTHER))
+    early_two = [introduction(ENTRY, 3, NEW, T0, OLD, NEW)]
+    early_two.append(introduction(entry(ORIGIN, NEW, start=3), 4, OTHER, T0, NEW, OTHER))
     bare = laid(CHAINED, events(9))
     files = exported(bare, log_keys(ENTRY, *early_two), [log_head(bare, 10, OTHER)])
     made.refused("rotation-no-leaves", files, "keys", 2)
-    rogue = KeyMade(introduction(ORIGIN, 131, THIEF, T0 + 130 * 7000, NEW, THIEF))
-    with_rogue = laid(CHAINED, [*before, KeyMade(note_of), *later[:29], rogue, *later[29:]])
+    rogue = KeyMade(
+        introduction(entry(ORIGIN, NEW, start=101), 131, THIEF, T0 + 130 * 7000, NEW, THIEF)
+    )
+    with_rogue = laid(CHAINED, [*before, KeyMade(note_of), *rest[:29], rogue, *rest[29:]])
     again = [*heads[:4], log_head(with_rogue, 141, NEW)]
     made.refused("rotation-rogue-leaf", exported(with_rogue, keys, again), "keys", 130)
     covered = without[:120]
     again = [*heads[:2], log_head(covered, 120, NEW)]
     made.refused("rotation-pending-covered", exported(covered, keys, again), "keys", 100)
+
+
+def lists_in_an_export(made: Logs) -> None:
+    """Logs of 31 leaves with three introductions, their key leaves at 5, 11 and 19, and the same
+    with `log-keys.json` altered by someone with no key. Under one head, by the last key: without
+    the rule of `after` (§7.4) some of these lists would hold, and only a key leaf be at fault."""
+    sizes = (6, 12, 20)
+    for named, keys, last in (
+        ("companion", (COMPANION, NEW, OTHER), (OTHER, COMPANION)),
+        ("key-back", (NEW, OLD, OTHER), (OTHER,)),
+    ):
+        notes = turned_over(ENTRY, *zip(sizes, keys, strict=True))
+        rest: list[Event | KeyMade] = list(events(27))
+        for size, sent in zip(sizes, notes, strict=True):
+            rest.insert(size - 2, KeyMade(sent))
+        leaves = laid(CHAINED, rest)
+        assert len(leaves) == 31
+        heads = [log_head(leaves, 31, *last)]
+        made.valid(f"honest-{named}", exported(leaves, log_keys(ENTRY, *notes), heads), 31, 1)
+        one, two, three = notes
+        for name, listed in (
+            ("first-out", [two, three]),
+            ("middle-out", [one, three]),
+            ("two-out", [three]),
+            ("turned", [two, one, three]),
+        ):
+            files = exported(leaves, log_keys(ENTRY, *listed), heads)
+            made.refused(f"{named}-{name}", files, "keys")
+        files = exported(leaves, log_keys(ENTRY, one, two), heads)
+        made.refused(f"{named}-last-out", files, "missing_signature", 31)
 
 
 def tampered(

@@ -36,8 +36,8 @@ its `keys` says nothing, and an `output` writes Ed25519's first.
 | `receipt` (10.2, steps 1 to 8) | `entry`, `receipt`; with `pending`, the one kept; with `answer`: `route`, `body`, and `salt` where the caller supplied it | `index`, `size` (the head's), `subject`, `kind`, `event_hash` |
 | `client` (10.3) | `entry` and `steps`, from an empty state with `T` 3,600,000 ms. A step: `source` (`engine`, steps 1 to 6; `export`, steps 7 to 10; or `receipt`, "A receipt"), `note` (of a `receipt` step, `receipt` in its place, with `pending` and `answer` as `receipt`'s input has them), `clock`, `proof` (what the server gave as the proof between its head and the kept one, the smaller first), `log_keys` where served, and for the engine `newest` (the head is the newest the server offers) | `after`: a state after each step (below) |
 | `stream` (10.5) | `entry`, `org`, `note`, `asked` (the index of the first leaf asked for, or `null`: from the start), `leaves` (`index`, `leaf`, `payload`, `proof`) | `leaves`: how many |
-| `registry` (10.6) | `entry`, `kept` (a head the client accepted before: `note`, `clock`; or `null`), `version` (`<namespace>/<name>@<version>`), `note`, `proof` (between it and the kept head), `recalls`, `receipt`, `archive`, `digest` (the agent digest), `clock`, `max_age` (ms); with `log_keys`, the key document served; with `recalls_bytes` in some | `K`: the head kept after the pull |
-| `pulls` (10.6) | `entry` and `steps`, the pulls of one client from an empty state: each as `registry`'s input, without `entry` and `kept` | `after`: a state after each pull (below) |
+| `registry` (10.6) | `entry`, `kept` (a head the client accepted before: `note`, `clock`; or `null`), `version` (`<namespace>/<name>@<version>`), `note`, `proof` (between it and the kept head), `recalls`, `receipt`, `archive`, `digest` (the agent digest), `clock`, `max_age` (ms; where it is absent, the default of 10.6); with `log_keys`, the key document served; with `recalls_bytes` in some | `K`: the head kept after the pull |
+| `pulls` (10.6) | `entry` and `steps`, what one client is given from an empty state: a step with a `source` is one of `client`'s (here always `engine`: a head given apart from a pull, 10.3 steps 1 to 6), and any other is a pull, as `registry`'s input without `entry` and `kept` | `after`: a state after each step (below) |
 
 A **state** (`client`, `pulls`) is what the client holds after a step, whether or not the step was
 refused:
@@ -65,6 +65,7 @@ in it is hex:
 
 `logs/<case>/` is an export directory (8.2) and `expect.json`, which is not part of the export:
 `{"entry", "valid": true, "leaves", "heads", "streams"}`, or `{"entry", "error", "at"}`, with no `at`
-where the failure has no place. `entry` is the log's root trust entry, and the check is 10.4's.
+where the failure has no place. `entry` is the trust entry the
+verifier holds, the log's root or a later one, and the check is 10.4's.
 
 What each case is for, and the changes the tampered logs make: `notes/plans/e5-log-vectors.md`.
