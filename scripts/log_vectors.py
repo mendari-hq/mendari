@@ -26,6 +26,23 @@ from typing import Any, Protocol
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # tests.support: the writer of logs and the deterministic signer
 
+from tests.support.log_points import (  # noqa: E402
+    BASE,
+    EIGHTH,
+    SMALL_ENCODINGS,
+    Scalar,
+    challenge,
+    decoded,
+    encoded,
+    fitted,
+    scalar_of,
+    times,
+    with_part,
+    with_small_r,
+)
+from tests.support.log_points import ZERO as NEUTRAL  # noqa: E402
+from tests.support.log_points import L as ORDER  # noqa: E402
+from tests.support.log_points import P as FIELD  # noqa: E402
 from tests.support.log_writer import (  # noqa: E402
     LABELS,
     ZERO,
@@ -46,6 +63,7 @@ from tests.support.log_writer import (  # noqa: E402
     h,
     head_text,
     introduction,
+    key_hint,
     key_text,
     laid,
     leaf_hash,
@@ -92,14 +110,37 @@ class Cases:
     def refuses(
         self, name: str, from_: str, given: Case, error: str, at: int | None = None
     ) -> None:
+        """A case that must be refused, at the place given or else the one §11 gives its code."""
         case = {"name": name, "from": from_, "input": given, "error": error}
-        self.held.append(case if at is None else {**case, "at": at})
+        place = place_of(self.file, given, error) if at is None else at
+        self.held.append(case if place is None else {**case, "at": place})
 
     def text(self) -> bytes:
         """One case a line, so a change of one is seen as one."""
         top = json.dumps({"format": FORMAT, "file": self.file, **self.more})
         cases = ",\n".join(json.dumps(case) for case in self.held)
         return f'{top[:-1]}, "cases": [\n{cases}\n]}}\n'.encode()
+
+
+# §11's places: the codes said of a head, at its size, and those said of a leaf, at its index.
+OF_THE_HEAD = {"origin", "missing_signature", "signature", "time", "stale", "fork", "rolled_back"}
+OF_THE_HEAD |= {"recalls", "consistency"}
+OF_THE_LEAF = {"inclusion", "leaf", "event_hash", "answer", "artifact"}
+
+
+def place_of(file: str, given: Case, error: str) -> int | None:
+    """Where a refusal is said, for the files whose input holds one head and one leaf at most. A
+    case of any other, and a proof past its cap inside a receipt or a pull, says its own."""
+    if file in ("inclusion", "consistency"):
+        return int(given["index" if file == "inclusion" else "second"])
+    if file not in ("note", "keys", "receipt", "registry"):
+        return None
+    if error in OF_THE_LEAF:
+        return int(json.loads(given["receipt"])["index"])
+    if error not in OF_THE_HEAD or (file == "keys" and "note" not in given):
+        return None
+    sent = given["note"] if "note" in given else json.loads(given["receipt"])["head"]
+    return int(sent.split("\n")[1])
 
 
 # -- canonical.json, time.json --------------------------------------------------------------------
@@ -137,6 +178,10 @@ def canonical_cases() -> Cases:
     for depth in (64, 256):
         nested = "[" * depth + "]" * depth
         gives(f"nested {depth} deep", nested, nested)
+    within = '{"a":' * 255 + "{}" + "}" * 255
+    gives("objects nested 256 deep", within, within)
+    spaced = ' \t\r\n{ \t\r\n"a" \t\r\n: \t\r\n[ \t\r\n1 \t\r\n, \t\r\n2 ] \t\r\n, "b" : 3 } \t\r\n'
+    gives("white space wherever JSON has it", spaced, '{"a":[1,2],"b":3}')
     for name, from_, text in (
         ("a key twice", "literals", '{"a":1,"a":1}'),
         ("a key twice, once escaped", "literals", '{"a":1,"\\u0061":2}'),
@@ -156,6 +201,33 @@ def canonical_cases() -> Cases:
         ("a second value", "literals", "null null"),
         ("nothing", "literals", ""),
         ("nested 257 deep", "nested 256 deep", "[" * 257 + "]" * 257),
+        ("objects nested 257 deep", "objects nested 256 deep", '{"a":' + within + "}"),
+        ("an escape of three hex digits", "a pair of surrogate escapes", '"\\u123"'),
+        ("an escape with a letter past f", "a pair of surrogate escapes", '"\\u123g"'),
+        ("an escape with an underscore", "a pair of surrogate escapes", '"\\u1_23"'),
+        ("an escape with a space", "a pair of surrogate escapes", '"\\u 123"'),
+        ("an escape with a sign", "a pair of surrogate escapes", '"\\u+123"'),
+        ("an unknown escape", "the named escapes", '"\\x41"'),
+        ("an escape's letter in upper case", "the named escapes", '"\\N"'),
+        ("an escaped quote that ends the text", "the named escapes", '"\\"'),
+        ("no comma in an array", "integers", "[0 1]"),
+        ("no comma in an object", "literals", '{"a":1 "b":2}'),
+        ("no colon", "literals", '{"a" 1}'),
+        ("no value", "literals", '{"a":}'),
+        ("an array not closed", "integers", "[0,1"),
+        ("an object not closed", "literals", '{"a":1'),
+        ("an array closed as an object", "integers", "[0,1}"),
+        ("a comma after the last item", "integers", "[0,1,]"),
+        ("a comma after the last member", "literals", '{"a":1,}'),
+        ("a key that is no string", "literals", "{1:1}"),
+        ("a string not ended", "literals", '"a'),
+        ("a literal cut", "literals", "[nul]"),
+        ("a literal in upper case", "literals", "[True]"),
+        ("a form feed for a space", "literals", "[\f0]"),
+        ("a no-break space for a space", "literals", "[\N{NO-BREAK SPACE}0]"),
+        ("a sign alone", "integers", "[-]"),
+        ("no digit in the exponent", "integers", "[1e]"),
+        ("a digit that is not ASCII", "integers", "[1\N{ARABIC-INDIC DIGIT ONE}]"),
     ):
         cases.refuses(name, from_, of(text), "malformed")
     return cases
@@ -173,6 +245,7 @@ def time_cases() -> Cases:
         ("31 December", "2026-12-31T00:00:00.000+00:00", 1_798_675_200_000),
         ("a time as 0.1.0 wrote it", "2026-10-14T09:26:53.589+00:00", None),
         ("a time of the database's clock", "2026-12-01T08:00:00.000+00:00", T0),
+        ("the first day after 2000", "2001-01-01T00:00:00.000+00:00", 978_307_200_000),
         ("the first year", "0001-01-01T00:00:00.000+00:00", -62_135_596_800_000),
         ("the last millisecond of 9999", "9999-12-31T23:59:59.999+00:00", 253_402_300_799_999),
     ):
@@ -184,6 +257,7 @@ def time_cases() -> Cases:
     for name, from_, time in (
         ("29 February 2100", day, "2100-02-29T00:00:00.000+00:00"),
         ("29 February 2023", day, "2023-02-29T00:00:00.000+00:00"),
+        ("30 February 2024", day, "2024-02-30T00:00:00.000+00:00"),
         ("31 April", "31 December", "2026-04-31T00:00:00.000+00:00"),
         ("month 13", "31 December", "2026-13-01T00:00:00.000+00:00"),
         ("month 0", "31 December", "2026-00-31T00:00:00.000+00:00"),
@@ -203,6 +277,7 @@ def time_cases() -> Cases:
         ),
         ("a final newline", "the epoch", "1970-01-01T00:00:00.000+00:00\n"),
         ("the empty text", "the epoch", ""),
+        ("the year 0000", "the first year", "0000-12-31T23:59:59.999+00:00"),
     ):
         cases.refuses(name, from_, {"time": time}, "time")
     return cases
@@ -300,6 +375,10 @@ def leaf_cases() -> Cases:
     full = Event("engine", 1, "t" * 255, "o" * 255, "s" * 255, "k" * 125, "{}", nonce=drawn(3, 16))
     full = replace(full, event_hash=RECORD)
     gives("an event entry of 1,024 bytes", full, payload=False)
+    most: Case = {"seq": 2**64 - 1, "org_prev": 2**64 - 1}
+    gives("a seq and an org_prev of 2^64 - 1", event("engine", "output.held", "o", "s", **most))
+    split = '{"org":"a\\u001fb"}'
+    gives("U+001F in org", event("engine", "output.held", "a\x1fb", DECISION, split))
     assert len(full.entry()) == 1024
     gives("the bridge of an empty chain", Opened(ORIGIN))
     bridge = Opened(ORIGIN, 4183, stamp(T0 - 1000), h(b"the chain's last event").hex())
@@ -351,6 +430,13 @@ def leaf_cases() -> Cases:
         published,
     )
     registered(
+        "a registry leaf, its stream the whole of an agent with no /",
+        "agent.published",
+        "acme",
+        "namespace:other",
+        {"agent": "acme"},
+    )
+    registered(
         "a registry leaf in the registry's own stream",
         "site.registered",
         "",
@@ -387,6 +473,9 @@ def leaf_cases() -> Cases:
     refuses("a key leaf of 16,449 bytes", KeyMade("k" * 16_419).entry(), "a key leaf")
     refuses("invalid UTF-8", data.replace(org, framed(b"defaul\xff")))
     refuses("U+0000 in org", data.replace(org, framed(b"defaul\0")))
+    # One event_hash for two events, where the separator could be in a subject or a kind.
+    refuses("U+001F in the subject", replace(created, subject="d-1\x1fdecision", kind="x").entry())
+    refuses("U+001F in the kind", replace(created, subject="d-1", kind="decision\x1fx").entry())
     refuses("the bridge one byte long", bridge.entry() + b"\0", "the bridge of a chain")
     refuses("an empty entry", b"")
     return cases
@@ -476,9 +565,38 @@ def tree_files() -> list[Cases]:
     inclusion.refuses(
         "an index past the size, the proof leading to the root", "leaf 1 of 2", past, "inclusion"
     )
-    many = {**was, "proof": ["00" * 32] * 64}
-    inclusion.refuses("a proof of 64 hashes", "leaf 5 of 11", many, "too_large")
-    past = {**many, "index": 11}
+    # The longest there is: leaf 0 of the largest tree, every sibling on its right.
+    siblings, root = ruled.hashes[1:65], ruled.hashes[0]
+    for sibling in siblings[:63]:
+        root = node(root, sibling)
+    longest = {"index": 0, "size": 2**63 - 1, "leaf_hash": one.hex(), "root": root.hex()}
+    whole = "a proof of 63 hashes"
+    inclusion.gives(whole, {**longest, "proof": hexes(siblings[:63])}, {"valid": True})
+    many = {**longest, "proof": hexes(siblings)}
+    inclusion.refuses("a proof of 64 hashes", whole, many, "too_large")
+    # An index no float holds: the hash over the 2^62 leaves before it is any hash.
+    under, far = h(b"the first 2^62 leaves"), 2**62
+    right = {"index": far, "size": far + 1, "leaf_hash": one.hex(), "proof": [under.hex()]}
+    right["root"] = node(under, one).hex()
+    alone_there = "leaf 2^62 of 2^62 + 1"
+    inclusion.gives(alone_there, right, {"valid": True})
+    inclusion.refuses(
+        "leaf 2^62 of 2^62 + 2, the proof of the size before",
+        alone_there,
+        {**right, "size": far + 2},
+        "inclusion",
+    )
+    # Roots that hashes of another length lead to: only their lengths refuse them.
+    for lengths in ((33, 31), (31, 33), (32, 33), (0, 32)):
+        low, high = (bytes([n + 1]) * length for n, length in enumerate(lengths))
+        led = node(node(low, two), high)
+        inclusion.refuses(
+            f"hashes of {lengths[0]} and {lengths[1]} bytes, leading to the root given",
+            "leaf 1 of 4",
+            {**held(1, 4), "proof": hexes([low, high]), "root": led.hex()},
+            "inclusion",
+        )
+    past = {**was, "index": 11, "proof": ["00" * 32] * 64}
     inclusion.refuses(
         "64 hashes and an index past the size (two codes)", "leaf 5 of 11", past, "too_large"
     )
@@ -564,11 +682,53 @@ def tree_files() -> list[Cases]:
         moved,
         "consistency",
     )
-    many = {**was, "proof": ["00" * 32] * 64}
-    consistency.refuses("a proof of 64 hashes", "6 to 13", many, "too_large")
-    back = {**many, "first": 13, "second": 6}
+    # Sizes no float holds: the hash over the first 2^62 leaves is any hash.
+    under, far = h(b"the first 2^62 leaves"), 2**62
+    wider = node(under, one)
+    consistency.gives(
+        "2^62 to 2^62 + 1",
+        {
+            "first": far,
+            "second": far + 1,
+            "proof": [one.hex()],
+            "first_root": under.hex(),
+            "second_root": wider.hex(),
+        },
+        {"valid": True},
+    )
+    onward = {
+        "first": far + 1,
+        "second": far + 2,
+        "proof": hexes([one, two, under]),
+        "first_root": wider.hex(),
+        "second_root": node(under, node(one, two)).hex(),
+    }
+    consistency.gives("2^62 + 1 to 2^62 + 2", onward, {"valid": True})
     consistency.refuses(
-        "64 hashes and the first larger than the second (two codes)", "6 to 13", back, "too_large"
+        "2^62 to 2^62 + 2, the proof of the size after the first",
+        "2^62 + 1 to 2^62 + 2",
+        {**onward, "first": far},
+        "consistency",
+    )
+    # The longest there is, from 3 to the largest tree: leaf 2, leaf 3, the node over leaves 0 and
+    # 1, then every sibling on the right.
+    third, fourth, left = ruled.hashes[2], ruled.hashes[3], node(one, two)
+    siblings, root = ruled.hashes[4:66], node(left, node(third, fourth))
+    for sibling in siblings[:61]:
+        root = node(root, sibling)
+    longest = {
+        "first": 3,
+        "second": 2**63 - 1,
+        "first_root": ruled.root(3).hex(),
+        "second_root": root.hex(),
+    }
+    nodes, whole = [third, fourth, left], "a proof of 64 hashes"
+    consistency.gives(whole, {**longest, "proof": hexes([*nodes, *siblings[:61]])}, {"valid": True})
+    many = {**longest, "proof": hexes([*nodes, *siblings])}
+    consistency.refuses("a proof of 65 hashes", whole, many, "too_large")
+    back = {**was, "first": 13, "second": 6, "proof": ["00" * 32] * 65}
+    consistency.refuses(
+        "65 hashes and the first larger than the second (two codes)", "6 to 13", back, "too_large"
     )
     return [trees, inclusion, consistency]
 
@@ -584,6 +744,58 @@ def shown_head(
 ) -> Case:
     shown = {"origin": origin, "size": size, "root": b64(root), "time": time}
     return shown if recalls is None else {**shown, "recalls": b64(recalls)}
+
+
+def small_points(cases: Cases, was: str) -> None:
+    """Ed25519 at its edges (§7.2). Each signature here but the last few holds in the equation
+    without the cofactor, so that only the rule on the points refuses it."""
+    seed = h(b"mendari.log-vectors/1 key of two parts")
+    honest, mixed = scalar_of(seed), scalar_of(seed, EIGHTH)
+
+    def of(public: bytes, signature: bytes, time: int = T0) -> Case:
+        trusted = {**ENTRY, "keys": [key_text(ORIGIN, "ed25519", public)]}
+        by = line(ORIGIN, key_hint(ORIGIN, "ed25519", public), signature)
+        return {"entry": trusted, "note": head_text(*head, time) + "\n" + by}
+
+    head = (ORIGIN, 1000, SHOWN_ROOT)
+    text, shown = head_text(*head, T0), shown_head(*head, T0)
+    plain = "a head by a key made in integers"
+    cases.gives(plain, of(honest.public, with_part(honest, text, 1, NEUTRAL)), shown)
+    both = "a key with a part of small order, its signature fitted"
+    cases.gives(both, of(mixed.public, fitted(mixed, mixed.public, text)), shown)
+    for public, point in SMALL_ENCODINGS.items():
+        given = of(public, fitted(Scalar(0, point), public, text))
+        name = f"a key of small order, its signature fitted: {public.hex()}"
+        cases.refuses(name, plain, given, "signature")
+    for r, point in SMALL_ENCODINGS.items():
+        signer = honest if point == NEUTRAL else mixed
+        time = T0
+        while (made := with_small_r(signer, r, head_text(*head, time))) is None:
+            time += 1
+        name = f"an R of small order, the signature fitted: {r.hex()}"
+        from_ = plain if signer == honest else both
+        cases.refuses(name, from_, of(signer.public, made, time), "signature")
+
+    good = OLD.sign(text)
+    s = int.from_bytes(good[32:], "little")
+    past = of(OLD.public, good[:32] + (s + ORDER).to_bytes(32, "little"))
+    cases.refuses("an S with the group's order added", was, past, "signature")
+    added = of(honest.public, with_part(honest, text, 1, EIGHTH))
+    cases.refuses("an R with a point of small order added", plain, added, "signature")
+    nonce = 1
+    while challenge(encoded(times(nonce, BASE)), mixed.public, text) % 8 == 0:
+        nonce += 1
+    plainly = of(mixed.public, with_part(mixed, text, nonce, NEUTRAL))
+    cases.refuses(
+        "a key with a part of small order, its signature not fitted", both, plainly, "signature"
+    )
+    # Keys nobody holds a signer of: any signature fails, and the line is what is refused.
+    ys = [n.to_bytes(32, "little") for n in range(FIELD + 2, 2**255)]
+    unreduced = next(data for data in ys if decoded(data) is not None)
+    cases.refuses("a key whose y is not reduced", was, of(unreduced, good), "signature")
+    ys = [n.to_bytes(32, "little") for n in range(2, 20)]
+    nowhere = next(data for data in ys if decoded(data) is None)
+    cases.refuses("a key that is no point", was, of(nowhere, good), "signature")
 
 
 def note_cases() -> Cases:
@@ -621,18 +833,42 @@ def note_cases() -> Cases:
         cases.refuses(name, from_, of(note(changed, origin, OLD), trusted), "malformed")
 
     cases.refuses("no final newline", one, of(good[:-1]), "malformed")
+    cases.refuses("a blank line after the signatures", one, of(good + "\n"), "malformed")
+    zeroed = good + line("x\0", b"0000", bytes(64))
+    cases.refuses("U+0000 in the line of a key not held", one, of(zeroed), "malformed")
+    for name, unnamed in (
+        ("a tab in the name of a key not held", "a\tb"),
+        ("U+007F in the name of a key not held", "a\x7fb"),
+        ("a plus sign in the name of a key not held", "a+b"),
+        ("a line with no key name", ""),
+    ):
+        sent = good + line(unnamed, b"0000", bytes(64))
+        cases.refuses(name, "a line by a key the entry does not hold", of(sent), "malformed")
+    cases.refuses("a note after a byte order mark", one, of("\ufeff" + good), "malformed")
+    parted = good + "x\N{LINE SEPARATOR}" + line("k", b"0000", bytes(64))
+    cases.refuses("a line that starts after U+2028", one, of(parted), "malformed")
+    named = good + line("a\N{LINE SEPARATOR}b", b"0000", bytes(64))
+    cases.gives("U+2028 in the name of a key not held", of(named), shown)
+    least = good + line("x", b"0000", b"\0")
+    cases.gives("a line of a key not held, one byte after its key id", of(least), shown)
+    four = note(text, ORIGIN, OTHER, NEW, THIEF, OLD)
+    cases.refuses("four lines, the last not ended", "four lines", of(four[:-1]), "malformed")
     cases.refuses("no signature line", one, of(text + "\n"), "malformed")
     cases.refuses("no blank line", one, of(good.replace("\n\n", "\n")), "malformed")
     cases.refuses("a hyphen for the dash", one, of(good.replace("\N{EM DASH}", "-")), "malformed")
     short_line = text + "\n" + f"\N{EM DASH} {ORIGIN} {b64(OLD.hint(ORIGIN))}\n"
     cases.refuses("a line with no signature after its key id", one, of(short_line), "malformed")
     malformed("a blank line inside the text", text.replace("\ntime", "\n\ntime"))
+    parted = text.replace("\n1000", "\n\n1000")  # five lines after it, were it the one that counts
+    malformed("a blank line after the origin (two codes)", parted)
     for name, size in (
         ("a size with a leading zero", "01000"),
         ("a negative size", "-1000"),
         ("size 0", "0"),
         ("a size past 2^63 - 1", str(2**63)),
         ("a size in other digits", "\N{ARABIC-INDIC DIGIT ONE}000"),
+        ("a size with a plus sign", "+1000"),
+        ("a size with a space after it", "1000 "),
     ):
         malformed(name, text.replace("\n1000\n", f"\n{size}\n"))
     root = b64(SHOWN_ROOT)
@@ -643,6 +879,13 @@ def note_cases() -> Cases:
     malformed("a time that is not decimal", text.replace(f"time {T0}", "time 2026-12-01"))
     malformed("a time with a leading zero", text.replace("time ", "time 0"))
     malformed("a time with no word before it", text.replace("time ", ""))
+    earliest = (ORIGIN, 1, SHOWN_ROOT, 0)
+    sent = note(head_text(*earliest), ORIGIN, OLD)
+    cases.gives("a size of 1 and a time of 0", of(sent), shown_head(*earliest))
+    latest = (ORIGIN, 2**63 - 1, SHOWN_ROOT, 2**63 - 1)
+    largest = "a size and a time of 2^63 - 1"
+    cases.gives(largest, of(note(head_text(*latest), ORIGIN, OLD)), shown_head(*latest))
+    malformed("a time past 2^63 - 1", text.replace(f"time {T0}", f"time {2**63}"), largest)
     bare = hub_text.replace("recalls ", "")
     malformed("recalls with no word before it", bare, registry, REGISTRY)
     malformed("no time", text.replace(f"time {T0}\n", ""))
@@ -652,6 +895,7 @@ def note_cases() -> Cases:
     malformed("a registry's head with no recalls", without, registry, REGISTRY)
     malformed("an origin that starts with mendari.", text.replace(ORIGIN, "mendari.example/log"))
     malformed("an origin with a space", text.replace(ORIGIN, "engine example/log"))
+    malformed("an empty origin", text.replace(ORIGIN, ""))
     introduced = introduction(ORIGIN, 1000, NEW, T0, OLD, NEW)
     cases.refuses("an introduction given as a head", one, of(introduced), "malformed")
 
@@ -659,14 +903,33 @@ def note_cases() -> Cases:
     long = good + padding
     assert len(long.encode()) >= 17 * 1024
     cases.refuses("a note of 17 KiB", one, of(long), "too_large")
+
+    def grown(size: int) -> str:
+        """The good note with another key's line that brings it to `size` bytes."""
+        spare = size - len(good.encode()) - len(line("", b"0000", b"").encode())
+        unnamed = line("", b"0000", bytes((spare - 64) // 4 * 3))
+        name = "x" * (size - len((good + unnamed).encode()))
+        sent = good + line(name, b"0000", bytes((spare - 64) // 4 * 3))
+        assert name and len(sent.encode()) == size
+        return sent
+
+    full = "a note of 16,384 bytes"
+    cases.gives(full, of(grown(16 * 1024)), shown)
+    cases.refuses("a note of 16,385 bytes", full, of(grown(16 * 1024 + 1)), "too_large")
     five = note(text, ORIGIN, OTHER, NEW, THIEF, ACCEPTANCE, OLD)
     cases.refuses("five lines", "four lines", of(five), "too_large")
+    unended = "five lines, the last not ended (two codes)"
+    cases.refuses(unended, "four lines", of(five[:-1]), "too_large")
     other = "other.example/mendari/log"
     elsewhere = note(head_text(other, 1000, SHOWN_ROOT, T0), other, OLD)
     cases.refuses("another log's head", one, of(elsewhere), "origin")
     long_origin = "o" * 256
     past = note(head_text(long_origin, 1000, SHOWN_ROOT, T0), long_origin, OLD)
-    cases.refuses("an origin of 256 bytes", one, of(past), "too_large")
+    named_so = (long_origin[1:], 1000, SHOWN_ROOT, T0)
+    widest = "an origin of 255 bytes"
+    sent = note(head_text(*named_so), long_origin[1:], OLD)
+    cases.gives(widest, of(sent, entry(long_origin[1:], OLD)), shown_head(*named_so))
+    cases.refuses("an origin of 256 bytes", widest, of(past), "too_large")
     # A cap comes before the form of what it bounds, and a text's lines are read in their order.
     for name, changed in (
         ("an origin of 302 bytes, a space in it (two codes)", "o" * 300 + " x"),
@@ -709,6 +972,14 @@ def note_cases() -> Cases:
     cases.refuses("a known key's failing line beside its good one", one, of(bad), "signature")
     cut = text + "\n" + line(ORIGIN, OLD.hint(ORIGIN), OLD.sign(text)[:-1])
     cases.refuses("a signature one byte short", one, of(cut), "signature")
+    cut = text + "\n" + line(ORIGIN, OLD.hint(ORIGIN), OLD.sign(text) + b"\0")
+    cases.refuses("a signature one byte long", one, of(cut), "signature")
+    for name, sized in (
+        ("an ML-DSA-65 signature one byte short", COMPANION.sign(text)[:-1]),
+        ("an ML-DSA-65 signature one byte long", COMPANION.sign(text) + b"\0"),
+    ):
+        sent = good + line(ORIGIN, COMPANION.hint(ORIGIN), sized)
+        cases.refuses(name, two, of(sent, BOTH), "signature")
     weak = good + line(ORIGIN, COMPANION.hint(ORIGIN), flipped(COMPANION.sign(text)))
     cases.refuses("a failing ML-DSA-65 line", two, of(weak, BOTH), "signature")
     only_bad = text + "\n" + line(ORIGIN, OLD.hint(ORIGIN), bytes(64))
@@ -725,6 +996,7 @@ def note_cases() -> Cases:
     cases.refuses(
         "a failing line, below the entry's from (two codes)", one, of(only_bad, later), missing
     )
+    small_points(cases, one)
     return cases
 
 
@@ -755,6 +1027,8 @@ def keys_cases() -> Cases:
     cases.gives("the entry in force at 999", at(999, successor), {"entry": ENTRY})
     made = "the entry in force at 1,000"
     cases.gives(made, at(1000, successor), {"entry": later})
+    at_zero = log_keys(ENTRY, introduction(ORIGIN, 1000, NEW, 0, OLD, NEW))
+    cases.gives("an introduction of time 0", at(1000, at_zero), {"entry": later})
     hybrid = entry(ORIGIN, OLD, COMPANION, start=1000)
     added = "an ML-DSA-65 companion added"
     cases.gives(added, at(1000, log_keys(ENTRY, to_both)), {"entry": hybrid})
@@ -765,6 +1039,10 @@ def keys_cases() -> Cases:
     )
     two = "an introduction signed by both keys of an entry"
     cases.gives(two, at(1999, log_keys(BOTH, from_both), BOTH), {"entry": BOTH})
+    turned = {**BOTH, "keys": BOTH["keys"][::-1]}
+    cases.gives(
+        "a root of two keys in the other order", at(1, log_keys(turned), BOTH), {"entry": BOTH}
+    )
     before, after = "a head of 999 by the old key", "a head of 1,000 by the new key"
     cases.gives(before, with_head(head(999, OLD), successor), accepted(999))
     cases.gives(after, with_head(head(1000, NEW), successor), accepted(1000))
@@ -779,16 +1057,26 @@ def keys_cases() -> Cases:
         {"entry": entry(ORIGIN, OTHER, start=2000)},
     )
 
-    def root_note(*signers: Key, kind: str = "registry") -> Case:
-        text = f"mendari.log-root/1\n{HUB}\nkind {kind}\n{OLD.text(HUB)}\ntime {T0}\n"
+    def root_note(*signers: Key, kind: str = "registry", time: int = T0) -> Case:
+        text = f"mendari.log-root/1\n{HUB}\nkind {kind}\n{OLD.text(HUB)}\ntime {time}\n"
         sent = note(text, HUB, *signers)
         return {"acceptance_key": b64(ACCEPTANCE.public), "root_introduction": sent}
 
     pinned = "a registry's root introduction by its acceptance key"
     cases.gives(pinned, root_note(ACCEPTANCE), {"entry": REGISTRY})
+    cases.gives("a root introduction of time 0", root_note(ACCEPTANCE, time=0), {"entry": REGISTRY})
 
     missing = "missing_signature"
     cases.refuses("a root introduction by another key", pinned, root_note(OLD), missing)
+    neutral = encoded(NEUTRAL)
+    told_by = f"mendari.log-root/1\n{HUB}\nkind registry\n{OLD.text(HUB)}\ntime {T0}\n"
+    by_anyone = line(HUB, key_hint(HUB, "ed25519", neutral), fitted(Scalar(0), neutral, told_by))
+    cases.refuses(
+        "a root introduction by an acceptance key of small order",
+        pinned,
+        {"acceptance_key": b64(neutral), "root_introduction": told_by + "\n" + by_anyone},
+        "signature",
+    )
     cases.refuses(
         "a root introduction of an engine's log",
         pinned,
@@ -825,10 +1113,40 @@ def keys_cases() -> Cases:
     cases.refuses("another log's keys", made, at(1000, log_keys(other)), "origin")
     as_registry = log_keys({**ENTRY, "kind": "registry"}, to_new)
     cases.refuses("keys of another kind of log", made, at(1000, as_registry), "origin")
+    alone = at(1, log_keys(ENTRY), BOTH)
+    cases.refuses("a root with fewer keys than the entry", two, alone, "keys")
+    cases.refuses("a root with more keys than the entry", "one key", at(1, log_keys(BOTH)), "keys")
+    moved = log_keys({**ENTRY, "from": 2})
+    cases.refuses("a root of the entry's key from another size", "one key", at(2, moved), "keys")
+    at_root = introduction(ORIGIN, 1, NEW, T0, OLD, NEW)
+    cases.refuses(
+        "an introduction from the root's own size", made, at(1000, log_keys(ENTRY, at_root)), "keys"
+    )
     renamed = successor.replace("mendari.log-keys/1", "mendari.log-keys/2")
     cases.refuses("another format", made, at(1000, renamed), "malformed")
     more = json.dumps({**json.loads(successor), "more": 1})
     cases.refuses("a member the format does not name", made, at(1000, more), "malformed")
+    opened = json.loads(successor)
+    more = json.dumps({**opened, "root": {**opened["root"], "more": 1}})
+    cases.refuses("a member of root the format does not name", made, at(1000, more), "malformed")
+    unlisted = json.dumps({**opened, "root": {**opened["root"], "keys": OLD.text(ORIGIN)}})
+    cases.refuses("a root's keys that are no list", made, at(1000, unlisted), "malformed")
+    unlisted = json.dumps({**opened, "introductions": to_new})
+    cases.refuses("introductions that are no list", made, at(1000, unlisted), "malformed")
+    for member in opened:
+        less = json.dumps({name: held for name, held in opened.items() if name != member})
+        cases.refuses(f"a document with no {member}", made, at(1000, less), "malformed")
+    for member in opened["root"]:
+        root = {name: held for name, held in opened["root"].items() if name != member}
+        less = json.dumps({**opened, "root": root})
+        cases.refuses(f"a root with no {member}", made, at(1000, less), "malformed")
+    # `log_keys_bytes`: spaces after the document, up to that many bytes.
+    full = "a document of 262,144 bytes"
+    cases.gives(full, {**at(1000, successor), "log_keys_bytes": 256 * 1024}, {"entry": later})
+    grown = {**at(1000, successor), "log_keys_bytes": 256 * 1024 + 1}
+    cases.refuses("a document of 262,145 bytes", full, grown, "too_large")
+    grown = {**at(1000, successor[:-1]), "log_keys_bytes": 256 * 1024 + 1}
+    cases.refuses("a document of 262,145 bytes, cut (two codes)", full, grown, "too_large")
     zeroed = successor.replace('"from": 1,', '"from": 1.0,')
     cases.refuses("a from written 1.0", made, at(1000, zeroed), "malformed")
     cases.refuses(
@@ -855,6 +1173,23 @@ def keys_cases() -> Cases:
     ):
         key = key_text(ORIGIN, algorithm, public)
         cases.refuses(name, "one key", at(1, log_keys({**ENTRY, "keys": [key]})), "malformed")
+    typed, hint = h(ORIGIN.encode() + b"\n\x02" + OLD.public)[:4].hex(), OLD.hint(ORIGIN).hex()
+    for name, unread in (
+        (
+            "an Ed25519 key whose type byte is 2",
+            f"{ORIGIN}+{typed}+{b64(chr(2).encode() + OLD.public)}",
+        ),
+        (
+            "an Ed25519 key with no type byte",
+            f"{ORIGIN}+{OLD.hint(ORIGIN).hex()}+{b64(OLD.public)}",
+        ),
+        ("a key with a newline after it", OLD.text(ORIGIN) + "\n"),
+        ("a key id of 3 bytes", OLD.text(ORIGIN).replace(hint, hint[:6])),
+        ("an empty key id", OLD.text(ORIGIN).replace(hint, "")),
+        ("a key id with a newline after it", OLD.text(ORIGIN).replace(hint, hint + "\n")),
+        ("a key that is a number", 1),
+    ):
+        cases.refuses(name, "one key", at(1, log_keys({**ENTRY, "keys": [unread]})), "malformed")
 
     # A root in no form, whatever the trust entry.
     wrong_id = OLD.text(ORIGIN).replace(OLD.hint(ORIGIN).hex(), "00000000")
@@ -864,6 +1199,8 @@ def keys_cases() -> Cases:
         ("a root of two Ed25519 keys", {"keys": [OLD.text(ORIGIN), OTHER.text(ORIGIN)]}),
         ("a root's key of another name", {"keys": [OLD.text(HUB)]}),
         ("a root from 0", {"from": 0}),
+        ("an empty origin", {"origin": ""}),
+        ("an origin with a newline after it", {"origin": ORIGIN + "\n"}),
         ("a kind of log there is not", {"kind": "x"}),
     ):
         cases.refuses(name, "one key", at(1, log_keys({**ENTRY, **changes})), "malformed")
@@ -875,6 +1212,7 @@ def keys_cases() -> Cases:
     for name, before_, after_ in (
         ("an introduction's from with no word before it", "from 1000", "1000"),
         ("an introduction's time with no word before it", f"time {T0}", f"{T0}"),
+        ("an introduction from 0", "from 1000", "from 0"),
         ("an introduction of another format", "mendari.log-key/1", "mendari.log-key/2"),
         ("an introduction of a key of another name", NEW.text(ORIGIN), NEW.text(HUB)),
     ):
@@ -1009,13 +1347,61 @@ def keys_cases() -> Cases:
         ("another format, an origin of 256 bytes", {"origin": past}, {"format": "x"}, "malformed"),
         ("an origin of 256 bytes, a root in no form", {"origin": past}, {"root": 1}, "too_large"),
         ("three keys, no list", {"keys": of_three}, {"introductions": 1}, "too_large"),
+        ("three keys, an unnamed member", {"keys": of_three}, {"x": 1}, "too_large"),
+        ("an origin of 256 bytes, an unnamed member", {"origin": past}, {"x": 1}, "too_large"),
+        (
+            "17 introductions, an unnamed member",
+            {},
+            {"introductions": ["x"] * 17, "x": 1},
+            "too_large",
+        ),
+        (
+            "an unnamed member of root, 17 introductions",
+            {},
+            {"root": {"from": 1, "keys": [OLD.text(ORIGIN)], "x": 1}, "introductions": ["x"] * 17},
+            "malformed",
+        ),
+        (
+            "three keys, an unnamed member of root",
+            {},
+            {"root": {"x": 1, "from": 1, "keys": of_three}},
+            "too_large",
+        ),
+        ("a root with no from, three keys", {}, {"root": {"keys": of_three}}, "malformed"),
+        ("an origin of 256 bytes, no root", {"origin": past}, {"root": None}, "too_large"),
+        (
+            "a key of another name, the next one's name of 256 bytes",
+            {"keys": [OLD.text(HUB), long_key]},
+            {},
+            "malformed",
+        ),
+        (
+            "a key's name of 256 bytes, the one before it good",
+            {"keys": [OLD.text(ORIGIN), long_key]},
+            {},
+            "too_large",
+        ),
+        ("a key of 256 bytes with no +", {"keys": ["a" * 256]}, {}, "malformed"),
+        ("a key of 256 bytes, then one +", {"keys": ["a" * 256 + "+x"]}, {}, "malformed"),
     ):
         changed = json.dumps({**json.loads(log_keys({**ENTRY, **rooted})), **members})
         cases.refuses(f"{name} (two codes)", "one key", at(1, changed), error)
+    for name, rooted, gone in (
+        ("three keys, no introductions", {"keys": of_three}, "introductions"),
+        ("an origin of 256 bytes, no introductions", {"origin": past}, "introductions"),
+    ):
+        held_members = json.loads(log_keys({**ENTRY, **rooted}))
+        del held_members[gone]
+        cases.refuses(
+            f"{name} (two codes)", "one key", at(1, json.dumps(held_members)), "too_large"
+        )
     three = log_keys(entry(ORIGIN, OLD, COMPANION, OTHER))
     cases.refuses("three keys in an entry", "one key", at(1, three), "too_large")
-    many = [introduction(ORIGIN, 2 + n, NEW, T0, OLD, NEW) for n in range(17)]
-    cases.refuses("17 introductions", made, at(1000, log_keys(ENTRY, *many)), "too_large")
+    turns = [(OLD, NEW), (NEW, OLD)] * 9
+    many = [introduction(ORIGIN, 2 + n, turns[n][1], T0, *turns[n]) for n in range(17)]
+    most = "16 introductions"
+    cases.gives(most, at(17, log_keys(ENTRY, *many[:16])), {"entry": entry(ORIGIN, OLD, start=17)})
+    cases.refuses("17 introductions", most, at(17, log_keys(ENTRY, *many)), "too_large")
     cases.refuses(
         "17 introductions in no form (two codes)",
         made,
@@ -1097,6 +1483,27 @@ def answer_cases() -> Cases:
     )
     token = "an action's release token is left out"
     gives(token, released, released_view)
+    gives(
+        "an action that is no object",
+        '{"id": "d-1", "actions": [1, ["release"], {"id": "a-1", "release": null}]}',
+        '{"decision":{"actions":[1,["release"],{"id":"a-1"}],"id":"d-1"},"outputs":{}}',
+    )
+    gives(
+        "actions that are no array",
+        '{"id": "d-1", "actions": {"release": 1}}',
+        '{"decision":{"actions":{"release":1},"id":"d-1"},"outputs":{}}',
+    )
+    gives(
+        "outputs of null",
+        '{"id": "d-1", "outputs": null}',
+        '{"decision":{"id":"d-1"},"outputs":null}',
+    )
+    gives(
+        "members of a decision member, whatever their names",
+        '{"decision": {"id": "d-1", "notice": 1, "replay": 2}, "outputs": {"a": 1}}',
+        '{"decision":{"id":"d-1","notice":1,"replay":2},"outputs":{"a":1}}',
+        FHIR_DECIDE,
+    )
     task = '"task": {"resourceType": "Task"}'
     wrapped = f'{{"decision": {{{core}}}, {task}, {beside}}}'
     gives("the same decision from fhir/decide", wrapped, core_view, FHIR_DECIDE)
@@ -1269,6 +1676,39 @@ def receipt_cases() -> Cases:
         of(first, pending=pending(leaves[1]), answer=own(off, None)),
         shown,
     )
+    # Two salts, of which the first in the order of §10.2 step 7 is taken.
+    wrong = drawn(1001, 32)
+    wrongly = document(leaves, 1, sent, size, salt=wrong)
+    kept_wrong = pending(leaves[1], answer={"salt": b64url(wrong)})
+    preferred = (
+        (
+            "the caller's salt, not the receipt's",
+            of(wrongly, answer=own(off)),
+            of(salted, answer=own(off, wrong)),
+        ),
+        (
+            "the caller's salt, not the pending receipt's",
+            of(first, pending=kept_wrong, answer=own(off)),
+            of(first, pending=pending(leaves[1]), answer=own(off, wrong)),
+        ),
+        (
+            "the receipt's salt, not the pending receipt's",
+            of(salted, pending=kept_wrong, answer=own(off, None)),
+            of(wrongly, pending=pending(leaves[1]), answer=own(off, None)),
+        ),
+    )
+    for name, good, _ in preferred:
+        cases.gives(name, good, shown)
+
+    def grown(text: str, size: int) -> str:
+        return text + " " * (size - len(text))
+
+    full, kept_full = "a receipt of 32,768 bytes", "a pending receipt of 32,768 bytes"
+    cases.gives(full, of(grown(json.dumps(first), 32 * 1024)), shown)
+    held_back = pending(leaves[1])
+    cases.gives(kept_full, of(first, pending=grown(held_back, 32 * 1024)), shown)
+    unsalted = json.dumps({k: v for k, v in json.loads(held_back).items() if k != "answer"})
+    cases.gives("a pending receipt with no answer", of(first, pending=unsalted), shown)
     earlier = signed_head(leaves, 3, T0 + 500, OLD)
     cases.gives(
         "a receipt in an earlier head", of(document(leaves, 1, earlier, 3)), proved(leaves[1], 1, 3)
@@ -1316,7 +1756,35 @@ def receipt_cases() -> Cases:
     cases.refuses("a pending receipt (two codes)", was, of(pending(leaves[1])), "pending")
     cases.refuses("a member not named", was, of({**first, "more": 1}), "malformed")
     cases.refuses("another format", was, of({**first, "format": "x"}), "malformed")
-    cases.refuses("no head", was, of({k: v for k, v in first.items() if k != "head"}), "malformed")
+    for member in ("format", "origin", "index", "leaf", "proof", "head"):
+        less = {k: v for k, v in first.items() if k != member}
+        cases.refuses(f"no {member}", was, of(less), "malformed")
+    for name, _, given in preferred:
+        cases.refuses(f"{name}: it is the wrong one", name, given, "answer")
+    over = of(grown(json.dumps(first), 32 * 1024 + 1))
+    cases.refuses("a receipt of 32,769 bytes", full, over, "too_large")
+    over = of(first, pending=grown(held_back, 32 * 1024 + 1))
+    cases.refuses("a pending receipt of 32,769 bytes", kept_full, over, "too_large")
+    long_hash, short_hash = [b64(bytes(33))], [b64(bytes(31))]
+    for name, from_, change in (
+        ("a member of event not named", was, {"event": {**first["event"], "more": 1}}),
+        ("an event with no payload", was, {"event": {}}),
+        ("an event that is no object", was, {"event": 1}),
+        ("a payload that is a number", was, {"event": {"payload": 1}}),
+        ("a member of answer not named", was, {"answer": {"salt": b64url(SALT), "more": 1}}),
+        ("an answer with no salt in the receipt", was, {"answer": {}}),
+        ("a receipt's salt of 31 bytes", was, {"answer": {"salt": b64url(SALT[:31])}}),
+        ("a receipt's salt of 35 bytes", was, {"answer": {"salt": b64url(SALT + bytes(3))}}),
+        ("a hash of the proof of 31 bytes", was, {"proof": [*first["proof"][:-1], *short_hash]}),
+        ("a hash of the proof of 33 bytes", was, {"proof": [*first["proof"][:-1], *long_hash]}),
+        ("a proof that is no list", was, {"proof": 1}),
+        ("an index in a string", was, {"index": "1"}),
+        ("an index of -1", was, {"index": -1}),
+        ("a leaf in base64 with no padding", was, {"leaf": first["leaf"].rstrip("=") + "A"}),
+        ("a head that is a number", was, {"head": 1}),
+        ("an origin that is a number", was, {"origin": 1}),
+    ):
+        cases.refuses(name, from_, of({**first, **change}), "malformed")
     cases.refuses("a status that is not pending", was, of({**first, "status": "x"}), "malformed")
     cases.refuses("an index written 1.0", was, of({**first, "index": 1.0}), "malformed")
     long = json.dumps(first)
@@ -1352,13 +1820,27 @@ def receipt_cases() -> Cases:
     cases.refuses("another subject than the pending one's", kept, another, "event_hash")
     malformed = of(first, pending=pending(leaves[1], event_hash="0"))
     cases.refuses("a pending receipt in another form", kept, malformed, "malformed")
-    for name, member in (
+    hashed_so = json.loads(held_back)["event_hash"]
+    changes: list[tuple[str, Case]] = [
         ("whose status is another", {"status": "x"}),
         ("whose origin is a number", {"origin": 1}),
         ("whose url is a number", {"url": 1}),
-    ):
-        malformed = of(first, pending=pending(leaves[1], **member))
+        ("whose subject is a number", {"subject": 1}),
+        ("with a member not named", {"more": 1}),
+        ("with a member of answer not named", {"answer": {"salt": b64url(SALT), "more": 1}}),
+        ("whose salt is of 31 bytes", {"answer": {"salt": b64url(SALT[:31])}}),
+        ("whose event_hash is of 31 bytes", {"event_hash": hashed_so[2:]}),
+        ("whose event_hash is of 33 bytes", {"event_hash": hashed_so + "00"}),
+        ("whose event_hash is in upper case", {"event_hash": hashed_so.upper()}),
+        ("whose event_hash has a newline after it", {"event_hash": hashed_so + "\n"}),
+    ]
+    for name, change in changes:
+        malformed = of(first, pending=pending(leaves[1], **change))
         cases.refuses(f"a pending receipt {name}", kept, malformed, "malformed")
+    for member in json.loads(unsalted):
+        rest_of = json.dumps({k: v for k, v in json.loads(held_back).items() if k != member})
+        name = f"a pending receipt with no {member}"
+        cases.refuses(name, kept, of(first, pending=rest_of), "malformed")
     cases.refuses("a receipt that is no object", was, of("[]"), "malformed")
     swapped_payload = {**first, "event": {"payload": canonical(altered)}}
     cases.refuses("a payload changed", was, of(swapped_payload), "event_hash")
@@ -1419,6 +1901,29 @@ def receipt_cases() -> Cases:
         ("a payload with a member twice", '{"org":"default","org":"default"}'),
     ):
         cases.refuses(name, was, committed(payload), "malformed")
+    uncommitted = {**committed('{"org":"default"}'), "answer": own(off)}
+    cases.refuses("a payload with no answer_sha256", with_answer, uncommitted, "answer")
+    uncommitted = {**committed('{"answer_sha256":null,"org":"default"}'), "answer": own(off)}
+    cases.refuses("an answer_sha256 of null", with_answer, uncommitted, "answer")
+    # Answers the event did commit to, so that only their ids refuse them.
+    for name, body in (
+        ("an answer with no id", '{"outcome": "automated"}'),
+        ("an answer whose id is a number", '{"id": 1}'),
+    ):
+        given = {**committed(answered(body)), "answer": own(body)}
+        cases.refuses(name, with_answer, given, "answer")
+    doubled = own(off.replace('"id"', '"id": "x", "id"'))
+    cases.refuses(
+        "an answer with a member twice", with_answer, of(first, answer=doubled), "malformed"
+    )
+    zeroed = {**first, "event": {"payload": first["event"]["payload"] + "\0"}}
+    cases.refuses("U+0000 in the payload (two codes)", was, of(zeroed), "malformed")
+    cases.refuses(
+        "a head by another key, U+0000 in the payload (two codes)",
+        was,
+        of({**zeroed, "head": by_other}),
+        "missing_signature",
+    )
     whole = json.dumps(first)
     for name, sent_text in (
         (
@@ -1484,7 +1989,7 @@ def receipt_cases() -> Cases:
     of_another = {**first, "proof": document(leaves, 2, sent, size)["proof"]}
     cases.refuses("a proof of another index", was, of(of_another), "inclusion")
     many = {**first, "proof": [b64(bytes(32))] * 64}
-    cases.refuses("a proof of 64 hashes", was, of(many), "too_large")
+    cases.refuses("a proof of 64 hashes", was, of(many), "too_large", 1)
     return cases
 
 
@@ -1507,11 +2012,13 @@ def after(
     kept: tuple[int, int] | None,
     uncovered: Sequence[tuple[int, int]] = (),
     taken: Sequence[int] = (),
-    fork: bool = False,
+    fork: str | None = None,
     code: str | None = None,
     at: int | None = None,
 ) -> Case:
-    """A client's state after a step, and the code the step gave."""
+    """A client's state after a step, and the code the step gave. `fork` is what two histories
+    are shown by, `heads` or `lists`: `Shown` writes the evidence in its place, and the place of
+    a code not told one."""
     shown: Case = {
         "K": None if kept is None else {"size": kept[0], "time": kept[1]},
         "I": list(taken),
@@ -1521,6 +2028,46 @@ def after(
     if code is not None:
         shown["code"] = code
     return shown if at is None else {**shown, "at": at}
+
+
+class Shown:
+    """What a client's states show past what `after` is told: the evidence of a fork (§10.3), from
+    the notes and the introductions the states before say it holds, and each code's place."""
+
+    def __init__(self, trusted: Case):
+        self.start = trusted["from"]
+        self.kept, self.state = "", after(None)
+        self.held: list[str] = []
+        self.evidence: Case | None = None
+
+    def listed(self, step: Case) -> list[str]:
+        """The introductions served with a step, past the client's trust entry."""
+        notes = json.loads(step["log_keys"])["introductions"] if "log_keys" in step else []
+        return [sent for sent in notes if int(sent.split("\n")[2].split()[1]) > self.start]
+
+    def told(self, step: Case, state: Case) -> Case:
+        if self.evidence is not None:  # nothing of the step was read
+            assert (state["code"], state["K"], state["I"]) == (
+                "fork",
+                self.state["K"],
+                self.state["I"],
+            )
+            return {**state, "fork": self.evidence}
+        if state["fork"] == "lists":
+            self.evidence = {"introductions": [list(self.held), self.listed(step)]}
+        if state["fork"] == "heads":
+            self.evidence = {"notes": [self.kept, step["note"]]}
+            if int(step["note"].split("\n")[1]) != self.state["K"]["size"]:
+                self.evidence["proof"] = step["proof"]
+        if state["K"] != self.state["K"]:
+            self.kept = step["note"]
+        self.held += self.listed(step)[len(self.held) : len(state["I"])]
+        assert [int(sent.split("\n")[2].split()[1]) for sent in self.held] == state["I"]
+        self.state = state
+        shown = {**state, "fork": self.evidence}
+        if state["fork"] != "lists" and state.get("code") in {*OF_THE_HEAD, "too_large"}:
+            shown.setdefault("at", int(step["note"].split("\n")[1]))
+        return shown
 
 
 class Story:
@@ -1544,9 +2091,12 @@ class Story:
         keys: str | None = None,
         newest: bool = True,
         proof: list[str] | None = None,
+        sent: str | None = None,
     ) -> Story:
         step = self._step("engine", size, time, clock, kept, tree, by, proof)
         step["newest"] = newest
+        if sent is not None:
+            step["note"] = sent
         if keys is not None:
             step["log_keys"] = keys
         return self._told(step, state)
@@ -1598,6 +2148,10 @@ class Story:
     def given(self, trusted: Case) -> Case:
         return {"entry": trusted, "steps": self.steps}
 
+    def after(self, trusted: Case) -> list[Case]:
+        shown = Shown(trusted)
+        return [shown.told(*told) for told in zip(self.steps, self.states, strict=True)]
+
 
 class Gives(Protocol):
     def __call__(
@@ -1630,7 +2184,7 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
             story.export(100, t, covered, kept=100, keys=both, clock=t + m)
             gives(f"one introduction, {name} to the one {where}", story)
     again = log_keys(ENTRY, introduction(ORIGIN, 150, NEW, t + 1, OLD, NEW))
-    disagreeing = after((100, t), one, [150], fork=True, code="fork")
+    disagreeing = after((100, t), one, [150], fork="lists", code="fork")
     gives(
         "one introduction signed at two times: two texts",
         Story()
@@ -1667,7 +2221,7 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
         holding().engine(
             350,
             t,
-            after(head, waiting, [400], fork=True, code="fork"),
+            after(head, waiting, [400], fork="lists", code="fork"),
             kept=350,
             by=OTHER,
             keys=log_keys(ENTRY, to_new, further, rogue),
@@ -1716,13 +2270,13 @@ def proofs_that_fail(
     good = proof_between(TREE, 100, 200)
     damaged = [b64(flipped(TREE.consistency(100, 200)[0])), *good[1:]]
     moved = [b64(held) for held in byte_moved(TREE.consistency(100, 200))]
-    many = [b64(bytes(32))] * 64
+    many = [b64(bytes(32))] * 65
     for name, proof, code in (
         ("one bit of a proof", damaged, "consistency"),
         ("no proof", [], "consistency"),
         ("a proof cut", good[:-1], "consistency"),
         ("a byte of a proof moved from a hash to the one before", moved, "consistency"),
-        ("a proof of 64 hashes", many, "too_large"),
+        ("a proof of 65 hashes", many, "too_large"),
     ):
         gives(
             f"{name}, then the right one",
@@ -1753,7 +2307,7 @@ def proofs_that_fail(
         first().export(
             200,
             t + m,
-            after((100, t), one, fork=True, code="fork"),
+            after((100, t), one, fork="heads", code="fork"),
             kept=100,
             tree=split,
             clock=late,
@@ -1793,7 +2347,7 @@ def client_cases() -> Cases:
     t, m = T0, MINUTE
 
     def gives(name: str, story: Story, from_: str | None = None, trusted: Case = ENTRY) -> None:
-        cases.gives(name, story.given(trusted), {"after": story.states})
+        cases.gives(name, story.given(trusted), {"after": story.after(trusted)})
         if from_ is not None:
             held = cases.held.pop()
             cases.held.append({"name": name, "from": from_, **held})
@@ -1817,6 +2371,13 @@ def client_cases() -> Cases:
     receipt = "a smaller head of a receipt, consistent and not the server's newest"
     gives(receipt, first().engine(60, t - m, after(*one), kept=100, newest=False, clock=t + m))
 
+    gives(
+        "an export check before any head is kept",
+        Story()
+        .export(60, t, after(None))
+        .engine(100, t + m, after((100, t + m), [(100, t + m)]))
+        .export(60, t, after((100, t + m), [(100, t + m)]), kept=100, clock=t + 2 * m),
+    )
     to_new = introduction(ORIGIN, 150, NEW, t, OLD, NEW)
     with_new = log_keys(ENTRY, to_new)
     rotated = "across a rotation, the introduction taken from the export"
@@ -1922,12 +2483,51 @@ def client_cases() -> Cases:
     again = after((200, t + 3 * m), [(100, t), (200, t + 3 * m)], code="rolled_back")
     back.engine(60, t - m, again, kept=200, clock=t + 4 * m)
     gives("a smaller newest head, reported once for each size kept", back, receipt)
+    back = first().engine(60, t - m, after(*one, code="rolled_back"), kept=100, clock=t + m)
+    beat = after((100, t + 2 * m), one[1])
+    back.engine(100, t + 2 * m, beat, kept=100)
+    back.engine(60, t - m, beat, kept=100, clock=t + 3 * m)
+    gives("a smaller newest head, not reported again after a heartbeat", back, receipt)
+
+    # The client's own clock set back between two heads: receipt times that do not increase.
+    half = t + 50 * m
+    turned = [(10, half), (20, t)]
+    story = Story().engine(10, t - m, after((10, t - m), turned[:1]), clock=half)
+    story.engine(20, t, after((20, t), turned), kept=10)
+    due = after((20, t), turned, code="stale_export", at=20)
+    story.export(5, t - 2 * m, after((20, t), turned), kept=20, clock=t + HOUR)
+    story.export(5, t - 2 * m, due, kept=20, clock=t + 61 * m)
+    story.export(5, t - 2 * m, due, proof=[], clock=t + 61 * m)
+    both_due = after((20, t), turned, code="stale_export", at=10)
+    story.export(5, t - 2 * m, both_due, kept=20, clock=half + HOUR + 1)
+    gives("a clock set back: the first head that waited too long is not the first", story, behind)
 
     split = forked(50)
-    broken = after(*one, fork=True, code="fork")
+    broken = after(*one, fork="heads", code="fork")
     gives(
         "an equal size and another root",
         first().engine(100, t + m, broken, kept=100, tree=split),
+        equal,
+    )
+    gives(
+        "an equal size and another root, a proof served that is no evidence",
+        first().engine(100, t + m, broken, tree=split, proof=proof_between(TREE, 60, 100)),
+        equal,
+    )
+    beaten = after((100, t + m), one[1])
+    gives(
+        "a heartbeat kept, then another root: the heartbeat is the evidence",
+        first()
+        .engine(100, t + m, beaten, kept=100)
+        .engine(100, t + 2 * m, {**beaten, "fork": "heads", "code": "fork"}, tree=split, proof=[]),
+        equal,
+    )
+    again = note(head_text(ORIGIN, 100, TREE.root(100), t), ORIGIN, OLD, OTHER)
+    gives(
+        "a head of the kept size and time, then another root: the kept one is the evidence",
+        first()
+        .engine(100, t, after(*one), sent=again, proof=[])
+        .engine(100, t + m, broken, tree=split, proof=[]),
         equal,
     )
     gives(
@@ -2016,7 +2616,7 @@ def client_cases() -> Cases:
         story = Story().engine(900, t, after((900, t), [(900, t)]))
         return story.export(900, t, after((900, t), [], [1000]), kept=900, keys=replaced)
 
-    lists = after((900, t), [], [1000], fork=True, code="fork")
+    lists = after((900, t), [], [1000], fork="lists", code="fork")
     gives(
         "a retired key's introduction, served by the engine",
         holding().engine(1100, t + m, lists, kept=900, tree=stolen, by=THIEF, keys=rogue),
@@ -2035,7 +2635,7 @@ def client_cases() -> Cases:
     )
     served = Story().engine(100, t, after((100, t), [(100, t)], [150]), keys=with_new)
     other_list = log_keys(ENTRY, introduction(ORIGIN, 160, OTHER, t, OLD, OTHER))
-    disagreeing = after((100, t), [(100, t)], [150], fork=True, code="fork")
+    disagreeing = after((100, t), [(100, t)], [150], fork="lists", code="fork")
     served.export(100, t, disagreeing, kept=100, keys=other_list, clock=t + m)
     gives("the engine's list not a prefix of the export's", served, agreeing)
     wrong_root = after(*one, code="keys")
@@ -2047,6 +2647,12 @@ def client_cases() -> Cases:
     refused = first().engine(100, t + m, broken, kept=100, tree=split)
     refused.engine(200, t + 2 * m, broken, kept=100).export(200, t + 2 * m, broken, kept=100)
     gives("everything after a fork", refused, larger)
+    junk = first().engine(100, t + m, broken, kept=100, tree=split)
+    junk.engine(200, t + m, broken, sent="x").engine(200, t + m, broken, kept=100, by=OTHER)
+    junk.engine(200, t + m, broken, kept=100, keys="{", clock=0)
+    junk.export(200, t + m, broken, kept=100, keys=log_keys(entry(ORIGIN, OTHER)))
+    junk.export(60, t, broken, kept=100, clock=t + 2 * HOUR)
+    gives("after a fork, fork before any other check (two codes)", junk, larger)
     return cases
 
 
@@ -2095,6 +2701,8 @@ def stream_cases() -> Cases:
     cases.gives(was, good, {"leaves": 5})
     middle = "a stream asked for from its middle"
     cases.gives(middle, of(leaves, [3, 5, 6], 9, asked=3), {"leaves": 3})
+
+    cases.gives("none served, none asked for", of(leaves, [], 9), {"leaves": 0})
 
     published = {"agent": "acme/triage", "digest": RECORD}
     hub_rest: list[Event | KeyMade] = [
@@ -2196,6 +2804,31 @@ def stream_cases() -> Cases:
     moved = [dict(one) for one in good["leaves"]]
     moved[2]["proof"] = moved[1]["proof"]
     cases.refuses("a proof of another index", was, {**good, "leaves": moved}, "inclusion", 3)
+    proofs = [dict(one) for one in good["leaves"]]
+    proofs[2]["proof"] = [b64(bytes(32))] * 64
+    cases.refuses("a proof of 64 hashes", was, {**good, "leaves": proofs}, "too_large", 3)
+    zeroed = [dict(one) for one in good["leaves"]]
+    zeroed[2]["payload"] += "\0"
+    name = "U+0000 in a payload (two codes)"
+    cases.refuses(name, was, {**good, "leaves": zeroed}, "malformed")
+
+    # A signer's root over hashes that are not 32 bytes: only their lengths refuse it.
+    alone, hashes = leaves[1], (b"\1" * 33, b"\2" * 31)
+    led = node(node(hashes[0], leaf_hash(alone.entry())), hashes[1])
+    odd = of(leaves, [1], 4)
+    cases.gives("the first leaf, in a head of 4", odd, {"leaves": 1})
+    odd = {
+        **odd,
+        "note": note(head_text(ORIGIN, 4, led, T0 + HOUR), ORIGIN, OLD),
+        "leaves": [{**odd["leaves"][0], "proof": [b64(held) for held in hashes]}],
+    }
+    cases.refuses(
+        "hashes of 33 and 31 bytes, leading to the head's root",
+        "the first leaf, in a head of 4",
+        odd,
+        "inclusion",
+        1,
+    )
     bridge = {**good["leaves"][0], "index": 0, "leaf": b64(leaves[0].entry())}
     bridge["proof"] = [b64(p) for p in tree_of(leaves).inclusion(0, 9)]
     with_bridge = {**good, "leaves": [bridge, *good["leaves"]]}
@@ -2263,7 +2896,8 @@ def recalls_hash(listed: Sequence[Case]) -> bytes:
     return h(framed("mendari.recalls/1") + len(lines).to_bytes(4, "big") + b"".join(lines))
 
 
-def registry_cases() -> Cases:
+def registry_cases() -> list[Cases]:
+    """`registry.json`, one pull a case, and `pulls.json`, several by one client."""
     cases = Cases("registry")
     digest = h(b"the agent's digest").hex()
 
@@ -2291,13 +2925,13 @@ def registry_cases() -> Cases:
         when: int,
         held: Sequence[Leaf] = leaves,
         by: Key = OLD,
-        said: Sequence[Case] | None = None,
+        said: Sequence[Any] | None = None,
     ) -> str:
         """A head that commits to the versions its leaves recall, or to those `said`."""
         recalls = recalls_hash(recalled_in(held, at) if said is None else said)
         return signed_head(held, at, when, by, origin=HUB, recalls=recalls)
 
-    def listing(listed: Sequence[Case], **changed: Any) -> str:
+    def listing(listed: Any, **changed: Any) -> str:
         document = {"format": "mendari.registry-recalls/1", "origin": HUB, "size": size}
         return json.dumps({**document, "recalls": listed, **changed})
 
@@ -2307,17 +2941,22 @@ def registry_cases() -> Cases:
         kept: Case | None = None,
         proof: Sequence[str] = (),
         index: int = 1,
+        held: Sequence[Leaf] = leaves,
+        by: Key = OLD,
+        said: Sequence[Any] | None = None,
         **changed: Any,
     ) -> Case:
-        sent = head(at, when)
+        """A pull of the version at `index` of the log `held`, at the head of `at`: the recalled
+        list its leaves give, or the one `said`, which the head commits to as well."""
+        sent = head(at, when, held, by, said)
         return {
             "entry": REGISTRY,
             "kept": kept,
             "version": PULLED,
             "note": sent,
             "proof": list(proof),
-            "recalls": listing(recalled_in(leaves, at), size=at),
-            "receipt": json.dumps(document(leaves, index, sent, at, HUB)),
+            "recalls": listing(recalled_in(held, at) if said is None else said, size=at),
+            "receipt": json.dumps(document(held, index, sent, at, HUB)),
             "archive": b64(ARCHIVE),
             "digest": digest,
             "clock": when + 1000,
@@ -2351,6 +2990,61 @@ def registry_cases() -> Cases:
     old = "a head six hours old less a millisecond"
     cases.gives(old, pull(clock=time + 6 * HOUR - 1), accepted(size, time))
     cases.gives("a head six hours old", pull(clock=time + 6 * HOUR), accepted(size, time))
+    least = pull(clock=time + 5 * MINUTE, max_age=5 * MINUTE)
+    cases.gives("a head five minutes old, the lowest maximum age", least, accepted(size, time))
+
+    # What `hub/registry.py` takes for a version, at its edges.
+    edges = (
+        f"{'n' * 63}/{'0' * 63}@1.0.0",
+        "0-/a-@0.0.0",
+        "a/b@01.002.0003",
+        f"a/b@{'9' * 60}.0.0",
+        "a/b@1.0.0-.",
+        "a/b@1.0.0+build.1-x",
+        f"a/b@1.0.0-{'r' * 58}",
+    )
+    recalls = [hub_event("agent.yanked", version) for version in edges]
+    chosen = [rest[0], *recalls]
+    chosen = [replace(one, seq=n, time=stamp(T0 + n * 1000)) for n, one in enumerate(chosen, 1)]
+    edged = laid(Opened(HUB), chosen)
+    widest = "a list of versions at the edges of their form"
+    cases.gives(widest, pull(at=len(edged), held=edged), accepted(len(edged), time))
+    # `recalls_bytes`: spaces after the list, up to that many bytes.
+    full = "a list of 16,777,216 bytes"
+    cases.gives(full, pull(recalls_bytes=16 * 1024 * 1024), accepted(size, time))
+    over = pull(recalls_bytes=16 * 1024 * 1024 + 1)
+    cases.refuses("a list of 16,777,217 bytes", full, over, "too_large")
+
+    # A pull holds an item's index to its form only: no hash covers it.
+    unplaced = [{**recalled_in(leaves, size)[0], "index": 0}, *recalled_in(leaves, size)[1:]]
+    cases.gives("an item whose index is 0", pull(said=unplaced), accepted(size, time))
+
+    # A key replaced since the client's last pull: it takes the key document before the head.
+    to_new = introduction(HUB, size + 1, NEW, time, OLD, NEW)
+    turned = laid(Opened(HUB), [*rest[: size - 1], KeyMade(to_new), rest[-1]])
+    served, after_it = log_keys(REGISTRY, to_new), time + MINUTE
+    rotation: Case = {
+        "at": size + 1,
+        "when": after_it,
+        "held": turned,
+        "by": NEW,
+        "kept": {"note": head(size, time, turned), "clock": time},
+        "proof": proof_between(tree_of(turned), size, size + 1),
+    }
+    rotated = "the first pull after a key was replaced"
+    cases.gives(rotated, pull(**rotation, log_keys=served), accepted(size + 1, after_it))
+    unserved = "a head by a new key, no key document served"
+    cases.refuses(unserved, rotated, pull(**rotation), "missing_signature")
+    other_root = log_keys(entry(HUB, OTHER, kind="registry"), to_new)
+    cases.refuses(
+        "a key document of another root", rotated, pull(**rotation, log_keys=other_root), "keys"
+    )
+    cases.refuses(
+        "a key document in no form, with a head by another key (two codes)",
+        rotated,
+        pull(**{**rotation, "by": OTHER}, log_keys="{"),
+        "malformed",
+    )
 
     cases.refuses("a recalled version", was, pull(version="a/b@1.0.9"), "recalled")
     late = pull(clock=time + 6 * HOUR + 1)
@@ -2361,7 +3055,7 @@ def registry_cases() -> Cases:
 
     listed = recalled_in(leaves, size)
 
-    def with_list(recalls: Sequence[Case], **changed: Any) -> Case:
+    def with_list(recalls: Sequence[Any], **changed: Any) -> Case:
         return pull(recalls=listing(recalls, **changed))
 
     other_event = [{**listed[0], "event_hash": RECORD}, *listed[1:]]
@@ -2369,17 +3063,60 @@ def registry_cases() -> Cases:
     cases.refuses("a list with a recall left out", was, with_list(listed[1:]), "recalls")
     cases.refuses("a list in another order", was, with_list(listed[::-1]), "recalls")
     cases.refuses("a list of another size", was, with_list(listed, size=size - 1), "recalls")
+    cases.refuses("a list of size 1", was, with_list(listed, size=1), "recalls")
     cases.refuses("a list of another origin", was, with_list(listed, origin=ORIGIN), "recalls")
+    unformed = with_list(listed, origin="a b")
+    cases.refuses("a list whose origin is in no origin's form", was, unformed, "recalls")
+    for name, change in (
+        ("a list whose origin is a number", {"origin": 1}),
+        ("a list of size 0", {"size": 0}),
+        ("a list whose size is in a string", {"size": str(size)}),
+        ("a list with a member not named", {"more": 1}),
+    ):
+        cases.refuses(name, was, with_list(listed, **change), "malformed")
+    cases.refuses("a list that is an object", was, pull(recalls=listing({})), "malformed")
+    for member in json.loads(listing(listed)):
+        held_members = json.loads(listing(listed))
+        del held_members[member]
+        less = pull(recalls=json.dumps(held_members))
+        cases.refuses(f"a list with no {member}", was, less, "malformed")
     reformed = with_list(listed, format="mendari.registry-recalls/2")
     cases.refuses("a list of another format", was, reformed, "malformed")
     cases.refuses("a list with a version twice", was, with_list([*listed, listed[0]]), "malformed")
+    # Each list is the one its head commits to, so that only the form refuses it.
     for name, version in (
         ("a name with an upper-case letter", "a/B@1.0.0"),
         ("a name with a letter that is not ASCII", "a/é@1.0.0"),
+        ("a name that starts with a hyphen", "a/-b@1.0.0"),
+        ("a name of 64 bytes", f"a/{'b' * 64}@1.0.0"),
+        ("a namespace of 64 bytes", f"{'a' * 64}/b@1.0.0"),
+        ("no namespace", "b@1.0.0"),
+        ("no version", "a/b"),
         ("a version not in the registry's form", "a/b@1.0"),
+        ("a version of four numbers", "a/b@1.0.0.0"),
+        ("a version with an empty suffix", "a/b@1.0.0-"),
+        ("a version with two suffixes", "a/b@1.0.0-a+b"),
+        ("a version in other digits", "a/b@1.0.\N{ARABIC-INDIC DIGIT ONE}"),
+        ("a version with a newline after it", "a/b@1.0.0\n"),
+        ("a version with a newline in it", "a/b@1.0.0\nx"),
+        ("a version of 65 bytes", f"a/b@1.0.0-{'r' * 59}"),
     ):
         changed = [{**listed[0], "version": version}, *listed[1:]]
-        cases.refuses(name, was, with_list(changed), "malformed")
+        cases.refuses(name, widest, pull(said=changed), "malformed")
+    for name, item in (
+        ("an item with a member not named", {**listed[0], "more": 1}),
+        ("an item whose index is in a string", {**listed[0], "index": "4"}),
+        ("an item whose index is -1", {**listed[0], "index": -1}),
+        ("an item whose index is 2^63", {**listed[0], "index": 2**63}),
+        ("an item whose event_hash is of 31 bytes", {**listed[0], "event_hash": RECORD[2:]}),
+        ("an item whose event_hash is of 33 bytes", {**listed[0], "event_hash": RECORD + "00"}),
+        ("an item whose event_hash is in upper case", {**listed[0], "event_hash": RECORD.upper()}),
+    ):
+        cases.refuses(name, was, pull(said=[item, *listed[1:]]), "malformed")
+    for member in listed[0]:
+        item = {k: v for k, v in listed[0].items() if k != member}
+        cases.refuses(f"an item with no {member}", was, with_list([item, *listed[1:]]), "malformed")
+    cases.refuses("an item that is no object", was, with_list([1, *listed[1:]]), "malformed")
 
     split = laid(Opened(HUB), [*rest[:2], replace(rest[2], subject="acme/triage@6.6.6"), *rest[3:]])
     fork = pull(kept=keeping(5, time - HOUR, split), proof=proof)
@@ -2387,8 +3124,8 @@ def registry_cases() -> Cases:
     rolled = pull(kept=keeping(size + 1, time), proof=proof_between(tree, size, size + 1))
     cases.refuses("a rolled-back head", extends, rolled, "rolled_back")
     cases.refuses("no proof from the kept head", extends, pull(kept=since), "consistency")
-    many = pull(kept=since, proof=[b64(bytes(32))] * 64)
-    cases.refuses("a proof of 64 hashes from the kept head", extends, many, "too_large", size)
+    many = pull(kept=since, proof=[b64(bytes(32))] * 65)
+    cases.refuses("a proof of 65 hashes from the kept head", extends, many, "too_large", size)
 
     # The kept head commits to a recall, and a later one of its size and root leaves it out, with
     # a list and a receipt that agree with it.
@@ -2420,6 +3157,26 @@ def registry_cases() -> Cases:
         was,
         pull(note=at, recalls=relisted, receipt=of_renamed),
         "artifact",
+    )
+    # The leaf's subject is the version's, and one member of its payload another's.
+    for name, change in (
+        ("the version's event, its payload of another agent", {"agent": "acme/other"}),
+        ("the version's event, its payload of another version", {"version": "9.9.9"}),
+    ):
+        altered = canonical({**json.loads(rest[0].payload), **change})
+        misnamed = laid(Opened(HUB), [replace(rest[0], payload=altered), *rest[1:]])
+        cases.refuses(name, was, pull(held=misnamed), "artifact")
+    for member in ("version", "archive_sha256", "digest"):
+        said = {k: v for k, v in json.loads(rest[0].payload).items() if k != member}
+        silent = laid(Opened(HUB), [replace(rest[0], payload=canonical(said)), *rest[1:]])
+        name = f"the version's event, its payload with no {member}"
+        cases.refuses(name, was, pull(held=silent), "artifact")
+    # With no `agent`, a `namespace` gives the leaf's stream (§4), so that only step 6 refuses it.
+    said = {k: v for k, v in json.loads(rest[0].payload).items() if k != "agent"}
+    said["namespace"] = "acme"
+    silent = laid(Opened(HUB), [replace(rest[0], payload=canonical(said)), *rest[1:]])
+    cases.refuses(
+        "the version's event, its payload with no agent", was, pull(held=silent), "artifact"
     )
     twice = listing(listed).replace('"size"', '"size": 1, "size"', 1)
     cases.refuses("a list with a member twice", was, pull(recalls=twice), "malformed")
@@ -2484,7 +3241,62 @@ def registry_cases() -> Cases:
         cases.refuses(f"{name} (two codes)", from_, given, error)
     cases.refuses("another archive", was, pull(archive=b64(ARCHIVE + b"\0")), "artifact")
     cases.refuses("another digest", was, pull(digest=RECORD), "artifact")
-    return cases
+
+    pulls = Cases("pulls")
+
+    def told(name: str, *told: tuple[Case, Case], from_: str | None = None) -> None:
+        """The pulls of one client, each with the state, or the code, it leaves."""
+        members = {"entry", "kept"}  # the client's, not the pull's
+        steps = [{k: v for k, v in made.items() if k not in members} for made, _ in told]
+        shown = Shown(REGISTRY)
+        states = [shown.told(step, state) for step, (_, state) in zip(steps, told, strict=True)]
+        case: Case = {"name": name} if from_ is None else {"name": name, "from": from_}
+        given = {"entry": REGISTRY, "steps": steps}
+        pulls.held.append({**case, "input": given, "output": {"after": states}})
+
+    head_, clock = (size, time), time + 1000
+    one, grown_at = [(size, clock)], time + MINUTE
+    larger = pull(at=size + 1, when=grown_at, proof=proof_between(tree, size, size + 1))
+    both = [*one, (size + 1, grown_at + 1000)]
+    two = "two pulls, the second at a larger head"
+    told(two, (pull(), after(head_, one)), (larger, after((size + 1, grown_at), both)))
+    turn = {k: v for k, v in rotation.items() if k != "kept"}
+    waiting = [*one, (size + 1, after_it + 1000)]
+    later, again = after_it + HOUR, after((size + 1, after_it + HOUR), waiting, [size + 1])
+    told(
+        "pulls across a key replaced, its document served once",
+        (pull(held=turned), after(head_, one)),
+        (pull(**turn, log_keys=served), after((size + 1, after_it), waiting, [size + 1])),
+        (pull(**{**turn, "when": later, "proof": ()}), again),
+    )
+    smaller = pull(at=5, when=time, proof=proof_between(tree, 5, size), clock=clock)
+    back = after(head_, one, code="rolled_back")
+    told(
+        "a smaller head, pulled twice: refused each time",
+        (pull(), after(head_, one)),
+        (smaller, back),
+        (smaller, back),
+        (larger, after((size + 1, grown_at), both)),
+        from_=two,
+    )
+    told(
+        "a version refused, its head kept",
+        (pull(version="a/b@1.0.9"), after(head_, one, code="recalled")),
+        (pull(), after(head_, one)),
+        from_=two,
+    )
+    apart = pull(at=size, when=grown_at, held=split)
+    forked_ = after(head_, one, fork="heads", code="fork")
+    told(
+        "pulls after a fork, fork before any other check (two codes)",
+        (pull(), after(head_, one)),
+        (apart, forked_),
+        (pull(), forked_),
+        (larger, forked_),
+        (pull(note="x", clock=time + 7 * HOUR, log_keys="{"), forked_),
+        from_=two,
+    )
+    return [cases, pulls]
 
 
 # -- logs/ ----------------------------------------------------------------------------------------
@@ -2596,10 +3408,10 @@ def logs() -> dict[str, bytes]:
     both = [log_head(small, 15, OLD, COMPANION), log_head(small, 31, OLD, COMPANION)]
     made.valid("honest-two-keys", exported(small, log_keys(BOTH), both), 31, 2, BOTH)
     stripped = [both[0], log_head(small, 31, OLD)]
-    made.refused(
-        "stripped", exported(small, log_keys(BOTH), stripped), "missing_signature", trusted=BOTH
-    )
+    files = exported(small, log_keys(BOTH), stripped)
+    made.refused("stripped", files, "missing_signature", 31, trusted=BOTH)
 
+    opened_on_a_chain(made)
     rotations(made)
     tampered(made, specs, base, heads)
     fresh(made, specs)
@@ -2607,6 +3419,42 @@ def logs() -> dict[str, bytes]:
     registered(made)
     in_order(made)
     return made.files
+
+
+def opened_on_a_chain(made: Logs) -> None:
+    """The bridge's own form (§5.2), and the first event leaf against it (§10.4 step 6)."""
+    specs, keys = events(3), log_keys(ENTRY)
+    at, time = T0 - 60_000, T0 + HOUR
+    key_note = introduction(ORIGIN, 2, NEW, T0, OLD, NEW)
+
+    def opening(opened: Opened, first: Event = specs[0], rotated: bool = False) -> dict[str, bytes]:
+        made_first: list[Event | KeyMade] = [KeyMade(key_note)] if rotated else []
+        leaves = laid(opened, [*made_first, first, *specs[1:]])
+        by = NEW if rotated else OLD
+        listed = log_keys(ENTRY, key_note) if rotated else keys
+        return exported(leaves, listed, [log_head(leaves, len(leaves), by, time=time)])
+
+    # The next seq and the same time; and a head over the bridge alone, by a signer whose clock was
+    # behind the chain's: a head's time is held to the event leaves it covers only.
+    nearest = replace(specs[0], seq=CHAINED.seq + 1, time=CHAINED.time)
+    leaves = laid(CHAINED, [nearest, *specs[1:]])
+    heads = [log_head(leaves, 1, time=at - 1), log_head(leaves, 4)]
+    made.valid("honest-bridge-edge", exported(leaves, keys, heads), 4, 2)
+    for name, change in (
+        ("bridge-no-seq", {"seq": 0}),
+        ("bridge-no-time", {"time": ""}),
+        ("bridge-no-hash", {"head_hash": ZERO}),
+        ("bridge-seq-alone", {"time": "", "head_hash": ZERO}),
+        ("bridge-time-alone", {"seq": 0, "head_hash": ZERO}),
+        ("bridge-hash-alone", {"seq": 0, "time": ""}),
+        ("bridge-bad-time", {"time": CHAINED.time.replace("+00:00", "Z")}),
+    ):
+        made.refused(name, opening(replace(CHAINED, **change)), "bridge", 0)
+    same, earlier = replace(specs[0], seq=CHAINED.seq), replace(specs[0], time=stamp(at - 1))
+    made.refused("first-seq", opening(CHAINED, same), "order", 1)
+    made.refused("first-time", opening(CHAINED, earlier), "time", 1)
+    made.refused("first-seq-after-key", opening(CHAINED, same, True), "order", 2)
+    made.refused("first-time-after-key", opening(CHAINED, earlier, True), "time", 2)
 
 
 def rotations(made: Logs) -> None:
@@ -2623,11 +3471,14 @@ def rotations(made: Logs) -> None:
 
     old_key = [*heads[:3], log_head(leaves, 120), heads[4]]
     made.refused("rotation-old-key", exported(leaves, keys, old_key), "missing_signature", 120)
+    # The last leaf it covers is the key leaf: its time is held to the event before that.
+    early = [heads[0], log_head(leaves, 101, NEW, time=newest(leaves[:100]) - 1), *heads[3:]]
+    made.refused("backdate-head-key", exported(leaves, keys, early), "time", 101)
     alone = log_keys(ENTRY, introduction(ORIGIN, 101, NEW, T0 + 100 * 7000, OLD))
     made.refused("rotation-not-cosigned", exported(leaves, alone, heads), "missing_signature")
     without = laid(CHAINED, events(139))
     again = [*heads[:2], *(log_head(without, size, NEW) for size in (101, 120, 140))]
-    made.refused("rotation-no-leaf", exported(without, keys, again), "keys")
+    made.refused("rotation-no-leaf", exported(without, keys, again), "keys", 100)
     # Two codes: the leaves, then a key leaf that is missing, then the heads' times.
     last = without[130]
     assert isinstance(last, Event) and last.org_prev
@@ -2642,7 +3493,7 @@ def rotations(made: Logs) -> None:
     made.refused("rotation-rogue-leaf", exported(with_rogue, keys, again), "keys", 130)
     covered = without[:120]
     again = [*heads[:2], log_head(covered, 120, NEW)]
-    made.refused("rotation-pending-covered", exported(covered, keys, again), "keys")
+    made.refused("rotation-pending-covered", exported(covered, keys, again), "keys", 100)
 
 
 def tampered(
@@ -2686,9 +3537,14 @@ def tampered(
     early = log_head(base, 150, time=newest(base[:149]) - 1)
     backdated = [*heads[:3], early, *heads[4:]]
     made.refused("backdate-head", exported(base, keys, backdated), "time", 150)
+    # Before its last leaf only: at the time of the one before that.
+    early = log_head(base, 150, time=newest(base[:149]))
+    backdated = [*heads[:3], early, *heads[4:]]
+    made.refused("backdate-head-last", exported(base, keys, backdated), "time", 150)
     wrong = [*heads[:-1], log_head(base, 271, OTHER)]
-    made.refused("wrong-key", exported(base, keys, wrong), "missing_signature")
+    made.refused("wrong-key", exported(base, keys, wrong), "missing_signature", 271)
     made.refused("checkpoint-other", exported(base, keys, heads, heads[-2]), "malformed")
+    made.refused("checkpoint-cut", exported(base, keys, heads, heads[-1][:-1]), "malformed")
 
 
 def fresh(made: Logs, specs: Sequence[Event]) -> None:
@@ -2736,6 +3592,9 @@ def fresh(made: Logs, specs: Sequence[Event]) -> None:
     unread = Raw(CHAINED.entry()[:-1])
     made.refused("bridge-cut", alone([unread, *base[1:]]), "bridge", 0)
     made.refused("bridge-again", alone([*base[:90], CHAINED, *base[91:]]), "leaf", 90)
+    # As long as a bundle can say: the hash is right, so the entry is the leaf's fault.
+    longest = Raw(base[90].entry().ljust(2**16 - 1, b"\0"))
+    made.refused("entry-longest", alone([*base[:90], longest, *base[91:]]), "leaf", 90)
 
 
 def cut_to_the_head(made: Logs, base: Sequence[Leaf], heads: Sequence[str]) -> None:
@@ -2780,6 +3639,53 @@ def registered(made: Logs) -> None:
     hidden = head(7, T0 + 20_000 + HOUR, [])
     forked_ = exported(leaves, keys, [first, later, hidden])
     made.refused("registry-recall-hidden", forked_, "fork", 7, REGISTRY)
+    recalls_recomputed(made)
+
+
+def recalls_recomputed(made: Logs) -> None:
+    """Every head of a registry's log commits to the recalls its own leaves hold, sorted by their
+    bytes (§10.4 step 7, §10.6)."""
+    published = "agent.published"
+    chain = [(published, "acme/triage@1.0.0"), *(("agent.yanked", held) for held in RECALLED[::-1])]
+    chain = [*chain[:4], (published, "acme/triage@1.0.1"), *chain[4:], (published, "a/c@1.0.0")]
+    rest = [
+        event(
+            "registry", kind, subject.partition("/")[0], subject, seq=n, time=stamp(T0 + n * 1000)
+        )
+        for n, (kind, subject) in enumerate(chain, 1)
+    ]
+    leaves, keys = laid(Opened(HUB), rest), log_keys(REGISTRY)
+    sizes = (1, 2, 4, 5, 6, 9, 10)  # no recall, none, two, three, no more, all six, no more
+
+    def files(**changed: tuple[int, list[Case]]) -> dict[str, bytes]:
+        """The log, with other recalls, and a head's time moved, at the sizes `s<size>` names."""
+        notes = []
+        for size in sizes:
+            moved, listed = changed.get(f"s{size}", (0, recalled_in(leaves, size)))
+            time, said = T0 + size * 1000 - 500 + moved, recalls_hash(listed)
+            notes.append(signed_head(leaves, size, time, OLD, origin=HUB, recalls=said))
+        return exported(leaves, keys, notes)
+
+    made.valid("honest-recalls", files(), 10, len(sizes), REGISTRY, streams=3)
+
+    def refused(name: str, error: str, at: int, **changed: tuple[int, list[Case]]) -> None:
+        made.refused(name, files(**changed), error, at, REGISTRY)
+
+    at_four, at_five, whole = (recalled_in(leaves, size) for size in (4, 5, 9))
+    in_chain = sorted(whole, key=lambda one: one["index"])
+    renamed = [{**at_five[0], "version": "a/b@2.0.0"}, *at_five[1:]]
+    other_event = [{**at_five[0], "event_hash": RECORD}, *at_five[1:]]
+    refused("recalls-left-out", "recalls", 5, s5=(0, at_five[1:]), s6=(0, at_five[1:]))
+    refused("recalls-late", "recalls", 5, s5=(0, at_four))
+    refused("recalls-early", "recalls", 4, s4=(0, at_five))
+    refused("recalls-dropped-later", "recalls", 10, s10=(0, whole[1:]))
+    refused("recalls-of-none", "recalls", 1, s1=(0, at_four))
+    refused("recalls-in-chain-order", "recalls", 9, s9=(0, in_chain), s10=(0, in_chain))
+    refused("recalls-other-version", "recalls", 5, s5=(0, renamed))
+    refused("recalls-other-event", "recalls", 5, s5=(0, other_event))
+    # Two codes: a head's time, then its recalls, and each head whole before the next.
+    refused("time-before-recalls", "time", 5, s5=(-501, at_four))
+    refused("recalls-before-next-time", "recalls", 4, s4=(0, at_five), s5=(-501, at_five))
 
 
 def in_order(made: Logs) -> None:
@@ -2815,6 +3721,32 @@ def in_order(made: Logs) -> None:
     twice = as_line(heads[1]).replace('{"note"', '{"note": "", "note"')
     unread = {**whole, "heads.jsonl": lines(as_line(heads[0]), twice)}
     made.refused("heads-member-twice", unread, "malformed")
+    more = json.dumps({"note": heads[1], "more": 1})
+    for name, data in (
+        ("heads-empty", b""),
+        ("heads-not-ended", whole["heads.jsonl"][:-1]),
+        ("heads-more-not-ended", whole["heads.jsonl"] + as_line(heads[1]).encode()),
+        ("heads-blank-line", whole["heads.jsonl"] + b"\n"),
+        ("heads-member-more", lines(as_line(heads[0]), more)),
+        ("heads-no-note", lines(as_line(heads[0]), "{}")),
+    ):
+        made.refused(name, {**whole, "heads.jsonl": data}, "malformed")
+
+    def wide(sent: str, size: int) -> str:
+        """The line of a head, with spaces that bring it to `size` bytes."""
+        return as_line(sent).replace('": "', '": ' + " " * (size - len(as_line(sent))) + '"', 1)
+
+    cap = 128 * 1024
+    files = {**whole, "heads.jsonl": lines(as_line(heads[0]), wide(heads[1], cap))}
+    made.valid("honest-heads-line", files, 31, 2)
+    over = wide(heads[1], cap + 1)
+    for name, data, error in (
+        ("heads-line-long", lines(as_line(heads[0]), over), "too_large"),
+        ("heads-line-long-cut", lines(as_line(heads[0]), over[:-1] + " "), "too_large"),
+        ("heads-line-before-long", lines("[]", over), "malformed"),
+        ("heads-long-not-ended", lines(as_line(heads[0]), over)[:-1], "too_large"),
+    ):
+        made.refused(name, {**whole, "heads.jsonl": data}, error)
     smaller = log_head(leaves, 20, OTHER, time=time)
     files = exported(leaves[:20], keys, [*heads, smaller])
     made.refused("cut-wrong-key", files, "missing_signature", 20)
@@ -2858,6 +3790,10 @@ def in_order(made: Logs) -> None:
     files = exported(long, keys, [log_head(long, 271)])
     last = "tile/entries/001.p/15"
     made.refused("bundle-longer", {**files, last: files[last] + b"\0"}, "tiles", 256)
+    made.refused("bundle-cut", {**whole, bundle: whole[bundle][:-1]}, "tiles", 30)
+    entry_of_last = len(leaves[30].entry())
+    short = whole[bundle][: -entry_of_last - 2]
+    made.refused("bundle-short", {**whole, bundle: short}, "tiles", 30)
 
     # Step 6: a leaf's checks in their order, and the leaves in theirs.
     unopened = leaves[1:]
@@ -2891,7 +3827,7 @@ def vectors() -> dict[str, bytes]:
         receipt_cases(),
         client_cases(),
         stream_cases(),
-        registry_cases(),
+        *registry_cases(),
     ]
     return {**{f"{cases.file}.json": cases.text() for cases in files}, **logs()}
 

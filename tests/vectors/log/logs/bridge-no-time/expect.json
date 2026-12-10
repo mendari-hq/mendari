@@ -1,0 +1,12 @@
+{
+ "entry": {
+  "origin": "engine.example/mendari/log",
+  "kind": "engine",
+  "from": 1,
+  "keys": [
+   "engine.example/mendari/log+1c16d6a7+AW4P3epGRfCTDHb4xxOPaz59CeQSQEw/K0uGOC+mGpPa"
+  ]
+ },
+ "error": "bridge",
+ "at": 0
+}

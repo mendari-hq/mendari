@@ -499,9 +499,11 @@ CONSTANTS: dict[str, Any] = {
     "mendari.log_format.MAX_TEXT_BYTES": 255,
     "mendari.log_format.MAX_ENTRY_BYTES": 1024,
     "mendari.log_format.MAX_KEY_LEAF_BYTES": 16_448,
-    "mendari.log_format.MAX_PROOF_HASHES": 63,
+    "mendari.log_format.MAX_INCLUSION_HASHES": 63,
+    "mendari.log_format.MAX_CONSISTENCY_HASHES": 64,
     "mendari.log_format.MAX_NOTE_BYTES": 16_384,
     "mendari.log_format.MAX_SIGNATURES": 4,
+    "mendari.log_format.MAX_HEAD_LINE_BYTES": 131_072,
     "mendari.log_format.MAX_RECEIPT_BYTES": 32_768,
     "mendari.log_format.MAX_KEYS_BYTES": 262_144,
     "mendari.log_format.MAX_ENTRY_KEYS": 2,
@@ -518,6 +520,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.log_format.CLOCK_AHEAD_MS": 600_000,
     "mendari.log_format.EXPORT_EVERY_MS": 3_600_000,
     "mendari.log_format.MAX_HEAD_AGE_MS": 21_600_000,
+    "mendari.log_format.MIN_HEAD_AGE_MS": 300_000,
     "mendari.log_format.ROUTES": (
         "POST /api/agents/{namespace}/{name}/decide",
         "POST /api/agents/{namespace}/{name}/fhir/decide",
@@ -526,7 +529,19 @@ CONSTANTS: dict[str, Any] = {
     "mendari.log_format.NOT_DECIDED": frozenset({"notice", "outputs", "receipt", "replay"}),
     "mendari.log_format.DECISION_CREATED": "decision.created",
     "mendari.log_format.AGENT_PUBLISHED": "agent.published",
+    "mendari.log_format.AGENT_YANKED": "agent.yanked",
     "mendari.log_format._UNIT": "\x1f",
+    "mendari.log_format._NO_HASH": "0" * 64,
+    "mendari.log_format._FIELD": 2**255 - 19,
+    "mendari.log_format._SMALL_ORDER": frozenset(  # derived in tests/test_log_format.py
+        {
+            0,
+            1,
+            2**255 - 20,
+            2707385501144840649318225287225658788936804267575313519463743609750303402022,
+            55188659117513257062467267217118295137698188065244968500265048394206261417927,
+        }
+    ),
     "mendari.log_format._MONTH_DAYS": (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31),
     "mendari.log_format._DAYS_TO_1970": 719_162,
     "mendari.log_format._TIME": re.compile(
@@ -787,6 +802,10 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "payload": REQUIRED,
         },
     },
+    "mendari.log_format.ForkEvidence": {
+        "frozen": True,
+        "fields": {"heads": (), "proof": (), "lists": ()},
+    },
     "mendari.log_format.Client": {
         "frozen": True,
         "fields": {
@@ -795,7 +814,7 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "head": None,
             "introductions": (),
             "uncovered": (),
-            "evidence": (),
+            "evidence": None,
             "rolled_back": False,
         },
     },
@@ -961,6 +980,7 @@ DECORATORS: dict[str, list[str]] = {
     "mendari.log_format.Receipt": ["dataclass(frozen=True)"],
     "mendari.log_format.PendingReceipt": ["dataclass(frozen=True)"],
     "mendari.log_format.Proved": ["dataclass(frozen=True)"],
+    "mendari.log_format.ForkEvidence": ["dataclass(frozen=True)"],
     "mendari.log_format.Client": ["dataclass(frozen=True)"],
     "mendari.log_format.Outcome": ["dataclass(frozen=True)"],
     "mendari.log_format.LogReport": ["dataclass(frozen=True)"],
@@ -1381,6 +1401,12 @@ CLASS_BODIES: dict[str, list[str]] = {
         "leaf: EventLeaf",
         "payload: dict[str, Any] | None",
     ],
+    "mendari.log_format.ForkEvidence": [
+        "class ForkEvidence",
+        "heads: tuple[str, ...] = ()",
+        "proof: tuple[bytes, ...] = ()",
+        "lists: tuple[tuple[str, ...], ...] = ()",
+    ],
     "mendari.log_format.Client": [
         "class Client",
         "entry: TrustEntry",
@@ -1388,7 +1414,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "head: Head | None = None",
         "introductions: tuple[Introduction, ...] = ()",
         "uncovered: tuple[tuple[int, int], ...] = ()",
-        "evidence: tuple[tuple[str, ...], ...] = ()",
+        "evidence: ForkEvidence | None = None",
         "rolled_back: bool = False",
     ],
     "mendari.log_format.Outcome": [

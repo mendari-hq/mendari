@@ -128,6 +128,12 @@ def consistency(given: dict[str, Any]) -> Any:
     return {"valid": True}
 
 
+def document(given: dict[str, Any], name: str) -> bytes:
+    """A JSON document of an input, with the spaces after it that `<name>_bytes` asks for."""
+    data: bytes = given[name].encode()
+    return data.ljust(given.get(f"{name}_bytes", 0))
+
+
 def note(given: dict[str, Any]) -> Any:
     head = lf.verify_head(given["note"], entry_of(given["entry"]))
     if "clock" in given:
@@ -142,7 +148,7 @@ def keys(given: dict[str, Any]) -> Any:
     entry = entry_of(given["entry"])
     introductions: tuple[lf.Introduction, ...] = ()
     if given["log_keys"] is not None:
-        introductions = lf.checked_keys(given["log_keys"].encode(), entry).introductions
+        introductions = lf.checked_keys(document(given, "log_keys"), entry).introductions
     if "note" in given:
         return head_shown(lf.verify_head(given["note"], entry, introductions))
     return {"entry": entry_shown(lf.entry_in_force(entry, introductions, given["size"]))}
@@ -181,14 +187,30 @@ def receipt(given: dict[str, Any]) -> Any:
     }
 
 
+def evidence_shown(evidence: lf.ForkEvidence | None) -> dict[str, Any] | None:
+    if evidence is None:
+        return None
+    if evidence.lists:
+        return {"introductions": [list(side) for side in evidence.lists]}
+    shown: dict[str, Any] = {"notes": list(evidence.heads)}
+    return {**shown, "proof": [b64(p) for p in evidence.proof]} if evidence.proof else shown
+
+
 def state_shown(client: lf.Client) -> dict[str, Any]:
     kept = client.head
     return {
         "K": None if kept is None else {"size": kept.size, "time": kept.time},
         "I": [introduction.start for introduction in client.introductions],
         "U": [list(waiting) for waiting in client.uncovered],
-        "fork": bool(client.evidence),
+        "fork": evidence_shown(client.evidence),
     }
+
+
+def outcome_shown(outcome: lf.Outcome) -> dict[str, Any]:
+    """The state after a step, with the code and the place it gave."""
+    said = {"code": outcome.code, "at": outcome.at}
+    given = {name: held for name, held in said.items() if held is not None}
+    return {**state_shown(outcome.client), **given}
 
 
 def after(client: lf.Client, step: dict[str, Any]) -> lf.Outcome:
@@ -214,12 +236,7 @@ def client(given: dict[str, Any]) -> Any:
     for step in given["steps"]:
         outcome = after(held, step)
         held = outcome.client
-        said = state_shown(held)
-        if outcome.code is not None:
-            said["code"] = outcome.code
-        if outcome.code == lf.STALE_EXPORT:  # the one code of §10.3 given with a place
-            said["at"] = outcome.at
-        shown.append(said)
+        shown.append(outcome_shown(outcome))
     return {"after": shown}
 
 
@@ -242,29 +259,40 @@ def stream(given: dict[str, Any]) -> Any:
     return {"leaves": count}
 
 
+def pulled(client: lf.Client, given: dict[str, Any]) -> lf.Outcome:
+    pull = lf.Pull(
+        version=given["version"],
+        note=given["note"],
+        proof=tuple(unb64(p) for p in given["proof"]),
+        recalls=document(given, "recalls"),
+        receipt=given["receipt"].encode(),
+        archive=unb64(given["archive"]),
+        digest=given["digest"],
+        log_keys=given["log_keys"].encode() if "log_keys" in given else None,
+    )
+    return lf.verify_pull(client, pull, given["clock"], max_age=given["max_age"])
+
+
 def registry(given: dict[str, Any]) -> Any:
     held = lf.Client(entry_of(given["entry"]))
     if given["kept"] is not None:
         first = lf.client_head(held, given["kept"]["note"], given["kept"]["clock"])
         assert first.code is None
         held = first.client
-    outcome = lf.verify_pull(
-        held,
-        lf.Pull(
-            version=given["version"],
-            note=given["note"],
-            proof=tuple(unb64(p) for p in given["proof"]),
-            recalls=given["recalls"].encode(),
-            receipt=given["receipt"].encode(),
-            archive=unb64(given["archive"]),
-            digest=given["digest"],
-        ),
-        given["clock"],
-        max_age=given["max_age"],
-    )
+    outcome = pulled(held, given)
     if outcome.code is not None:
         raise lf.LogRefused(outcome.code, outcome.at)
     return {"K": state_shown(outcome.client)["K"]}
+
+
+def pulls(given: dict[str, Any]) -> Any:
+    held = lf.Client(entry_of(given["entry"]))
+    shown = []
+    for step in given["steps"]:
+        outcome = pulled(held, step)
+        held = outcome.client
+        shown.append(outcome_shown(outcome))
+    return {"after": shown}
 
 
 FILES: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -281,6 +309,7 @@ FILES: dict[str, Callable[[dict[str, Any]], Any]] = {
     "client": client,
     "stream": stream,
     "registry": registry,
+    "pulls": pulls,
 }
 
 

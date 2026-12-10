@@ -36,43 +36,7 @@ def test_each_case_gives_its_output_or_its_error(name: str, case: dict[str, Any]
         return
     with pytest.raises(lf.LogRefused) as refused:
         FILES[name](case["input"])
-    assert refused.value.code == case["error"]
-    if "at" in case:
-        assert refused.value.at == case["at"]
-
-
-# The codes said of the head at its size, and those said of the leaf at its index; any other is
-# said of no place.
-OF_THE_HEAD = {"origin", "missing_signature", "signature", "time", "stale", "fork", "rolled_back"}
-OF_THE_HEAD |= {"recalls", "consistency"}
-OF_THE_LEAF = {"inclusion", "leaf", "event_hash", "answer", "artifact"}
-
-
-def place_of(name: str, case: dict[str, Any]) -> int | None:
-    """The index or the size a refusal is said at: the case's own, where it names one."""
-    given, code = case["input"], case["error"]
-    if "at" in case:
-        return int(case["at"])
-    if name in ("inclusion", "consistency"):
-        return int(given["index" if name == "inclusion" else "second"])
-    long_proof = code == "too_large" and len(given.get("receipt", "")) in range(1, 32 * 1024)
-    if code in OF_THE_LEAF or long_proof:
-        return int(json.loads(given["receipt"])["index"])
-    if code not in OF_THE_HEAD:
-        return None
-    note = given["note"] if "note" in given else json.loads(given["receipt"])["head"]
-    return int(note.split("\n")[1])
-
-
-@pytest.mark.parametrize("name", ["inclusion", "consistency", "note", "receipt", "registry"])
-def test_each_refusal_names_the_index_or_the_size_it_is_of(name: str) -> None:
-    refusals = [case for case in vector(name)["cases"] if "error" in case]
-    assert refusals
-    for case in refusals:
-        with pytest.raises(lf.LogRefused) as refused:
-            FILES[name](case["input"])
-        found = refused.value.code, refused.value.at
-        assert found == (case["error"], place_of(name, case)), case["name"]
+    assert (refused.value.code, refused.value.at) == (case["error"], case.get("at"))
 
 
 def codes_of_the_spec() -> set[str]:

@@ -12,11 +12,11 @@ import dataclasses
 import datetime
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 from hypothesis import assume, given
 from hypothesis import strategies as st
@@ -26,6 +26,7 @@ from mendari import notices
 from mendari.core import accounts
 from mendari.hub import registry
 from tests.conftest import ROOT
+from tests.support import log_points
 
 ORIGIN = "log.example/mendari/log"
 NOW = 1_800_000_000_000
@@ -150,6 +151,16 @@ def test_a_leaf_s_numbers_are_of_eight_bytes(field: str) -> None:
         assert refusal(lf.encoded, event(**{field: number})) == ("leaf", None)
 
 
+@pytest.mark.parametrize("field", ["subject", "kind"])
+def test_an_event_s_subject_and_kind_hold_no_separator(field: str) -> None:
+    """One `event_hash` would fit two ways of telling them apart. No name or version the registry
+    takes holds it (the engine's chain refuses it: `_SEPARATOR`, `core/audit/_chain.py`)."""
+    assert refusal(lf.encoded, event(**{field: "a\x1fb"})) == ("leaf", None)
+    for text in ("a\x1fb", "a\x1f", "\x1f"):
+        assert not registry._NAME.match(text)
+        assert not registry._VERSION.match("1.0.0-" + text)
+
+
 def subjects_made() -> set[str]:
     """The prefix of each chain id the engine and the registry write as `<prefix>:<id>`: every
     f-string that starts so where a chained event is written, anywhere in the product."""
@@ -215,10 +226,6 @@ def test_each_day_of_four_centuries_follows_the_one_before() -> None:
         found = lf.ms(f"{day.isoformat()}T00:00:00.000+00:00")
         assert last is None or found == last + 86_400_000, day
         last, day = found, day + datetime.timedelta(days=1)
-    # Year 0 of the proleptic Gregorian calendar is a leap year, and 366 days before year 1.
-    first = lf.ms("0001-01-01T00:00:00.000+00:00")
-    assert lf.ms("0000-01-01T00:00:00.000+00:00") == first - 366 * 86_400_000
-    assert lf.ms("0000-03-01T00:00:00.000+00:00") == first - 306 * 86_400_000
 
 
 @pytest.mark.parametrize(
@@ -228,6 +235,7 @@ def test_each_day_of_four_centuries_follows_the_one_before() -> None:
         "2026-01-00T00:00:00.000+00:00", "2026-04-31T00:00:00.000+00:00",
         "1900-02-29T00:00:00.000+00:00", "2026-01-01T00:60:00.000+00:00",
         "2026-01-01 00:00:00.000+00:00", "2026-01-01T00:00:00.000-00:00",
+        "0000-01-01T00:00:00.000+00:00", "0000-12-31T23:59:59.999+00:00",
         "\N{ARABIC-INDIC DIGIT TWO}026-01-01T00:00:00.000+00:00",
     ],
 )  # fmt: skip
@@ -341,6 +349,42 @@ def test_a_known_key_s_failing_line_is_refused_beside_its_good_one() -> None:
         assert refused == ("signature", 5)
     assert lf.verify_head(forged(note_of(OLD), OTHER, 64), ENTRY).size == 5
     assert lf.verify_head(note_of(OLD, OLD), ENTRY).size == 5  # twice, and both hold
+
+
+def test_the_points_refused_are_those_of_small_order_and_every_other_form_of_a_point() -> None:
+    """The table is the curve's: the `y` of the 8 points whose order divides 8, from the group law
+    in integers. Every encoding that leads to one is refused, and so is every `y` not reduced;
+    beside them the points there are, the base point's multiples among them, are sound."""
+    assert len(set(log_points.SMALL)) == 8
+    assert all(log_points.times(8, point) == log_points.ZERO for point in log_points.SMALL)
+    assert {y for _, y in log_points.SMALL} == lf._SMALL_ORDER
+    assert lf._FIELD == log_points.P and len(log_points.SMALL_ENCODINGS) == 14
+    for data, point in log_points.SMALL_ENCODINGS.items():
+        assert log_points.decoded(data) == point and not lf._sound(data)
+        assert not lf._sound(data + bytes(range(32)))  # a signature's first half
+    for number in range(2**255 - 19, 2**255):
+        assert not lf._sound(number.to_bytes(32, "little"))
+        assert not lf._sound((number + 2**255).to_bytes(32, "little"))
+    for n in range(1, 20):
+        point = log_points.times(n, log_points.BASE)
+        for small in log_points.SMALL:
+            assert lf._sound(log_points.encoded(log_points.add(point, small)))
+    for y in (2, lf._FIELD - 2):  # beside the table's edges, whether or not a point is there
+        assert lf._sound(y.to_bytes(32, "little"))
+
+
+def test_the_vectors_ed25519_in_integers_is_pyca_s() -> None:
+    """`tests/support/log_points.py` makes the key pyca makes of a seed, and a signature that pyca
+    verifies, under a key with a part of small order too where it is fitted to it."""
+    for number in range(3):
+        seed, text = bytes([number]) * 32, f"a head {number}"
+        signer = log_points.scalar_of(seed)
+        theirs = Ed25519PrivateKey.from_private_bytes(seed).public_key()
+        assert signer.public == theirs.public_bytes_raw()
+        theirs.verify(log_points.with_part(signer, text, 5, log_points.ZERO), text.encode())
+        mixed = log_points.scalar_of(seed, log_points.EIGHTH)
+        made = log_points.fitted(mixed, mixed.public, text)
+        Ed25519PublicKey.from_public_bytes(mixed.public).verify(made, text.encode())
 
 
 def test_a_missing_key_is_said_before_another_s_bad_line() -> None:
@@ -625,12 +669,13 @@ def test_a_proof_between_equal_sizes_is_refused_even_where_its_hashes_lead_to_th
 
 
 def test_a_proof_is_held_at_its_cap_before_anything_else() -> None:
-    proof = [bytes(32)] * 63
-    assert refusal(lf.verify_inclusion, 5, 1, bytes(32), proof, bytes(32))[0] == ("inclusion")
-    assert refusal(lf.verify_consistency, 0, 1, proof, bytes(32), bytes(32))[0] == ("consistency")
-    proof += [bytes(32)]
-    assert refusal(lf.verify_inclusion, 5, 1, bytes(32), proof, bytes(32))[0] == ("too_large")
-    assert refusal(lf.verify_consistency, 0, 1, proof, bytes(32), bytes(32))[0] == ("too_large")
+    """63 hashes for an inclusion proof, and 64 for a consistency proof, whose first is extra."""
+    for count, code in ((63, "inclusion"), (64, "too_large")):
+        proof = [bytes(32)] * count
+        assert refusal(lf.verify_inclusion, 5, 1, bytes(32), proof, bytes(32)) == (code, 5)
+    for count, code in ((64, "consistency"), (65, "too_large")):
+        proof = [bytes(32)] * count
+        assert refusal(lf.verify_consistency, 0, 1, proof, bytes(32), bytes(32)) == (code, 1)
 
 
 def test_a_proof_is_of_a_leaf_and_a_tree_there_are() -> None:
@@ -646,15 +691,15 @@ def test_a_proof_is_of_a_leaf_and_a_tree_there_are() -> None:
 
 
 def test_a_proof_past_its_cap_shows_no_fork() -> None:
-    """Between sizes near 2^63 a proof may have 64 hashes, one past the cap."""
-    proof = [bytes([n]) * 32 for n in range(64)]
-    size = 2**63 - 1
+    """Between sizes near 2^63 a proof has 64 hashes, the cap; past 2^63 no head is."""
+    proof = [bytes([n]) * 32 for n in range(65)]
+    size = 2**64 - 1
     _, root = lf._roots_shown(3, size, proof, bytes(32))
     first, second = lf.Head(ORIGIN, 3, bytes(32), 0), lf.Head(ORIGIN, size, root, 0)
     assert lf._apart(first, second, proof) == "too_large"
-    _, root = lf._roots_shown(3, size // 2, proof[:63], bytes(32))
+    _, root = lf._roots_shown(3, size // 2, proof[:64], bytes(32))
     second = lf.Head(ORIGIN, size // 2, root, 0)
-    assert lf._apart(first, second, proof[:63]) == "fork"
+    assert lf._apart(first, second, proof[:64]) == "fork"
 
 
 def test_a_proof_of_the_longest_kind_verifies() -> None:
@@ -930,8 +975,7 @@ def test_a_fork_keeps_both_notes_and_refuses_everything_after() -> None:
     shown = lf.consistency_proof(FORKED, 20, 30)
     outcome = lf.client_head(client, other, NOW, proof=shown)
     assert (outcome.code, outcome.at) == ("fork", 30)
-    proof_kept = tuple(base64.b64encode(p).decode() for p in shown)
-    assert outcome.client.evidence == ((kept,), (other,), proof_kept)
+    assert outcome.client.evidence == lf.ForkEvidence((kept, other), tuple(shown))
     assert outcome.client.head == client.head
     good = tree_note(HONEST, 30)
     proof = lf.consistency_proof(HONEST, 20, 30)
@@ -950,7 +994,7 @@ def test_two_lists_of_introductions_that_disagree_are_kept_as_evidence() -> None
     assert [i.note for i in held.introductions] == [one]
     outcome = lf.client_export(held, note, keys_of(other), NOW)
     assert (outcome.code, outcome.at) == ("fork", None)
-    assert outcome.client.evidence == ((one,), (other,))
+    assert outcome.client.evidence == lf.ForkEvidence(lists=((one,), (other,)))
 
 
 def test_an_introduction_held_keeps_its_form_and_what_is_past_the_list_is_added() -> None:
@@ -977,7 +1021,8 @@ def test_a_client_of_a_later_entry_holds_and_shows_only_what_is_past_it() -> Non
     cut = keys_of(two, root={"from": 5, "keys": [text_of(NEW)]})
     assert lf.client_head(held, note, NOW, log_keys=cut) == lf.Outcome(held)
     outcome = lf.client_head(held, note, NOW, log_keys=keys_of(one, rogue))
-    assert (outcome.code, outcome.client.evidence) == ("fork", ((two,), (rogue,)))
+    assert outcome.code == "fork"
+    assert outcome.client.evidence == lf.ForkEvidence(lists=((two,), (rogue,)))
 
 
 @given(st.integers(1, 40), st.integers(1, 40), st.data())
@@ -987,7 +1032,7 @@ def test_no_proof_makes_a_fork_of_two_heads_of_one_tree(one: int, other: int, da
     hashes = st.sampled_from([node for level in (*HONEST, *FORKED) for node in level])
     client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, one), NOW).client
     note, right = tree_note(HONEST, other), lf.consistency_proof(HONEST, *sorted((one, other)))
-    proof = data.draw(st.lists(hashes, max_size=8) | st.just([bytes(32)] * 64))
+    proof = data.draw(st.lists(hashes, max_size=8) | st.just([bytes(32)] * 65))
     if data.draw(st.booleans()) and right:
         proof = [*right]
         proof[data.draw(st.integers(0, len(right) - 1))] = data.draw(hashes)
@@ -997,7 +1042,7 @@ def test_no_proof_makes_a_fork_of_two_heads_of_one_tree(one: int, other: int, da
     ):
         assert outcome.code in (None, "consistency", "too_large")
         assert outcome.code is None or outcome == lf.Outcome(client, outcome.code, other)
-        assert not outcome.client.evidence
+        assert outcome.client.evidence is None
         again = lf.client_head(outcome.client, note, NOW, proof=right)
         assert again.code is None
 
@@ -1050,13 +1095,13 @@ def test_one_size_and_root_with_other_recalls_is_a_fork() -> None:
         lf.client_export(client, hidden, listed, NOW),
     ):
         assert (outcome.code, outcome.at) == ("fork", 20)
-        assert outcome.client.evidence == ((kept,), (hidden,))
+        assert outcome.client.evidence == lf.ForkEvidence((kept, hidden))
 
 
 def test_a_proof_that_fails_puts_no_stale_export_off() -> None:
     client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, 20), NOW).client
     ahead, right = tree_note(HONEST, 30), lf.consistency_proof(HONEST, 20, 30)
-    for proof, code in (([], "consistency"), ([bytes(32)] * 64, "too_large")):
+    for proof, code in (([], "consistency"), ([bytes(32)] * 65, "too_large")):
         due = lf.client_export(client, ahead, keys_of(), NOW + 3_600_000, proof=proof)
         assert due == lf.Outcome(client, code, 30)
         late = lf.client_export(client, ahead, keys_of(), NOW + 3_600_001, proof=proof)
@@ -1094,7 +1139,9 @@ def test_an_exported_head_that_forks_is_kept_as_evidence() -> None:
     client = lf.client_head(lf.Client(ENTRY), kept, NOW).client
     outcome = lf.client_export(client, other, keys_of(), NOW)
     assert (outcome.code, outcome.at) == ("fork", 20)
-    assert outcome.client == dataclasses.replace(client, evidence=((kept,), (other,)))
+    shown = lf.ForkEvidence((kept, other))
+    assert outcome.client == dataclasses.replace(client, evidence=shown)
+    assert lf.client_export(client, other, keys_of(), NOW, proof=[bytes(32)]) == outcome
 
 
 def test_rolled_back_is_said_once_for_each_size_kept() -> None:
@@ -1310,6 +1357,38 @@ def test_a_pull_takes_the_registry_s_keys_and_refuses_after_a_fork() -> None:
     other = keys_of(introduction(OTHER, 30, OLD, OTHER), kind="registry")
     code, client = pulled(5, client, log_keys=other)
     assert code == "fork" and pulled(5, client) == ("fork", client)
+
+
+def test_a_maximum_age_past_its_bounds_is_the_caller_s_mistake() -> None:
+    """It is no code, and said before anything else: to a client that holds a fork too."""
+    forked = lf.Client(REGISTRY, evidence=lf.ForkEvidence(("a", "b")))
+    pull = lf.Pull("a/b@1.0.0", "", (), b"", b"", b"", "")
+    for age in (300_000, 21_600_000):
+        assert lf.verify_pull(forked, pull, NOW, max_age=age) == lf.Outcome(forked, "fork")
+    for age in (299_999, 21_600_001, 0, -1):
+        with pytest.raises(
+            ValueError, match=r"^a maximum head age is from 300,000 to 21,600,000 ms$"
+        ):
+            lf.verify_pull(forked, pull, NOW, max_age=age)
+
+
+def test_a_head_that_adds_no_recall_costs_no_sort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry signs a head an hour whatever happens: the recalls are sorted and hashed once for
+    each set of them, not once for each head."""
+    recalled = [lf.Recall(f"a/b@1.0.{n}", 10 * n, f"{n:064x}") for n in (3, 1, 2)]
+    recalled.sort(key=lambda recall: recall.index)
+    sizes = [size for size in range(1, 41) for _ in range(3)]
+    sets = {size: lf.recalls_hash([r for r in recalled if r.index < size]) for size in sizes}
+    heads = [lf.Head(ORIGIN, size, bytes(32), NOW, sets[size]) for size in sizes]
+    hashed, made = lf.recalls_hash, list[int]()
+
+    def counted(held: Sequence[lf.Recall]) -> bytes:
+        made.append(len(held))
+        return hashed(held)
+
+    monkeypatch.setattr(lf, "recalls_hash", counted)
+    lf._check_heads(heads, [None] * 40, recalled)
+    assert made == [0, 1, 2, 3]
 
 
 # -- a whole log, made to fail in one place -------------------------------------------------------
