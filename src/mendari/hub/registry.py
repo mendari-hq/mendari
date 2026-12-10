@@ -164,7 +164,7 @@ from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse
 logger = logging.getLogger("mendari.registry")
 PublisherType = Literal["community", "verified", "institutional"]
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")  # `$` would take a final newline
-_VERSION = re.compile(r"^(?=.{1,64}\Z)\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\Z")
+_VERSION = re.compile(r"^(?=.{1,64}\Z)[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?\Z")
 # What the registry stores of each version it publishes (`describe`): with the card it rendered
 # itself from the files the digest covers, never the uploaded card, benchmark or leaderboard
 # (ADR-0012).

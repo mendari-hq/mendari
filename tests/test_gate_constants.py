@@ -8,9 +8,10 @@ at its edge.
   `Literal`), its alias and its default; and each model's settings (`model_config`). Each bound
   is checked at its edge: the value at it (or just inside it) loads, and the next one past it is
   refused, for that bound.
-- Each name `core/spec.py`, `core/policy.py` and `core/workflow_runs.py` bind at module level,
-  wherever the binding sits (the limits, the risk levels a governance approval lifts, the
-  judge's floors, each effect's gate, the patterns), and each enumeration's members.
+- Each name `core/spec.py`, `core/policy.py`, `core/workflow_runs.py` and `log_format.py` bind at
+  module level, wherever the binding sits (the limits, the risk levels a governance approval
+  lifts, the judge's floors, each effect's gate, the patterns, the log's codes, labels and
+  caps), and each enumeration's members.
 - Each dataclass's fields, in order, and their defaults, and whether it is frozen (`core/
   policy.py`'s `PolicyResult` names no rule unless a rule decided: `rule = None`).
 - Each default a function gives a parameter (mutmut changes `True`, `False`, a number or a
@@ -62,12 +63,13 @@ from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
+from mendari import log_format
 from mendari.core import policy, spec, workflow_runs
 from mendari.core.policy import Gate
 from mendari.core.spec import Effect, Priority, RiskLevel
 from tests.conftest import ROOT
 
-MODULES = (spec, policy, workflow_runs)
+MODULES = (spec, policy, workflow_runs, log_format)
 REQUIRED = "required"
 BOUND_KEYS = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
 
@@ -299,7 +301,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.spec.MUST_PASS_RECALL_FLOOR": 0.8,
     "mendari.core.spec.MAX_JUDGE_ERRORS": 0.05,
     "mendari.core.spec._AGENT_ID": re.compile("^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"),
-    "mendari.core.spec._SEMVER": re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$"),
+    "mendari.core.spec._SEMVER": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"),
     "mendari.core.spec._KEY": re.compile("^[a-z][a-z0-9_]*$"),
     "mendari.core.spec.MAX_LICENSE_CHARS": 200,
     "mendari.core.spec._SPDX_TOKEN": re.compile(r"\(|\)|[^\s()]+"),
@@ -446,6 +448,115 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.workflow_runs.DECISION_ID": re.compile(
         r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z"
     ),
+    # The log's format (`docs/spec/log.md`).
+    "mendari.log_format.MALFORMED": "malformed",
+    "mendari.log_format.TOO_LARGE": "too_large",
+    "mendari.log_format.ORIGIN": "origin",
+    "mendari.log_format.MISSING_SIGNATURE": "missing_signature",
+    "mendari.log_format.SIGNATURE": "signature",
+    "mendari.log_format.KEYS": "keys",
+    "mendari.log_format.LEAF": "leaf",
+    "mendari.log_format.EVENT_HASH": "event_hash",
+    "mendari.log_format.ANSWER": "answer",
+    "mendari.log_format.ARTIFACT": "artifact",
+    "mendari.log_format.INCLUSION": "inclusion",
+    "mendari.log_format.CONSISTENCY": "consistency",
+    "mendari.log_format.FORK": "fork",
+    "mendari.log_format.ROLLED_BACK": "rolled_back",
+    "mendari.log_format.STALE_EXPORT": "stale_export",
+    "mendari.log_format.TIME": "time",
+    "mendari.log_format.STALE": "stale",
+    "mendari.log_format.BRIDGE": "bridge",
+    "mendari.log_format.CHAIN": "chain",
+    "mendari.log_format.ORDER": "order",
+    "mendari.log_format.ORG_WALK": "org_walk",
+    "mendari.log_format.TILES": "tiles",
+    "mendari.log_format.RECALLS": "recalls",
+    "mendari.log_format.RECALLED": "recalled",
+    "mendari.log_format.PENDING": "pending",
+    "mendari.log_format.ENGINE_LOG": "engine",
+    "mendari.log_format.REGISTRY_LOG": "registry",
+    "mendari.log_format.EVENT_LABELS": {
+        "engine": "mendari.log-leaf/1",
+        "registry": "mendari.registry-log-leaf/1",
+    },
+    "mendari.log_format.BRIDGE_LABEL": "mendari.log-bridge/1",
+    "mendari.log_format.KEY_LEAF_LABEL": "mendari.log-key-leaf/1",
+    "mendari.log_format.KEYS_FORMAT": "mendari.log-keys/1",
+    "mendari.log_format.INTRODUCTION_FORMAT": "mendari.log-key/1",
+    "mendari.log_format.ROOT_FORMAT": "mendari.log-root/1",
+    "mendari.log_format.RECEIPT_FORMAT": "mendari.log-receipt/1",
+    "mendari.log_format.RECALLS_FORMAT": "mendari.registry-recalls/1",
+    "mendari.log_format.ANSWER_LABEL": "mendari.answer/1",
+    "mendari.log_format.RECALLS_LABEL": "mendari.recalls/1",
+    "mendari.log_format.ED25519_KEY": "ed25519",
+    "mendari.log_format.ML_DSA_65_KEY": "mldsa65",
+    "mendari.log_format.ED25519_TYPE": b"\x01",
+    "mendari.log_format.ML_DSA_65_TYPE": b"mendari-mldsa65\n",
+    "mendari.log_format.ML_DSA_65_PREFIX": "mendari-mldsa65:",
+    "mendari.log_format.PUBLIC_BYTES": {"ed25519": 32, "mldsa65": 1952},
+    "mendari.log_format.HINT_BYTES": 4,
+    "mendari.log_format.MAX_TEXT_BYTES": 255,
+    "mendari.log_format.MAX_ENTRY_BYTES": 1024,
+    "mendari.log_format.MAX_KEY_LEAF_BYTES": 16_448,
+    "mendari.log_format.MAX_PROOF_HASHES": 63,
+    "mendari.log_format.MAX_NOTE_BYTES": 16_384,
+    "mendari.log_format.MAX_SIGNATURES": 4,
+    "mendari.log_format.MAX_RECEIPT_BYTES": 32_768,
+    "mendari.log_format.MAX_KEYS_BYTES": 262_144,
+    "mendari.log_format.MAX_ENTRY_KEYS": 2,
+    "mendari.log_format.MAX_INTRODUCTIONS": 16,
+    "mendari.log_format.MAX_RECALLS_BYTES": 16_777_216,
+    "mendari.log_format.MAX_DEPTH": 256,
+    "mendari.log_format.MAX_WHOLE": 2**63 - 1,
+    "mendari.log_format.HASH_BYTES": 32,
+    "mendari.log_format.NONCE_BYTES": 16,
+    "mendari.log_format.SALT_BYTES": 32,
+    "mendari.log_format.TILE_WIDTH": 256,
+    "mendari.log_format.TILE_HEIGHT": 8,
+    "mendari.log_format.SIGNER_AHEAD_MS": 300_000,
+    "mendari.log_format.CLOCK_AHEAD_MS": 600_000,
+    "mendari.log_format.EXPORT_EVERY_MS": 3_600_000,
+    "mendari.log_format.MAX_HEAD_AGE_MS": 21_600_000,
+    "mendari.log_format.ROUTES": (
+        "POST /api/agents/{namespace}/{name}/decide",
+        "POST /api/agents/{namespace}/{name}/fhir/decide",
+        "POST /api/smart/decide",
+    ),
+    "mendari.log_format.NOT_DECIDED": frozenset({"notice", "outputs", "receipt", "replay"}),
+    "mendari.log_format.DECISION_CREATED": "decision.created",
+    "mendari.log_format.AGENT_PUBLISHED": "agent.published",
+    "mendari.log_format._UNIT": "\x1f",
+    "mendari.log_format._MONTH_DAYS": (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31),
+    "mendari.log_format._DAYS_TO_1970": 719_162,
+    "mendari.log_format._TIME": re.compile(
+        "\\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})\\.([0-9]{3})\\+00:00\\Z"
+    ),
+    "mendari.log_format._WHOLE": re.compile("\\A(?:0|[1-9][0-9]{0,18})\\Z"),
+    "mendari.log_format._HEX_HASH": re.compile("\\A[0-9a-f]{64}\\Z"),
+    "mendari.log_format._ORIGIN": re.compile("\\A(?!mendari\\.)[!-*,-~]+\\Z"),
+    "mendari.log_format._SIGNATURE_LINE": re.compile("\\A— ([^\x00- +\x7f]+) ([A-Za-z0-9+/=]+)\\Z"),
+    "mendari.log_format._VERSION": re.compile(
+        "\\A[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}@(?=.{1,64}\\Z)[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?\\Z"
+    ),
+    "mendari.log_format._KEYS_MEMBERS": frozenset(
+        {"format", "introductions", "kind", "origin", "root"}
+    ),
+    "mendari.log_format._ROOT_MEMBERS": frozenset({"from", "keys"}),
+    "mendari.log_format._RECEIPT_MEMBERS": frozenset(
+        {"format", "head", "index", "leaf", "origin", "proof"}
+    ),
+    "mendari.log_format._RECEIPT_MAY_HOLD": frozenset({"answer", "event"}),
+    "mendari.log_format._PENDING_MEMBERS": frozenset(
+        {"event_hash", "format", "origin", "status", "subject", "url"}
+    ),
+    "mendari.log_format._PENDING_MAY_HOLD": frozenset({"answer"}),
+    "mendari.log_format._EVENT_MEMBERS": frozenset({"payload"}),
+    "mendari.log_format._ANSWER_MEMBERS": frozenset({"salt"}),
+    "mendari.log_format._HEAD_MEMBERS": frozenset({"note"}),
+    "mendari.log_format._RECALLS_MEMBERS": frozenset({"format", "origin", "recalls", "size"}),
+    "mendari.log_format._RECALL_MEMBERS": frozenset({"event_hash", "index", "version"}),
+    "mendari.log_format._NONE_MORE": frozenset(),
 }
 # Each enumeration's members, by name and value.
 ENUMS: dict[str, dict[str, Any]] = {
@@ -539,6 +650,209 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "upstream": REQUIRED,
         },
     },
+    # The log's format (`docs/spec/log.md`).
+    "mendari.log_format.Number": {
+        "frozen": True,
+        "fields": {
+            "lexeme": REQUIRED,
+        },
+    },
+    "mendari.log_format.EventLeaf": {
+        "frozen": True,
+        "fields": {
+            "log": REQUIRED,
+            "seq": REQUIRED,
+            "time": REQUIRED,
+            "org": REQUIRED,
+            "subject": REQUIRED,
+            "kind": REQUIRED,
+            "org_prev": REQUIRED,
+            "prev_hash": REQUIRED,
+            "event_hash": REQUIRED,
+            "nonce": REQUIRED,
+        },
+    },
+    "mendari.log_format.Bridge": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "seq": REQUIRED,
+            "time": REQUIRED,
+            "head_hash": REQUIRED,
+        },
+    },
+    "mendari.log_format.KeyLeaf": {
+        "frozen": True,
+        "fields": {
+            "introduction": REQUIRED,
+        },
+    },
+    "mendari.log_format.VerifierKey": {
+        "frozen": True,
+        "fields": {
+            "name": REQUIRED,
+            "algorithm": REQUIRED,
+            "public": REQUIRED,
+        },
+    },
+    "mendari.log_format.Signature": {
+        "frozen": True,
+        "fields": {
+            "name": REQUIRED,
+            "hint": REQUIRED,
+            "signature": REQUIRED,
+        },
+    },
+    "mendari.log_format.Note": {
+        "frozen": True,
+        "fields": {
+            "text": REQUIRED,
+            "signatures": REQUIRED,
+        },
+    },
+    "mendari.log_format.Head": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "size": REQUIRED,
+            "root": REQUIRED,
+            "time": REQUIRED,
+            "recalls": None,
+        },
+    },
+    "mendari.log_format.TrustEntry": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "kind": REQUIRED,
+            "start": REQUIRED,
+            "keys": REQUIRED,
+        },
+    },
+    "mendari.log_format.Introduction": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "start": REQUIRED,
+            "key": REQUIRED,
+            "time": REQUIRED,
+            "text": REQUIRED,
+            "note": REQUIRED,
+        },
+    },
+    "mendari.log_format.LogKeys": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "kind": REQUIRED,
+            "root": REQUIRED,
+            "introductions": REQUIRED,
+        },
+    },
+    "mendari.log_format.Answer": {
+        "frozen": True,
+        "fields": {
+            "route": REQUIRED,
+            "body": REQUIRED,
+            "salt": None,
+        },
+    },
+    "mendari.log_format.Receipt": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "index": REQUIRED,
+            "entry": REQUIRED,
+            "proof": REQUIRED,
+            "note": REQUIRED,
+            "payload": REQUIRED,
+            "salt": REQUIRED,
+        },
+    },
+    "mendari.log_format.PendingReceipt": {
+        "frozen": True,
+        "fields": {
+            "subject": REQUIRED,
+            "event_hash": REQUIRED,
+            "salt": REQUIRED,
+        },
+    },
+    "mendari.log_format.Proved": {
+        "frozen": True,
+        "fields": {
+            "index": REQUIRED,
+            "head": REQUIRED,
+            "note": REQUIRED,
+            "leaf": REQUIRED,
+            "payload": REQUIRED,
+        },
+    },
+    "mendari.log_format.Client": {
+        "frozen": True,
+        "fields": {
+            "entry": REQUIRED,
+            "note": "",
+            "head": None,
+            "introductions": (),
+            "uncovered": (),
+            "evidence": (),
+            "rolled_back": False,
+        },
+    },
+    "mendari.log_format.Outcome": {
+        "frozen": True,
+        "fields": {
+            "client": REQUIRED,
+            "code": None,
+            "at": None,
+        },
+    },
+    "mendari.log_format.LogReport": {
+        "frozen": True,
+        "fields": {
+            "leaves": REQUIRED,
+            "heads": REQUIRED,
+            "streams": REQUIRED,
+        },
+    },
+    "mendari.log_format.StreamLeaf": {
+        "frozen": True,
+        "fields": {
+            "index": REQUIRED,
+            "entry": REQUIRED,
+            "payload": REQUIRED,
+            "proof": REQUIRED,
+        },
+    },
+    "mendari.log_format.Recall": {
+        "frozen": True,
+        "fields": {
+            "version": REQUIRED,
+            "index": REQUIRED,
+            "event_hash": REQUIRED,
+        },
+    },
+    "mendari.log_format.RecallList": {
+        "frozen": True,
+        "fields": {
+            "origin": REQUIRED,
+            "size": REQUIRED,
+            "recalls": REQUIRED,
+        },
+    },
+    "mendari.log_format.Pull": {
+        "frozen": True,
+        "fields": {
+            "version": REQUIRED,
+            "note": REQUIRED,
+            "proof": REQUIRED,
+            "recalls": REQUIRED,
+            "receipt": REQUIRED,
+            "archive": REQUIRED,
+            "digest": REQUIRED,
+            "log_keys": None,
+        },
+    },
 }
 # Each default a function gives a parameter, as written: mutmut changes `True`, `False`, a
 # number or a string there, never `None` or `()`.
@@ -575,6 +889,18 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
         "not_offered": "()",
         "canned": "None",
     },
+    # The log's format (`docs/spec/log.md`).
+    "mendari.log_format.LogRefused.__init__": {"at": "None"},
+    "mendari.log_format.verify_head": {"introductions": "()"},
+    "mendari.log_format.verify_receipt": {
+        "introductions": "()",
+        "pending": "None",
+        "answer": "None",
+    },
+    "mendari.log_format.client_head": {"proof": "()", "log_keys": "None", "newest": "False"},
+    "mendari.log_format.client_export": {"proof": "()", "every": "EXPORT_EVERY_MS"},
+    "mendari.log_format.verify_stream": {"asked": "None", "introductions": "()"},
+    "mendari.log_format.verify_pull": {"max_age": "MAX_HEAD_AGE_MS"},
 }
 # Each decorator, as written: which field a validator holds, and when it runs.
 DECORATORS: dict[str, list[str]] = {
@@ -619,6 +945,29 @@ DECORATORS: dict[str, list[str]] = {
     "mendari.core.workflow_runs.RunRow": ["dataclass(frozen=True)"],
     "mendari.core.workflow_runs.Upstream": ["dataclass(frozen=True)"],
     "mendari.core.workflow_runs.RunLink": ["dataclass(frozen=True)"],
+    # The log's format (`docs/spec/log.md`).
+    "mendari.log_format.Number": ["dataclass(frozen=True)"],
+    "mendari.log_format.EventLeaf": ["dataclass(frozen=True)"],
+    "mendari.log_format.Bridge": ["dataclass(frozen=True)"],
+    "mendari.log_format.KeyLeaf": ["dataclass(frozen=True)"],
+    "mendari.log_format.VerifierKey": ["dataclass(frozen=True)"],
+    "mendari.log_format.Signature": ["dataclass(frozen=True)"],
+    "mendari.log_format.Note": ["dataclass(frozen=True)"],
+    "mendari.log_format.Head": ["dataclass(frozen=True)"],
+    "mendari.log_format.TrustEntry": ["dataclass(frozen=True)"],
+    "mendari.log_format.Introduction": ["dataclass(frozen=True)"],
+    "mendari.log_format.LogKeys": ["dataclass(frozen=True)"],
+    "mendari.log_format.Answer": ["dataclass(frozen=True)"],
+    "mendari.log_format.Receipt": ["dataclass(frozen=True)"],
+    "mendari.log_format.PendingReceipt": ["dataclass(frozen=True)"],
+    "mendari.log_format.Proved": ["dataclass(frozen=True)"],
+    "mendari.log_format.Client": ["dataclass(frozen=True)"],
+    "mendari.log_format.Outcome": ["dataclass(frozen=True)"],
+    "mendari.log_format.LogReport": ["dataclass(frozen=True)"],
+    "mendari.log_format.StreamLeaf": ["dataclass(frozen=True)"],
+    "mendari.log_format.Recall": ["dataclass(frozen=True)"],
+    "mendari.log_format.RecallList": ["dataclass(frozen=True)"],
+    "mendari.log_format.Pull": ["dataclass(frozen=True)"],
 }
 
 # Each class of the gate code as written (`ast.unparse`), its methods' bodies aside: its name
@@ -933,6 +1282,151 @@ CLASS_BODIES: dict[str, list[str]] = {
         "id: str",
         "after: tuple[str, ...]",
         "upstream: tuple[Upstream, ...]",
+    ],
+    # The log's format (`docs/spec/log.md`).
+    "mendari.log_format.LogRefused": ["class LogRefused(ValueError)"],
+    "mendari.log_format.Number": ["class Number", "lexeme: str"],
+    "mendari.log_format.EventLeaf": [
+        "class EventLeaf",
+        "log: str",
+        "seq: int",
+        "time: str",
+        "org: str",
+        "subject: str",
+        "kind: str",
+        "org_prev: int",
+        "prev_hash: str",
+        "event_hash: str",
+        "nonce: bytes",
+    ],
+    "mendari.log_format.Bridge": [
+        "class Bridge",
+        "origin: str",
+        "seq: int",
+        "time: str",
+        "head_hash: str",
+    ],
+    "mendari.log_format.KeyLeaf": ["class KeyLeaf", "introduction: str"],
+    "mendari.log_format.VerifierKey": [
+        "class VerifierKey",
+        "name: str",
+        "algorithm: str",
+        "public: bytes",
+    ],
+    "mendari.log_format.Signature": [
+        "class Signature",
+        "name: str",
+        "hint: bytes",
+        "signature: bytes",
+    ],
+    "mendari.log_format.Note": ["class Note", "text: str", "signatures: tuple[Signature, ...]"],
+    "mendari.log_format.Head": [
+        "class Head",
+        "origin: str",
+        "size: int",
+        "root: bytes",
+        "time: int",
+        "recalls: bytes | None = None",
+    ],
+    "mendari.log_format.TrustEntry": [
+        "class TrustEntry",
+        "origin: str",
+        "kind: str",
+        "start: int",
+        "keys: tuple[VerifierKey, ...]",
+    ],
+    "mendari.log_format.Introduction": [
+        "class Introduction",
+        "origin: str",
+        "start: int",
+        "key: VerifierKey",
+        "time: int",
+        "text: str",
+        "note: str",
+    ],
+    "mendari.log_format.LogKeys": [
+        "class LogKeys",
+        "origin: str",
+        "kind: str",
+        "root: TrustEntry",
+        "introductions: tuple[Introduction, ...]",
+    ],
+    "mendari.log_format.Answer": [
+        "class Answer",
+        "route: str",
+        "body: bytes",
+        "salt: bytes | None = None",
+    ],
+    "mendari.log_format.Receipt": [
+        "class Receipt",
+        "origin: str",
+        "index: int",
+        "entry: bytes",
+        "proof: tuple[bytes, ...]",
+        "note: str",
+        "payload: str | None",
+        "salt: bytes | None",
+    ],
+    "mendari.log_format.PendingReceipt": [
+        "class PendingReceipt",
+        "subject: str",
+        "event_hash: str",
+        "salt: bytes | None",
+    ],
+    "mendari.log_format.Proved": [
+        "class Proved",
+        "index: int",
+        "head: Head",
+        "note: str",
+        "leaf: EventLeaf",
+        "payload: dict[str, Any] | None",
+    ],
+    "mendari.log_format.Client": [
+        "class Client",
+        "entry: TrustEntry",
+        "note: str = ''",
+        "head: Head | None = None",
+        "introductions: tuple[Introduction, ...] = ()",
+        "uncovered: tuple[tuple[int, int], ...] = ()",
+        "evidence: tuple[tuple[str, ...], ...] = ()",
+        "rolled_back: bool = False",
+    ],
+    "mendari.log_format.Outcome": [
+        "class Outcome",
+        "client: Client",
+        "code: str | None = None",
+        "at: int | None = None",
+    ],
+    "mendari.log_format.LogReport": [
+        "class LogReport",
+        "leaves: int",
+        "heads: int",
+        "streams: int",
+    ],
+    "mendari.log_format.StreamLeaf": [
+        "class StreamLeaf",
+        "index: int",
+        "entry: bytes",
+        "payload: str",
+        "proof: tuple[bytes, ...]",
+    ],
+    "mendari.log_format.Recall": ["class Recall", "version: str", "index: int", "event_hash: str"],
+    "mendari.log_format.RecallList": [
+        "class RecallList",
+        "origin: str",
+        "size: int",
+        "recalls: tuple[Recall, ...]",
+    ],
+    "mendari.log_format.Pull": [
+        "class Pull",
+        "version: str",
+        "note: str",
+        "proof: tuple[bytes, ...]",
+        "recalls: bytes",
+        "receipt: bytes",
+        "archive: bytes",
+        "digest: str",
+        "log_keys: bytes | None = None",
     ],
 }
 

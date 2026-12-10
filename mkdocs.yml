@@ -87,7 +87,7 @@ nav:
   - Reference:
       - Agent manifest: spec/agent-manifest.md
       - Evaluation reports and ledgers: spec/evaluation-reports.md
-      - "The log (proposed)": spec/log.md
+      - The log: spec/log.md
       - Architecture: architecture.md
   - Security:
       - Threat model: security/threat-model.md

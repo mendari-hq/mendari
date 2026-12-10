@@ -393,7 +393,7 @@ def _validators() -> list[tuple[str, Callable[[str], bool], st.SearchStrategy[st
 
     ten_days = {"value": 10, "code": "d", "system": "http://unitsofmeasure.org"}
     name = st.from_regex(r"[a-z0-9][a-z0-9-]{0,20}", fullmatch=True)
-    version = st.from_regex(r"\d{1,3}\.\d{1,3}\.\d{1,3}", fullmatch=True)
+    version = st.from_regex(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", fullmatch=True)
     hex32 = st.from_regex(r"[0-9a-f]{32}", fullmatch=True)
 
     def site_record(nonce: str) -> dict[str, str]:

@@ -41,7 +41,8 @@ checks and deployment evidence; a merged ancestor alone is not evidence of a liv
 **State, 2026-12-09.** 0.4.2 is released: every batch of `notes/plans/e3-completion.md` is merged,
 with one organization's isolation from another under load measured and not yet held
 (`NOT_YET_HELD`, `tests/support/load_job.py`). E5's design (ADR-0039) is accepted; its phases are
-`notes/plans/e5-log.md`, phase 0 first.
+`notes/plans/e5-log.md`; phase 0 (the format, its verifier, the vectors, the order test) is built
+and not merged.
 
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is

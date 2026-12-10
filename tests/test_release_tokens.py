@@ -905,13 +905,14 @@ def test_a_token_for_another_principal_is_a_403(
         assert (own.status_code, own.json()["reason"]) == (409, "offline")
 
 
-# -- the module stands alone ----------------------------------------------------------------------
+# -- the module stands alone, and the log's -------------------------------------------------------
 
 
-def test_the_format_imports_only_the_standard_library_and_pyca_cryptography() -> None:
+@pytest.mark.parametrize("module", ["release_format.py", "log_format.py"])
+def test_the_format_imports_only_the_standard_library_and_pyca_cryptography(module: str) -> None:
     import sys
 
-    tree = ast.parse((ROOT / "src" / "mendari" / "release_format.py").read_text())
+    tree = ast.parse((ROOT / "src" / "mendari" / module).read_text())
     roots = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -920,3 +921,24 @@ def test_the_format_imports_only_the_standard_library_and_pyca_cryptography() ->
             roots.add(node.module.split(".")[0])
     assert roots - {"__future__"} <= set(sys.stdlib_module_names) | {"cryptography"}
     assert "mendari" not in roots
+
+
+def test_nothing_of_mendari_imports_the_log_s_format_yet() -> None:
+    """ADR-0039's phase 0 ships no runtime path (`notes/plans/e5-log.md`): the engine's log, its
+    export and its clients come after, and take this test out."""
+    package = ROOT / "src" / "mendari"
+    naming = [p.name for p in package.rglob("*.py") if "log_format" in p.read_text("utf-8")]
+    assert naming == []
+
+
+def test_what_the_vectors_expect_never_comes_from_the_verifier() -> None:
+    """The generator and the writers it uses import nothing of Mendari."""
+    for path in (
+        ROOT / "scripts" / "log_vectors.py",
+        ROOT / "tests" / "support" / "log_writer.py",
+        ROOT / "tests" / "support" / "mldsa65.py",
+    ):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            names += [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            assert not [name for name in names if name.split(".")[0] == "mendari"], path.name

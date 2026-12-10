@@ -452,8 +452,9 @@ jobs:
 
   mutation:
     # The gate code's mutation score (scripts/check_mutants.py, tests/baselines/mutation.json):
-    # mutmut changes core/policy.py, core/spec.py and core/workflow_runs.py one mutant at a time and runs the tests
-    # [tool.mutmut] selects that reach the function it changed. It runs through
+    # mutmut changes core/policy.py, core/spec.py, core/workflow_runs.py and log_format.py one
+    # mutant at a time and runs the tests [tool.mutmut] selects that reach the function it
+    # changed. It runs through
     # scripts/run_mutmut.py, which makes the mutants mutmut alone never makes, in the arguments of
     # `len` and `isinstance` and of an f-string's words, and a mutants/ made otherwise fails. The
     # tests run with Hypothesis's examples fixed, no test failed for its time and each mutant's
@@ -481,8 +482,12 @@ jobs:
     # nothing (GitHub's documented behaviour, not tried). tests/test_mutation_score.py holds those
     # limits and `MOST_RUN_AGAIN` to the longest runs recorded there. That GitHub runs the check
     # once mutmut's step is ended by its limit was tried, in the run the file records as a trial.
+    # The limits were 20, 28 and 30 minutes for 2,134 mutants, whose longest run recorded took
+    # 10.4. The log's verifier makes them 5,303, 1.7 times the work (the seconds of each mutant's
+    # tests, summed, on a Mac): about 18 minutes as slow a run, and 17 more where mutmut stops
+    # `MOST_RUN_AGAIN`. An estimate, until a run of it is recorded in that file.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: The job's start, from which the check is given what is left of its time
         run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
@@ -496,7 +501,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - name: Each mutant of the gate code against the tests that reach it
-        timeout-minutes: 20
+        timeout-minutes: 35
         env:
           PYTHONHASHSEED: "0"  # the order of tests that took the same time, and of sets they walk
         run: uv run python scripts/run_mutmut.py
@@ -505,12 +510,13 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          budget=$(( STARTED + 28 * 60 - $(date +%s) ))
+          budget=$(( STARTED + 43 * 60 - $(date +%s) ))
           uv run python scripts/check_mutants.py --budget "$budget" ${BASE:+--base "$BASE" --base origin/main} --summary "$GITHUB_STEP_SUMMARY"
 
   demo-agent:
-    # The bundled demo agent's data is reproducible from its script, and the agent validates,
-    # passes its behaviour tests, evaluates and runs the offline demo.
+    # The bundled demo agent's data is reproducible from its script, as the log's test vectors
+    # are from theirs, and the agent validates, passes its behaviour tests, evaluates and runs
+    # the offline demo.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -523,6 +529,8 @@ jobs:
       - run: uv sync --locked
       - name: The demo agent's test set is its script's, byte for byte
         run: uv run python scripts/demo_agent_data.py --check
+      - name: The log's test vectors are their script's, byte for byte
+        run: uv run python scripts/log_vectors.py --check
       - name: The demo agent validates, passes its behaviour tests and evaluates
         run: |
           uv run mendari validate agents/portal-message-agent
