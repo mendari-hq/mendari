@@ -12,8 +12,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   `docs/spec/log.md`, `mendari/log_format.py`): the normative page of `mendari.log/1` (leaves, a
   Merkle tree hashed as RFC 9162 hashes one, signed heads, keys and their introductions, tiles,
   receipts, what a client keeps, a registry pull), and a module that checks each of them with the
-  standard library and pyca/cryptography only. **No engine writes a log yet, and nothing the
-  engine runs imports the module.** The vectors (`tests/vectors/log/`, made by
+  standard library and pyca/cryptography only. The vectors (`tests/vectors/log/`, made by
   `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 14
   files of cases, 19 honest logs and 119 tampered ones, each code of the page given by one at
   least, and cases with two faults that hold the order the page checks in. A key's introduction
@@ -34,6 +33,22 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   its first line past the cap), so that a hostile folder cannot hang it or fill the memory. It is
   in no package or image, and the browser is an environment its tests run in, not a feature of the
   product.
+- **The engine's log** (E5 phase 2a, ADR-0039; `core/log/`): the integrator that makes the chain's
+  events into the log's leaves, its tiles and its signed heads, outside the chain's lock: no
+  decision waits for it, and what a decision costs the database does not change. Before it signs it
+  checks that the last head, the tiles, the last leaf and every leaf no head covers yet are what the
+  chain and its key make them, and that the tree extends the newest head known outside the
+  database; otherwise it signs nothing and says why. **Nothing runs it yet**: the server's thread,
+  receipts, routes, alerts and commands come in the next part, before any release.
+- **The engine's mark rises to `mendari-engine/5`** (new tables `log_leaves`, `log_tiles` and
+  `log_heads`; nothing altered): stop every engine of an earlier release, back up, and run
+  `mendari migrate` (`docs/operations/upgrades.md`). The migration opens the log on the chain as it
+  is and **fixes the log's name for its life**, from `MENDARI_PUBLIC_URL` or `MENDARI_LOG_ORIGIN`:
+  run it with the server's settings (`deploy/kubernetes/migrate.yaml` now reads the ConfigMap).
+- **Settings of the log:** `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`, `MENDARI_LOG_BATCH_MS`,
+  `MENDARI_LOG_ORIGIN` (`docs/deploying-with-phi.md`).
+- **`mendari audit verify` checks the log too**: each leaf against its event, and the tiles against
+  the leaves (`reason: "log"`).
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused
   as any other version not in the form.

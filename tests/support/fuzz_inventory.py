@@ -201,6 +201,12 @@ OWN: tuple[str, ...] = (
     "core/audit/_workflow_runs.py",
     "core/audit/_write.py",  # a record's rows and the read its lock carries (ADR-0033)
     "core/db.py",
+    # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
+    # introductions `log_format.py` reads
+    "core/log/__init__.py",
+    "core/log/heads.py",
+    "core/log/integrator.py",
+    "core/log/tiles.py",
     "core/migration.py",
     "core/packet.py",
     "core/phi_detect.py",  # scans a version's files for what looks like PHI: texts, by line

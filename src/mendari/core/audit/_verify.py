@@ -31,14 +31,17 @@ from mendari.core.audit._schema import (
     DECISION_KINDS,
     GENESIS,
     KNOWN,
+    LOG_ORIGIN,
     STORE_STATES,
     STORE_VERSION_COLUMNS,
     SUBJECT_TABLES,
 )
 from mendari.core.db import Session as _Session
 from mendari.core.db import Update
+from mendari.core.log.tiles import check_log
 from mendari.core.phi import token_key
 from mendari.errors import MendariError, Unavailable
+from mendari.log_format import LogRefused
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -134,6 +137,10 @@ class _Verification(_Notes):
         force is listed under `order` (absent: none), each finding `legacy` where its event was
         written before `mendari-engine/4`; a finding never breaks the chain. From a checkpoint,
         the stops in force before it are read from their own events.
+
+        Every verification also checks the log (ADR-0039): each leaf against its event, and the
+        tiles against the leaves, from the first leaf past the checkpoint where there is one
+        (`core/log/tiles.py`, `check_log`): `reason: "log"`.
 
         Everything is read in one snapshot of the database (`db.Backend.snapshot`): what is
         written while it runs, an event and its rows alike, is not seen, and is the next
@@ -337,6 +344,12 @@ class _Verification(_Notes):
             if start is not None and last is None:  # the checkpoint's event is gone
                 cut = {"ok": False, "events": 0, "broken_at": start["seq"]}
                 return {**cut, "reason": "checkpoint"}, None
+            origin = db.one("SELECT value FROM settings WHERE name = ?", (LOG_ORIGIN,))
+            log_holds = True
+            try:
+                check_log(db, None if origin is None else str(origin["value"]), first)
+            except LogRefused:
+                log_holds = False
         # Every store version's state is its newest event's, and none is unchained.
         if start is None and any(states.get(i) != row["state"] for i, row in stored.items()):
             return {"ok": False, "events": total, "reason": "store"}, None
@@ -350,6 +363,8 @@ class _Verification(_Notes):
             found = _unsettled(rows_of, settled, created_at_seq, observed)
             if found is not None:
                 return {"ok": False, "events": total, **found, "reason": "decision"}, None
+        if not log_holds:
+            return {"ok": False, "events": total, "reason": "log"}, None
         since = {} if start is None else {"checkpoint": start}
         checked: dict[str, Any] = {}
         if order.findings:

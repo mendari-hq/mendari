@@ -25,6 +25,7 @@ from mendari.core.audit._schema import (
     FIRST_ADMIN,
     HASH_EPOCH,
     KNOWN,
+    LOG_ROOT,
     MONITOR_REPORTED,
     PROTECTED,
     RETIRED,
@@ -255,6 +256,8 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
         "mendari.core.audit._operations:_Operations.list_monitoring",
         "mendari.core.audit._operations:_Operations.report_missed_monitoring",
     ),
+    # The log's first key, with its first head (ADR-0039); its origin is the migration's.
+    LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
 }
 
 

@@ -28,8 +28,9 @@ from mendari.core import clock, failpoints
 from mendari.core.audit import AuditStore
 from mendari.core.log.heads import newest_head
 from mendari.core.log.integrator import MAX_EVENTS, TRIES, Integrator, Turn
+from mendari.core.log.tiles import Walk
 from mendari.errors import MendariError
-from mendari.log_format import EventLeaf, KeyLeaf
+from mendari.log_format import EventLeaf, KeyLeaf, LogRefused
 from tests.conftest import postgres_target
 from tests.support.log_tables import (
     direct,
@@ -68,12 +69,9 @@ def store(target: str) -> Iterator[AuditStore]:
 
 def chained(store: AuditStore, count: int, orgs: tuple[str | None, ...] = ORGS) -> None:
     """`count` events on the chain, the organizations in turn (None: the deployment's own)."""
-    entries: list[tuple[str, dict[str, Any]]] = []
-    for n in range(count):
-        org = orgs[n % len(orgs)]
-        entries.append(("keys", {"key_id": f"k{n}", **({} if org is None else {"org": org})}))
+    entries = [("notice", {"version": f"v{n}", "org": orgs[n % len(orgs)]}) for n in range(count)]
     with store._db.session(exclusive=True) as db:
-        store._append_many(db, "input_hash.epoch", entries)
+        store._append_many(db, "notice.acknowledged", entries)
 
 
 def events(target: str) -> list[tuple[int, str]]:
@@ -275,11 +273,28 @@ def test_an_altered_bridge_is_found(target: str, bridged: int, tmp_path: Path) -
         assert Integrator(store, KEY).turn().alert == "log.untrusted"
 
 
-def test_a_key_that_is_not_the_logs_signs_nothing(store: AuditStore, target: str) -> None:
+def test_a_head_the_logs_key_did_not_sign_is_found(store: AuditStore, target: str) -> None:
+    """Its text is right, and so is its row: whoever wrote it held no key of the log."""
+    chained(store, 3)
+    Integrator(store, KEY).turn()
+    text = log_format.read_note(notes(target)[0]).text
+    other = Ed25519PrivateKey.from_private_bytes(NEXT)
+    forged = log_format.signed(text, heads(target)[0].origin, [other])
+    with direct(target) as db:
+        db.all("UPDATE log_heads SET note = ?", (forged,))
+    chained(store, 3)
+    said = Integrator(store, KEY).turn()
+    assert (said.alert, said.leaves, said.why) == ("log.untrusted", 0, "missing_signature at 4")
+
+
+def test_a_key_that_is_not_the_logs_signs_nothing(
+    store: AuditStore, target: str, hands: Hands
+) -> None:
     chained(store, 3)
     Integrator(store, KEY).turn()
     chained(store, 3)
     assert Integrator(store, NEXT).turn().alert == "log.untrusted"
+    assert hands.slept == []  # reading it again would not change it
     assert len(notes(target)) == 1
     assert Integrator(store, KEY).turn().leaves == 3
 
@@ -309,6 +324,21 @@ def test_a_database_rolled_back_before_the_exported_head_is_refused(
     chained(store, 1)
     assert Integrator(store, KEY, exported=lambda: published).turn().alert == "log.untrusted"
     assert taken(target) == forked
+
+
+@pytest.mark.parametrize("key", [KEY, None])
+def test_a_database_rolled_back_before_its_first_head_is_refused(
+    store: AuditStore, target: str, key: bytes | None
+) -> None:
+    """With no key there is nothing to verify the published head by: that one was is enough."""
+    opened = taken(target)
+    chained(store, 3)
+    Integrator(store, KEY).turn()
+    published = notes(target)[-1]
+    put_back(target, opened)
+    said = Integrator(store, key, exported=lambda: published).turn()
+    assert (said.alert, str(said.why).partition(" ")[0]) == ("log.untrusted", "rolled_back")
+    assert taken(target) == opened
 
 
 def test_an_export_that_holds_no_head_of_this_log_is_refused(store: AuditStore) -> None:
@@ -372,6 +402,25 @@ def test_a_database_rolled_back_before_a_head_in_memory_is_refused(
     assert integrator.turn().alert == "log.untrusted"
 
 
+@pytest.mark.parametrize("lost", ["leaves of the same moment", "a heartbeat"])
+def test_a_rollback_shows_by_the_size_or_by_the_time_alone(
+    store: AuditStore, target: str, hands: Hands, lost: str
+) -> None:
+    integrator = Integrator(store, KEY)
+    chained(store, 3)
+    integrator.turn()
+    early = taken(target)
+    if lost == "a heartbeat":
+        hands.ahead(seconds=1)
+    else:
+        chained(store, 3)
+    assert integrator.turn(heartbeat=True).signed
+    put_back(target, early)
+    for said in (integrator.turn(), integrator.turn(heartbeat=True)):
+        assert (said.alert, str(said.why).partition(" ")[0]) == ("log.untrusted", "rolled_back")
+    assert taken(target) == early
+
+
 # -- order ----------------------------------------------------------------------------------------
 
 
@@ -410,6 +459,15 @@ def test_an_event_made_visible_late_is_waited_for_and_never_passed_over(
     assert integrator.turn() == Turn(leaves=6, signed=True)
     every_event_is_a_leaf(target)
     verified(target, KEY)
+
+
+def test_an_event_whose_seq_is_not_after_the_last_is_never_a_leaf() -> None:
+    """The reads give events by `seq`: only leaves made again from altered rows could meet it."""
+    event = {"prev_hash": "a" * 64, "hash": "b" * 64, "created_at": "2026-12-10T09:00:00.000+00:00"}
+    for seq in (4, 5):
+        with pytest.raises(LogRefused, match="order at 9"):
+            Walk(5, "a" * 64, None).follow(9, {**event, "seq": seq}, "")
+    assert Walk(5, "a" * 64, None, {"org-a": 7}).follow(9, {**event, "seq": 6}, "org-a") == 7
 
 
 def test_an_event_earlier_than_the_one_before_it_is_never_a_leaf(
@@ -562,6 +620,9 @@ def test_what_was_altered_in_a_keyless_period_is_found_before_the_first_head(
 
 UNSIGNED_ROWS = {
     "a leaf given another stream": "UPDATE log_leaves SET org = 'org-z' WHERE leaf = 400",
+    # With its walk, and no later leaf in the stream it leaves: each stream still walks.
+    "a leaf moved to another stream": "UPDATE log_leaves SET org = 'org-z', org_prev = 0 "
+    "WHERE leaf = 598",
     "a leaf's walk": "UPDATE log_leaves SET org_prev = 0 WHERE leaf = 400",
     "a leaf gone": "DELETE FROM log_leaves WHERE leaf = 400",
     "an event's link": "UPDATE audit_events SET prev_hash = 'x' WHERE seq = "
@@ -581,18 +642,37 @@ def test_a_leaf_altered_with_its_tiles_in_a_keyless_period_is_held_to_its_event(
     Integrator(store, None).turn()
     with direct(target) as db:
         db.all(UNSIGNED_ROWS[what])
-        if "gone" not in what:
-            hashes = [entry_hash(leaf) for leaf in leaves(target)]
-            levels = log_format.tree_levels(hashes)
-            for level, number in db.all("SELECT level, idx FROM log_tiles"):
-                nodes = levels[8 * level][256 * number :][:256]
-                db.all(
-                    "UPDATE log_tiles SET hashes = ? WHERE level = ? AND idx = ?",
-                    (b"".join(nodes), level, number),
-                )
+    if "gone" not in what:
+        retiled(target)
     said = Integrator(store, KEY).turn()
     assert (said.alert, said.signed) == ("log.untrusted", False)
     assert len(notes(target)) == 1
+
+
+def test_a_key_put_in_the_log_before_its_first_head_is_refused(
+    store: AuditStore, target: str
+) -> None:
+    """A key leaf says who signs from there on: with no first key written down, nothing vouches for
+    it, and a head over it is one no client would take."""
+    chained(store, 10)
+    Integrator(store, None).turn()
+    with direct(target) as db:
+        db.all("INSERT INTO log_leaves (leaf, introduction) VALUES (11, 'x')")
+        db.all("UPDATE log_tiles SET width = 12")
+    retiled(target)
+    for key in (KEY, None):
+        assert Integrator(store, key).turn().alert == "log.untrusted"
+    assert notes(target) == []
+
+
+def retiled(target: str) -> None:
+    """Each tile made again from the leaves as they now are."""
+    levels = log_format.tree_levels([entry_hash(leaf) for leaf in leaves(target)])
+    with direct(target) as db:
+        for level, number in db.all("SELECT level, idx FROM log_tiles"):
+            nodes = b"".join(levels[8 * level][256 * number :][:256])
+            at = (nodes, level, number)
+            db.all("UPDATE log_tiles SET hashes = ? WHERE level = ? AND idx = ?", at)
 
 
 def entry_hash(leaf: Any) -> bytes:
@@ -666,6 +746,22 @@ def test_of_two_integrators_racing_one_writes_the_batch(
     shown = caplog.text + repr(said) + repr(raced)
     for note in [*lost, *committed]:
         assert note.splitlines()[2] not in shown  # its root
+
+
+def test_of_two_integrators_racing_with_no_key_one_writes_the_batch(
+    store: AuditStore, target: str
+) -> None:
+    """No head says that another wrote first: the last leaf does."""
+    chained(store, 5)
+    with AuditStore(target) as other:
+        with meanwhile(Integrator(other, None).turn) as raced:
+            said = Integrator(store, None).turn()
+        wrote, gave_way = Turn(leaves=5), Turn(ran=False)
+        if target.startswith("postgres"):
+            assert (raced, said) == ([gave_way], wrote)
+        else:
+            assert (raced, said) == ([wrote], Turn())
+    every_event_is_a_leaf(target)
 
 
 def test_a_heartbeat_and_a_batch_that_read_one_head_never_let_its_time_fall(
@@ -860,14 +956,26 @@ def test_a_rotation_needs_both_keys_and_a_clock_to_trust(
     assert not any(isinstance(leaf, KeyLeaf) for leaf in leaves(target))
 
 
-def test_an_altered_introduction_is_found(store: AuditStore, target: str) -> None:
+@pytest.mark.parametrize(
+    "altered",
+    [
+        "UPDATE log_leaves SET introduction = replace(introduction, 'time ', 'time 1') "
+        "WHERE introduction IS NOT NULL",
+        # Changed places with an event leaf, far behind the last.
+        "UPDATE log_leaves SET leaf = CASE leaf WHEN 4 THEN -5 ELSE -4 END WHERE leaf IN (4, 5)",
+    ],
+    ids=["its text", "its place"],
+)
+def test_an_altered_introduction_is_found(store: AuditStore, target: str, altered: str) -> None:
+    chained(store, 3)
     Integrator(store, KEY).turn()
     Integrator(store, KEY, NEXT).turn(introduce=True)
+    chained(store, 3)
+    assert Integrator(store, NEXT).turn().signed
     with direct(target) as db:
-        db.all(
-            "UPDATE log_leaves SET introduction = replace(introduction, 'time ', 'time 1') "
-            "WHERE introduction IS NOT NULL"
-        )
+        db.all(altered)
+        db.all("UPDATE log_leaves SET leaf = -leaf WHERE leaf < 0")
+    chained(store, 1)
     assert Integrator(store, NEXT).turn().alert == "log.untrusted"
 
 

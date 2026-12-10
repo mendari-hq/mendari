@@ -23,8 +23,10 @@ from mendari.core.log.integrator import Integrator, Turn
 from mendari.errors import MendariError, NotMigrated
 from mendari.log_format import Bridge
 from tests.conftest import message
-from tests.support.log_tables import direct, leaves, trusted, verified
+from tests.support.log_tables import direct, heads, leaves, trusted, verified
 from tests.support.released import catalog, contents, downgrade, mark_of
+from tests.test_log_integrator import Hands, chained
+from tests.test_log_integrator import hands as hands
 
 KEY = bytes(range(32))
 TEXT = "Synthetic: a refill of the blood pressure tablets, please."
@@ -80,6 +82,25 @@ def test_a_chain_migrates_behind_its_bridge(
     assert verified(db_target, KEY).leaves == len(after) - len(before) + 1
 
 
+def test_the_bridges_time_is_no_leafs_in_a_heads_time(db_target: str, hands: Hands) -> None:
+    """A head's time is the latest of the signer's clock, its newest event leaf and the head before
+    (spec 7.1): the bridge is no event leaf, however late the event it names."""
+    with AuditStore(db_target) as store:
+        hands.ahead(minutes=2)
+        chained(store, 3)
+        hands.ahead(minutes=-2)
+    downgrade(db_target, "engine", to=4)
+    with AuditStore(db_target, migrate=True) as store:
+        assert Integrator(store, KEY).turn() == Turn(signed=True)
+        assert heads(db_target)[-1].time == hands.ms
+        hands.ahead(minutes=3)
+        chained(store, 1)
+        hands.ahead(minutes=-1)
+        assert Integrator(store, KEY).turn() == Turn(leaves=1, signed=True)
+        assert heads(db_target)[-1].time == hands.ms + 60_000
+    verified(db_target, KEY)
+
+
 def test_a_new_database_opens_its_log_on_an_empty_chain(db_target: str) -> None:
     AuditStore(db_target).close()
     assert bridge(db_target) == Bridge(origin(db_target), 0, "", "0" * 64)
@@ -106,6 +127,7 @@ def test_an_open_not_told_to_migrate_opens_no_log(db_target: str) -> None:
     [
         ("", "", "localhost/mendari/log"),
         ("https://Decide.Example.org/", "", "decide.example.org/mendari/log"),
+        ("https://mendari.example.org", "", "log.mendari.example.org/mendari/log"),
         ("http://10.0.0.7:8443/base", "", "10.0.0.7:8443/mendari/log"),
         ("https://decide.example.org", "example.org/clinic", "example.org/clinic"),
     ],
