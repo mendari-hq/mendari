@@ -1,0 +1,170 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// The verifier's command line, in Node only. It prints a result, a code and a place, and nothing of
+// what it read: no payload, no salt, no key.
+import { readFile, stat } from "node:fs/promises";
+import { parseArgs } from "node:util";
+
+import {
+  fromBase64Url,
+  type GivenAnswer,
+  parseTrustEntry,
+  Refused,
+  type Route,
+  ROUTES,
+  type TrustEntry,
+  Unsupported,
+  verifyDirectory,
+  verifyLogKeys,
+  verifyReceipt,
+} from "./index.js";
+import { directoryReader } from "./node-files.js";
+
+const VALID = 0;
+const REFUSED = 1;
+const MISUSED = 2;
+const UNSUPPORTED = 3;
+
+const USAGE = `usage:
+  cli.js verify-dir <export directory> --entry <trust entry>
+  cli.js verify-receipt <receipt> --entry <trust entry> [--log-keys <file>]
+         [--pending <receipt>] [--answer <file> --route <route> [--salt-file <file>]]
+
+Every argument but the route is a file or a folder. A trust entry is
+{"origin": ..., "kind": "engine" or "registry", "from": ..., "keys": [...]}. A route is one of
+${ROUTES.map((route) => `  "${route}"`).join("\n")}
+exit: ${VALID} valid, ${REFUSED} refused, ${MISUSED} misused or not readable, ${UNSUPPORTED} not decided (an ML-DSA-65 signature)`;
+
+/** The command was not given what it needs: no verdict on any log. */
+class Misused extends Error {}
+
+async function file(path: string, what: string): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    return new Uint8Array(await readFile(path));
+  } catch {
+    throw new Misused(`${what} cannot be read`);
+  }
+}
+
+async function entryOf(path: string | undefined): Promise<TrustEntry> {
+  if (path === undefined) throw new Misused("--entry is needed: the verifier trusts nothing else");
+  const bytes = await file(path, "the trust entry");
+  try {
+    return await parseTrustEntry(bytes);
+  } catch (error) {
+    if (error instanceof Refused) throw new Misused("the trust entry is not in its form");
+    throw error;
+  }
+}
+
+async function verifyDir(folder: string, entry: TrustEntry): Promise<string> {
+  const found = await stat(folder).catch(() => undefined);
+  if (found?.isDirectory() !== true) throw new Misused("the export directory is no folder");
+  const { leaves, heads, streams } = await verifyDirectory(directoryReader(folder), entry);
+  return `valid: ${leaves} leaves, ${heads} heads, ${streams} organizations' streams`;
+}
+
+async function saltIn(path: string): Promise<Uint8Array<ArrayBuffer>> {
+  const written = new TextDecoder().decode(await file(path, "the salt")).replace(/\r?\n$/, "");
+  let salt;
+  try {
+    salt = fromBase64Url(written);
+  } catch {
+    throw new Misused("the salt is not base64url");
+  }
+  if (salt.length !== 32) throw new Misused("the salt is not 32 bytes");
+  return salt;
+}
+
+type Options = Partial<
+  Record<"entry" | "log-keys" | "pending" | "answer" | "route" | "salt-file", string>
+>;
+
+async function answerOf(options: Options): Promise<GivenAnswer | undefined> {
+  const { answer, route, "salt-file": salt } = options;
+  if (answer === undefined) {
+    if (route !== undefined || salt !== undefined)
+      throw new Misused("--route and --salt-file go with --answer");
+    return undefined;
+  }
+  const known: Route | undefined = ROUTES.find((held) => held === route);
+  if (known === undefined)
+    throw new Misused("--answer needs --route, one whose answers can be checked");
+  const body = await file(answer, "the answer");
+  return salt === undefined
+    ? { route: known, body }
+    : { route: known, body, salt: await saltIn(salt) };
+}
+
+async function verifyOneReceipt(
+  path: string,
+  entry: TrustEntry,
+  options: Options,
+): Promise<string> {
+  const receipt = await file(path, "the receipt");
+  const { pending, "log-keys": logKeys } = options;
+  const answer = await answerOf(options);
+  const given = {
+    ...(pending === undefined ? {} : { pending: await file(pending, "the pending receipt") }),
+    ...(answer === undefined ? {} : { answer }),
+  };
+  const listed = logKeys === undefined ? undefined : await file(logKeys, "the log's keys");
+  const introductions = listed === undefined ? [] : await verifyLogKeys(listed, entry);
+  const { index, head } = await verifyReceipt(receipt, { entry, introductions }, given);
+  const checked = answer === undefined ? "" : ", and the answer is the one it committed to";
+  return `valid: leaf ${index} in a head of ${head.size}${checked} (no earlier head was compared)`;
+}
+
+function parsedArgs(args: string[]): { values: Options; positionals: string[] } {
+  const option = { type: "string" } as const;
+  try {
+    return parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        entry: option,
+        "log-keys": option,
+        pending: option,
+        answer: option,
+        route: option,
+        "salt-file": option,
+      },
+    });
+  } catch {
+    throw new Misused("an option there is not, or one with no value");
+  }
+}
+
+async function run(args: readonly string[]): Promise<string> {
+  const [command, ...rest] = args;
+  const { values: options, positionals } = parsedArgs(rest);
+  const [path, ...more] = positionals;
+  if (command !== "verify-dir" && command !== "verify-receipt")
+    throw new Misused("no such command");
+  if (path === undefined || more.length > 0) throw new Misused("one path to verify");
+  if (command === "verify-dir" && Object.keys(options).some((name) => name !== "entry")) {
+    throw new Misused("verify-dir takes --entry alone");
+  }
+  const entry = await entryOf(options.entry);
+  return command === "verify-dir" ? verifyDir(path, entry) : verifyOneReceipt(path, entry, options);
+}
+
+try {
+  console.log(await run(process.argv.slice(2)));
+  process.exitCode = VALID;
+} catch (error) {
+  if (error instanceof Refused) {
+    console.log(`refused: ${error.message}`);
+    process.exitCode = REFUSED;
+  } else if (error instanceof Unsupported) {
+    console.error(`NOT VERIFIED: ${error.message}`);
+    process.exitCode = UNSUPPORTED;
+  } else if (error instanceof Misused) {
+    console.error(`${error.message}\n\n${USAGE}`);
+    process.exitCode = MISUSED;
+  } else {
+    const code = error instanceof Error && "code" in error ? ` (${String(error.code)})` : "";
+    console.error(`NOT VERIFIED: the check could not be finished${code}`);
+    process.exitCode = MISUSED;
+  }
+}

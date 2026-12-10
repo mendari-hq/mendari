@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+// Section 10.3: what a client keeps of a log, and how each head it is served or finds in the export
+// changes it. A step returns the next state and changes nothing it was given. Where a step throws
+// `Unsupported` there is no next state: the client's is as it was.
+import { type Bytes, equal } from "./bytes.js";
+import {
+  checkNotAhead,
+  type Head,
+  type Introduction,
+  type Trust,
+  type TrustEntry,
+  verifyHead,
+  verifyLogKeys,
+} from "./keys.js";
+import { checkReceipt, type CheckedReceipt, type GivenAnswer, parseReceipt } from "./receipt.js";
+import { type Code, Refused } from "./refused.js";
+import { consistency } from "./tree.js";
+
+const DEFAULT_EXPORT_INTERVAL = 3_600_000n;
+
+export interface KeptHead {
+  readonly note: Uint8Array;
+  readonly head: Head;
+}
+
+/** What shows two histories to anyone who holds the trust entry. The proof is empty where the two
+ * heads are of one size. */
+export type Evidence =
+  | {
+      readonly of: "heads";
+      readonly notes: readonly [Uint8Array, Uint8Array];
+      readonly proof: readonly Bytes[];
+    }
+  | {
+      readonly of: "introductions";
+      readonly lists: readonly [readonly string[], readonly string[]];
+    };
+
+export interface ClientState {
+  readonly entry: TrustEntry;
+  /** `T`: how long an accepted head may go without an exported one that covers it. */
+  readonly exportInterval: bigint;
+  /** `K` */
+  readonly kept: KeptHead | null;
+  /** `I` */
+  readonly introductions: readonly Introduction[];
+  /** `U` */
+  readonly uncovered: readonly { readonly size: bigint; readonly received: bigint }[];
+  readonly fork: Evidence | null;
+  /** `rolled_back` was reported since `kept` last grew. */
+  readonly isRollbackReported: boolean;
+}
+
+export interface Step {
+  readonly state: ClientState;
+  readonly code?: Code;
+  readonly at?: bigint;
+}
+
+export interface ServedHead {
+  readonly note: Uint8Array;
+  readonly clock: bigint;
+  /** The consistency proof between this head and the one kept, the smaller first. */
+  readonly proof: readonly Bytes[];
+  readonly logKeys?: Uint8Array;
+}
+
+export const newClient = (
+  entry: TrustEntry,
+  exportInterval = DEFAULT_EXPORT_INTERVAL,
+): ClientState => ({
+  entry,
+  exportInterval,
+  kept: null,
+  introductions: [],
+  uncovered: [],
+  fork: null,
+  isRollbackReported: false,
+});
+
+export const trustOf = ({ entry, introductions }: ClientState): Trust => ({ entry, introductions });
+
+/** Runs the steps of `walk`, each of which may change the state before one refuses. */
+export async function stepped(
+  state: ClientState,
+  walk: (held: { state: ClientState }) => Promise<void>,
+): Promise<Step> {
+  // A fork stands until a person clears it: everything after it is refused, unread.
+  if (state.fork !== null) return { state, code: "fork" };
+  const held = { state };
+  try {
+    await walk(held);
+    return { state: held.state };
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    const { code, at } = error;
+    return at === undefined ? { state: held.state, code } : { state: held.state, code, at };
+  }
+}
+
+/** "Introductions": takes a list, whole, and keeps what it has past the ones held. */
+export async function takeLogKeys(
+  held: { state: ClientState },
+  logKeys: Uint8Array,
+): Promise<void> {
+  const { state } = held;
+  const listed = await verifyLogKeys(logKeys, state.entry);
+  const served = listed.filter(({ from }) => from > state.entry.from);
+  const kept = state.introductions;
+  const isOneHistory = served
+    .slice(0, kept.length)
+    .every((introduction, i) => introduction.signed.text === kept[i]?.signed.text);
+  if (!isOneHistory) {
+    const lists = [kept.map(({ note }) => note), served.map(({ note }) => note)] as const;
+    held.state = { ...state, fork: { of: "introductions", lists } };
+    throw new Refused("fork");
+  }
+  held.state = { ...state, introductions: [...kept, ...served.slice(kept.length)] };
+}
+
+/** "Comparing two heads". On a fork, both notes are kept, with the proof that shows it. */
+async function compare(
+  held: { state: ClientState },
+  kept: KeptHead,
+  other: KeptHead,
+  proof: readonly Bytes[],
+): Promise<void> {
+  const [a, b] = [kept.head, other.head];
+  const isOneSize = a.size === b.size;
+  let shows: "consistent" | "fork" | "neither";
+  if (isOneSize) {
+    const sameRecalls = equal(a.recalls ?? new Uint8Array(), b.recalls ?? new Uint8Array());
+    shows = equal(a.root, b.root) && sameRecalls ? "consistent" : "fork";
+  } else {
+    const [smaller, larger] = a.size < b.size ? [a, b] : [b, a];
+    try {
+      shows = await consistency({
+        first: smaller.size,
+        second: larger.size,
+        proof,
+        firstRoot: smaller.root,
+        secondRoot: larger.root,
+      });
+    } catch (error) {
+      if (error instanceof Refused) throw new Refused(error.code, b.size);
+      throw error;
+    }
+  }
+  if (shows === "fork") {
+    const fork: Evidence = {
+      of: "heads",
+      notes: [kept.note, other.note],
+      proof: isOneSize ? [] : proof,
+    };
+    held.state = { ...held.state, fork };
+    throw new Refused("fork", b.size);
+  }
+  if (shows === "neither") throw new Refused("consistency", b.size);
+}
+
+/** Steps 1 to 6: a head the engine served. `newest`: it is the newest the server offers. */
+export const engineStep = (
+  state: ClientState,
+  served: ServedHead & { readonly newest: boolean },
+): Promise<Step> =>
+  stepped(state, async (held) => {
+    const { note, clock, proof } = served;
+    if (served.logKeys !== undefined) await takeLogKeys(held, served.logKeys);
+    const head = await verifyHead(note, trustOf(held.state));
+    checkNotAhead(head, clock);
+    const { kept, uncovered } = held.state;
+    const next = { note, head };
+    const grown = {
+      kept: next,
+      uncovered: [...uncovered, { size: head.size, received: clock }],
+      isRollbackReported: false,
+    };
+    if (kept === null) {
+      held.state = { ...held.state, ...grown };
+      return;
+    }
+    await compare(held, kept, next, proof);
+    if (head.size === kept.head.size) {
+      if (head.time > kept.head.time) held.state = { ...held.state, kept: next };
+    } else if (head.size > kept.head.size) {
+      if (head.time < kept.head.time) throw new Refused("time", head.size);
+      held.state = { ...held.state, ...grown };
+    } else if (served.newest && !held.state.isRollbackReported) {
+      held.state = { ...held.state, isRollbackReported: true };
+      throw new Refused("rolled_back", head.size);
+    }
+  });
+
+/** Steps 7 to 10: the newest exported head and the keys beside it, read from the export itself. */
+export const exportStep = (
+  state: ClientState,
+  exported: ServedHead & { readonly logKeys: Uint8Array },
+): Promise<Step> =>
+  stepped(state, async (held) => {
+    const { note, clock, proof, logKeys } = exported;
+    await takeLogKeys(held, logKeys);
+    const head = await verifyHead(note, trustOf(held.state));
+    checkNotAhead(head, clock);
+    const { kept } = held.state;
+    let unproved: Refused | undefined;
+    if (kept !== null) {
+      try {
+        await compare(held, kept, { note, head }, proof);
+      } catch (error) {
+        if (!(error instanceof Refused) || error.code === "fork") throw error;
+        unproved = error;
+      }
+    }
+    if (unproved === undefined) {
+      const uncovered = held.state.uncovered.filter(({ size }) => size > head.size);
+      held.state = { ...held.state, uncovered };
+    }
+    const { uncovered, exportInterval } = held.state;
+    const stale = uncovered.find(({ received }) => clock - received > exportInterval);
+    if (stale !== undefined) throw new Refused("stale_export", stale.size);
+    if (unproved !== undefined) throw unproved;
+  });
+
+/** Section 10.2 whole, step 9 among it: a receipt, and its head taken as one the engine served. */
+export async function receiptStep(
+  state: ClientState,
+  given: {
+    readonly receipt: Uint8Array;
+    readonly pending?: Uint8Array;
+    readonly answer?: GivenAnswer;
+    readonly clock: bigint;
+    readonly proof: readonly Bytes[];
+  },
+): Promise<Step & { readonly checked?: CheckedReceipt }> {
+  let checked: CheckedReceipt | undefined;
+  const step = await stepped(state, async (held) => {
+    const receipt = await checkReceipt(parseReceipt(given.receipt), trustOf(state), given);
+    const { clock, proof } = given;
+    const taken = await engineStep(state, { note: receipt.note, clock, proof, newest: false });
+    held.state = taken.state;
+    if (taken.code !== undefined) throw new Refused(taken.code, taken.at);
+    checked = receipt;
+  });
+  return checked === undefined ? step : { ...step, checked };
+}

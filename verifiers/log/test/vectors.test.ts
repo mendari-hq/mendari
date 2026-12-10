@@ -38,7 +38,9 @@ describe("logs", async () => {
 describe("the list of cases not yet run", () => {
   it("names exactly the cases that need an ML-DSA-65 signature verified", () => {
     const sorted = (held: Record<string, string[]>): [string, string[]][] =>
-      Object.entries(held).map(([file, names]): [string, string[]] => [file, names.toSorted()]).sort();
+      Object.entries(held)
+        .map(([file, names]): [string, string[]] => [file, names.toSorted()])
+        .sort();
     assert.deepEqual(sorted(unsupported), sorted(notYetRun()));
   });
 });

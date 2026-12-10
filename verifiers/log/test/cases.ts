@@ -43,7 +43,10 @@ function shown(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(shown).join(",")}]`;
   if (typeof value === "object" && value !== null) {
     const members = Object.entries(value).filter(([, held]) => held !== undefined);
-    return `{${members.map(([key, held]) => `${JSON.stringify(key)}:${shown(held)}`).sort().join(",")}}`;
+    return `{${members
+      .map(([key, held]) => `${JSON.stringify(key)}:${shown(held)}`)
+      .sort()
+      .join(",")}}`;
   }
   return JSON.stringify(value) ?? "undefined";
 }
@@ -122,7 +125,7 @@ class Members {
     return new Members(this.any(name));
   }
 
-  entry(): log.TrustEntry {
+  entry(): Promise<log.TrustEntry> {
     return trustEntry(this.any("entry"));
   }
 
@@ -132,9 +135,9 @@ class Members {
   }
 }
 
-function trustEntry(value: unknown): log.TrustEntry {
+async function trustEntry(value: unknown): Promise<log.TrustEntry> {
   const held = new Members(value);
-  const entry = log.trustEntry({
+  const entry = await log.trustEntry({
     origin: held.string("origin"),
     kind: held.string("kind"),
     from: held.whole("from"),
@@ -250,11 +253,15 @@ async function ruleRoot(size: bigint): Promise<string> {
 async function keys(input: Members): Promise<unknown> {
   if (input.has("root_introduction")) {
     const note = input.document("root_introduction");
-    return { entry: shownEntry(await log.rootFromIntroduction(note, input.base64("acceptance_key"))) };
+    return {
+      entry: shownEntry(await log.rootFromIntroduction(note, input.base64("acceptance_key"))),
+    };
   }
-  const entry = input.entry();
+  const entry = await input.entry();
   const introductions =
-    input.any("log_keys") === null ? [] : await log.verifyLogKeys(input.document("log_keys"), entry);
+    input.any("log_keys") === null
+      ? []
+      : await log.verifyLogKeys(input.document("log_keys"), entry);
   if (input.has("note")) {
     return shownHead(await log.verifyHead(input.document("note"), { entry, introductions }));
   }
@@ -271,7 +278,7 @@ async function answer(input: Members): Promise<unknown> {
 }
 
 async function receipt(input: Members): Promise<unknown> {
-  const trust = { entry: input.entry(), introductions: [] };
+  const trust = { entry: await input.entry(), introductions: [] };
   let given: log.GivenAnswer | undefined;
   if (input.has("answer")) {
     const held = input.members("answer");
@@ -295,11 +302,11 @@ async function receipt(input: Members): Promise<unknown> {
   };
 }
 
-const proofOf = (held: Members): log.Bytes[] => 
+const proofOf = (held: Members): log.Bytes[] =>
   held.strings("proof").map((hash) => decoded(log.fromBase64, hash));
 
 async function client(input: Members): Promise<unknown> {
-  let state = log.newClient(input.entry());
+  let state = log.newClient(await input.entry());
   const after: unknown[] = [];
   for (const item of input.list("steps")) {
     const held = new Members(item);
@@ -348,7 +355,7 @@ async function stream(input: Members): Promise<unknown> {
     held.done();
     return leaf;
   });
-  const trust = { entry: input.entry(), introductions: [] };
+  const trust = { entry: await input.entry(), introductions: [] };
   const checked = await log.verifyStream(trust, {
     org: input.string("org"),
     note: input.document("note"),
@@ -359,7 +366,7 @@ async function stream(input: Members): Promise<unknown> {
 }
 
 async function registry(input: Members): Promise<unknown> {
-  let state = log.newClient(input.entry());
+  let state = log.newClient(await input.entry());
   if (input.any("kept") !== null) {
     const kept = input.members("kept");
     const step = await log.engineStep(state, {
@@ -415,7 +422,7 @@ const RUNNERS: Readonly<Record<string, (input: Members) => Promise<unknown>>> = 
   keys,
   leaf,
   note: async (input) => {
-    const trust = { entry: input.entry(), introductions: [] };
+    const trust = { entry: await input.entry(), introductions: [] };
     const clock = input.has("clock") ? input.whole("clock") : undefined;
     return shownHead(await log.verifyHead(input.document("note"), trust, clock));
   },
@@ -463,7 +470,8 @@ export async function runFile(file: string, text: string): Promise<Verdict[]> {
   if ("leaf_hash_rule" in document && document["leaf_hash_rule"] !== LEAF_HASH_RULE) {
     throw new Error(`${file}: another rule for its leaves' hashes`);
   }
-  const verdicts = file === "tree-sumdb" ? await runSumdb(document) : await runCases(file, document);
+  const verdicts =
+    file === "tree-sumdb" ? await runSumdb(document) : await runCases(file, document);
   if (verdicts.length === 0) throw new Error(`${file}: no case`);
   return verdicts;
 }
@@ -533,7 +541,7 @@ async function runSumdb(document: Record<string, unknown>): Promise<Verdict[]> {
 /** One export directory and what its `expect.json` says of it. */
 export async function runLog(name: string, expect: string, read: Reader): Promise<Verdict> {
   const held = new Members(parseVectors(expect));
-  const entry = held.entry();
+  const entry = await held.entry();
   const run = async (): Promise<unknown> => ({ ...(await log.verifyDirectory(read, entry)) });
   if (held.has("error")) {
     const at = held.has("at") ? held.whole("at") : undefined;

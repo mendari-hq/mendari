@@ -20,6 +20,14 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   are those Go's `golang.org/x/mod/sumdb/tlog` gives. The module's tests are measured by mutation
   with the gate code's. A test holds, on SQLite and on Postgres, straight and through PgBouncer,
   that a reader of the chain never sees an event after a later one (`tests/test_log_order.py`).
+- **A second verifier of the log** (E5 phase 1, ADR-0039; `verifiers/log/`): TypeScript, written
+  from `docs/spec/log.md` and the vectors alone by an engineer who had not read
+  `mendari/log_format.py`, with no runtime dependency. It gives every vector's result, the honest
+  and the tampered logs among them, in Node and, the same compiled module, in Chromium (the CI
+  job `log-verifiers`), but for 8 cases that need an ML-DSA-65 signature verified: those it
+  answers "unsupported", never valid, and a test holds their list exact until its library is
+  chosen. Its command line checks an export directory or a receipt. It is in no package or image,
+  and the browser is an environment its tests run in, not a feature of the product.
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused
   as any other version not in the form.

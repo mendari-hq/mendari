@@ -1,1 +1,13 @@
-{}
+{
+  "keys": [
+    "a key of two replaced, the other kept",
+    "an ML-DSA-65 companion added",
+    "an introduction signed by both keys of an entry"
+  ],
+  "logs": ["honest-two-keys", "stripped"],
+  "note": [
+    "a failing ML-DSA-65 line",
+    "a trust entry of two keys, both signing",
+    "both lines, in the other order"
+  ]
+}

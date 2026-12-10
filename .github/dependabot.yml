@@ -88,6 +88,22 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 
+  - package-ecosystem: npm # the log's second verifier: development tools only
+    directory: /verifiers/log
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      log-verifier:
+        update-types: [minor, patch]
+    ignore:
+      # As for the Hub, whose versions these are (tests/test_log_verifiers_apart.py): a pull
+      # request that moves one of the two fails until the other is moved in it.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
   # Swagger UI for /docs/reference, vendored rather than installed: a pull request here changes
   # package.json and the lockfile only, and CI fails (tests/test_vendor.py) until someone runs
   # scripts/vendor_docs_ui.py in it, reads the external hosts it reports, and commits the files.
