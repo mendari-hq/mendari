@@ -2245,10 +2245,11 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
         # schema, or of an older one not told to migrate, is not listed: it reads its mark and
         # its catalog in its opening (`_schema_opening`) and runs no statement under the lock.
         "mendari.core.audit._base:_Base.__init__ [open: schema]": LockExemption(
-            5,
+            6,
             None,
             "DDL, run only by a named step (ADR-0028) or a cold start of an empty database: the "
-            "migration's own statements (from /1 on Postgres, its two ALTER TABLEs), then the "
+            "migration's own statements (from /1 on Postgres, its two ALTER TABLEs, and from /4 "
+            "or before its read of the chain for what the log could not hold), then the "
             "schema's script, the fence's and the mark, one round trip each",
         ),
         "mendari.hub.registry:RegistryStore.__init__ [open: schema]": LockExemption(

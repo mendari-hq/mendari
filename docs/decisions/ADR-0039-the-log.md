@@ -249,8 +249,38 @@ All organizations of a deployment share one tree, as they share one chain.
     row altered after it was walked, a stream's last leaf, a key leaf or a tile, is so never
     built upon: the stored root no longer matches and the turn refuses (`log.untrusted`). The
     walk costs about 20 µs a leaf, 21.5 s for a million leaves on Postgres (measured, load
-    about 10), once for each process that starts; a hosted scheduled integrator that starts in
-    every invocation pays it every time, which is its residual (see the questions of phase 2a).
+    about 10), once for each process that starts, from the checkpoint below.
+  - **The checkpoint of the walk** (`core/log/walked.py`, added on 2026-12-10, before any log
+    was written). A site that restarts, and a hosted scheduled integration, which is a new
+    process each run, would otherwise walk from leaf 0 every time: minutes at ten million
+    leaves before anything is signed. So the integrator stores what it holds in memory at a
+    size N (the last event, each stream's last leaf, the keys' leaves, the right edge of the
+    tree, the origin and N) in one row, `log_walked`, as canonical bytes
+    (`mendari.log-walked/1`) under an HMAC-SHA256 whose key is derived from the log's key's
+    seed by HKDF-SHA256 with a label of its own: the log's key never signs it, a key does one
+    job. It is written in the same write as a head, once the walk is `CHECKED_A_TURN` leaves
+    past the one stored, so it adds no round trip and a process that starts walks at most
+    about that many leaves before a turn that signs. A process takes the stored one where its
+    MAC holds under the key it holds, it names this log's origin, N is no more than the log's
+    size and the stored tiles hold its right edge at N, and walks from N; otherwise, or with
+    no key, it walks from leaf 0 as before.
+    - **What it lets whoever writes the database, holding no key, do: nothing but cost.** They
+      cannot make or alter one (the MAC covers every byte, the origin among them). Deleting or
+      altering it costs a walk from leaf 0. An older one of this log replayed is what an
+      honest walk held at its size M, and is taken only where the stored tiles hold its right
+      edge at M: the stored tree's first M leaves are then those that walk checked (the hash
+      resisting collisions), so its streams, keys and last event are theirs, and the walk
+      from M checks every later leaf against its event, the leaf before it and the stored
+      tiles, as a walk from leaf 0 does, and ends with the same memory. It costs the leaves
+      from M walked again, about 20 µs each, and nothing else. One from another database under
+      the same key names another origin (each log has its own by default, point 12), or, with
+      one origin set for both, a right edge the stored tiles do not hold (each leaf has a nonce
+      of its own, so another history hashes otherwise); one of a size past the log is not
+      taken: each costs a walk from leaf 0.
+    - **After a rotation** the key the process holds is another: the MAC of the checkpoint
+      before it no longer holds, and the next process walks from leaf 0 once, then writes its
+      own. A keyless deployment signs nothing and writes none, so it walks from leaf 0 before
+      its first head, as without a checkpoint.
   - **Fenced by the mark.** The opening reads the schema mark `FOR SHARE` on Postgres (in the
     guard on SQLite), and judges it as every open does (`WriterFenced`, `NotMigrated`): a newer
     release's migration, which takes that row for update, waits for a running turn and then
@@ -652,14 +682,24 @@ See the section of that name below.
 ### 12. Migration and marks (ADR-0028)
 
 - **The engine's mark rises to `mendari-engine/5`.** It changes tables (new: `log_leaves` with
-  leaf, seq, org, org_prev and nonce; `log_tiles`; `log_heads`; a `settings` row
-  `log.origin`) and a payload (`decision.created` gains `answer_sha256`). The pin
-  (`tests/pins/mendari-engine-5.json`) records both; no event kind changes (a key leaf is the
-  log's own, not a chained event).
+  leaf, seq, org, org_prev and nonce; `log_tiles`; `log_heads`; `log_walked`, the checkpoint of
+  the walk, point 4; a `settings` row `log.origin`) and a payload (`decision.created` gains
+  `answer_sha256`). The pin (`tests/pins/mendari-engine-5.json`) records both; no event kind
+  changes (a key leaf is the log's own, not a chained event).
 - **The registry's mark rises to `mendari-registry/4`** (its own log tables and settings).
 - **The migration** (`mendari migrate`, a named step, ADR-0038's DDL exemption) creates the
   tables, fixes the origin, and writes the bridge from the chain's head as it reads it in the
   same exclusive session. The integrator starts at the first event after it.
+  - **The origin** is `MENDARI_LOG_ORIGIN` where it is set, else `<host>/mendari/log/<8 hex>`
+    of `MENDARI_PUBLIC_URL` (of `localhost` without it), the 8 lowercase hexadecimal digits
+    drawn at random by the migration (added on 2026-12-10): two databases migrated with the same
+    settings, a staging made from a backup of production taken before the log and production,
+    never share a log's name by default, nor so a head, a receipt or a checkpoint of the walk.
+  - **An organization's id past 255 bytes** (added on 2026-12-10). Claims mode took an
+    organization's id of any length before this release; an event that names one can be no
+    leaf (spec §5.1), and the integrator would stop at it for good. The migration counts them
+    and refuses, naming how many and how long the first id is, never the id, and changes
+    nothing (docs/operations/upgrades.md says what to do).
 - **Only additions.** Nothing chained is rewritten; every event before the bridge hashes as
   before; `audit verify` keeps its checks and adds one: each leaf against its event (`seq`,
   `time`, `subject`, `kind`, `prev_hash`, `hash`, and `org` against the stream key of its
@@ -741,7 +781,8 @@ Each was settled for this revision; each names what it was chosen over.
 | Log rows, Postgres | 161 B a leaf with its indexes (heap 84.5): 694 B a decision; tiles 34.0 B a leaf (8,716 B a full tile, stored out of line): 147 B a decision | measured (500,000 rows; 2,000 tiles) |
 | Answer | 352 B with a pending receipt; 2,073 B with a full one at ten million leaves | measured |
 | A batch, Postgres | 3 round trips on the `unchained` pool, one signature (34 µs Ed25519; with ML-DSA-65 also 411 µs) | round trips recorded as `log.integrate` (`tests/baselines/round_trips.json`); signatures measured |
-| An integrator's start | its walk from leaf 0: about 20 µs a leaf, 21.5 s a million leaves on Postgres, once a process | measured (load about 10) |
+| An integrator's start | its walk from the checkpoint of the walk, at most about 65,536 leaves: at a million leaves (the checkpoint 16,960 behind) the first head in 0.25 s on Postgres and 0.27 s on SQLite, against 14.6 s and 13.4 s from leaf 0 (about 20 µs a leaf); from leaf 0 once after a rotation, or with no checkpoint it can take | measured 2026-12-10 (load 3 to 8) |
+| The migration to `/5` | a read of the chain for organizations' ids past 255 bytes, in its transaction: 5.9 s a million events on Postgres (a pattern over each payload), 1.0 s on SQLite | measured 2026-12-10 (compact payloads; load 3 to 8) |
 | An idle turn | one read on a reader, no transaction id | `tests/test_log_integrator.py` |
 
 **At ten million events:**

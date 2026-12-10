@@ -319,11 +319,28 @@ def edge_of(tree: Tiles) -> Tiles:
     """The tree `tree` holds, kept in memory as its right edge alone: in each level the partial
     tile its root and whatever is appended to it read (`Tiles.root`, `Tiles.appended`). Any other
     tile asked of it is `tiles`."""
-    size, held = tree.size, {}
-    level = 0
-    while size >> TILE_HEIGHT * level:
-        held[level] = tree.tile(level, size >> TILE_HEIGHT * (level + 1))
-        level += 1
+    return edge_from(tree.size, right_edge(tree))
+
+
+def right_edge(tree: Tiles) -> list[bytes]:
+    """The partial tile of each level of a tree's right edge, from level 0 up, as wide as the tree
+    has it (empty where the level's tiles are all full)."""
+    return [
+        tree.tile(level, tree.size >> TILE_HEIGHT * (level + 1))
+        for level in range(_levels(tree.size))
+    ]
+
+
+def edge_from(size: int, edge: Sequence[bytes]) -> Tiles:
+    """The tree of `size` leaves whose right edge is `edge` (`right_edge`), or `tiles` where a
+    tile of it is not as wide as that tree has it."""
+    if len(edge) != _levels(size):
+        raise LogRefused(log_format.TILES)
+    for level, tile in enumerate(edge):
+        width = (size >> TILE_HEIGHT * level) % TILE_WIDTH
+        if len(tile) != width * HASH_BYTES:
+            raise LogRefused(log_format.TILES)
+    held = dict(enumerate(edge))
 
     def source(level: int, number: int) -> bytes:
         if level not in held or number != size >> TILE_HEIGHT * (level + 1):
@@ -331,6 +348,14 @@ def edge_of(tree: Tiles) -> Tiles:
         return held[level]
 
     return Tiles(size, source)
+
+
+def _levels(size: int) -> int:
+    """How many levels a tree of `size` leaves has tiles in."""
+    level = 0
+    while size >> TILE_HEIGHT * level:
+        level += 1
+    return level
 
 
 NO_TREE = Tiles(0, lambda level, number: b"")

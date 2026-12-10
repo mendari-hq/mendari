@@ -7,6 +7,7 @@ Every key here is a synthetic seed."""
 from __future__ import annotations
 
 import base64
+import re
 
 import pytest
 
@@ -107,9 +108,21 @@ def test_a_batch_past_its_bounds_stops_the_server(
 def test_an_origin_is_the_public_hosts_by_default(
     monkeypatch: pytest.MonkeyPatch, public: str | None, origin: str
 ) -> None:
+    """With 8 hex digits of its own: two databases opened alike, staging and production, never
+    share a name, nor so a head that verifies in both."""
     if public is not None:
         monkeypatch.setenv("MENDARI_PUBLIC_URL", public)
-    assert settings.log_origin() == origin
+    said = settings.log_origin()
+    assert re.fullmatch(re.escape(origin) + "/[0-9a-f]{8}", said), said
+    assert len({settings.log_origin() for _ in range(20)}) == 20
+
+
+def test_a_default_origin_past_255_bytes_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://" + "a" * 240 + ".example.org")
+    with pytest.raises(MendariError, match="MENDARI_LOG_ORIGIN must be the log's name"):
+        settings.log_origin()
 
 
 def test_an_origin_given_is_taken_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:

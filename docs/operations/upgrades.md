@@ -81,9 +81,26 @@ The order, wherever Mendari runs:
    **The log's name is fixed here.** The `/4` to `/5` migration adds the tables of the signed log
    over the audit trail ([ADR-0039](../decisions/ADR-0039-the-log.md)) and opens it: it alters no
    table, reads only the chain's last event, and writes the log's name (its origin), which never
-   changes afterwards. The name is `<host>/mendari/log` of `MENDARI_PUBLIC_URL`, or
-   `MENDARI_LOG_ORIGIN` where it is set, as the process that migrates has them: run the migration
-   with the settings the server has. With neither it is `localhost/mendari/log`.
+   changes afterwards. The name is `MENDARI_LOG_ORIGIN` where it is set, else
+   `<host>/mendari/log/<8 hex digits>` of `MENDARI_PUBLIC_URL` (`localhost/...` without it), the
+   digits drawn at random by the migration, as the process that migrates has them: run the
+   migration with the settings the server has. The digits keep two databases migrated alike (a
+   staging made from a backup of production, and production) from naming their logs alike.
+
+   It also reads every event of the chain once, in its transaction, for the case below: about 6
+   seconds a million events on Postgres (1 on SQLite; measured with compact payloads, so longer
+   with full decision records), during which chained writes wait, as for the steps above.
+
+   **An organization's id longer than 255 bytes stops the migration.** A leaf of the log holds an
+   organization's id of 255 bytes of UTF-8 at most. Claims mode took an id of any length from the
+   identity provider before this release; if the chain holds an event that names a longer one, the
+   migration changes nothing and says how many there are and how long the first is (never the id
+   itself): `This database's audit chain holds 3 events whose organization's id is longer than 255
+   bytes of UTF-8 (the first is 300 bytes) ...`. In practice none does: ids come from an identity
+   provider, which names organizations in a few dozen characters. If it happens, keep running the
+   release you have, and open an issue with the message: the chain cannot be rewritten, and no log
+   can be opened over it. This release also refuses such a claim at sign-in
+   (`organization_too_long`), so that organization's people could not sign in to it anyway.
 4. **Start the new release.**
 
 Only a named step migrates. A server started on an older database does not migrate it: it opens

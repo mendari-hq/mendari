@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mendari import log_format
 from mendari.log_format import ENGINE_LOG, Bridge, EventLeaf, KeyLeaf, LogReport, TrustEntry
 
-TABLES = ("log_heads", "log_tiles", "log_leaves")
+TABLES = ("log_heads", "log_tiles", "log_leaves", "log_walked")
 SETTINGS = ("log.origin", "log.root")
 
 

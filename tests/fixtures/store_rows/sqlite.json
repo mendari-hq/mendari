@@ -85,6 +85,7 @@
   "{\"introduction\": null, \"leaf\": 0, \"nonce\": null, \"org\": null, \"org_prev\": null, \"seq\": 0}"
  ],
  "log_tiles": [],
+ "log_walked": [],
  "memberships": [
   "{\"created_at\": \"2026-11-04T09:30:18.000+00:00\", \"created_by\": \"test\", \"id\": \"0000000000000001\", \"org\": \"clinic-a\", \"pending_email\": null, \"removed_at\": null, \"removed_by\": null, \"roles\": \"[\\\"labeller\\\"]\", \"user_id\": \"user:c00009cbcd92806f\"}",
   "{\"created_at\": \"2026-11-04T09:30:18.000+00:00\", \"created_by\": \"test\", \"id\": \"0000000000000002\", \"org\": \"clinic-a\", \"pending_email\": null, \"removed_at\": \"2026-11-04T09:30:21.000+00:00\", \"removed_by\": \"test\", \"roles\": \"[\\\"labeller\\\"]\", \"user_id\": \"user:b0a5442a00038ef9\"}",

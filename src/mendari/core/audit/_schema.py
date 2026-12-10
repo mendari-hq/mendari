@@ -5,6 +5,7 @@ chain ids and `settings` rows the store writes, and its limits."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Sequence
 from typing import Literal
@@ -14,6 +15,8 @@ from mendari.core.db import Session as _Session
 from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
 from mendari.core.spec import Outcome
+from mendari.errors import MendariError
+from mendari.log_format import MAX_TEXT_BYTES
 from mendari.settings import log_origin
 
 Rating = Literal["up", "down"]
@@ -812,6 +815,11 @@ CREATE TABLE IF NOT EXISTS log_heads (
     note  TEXT NOT NULL,
     PRIMARY KEY (size, time)
 );
+CREATE TABLE IF NOT EXISTS log_walked (
+    one   INTEGER PRIMARY KEY CHECK (one = 1),
+    walk  {blob} NOT NULL,
+    mac   {blob} NOT NULL
+);
 CREATE TABLE IF NOT EXISTS monitor_days (
     day         TEXT NOT NULL,
     org         TEXT NOT NULL,
@@ -896,7 +904,9 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # and its `nonce`; a key's leaf its `introduction`, the signed note, and no `seq`. `log_tiles` is
 # the tree, 256 hashes wide and 8 levels high a tile: a full one never changes, and a partial one
 # is one row, replaced by the write that widens it. `log_heads` is each signed head, with the note
-# as it is served.
+# as it is served. `log_walked` is one row: what an integrator checked of the log, at a size,
+# under a MAC of a key derived from the log's key (`core/log/walked.py`), so that a process that
+# starts walks the log from there and not from its leaf 0.
 
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
@@ -954,8 +964,10 @@ def _migrate(db: _Session, found: int) -> None:
     makes it.
     3 to 4: idempotency keys (ADR-0037): `idempotency_keys` and `idempotency_parts` are new, and
     the schema makes them; nothing is altered. The raise fences every release before it.
-    4 to 5: the log (ADR-0039): `log_leaves`, `log_tiles` and `log_heads` are new, and the schema
-    makes them; nothing is altered. `_first_rows` opens the log on the chain as it then is."""
+    4 to 5: the log (ADR-0039): `log_leaves`, `log_tiles`, `log_heads` and `log_walked` are new,
+    and the schema makes them; nothing is altered. `_first_rows` opens the log on the chain as it
+    then is. A chain that names an organization no leaf can hold is refused first
+    (`_refuse_unleafable`)."""
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
     if found < 3:
@@ -972,6 +984,54 @@ def _migrate(db: _Session, found: int) -> None:
             db.all("ALTER TABLE decisions ADD COLUMN after_ids TEXT")
             db.all("ALTER TABLE decisions ADD COLUMN agent_digest TEXT")
             db.all("ALTER TABLE decisions ADD COLUMN held_from TEXT")
+    if found < 5:
+        _refuse_unleafable(db)
+
+
+# The events that may name an organization past `MAX_TEXT_BYTES` bytes of UTF-8 (spec section 5.1),
+# by `seq`, each with its payload, which `_refuse_unleafable` reads. Canonical JSON writes each
+# character of a text in at least as many units (a character, or `\` and the one after it) as its
+# UTF-8 bytes (`\u00e9`, five units, for two bytes), so an `org` past the bound is a string of 256
+# units or more. On Postgres a pattern finds them, not a parse: its JSON refuses a text holding
+# `\u0000`, which a payload may, and it repeats a group 255 times at most (so 128, twice). On
+# SQLite, whose JSON takes it, the top-level `org`'s bytes.
+_UNLEAFABLE = {
+    "sqlite": (
+        "SELECT seq, payload FROM audit_events WHERE json_valid(payload) "
+        "AND json_type(payload, '$.org') = 'text' "
+        f"AND length(CAST(json_extract(payload, '$.org') AS BLOB)) > {MAX_TEXT_BYTES} ORDER BY seq"
+    ),
+    "postgres": (
+        "SELECT seq, payload FROM audit_events "
+        'WHERE payload ~ \'"org":"(?:(?:[^"\\\\]|\\\\.){128}){2}\' ORDER BY seq'
+    ),
+}
+
+
+def _refuse_unleafable(db: _Session) -> None:
+    """Refuses (`MendariError`) a chain that names an organization no leaf of the log can hold:
+    claims mode took an id of any length before the log, and the integrator would stop for good at
+    the first event of one (ADR-0039, point 1). The operator is told how many there are and how
+    long the first one is, never what it is: an organization's id is no one else's to read."""
+    lengths = []
+    for row in db.all(_UNLEAFABLE[db.kind]):
+        try:
+            org = json.loads(row["payload"]).get("org")
+        except (ValueError, AttributeError, RecursionError):  # never a leaf: `log.untrusted`
+            continue
+        if isinstance(org, str):
+            length = len(org.encode("utf-8", "surrogatepass"))
+            if length > MAX_TEXT_BYTES:
+                lengths.append(length)
+    if not lengths:
+        return
+    raise MendariError(
+        f"This database's audit chain holds {len(lengths)} events whose organization's id is "
+        f"longer than {MAX_TEXT_BYTES} bytes of UTF-8 (the first is {lengths[0]} bytes): the "
+        "signed log this release opens over the chain cannot hold them, so nothing was migrated. "
+        "Keep running the release you have, and see docs/operations/upgrades.md (an "
+        "organization's id past the log's bound)."
+    )
 
 
 def _first_rows(found: int | None) -> list[str]:

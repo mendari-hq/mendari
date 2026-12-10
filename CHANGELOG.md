@@ -38,15 +38,20 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   decision waits for it, and what a decision costs the database does not change. Before it signs it
   checks that the last head, the tiles, the last leaf and every leaf no head covers yet are what the
   chain and its key make them, and that the tree extends the newest head known outside the
-  database; otherwise it signs nothing and says why. Each process walks the log once from its
-  start (about 20 µs a leaf) and builds every later batch from what it walked, never from rows it
-  reads back; a newer release's migration fences it (`WriterFenced`). **Nothing runs it yet**: the
+  database; otherwise it signs nothing and says why. Each process walks the log once (about 20 µs
+  a leaf), from the checkpoint of the walk an earlier one stored under a MAC of a key derived from
+  the log's key (`log_walked`; from leaf 0 where there is none it can take), and builds every later
+  batch from what it walked, never from rows it reads back; a newer release's migration fences it
+  (`WriterFenced`). **Nothing runs it yet**: the
   server's thread, receipts, routes, alerts and commands come in the next part, before any release.
-- **The engine's mark rises to `mendari-engine/5`** (new tables `log_leaves`, `log_tiles` and
-  `log_heads`; nothing altered): stop every engine of an earlier release, back up, and run
-  `mendari migrate` (`docs/operations/upgrades.md`). The migration opens the log on the chain as it
-  is and **fixes the log's name for its life**, from `MENDARI_PUBLIC_URL` or `MENDARI_LOG_ORIGIN`:
-  run it with the server's settings (`deploy/kubernetes/migrate.yaml` now reads the ConfigMap).
+- **The engine's mark rises to `mendari-engine/5`** (new tables `log_leaves`, `log_tiles`,
+  `log_heads` and `log_walked`; nothing altered): stop every engine of an earlier release, back up,
+  and run `mendari migrate` (`docs/operations/upgrades.md`). The migration opens the log on the
+  chain as it is and **fixes the log's name for its life**: `MENDARI_LOG_ORIGIN`, else
+  `<host>/mendari/log/<8 random hex digits>` of `MENDARI_PUBLIC_URL`, so that two databases never
+  share a name by default. Run it with the server's settings (`deploy/kubernetes/migrate.yaml` now
+  reads the ConfigMap). A chain that names an organization's id longer than 255 bytes, which claims
+  mode took before, is refused, with how many events and how long the first id is.
 - **Settings of the log:** `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`, `MENDARI_LOG_BATCH_MS`,
   `MENDARI_LOG_ORIGIN` (`docs/deploying-with-phi.md`).
 - **`mendari audit verify` checks the log too**: each leaf against its event and the event's hash,

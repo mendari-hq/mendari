@@ -175,7 +175,8 @@ own ML-DSA-65 takes its place once Node calls it stable.
   than 300,000 ms ahead of the signer's clock; sign; one write with `COMMIT`; on SQLite the
   snapshot read and the short write guarded on the last leaf **and** the last head's `(size,
   time)`; at most 4,096 events a batch; heads released only as read back), `tiles.py`, `heads.py` (the
-  key, the note, rotation), `receipts.py` (build a receipt from tiles; the pending form); it
+  key, the note, rotation), `walked.py` (the checkpoint of the walk, `log_walked`: under a MAC of a
+  key derived from the log's key, taken where it holds, else a walk from leaf 0), `receipts.py` (build a receipt from tiles; the pending form); it
   builds with `log_format` and verifies with it;
 - `core/audit/_verify.py`: each leaf against its event (`reason: "log"`), its `org` against the
   stream key of the event's payload and subject (spec §4);
@@ -229,6 +230,11 @@ own ML-DSA-65 takes its place once Node calls it stable.
   one head covers all); a heartbeat head of the same size stored; a rotation (the key leaf at
   `from - 1`, heads before signed by the old key, after by the new); a slow log (one event a
   batch for 1,000 batches) keeps one row a partial tile.
+- `tests/test_log_walked.py`: a process that starts walks from the checkpoint and ends with the
+  memory a walk from leaf 0 ends with; one is written with a head once the walk is a turn past it;
+  none without a key; one altered, swapped, gone, replayed (a longer walk, which meets what was
+  altered after it), from another database, from before a rotation, past the log, or whose right
+  edge the stored tiles do not hold costs at most a walk from leaf 0.
 - `tests/test_log_lock.py`: the ratchet's sites unchanged; the integrator's sessions are never
   exclusive; a decision's statements under the lock: 1.
 - `tests/test_log_receipts.py`: the receipt-carrying routes are exactly the three of spec

@@ -261,9 +261,11 @@ head of the same log, and whoever holds the first can show both. So when the bac
 than the newest head anyone may hold (a receipt, an export, a witness), restore the deployment
 **without `MENDARI_LOG_KEY`** (and `MENDARI_LOG_NEXT_KEY`): the log keeps making leaves and signs
 none. Record the restored size and the newest head published before in the incident. Signing
-again means a log of a new name with a new key (a database made anew, with another
-`MENDARI_LOG_ORIGIN`, as in [Starting over](#starting-over)); there is no command yet that opens
-a new log on a restored database.
+again means a log of a new name with a new key (a database made anew, whose log gets a name of
+its own by default, or another `MENDARI_LOG_ORIGIN`, as in [Starting over](#starting-over)); there
+is no command yet that opens a new log on a restored database. The checkpoint of the integrator's
+walk (`log_walked`) needs nothing: it is taken only where it holds for the log as restored, and
+otherwise the integrator walks the log from its start.
 
 Backups of a deployment in PHI mode `encrypt` hold its sealed inputs and notes (reviewers'
 notes, actions' arguments and the texts agents wrote that were held for review): keep them as

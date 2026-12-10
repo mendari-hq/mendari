@@ -11,12 +11,16 @@ Every message is synthetic."""
 
 from __future__ import annotations
 
+import re
+import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from mendari import AuditStore, Decision
 from mendari.cli import main
+from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import ENGINE_SCHEMA, LOG_ORIGIN
 from mendari.core.log.integrator import Integrator, Turn
@@ -125,10 +129,10 @@ def test_an_open_not_told_to_migrate_opens_no_log(db_target: str) -> None:
 @pytest.mark.parametrize(
     "public, given, said",
     [
-        ("", "", "localhost/mendari/log"),
-        ("https://Decide.Example.org/", "", "decide.example.org/mendari/log"),
-        ("https://mendari.example.org", "", "log.mendari.example.org/mendari/log"),
-        ("http://10.0.0.7:8443/base", "", "10.0.0.7:8443/mendari/log"),
+        ("", "", "localhost/mendari/log/[0-9a-f]{8}"),
+        ("https://Decide.Example.org/", "", "decide.example.org/mendari/log/[0-9a-f]{8}"),
+        ("https://mendari.example.org", "", "log.mendari.example.org/mendari/log/[0-9a-f]{8}"),
+        ("http://10.0.0.7:8443/base", "", "10.0.0.7:8443/mendari/log/[0-9a-f]{8}"),
         ("https://decide.example.org", "example.org/clinic", "example.org/clinic"),
     ],
 )
@@ -138,13 +142,37 @@ def test_the_origin_is_fixed_when_the_log_is_opened(
     monkeypatch.setenv("MENDARI_PUBLIC_URL", public)
     monkeypatch.setenv("MENDARI_LOG_ORIGIN", given)
     AuditStore(db_target).close()
-    assert origin(db_target) == said
+    fixed = origin(db_target)
+    assert re.fullmatch(said.replace(".", r"\."), fixed), fixed
     monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://moved.example.org")
     monkeypatch.setenv("MENDARI_LOG_ORIGIN", "moved.example.org/log")
     with AuditStore(db_target, migrate=True) as store:
         assert Integrator(store, KEY).turn().signed
-    assert origin(db_target) == said == trusted(db_target, KEY).origin
+    assert origin(db_target) == fixed == trusted(db_target, KEY).origin
     assert verified(db_target, KEY).leaves == 1
+
+
+def test_two_databases_opened_alike_get_two_origins(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staging made from a backup of production taken before the log, and production, each
+    migrated with the same settings: their logs never share a name."""
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://decide.example.org")
+    with AuditStore(db_target) as store:
+        chained(store, 3)
+    downgrade(db_target, "engine", to=4)
+    copy = str(tmp_path / "staging.db")
+    if db_target.startswith("postgres"):
+        copy = db_target  # its own schema: migrated here, taken back and migrated again below
+    else:
+        shutil.copyfile(db_target, copy)
+    assert main(["migrate", "--db", db_target]) == 0
+    first = origin(db_target)
+    if db_target.startswith("postgres"):
+        downgrade(db_target, "engine", to=4)
+    assert main(["migrate", "--db", copy]) == 0
+    assert first != origin(copy)
+    assert first.startswith("decide.example.org/mendari/log/")
 
 
 @pytest.mark.parametrize("given", ["with space", "a+b", "mendari.example/log", "x" * 256, "é"])
@@ -166,3 +194,52 @@ def test_an_origin_is_kept_as_it_is_written(
     monkeypatch.setenv("MENDARI_LOG_ORIGIN", "o'brien.example/a;b--%s/?")
     AuditStore(db_target).close()
     assert origin(db_target) == "o'brien.example/a;b--%s/?"
+
+
+# Past 255 bytes of UTF-8: one byte, two and four a character (the last a surrogate pair in JSON).
+TOO_LONG = [
+    "x" * 256,
+    "\N{LATIN SMALL LETTER E WITH ACUTE}" * 128,
+    "\N{MUSICAL SYMBOL G CLEF}" * 64,
+]
+
+
+@pytest.mark.parametrize("org", TOO_LONG)
+def test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated(
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    org: str,
+) -> None:
+    """Claims mode took an organization's id of any length before 0.5 (spec 5.1 holds 255 bytes):
+    the migration counts the events that name one, says how many and how long the first is, never
+    what it is, and changes nothing."""
+    with AuditStore(db_target) as store:
+        chained(store, 2)
+        with monkeypatch.context() as earlier:  # as a release before the cap chained it
+            earlier.setattr(tenancy, "fits", lambda text: True)
+            chained(store, 4, (org, "y" * 255))
+    downgrade(db_target, "engine", to=4)
+    schema, rows = catalog(db_target), contents(db_target)
+    with pytest.raises(MendariError) as refused:
+        AuditStore(db_target, migrate=True)
+    said = str(refused.value)
+    assert "2 events" in said and f"{len(org.encode())} bytes" in said, said
+    assert "docs/operations/upgrades.md" in said
+    assert org[:8] not in said
+    assert main(["migrate", "--db", db_target]) == 1
+    printed = capsys.readouterr()
+    assert "2 events" in printed.err and org[:8] not in printed.err + printed.out
+    assert mark_of(db_target, "engine") == "mendari-engine/4"
+    assert (catalog(db_target), contents(db_target)) == (schema, rows)
+
+
+def test_an_organization_of_255_bytes_is_migrated(db_target: str) -> None:
+    org = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 127 + "x"
+    with AuditStore(db_target) as store:
+        chained(store, 3, (org,))
+    downgrade(db_target, "engine", to=4)
+    assert main(["migrate", "--db", db_target]) == 0
+    with AuditStore(db_target) as store:
+        assert Integrator(store, KEY).turn() == Turn(signed=True)
+    verified(db_target, KEY)

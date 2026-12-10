@@ -207,6 +207,7 @@ OWN: tuple[str, ...] = (
     "core/log/heads.py",
     "core/log/integrator.py",
     "core/log/tiles.py",
+    "core/log/walked.py",
     "core/migration.py",
     "core/packet.py",
     "core/phi_detect.py",  # scans a version's files for what looks like PHI: texts, by line

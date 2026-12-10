@@ -652,7 +652,9 @@ def test_what_was_altered_in_a_keyless_period_is_found_before_the_first_head(
     table, column, where = UNSIGNED[what]
     with direct(target) as db:
         held = bytes(db.all(f"SELECT {column} FROM {table} WHERE {where}")[0][0])
-        db.all(f"UPDATE {table} SET {column} = ? WHERE {where}", (held[:-1] + b"\xaa",))
+        # Its last byte changed whatever it was (set to one value, it was that value once in 256).
+        altered = held[:-1] + bytes([held[-1] ^ 0xAA])
+        db.all(f"UPDATE {table} SET {column} = ? WHERE {where}", (altered,))
     said = Integrator(store, KEY).turn()
     assert (said.alert, said.signed) == ("log.untrusted", False)
     assert len(notes(target)) == 1

@@ -34,7 +34,7 @@ ADDED_TABLES = {"engine": ("monitor_days",), "registry": ()}
 # ADR-0037's idempotency keys: the tables the engine's `/4` and the registry's `/3` added.
 KEY_TABLES = {"engine": ENGINE_TABLES, "registry": REGISTRY_TABLES}
 # ADR-0039's log: the tables the engine's `/5` added, and its rows of `settings`.
-LOG_TABLES = {"engine": ("log_heads", "log_tiles", "log_leaves"), "registry": ()}
+LOG_TABLES = {"engine": ("log_heads", "log_tiles", "log_leaves", "log_walked"), "registry": ()}
 BASELINES = {"engine": ENGINE_SCHEMA, "registry": REGISTRY_SCHEMA}
 
 

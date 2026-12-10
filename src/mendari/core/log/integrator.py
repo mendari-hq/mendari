@@ -55,18 +55,20 @@ from mendari import log_format
 from mendari.core import clock, failpoints, ids
 from mendari.core.audit import LOG_ORIGIN, LOG_ROOT, AuditStore
 from mendari.core.db import SCHEMA_ROW, Insert, PostgresBackend, Read, Session, Write, _alone_keys
+from mendari.core.log import walked as checkpoint
 from mendari.core.log.heads import NEWEST_HEAD, Trusted, verifier_key
 from mendari.core.log.tiles import (
     Checked,
     Tiles,
     Walk,
     entry_hash,
+    right_edge,
     stored_tiles,
     stream_of,
     walked,
 )
 from mendari.errors import MendariError
-from mendari.log_format import NONCE_BYTES, Head, LogRefused
+from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused
 
 # What a turn may say is wrong, as an alert names it.
 ORDER = "log.order"
@@ -176,6 +178,7 @@ class _State:
     head: Head | None
     events: list[tuple[Mapping[str, Any], str, int]]  # each with its stream and the leaf before
     walk: Walk  # past these events
+    saved: int  # the size of the checkpoint stored, as this process knows it (0: none that holds)
 
 
 @dataclass(frozen=True)
@@ -198,6 +201,7 @@ class _Built:
     turn: Turn
     checked: Checked | None = None
     known: Head | None = None
+    saved: int | None = None  # the size of the checkpoint stored once this is committed
 
 
 class Integrator:
@@ -226,6 +230,8 @@ class Integrator:
         self._read_at: float | None = None
         self._known: Head | None = None  # the newest head this process saw committed
         self._checked: Checked | None = None  # the log as this process walked it
+        self._walk_key = None if key is None else checkpoint.mac_key(key)
+        self._saved = 0  # the size of the checkpoint stored, as this process knows it
         self._trust: tuple[tuple[str, str, int], Trusted] | None = None
         self._idle = False  # whether the last turn found nothing to do
 
@@ -303,6 +309,8 @@ class Integrator:
             self._checked = built.checked
         if built.known is not None:
             self._known = built.known
+        if built.saved is not None:
+            self._saved = built.saved
         return built.turn
 
     def _planned(
@@ -321,16 +329,19 @@ class Integrator:
         # The migration wrote the bridge and no tile: the first turn puts it in the tree.
         begun = size > 1 or bool(tiles) or bool(heads)
         stored = stored_tiles(db, size if begun else 0, tiles)
-        checked = self._checked
+        checked, saved = self._checked, self._saved
         if checked is not None and checked.size > size:  # leaves this process checked are gone
             raise LogRefused(log_format.ROLLED_BACK, checked.size)
+        if checked is None and begun and self._walk_key is not None:
+            checked = checkpoint.resumed(db, origin, stored, self._walk_key)
+            saved = 0 if checked is None else checked.size
         if checked is None or checked.size < size:
             checked = walked(db, origin, stored, size, checked, CHECKED_A_TURN)
             if checked.size < size:
-                return _Built([], None, Turn(more=True), checked=checked)
+                return _Built([], None, Turn(more=True), checked=checked, saved=saved)
         if begun and Tiles(size, stored.tile).root() != checked.tree.root():
             raise LogRefused(log_format.TILES, size)
-        state = self._state(origin, size, begun, checked, said, heads, stored, events)
+        state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
         return self._built(state, self._signing(state, heartbeat, introduce))
 
     # -- what was read, checked ----------------------------------------------------------------
@@ -345,6 +356,7 @@ class Integrator:
         heads: Rows,
         stored: Tiles,
         events: Rows,
+        saved: int,
     ) -> _State:
         """What was read, checked against the log as this process walked it: `LogRefused` where
         the database is not to be trusted, `_Late` where the events do not follow the last leaf."""
@@ -372,6 +384,7 @@ class Integrator:
             head=head,
             events=placed,
             walk=walk,
+            saved=saved,
         )
 
     def _trusted(
@@ -494,6 +507,13 @@ class Integrator:
             if not state.rooted:
                 first = log_format.key_text(trusted.root.keys[0])
                 writes.append(Insert("settings", ("name", "value"), ((LOG_ROOT, first),)))
+        saved = state.saved
+        # With a head, once the walk is a turn past the one stored: a process that starts walks no
+        # more than about that many leaves.
+        key = self._walk_key
+        if head is not None and key is not None and checked.size - saved >= CHECKED_A_TURN:
+            writes.append(checkpoint.written(state.origin, checked, key))
+            saved = checked.size
         turn = Turn(
             leaves=len(rows),
             signed=head is not None,
@@ -503,21 +523,17 @@ class Integrator:
             more=len(state.events) == MAX_EVENTS,
         )
         if not writes:
-            return _Built([], None, turn, checked=state.checked, known=state.head)
+            return _Built([], None, turn, state.checked, state.head, state.saved)
         if failpoints.ENABLED:
             failpoints.hit("log.integrate.write", nonces=[row.get("nonce") for row in rows])
-        return _Built(writes, head, turn, checked=checked, known=head or state.head)
+        return _Built(writes, head, turn, checked, head or state.head, saved)
 
 
 def _edge_tiles(tree: Tiles) -> dict[tuple[int, int], bytes]:
     """The partial tiles of a tree's right edge, by level and number: what a log not begun writes
     of the leaves it walked."""
-    edge = {}
-    level = 0
-    while tree.size >> 8 * level:
-        number = tree.size >> 8 * (level + 1)
-        tile = tree.tile(level, number)
-        if tile:
-            edge[level, number] = tile
-        level += 1
-    return edge
+    return {
+        (level, tree.size >> TILE_HEIGHT * (level + 1)): tile
+        for level, tile in enumerate(right_edge(tree))
+        if tile
+    }

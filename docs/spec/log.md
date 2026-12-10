@@ -306,7 +306,8 @@ and, for the registry only, one more line:
   NOT start with `mendari.` (so a head's text and an introduction's, §7.4, never parse as each
   other); longer is `too_large`, whatever it holds, and any other form, the empty one too,
   `malformed`. A deployment's
-  is fixed when its log is opened (`<host>/mendari/log` by default, kept in `settings` as
+  is fixed when its log is opened (`<host>/mendari/log/<8 random lowercase hex digits>` by
+  default, so that two deployments' logs never share a name, kept in `settings` as
   `log.origin`); a registry's is `<host>/mendari/registry-log`. It never changes for the life of
   the log, whatever the host becomes.
 - `size`: decimal, no leading zero, at least 1.

@@ -2577,6 +2577,29 @@
      0
     ]
    ],
+   "log_walked": [
+    [
+     "one",
+     "INTEGER",
+     false,
+     null,
+     1
+    ],
+    [
+     "walk",
+     "BLOB",
+     true,
+     null,
+     0
+    ],
+    [
+     "mac",
+     "BLOB",
+     true,
+     null,
+     0
+    ]
+   ],
    "memberships": [
     [
      "id",

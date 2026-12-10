@@ -788,15 +788,22 @@ def _log_seed(name: str) -> bytes | None:
 
 def log_origin() -> str:
     """The name a log opened now is given for its life (docs/spec/log.md section 7.1):
-    $MENDARI_LOG_ORIGIN, else `<host>/mendari/log` of $MENDARI_PUBLIC_URL, else of `localhost`.
-    No origin starts with `mendari.` (the specification keeps it for other texts), as a host often
-    does: that host's is `log.<host>/mendari/log`, a name under its own.
+    $MENDARI_LOG_ORIGIN, else `<host>/mendari/log/<8 hex digits>` of $MENDARI_PUBLIC_URL, else of
+    `localhost`. The digits are drawn here, at random, so that two databases opened with the same
+    settings (a staging made from a backup of production before its log was opened, and
+    production) never share a name, nor so a head or a receipt that verifies in both. No origin
+    starts with `mendari.` (the specification keeps it for other texts), as a host often does: that
+    host's is `log.<host>/mendari/log/...`, a name under its own.
     Read when a database's log is opened, with its schema, and never after."""
+    from mendari.core import ids
+
     given = os.environ.get(LOG_ORIGIN, "").strip()
     if not given:
         address = urlsplit(os.environ.get("MENDARI_PUBLIC_URL", "").strip())
         host = address.netloc.rpartition("@")[2].lower() or LOCAL_HOST
-        given = f"{'log.' if host.startswith('mendari.') else ''}{host}/mendari/log"
+        given = (
+            f"{'log.' if host.startswith('mendari.') else ''}{host}/mendari/log/{ids.token_hex(4)}"
+        )
     try:
         return log_format.read_head(
             log_format.head_text(log_format.Head(given, 1, bytes(32), 0)), log_format.ENGINE_LOG

@@ -580,8 +580,10 @@ def test_a_migrated_store_has_the_schema_a_new_one_has(
     assert contents(db_target).keys() == contents(fresh).keys()
 
 
-# A statement a migration may run: columns added to one table, nothing else.
+# A statement a migration may run: columns added to one table, or a read (the engine's `/4` to `/5`
+# reads what the log could not hold, `_refuse_unleafable`), nothing else.
 ADDS_COLUMNS = re.compile(r"ALTER TABLE \w+ ADD COLUMN [^;,]+(?:, ADD COLUMN [^;,]+)*")
+READS = re.compile(r"SELECT [^;]+")
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
@@ -589,7 +591,8 @@ def test_a_migration_only_adds_columns(backend: str) -> None:
     """A Postgres open reads the catalog once, in its opening, before any migration, and makes
     what the schema names and that read did not find (`_missing`, core/db.py): that read holds
     after the migration only because a migration drops, renames and makes no table or index.
-    Each store's migration, from every older mark, runs only `ALTER TABLE ... ADD COLUMN`."""
+    Each store's migration, from every older mark, runs only `ALTER TABLE ... ADD COLUMN`, and
+    reads."""
 
     class Recorded:
         kind = backend
@@ -611,7 +614,7 @@ def test_a_migration_only_adds_columns(backend: str) -> None:
             migration(recorded, found)  # type: ignore[arg-type]
             assert recorded.ran or found > 1, (kind, found)
             for sql in recorded.ran:
-                assert ADDS_COLUMNS.fullmatch(sql), (kind, found, sql)
+                assert ADDS_COLUMNS.fullmatch(sql) or READS.fullmatch(sql), (kind, found, sql)
 
 
 @pytest.mark.parametrize("kind", KINDS)

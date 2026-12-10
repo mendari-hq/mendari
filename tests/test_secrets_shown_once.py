@@ -85,6 +85,8 @@ MADE: dict[tuple[str, str], str] = {
     ("core/audit/_notes.py", "_made_note"): "a note's salt",
     ("core/written.py", "record_grades"): "a salt",
     ("core/log/integrator.py", "_built"): "a nonce",
+    # the 8 hex digits of a log's default origin (ADR-0039, point 12): a name, no secret
+    ("settings.py", "log_origin"): "an id",
     ("core/phi.py", "seal_with"): "a nonce",
     ("core/session_seal.py", "seal"): "a nonce",
     ("hub/site_signing.py", "sign"): "a signed record's nonce",

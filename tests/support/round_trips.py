@@ -59,7 +59,8 @@ and counts its shapes (`shapes`). The rows its opening returned are kept apart
 (`opening_rows`): they too come back after the lock is granted. These are rows returned, not
 data read: the opening returns its stamps row even when its read finds nothing, and a
 `commit_with` returns its count. A store's open that made or changed its schema is told apart
-from one that only read it (`schema`): its key ends with `[open: schema]`, not `[open]`.
+from one that only read it (`schema`): its key ends with `[open: schema]`, not `[open]`. A
+statement a store's migration sends makes it one too, even a read before a refusal.
 
 Times are `time.perf_counter()` readings taken in this process: `queued_s` is the wait for a
 connection of the pool, `lock_wait_s` the round trip that took the lock, `held_s` from that
@@ -548,6 +549,8 @@ class RoundTrips:
         statement = Statement(shape(sql), count, size, under_lock, writes=written(sql))
         if under_lock:
             session.ran(statement)
+            if _migrating():  # a migration's read changes nothing, and is still the migration's
+                session.schema = True
         with self._guard:
             self._cursors[cursor] = (session, statement)
 
@@ -567,6 +570,22 @@ class RoundTrips:
 def _ends(statement: str) -> bool:
     """Whether a statement ends its transaction: `COMMIT` or `ROLLBACK`."""
     return statement.strip().rstrip(";").strip().upper() in ("COMMIT", "ROLLBACK")
+
+
+# The stores' migrations (`_open_schema`'s `migration`): a statement one sends belongs to an open
+# that migrates its schema, `[open: schema]`, whatever its shape, even where it refuses before any
+# DDL (the engine's read, from `/4`, of what the log could not hold).
+_MIGRATIONS = {("mendari.core.audit._schema", "_migrate"), ("mendari.hub.registry", "_migrate")}
+
+
+def _migrating() -> bool:
+    """Whether the statement being sent comes from a store's migration."""
+    frame: FrameType | None = sys._getframe(2)
+    while frame is not None:
+        if (frame.f_globals.get("__name__", ""), frame.f_code.co_name) in _MIGRATIONS:
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _site() -> str:
