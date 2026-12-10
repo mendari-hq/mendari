@@ -254,6 +254,17 @@ the restored chain (`reason: statement`): record the restore point (the backup's
 restored head) and those statements' dates in the incident, and tell whoever keeps copies. Tell
 the organizations affected.
 
+**The log over the audit trail** ([ADR-0039](../decisions/ADR-0039-the-log.md)) goes back with the
+chain. Its heads signed after the backup were for events the restored chain no longer holds: a
+head the log signs from the restored database at a size one of them had is a second, different
+head of the same log, and whoever holds the first can show both. So when the backup is older
+than the newest head anyone may hold (a receipt, an export, a witness), restore the deployment
+**without `MENDARI_LOG_KEY`** (and `MENDARI_LOG_NEXT_KEY`): the log keeps making leaves and signs
+none. Record the restored size and the newest head published before in the incident. Signing
+again means a log of a new name with a new key (a database made anew, with another
+`MENDARI_LOG_ORIGIN`, as in [Starting over](#starting-over)); there is no command yet that opens
+a new log on a restored database.
+
 Backups of a deployment in PHI mode `encrypt` hold its sealed inputs and notes (reviewers'
 notes, actions' arguments and the texts agents wrote that were held for review): keep them as
 protected as the database, delete them with its retention, and keep the PHI keys they were

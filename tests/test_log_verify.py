@@ -31,6 +31,7 @@ ALTERED: dict[str, str] = {
     "itself gone": "DELETE FROM log_leaves WHERE leaf = 280",
     "its tile's hash": "UPDATE log_tiles SET hashes = ? WHERE level = 0 AND idx = 1",
     "its tile's width": "UPDATE log_tiles SET width = 3 WHERE level = 0 AND idx = 1",
+    "its tile cut short": "UPDATE log_tiles SET hashes = ?3 WHERE level = 0 AND idx = 1",
     "its tile gone": "DELETE FROM log_tiles WHERE level = 0 AND idx = 1",
     "a node above it": "UPDATE log_tiles SET hashes = ? WHERE level = 1 AND idx = 0",
     "the bridge": "UPDATE log_leaves SET seq = seq + 100000 WHERE leaf = 0",
@@ -38,6 +39,19 @@ ALTERED: dict[str, str] = {
     "the origin": "UPDATE settings SET value = 'example.org/log' WHERE name = 'log.origin'",
     "the origin gone": "DELETE FROM settings WHERE name = 'log.origin'",
     "a key leaf": "UPDATE log_leaves SET introduction = 'x' WHERE seq IS NULL",
+    # Columns no field of the entry reads: a value there would be read by nothing that checks it,
+    # and a key's leaf given an organization would be the walk the next leaf of it is put after.
+    "a key leaf's organization": "UPDATE log_leaves SET org = 'org-a' WHERE seq IS NULL",
+    "a key leaf's walk": "UPDATE log_leaves SET org_prev = 1 WHERE seq IS NULL",
+    "the bridge's organization": "UPDATE log_leaves SET org = 'org-a' WHERE leaf = 0",
+    "the bridge's walk": "UPDATE log_leaves SET org_prev = 0 WHERE leaf = 0",
+    "the bridge's introduction": "UPDATE log_leaves SET introduction = 'x' WHERE leaf = 0",
+    # The heads, held to the first key, the keys the log introduced and the tiles.
+    "the head gone": "DELETE FROM log_heads",
+    "the head's note": "UPDATE log_heads SET note = replace(note, 'time ', 'time 1')",
+    "the head's time": "UPDATE log_heads SET time = time + 1",
+    "the first key": "UPDATE settings SET value = 'x' WHERE name = 'log.root'",
+    "the first key gone": "DELETE FROM settings WHERE name = 'log.root'",
 }
 
 
@@ -72,8 +86,8 @@ def test_a_leaf_that_is_not_its_events_fails_with_reason_log(
             held = bytes(db.all(f"SELECT {column} FROM {table} WHERE {where}")[0][0])
             at = 32 * (280 - 256) if table == "log_tiles" and "level = 0" in sql else 0
             changed = held[:at] + bytes([held[at] ^ 1]) + held[at + 1 :]
-            params = (held[:3] if "?2" in sql else changed,)
-        db.all(sql.replace("?2", "?"), params)
+            params = (held[:3] if "?2" in sql else held[:-1] if "?3" in sql else changed,)
+        db.all(sql.replace("?2", "?").replace("?3", "?"), params)
     said = store.verify()
     assert (said["ok"], said["reason"], said["events"]) == (False, "log", len(events(db_target)))
 
@@ -147,3 +161,26 @@ def test_from_a_checkpoint_the_log_is_checked_from_there(store: AuditStore, db_t
     with direct(db_target) as db:
         db.all("UPDATE log_leaves SET org = 'org-z' WHERE leaf = 305")
     assert store.verify(since_checkpoint=True)["reason"] == "log"
+
+
+@pytest.mark.parametrize(
+    "altered",
+    [
+        "UPDATE log_leaves SET seq = 99 WHERE leaf = 0",
+        "UPDATE log_leaves SET org = 'org-a' WHERE leaf = 0",
+        "UPDATE log_leaves SET org_prev = 0 WHERE leaf = 0",
+        "INSERT INTO log_heads (size, time, root, note) VALUES (1, 1, ?, 'x')",
+        "INSERT INTO settings (name, value) VALUES ('log.root', 'x')",
+    ],
+)
+def test_a_log_no_turn_has_begun_holds_its_bridge_alone(
+    store: AuditStore, db_target: str, altered: str
+) -> None:
+    """Opened by the migration: a bridge of its form, no head and no first key."""
+    chained(store, 3)
+    assert store.verify()["ok"] is True
+    with direct(db_target) as db:
+        if "log_heads" in altered:
+            db.all("INSERT INTO settings (name, value) VALUES ('log.root', 'x')")
+        db.all(altered, (bytes(32),) if "?" in altered else ())
+    assert store.verify()["reason"] == "log"

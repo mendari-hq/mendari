@@ -727,7 +727,8 @@ class Simulation:
         `CUT_WAIT_S`), as a network that drops the answer would: its record looks the write up
         and is answered from what the database kept."""
         op = hand.op
-        if op is None or hand.quiet or not hand.locked:
+        # The integrator writes outside the chain's lock (ADR-0039): its write is cut all the same.
+        if op is None or hand.quiet or not (hand.locked or op.kind == "integrate"):
             return
         op.reached["db.commit.sent"] += 1
         if op.told != ("cut", "db.commit.sent", op.reached["db.commit.sent"]):
@@ -851,7 +852,8 @@ class Simulation:
             **about,
         )
         rates = [("crash", plan.crash), ("busy", plan.busy), ("fail", plan.fail)]
-        if plan.cut and kind in ("decide", "decide_after"):  # a decision's record is cut
+        # A decision's record is cut, and a turn of the integrator's write (Postgres only).
+        if plan.cut and kind in ("decide", "decide_after", "integrate"):
             rates.append(("cut", plan.cut))
         for how, rate in rates:
             if op.told is None and kind != "wait" and draw.randrange(1000) < rate:

@@ -2124,6 +2124,10 @@ class Read:
     # for a sweep of rows any caller may take (the uploads left a day): never a wait, and
     # never a refusal for a row someone else is working on.
     skip: bool = False
+    # `share`: a locked read that takes its rows in share mode (`FOR SHARE`): readers that each
+    # take them never wait for one another, and a write of one waits for all of them (the
+    # store's mark, which a migration raises: `core/log/integrator.py`).
+    share: bool = False
 
     def __post_init__(self) -> None:
         text = " ".join(self.sql.split()).upper()
@@ -2131,6 +2135,10 @@ class Read:
             raise ValueError("an opening read is one SELECT")
         if " FOR UPDATE" in text or " FOR SHARE" in text or " FOR NO KEY" in text:
             raise ValueError("an opening read locks its rows with `lock`, not in its text")
+        if (self.skip or self.share) and not self.lock:
+            raise ValueError("a read that skips or shares its rows locks them")
+        if self.skip and self.share:
+            raise ValueError("a read shares its rows or passes over held ones, not both")
 
     def statement(self, kind: str, *, nowait: bool = True) -> str:
         """Its text on a database of `kind`: a read that locks its rows on Postgres takes them
@@ -2138,6 +2146,8 @@ class Read:
         transaction's `lock_timeout`, outside it)."""
         if not (self.lock and kind == "postgres"):
             return self.sql
+        if self.share:
+            return f"{self.sql} FOR SHARE NOWAIT" if nowait else f"{self.sql} FOR SHARE"
         if self.skip:
             return f"{self.sql} FOR UPDATE SKIP LOCKED"
         return f"{self.sql} FOR UPDATE NOWAIT" if nowait else f"{self.sql} FOR UPDATE"
@@ -2649,9 +2659,15 @@ class Backend(ABC):
             f"AND NOT EXISTS (SELECT 1 FROM {self.baseline.anchor} WHERE 1 = 0)",
             timeout_s,
         )
+        self.judge_mark(str(rows[0]["value"]) if rows else "")
+
+    def judge_mark(self, marked: str) -> None:
+        """Raise the refusal this process is under, given the store's mark as a read found it
+        (`check_mark`; the log's integrator, which writes outside the chain, reads it with what it
+        writes over, `core/log/integrator.py`): one it was already under, or that of a mark of
+        another version than this release's."""
         if self.refusal is not None:
             raise self.refusal
-        marked = str(rows[0]["value"]) if rows else ""
         if marked == self.baseline.mark:
             return
         name, _, version = marked.partition("/")

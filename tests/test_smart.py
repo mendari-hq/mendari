@@ -558,6 +558,7 @@ def test_the_store_keeps_launches_single_use_and_expires_them(store: AuditStore)
 
 TENANTS = "https://ehrs.example.org"  # one host, two tenants, two organizations
 TENANT_A = f"{TENANTS}/tenant-a/fhir"
+CJK = "\N{CJK UNIFIED IDEOGRAPH-75C5}"  # 3 bytes of UTF-8
 TENANT_B = f"{TENANTS}/tenant-b/fhir"
 REGISTERED = f"{TENANT_A}=clinic-a:decide,{TENANT_B}=clinic-b:decide"
 DECIDE_BODY = {"agent_id": CHART, "focus": f"Patient/{PATIENT}"}
@@ -1048,6 +1049,8 @@ def test_a_registration_is_keyed_on_the_normalized_base(monkeypatch: pytest.Monk
         ("http://[=clinic-a:view", "must look like"),  # not even a URL
         (f"{TENANT_A}=clinic-a:view,{TENANT_A}/=clinic-b:view", "registered twice"),
         ("https://other.example.org/fhir=clinic-a:view", "not on MENDARI_FHIR_ALLOWED_SERVERS"),
+        # 100 characters, 300 bytes: no leaf of the log could name it (ADR-0039, point 1).
+        (f"{TENANT_A}={CJK * 100}:view", "must look like"),
     ],
 )
 def test_a_malformed_or_unlisted_registration_fails_at_startup(

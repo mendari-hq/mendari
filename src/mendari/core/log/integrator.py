@@ -4,27 +4,39 @@ leaves, in order and each once, grows the tiles over them, and signs a head over
 the chain's lock. No decision waits for it, and it waits for none.
 
 **A turn** (`Integrator.turn`) reads at most `MAX_EVENTS` events past the last leaf, with the last
-leaf, the last head and the right edge of the tree; checks them; builds and signs in memory; and
-writes leaves, tiles and head together with its `COMMIT`, or nothing.
+leaf, the last head, the right edge of the tree and the store's mark; checks them; builds and signs
+in memory; and writes leaves, tiles and head together with its `COMMIT`, or nothing.
 
 - **On Postgres** it is one transaction of the unchained pool, whose opening tries a lock of the
-  log's own and waits for nothing: an integrator that does not get it does nothing this turn.
+  log's own and waits for nothing: an integrator that does not get it reads nothing more and does
+  nothing this turn (each read past the lock is conditioned on it).
 - **On SQLite**, where a write holds the one lock every chained write takes, it reads in a snapshot,
-  builds and signs in no transaction, and then writes in a short one that first finds the last leaf
-  and the last head as they were read, else starts again. The head is in it for a heartbeat, which
-  adds no leaf: a batch that read the head before one would sign an earlier time after it.
+  builds and signs in no transaction, and then writes in a short one that first finds the mark, the
+  last leaf and the last head as they were read, else starts again. The head is in it for a
+  heartbeat, which adds no leaf: a batch that read the head before one would sign an earlier time
+  after it.
+
+**The mark is read with what is written** (ADR-0028): the chain's fence is on its own table, and the
+log is written outside it. On Postgres the opening reads the mark `FOR SHARE`, so a migration's
+raise of it waits for the turn and a turn after it finds it; on SQLite the write's guard reads it.
+A mark not this release's is `WriterFenced` (or `NotMigrated`), and nothing is written.
 
 **An event is a leaf only where it follows the one before** (`Walk`): an event not visible yet
 leaves one after it that does not link. Nothing is then written, not even what came before the hole;
-the turn reads again a few times, and then says so (`log.order`).
+the turn reads again a few times, and then says so (`log.order`). An event that links but is not one
+the engine chains (its hash not its own, a time earlier than the one before it, an organization no
+leaf can hold) is no question of time: `log.untrusted`, at once, with its leaf's index.
 
 **Nothing is signed over what was not checked** (`log.untrusted`): whoever can write the database
-and holds no key could alter it and have an honest signer sign their history. So the last head must
-verify by the key in force, the tiles must give its root, the last leaf must be its event's and in
-the tree, and the tree must extend the newest head known outside the database: the last one this
-integrator read or wrote there, and the export's (`exported`). Leaves past the last head, made with
-no key or while the clock held, are made again from their events and held to the tiles before the
-first head that covers them.
+and holds no key could alter it and have an honest signer sign their history. So the integrator
+walks the whole log from its leaf 0 once (`tiles.walked`: each leaf made again from its event, held
+to the one before it and to the stored tiles), at most `CHECKED_A_TURN` leaves a turn, before it
+makes any leaf, and keeps what it walked in memory (`tiles.Checked`): the last event, the last leaf
+of each stream, the keys' leaves and the tree's right edge. Each turn after that it walks only the
+leaves another integrator added, and builds every new leaf, tile and root from that memory, never
+from a row's word. The last head must verify by the key in force, the tiles must give its root and
+the root the memory holds, and the tree must extend the newest head known outside the database: the
+last one this integrator read or wrote there, and the export's (`exported`).
 
 **A head's time** is the latest of this clock, its newest event's and the last head's. One more than
 five minutes past this clock would be refused by every client, so it is not signed (`log.clock`):
@@ -42,17 +54,16 @@ from typing import Any
 from mendari import log_format
 from mendari.core import clock, failpoints, ids
 from mendari.core.audit import LOG_ORIGIN, LOG_ROOT, AuditStore
-from mendari.core.db import Insert, PostgresBackend, Read, Session, Write, _alone_keys
+from mendari.core.db import SCHEMA_ROW, Insert, PostgresBackend, Read, Session, Write, _alone_keys
 from mendari.core.log.heads import NEWEST_HEAD, Trusted, verifier_key
 from mendari.core.log.tiles import (
-    LEAVES,
+    Checked,
     Tiles,
     Walk,
-    check_leaves,
     entry_hash,
     stored_tiles,
     stream_of,
-    streams_before,
+    walked,
 )
 from mendari.errors import MendariError
 from mendari.log_format import NONCE_BYTES, Head, LogRefused
@@ -63,44 +74,74 @@ UNTRUSTED = "log.untrusted"
 CLOCK = "log.clock"
 
 MAX_EVENTS = 4_096  # in one turn: what its write holds SQLite's lock for
+# Leaves of the log walked in one turn, at most, before the integrator makes any (about 20 µs a
+# leaf: a million leaves are walked in some 16 turns, about 21 s on Postgres at a load of 10).
+CHECKED_A_TURN = 65_536
 # How often a turn reads again, and what it waits between two reads, for an event not visible yet or
 # after a race it lost.
 TRIES = 5
 PAUSE_S = 0.05
 EXPORT_READ_S = 60.0  # how long the export's head is kept before it is read again
 
-# What a turn reads first. The tiles are the right edge of the stored tree and of the last head's:
-# in each level the partial tile a root of that size is made of.
-_READS = (
-    Read("SELECT name, value FROM settings WHERE name IN (?, ?)", (LOG_ORIGIN, LOG_ROOT)),
-    Read("SELECT MAX(leaf) AS leaf FROM log_leaves"),
-    Read(LEAVES + "WHERE l.seq = (SELECT MAX(seq) FROM log_leaves)"),
-    Read("SELECT leaf, introduction FROM log_leaves WHERE seq IS NULL ORDER BY leaf"),
-    Read(NEWEST_HEAD),
-    Read(
-        "WITH levels(level) AS (VALUES (0), (1), (2), (3), (4), (5), (6)), "
-        "sizes(size) AS (SELECT MAX(leaf) + 1 FROM log_leaves "
-        "UNION SELECT MAX(size) FROM log_heads) "
-        "SELECT t.level, t.idx, t.width, t.hashes FROM levels CROSS JOIN sizes JOIN log_tiles t "
-        "ON t.level = levels.level AND t.idx = sizes.size >> (8 * (levels.level + 1))"
-    ),
-    Read(
-        "SELECT seq, decision_id, event, payload, created_at, prev_hash, hash FROM audit_events "
-        "WHERE seq > (SELECT MAX(seq) FROM log_leaves) ORDER BY seq LIMIT ?",
-        (MAX_EVENTS,),
-    ),
+# Set in the opening on Postgres to whether this transaction holds the log's lock: every read after
+# it is conditioned on it, so an integrator that lost the lock reads no event, tile or head.
+_HELD = "current_setting('mendari.log_turn') = 'on'"
+_LOCK = (
+    "SELECT set_config('mendari.log_turn', CASE WHEN pg_try_advisory_xact_lock(?::int, ?::int) "
+    "THEN 'on' ELSE 'off' END, true) AS held"
 )
-# What a write on SQLite finds as it was read, or drops.
-_GUARD = (Read("SELECT MAX(leaf) AS leaf FROM log_leaves"), Read(NEWEST_HEAD))
-_LOCK = "SELECT pg_try_advisory_xact_lock(?::int, ?::int) AS held"
+
+
+def _reads(held: str) -> tuple[Read, ...]:
+    """What a turn reads first, each read only where `held` (the log's lock, on Postgres). The tiles
+    are the right edge of the stored tree and of the last head's: in each level the partial tile a
+    root of that size is made of."""
+    return (
+        Read(
+            f"SELECT name, value FROM settings WHERE name IN (?, ?, ?) AND {held} ORDER BY name",
+            (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT),
+            lock=True,
+            share=True,  # a migration raises the mark only once the turn is over
+        ),
+        Read(f"SELECT MAX(leaf) AS leaf FROM log_leaves WHERE {held}"),
+        Read(NEWEST_HEAD.replace("FROM log_heads", f"FROM log_heads WHERE {held}")),
+        Read(
+            "WITH levels(level) AS (VALUES (0), (1), (2), (3), (4), (5), (6)), "
+            "sizes(size) AS (SELECT MAX(leaf) + 1 FROM log_leaves "
+            "UNION SELECT MAX(size) FROM log_heads) "
+            "SELECT t.level, t.idx, t.width, t.hashes FROM levels CROSS JOIN sizes "
+            "JOIN log_tiles t ON t.level = levels.level "
+            f"AND t.idx = sizes.size >> (8 * (levels.level + 1)) WHERE {held}"
+        ),
+        Read(
+            "SELECT seq, decision_id, event, payload, created_at, prev_hash, hash "
+            "FROM audit_events WHERE seq > (SELECT MAX(seq) FROM log_leaves) "
+            f"AND {held} ORDER BY seq LIMIT ?",
+            (MAX_EVENTS,),
+        ),
+    )
+
+
+_POSTGRES_READS = _reads(_HELD)
+_SQLITE_READS = _reads("1 = 1")
+# What a write on SQLite finds as it was read (the mark, the last leaf, the last head), or drops.
+_GUARD = _SQLITE_READS[:3]
+# Whether a turn after an idle one has anything to do, read with no transaction of the log's: the
+# chain's last event, the last event leaf's, the last leaf, the last head's size.
+_RESTING = (
+    "SELECT (SELECT COALESCE(MAX(seq), 0) FROM audit_events) AS chained, "
+    "(SELECT MAX(seq) FROM log_leaves) AS leafed, (SELECT MAX(leaf) FROM log_leaves) AS leaf, "
+    "(SELECT MAX(size) FROM log_heads) AS signed"
+)
 
 
 @dataclass(frozen=True)
 class Turn:
     """What one turn did: the leaves it made (a key's among them), whether it signed a head and
     whether it introduced the next key; what is wrong, as an alert names it, and why, in the
-    specification's words; whether more events may wait than one turn takes; and whether it ran at
-    all (another integrator was at it)."""
+    specification's words; whether more waits than one turn does (events past `MAX_EVENTS`, or
+    leaves still to walk past `CHECKED_A_TURN`); and whether it ran at all (another integrator was
+    at it)."""
 
     leaves: int = 0
     signed: bool = False
@@ -128,13 +169,13 @@ class _State:
 
     origin: str
     size: int  # its leaves, the bridge among them
-    tiles: Tiles  # over all of them, or over none before its first turn
-    unplaced: list[bytes]  # the bridge's hash before that turn, when no tile holds it
+    begun: bool  # whether the tiles hold any of them: before its first turn the log has none
+    checked: Checked  # the whole log, walked
     trusted: Trusted | None  # None: no head was ever signed, and there is no key
     rooted: bool  # whether the first key is written down, as it is with the first head
     head: Head | None
     events: list[tuple[Mapping[str, Any], str, int]]  # each with its stream and the leaf before
-    newest: int | None  # the time of the newest event leaf, these events among them
+    walk: Walk  # past these events
 
 
 @dataclass(frozen=True)
@@ -148,11 +189,15 @@ class _Signing:
 
 @dataclass(frozen=True)
 class _Built:
-    """What a turn writes, the head in it, and what the turn says once it is committed."""
+    """What a turn writes, the head in it, what the turn says once it is committed, and what the
+    integrator holds then: the log walked to its end, and the newest head it knows committed (None:
+    what it knew stands)."""
 
     writes: list[Write]
     head: Head | None
     turn: Turn
+    checked: Checked | None = None
+    known: Head | None = None
 
 
 class Integrator:
@@ -162,7 +207,8 @@ class Integrator:
     `key` and `next_key` are Ed25519 seeds (`settings.log_settings`): without one the tree is built
     and nothing is signed. `exported` reads the newest head published outside the database, None
     where none was: asked on the first turn and once a minute. What it raises ends the turn, which
-    signed nothing, and the next turn asks again."""
+    signed nothing, and the next turn asks again; so does `WriterFenced` (or `NotMigrated`) where
+    the store's mark is not this release's."""
 
     def __init__(
         self,
@@ -179,6 +225,9 @@ class Integrator:
         self._published: str | None = None
         self._read_at: float | None = None
         self._known: Head | None = None  # the newest head this process saw committed
+        self._checked: Checked | None = None  # the log as this process walked it
+        self._trust: tuple[tuple[str, str, int], Trusted] | None = None
+        self._idle = False  # whether the last turn found nothing to do
 
     def turn(self, *, heartbeat: bool = False, introduce: bool = False) -> Turn:
         """One turn. `heartbeat`: a head even where there is no new leaf, if its time is later than
@@ -195,13 +244,18 @@ class Integrator:
             if attempt:
                 clock.sleep(PAUSE_S)
             try:
-                return self._tried(heartbeat, introduce)
+                said = self._tried(heartbeat, introduce)
             except _Lost:
                 ended = Turn(ran=False)
             except _Late as late:
                 ended = Turn(alert=ORDER, why=str(late))
             except LogRefused as refused:
-                return Turn(alert=UNTRUSTED, why=str(refused))
+                ended = Turn(alert=UNTRUSTED, why=str(refused))
+                break
+            else:
+                self._idle = said == Turn()
+                return said
+        self._idle = False
         return ended
 
     def _read_export(self) -> None:
@@ -210,88 +264,134 @@ class Integrator:
             self._published = self._exported()
             self._read_at = now
 
+    def _resting(self, heartbeat: bool, introduce: bool) -> bool:
+        """Whether there is nothing to do, read after a turn that found nothing, with no
+        transaction of the log's: on Postgres an idle turn then takes no transaction id."""
+        if heartbeat or introduce or not self._idle or self._checked is None:
+            return False
+        with self._db.session(exclusive=False) as db:
+            row = db.one(_RESTING)
+        if row is None or row["leaf"] is None or row["chained"] != row["leafed"]:
+            return False
+        signed = self._key is None or row["signed"] == self._checked.size
+        return bool(row["leaf"] + 1 == self._checked.size and signed)
+
     def _tried(self, heartbeat: bool, introduce: bool) -> Turn:
         backend = self._db
         if backend.refusal is not None:  # an older schema has no log to read
             raise backend.refusal
+        if self._resting(heartbeat, introduce):
+            return Turn()
         if isinstance(backend, PostgresBackend):
             lock = Read(_LOCK, _alone_keys(backend.lock_key, "log"))
-            with backend.unchained((lock, *_READS)) as db:
-                if not db.found[0][0]["held"]:
+            with backend.unchained((lock, *_POSTGRES_READS)) as db:
+                if db.found[0][0]["held"] != "on":
                     return Turn(ran=False)
-                state = self._state(db, db.found[1:])
-                signing = self._signing(db, state, heartbeat, introduce)
-                built = self._built(state, signing)
+                built = self._planned(db, db.found[1:], heartbeat, introduce)
                 if built.writes:
                     db.commit_with(built.writes, "")
         else:
             with backend.snapshot() as db:
-                found = [db.all(read.sql, read.params) for read in _READS]
-                state = self._state(db, found)
-                signing = self._signing(db, state, heartbeat, introduce)
-            built = self._built(state, signing)
+                found = [db.all(read.sql, read.params) for read in _SQLITE_READS]
+                built = self._planned(db, found, heartbeat, introduce)
             if built.writes:
                 with backend.unchained(_GUARD) as db:
-                    if db.found != [found[1], found[4]]:
+                    if db.found != found[:3]:
                         raise _Lost
                     db.commit_with(built.writes, "")
-        self._known = built.head or state.head
+        if built.checked is not None:
+            self._checked = built.checked
+        if built.known is not None:
+            self._known = built.known
         return built.turn
 
-    # -- what was read, checked ----------------------------------------------------------------
-
-    def _state(self, db: Session, found: Sequence[Rows]) -> _State:
-        """What `_READS` found, checked: `LogRefused` where the database is not to be trusted,
-        `_Late` where the events do not follow the last leaf."""
+    def _planned(
+        self, db: Session, found: Sequence[Rows], heartbeat: bool, introduce: bool
+    ) -> _Built:
+        """What this turn does, from what it read: walks what it has not walked of the log yet, and
+        where that is all of it, what it writes."""
         if failpoints.ENABLED:
             failpoints.hit("log.integrate.read")
-        settings, newest, lasts, keys, heads, tiles, events = found
+        settings, newest, heads, tiles, events = found
         said = {row["name"]: str(row["value"]) for row in settings}
-        if LOG_ORIGIN not in said or not lasts:
+        self._db.judge_mark(said.get(SCHEMA_ROW, ""))
+        if LOG_ORIGIN not in said or not newest or not isinstance(newest[0]["leaf"], int):
             raise LogRefused(log_format.BRIDGE)
-        origin, last, size = said[LOG_ORIGIN], lasts[0], newest[0]["leaf"] + 1
-        hashed = entry_hash(origin, last)
+        origin, size = said[LOG_ORIGIN], newest[0]["leaf"] + 1
         # The migration wrote the bridge and no tile: the first turn puts it in the tree.
         begun = size > 1 or bool(tiles) or bool(heads)
         stored = stored_tiles(db, size if begun else 0, tiles)
-        if begun:
-            proof = log_format.inclusion_proof(stored.levels, last["leaf"], size)
-            log_format.verify_inclusion(last["leaf"], size, hashed, proof, stored.root())
-        trusted = self._trusted(origin, said.get(LOG_ROOT), keys)
-        head = self._checked_head(trusted, heads, stored)
+        checked = self._checked
+        if checked is not None and checked.size > size:  # leaves this process checked are gone
+            raise LogRefused(log_format.ROLLED_BACK, checked.size)
+        if checked is None or checked.size < size:
+            checked = walked(db, origin, stored, size, checked, CHECKED_A_TURN)
+            if checked.size < size:
+                return _Built([], None, Turn(more=True), checked=checked)
+        if begun and Tiles(size, stored.tile).root() != checked.tree.root():
+            raise LogRefused(log_format.TILES, size)
+        state = self._state(origin, size, begun, checked, said, heads, stored, events)
+        return self._built(state, self._signing(state, heartbeat, introduce))
+
+    # -- what was read, checked ----------------------------------------------------------------
+
+    def _state(
+        self,
+        origin: str,
+        size: int,
+        begun: bool,
+        checked: Checked,
+        said: Mapping[str, str],
+        heads: Rows,
+        stored: Tiles,
+        events: Rows,
+    ) -> _State:
+        """What was read, checked against the log as this process walked it: `LogRefused` where
+        the database is not to be trusted, `_Late` where the events do not follow the last leaf."""
+        trusted = self._trusted(origin, said.get(LOG_ROOT), checked.walk.keys)
+        head = self._checked_head(trusted, heads, stored, size)
         if (head is None) != (LOG_ROOT not in said):  # one write makes both
             raise LogRefused(log_format.KEYS)
-        walk = Walk.after(last)
-        opened = last["leaf"] == 0  # the bridge is no event leaf: a head's time passes it over
-        try:
-            orgs = [stream_of(event) for event in events]
-            walk.streams = streams_before(db, set(orgs), size)
-            placed = [
-                (event, org, walk.follow(index, event, org))
-                for index, (event, org) in enumerate(zip(events, orgs, strict=True), size)
-            ]
-        except LogRefused as refused:
-            raise _Late(str(refused)) from None
+        walk = checked.walk.copy()
+        placed = []
+        for index, event in enumerate(events, size):
+            try:
+                org = stream_of(event)
+                placed.append((event, org, walk.follow(index, event, org)))
+            except LogRefused as refused:
+                if refused.code == log_format.CHAIN:  # the one an event not yet visible leaves
+                    raise _Late(str(refused)) from None
+                raise LogRefused(refused.code, index) from None
         return _State(
             origin=origin,
             size=size,
-            tiles=stored,
-            unplaced=[] if begun else [hashed],
+            begun=begun,
+            checked=checked,
             trusted=trusted,
             rooted=LOG_ROOT in said,
             head=head,
             events=placed,
-            newest=None if opened and not events else walk.time,
+            walk=walk,
         )
 
-    def _trusted(self, origin: str, root: str | None, keys: Rows) -> Trusted | None:
+    def _trusted(
+        self, origin: str, root: str | None, keys: Sequence[tuple[int, str]]
+    ) -> Trusted | None:
+        """The keys in force: the first key written down and the keys' leaves this process walked,
+        each introduction checked once (`Trusted.read`) and kept while neither changes."""
         if root is not None:
-            return Trusted.read(origin, root, keys)
+            kept = (origin, root, len(keys))
+            if self._trust is None or self._trust[0] != kept:
+                rows = [{"leaf": leaf, "introduction": note} for leaf, note in keys]
+                self._trust = (kept, Trusted.read(origin, root, rows))
+            return self._trust[1]
         if keys:
             raise LogRefused(log_format.KEYS)
         return None if self._key is None else Trusted.first(verifier_key(origin, self._key))
 
-    def _checked_head(self, trusted: Trusted | None, rows: Rows, stored: Tiles) -> Head | None:
+    def _checked_head(
+        self, trusted: Trusted | None, rows: Rows, stored: Tiles, size: int
+    ) -> Head | None:
         """The last committed head: it verifies, its row says what its note says, the stored tiles
         give its root, and it extends each head known outside the database."""
         head = None
@@ -303,7 +403,7 @@ class Integrator:
                 head.root,
             ]:
                 raise LogRefused(log_format.FORK, head.size)
-            if Tiles(head.size, stored.tile).root() != head.root:
+            if head.size > size or Tiles(head.size, stored.tile).root() != head.root:
                 raise LogRefused(log_format.TILES, head.size)
         outside = [] if self._known is None else [self._known]
         if self._published is not None:
@@ -319,10 +419,10 @@ class Integrator:
 
     # -- whether it signs --------------------------------------------------------------------
 
-    def _signing(self, db: Session, state: _State, heartbeat: bool, introduce: bool) -> _Signing:
+    def _signing(self, state: _State, heartbeat: bool, introduce: bool) -> _Signing:
         """What this turn signs: a head where there is a leaf past the last one, or a heartbeat at a
-        later time; nothing with no key, nor while the clock holds. The leaves past the last head
-        are checked first (`check_leaves`): nothing vouches for them."""
+        later time; nothing with no key, nor while the clock holds. Every leaf it covers was walked
+        (`tiles.walked`) or is made here."""
         if self._key is None or state.trusted is None:
             return _Signing()
         if introduce:
@@ -336,30 +436,25 @@ class Integrator:
             return _Signing()
         now = clock.epoch_ms()
         previous = None if before is None else before.time
-        time = log_format.head_time(now, state.newest, previous)
+        time = log_format.head_time(now, state.walk.newest, previous)
         if log_format.signer_holds(time, now):
             return _Signing(held=f"a head's time would be {time - now} ms ahead of this clock")
         if not new and previous is not None and not log_format.heartbeat_allowed(time, previous):
             return _Signing()
-        state.trusted.signers(self._seeds)  # the key in force is this deployment's
-        if signed < state.tiles.size:  # made with no key, or while the clock held
-            check_leaves(db, state.origin, state.tiles, signed)
         return _Signing(time, introduce)
 
     # -- what it makes of them, in memory ------------------------------------------------------
 
     def _built(self, state: _State, signing: _Signing) -> _Built:
         size, trusted, time = state.size, state.trusted, signing.time
+        walk = state.walk
         rows: list[dict[str, Any]] = []
-        hashes = list(state.unplaced)
-        try:
-            for index, (event, org, org_prev) in enumerate(state.events, size):
-                nonce = ids.token_bytes(NONCE_BYTES)
-                placed = {"leaf": index, "org": org, "org_prev": org_prev, "nonce": nonce}
-                rows.append({**event, **placed, "introduction": None})
-                hashes.append(entry_hash(state.origin, rows[-1]))
-        except LogRefused as refused:  # an event no leaf can hold
-            raise _Late(str(refused)) from None
+        hashes: list[bytes] = []
+        for index, (event, org, org_prev) in enumerate(state.events, size):
+            nonce = ids.token_bytes(NONCE_BYTES)
+            placed = {"leaf": index, "org": org, "org_prev": org_prev, "nonce": nonce}
+            rows.append({**event, **placed, "introduction": None})
+            hashes.append(entry_hash(state.origin, rows[-1]))  # placed at its index, if refused
         if signing.introduce:
             assert trusted is not None and time is not None and self._next is not None
             index = size + len(rows)
@@ -367,7 +462,10 @@ class Integrator:
             note = trusted.introductions[-1].note
             rows.append({"leaf": index, "seq": None, "introduction": note})
             hashes.append(entry_hash(state.origin, rows[-1]))
-        changed = state.tiles.appended(hashes)
+            walk.keys.append((index, note))
+        checked, changed = state.checked.grown(hashes, walk)
+        if not state.begun:  # the bridge, in the tree since the walk, in no tile until now
+            changed = {**_edge_tiles(state.checked.tree), **changed}
         writes: list[Write] = []
         if rows:
             columns = ("leaf", "seq", "org", "org_prev", "nonce", "introduction")
@@ -387,8 +485,7 @@ class Integrator:
             )
         head = None
         if time is not None and trusted is not None:
-            root = state.tiles.grown(len(hashes), changed).root()
-            head = Head(state.origin, size + len(rows), root, time)
+            head = Head(state.origin, checked.size, checked.tree.root(), time)
             note = trusted.signed(head, self._seeds)
             if failpoints.ENABLED:
                 failpoints.hit("log.sign", note=note)
@@ -406,7 +503,21 @@ class Integrator:
             more=len(state.events) == MAX_EVENTS,
         )
         if not writes:
-            return _Built([], None, turn)
+            return _Built([], None, turn, checked=state.checked, known=state.head)
         if failpoints.ENABLED:
             failpoints.hit("log.integrate.write", nonces=[row.get("nonce") for row in rows])
-        return _Built(writes, head, turn)
+        return _Built(writes, head, turn, checked=checked, known=head or state.head)
+
+
+def _edge_tiles(tree: Tiles) -> dict[tuple[int, int], bytes]:
+    """The partial tiles of a tree's right edge, by level and number: what a log not begun writes
+    of the leaves it walked."""
+    edge = {}
+    level = 0
+    while tree.size >> 8 * level:
+        number = tree.size >> 8 * (level + 1)
+        tile = tree.tile(level, number)
+        if tile:
+            edge[level, number] = tile
+        level += 1
+    return edge

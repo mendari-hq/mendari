@@ -56,7 +56,7 @@
     "mendari.core.audit._review:_Review.propose_action": {"bytes": 1369, "parameters": 28},
     "mendari.core.audit._review:_Review.record_outcome": {"bytes": 352, "parameters": 9},
     "mendari.core.audit._review:_Review.record_receipt": {"bytes": 742, "parameters": 22},
-    "mendari.core.audit._review:_Review.resolve_review": {"bytes": 2343, "parameters": 48},
+    "mendari.core.audit._review:_Review.resolve_review": {"bytes": 2561, "parameters": 55},
     "mendari.core.audit._review:_Review.start_action": {"bytes": 663, "parameters": 22},
     "mendari.core.audit._rotation:_Rotation._apply_inputs": {"bytes": 9710, "parameters": 201},
     "mendari.core.audit._rotation:_Rotation._rotate_connections": {"bytes": 482, "parameters": 11},

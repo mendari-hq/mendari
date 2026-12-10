@@ -784,9 +784,9 @@ def test_a_turn_of_the_integrator_costs_what_the_baseline_says(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
 ) -> None:
-    """Four round trips: the pool's check of its connection, the opening with everything the turn
-    reads, the last leaf of each stream its events are in, and the write with its `COMMIT`. A turn
-    with nothing to do has no stream to ask for and no write."""
+    """Three round trips: the pool's check of its connection, the opening with everything the turn
+    reads (the streams' last leaves are in the integrator's memory, walked once from leaf 0), and
+    the write with its `COMMIT`. A turn after one with nothing to do is one read, on a reader."""
     taken = []
     with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
         integrator = Integrator(store, bytes(range(32)))

@@ -9,7 +9,7 @@ import json
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -628,7 +628,7 @@ class ReleaseSettings:
     """The release key's settings, read and checked: its seed; the next key announced, with its
     introduction (signed by this key, naming it); the previous keys; and a token's lifetime."""
 
-    seed: bytes
+    seed: bytes = field(repr=False)  # a private key: never in a log line or a traceback
     following: tuple[PublicKey, str] | None
     previous: tuple[PreviousReleaseKey, ...]
     ttl_s: int
@@ -751,8 +751,8 @@ class LogSettings:
     """How this deployment signs its log: its key's seed (None: the tree is built and no head is
     signed), the seed of the key a rotation introduces, and how often a batch is integrated."""
 
-    key: bytes | None
-    next_key: bytes | None
+    key: bytes | None = field(repr=False)  # private keys: never in a log line or a traceback
+    next_key: bytes | None = field(repr=False)
     batch_ms: int
 
 

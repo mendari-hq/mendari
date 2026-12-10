@@ -458,6 +458,22 @@ def test_a_write_cut_once_sent_is_looked_up_and_answered_as_recorded(
     assert all(op.error is None and op.answer.id in run.rows for op in run.ops)
 
 
+def test_a_turn_of_the_integrator_cut_once_sent_is_looked_up(
+    folders: list[Path], tmp_path: Path
+) -> None:
+    """The integrator's write and its `COMMIT` go in one round trip too, outside the chain's lock.
+    Cut once sent, as the server completes it, the turn looks its write up and is answered as
+    done: each event is one leaf, and the log verifies (`Simulation.judge_log`)."""
+    plan = Plan(workers=2, ops=4, weights={"decide": 1, "integrate": 2}, cut=1000)
+    run = run_on("postgres", tmp_path, folders, 1, plan)
+    assert run.findings == [], run.findings
+    turns = [op for op in run.ops if op.kind == "integrate"]
+    cut_turns = [op for op in turns if op.reached["db.commit.sent"] == 1]
+    assert cut_turns and all(op.error is None and op.answer.alert is None for op in cut_turns)
+    assert any(op.answer.leaves for op in cut_turns)
+    assert run.same_as(run_on("postgres", tmp_path, folders, 1, plan))
+
+
 @pytest.mark.parametrize("kind", BACKENDS)
 def test_a_commit_that_failed_keeps_nothing_and_its_caller_is_told(
     kind: str, folders: list[Path], tmp_path: Path

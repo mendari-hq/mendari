@@ -188,6 +188,11 @@ says `fenced` (`503`), and the security log has `writer.fenced`. It keeps runnin
 only what reading writes nothing for (above); a restart would meet the newer mark at open.
 Retire it, and run the newer release.
 
+The log's integrator ([ADR-0039](../decisions/ADR-0039-the-log.md)) is fenced the same way, at
+once: each of its turns reads the mark first (on Postgres with a share lock, which a migration
+waits on), so it never writes into a log a newer release migrated. A turn under way when the
+migration starts finishes first; every later one is refused (`WriterFenced`).
+
 ## Going back
 
 - **To a release with the same mark** (a patch that changed no table): run it. On the

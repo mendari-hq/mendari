@@ -22,7 +22,7 @@
     "PF-9": {"plan": "decide beside holds", "seed": 0}
   },
   "log": [
-    {"plan": "log", "seed": 4},
-    {"plan": "log", "seed": 5}
+    {"plan": "log", "seed": 11},
+    {"plan": "log", "seed": 26}
   ]
 }

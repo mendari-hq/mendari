@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The log's settings (ADR-0039; `settings.log_settings`, `settings.log_origin`): each rule a
+setting is held to, each default, and a key never shown.
+
+Every key here is a synthetic seed."""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+
+from mendari import settings
+from mendari.errors import MendariError
+
+KEY = base64.b64encode(bytes(range(32))).decode()
+NEXT = base64.b64encode(bytes(range(32, 64))).decode()
+NAMES = (
+    "MENDARI_LOG_KEY",
+    "MENDARI_LOG_NEXT_KEY",
+    "MENDARI_LOG_BATCH_MS",
+    "MENDARI_LOG_ORIGIN",
+    "MENDARI_PUBLIC_URL",
+)
+
+
+@pytest.fixture(autouse=True)
+def unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in NAMES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_unset_the_tree_is_built_and_nothing_signed_every_200_ms() -> None:
+    said = settings.log_settings()
+    assert (said.key, said.next_key, said.batch_ms) == (None, None, 200)
+
+
+def test_each_key_is_an_ed25519_seed_and_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MENDARI_LOG_KEY", f"  {KEY} ")
+    monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", NEXT)
+    said = settings.log_settings()
+    assert (said.key, said.next_key) == (bytes(range(32)), bytes(range(32, 64)))
+    shown = repr(said) + str(said)
+    assert KEY not in shown and repr(said.key) not in shown and repr(said.next_key) not in shown
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        base64.b64encode(bytes(31)).decode(),
+        base64.b64encode(bytes(33)).decode(),
+        KEY[:-1],  # not base64: its padding cut
+        KEY.replace("A", "*", 1),
+        "x",
+    ],
+)
+@pytest.mark.parametrize("name", ["MENDARI_LOG_KEY", "MENDARI_LOG_NEXT_KEY"])
+def test_a_key_of_another_form_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_KEY", KEY)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(MendariError, match=f"{name} must be 32 random bytes in base64"):
+        settings.log_settings()
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_the_next_key_is_set_only_beside_another(
+    monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    """Alone, there is no key it could be introduced by; beside itself, it introduces nothing."""
+    if key is not None:
+        monkeypatch.setenv("MENDARI_LOG_KEY", key)
+    monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", KEY)
+    with pytest.raises(MendariError, match="set only beside MENDARI_LOG_KEY, and to another key"):
+        settings.log_settings()
+
+
+@pytest.mark.parametrize(("value", "ms"), [("50", 50), ("1000", 1_000), (" 200 ", 200)])
+def test_a_batch_is_50_to_1000_ms(monkeypatch: pytest.MonkeyPatch, value: str, ms: int) -> None:
+    monkeypatch.setenv("MENDARI_LOG_BATCH_MS", value)
+    assert settings.log_settings().batch_ms == ms
+
+
+@pytest.mark.parametrize("value", ["49", "1001", "0", "-50", "200.5", "fast"])
+def test_a_batch_past_its_bounds_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_BATCH_MS", value)
+    with pytest.raises(MendariError, match="MENDARI_LOG_BATCH_MS is a whole number, 50 to 1000"):
+        settings.log_settings()
+
+
+@pytest.mark.parametrize(
+    ("public", "origin"),
+    [
+        (None, "localhost/mendari/log"),
+        ("https://decide.example.org", "decide.example.org/mendari/log"),
+        (
+            "https://user:secret@Decide.Example.org:8443/base/",
+            "decide.example.org:8443/mendari/log",
+        ),
+        # No origin starts with `mendari.` (section 7.1): a name under the host's own.
+        ("https://mendari.example.org", "log.mendari.example.org/mendari/log"),
+    ],
+)
+def test_an_origin_is_the_public_hosts_by_default(
+    monkeypatch: pytest.MonkeyPatch, public: str | None, origin: str
+) -> None:
+    if public is not None:
+        monkeypatch.setenv("MENDARI_PUBLIC_URL", public)
+    assert settings.log_origin() == origin
+
+
+def test_an_origin_given_is_taken_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://decide.example.org")
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", " site.example.org/decisions ")
+    assert settings.log_origin() == "site.example.org/decisions"
+
+
+@pytest.mark.parametrize(
+    "value", ["mendari.example.org/log", "a b", "a+b", "\N{GREEK SMALL LETTER ALPHA}", "x" * 256]
+)
+def test_an_origin_of_another_form_is_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", value)
+    with pytest.raises(MendariError, match="MENDARI_LOG_ORIGIN must be the log's name"):
+        settings.log_origin()

@@ -32,6 +32,7 @@ from mendari.core.audit._schema import (
     GENESIS,
     KNOWN,
     LOG_ORIGIN,
+    LOG_ROOT,
     STORE_STATES,
     STORE_VERSION_COLUMNS,
     SUBJECT_TABLES,
@@ -139,7 +140,8 @@ class _Verification(_Notes):
         the stops in force before it are read from their own events.
 
         Every verification also checks the log (ADR-0039): each leaf against its event, and the
-        tiles against the leaves, from the first leaf past the checkpoint where there is one
+        tiles against the leaves, from the first leaf past the checkpoint where there is one, and
+        the newest head by the log's first key and the keys it introduced since
         (`core/log/tiles.py`, `check_log`): `reason: "log"`.
 
         Everything is read in one snapshot of the database (`db.Backend.snapshot`): what is
@@ -344,10 +346,15 @@ class _Verification(_Notes):
             if start is not None and last is None:  # the checkpoint's event is gone
                 cut = {"ok": False, "events": 0, "broken_at": start["seq"]}
                 return {**cut, "reason": "checkpoint"}, None
-            origin = db.one("SELECT value FROM settings WHERE name = ?", (LOG_ORIGIN,))
+            said = {
+                row["name"]: str(row["value"])
+                for row in db.all(
+                    "SELECT name, value FROM settings WHERE name IN (?, ?)", (LOG_ORIGIN, LOG_ROOT)
+                )
+            }
             log_holds = True
             try:
-                check_log(db, None if origin is None else str(origin["value"]), first)
+                check_log(db, said.get(LOG_ORIGIN), said.get(LOG_ROOT), first)
             except LogRefused:
                 log_holds = False
         # Every store version's state is its newest event's, and none is unchained.

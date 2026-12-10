@@ -12,14 +12,16 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import log_format
-from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
 from mendari.log_format import ENGINE_LOG, Head, Introduction, LogRefused, TrustEntry, VerifierKey
+
+if TYPE_CHECKING:  # the audit store reads the log's heads to verify it (`tiles.check_log`)
+    from mendari.core.audit import AuditStore
 
 NEWEST_HEAD = "SELECT size, time, root, note FROM log_heads ORDER BY size DESC, time DESC LIMIT 1"
 

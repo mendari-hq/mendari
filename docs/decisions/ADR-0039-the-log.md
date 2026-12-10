@@ -4,8 +4,11 @@
 Accepted, 2026-12-09, by the owner. Proposed on 2026-12-08, revised the same day after two
 independent design reviews (one of cryptographic and protocol soundness, one of cost, yield and
 fit), and again after a focused re-check of those fixes. The format, its two verifiers and its
-vectors are built (point 9; spec §13), and no engine writes a log yet; what building them settled is
-written into the points it changes (introductions, on 2026-12-10: point 4). Drafted for wave E5 of
+vectors are built (point 9; spec §13), and the engine's log (`mendari-engine/5`: its tables, tiles,
+heads and integrator, and `audit verify`'s checks) is built in wave E5's phase 2a, not yet released;
+what building them settled is written into the points it changes (introductions, on 2026-12-10:
+point 4; the organization's size, point 1; the integrator's memory, its fence and its losers'
+reads, point 4, after phase 2a's two reviews). Drafted for wave E5 of
 the engineering program (`notes/engineering.md`, "E5. The log"; statement 6 of
 `docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`), and its round trips,
 marks and pools checked again at 0.4.2 (`9c3d441a`): unchanged. Its specification is
@@ -105,8 +108,11 @@ Every chained event becomes one leaf, in the order of its `seq`. A leaf's entry 
   a chain id and an event kind, all made by the store. The payload is not in the leaf; it is
   bound by `event_hash`, the chain's own hash, so the tree and the chain prove the same events.
   A `decision.created` leaf is 222 bytes with the organization `default` (measured; 220.8 on
-  average over the demo's 888 events), 251 with a 36-character organization id, and 278 at
-  most (an organization id is at most 63 characters, `core/accounts.py`).
+  average over the demo's 888 events), 251 with a 36-character organization id, and about 470
+  at most: an organization's id is at most 255 bytes of UTF-8 (`core/tenancy.py`,
+  `MAX_ORG_BYTES`), refused where it comes in (an account, a sign-in's claim, a SMART
+  registration) and again by the chain (`_chainable`), so no event a leaf cannot hold is ever
+  chained.
 - **A nonce.** 16 random bytes per leaf, drawn when the leaf is made and kept with it
   (`log_leaves`). Siblings in someone else's proof are leaf hashes; without the nonce a leaf
   hash of a guessable event (an outcome at a known minute) could be confirmed by guessing.
@@ -218,9 +224,12 @@ All organizations of a deployment share one tree, as they share one chain.
     waits for nothing and holds back no decision) and reads the new events, the last head and
     the right edge of the tiles; it then builds and signs in memory and sends its write with
     its `COMMIT` in one round trip. Three round trips with the pool's check, in the unit of
-    `tests/baselines/round_trips.json` (estimated; recorded as `log.integrate`). An integrator
-    that does not get the try-lock does nothing this turn. So one integration runs at a time
-    in a deployment, however many processes or function instances race.
+    `tests/baselines/round_trips.json` (recorded as `log.integrate`). An integrator that does
+    not get the try-lock does nothing this turn, and reads nothing either: each read of the
+    opening is conditioned on the lock (`set_config('mendari.log_turn', ...)`), so a loser's
+    round trip returns empty rows. So one integration runs at a time in a deployment, however
+    many processes or function instances race. A turn after one that found nothing first peeks,
+    on a reader with no transaction id, at whether anything changed, and stops there if not.
   - **On SQLite**, where `unchained` is the database's one write lock, which every chained
     write also takes: the read is a snapshot (no lock), building and signing happen outside
     any transaction, and the write is a short `BEGIN IMMEDIATE` that first checks that the
@@ -231,6 +240,21 @@ All organizations of a deployment share one tree, as they share one chain.
     starts again and computes its time from the first's head. A batch is at most
     4,096 events, so a catch-up after the signer was down holds that lock only for its writes;
     how long, at 1, 100 and 4,096 events, is measured by the plan's `bench_log.py`.
+  - **Built from what it walked, never from what it reads back.** An integrator walks the log
+    once from the bridge (leaf 0), at most 65,536 leaves a turn (`CHECKED_A_TURN`), recomputing
+    each leaf, its event's hash and the tiles, and checking each tile it rebuilds against the
+    stored one; it then keeps, in memory, the right edge of the tree, each organization's last
+    leaf and the keys introduced. Every later turn builds its leaves, `org_prev`, tiles and head
+    from that memory alone, and holds the stored root at its size to the one it remembers. A
+    row altered after it was walked, a stream's last leaf, a key leaf or a tile, is so never
+    built upon: the stored root no longer matches and the turn refuses (`log.untrusted`). The
+    walk costs about 20 µs a leaf, 21.5 s for a million leaves on Postgres (measured, load
+    about 10), once for each process that starts; a hosted scheduled integrator that starts in
+    every invocation pays it every time, which is its residual (see the questions of phase 2a).
+  - **Fenced by the mark.** The opening reads the schema mark `FOR SHARE` on Postgres (in the
+    guard on SQLite), and judges it as every open does (`WriterFenced`, `NotMigrated`): a newer
+    release's migration, which takes that row for update, waits for a running turn and then
+    fences every later one; an older integrator never writes into a newer log.
   - **The race rests on `log_leaves.leaf`**, unique and written in the same transaction: a
     second writer of the same indices rolls back whole; and, on SQLite, on the guard above.
     `log_heads` is keyed by `(size, time)`. The **previous committed head** is the one of
@@ -716,7 +740,9 @@ Each was settled for this revision; each names what it was chosen over.
 | Log rows, SQLite | 77 B a leaf (`log_leaves` 41.1, its `(org, leaf)` index 22.5, its `seq` index 13.5): 332 B a decision; tiles 32.1 B a leaf: 138 B a decision. 470 B in all, 17% of `audit_events`' 2,843 B of pages a decision | measured (200,000 rows) and computed |
 | Log rows, Postgres | 161 B a leaf with its indexes (heap 84.5): 694 B a decision; tiles 34.0 B a leaf (8,716 B a full tile, stored out of line): 147 B a decision | measured (500,000 rows; 2,000 tiles) |
 | Answer | 352 B with a pending receipt; 2,073 B with a full one at ten million leaves | measured |
-| A batch, Postgres | 3 round trips on the `unchained` pool, one signature (34 µs Ed25519; with ML-DSA-65 also 411 µs) | round trips estimated, recorded as `log.integrate`; signatures measured |
+| A batch, Postgres | 3 round trips on the `unchained` pool, one signature (34 µs Ed25519; with ML-DSA-65 also 411 µs) | round trips recorded as `log.integrate` (`tests/baselines/round_trips.json`); signatures measured |
+| An integrator's start | its walk from leaf 0: about 20 µs a leaf, 21.5 s a million leaves on Postgres, once a process | measured (load about 10) |
+| An idle turn | one read on a reader, no transaction id | `tests/test_log_integrator.py` |
 
 **At ten million events:**
 

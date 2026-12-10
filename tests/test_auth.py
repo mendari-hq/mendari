@@ -52,6 +52,7 @@ from tests.conftest import (
     launched,
     message,
     run_async,
+    security_lines,
     signed_in,
     without_request_id,
 )
@@ -1397,6 +1398,31 @@ def test_an_empty_organization_is_never_one_to_act_for(
     assert decided.status_code == 403
     with AuditStore(tmp_path / "a.db") as store:
         assert store.query() == []  # nothing written into `default`
+
+
+def test_an_organization_no_leaf_of_the_log_can_name_is_never_one_to_act_for(
+    idp: FakeIdp,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Past 255 bytes of UTF-8 (ADR-0039, point 1): one event of it could never be a leaf, and no
+    event after it. The claim refuses the sign-in, and no credential is minted for one."""
+    monkeypatch.setenv("MENDARI_OIDC_ORG_CLAIM", "org")
+    client = signing_in_with(idp, tmp_path, monkeypatch)
+    long = "\N{CJK UNIFIED IDEOGRAPH-75C5}" * 86  # 258 bytes
+    capsys.readouterr()
+    refused = sign_in(client, idp, roles=["admin"], org=long)
+    assert refused.status_code == 403 and "longer than 255 bytes" in refused.text
+    lines = security_lines(capsys.readouterr().out)
+    said = [line["reason"] for line in lines if line["event"] == "auth.signin.refused"]
+    assert said == ["organization_too_long"]
+    assert sign_in(client, idp, roles=["admin"], org=long[:85]).status_code == 302  # 255 bytes
+    with AuditStore(tmp_path / "a.db") as store:
+        # Nor is a credential minted for one: its creation chains nothing a leaf cannot hold.
+        with pytest.raises(ValueError, match="255 bytes"):
+            store.create_api_key(name="k", role="service", org=long, created_by="ops")
+        assert all(row["org"] != long for row in store.query())
 
 
 def test_claims_mode_reads_its_own_organizations_credential_history(
