@@ -29,7 +29,8 @@ the baselines. Off unless `MENDARI_LOCK_RATCHET` is set, for a run on Postgres
     MENDARI_LOCK_RATCHET=update uv run pytest -n 6   # write them from the whole suite
 
 `check` fails the run, with the list, when a site ran more statements under the lock than its
-baseline says, returned more rows, sent more parameters in a statement, or sent more bytes than its
+baseline says, or than one unless `LOCK_EXEMPTIONS` lists it (`HELD_TO_ONE`), returned more
+rows, sent more parameters in a statement, or sent more bytes than its
 baseline and `BYTES_ROOM` (what a test's data varies by from one run to the next: a number's
 digits, a time's), or has no baseline; each line names the test that drove it there. A site
 that did less, or did not run, is only said: one test file exercises few sites, so only a run of
@@ -89,8 +90,10 @@ WORST = 10
 # names, of a duration), and the figure is the most of every session a site ran.
 BYTES_ROOM = (0.01, 64)
 # Whether every site not in `LOCK_EXEMPTIONS` is held to one statement, whatever its baseline
-# says: the plan's batch 7 sets it, once every site is converted (notes/plans/e3-completion.md).
-HELD_TO_ONE = False
+# says: set by the plan's batch 7, once every site was converted (notes/plans/e3-completion.md).
+# A store's open of a current schema runs none (`[open]`); one that makes or migrates its schema
+# (`[open: schema]`) is listed.
+HELD_TO_ONE = True
 ABOUT = (
     "For each function of the product that opens an exclusive session on Postgres, the most "
     "statements one of its sessions ran between taking the chain's lock and its commit, over "
@@ -131,6 +134,9 @@ class Site:
     rows: Most = (0, "")
     shapes: dict[str, int] = field(default_factory=dict)
     read_ms: float = 0.0  # the longest opening read once the lock was granted (reported)
+    # Each write its data-modifying `WITH`s carried, `VERB table` (`round_trips.written`):
+    # reported with its shapes, never held.
+    writes: set[str] = field(default_factory=set)
 
     def add(self, other: Site) -> None:
         """Another process's, or another session's, as the most of both."""
@@ -141,6 +147,7 @@ class Site:
         for name, count in other.shapes.items():
             self.shapes[name] = max(self.shapes.get(name, 0), count)
         self.read_ms = max(self.read_ms, other.read_ms)
+        self.writes |= other.writes
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -150,6 +157,7 @@ class Site:
             "rows": list(self.rows),
             "shapes": dict(sorted(self.shapes.items())),
             "read_ms": self.read_ms,
+            "writes": sorted(self.writes),
         }
 
     @classmethod
@@ -165,6 +173,7 @@ class Site:
             rows=most("rows"),
             shapes={str(name): int(count) for name, count in wrote["shapes"].items()},
             read_ms=float(wrote["read_ms"]),
+            writes={str(write) for write in wrote["writes"]},
         )
 
     @classmethod
@@ -178,6 +187,7 @@ class Site:
             rows=(session.rows_under_lock, test),
             shapes=dict(session.shapes),
             read_ms=0.0 if read_s is None else round(read_s * 1000, 3),
+            writes=set(session.writes),
         )
 
 
@@ -255,16 +265,15 @@ def judge(
         exempt = exemptions.get(name)
         bound = None if exempt is None else exempt.bound()
         if exempt is not None and (
-            (exempt.statements is not None and statements > exempt.statements)
-            or (bound is not None and site.bytes[0] > bound)
+            statements > exempt.statements or (bound is not None and site.bytes[0] > bound)
         ):
             verdict.exempt_over.append(name)
         if name not in baselines.statements:
             verdict.new.append(name)
             continue
         held = baselines.statements[name]
-        if held_to_one and (exempt is None or exempt.statements is None):
-            held = min(held, 1)  # a site not converted yet is held as any other
+        if held_to_one and exempt is None:
+            held = min(held, 1)  # whatever its baseline says
         if statements > held:
             verdict.over.append(name)
         elif statements < baselines.statements[name]:
@@ -393,22 +402,28 @@ def figures(seen: Mapping[str, Site]) -> list[str]:
 WRITE_VERBS = ("INSERT", "UPSERT", "UPDATE", "DELETE", "WRITE")
 
 
-def same_tables(shapes: Mapping[str, int]) -> dict[str, list[str]]:
+def same_tables(shapes: Mapping[str, int], writes: Iterable[str] = ()) -> dict[str, list[str]]:
     """The tables a site's shapes write with more than one verb (`UPSERT` and `UPDATE` of one
-    table, say), with those verbs: the same-table case of the plan's section 2.2."""
+    table, say), with those verbs: the same-table case of the plan's section 2.2. `writes`: the
+    writes its data-modifying `WITH`s carried (`VERB table`), each verb in place of the `WRITE`
+    their shapes say; without them, a `WITH` says `WRITE` of each of its tables."""
     verbs: dict[str, set[str]] = {}
+    writes = list(writes)
     for shape in shapes:
         verb, _, tables = shape.partition(" ")
-        if verb not in WRITE_VERBS:
+        if verb not in WRITE_VERBS or (verb == "WRITE" and writes):
             continue
         for table in filter(None, tables.split(",")):
             verbs.setdefault(table, set()).add(verb)
+    for write in writes:
+        verb, _, table = write.partition(" ")
+        verbs.setdefault(table, set()).add(verb)
     return {table: sorted(v) for table, v in sorted(verbs.items()) if len(v) > 1}
 
 
 def same_table(seen: Mapping[str, Site]) -> list[str]:
     """Every site that writes a table with two verbs or more, and how (reported only)."""
-    found = {site: same_tables(record.shapes) for site, record in seen.items()}
+    found = {site: same_tables(record.shapes, record.writes) for site, record in seen.items()}
     found = {site: tables for site, tables in found.items() if tables}
     lines = [f"{len(found)} sites write a table with two verbs or more (section 2.2, reported)"]
     for site in sorted(found):
@@ -418,10 +433,14 @@ def same_table(seen: Mapping[str, Site]) -> list[str]:
 
 
 def report(
-    seen: Mapping[str, Site], baselines: Baselines, *, held_to_one: bool = HELD_TO_ONE
+    seen: Mapping[str, Site],
+    baselines: Baselines,
+    exemptions: Mapping[str, LockExemption] = LOCK_EXEMPTIONS,
+    *,
+    held_to_one: bool = HELD_TO_ONE,
 ) -> list[str]:
     """What to say of a run held to the baselines."""
-    verdict = judge(seen, baselines, held_to_one=held_to_one)
+    verdict = judge(seen, baselines, exemptions, held_to_one=held_to_one)
     lines = figures(seen)
 
     def test_of(most: Most) -> str:
@@ -430,10 +449,10 @@ def report(
     for name in verdict.over:
         statements, test = seen[name].statements
         baseline = baselines.statements[name]
-        exempt = LOCK_EXEMPTIONS.get(name)
+        exempt = exemptions.get(name)
         bound = (
             f"held to 1 (HELD_TO_ONE; baseline {baseline})"
-            if held_to_one and (exempt is None or exempt.statements is None) and baseline > 1
+            if held_to_one and exempt is None and baseline > 1
             else f"baseline {baseline}"
         )
         lines.append(
@@ -466,7 +485,7 @@ def report(
             f"{baselines.rows.get(name)} ({test_of(got)})"
         )
     for name in verdict.exempt_over:
-        exempt = LOCK_EXEMPTIONS[name]
+        exempt = exemptions[name]
         lines.append(
             f"EXEMPT {name}: {seen[name].statements[0]} statements and {seen[name].bytes[0]} "
             f"bytes under the lock, over its exemption's {exempt.statements} and "

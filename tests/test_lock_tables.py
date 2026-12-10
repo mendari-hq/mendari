@@ -48,11 +48,12 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
     "usage_ledger": (
         "d",
         "3",
-        "a decision's record, `save_report`, `create_round` and `JobStore`'s `_keep` and "
-        "`_finish` upsert their usage under the lock; `add_usage` upserts the same row (today, "
-        "an organization, a provider type, a purpose) outside it, on a counter's session whose "
-        "upsert is sent with its COMMIT in one round trip (D3), so no client holds the row: a "
-        "write under the lock waits at most for the server's statements in flight on it",
+        "a decision's record, `save_report`, `create_round` and `JobStore._finish` upsert "
+        "their usage under the lock; `add_usage` upserts the same row (today, an organization, "
+        "a provider type, a purpose) outside it, on a counter's session whose upsert is sent "
+        "with its COMMIT in one round trip (D3), and so does `JobStore._keep`'s unchained "
+        "transaction with its slice (batch 3b): no client holds the row, and a write under the "
+        "lock waits at most for the server's statements in flight on it",
     ),
     "store_files": (
         "d",
@@ -105,6 +106,28 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "with its COMMIT in one round trip (`commit_with`, as D3 does for `add_usage`), so no "
         "client holds a key's row: a write under the lock waits at most for the server's "
         "statements in flight on it",
+    ),
+    "store_jobs": (
+        "b",
+        "3b",
+        "a job's slice (`advance`, `_keep`, `_release`, `_fail`) is an unchained transaction "
+        "that locks the job's row in its opening and holds it across its round trips; under the "
+        "lock, `_finish` (the report) locks that row `FOR UPDATE NOWAIT` in its opening, so a "
+        "row a slice holds ends it at once (`StoreBusy`), never waited for, and `create` "
+        "inserts a row of a new id, which no session outside the lock holds",
+    ),
+    "hub_site_nonces": (
+        "d",
+        "6",
+        "a site record's nonce is spent under the registry's lock (`accept_submission`, "
+        "`request_ticket`, `withdraw_ticket`: an insert of a new key, read in the opening); the "
+        "nonces past twice the clock skew are forgotten outside it after such a session "
+        "committed (`_forget_nonces`, section 2.5): their keys read in its opening, which locks "
+        "none, then each deleted by its key in one statement sent with its COMMIT in one round "
+        "trip, its rows taken `FOR UPDATE SKIP LOCKED` inside that statement, so two such "
+        "transactions, or 0.4.1's delete under the lock, pass over each other: a write under "
+        "the lock meets a forgotten one's key only while that one statement runs, and waits at "
+        "most for it, never for a stopped process",
     ),
     "settings": (
         "a",
@@ -176,6 +199,13 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ("mendari.core.agent_store:_present", "a statement: read.sql"): (
         "nothing: the files held (`_present_read`'s SELECT), run in its caller's session"
     ),
+    ("mendari.hub.opening:found_in", "a call: Found"): (
+        "nothing: the rows an opening's reads found, held with the session they ran in"
+    ),
+    ("mendari.hub.opening:Found.rows", "a statement: read.sql"): (
+        "nothing: an opening's SELECTs (`Opening.read`), run in a session that is not converted "
+        "(a reader's check before the lock)"
+    ),
     ("mendari.hub.registry:_registry_app.<locals>.signed_report", "a call: store._unlisted"): (
         "nothing: `RegistryStore._unlisted` reads `hub_claims`, on a store the app closes over"
     ),
@@ -214,10 +244,11 @@ SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
         "mendari.core.audit._review:_Review.propose_action",
     ),
     RETIRED: _ROTATION_PARTS,
-    ROTATION_TARGET: (f"{_ROTATION}.rotate_phi",),
     FIRST_ADMIN: ("mendari.core.audit._accounts:_Accounts.first_administrator",),
 }
 SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
+    # The rotation's target, set by `rotate_phi`'s unchained transaction (batch 3b).
+    ROTATION_TARGET: (f"{_ROTATION}.rotate_phi",),
     PROTECTED: ("mendari.core.audit._base:_Base._protected",),
     KNOWN: ("mendari.core.audit._base:_Base._protected",),
     MONITOR_REPORTED: (
@@ -339,9 +370,13 @@ def test_it_lists_create_round_s_usage_from_the_source(inventory: Inventory) -> 
     assert {
         "mendari.core.audit._decisions:_Decisions.record",
         "mendari.core.audit._reports:_Reports.save_report",
-        "mendari.evals.store_jobs:JobStore._keep",
+        "mendari.evals.store_jobs:JobStore._finish",
     } <= inventory.tables["usage_ledger"][LOCKED]
-    assert "mendari.core.audit._usage:_Usage.add_usage" in inventory.tables["usage_ledger"][OUTSIDE]
+    # A slice's usage is kept outside the lock since batch 3b, with its COMMIT.
+    assert {
+        "mendari.core.audit._usage:_Usage.add_usage",
+        "mendari.evals.store_jobs:JobStore._keep",
+    } <= inventory.tables["usage_ledger"][OUTSIDE]
 
 
 def test_what_a_run_saw_written_under_the_lock_is_in_the_inventory(inventory: Inventory) -> None:
@@ -365,6 +400,28 @@ def test_what_a_run_saw_written_under_the_lock_is_in_the_inventory(inventory: In
                 ):
                     missed.append(f"{site}: {table}")
     assert not missed, missed
+
+
+def test_an_uploads_start_and_the_days_statement_are_written_outside_the_lock_only(
+    inventory: Inventory,
+) -> None:
+    """Batch 3c, release N+2: `begin_upload` and `record_checkpoint` leave the chain's lock (in
+    0.4.1 they kept it, beside 0.4.0), so the tables they write are written outside it only:
+    `store_uploads` and `store_upload_parts` leave `BOTH_WAYS`, and `checkpoint_statements`,
+    written under the lock alone until then, joins none."""
+    tables = ("store_uploads", "store_upload_parts", "checkpoint_statements")
+    for table in tables:
+        assert not inventory.tables[table].get(LOCKED), (table, inventory.tables[table])
+        assert table not in BOTH_WAYS, table
+    assert {
+        "mendari.core.agent_store:AgentStore.begin_upload",
+        "mendari.core.agent_store:AgentStore.add_part",
+    } <= inventory.tables["store_uploads"][OUTSIDE] | inventory.tables["store_upload_parts"][
+        OUTSIDE
+    ]
+    assert inventory.tables["checkpoint_statements"][OUTSIDE] == {
+        "mendari.core.audit._verify:_Verification.record_checkpoint"
+    }
 
 
 PLANTED = {

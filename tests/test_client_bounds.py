@@ -354,25 +354,119 @@ def test_a_statement_whose_server_stops_answering_ends_on_the_client(
 def test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon(
     relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cold start (a store's open, writable) whose server, or pooler, stops answering once the
-    open holds the schema's lock, as it reads the store's mark: the open's reads have the
-    ordinary statement bound, so the client ends the read past it and its margin, and the open
-    is refused (the platform starts it again). The whole open had the long read's bound (10
-    minutes), so it waited 10 minutes and 5 s (re-check 2, A)."""
+    """A cold start (a store's open, writable) whose server, or pooler, stops answering as the
+    open takes the schema's lock and reads the store's mark and catalog, in one round trip (its
+    opening: an open of a current schema runs no statement under the lock, the plan's batch 7):
+    that round trip has the schema lock's wait and the ordinary statement's bound, so the client
+    ends it past both and its margin, and the open is refused (the platform starts it again).
+    The whole open had the long read's bound (10 minutes), so it waited 10 minutes and 5 s
+    (re-check 2, A)."""
     between, url = relay
     AuditStore(url).close()  # made, through the relay: the reopen finds its schema current
     monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
-    bounded(monkeypatch, statement_s="1")
-    real = db_module.check_baseline
-
-    def frozen_as_it_reads(db: Any, baseline: Any) -> Any:
-        between.freeze()
-        return real(db, baseline)
-
-    monkeypatch.setattr(db_module, "check_baseline", frozen_as_it_reads)
-    took, outcome = ends_within(lambda: AuditStore(url), 1 + 0.5 + MARGIN_S, between.restore)
+    monkeypatch.setattr(db_module, "SCHEMA_LOCK_WAIT_S", 0.5)
+    bounded(monkeypatch, statement_s="1", lock_wait_s="0.5")
+    between.freeze_at(b"pg_catalog.pg_attribute")  # the opening's read of the catalog
+    took, outcome = ends_within(lambda: AuditStore(url), 0.5 + 1 + 0.5 + MARGIN_S, between.restore)
+    assert between.froze_at_marker == 1, "the opening never passed: nothing was frozen"
     assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
-    assert took < time_bound(1 + 0.5 + MARGIN_S), took
+    assert took < time_bound(0.5 + 1 + 0.5 + MARGIN_S), took
+
+
+@pytest.mark.parametrize(
+    ("off", "marker", "bound_s"),
+    [
+        # The statement's bound off: the schema's lock is still waited for 0.5 s at most on the
+        # client too (its margin past), its reads are not.
+        ("statement_s", b"pg_advisory_xact_lock", 0.5 + 0.5),
+        # The lock's bound off: the reads are still ended past theirs (1 s) and the margin.
+        ("lock_wait_s", b"pg_catalog.pg_attribute", 1 + 0.5),
+    ],
+)
+def test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client(
+    relay: tuple[Relay, str],
+    monkeypatch: pytest.MonkeyPatch,
+    off: str,
+    marker: bytes,
+    bound_s: float,
+) -> None:
+    """The opening takes the schema's lock and reads the mark and the catalog in one round trip,
+    which the client ends past both bounds and its margin. With one of them off that round trip
+    has no bound on the client, so the lock and the reads are sent apart, each ended past its
+    own: a server that stops answering as the open waits for the lock (the statement's bound
+    off), or as it reads (the lock's off), still has the open refused soon, as before batch 7."""
+    between, url = relay
+    AuditStore(url).close()  # made, through the relay: the reopen finds its schema current
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    monkeypatch.setattr(db_module, "SCHEMA_LOCK_WAIT_S", 0.5)
+    bounded(monkeypatch, **{"statement_s": "1", "lock_wait_s": "0.5", off: "0"})
+    between.freeze_at(marker)
+    took, outcome = ends_within(lambda: AuditStore(url), bound_s + MARGIN_S, between.restore)
+    assert between.froze_at_marker == 1, "the opening never passed: nothing was frozen"
+    assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
+    assert took < time_bound(bound_s + MARGIN_S), took
+
+
+def test_an_opening_whose_mark_read_waits_for_its_table_is_refused_as_that_wait(
+    served: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The opening's schema lock is granted, and its read of the mark then waits for the mark's
+    table, which another transaction holds: the read ends at the lock's bound (0.5 s here) and
+    the open is refused busy for a table's lock, never for the schema's lock, which it held
+    (`_schema_opening`: a failure past the lock's statement is the schema's stage)."""
+    import psycopg
+
+    AuditStore(served).close()  # made: the reopen finds its schema current
+    bounded(monkeypatch, lock_wait_s="0.5")
+    with psycopg.connect(served) as holder:
+        holder.execute("LOCK TABLE settings IN ACCESS EXCLUSIVE MODE")
+        took, outcome = ends_within(lambda: AuditStore(served), 0.5 + MARGIN_S, holder.rollback)
+    assert isinstance(outcome, StoreBusy) and outcome.wait == "lock", outcome
+    assert "schema's lock" not in str(outcome), outcome
+    assert took < time_bound(0.5 + MARGIN_S), took
+    AuditStore(served).close()  # the table free again, the store opens
+
+
+@pytest.mark.parametrize("bounds_on", [True, False])
+def test_an_opening_that_fails_outside_the_driver_leaves_nothing_armed(
+    served: str, monkeypatch: pytest.MonkeyPatch, bounds_on: bool
+) -> None:
+    """Whatever ends the opening's round trip other than the driver's error (here an error the
+    pipeline raises) is raised as it is, and the round trip's bound on the client, where it has
+    one, is disarmed: nothing is left to shut the connection's socket down later."""
+    import psycopg
+
+    AuditStore(served).close()
+    if not bounds_on:
+        bounded(monkeypatch, statement_s="0", lock_wait_s="0")
+
+    def broken(self: Any) -> Any:
+        raise RuntimeError("the pipeline broke")
+
+    armed_before = set(db_module._WATCHDOG._armed)
+    monkeypatch.setattr(psycopg.Connection, "pipeline", broken)
+    with pytest.raises(RuntimeError, match="the pipeline broke"):
+        AuditStore(served)
+    assert set(db_module._WATCHDOG._armed) <= armed_before
+
+
+def test_an_opening_answered_as_its_bound_ran_out_is_refused_as_busy(
+    served: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The opening's round trip returns, but the client's bound on it had already fired (the
+    socket shut down as the answer came): the connection, and its transaction, are gone, so the
+    open is refused busy for the statement's bound rather than read on."""
+    AuditStore(served).close()
+    real = db_module._WATCHDOG.disarm
+
+    def fired(armed: Any) -> bool:
+        real(armed)
+        return True
+
+    monkeypatch.setattr(db_module._WATCHDOG, "disarm", fired)
+    with pytest.raises(StoreBusy) as refused:
+        AuditStore(served)
+    assert refused.value.wait == "statement", refused.value
 
 
 def test_a_migration_keeps_the_long_read_s_bound(

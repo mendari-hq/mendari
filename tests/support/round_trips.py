@@ -31,7 +31,9 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
 
 An open has no context manager of the backend's to mark its parts, so they are read from its
 shape: its statements start with `check_baseline`, the first thing an open runs once it has its
-transaction (and, writing, the lock), and its last round trip is its `COMMIT` (or `ROLLBACK`):
+transaction (and, writing, the lock: on Postgres its opening, which also read the mark and the
+catalog, so an open of a current schema runs none), and its last round trip is its `COMMIT` (or
+`ROLLBACK`):
 nothing runs on its connection after the transaction, and the pool it then starts connects on
 threads of its own. That holds whatever else the open runs, or is told, in between.
 
@@ -164,6 +166,30 @@ def shape(sql: str) -> str:
     return verb
 
 
+def written(sql: str) -> tuple[str, ...]:
+    """Each write of a data-modifying `WITH` (one `commit_with` on Postgres), in order, as `VERB
+    table` (`INSERT`, `UPSERT`, `UPDATE`, `DELETE`): its shape names only the tables (`WRITE
+    t1,t2`), so a table it both inserts and updates would go unseen by the same-table report.
+    None for any other statement, whose shape says its one verb."""
+    text = " ".join(sql.split())
+    parts = [part.strip() for part in text.split(";") if part.strip()]
+    own = [part for part in parts if not part.upper().startswith(_CARRIED)] or parts or [""]
+    first = own[0]
+    if first.split(" ", 1)[0].upper() != "WITH":
+        return ()
+    found = list(_WRITTEN.finditer(first))
+    writes: list[str] = []
+    for n, match in enumerate(found):
+        verb = match.group(0).split(" ", 1)[0].upper()
+        end = found[n + 1].start() if n + 1 < len(found) else len(first)
+        if verb == "INSERT" and " ON CONFLICT " in f" {first[match.end() : end].upper()} ":
+            verb = "UPSERT"
+        table = next(name for name in match.groups() if name).lower()
+        if f"{verb} {table}" not in writes:
+            writes.append(f"{verb} {table}")
+    return tuple(writes)
+
+
 def value_bytes(value: Any) -> int:
     """A parameter's own size: bytes as they are, text in UTF-8, a number as it is written, an
     array its elements', JSON as it is written (psycopg's `Json` and `Jsonb`), nothing for NULL:
@@ -207,6 +233,9 @@ class Statement:
     param_bytes: int
     under_lock: bool
     rows: int = 0
+    # Each write a data-modifying `WITH` carries (`written`): what its shape folds into its
+    # tables, for the same-table report.
+    writes: tuple[str, ...] = ()
 
 
 @dataclass
@@ -219,8 +248,10 @@ class SessionTrips:
     opening: int = 0
     statements: int = 0
     closing: int = 0
-    # Of those, the ones a pipeline sent in a round trip that another of its statements counts.
+    # Of those, the ones a pipeline sent in a round trip that another of its statements counts,
+    # and of these, the ones after its opening (its statements' and its closing's).
     shared: int = 0
+    held_shared: int = 0
     # Its statements could run: it had its connection, its transaction and, exclusive, the lock.
     entered: bool = False
     asked: float = 0.0  # perf_counter() readings from here on
@@ -231,6 +262,7 @@ class SessionTrips:
     done: float = 0.0
     # What ran between the opening and the commit (`Statement`), summed.
     shapes: Counter[str] = field(default_factory=Counter)
+    writes: set[str] = field(default_factory=set)  # `written`'s, of every statement
     parameters: int = 0
     most_parameters: int = 0  # the most one statement carried
     param_bytes: int = 0
@@ -252,8 +284,8 @@ class SessionTrips:
     @property
     def held_trips(self) -> int:
         """The round trips an exclusive session holds the chain's lock for: its statements and
-        its commit, less what a pipeline sent together."""
-        return self.statements + self.closing - self.shared
+        its commit, less what a pipeline sent together (an opening's pipeline is none of it)."""
+        return self.statements + self.closing - self.held_shared
 
     @property
     def key(self) -> str:
@@ -289,6 +321,7 @@ class SessionTrips:
     def ran(self, statement: Statement) -> None:
         """A statement it sent between its opening and its commit."""
         self.shapes[statement.shape] += 1
+        self.writes.update(statement.writes)
         self.parameters += statement.parameters
         self.most_parameters = max(self.most_parameters, statement.parameters)
         self.param_bytes += statement.param_bytes
@@ -485,6 +518,7 @@ class RoundTrips:
         else:
             session.statements += ran
             session.closing += ends
+            session.held_shared += ran + ends - 1
         session.shared += ran + ends - 1
         if ends:
             session.released = answered
@@ -511,7 +545,7 @@ class RoundTrips:
             return
         count, size = parameters_of(params)
         under_lock = session._phase == _STATEMENTS
-        statement = Statement(shape(sql), count, size, under_lock)
+        statement = Statement(shape(sql), count, size, under_lock, writes=written(sql))
         if under_lock:
             session.ran(statement)
         with self._guard:
@@ -729,12 +763,13 @@ def _wrap_backend(counter: RoundTrips) -> None:
         finally:
             counter._done(counted)
 
-    def counted_check(db: Any, baseline: Any) -> Any:
-        """The open's statements start here."""
+    def counted_check(db: Any, baseline: Any, read: Any = None) -> Any:
+        """The open's statements start here: on Postgres its opening has read the mark and the
+        catalog (`read`), so an open of a current schema runs none."""
         opening = getattr(counter._local, "opening", None)
         if opening is not None and opening.kind == OPEN and opening._phase == _OPENING:
             counter._enter(opening)
-        return check_baseline(db, baseline)  # and anyone else's call, SQLite's open's too
+        return check_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
     _replace(PostgresBackend, "snapshot", counted_snapshot)

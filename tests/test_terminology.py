@@ -44,6 +44,35 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # E3 batches 3c and 6 to 8: no resource changes but the version each carries, so each
+    # content is new.
+    "0.4.2": {
+        "CodeSystem/decision-outcome": "7a3ba5a016d6022c",
+        "CodeSystem/audit-event": "82a9c646d9d1d3cc",
+        "CodeSystem/audit-administrative-event": "b9157a991cb9ff7e",
+        "CodeSystem/card-override-reasons": "5aaf5db8542e6176",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "274b0688006a8ff9",
+        "CodeSystem/message-channel": "957ae30769186de0",
+    },
+    # E3 batch 3b: no resource changes but the version each carries, so each content is new.
+    "0.4.1": {
+        "CodeSystem/decision-outcome": "6c8aebaf298d2b43",
+        "CodeSystem/audit-event": "e635f9a1ad6230d0",
+        "CodeSystem/audit-administrative-event": "ef7a88bd682c4514",
+        "CodeSystem/card-override-reasons": "35528d4e1d74f79d",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "3ad7dbdbdd710d8b",
+        "CodeSystem/message-channel": "55ef009b2eb55d64",
+    },
     # E3 and E4 (ADR-0038, ADR-0037): `audit-event` gains `action.started` and `action.effected`
     # (ADR-0037, section 5); each other resource carries the version, so each content is new.
     "0.4.0": {

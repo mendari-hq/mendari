@@ -6,6 +6,99 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## 0.4.2
+
+- **Work refused for want of a slot is refused before sign-in** (E3 batch 8,
+  notes/plans/e3-completion.md; `server/guard.py`, `server/capacity.py`): a decision (or any
+  work that calls a model) sent with an API key the process has seen sign in reserves its slot
+  on the event loop before the key is looked up, and claims it for the key's organization.
+  At twice the capacity a refusal took 90 ms at the median and up to 263 ms at p99 (3646db54:
+  1,983 of 15,286 over 100 ms in one run, 35 in another), waiting for a thread and a reader's
+  connection behind the work in the slots; it now takes a few ms. At that load, half
+  the decisions keyed, 0.4.1 served 91 decisions a second and this release 127 (three runs each,
+  2026-12-09); the code before E3 served 159, a cost of E3 not yet explained. Work of an
+  organization that holds its share, as its key names it (kept in memory by a digest, never the
+  key), is refused there too, so its work beyond its share holds none of the slots another
+  organization needs while it signs in; it only ever refuses, and sign-in holds the
+  organization it names to its share as before. A request with an `Idempotency-Key` (every
+  decision `mendari.client` sends) reserves the same way, and a replay gives its reservation
+  back after sign-in and is answered uncharged. Only a key's organization is fixed when it is
+  made, so only keys reserve early: a session, an access token or an unknown credential takes
+  its slot after sign-in as before, and one that signs in as nobody holds no slot while it is
+  looked up and is told `401`. Behaviour that changes: while every slot is taken, a replay of
+  a keyed decision sent with a known key is answered `503` with `Retry-After` (it may retry)
+  rather than its stored answer. No mark rises.
+- **A load job holds statement 5 under load** (E3 batch 8; CI's job `load`, a workflow of its
+  own, `.github/workflows/load.yml`, which a person may also start for the slower shapes or
+  through PgBouncer; `tests/support/load_job.py`): one server offered twice the bench's
+  capacity for 60 s, every other decision keyed as the client sends them, and one organization
+  at twice its share beside another, that one also beside a stream of credentials that are no
+  key's, while a writer of the first's ledger row is stopped outside the chain's lock; each
+  server's connections held to the formula and each opener to its own bound
+  (`tests/support/connection_budget.py`), which the guide now states for the install (23 at
+  most, an operator's command beside the engine counted) and the hosted service (21 an
+  instance: 20 through Neon's pooled endpoint, 1 on its direct one while a store opens). A test
+  of the source finds every wait without a bound (`tests/test_bounded_waits.py`), aliased
+  imports, positional forms, `None` defaults and endless values included.
+- **An upload's start and the day's signed checkpoint leave the chain's lock** (E3 batch 3c,
+  notes/plans/e3-completion.md): each runs in one unchained
+  transaction alone with a name (an organization's uploads under way; the day), whose lock it
+  waits for (the lock's bound at most, `MENDARI_DB_LOCK_WAIT_S`), never the chain's lock, so
+  neither holds every organization's chained writes behind it. 0.4.1 beside it takes the chain's
+  lock for them and only tries the same names, refused at once and tried again: an
+  organization's bound of uploads under way is never passed, two signers of a day both sign it,
+  and neither release waits for the other holding the chain's lock. No mark rises. **This
+  release runs beside 0.4.1 only: no 0.4.0 may serve beside it** (0.4.0 takes neither name, so
+  with both serving an organization could pass its bound of uploads by one, and 0.4.0 could wait
+  holding the chain's lock for a day's row this release holds). Roll out from 0.4.1, or stop
+  every engine first ([Upgrades](docs/operations/upgrades.md), "Across the release that adds
+  the row locks").
+- **The registry and the Hub hold the chain's lock for one statement** (E3 batch 6,
+  notes/plans/e3-completion.md): every exclusive session of the registry, its sites, their
+  reports and publisher evaluations reads what it decides on in its opening and sends its writes
+  with its `COMMIT`, the same rows, events, chain hashes and signatures as before. A site
+  record's spent nonces too old to be sent again are forgotten after its session, outside the
+  chain's lock, at most 1,000 a time (the next record forgets the rest); a forgetting that fails
+  is logged and changes no answer. Beside 0.4.1, which deletes them under the chain's lock, it
+  passes over any 0.4.1 holds, so neither waits for the other with the chain's lock held
+  ([Upgrades](docs/operations/upgrades.md), "Across the release that adds the row locks"). No
+  mark rises.
+- **A cold start of a current schema runs no statement under the chain's lock** (E3 batch 7,
+  notes/plans/e3-completion.md): a store's open on Postgres reads its mark and its catalog in
+  the round trip that takes the lock, then commits: two round trips, not five, the lock held
+  past its opening for the `COMMIT`'s alone, not four, and so for every instance of a cold
+  start that waited while another made the schema. An open that makes or migrates its schema
+  runs its DDL as before. Every outcome of an open is unchanged: a current store, an older one
+  told to migrate or not, one a pre-release or a newer Mendari made, a fenced writer. No mark
+  rises.
+
+## 0.4.1
+
+- **The writes that chain nothing leave the chain's lock** (E3 batch 3b, release N+1 of
+  [ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md)'s rollout,
+  notes/plans/e3-completion.md section 2.5): an upload's parts and end, an organization's
+  pinned keys, an evaluation job's slice (its claim, its cases kept, its claim given back, its
+  failure) and a PHI rotation's target each run in one unchained transaction on the
+  `unchained` pool (on SQLite one `BEGIN IMMEDIATE`), their rows locked in its opening and
+  waited for (the lock's bound at most, `MENDARI_DB_LOCK_WAIT_S`), never the chain's lock: an
+  upload's bytes on the wire and a job's whole ledger no longer hold every organization's
+  chained writes behind them. An upload's start and the day's signed checkpoint keep the
+  chain's lock in this release, as in 0.4.0, so that with both releases serving during a
+  rolling deploy an organization's bound of uploads under way is never passed and neither
+  release waits for the other holding the chain's lock; they move out of it in a later release,
+  which will need no 0.4.0 serving beside it. No mark rises. **An install skips no release
+  across 0.4.0 to this one while it serves:** a release older than 0.4.0 must not run beside it
+  ([Upgrades](docs/operations/upgrades.md), "Across the release that adds the row locks").
+- **Two signers of a new day's checkpoint at once both sign it** (a checkpoint key rotated while
+  the cron and `mendari checkpoint` run): the day's row is inserted where it has none, then read
+  locked, then replaced where another key signed it, so the second's statement is kept and
+  neither reports a broken chain. **A new upload drops only the parts of the stale uploads it
+  drops:** their parts are read by exactly the uploads it locked, and a stale upload a client
+  still sends parts to is passed over (left for a later call), never a refusal of every
+  organization's new upload. **Two pulls that change one organization's pinned keys at once** no
+  longer lose one of them: a pull whose pins another changed since it read them is answered
+  `503` (try again), and checks against the pins as they now are.
+
 ## 0.4.0
 
 The engineering program's waves E3 and E4 so far: the chain's lock held for one statement

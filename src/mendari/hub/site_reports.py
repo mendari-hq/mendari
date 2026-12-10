@@ -38,14 +38,25 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mendari.core import clock
+from mendari.core.db import Insert, Update
 from mendari.errors import HubError
 from mendari.evals import figures
 from mendari.evals.share import SiteReportV1, composite_members, unchanged_by_suppression
 from mendari.hub import archive, site_signing
-from mendari.hub.sites import NOT_A_SITE_KEY, _canonical_text, _iso, _recall_free, _status
+from mendari.hub.opening import Found, Opening, found_in, laid
+from mendari.hub.sites import (
+    NOT_A_SITE_KEY,
+    _canonical_text,
+    _iso,
+    _signer_of,
+    _status,
+    recall_read,
+    signer_read,
+    unlisted_read,
+)
 
 if TYPE_CHECKING:
-    from mendari.core.db import Backend, Session
+    from mendari.core.db import Backend
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hub_site_reports (
@@ -217,55 +228,61 @@ class SiteReportStore:
         shown = figures.site(report.model_dump(mode="json"))  # before anything is written
         body = json.dumps(dict(record), sort_keys=True, separators=(",", ":"))
         report_id = secrets.token_hex(8)
-        with self._db.session(exclusive=True) as db:
-            ticket = db.one("SELECT * FROM hub_tickets WHERE id = ?", (submission.ticket,))
+        opening = Opening().read(
+            "ticket", "SELECT * FROM hub_tickets WHERE id = ?", (submission.ticket,)
+        )
+        signer_read(opening, record)
+        recall_read(opening, namespace, name, version)
+        unlisted_read(opening, namespace)
+        opening.read(
+            "nonce",
+            "SELECT nonce FROM hub_site_nonces WHERE site = ? AND nonce = ?",
+            (submission.site, submission.nonce),
+        )
+        opening.read(
+            "correction",
+            "SELECT supersedes FROM hub_ticket_corrections WHERE ticket = ?",
+            (submission.ticket,),
+        )
+        # The ticket, the key, the version's recall and listing, the nonce and the ticket's
+        # correction in the opening; the nonce spent, the report, the ticket reported and
+        # their events in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            found = found_in(db, opening)
+            ticket = found.row("ticket")
             self._ticket_takes(ticket, namespace, name, version)
             assert ticket is not None
-            signer = self._signer(db, record)  # type: ignore[attr-defined]
+            signer = _signer_of(found.row("signer"), record)
             if signer is None or signer["site"] != ticket["site"]:
                 raise HubError(NOT_A_SITE_KEY, 403)
             # The version may have been recalled, deleted or unlisted since the ticket.
-            if not _recall_free(db, namespace, name, version) or db.one(
-                "SELECT namespace FROM hub_claims WHERE namespace = ? AND status <> 'approved'",
-                (namespace,),
-            ):
+            if found.rows("recalled") or found.rows("unlisted"):
                 raise HubError("that version is recalled or not listed: it takes no report", 409)
-            if db.one(
-                "SELECT nonce FROM hub_site_nonces WHERE site = ? AND nonce = ?",
-                (submission.site, submission.nonce),
-            ):
+            if found.rows("nonce"):
                 raise HubError("that record was sent before (its nonce is used)", 409)
-            db.all(
-                "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (?, ?, ?)",
-                (submission.site, submission.nonce, _iso(clock.utc_now())),
-            )
-            correction = db.one(
-                "SELECT supersedes FROM hub_ticket_corrections WHERE ticket = ?",
-                (submission.ticket,),
-            )
+            spent = {
+                "site": submission.site,
+                "nonce": submission.nonce,
+                "created_at": _iso(clock.utc_now()),
+            }
+            correction = found.row("correction")
             body_sha256 = hashlib.sha256(body.encode()).hexdigest()
-            db.all(
-                "INSERT INTO hub_site_reports (id, site, key_id, ticket, namespace, name, "
-                "version, digest, configuration, body_sha256, body, created_at, supersedes) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    report_id,
-                    ticket["site"],
-                    submission.key_id,
-                    submission.ticket,
-                    namespace,
-                    name,
-                    version,
-                    ticket["digest"],
-                    ticket["configuration"],
-                    body_sha256,
-                    body,
-                    # To the millisecond: reports are listed in the order they arrived.
-                    clock.utc_iso(),
-                    None if correction is None else correction["supersedes"],
-                ),
-            )
-            db.all("UPDATE hub_tickets SET status = 'reported' WHERE id = ?", (submission.ticket,))
+            shared = {
+                "id": report_id,
+                "site": ticket["site"],
+                "key_id": submission.key_id,
+                "ticket": submission.ticket,
+                "namespace": namespace,
+                "name": name,
+                "version": version,
+                "digest": ticket["digest"],
+                "configuration": ticket["configuration"],
+                "body_sha256": body_sha256,
+                "body": body,
+                # To the millisecond: reports are listed in the order they arrived.
+                "created_at": clock.utc_iso(),
+                "supersedes": None if correction is None else correction["supersedes"],
+            }
             subject = f"{namespace}/{name}@{version}"
             record_event(
                 db,
@@ -282,14 +299,25 @@ class SiteReportStore:
                     "body_sha256": body_sha256,
                     "by": by,
                 },
-                row=("site_reports", "id = ?", (report_id,)),
+                stored=("site_reports", shared),
             )
             record_event(
                 db,
                 "site.ticket_reported",
                 f"site:{ticket['site']}",
                 {"ticket": submission.ticket, "site": ticket["site"], "report_id": report_id},
-                row=("tickets", "id = ?", (submission.ticket,)),
+                stored=("tickets", {**ticket, "status": "reported"}),
+            )
+            reported = Update(
+                "hub_tickets", ("id",), ("status",), ((submission.ticket, "reported"),)
+            )
+            db.commit_with(
+                [
+                    Insert("hub_site_nonces", *laid(spent)),
+                    Insert("hub_site_reports", *laid(shared)),
+                    reported,
+                ],
+                "",
             )
         return {
             "id": report_id,
@@ -352,20 +380,33 @@ class SiteReportStore:
             "record": json.loads(row["body"]),
         }
 
+    @staticmethod
+    def correction_reads(opening: Opening, supersedes: str) -> Opening:
+        """`opening` with what `correction_target` decides on: the report a correction's ticket
+        names (`superseding`), and the tickets of the corrections that name it already
+        (`corrections`)."""
+        opening.read("superseding", "SELECT * FROM hub_site_reports WHERE id = ?", (supersedes,))
+        return opening.read(
+            "corrections",
+            "SELECT t.status, t.expires_at FROM hub_ticket_corrections c JOIN hub_tickets t "
+            "ON t.id = c.ticket WHERE c.supersedes = ?",
+            (supersedes,),
+        )
+
+    @staticmethod
     def correction_target(
-        self,
-        db: Session,
+        found: Found,
         site: str,
-        supersedes: str,
         version: tuple[str, str, str],
         digest: str,
         configuration: str,
     ) -> dict[str, Any]:
-        """The report a correction's ticket names: the site's own live report for the same
-        version (namespace, name, version) and digest, and the same configuration, not already
-        superseded nor named by another correction. Keyed on the version beside the digest, so
-        a correction of one version never supersedes another's report (ADR-0034)."""
-        row = db.one("SELECT * FROM hub_site_reports WHERE id = ?", (supersedes,))
+        """The report a correction's ticket names (`correction_reads`): the site's own live
+        report for the same version (namespace, name, version) and digest, and the same
+        configuration, not already superseded nor named by another correction. Keyed on the
+        version beside the digest, so a correction of one version never supersedes another's
+        report (ADR-0034)."""
+        row = found.row("superseding")
         if row is None or row["site"] != site:
             raise HubError("no such report of this site to supersede", 404)
         if (
@@ -378,11 +419,7 @@ class SiteReportStore:
                 409,
             )
         now = _iso(clock.utc_now())
-        for other in db.all(
-            "SELECT t.status, t.expires_at FROM hub_ticket_corrections c JOIN hub_tickets t "
-            "ON t.id = c.ticket WHERE c.supersedes = ?",
-            (supersedes,),
-        ):
+        for other in found.rows("corrections"):
             if _status(other, now) in ("open", "reported"):
                 raise HubError(
                     "that report is superseded already, or a correction to it is open", 409

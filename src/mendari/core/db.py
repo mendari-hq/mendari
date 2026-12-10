@@ -119,6 +119,7 @@ again for a while (`read_back`).
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import math
 import os
@@ -138,6 +139,7 @@ from functools import cache, wraps
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import Any, Literal, ParamSpec, TypeVar
+from xml.etree import ElementTree
 
 from mendari.core import clock, failpoints, ids
 from mendari.core.telemetry import count_bytes_over, db_session, lock_held
@@ -222,6 +224,14 @@ def _at_most(seconds: float, left: float | None) -> float:
     if left is None:
         return seconds
     return min(seconds, left) if seconds else left
+
+
+def _wait_left(left: float | None, waits: int) -> float | None:
+    """What each of `waits` locks a transaction waits for one after another is given of `left`
+    seconds (None: no instant): an equal share, so that every wait ends by the instant, as
+    `retried` and `within` promise, however many of them run their whole bound (an unchained
+    session's advisory lock and its locked reads, `Backend.unchained`)."""
+    return None if left is None else left / max(1, waits)
 
 
 # The instant (`time.monotonic`) by which the sessions opened in a block must end their waits
@@ -343,15 +353,17 @@ class Bounds:
             seconds = max(seconds, LONG_READ_S)
         return _at_most(seconds, left)
 
-    def limits(self, *, long: bool = False, left: float | None = None) -> list[str]:
+    def limits(self, *, long: bool = False, left: float | None = None, waits: int = 1) -> list[str]:
         """Each bound that is on, for the transaction it is sent in only (`SET LOCAL`). With
         `left` (`within`), the lock's and a statement's are at most that, even off: the idle
-        bound is the client's own pace, and is left as it is."""
+        bound is the client's own pace, and is left as it is. `waits`: how many locks the
+        transaction may wait for, one after another (an unchained one's, `Backend.unchained`):
+        each is given its share of `left` (`_wait_left`), so that all of them end by then."""
         idle_s = self.idle_s
         if long and idle_s:
             idle_s = max(idle_s, LONG_READ_S)
         named = (
-            ("lock_timeout", _at_most(self.lock_s, left)),
+            ("lock_timeout", _at_most(self.lock_s, _wait_left(left, waits))),
             ("statement_timeout", self.statement(long=long, left=left)),
             ("idle_in_transaction_session_timeout", idle_s),
         )
@@ -364,11 +376,15 @@ class Bounds:
         long: bool = False,
         lock_key: int | None = None,
         left: float | None = None,
+        waits: int = 1,
     ) -> str:
         """The one statement that begins a transaction at `level` with its bounds (each at most
-        `left`, as `limits`), and, given a `lock_key`, takes that advisory lock (waited for the
-        lock's bound at most)."""
-        parts = [f"BEGIN ISOLATION LEVEL {level}", *self.limits(long=long, left=left)]
+        `left`, the lock's its share of it for each of `waits`, as `limits`), and, given a
+        `lock_key`, takes that advisory lock (waited for the lock's bound at most)."""
+        parts = [
+            f"BEGIN ISOLATION LEVEL {level}",
+            *self.limits(long=long, left=left, waits=waits),
+        ]
         if lock_key is not None:
             parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
         return "; ".join(parts)
@@ -971,6 +987,19 @@ _GRANTED = (
 _READ = "SELECT extract(epoch FROM clock_timestamp())::float8 AS read"
 
 
+def _alone_keys(lock_key: int, name: str) -> tuple[int, int]:
+    """The two keys of the advisory lock an unchained session takes to be alone with `name`
+    (`Backend.unchained`'s `alone`): 32-bit integers from the SHA-256 of the store's lock key
+    and the name, so that two stores sharing a database never share one. Postgres keeps the
+    two-key locks apart from the one-key lock of the chain (`pg_advisory_xact_lock(bigint)`),
+    whatever their values."""
+    digest = hashlib.sha256(f"{int(lock_key)}:{name}".encode()).digest()
+    return (
+        int.from_bytes(digest[:4], "big", signed=True),
+        int.from_bytes(digest[4:8], "big", signed=True),
+    )
+
+
 def _opening_statements(
     begin: str, head: str, reads: Sequence[Read]
 ) -> list[tuple[str, str, tuple[Any, ...]]]:
@@ -978,8 +1007,10 @@ def _opening_statements(
     parameters)`: `begin`'s statements one by one (`Bounds.begin` with the lock: `BEGIN` and its
     bounds, as a pipeline takes one statement a message), `arrived`, the lock (`begin`'s last),
     `granted`, the chain's `head` (`head_read`; none for an unchained session, which takes no
-    lock), each read (`read`, or `locked` for one that locks its rows), then `read`'s stamp
-    (`read_at`)."""
+    lock of the chain's), each read (`read`, or `locked` for one that locks its rows: `NOWAIT`
+    where the chain's `head` is read under its lock, else waited for the lock's bound), then
+    `read`'s stamp (`read_at`). An unchained session's `lock` is the advisory lock of a name
+    it is alone with (`Backend.unchained`'s `alone`), never the chain's."""
     parts = begin.split("; ")
     locks = [part for part in parts if part.startswith("SELECT pg_advisory_xact_lock(")]
     statements = [("begin", part, ()) for part in parts if part not in locks]
@@ -990,7 +1021,11 @@ def _opening_statements(
         *((("head", head, ()),) if head else ()),
     ]
     statements += [
-        ("locked" if read.lock else "read", read.statement("postgres"), read.params)
+        (
+            "locked" if read.lock else "read",
+            read.statement("postgres", nowait=bool(head)),
+            read.params,
+        )
         for read in reads
     ]
     statements.append(("read_at", _READ, ()))
@@ -1044,6 +1079,122 @@ def _pipelined(
     finally:
         if armed is not None:
             _WATCHDOG.disarm(armed)
+
+
+# What an open's opening reads of the catalog, for the names it asks (`_schema_opening`): each
+# relation of the current schema by that name, whether it is a table or an index (as
+# `Session.relations` finds one) and whether it has columns (as `Session.columns` finds a table).
+_SCHEMA_CATALOG = (
+    "SELECT c.relname, c.relkind IN ('r', 'p', 'i', 'I') AS relation, "
+    "EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid "
+    "AND a.attnum > 0 AND NOT a.attisdropped) AS columned "
+    "FROM pg_catalog.pg_class c "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = current_schema() AND c.relname = ANY(%s)"
+)
+# What it reads of the mark (`_schema_opening`), with the mark's table, its key's column and the
+# row's key: a read that cannot fail where the table is not there (an empty database, or one a
+# pre-release Mendari made), so that the opening is never rolled back and its lock never let go
+# before the open has judged what it read. The table is found as it runs (`to_regclass`, by the
+# search path, as the plain `SELECT value FROM` the read stands for would find it), and only
+# then read, by a query given as text (`query_to_xml`, which runs it): NULL where the table is
+# not there, else the rows as XML (`_mark_of`). Core Postgres, with no XML library needed:
+# `query_to_xml` and its cast to text only build and pass the text.
+_SCHEMA_MARK = (
+    "SELECT CASE WHEN to_regclass(%s::text) IS NOT NULL THEN query_to_xml("
+    "format('SELECT value FROM %%I WHERE %%I = %%L', %s::text, %s::text, %s::text), "
+    "false, false, '')::text END AS marked"
+)
+
+
+def _mark_of(found: str | None) -> str | None:
+    """The mark `_SCHEMA_MARK` read: None where its table or its row is not there. A value no
+    XML holds (a control character: `query_to_xml` passes it on) is no mark any Mendari writes,
+    and is returned as read, for `check_baseline` to refuse as it refuses any such mark."""
+    if found is None:
+        return None
+    try:
+        value = ElementTree.fromstring(found).find("row/value")
+    except ElementTree.ParseError:
+        return found
+    return None if value is None else value.text or ""
+
+
+def _schema_opening(
+    connection: Any,
+    opening: str,
+    baseline: Baseline,
+    names: Sequence[str],
+    waits: float,
+    reads_s: float,
+    stage: list[str],
+) -> SchemaRead:
+    """An open's opening on Postgres: `opening`'s statements one by one (`Bounds.opening`:
+    `BEGIN`, the schema's lock and the bounds), then its reads, the catalog's (`_SCHEMA_CATALOG`,
+    for the mark's table, the chain and `names`) and the mark's (`_SCHEMA_MARK`), in one pipeline
+    with one Sync, one round trip. So the open of a current schema runs no statement under the
+    lock: it reads, judges in Python (`check_baseline`) and commits (notes/plans/e3-completion.md,
+    batch 7). No read can fail for a table that is not there, so an empty database's open, and
+    every one of a cold start's racing opens, is one round trip too, and the lock is held from
+    the reads to the commit.
+
+    The round trip is ended on the client past the lock's wait (`waits`), the reads' bound
+    (`reads_s`) and the margin (`StoreBusy("statement")`). Where either bound is off (0), so is
+    the client's on that round trip, so the opening and the reads are sent apart, each ended on
+    the client past its own (`_client_s`). `stage` is the outer open's: "schema" once the lock
+    is granted, so that a wait for the lock that runs out is the schema lock's and any other the
+    open's."""
+    import psycopg
+
+    Statements = list[tuple[str, tuple[Any, ...] | None]]
+    parts: Statements = [(part, None) for part in opening.split("; ")]
+    locked = max(n for n, (part, _) in enumerate(parts) if part.startswith("SELECT pg_advisory"))
+    asked = [
+        baseline.table,
+        baseline.anchor,
+        *(name for name in names if name not in (baseline.table, baseline.anchor)),
+    ]
+    reads: Statements = [
+        (_SCHEMA_CATALOG, (asked,)),
+        (_SCHEMA_MARK, (baseline.table, baseline.table, baseline.key, SCHEMA_ROW)),
+    ]
+    trips: list[tuple[Statements, float | None]] = (
+        [(parts + reads, _client_s(waits + reads_s))]
+        if waits and reads_s
+        else [(parts, _client_s(waits)), (reads, _client_s(reads_s))]
+    )
+    cursors: list[Any] = []
+    for statements, client_s in trips:
+        armed = None if client_s is None else _WATCHDOG.arm(connection, client_s)
+        try:
+            with connection.pipeline():
+                for sql, params in statements:
+                    cursor = connection.cursor()
+                    cursor.execute(sql, params)
+                    cursors.append(cursor)
+        except psycopg.Error:
+            if armed is not None and _WATCHDOG.disarm(armed):
+                raise StoreBusy("statement") from None  # the server stopped answering
+            failed = next(
+                (n for n, cursor in enumerate(cursors) if cursor.pgresult is None), len(cursors)
+            )
+            if failed > locked:
+                stage[0] = "schema"
+            raise
+        except BaseException:
+            if armed is not None:
+                _WATCHDOG.disarm(armed)
+            raise
+        if armed is not None and _WATCHDOG.disarm(armed):
+            # Answered as its bound ran out: the connection is gone, and its transaction with it.
+            raise StoreBusy("statement")
+        stage[0] = "schema"
+    found = cursors[-2].fetchall()
+    return SchemaRead(
+        columned=frozenset(str(row["relname"]) for row in found if row["columned"]),
+        relations=frozenset(str(row["relname"]) for row in found if row["relation"]),
+        marked=_mark_of(cursors[-1].fetchone()["marked"]),
+    )
 
 
 # What a write sent with `COMMIT` returns beside its own columns (`PostgresSession.commit_with`):
@@ -1151,17 +1302,38 @@ class Baseline:
         return f"{self.name}/{self.version}"
 
 
-def check_baseline(db: Session, baseline: Baseline) -> int | None:
+@dataclass(frozen=True)
+class SchemaRead:
+    """What a writable open on Postgres read of its store's schema in its opening, the round
+    trip that takes the schema's lock (`_schema_opening`), so that an open of a current schema
+    runs no statement under the lock (notes/plans/e3-completion.md, batch 7): of the names it
+    asked, those the catalog holds with columns (as `Session.columns` finds a table) and those
+    it holds as a table or an index (as `Session.relations`), and the mark, None where its table
+    or its row is not there."""
+
+    columned: frozenset[str]
+    relations: frozenset[str]
+    marked: str | None
+
+
+def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = None) -> int | None:
     """The version of the store's schema this database holds, None when it holds none yet.
     Run before anything else is read, in the schema lock or one snapshot: a store a pre-release
     Mendari made (its anchor, no mark) is refused (`PRE_RELEASE`), and so are a mark this
-    release does not write and one naming a newer schema. Reads the catalog and the mark only."""
-    marked = None
-    if db.columns(baseline.table):
+    release does not write and one naming a newer schema. Reads the catalog and the mark only,
+    or, given what an open's opening read of them (`read`), nothing: the same judgement of it."""
+    if read is not None:
+        marked = read.marked if baseline.table in read.columned else None
+    elif db.columns(baseline.table):
         row = db.one(f"SELECT value FROM {baseline.table} WHERE {baseline.key} = ?", (SCHEMA_ROW,))
         marked = None if row is None else str(row["value"])
+    else:
+        marked = None
     if marked is None:
-        if db.columns(baseline.anchor):
+        anchored = (
+            baseline.anchor in read.columned if read is not None else db.columns(baseline.anchor)
+        )
+        if anchored:
             raise MendariError(PRE_RELEASE)
         return None
     name, _, version = marked.partition("/")
@@ -1279,11 +1451,19 @@ _MADE = re.compile(
 )
 
 
-def _missing(db: Session, statements: Sequence[str]) -> list[str]:
+def _made(statements: Sequence[str]) -> list[str]:
+    """The tables and indexes a schema's statements make, by name (`_MADE`)."""
+    return [found.group(1) for found in map(_MADE.match, statements) if found is not None]
+
+
+def _missing(db: Session, statements: Sequence[str], read: SchemaRead | None = None) -> list[str]:
     """The statements of a schema whose table or index the database does not hold, read from
-    its catalog alone: a statement that makes anything else is kept."""
+    its catalog alone (or as an open's opening read it, `read`): a statement that makes
+    anything else is kept. A read made before a migration holds after it: a migration only adds
+    columns to tables (`test_a_migration_only_adds_columns`, tests/test_migrate.py), so it
+    drops, renames or makes no table or index the schema's statements name."""
     made = [_MADE.match(statement) for statement in statements]
-    held = db.relations([found.group(1) for found in made if found is not None])
+    held = read.relations if read is not None else db.relations(_made(statements))
     return [
         statement
         for statement, found in zip(statements, made, strict=True)
@@ -1301,26 +1481,29 @@ def _open_schema(
     *,
     migrate: bool,
     bound_waits: Callable[[], None] = lambda: None,
+    read: SchemaRead | None = None,
 ) -> tuple[int | None, WritesRefused | None]:
     """What a writable open does in the schema lock: read the mark, then make the schema (an
     empty database), migrate it (an older one, told to), or leave it as it is (an older one,
     not told to: the refusal every write will get). Returns the version found and the refusal.
     `bound_waits` runs before a migration's first statement: from there on, a wait for a table
-    another transaction holds that runs out is the migration's (`migration_waited`).
+    another transaction holds that runs out is the migration's (`migration_waited`). `read`:
+    the mark and the catalog as the open's opening read them (Postgres, `_schema_opening`), so
+    that a current schema, or an older one not told to migrate, runs no statement here.
 
     A current schema runs only what its catalog says it lacks (`_missing`), most often nothing,
     so an open of one takes no lock on any table: on Postgres, `CREATE INDEX IF NOT EXISTS`
     takes a SHARE lock on its table before it finds the index there, so it waited for any
     transaction writing a row of it (a rate bucket's, a session's: a frozen instance holds one
     until the idle bound) and queued every later write of the table behind its own wait."""
-    found = check_baseline(db, baseline)
+    found = check_baseline(db, baseline, read)
     if found is not None and found < baseline.version:
         if not migrate:
             return found, NotMigrated(baseline.name, found, baseline.version)
         bound_waits()
         migration(db, found)
     if found is not None:
-        statements = _missing(db, statements)
+        statements = _missing(db, statements, read)
     if statements:
         run_ddl(statements)
     if found is None or found < baseline.version:
@@ -1922,13 +2105,20 @@ class Read:
     """One read of an exclusive session's opening (ADR-0038, point 1): `sql`, one statement with
     a `?` for each of `params`, keyed and bounded (an index's equality on the request's own keys,
     with a `LIMIT` or a key list the request bounds), whose rows the session finds in `found`.
-    `lock`: the rows it reads are locked (`FOR UPDATE NOWAIT` on Postgres: one another
-    transaction holds is `StoreBusy("row")` at once, never waited for under the chain's lock;
-    SQLite holds the whole database already)."""
+    `lock`: the rows it reads are locked. On Postgres, under the chain's lock `FOR UPDATE
+    NOWAIT`: one another transaction holds is `StoreBusy("row")` at once, never waited for under
+    the chain's lock; in a session that takes no lock of the chain's (`Backend.unchained`)
+    `FOR UPDATE`, waited for the lock's bound at most (`lock_timeout`), past which it is
+    `StoreBusy("row")` too (ADR-0038, point 5, release N+1). SQLite holds the whole database
+    already."""
 
     sql: str
     params: tuple[Any, ...] = ()
     lock: bool = False
+    # `skip`: a locked read that passes over rows another transaction holds (`SKIP LOCKED`),
+    # for a sweep of rows any caller may take (the uploads left a day): never a wait, and
+    # never a refusal for a row someone else is working on.
+    skip: bool = False
 
     def __post_init__(self) -> None:
         text = " ".join(self.sql.split()).upper()
@@ -1937,19 +2127,26 @@ class Read:
         if " FOR UPDATE" in text or " FOR SHARE" in text or " FOR NO KEY" in text:
             raise ValueError("an opening read locks its rows with `lock`, not in its text")
 
-    def statement(self, kind: str) -> str:
-        return f"{self.sql} FOR UPDATE NOWAIT" if self.lock and kind == "postgres" else self.sql
+    def statement(self, kind: str, *, nowait: bool = True) -> str:
+        """Its text on a database of `kind`: a read that locks its rows on Postgres takes them
+        `FOR UPDATE NOWAIT` (`nowait`: under the chain's lock) or `FOR UPDATE` (waited for the
+        transaction's `lock_timeout`, outside it)."""
+        if not (self.lock and kind == "postgres"):
+            return self.sql
+        if self.skip:
+            return f"{self.sql} FOR UPDATE SKIP LOCKED"
+        return f"{self.sql} FOR UPDATE NOWAIT" if nowait else f"{self.sql} FOR UPDATE"
 
 
 @dataclass(frozen=True)
 class LockExemption:
     """A site let hold the chain's lock for more than one statement, or for more bytes than one
-    write may send (`LOCK_EXEMPTIONS`): its bound in statements (None: a site not converted
-    yet, whose statements its baseline holds until its batch converts it), its bound in
-    parameter bytes (None: none of its own, `LOCK_WRITE_BYTES`; a callable: computed from a
-    setting each time it is read, never from the suite's inputs), and why it cannot be less."""
+    write may send (`LOCK_EXEMPTIONS`): its bound in statements (1 for a site exempted in bytes
+    alone), its bound in parameter bytes (None: none of its own, `LOCK_WRITE_BYTES`; a
+    callable: computed from a setting each time it is read, never from the suite's inputs), and
+    why it cannot be less."""
 
-    statements: int | None
+    statements: int
     bytes: int | Callable[[], int] | None
     reason: str
 
@@ -1976,22 +2173,10 @@ SEALED_EXPANSION = 4
 # request declares them; its reasons and stamps) in 512 KiB. Held by
 # `tests/test_lock_exemption_bounds.py`, which sends the largest body the limit admits.
 RECORD_BESIDE_INPUT_BYTES = 8 * 8_000 * 12 * 4 // 3 + 512 * 1024
-# What an upload's part writes beside its bytes: its upload's id (a UUID) and its number.
-PART_KEY_BYTES = 64
 # A written round's making, at most: what `core/written.py` keeps of its items, ledger and
 # header (`MAX_ROUND_BYTES`, 16 MiB, refused past it before the lock), and its items' ids, its
 # events and its usage in 1 MiB (`tests/test_lock_exemption_bounds.py` makes the largest).
 ROUND_BYTES = 16 * 1024 * 1024 + 1024 * 1024
-# A store evaluation job's cases as `JobStore._keep` sends them, all again with each slice: at
-# most `evals/store_jobs.py`'s `MAX_CASES`, 5,000, each its ledger line (a case's hash, its
-# outcome, and per question its answer, its probabilities and its model) and its latency, in
-# `JOB_CASE_BYTES`, about five times a fixture agent's (`tests/test_lock_exemption_bounds.py`:
-# 396 bytes a case), and the job's header in 64 KiB. A ledger of more questions or labels than
-# that a case passes it and is counted (`mendari.lock.bytes_over`): the sign that `_keep` should
-# send only its slice's cases, never needed once batch 3b's release takes it out of the lock.
-JOB_CASES = 5_000
-JOB_CASE_BYTES = 2_048
-JOB_BYTES = JOB_CASES * JOB_CASE_BYTES + 64 * 1024
 
 
 def _body_bytes() -> int:
@@ -2013,11 +2198,6 @@ def _dataset_bytes() -> int:
     return _body_bytes() * SEALED_EXPANSION
 
 
-def _part_bytes() -> int:
-    """An upload's part's bound in bytes: a request's body, and its key."""
-    return _body_bytes() + PART_KEY_BYTES
-
-
 # What a key rotation's part sends beside its re-sealed values: its chained event (`phi.rotated`)
 # and the marks of the keys it moved values off (`core/audit/_rotation.py` `_PART_SPARE_BYTES`).
 RESEAL_SPARE_BYTES = 64 * 1024
@@ -2030,20 +2210,38 @@ def _reseal_bytes() -> int:
     return _record_bytes() + RESEAL_SPARE_BYTES
 
 
-# The sites, as the lock's ratchet names them (`module:qualified name`, a store's open with
-# `[open: schema]`), let hold the chain's lock past one statement or one write's bytes, each
-# with its bounds and its reason (notes/plans/e3-completion.md, section 2.8). The ratchet
-# (`tests/lock_ratchet.py`) holds a listed site to its bounds as well as to its baselines, and
-# each list of writes under the lock is held to its site's bound in bytes as it is sent
-# (`_bytes_held`).
+# The sites, as the lock's ratchet names them (`module:qualified name`, a store's open that
+# makes or changes its schema with `[open: schema]`), let hold the chain's lock past one
+# statement or one write's bytes, each with its bounds and its reason
+# (notes/plans/e3-completion.md, section 2.8). The ratchet (`tests/lock_ratchet.py`) holds every
+# other site to one statement, whatever its baseline says, a listed site to its bounds as well
+# as to its baselines, and each list of writes under the lock is held to its site's bound in
+# bytes as it is sent (`_bytes_held`).
 LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
     {
         "mendari.core.audit._decisions:_Decisions.record": LockExemption(
-            None,
+            1,
             _record_bytes,
             "the record itself: its sealed input and notes are what is chained, bounded by the "
-            "request's body (MENDARI_MAX_BODY_BYTES), sealed, and the texts it may hold. Its "
-            "statements are its baseline's until batch 2b makes it one",
+            "request's body (MENDARI_MAX_BODY_BYTES), sealed, and the texts it may hold. One "
+            "statement, its write sent with its COMMIT (ADR-0033's stage 1)",
+        ),
+        # A store's open that makes or migrates its schema (`_open_schema`). An open of a current
+        # schema, or of an older one not told to migrate, is not listed: it reads its mark and
+        # its catalog in its opening (`_schema_opening`) and runs no statement under the lock.
+        "mendari.core.audit._base:_Base.__init__ [open: schema]": LockExemption(
+            5,
+            None,
+            "DDL, run only by a named step (ADR-0028) or a cold start of an empty database: the "
+            "migration's own statements (from /1 on Postgres, its two ALTER TABLEs), then the "
+            "schema's script, the fence's and the mark, one round trip each",
+        ),
+        "mendari.hub.registry:RegistryStore.__init__ [open: schema]": LockExemption(
+            4,
+            None,
+            "DDL, run only by a named step (ADR-0028) or a cold start of an empty database: the "
+            "migration's own statements (from /1, its ALTER TABLE), then the schema's script, "
+            "the fence's and the mark, one round trip each",
         ),
         "mendari.core.agent_store:AgentStore.add_dataset": LockExemption(
             1,
@@ -2059,12 +2257,6 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
             "texts, contexts and ledger are refused past MAX_ROUND_BYTES (16 MiB) before the "
             "lock, a context past MAX_CONTEXT_BYTES too",
         ),
-        "mendari.core.agent_store:AgentStore.add_part": LockExemption(
-            1,
-            _part_bytes,
-            "release N (section 2.5): an upload's part, a request's body at most, is written "
-            "under the lock until batch 3b's release takes the site out of it",
-        ),
         "mendari.core.audit._rotation:_Rotation._apply_inputs": LockExemption(
             1,
             _reseal_bytes,
@@ -2079,13 +2271,6 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
             "it is re-sealed alone, a part of its own: bounded by its upload, a request's body, "
             "sealed. A note, a connection's token and a written item are each far under "
             "LOCK_WRITE_BYTES, so their rotation sites need no exemption",
-        ),
-        "mendari.evals.store_jobs:JobStore._keep": LockExemption(
-            1,
-            JOB_BYTES,
-            "release N (section 2.5): a job's slice keeps its cases with every case kept before "
-            "it, the whole ledger of up to 5,000 cases, under the lock until batch 3b's release "
-            "takes the site out of it",
         ),
     }
 )
@@ -2189,7 +2374,8 @@ class Session(ABC):
     # The head each chain this session appended to now has, by table (`keep_head`): read once a
     # transaction, then kept (ADR-0033). Set by each session's own `__init__` (`_fresh`), with:
     heads: dict[str, tuple[str, str]]
-    # the rows of each read of a converted session's opening, in their order (`Read`);
+    # the reads of its opening (`Read`), in their order, and the rows each found, in theirs;
+    reads: tuple[Read, ...]
     found: list[list[dict[str, Any]]]
     # the head row of its chain its opening read (`head_read`), by table, for `chain_head`;
     head_rows: dict[str, dict[str, Any]]
@@ -2199,6 +2385,7 @@ class Session(ABC):
 
     def _fresh(self) -> None:
         self.heads, self.found, self.head_rows, self.staged = {}, [], {}, {}
+        self.reads = ()
 
     def stage(
         self,
@@ -2513,7 +2700,9 @@ class Backend(ABC):
         taken, nor its head read."""
 
     @abstractmethod
-    def unchained(self, reads: Sequence[Read] = ()) -> Any:
+    def unchained(
+        self, reads: Sequence[Read] = (), *, alone: str | None = None, after: int = 0
+    ) -> Any:
         """Context manager yielding a Session for writes that chain nothing and must commit
         together, outside the chain's lock (ADR-0038, point 5): an upload's parts, a job's slice
         and its usage, a checkpoint's row, each alone with its own rows by a row lock, a unique
@@ -2523,7 +2712,23 @@ class Backend(ABC):
         none is in use), waited for the connection's bound: none of its users is on a
         decision's path, and a blob or a job's lines there never starve a counter's or a
         read's connection. A store this process writes nothing to refuses it, as an exclusive
-        session. `reads`: as a counter's session's, read in its opening (`found`)."""
+        session. `reads`: as a counter's session's, read in its opening (`found`); a read that
+        locks its rows waits for them (`FOR UPDATE`, the lock's bound at most: it holds no
+        chain's lock to make others wait behind it), and a row still held then is
+        `StoreBusy("row")`. `alone`: a name the transaction is alone with among the unchained
+        ones that give it (an organization's uploads under way, whose count is over rows no
+        row lock holds): on Postgres an advisory lock of two keys, the store's and the name's,
+        taken before its reads and waited for the lock's bound (no exclusive session takes it,
+        so no chained write ever waits behind it; 0.4.1, the release before the one that moved
+        `begin_upload` and `record_checkpoint` here, only tries it under the chain's lock:
+        notes/plans/e3-completion.md, batch 3c); on SQLite the database's write lock already
+        serialises it. `after`: the locks its statements after the opening may wait
+        for, one after another (an insert waiting on another's uncommitted row, a read that
+        locks a row the opening could not). On Postgres every lock it may wait for (the name's,
+        each read that locks and waits, not one that passes over held rows (`Read.skip`), and
+        those) shares what its work has left (`within`) equally, so
+        that all of them together end by then (`_wait_left`); each is the lock's bound at
+        most."""
 
     @abstractmethod
     def atomic(self) -> Any:
@@ -2571,7 +2776,9 @@ def _sqlite(
 
 
 def _read_into(connection: sqlite3.Connection, db: Session, reads: Sequence[Read]) -> None:
-    """Each of an opening's `reads`, in its order, on SQLite: its rows the session's `found`."""
+    """Each of an opening's `reads`, in its order, on SQLite: the session's `reads`, and their
+    rows its `found`."""
+    db.reads = tuple(reads)
     for read in reads:
         cursor = connection.execute(read.statement("sqlite"), read.params)
         db.found.append([dict(row) for row in cursor.fetchall()])
@@ -3111,8 +3318,11 @@ class SqliteBackend(Backend):
                 _wrote()
 
     @contextmanager
-    def unchained(self, reads: Sequence[Read] = ()) -> Iterator[Session]:
-        # One `BEGIN IMMEDIATE` transaction, as `atomic`'s: SQLite has one writer at a time.
+    def unchained(
+        self, reads: Sequence[Read] = (), *, alone: str | None = None, after: int = 0
+    ) -> Iterator[Session]:
+        # One `BEGIN IMMEDIATE` transaction, as `atomic`'s: SQLite has one writer at a time, so
+        # it is alone with every name already.
         with self.atomic() as db:
             _read_into(db.connection, db, tuple(reads))
             yield db
@@ -3519,15 +3729,25 @@ class PostgresBackend(Backend):
                     autocommit=True,
                     **client_options(direct, bounds, left=left),
                 ) as connection:
-                    # Ended on the client too (`_WATCHDOG`): the schema's lock past its wait,
-                    # and what the open runs past a long read's bound, each with the margin.
+                    # The schema's lock and the open's reads of the mark and the catalog, in
+                    # one round trip (`_schema_opening`): the reads have the ordinary statement's
+                    # bound. Ended on the client too (`_WATCHDOG`): past the lock's wait and the
+                    # reads' bound with the margin (the long read's bound from where the open
+                    # changes the schema); with either bound off, the lock and the reads are two
+                    # round trips, each ended past its own.
                     waits = bounds.schema_lock(left=left)
-                    PostgresSession(connection, client_s=_client_s(waits))._execute(
-                        bounds.opening(lock_key, left=left)
+                    reads_s = bounds.statement(left=left)
+                    statements = _statements(ddl)
+                    read = _schema_opening(
+                        connection,
+                        bounds.opening(lock_key, left=left),
+                        baseline,
+                        _made(statements),
+                        waits,
+                        reads_s,
+                        stage,
                     )
-                    stage[0] = "schema"
-                    # Its reads of the mark and the catalog: the ordinary statement's bound.
-                    client_s = _client_s(bounds.statement(left=left))
+                    client_s = _client_s(reads_s)
                     try:
                         db = PostgresSession(connection, exclusive=True, client_s=client_s)
                         opened_db[0] = db
@@ -3558,11 +3778,12 @@ class PostgresBackend(Backend):
                             db,
                             self.kind,
                             baseline,
-                            _statements(ddl),
+                            statements,
                             run_ddl,
                             migration,
                             migrate=migrate,
                             bound_waits=bound_waits,
+                            read=read,
                         )
                         if failpoints.ENABLED:
                             failpoints.hit("db.commit.before")
@@ -3661,6 +3882,8 @@ class PostgresBackend(Backend):
         exclusive: bool = False,
         reads: str | tuple[Read, ...] | None = None,
         connect_s: float | None = None,
+        alone: tuple[int, int] | None = None,
+        waits: int = 1,
     ) -> Iterator[PostgresSession]:
         """A session on a connection of `pool` (waited for the connection's bound at most, or
         `connect_s` where given: 0 is off, a counter's is shorter, ADR-0036), in a
@@ -3695,15 +3918,19 @@ class PostgresBackend(Backend):
                 left = _left()
                 timed |= {
                     wait
-                    for wait, own_s in (
-                        ("lock", self.bounds.lock_s),
-                        ("statement", self.bounds.statement(long=long)),
+                    for wait, own_s, given in (
+                        ("lock", self.bounds.lock_s, _wait_left(left, waits)),
+                        ("statement", self.bounds.statement(long=long), left),
                     )
-                    if _instant_bounds(left, own_s)
+                    if _instant_bounds(given, own_s)
                 }
                 statement_s = self.bounds.statement(long=long, left=left)
                 client_s = _client_s(statement_s)
-                begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
+                begin = self.bounds.begin(
+                    level, long=long, lock_key=lock_key, left=left, waits=waits
+                )
+                if alone is not None:  # an unchained session's name (`unchained`), waited for
+                    begin = f"{begin}; SELECT pg_advisory_xact_lock({alone[0]}, {alone[1]})"
                 opening_s = client_s
                 if isinstance(reads, str):  # the read goes with the lock, in the same round trip
                     # The stamps first, so that the lock's grant is read before the read runs.
@@ -3749,6 +3976,7 @@ class PostgresBackend(Backend):
                         took = True
                         if statements:
                             session.converted = lock_key is not None
+                            session.reads = reads if isinstance(reads, tuple) else ()
                             stamps: dict[str, Any] = {}
                             for (role, _, _), rows in zip(statements, found, strict=True):
                                 if role in ("arrived", "granted", "read_at") and rows:
@@ -3899,14 +4127,26 @@ class PostgresBackend(Backend):
 
     @_observed
     @contextmanager
-    def unchained(self, reads: Sequence[Read] = ()) -> Iterator[Session]:
+    def unchained(
+        self, reads: Sequence[Read] = (), *, alone: str | None = None, after: int = 0
+    ) -> Iterator[Session]:
         if self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if self.refusal is not None:
             raise self.refusal
         assert self._unchained is not None  # a store that writes has it
-        # Its opening one pipeline of stamps and its reads (no lock): a cut write is looked up.
-        with self._transaction(self._unchained, self._level(), reads=tuple(reads)) as db:
+        # Its opening one pipeline of stamps, the lock of the name it is alone with, if any, and
+        # its reads (no lock of the chain's): a cut write is looked up. Each lock it may wait for
+        # is given its share of the time left: a read that passes over held rows (`skip`) never
+        # waits, and takes no share.
+        reads = tuple(reads)
+        with self._transaction(
+            self._unchained,
+            self._level(),
+            reads=reads,
+            alone=None if alone is None else _alone_keys(self.lock_key, alone),
+            waits=(alone is not None) + sum(read.lock and not read.skip for read in reads) + after,
+        ) as db:
             yield db
 
     def _fenced_by(self, error: BaseException) -> bool:

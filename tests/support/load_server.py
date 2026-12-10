@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The processes of the load job (`tests/support/load_job.py`) that run a tree's own Mendari: a
+server, as `mendari serve` runs it, counted from inside, and the job's setup and checks of its
+database. A tree is a checkout's root: its `src` is put first on the path, and its
+`tests/support/round_trips.py` (the counter of sessions) beside it, before anything of either is
+imported, so that the job can run this tree's code or an older commit's (a worktree's) with the
+same driver.
+
+    python -P tests/support/load_server.py TREE serve PORT DATABASE CONTROL_PORT AUTHKEY LOG
+    python -P tests/support/load_server.py TREE setup DATABASE SPEC_JSON
+    python -P tests/support/load_server.py TREE check DATABASE
+
+**Counted from inside** (`serve`): each session of the server's database, as the counter sees
+it (an exclusive session's hold of the chain's lock: when it was granted and released, on
+`time.perf_counter()`, which every process of a machine reads alike), and **every connection the
+process opens to the database**, counted as psycopg makes and closes them, never sampled: how
+many were open at most at once, in all and by the pool that made each (the store's open and a
+one-off read make theirs outside any pool), and each pool's own figures (`psycopg_pool`'s
+`get_stats()`). The driver asks for them over a local connection (`multiprocessing`'s, with a
+key of its own), and each answer is what happened since the last.
+
+Synthetic data only."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+# What a shell may have left in this process's environment that would change the server: the
+# job gives each setting itself.
+SETTINGS_CLEARED = ("MENDARI_", "DATABASE_", "POSTGRES_", "VERCEL", "AI_GATEWAY", "LLM_", "AGENT_")
+
+
+def _tree(root: str) -> None:
+    sys.path.insert(0, root)
+    sys.path.insert(0, str(Path(root) / "src"))
+
+
+# -- every connection, counted as it is made and closed ----------------------------------------
+
+
+class Tally:
+    """The connections this process holds open to the database, by what opened each (a pool's
+    name, or `direct`), and the most it held at once, in all and by opener."""
+
+    def __init__(self) -> None:
+        self.guard = threading.Lock()
+        self.open: dict[int, str] = {}
+        self.now: dict[str, int] = {}
+        self.most: dict[str, int] = {}
+        self.most_total = 0
+        self.made: dict[str, int] = {}
+        self.pools: list[Any] = []
+        self.opener = threading.local()
+
+    def made_one(self, connection: Any) -> None:
+        name = getattr(self.opener, "name", None) or "direct"
+        with self.guard:
+            self.open[id(connection)] = name
+            self.now[name] = self.now.get(name, 0) + 1
+            self.made[name] = self.made.get(name, 0) + 1
+            self.most[name] = max(self.most.get(name, 0), self.now[name])
+            self.most_total = max(self.most_total, len(self.open))
+
+    def closed_one(self, connection: Any) -> None:
+        with self.guard:
+            name = self.open.pop(id(connection), None)
+            if name is not None:
+                self.now[name] -= 1
+
+    def take(self) -> dict[str, Any]:
+        """What was held at most since the last `take`, and what is held now; the most is then
+        counted again from what is held now."""
+        with self.guard:
+            taken: dict[str, Any] = {
+                "most_total": self.most_total,
+                "most": dict(self.most),
+                "now_total": len(self.open),
+                "now": dict(self.now),
+                "made": dict(self.made),
+            }
+            self.most_total = len(self.open)
+            self.most = dict(self.now)
+            self.made = {}
+        pools: dict[str, Any] = {}
+        taken["pools"] = pools
+        for pool in list(self.pools):
+            try:
+                stats = pool.get_stats()
+            except Exception as error:  # a pool closed meanwhile says so
+                stats = {"error": type(error).__name__}
+            pools[pool.name] = {
+                key: stats.get(key) for key in ("pool_min", "pool_max", "pool_size", "error")
+            }
+        return taken
+
+
+def install_tally(patch: Callable[[Any, str, Any], None] = setattr) -> Tally:
+    """Count every connection psycopg makes in this process (`psycopg.connect` and a pool's),
+    and every pool made, by wrapping them before Mendari makes either. `patch` sets each
+    wrapper (a test's `monkeypatch.setattr`, which undoes them after)."""
+    import psycopg
+    import psycopg_pool
+
+    tally = Tally()
+    connect = psycopg.Connection.connect.__func__  # type: ignore[attr-defined]
+    close = psycopg.Connection.close
+
+    def counted_connect(cls: Any, *args: Any, **kwargs: Any) -> Any:
+        connection = connect(cls, *args, **kwargs)
+        tally.made_one(connection)
+        return connection
+
+    def counted_close(self: Any) -> None:
+        tally.closed_one(self)
+        close(self)
+
+    patch(psycopg.Connection, "connect", classmethod(counted_connect))
+    patch(psycopg.Connection, "close", counted_close)
+    patch(psycopg, "connect", psycopg.Connection.connect)
+
+    class Counted(psycopg_pool.ConnectionPool):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            tally.pools.append(self)
+
+        def _connect(self, timeout: float | None = None) -> Any:
+            tally.opener.name = self.name
+            try:
+                return super()._connect(timeout)
+            finally:
+                tally.opener.name = None
+
+    patch(psycopg_pool, "ConnectionPool", Counted)
+    return tally
+
+
+# -- a server ----------------------------------------------------------------------------------
+
+
+class Sessions:
+    """The chain's lock as this server's sessions held it: each exclusive session's grant and
+    release, and how long each waited for a connection of its pool, since the last `take`."""
+
+    def __init__(self, counter: Any) -> None:
+        self.guard = threading.Lock()
+        self.held: list[tuple[float, float, str]] = []
+        self.queued: list[float] = []
+        counter.listen(self.session)
+
+    def session(self, session: Any) -> None:
+        with self.guard:
+            self.queued.append(session.queued_s)
+            if session.exclusive and session.entered and session.released:
+                self.held.append((session.lock_answered, session.released, session.site))
+
+    def take(self) -> dict[str, Any]:
+        with self.guard:
+            taken = {"held": self.held, "queued": self.queued}
+            self.held, self.queued = [], []
+        return taken
+
+
+def serve(port: str, database: str, control_port: str, authkey: str, log: str) -> None:
+    """One server, as `mendari serve` runs it, counted from inside; it answers the driver's
+    `take` with what it counted since the last."""
+    from multiprocessing.connection import Client
+
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+    tally = install_tally()
+    from tests.support import round_trips
+
+    sessions = Sessions(round_trips.install())
+    control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
+
+    def answer() -> None:
+        while True:
+            try:
+                control.recv()
+            except (EOFError, OSError):
+                return
+            control.send({"sessions": sessions.take(), "connections": tally.take()})
+
+    threading.Thread(target=answer, daemon=True).start()
+    from mendari import cli
+
+    raise SystemExit(cli.main(["serve", "--db", database, "--port", port]))
+
+
+# -- the job's setup and its checks -------------------------------------------------------------
+
+
+def setup(database: str, spec: str) -> None:
+    """For each organization `spec` names, a service key; and for the probes, a reviewer's and a
+    governance lead's sessions in the organization `spec["people"]` names (as `/auth/callback`
+    makes one: `tests/conftest.py`, `signed_in`). Printed as JSON."""
+    import base64
+    import secrets
+    import time
+
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import PhiPolicy
+    from mendari.server import sessions
+
+    wanted = json.loads(spec)
+    policy = PhiPolicy(
+        mode="encrypt",
+        key=base64.b64decode(os.environ["MENDARI_PHI_KEY"]),
+        hash_key=base64.b64decode(os.environ["MENDARI_INPUT_HASH_KEY"]),
+    )
+    made: dict[str, Any] = {"keys": {}, "people": {}}
+    with AuditStore(database, phi=policy) as store:
+        for org in wanted["orgs"]:
+            made["keys"][org] = store.create_api_key(
+                name=f"load-{org}", role="service", org=org, created_by="load_job"
+            )["key"]
+        issuer = os.environ.get("MENDARI_OIDC_ISSUER", "").strip().rstrip("/")
+        org = wanted["people"]
+        for role in ("reviewer", "governance"):
+            sid = secrets.token_urlsafe(32)
+            email = f"{role}@{org}.example.org"
+            row = {
+                "iss": issuer,
+                "sub": f"{org}-{role}",
+                "name": f"{org} {role}",
+                "actor": email,
+                "claims": {"roles": [role], "email": email, "email_verified": True},
+                "org": org,
+            }
+            session, expires_at = sessions.begin(row, int(time.time()), sessions.Lifetime())
+            store.smart_put(sid, "user", session, expires_at)
+            made["people"][role] = f"{sessions.cookie_name(sessions.SESSION, '127.0.0.1')}={sid}"
+    print(json.dumps(made), flush=True)
+
+
+def check(database: str) -> None:
+    """Whether the chain verifies, as the tree's own `verify` says. Printed as JSON."""
+    import base64
+
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import PhiPolicy
+
+    policy = PhiPolicy(
+        mode="encrypt",
+        key=base64.b64decode(os.environ["MENDARI_PHI_KEY"]),
+        hash_key=base64.b64decode(os.environ["MENDARI_INPUT_HASH_KEY"]),
+    )
+    with AuditStore(database, phi=policy) as store:
+        verified = store.verify()
+    print(json.dumps({"ok": bool(verified.get("ok")), "verify": _plain(verified)}), flush=True)
+
+
+def _plain(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))
+
+
+def main(argv: list[str]) -> None:
+    tree, command, *rest = argv
+    _tree(tree)
+    if command == "serve":
+        serve(*rest)
+    elif command == "setup":
+        setup(*rest)
+    elif command == "check":
+        check(*rest)
+    else:
+        raise SystemExit(f"no command {command!r}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

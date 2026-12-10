@@ -1093,6 +1093,122 @@ it is next edited. No code in `src/`.
   batch 3, now without the chain's lock; the ten gone from the ratchet; on SQLite each runs in
   one `BEGIN IMMEDIATE` (a crash between `add_part`'s delete and insert, planted, leaves the
   part as it was).
+- **As built (2026-12-08):** (1) An unchained session's locked reads are `FOR UPDATE`, waited
+  for the lock's bound (`Read.statement(nowait=...)`, chosen in `_opening_statements` by whether
+  the chain's head is read); a row still held then is `StoreBusy("row")`. (2) `begin_upload`'s
+  count (as-built point 4 of batch 3) is held by an advisory lock of two keys on the
+  organization's name (`Backend.unchained(alone=...)`, `_alone_keys`), not by its usage row:
+  `store_usage` has no row before the day's first write, and locking it from outside the lock
+  would make `_insert`'s and `create`'s chained upserts of it wait behind an unchained
+  transaction (W). Beside release N, whose `begin_upload` takes it not, the bound of uploads
+  under way could be passed by one: closed by batch 3c, which keeps `begin_upload` under the
+  chain's lock in this release. (3) `add_part` is one upsert since batch 3, not a delete and an insert: the
+  planted crash is between its write and its `COMMIT` (`db.commit.before`), on SQLite
+  (`tests/test_unchained_sites.py`). (4) The side-by-side case runs the released 0.4.0 (added
+  to the older releases) beside this tree, its sites stepped by `older_driver.py`
+  (`add_part`, `job_keep`, `job_release`), N+1's sessions held at `db.commit.before`
+  (`tests/test_older_releases.py`); on 0.4.0's tree it fails (N's `add_part` waits for the
+  chain's lock 5 s, another organization's decision 55 s). (5) `store_jobs` becomes a table
+  written both ways, W's (b) (`_finish` and `create` under the lock); `_keep`'s usage is
+  written outside it with its `COMMIT` ((d)); the rotation's target moves to the names written
+  outside the lock. `add_part`'s and `_keep`'s exemptions (`PART_KEY_BYTES`, `JOB_BYTES`) are
+  gone with them. (6) The review's findings, fixed: `record_checkpoint` takes the shape
+  this plan gives it (section 2.5), not its opening's read of the day's row (which locks nothing
+  where the day has none): `INSERT ... ON CONFLICT (day) DO NOTHING`, then the row read
+  `FOR UPDATE`, then replaced where another key signed it; two signers of a new day at once (a
+  key rotated while the cron and `mendari checkpoint` run) both sign, the second's kept, and
+  neither says the chain was broken (`tests/test_unchained_sites.py`, failing on the opening's
+  read). `OrgPins.write` is a compare-and-set: alone with the organization's pins (`alone`), it
+  refuses (`StoreBusy("row")`, the pull sent again) a pin another writer changed since its
+  caller read them, never overwriting another pull's accepted key, nor merging a first-use pin
+  that a serial order would have refused. An unchained session's locks share what its work has
+  left (`within`, a stop's drain) equally (`_wait_left`; `unchained(after=...)` for the waits
+  after its opening): `_keep` counts its `usage_ledger` upsert's (with batch 3c, the only
+  user of `after`; `begin_upload` and `record_checkpoint` run under the chain's lock in 0.4.1,
+  where nothing waits, and take this accounting in N+2). `tests/test_no_wait_under_lock.py` has `_keep`'s case of
+  section 2.7, item 3 (a process stopped in its last trip; A's report upserting that
+  organization's `usage_ledger` row under the chain's lock finishes as with nothing held; seen
+  failing with `_keep`'s usage sent in a trip of its own), and the side-by-side case the other
+  order at once (N's `_keep` holding the job's row, N+1's `_release` waiting for it). On SQLite
+  the two-thread cases, the planted crash and the side-by-side race loop guard the invariant,
+  not the switch (one writer), as their docstrings say. (7) `lock_bytes.json`: the batch's
+  rewrite moved `publish_evaluation` from 4,521 to 4,522 bytes, a digit of a test's data (not
+  one of the ten, inside `BYTES_ROOM`); main's 4,521 is kept.
+
+### Batch 3c: two of the ten keep the lock in N+1, and leave it in N+2
+
+- **Why (the owner's decision, 2026-12-08):** two of batch 3b's sites are not safe beside
+  release N (0.4.0) out of the chain's lock, and the gap is closed rather than documented.
+  `AgentStore.begin_upload` counts an organization's uploads under way over rows no row lock
+  holds: N+1 alone with the organization's name and N under the chain's lock exclude nothing
+  from each other, and one begun by each at once passes the bound by one.
+  `_Verification.record_checkpoint`, insert-then-lock, holds an uncommitted day's row across
+  round trips outside the lock, and N's `record_checkpoint` waits for it holding the chain's
+  lock (an older release kept waiting with the chain's lock held, which the upgrade notes say
+  never happens).
+- **Release N+1 (0.4.1), the plan's own two-release pattern:** each of the two runs in an
+  exclusive session (the chain's lock, as in N) and is alone with its name inside it
+  (`Backend.session(alone=...)`, a converted session's opening tries
+  `pg_try_advisory_xact_lock` of the name's two keys after the chain's head: held elsewhere,
+  `StoreBusy("row")` at once, tried again by `retried`, never waited for under the chain's
+  lock). `begin_upload`: `store_uploads:<org>`; its stale uploads locked `SKIP LOCKED` in
+  its opening (one a client still sends parts to is passed over, never a refusal of every
+  organization's upload: the batch 3b round's review, nit 4) and their parts locked `NOWAIT`
+  after it, keyed on exactly the ids it locked.
+  `record_checkpoint`: `checkpoint_statements:<day>`; its shape stays insert, read `FOR UPDATE
+  NOWAIT`, update. Nothing they wait for under the lock: N and N+1 both serialise them on the
+  chain's lock, and the names are held outside it only by N+2.
+- **Release N+2 (the release after 0.4.1): both leave the lock,** each in an unchained
+  transaction alone with the same name (`unchained(alone=...)`, waited for; `record_checkpoint`
+  takes the day's name before its insert, so that N+1's try sees it), the locked reads waited
+  for (`FOR UPDATE`) and counted (`after`). N+2 runs beside N+1 only, which takes the chain's
+  lock and tries the names: no 0.4.0 may serve beside N+2 (its upgrade note says so).
+- **Held by:** the ratchet (both sites back in `tests/baselines/lock_*.json` with their N+1
+  shapes, from a whole run on Postgres); `tests/test_unchained_sites.py`
+  (`test_none_of_the_eight_takes_the_chains_lock`,
+  `test_begin_upload_and_record_checkpoint_keep_the_chains_lock`,
+  `test_a_name_held_outside_the_chains_lock_never_stalls_it`, seen failing with the name's lock
+  waited for: `StoreBusy("lock")` after the lock's bound); W's inventory lists `store_uploads`
+  and `store_upload_parts` under (b) (`tests/test_no_wait_under_lock.py`,
+  `test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes`); the side-by-side
+  case begins uploads for one organization from 0.4.0 and this tree at once, held each way and
+  raced, never past the bound (seen failing with `begin_upload` unchained: 4 under way of 3).
+- **As built, N+2 (2026-12-09, `eng/e3-batch-3c`, the release after 0.4.1):** (1)
+  `begin_upload` is `unchained(reads, alone="store_uploads:<org>", after=1)`: the stale uploads
+  still `SKIP LOCKED` in its opening, their parts locked `FOR UPDATE` after it, keyed on exactly
+  the ids it locked (`after`: that one wait). `record_checkpoint` is
+  `unchained(alone="checkpoint_statements:<day>", after=2)`: the day's name taken in `BEGIN`'s
+  pipeline, before its insert; the shape kept (`INSERT ... ON CONFLICT (day) DO NOTHING`, the row
+  read `FOR UPDATE`, replaced where another key signed it; `after`: the insert's and the read's
+  waits). (2) Nothing calls `retried_alone` or an exclusive session's `alone` any more: both
+  are removed (`retried_alone`, `_NotTheName`, `_alone_checked`, `Backend.session(alone=...)`,
+  the `alone` role of `_opening_statements` and its `pg_try_advisory_xact_lock`); `_alone_keys`
+  and `unchained(alone=...)` stay (`OrgPins.write` and the two). (3) Beside 0.4.1, checked: N+2
+  holding a name, 0.4.1's opening (the chain's lock, then the try) is refused `StoreBusy("row")`
+  and tried again by its `retried_alone` (half the lock's bound), never waiting under the
+  chain's lock (its other reads there are `SKIP LOCKED` or plain); 0.4.1 holding both, N+2 waits
+  for the name outside the chain's lock behind a session that itself waits for nothing; both
+  count, and insert the day's row, only while holding the same name, so the bound holds and the
+  day's second signer replaces the first's statement (neither is `statement_refused`). 0.4.0
+  takes no name: it may not serve beside N+2 (CHANGELOG, Upgrades). (4) Held by: the ratchet
+  (both sites gone from `lock_*.json`, from a whole run on Postgres); `tests/test_unchained_sites.py`
+  (`test_none_of_the_ten_takes_the_chains_lock`; the two-upload and two-signer cases synchronised
+  on the name's waiters, not the chain's; `test_a_name_held_elsewhere_is_waited_for_outside_the_chains_lock`;
+  both in `test_an_unchained_sessions_waits_together_end_by_its_instant`), each seen failing on
+  0.4.1's source; `store_uploads` and `store_upload_parts` leave `BOTH_WAYS` (written outside the
+  lock only, `test_an_uploads_start_and_the_days_statement_are_written_outside_the_lock_only`),
+  and `tests/test_no_wait_under_lock.py`'s stale-upload case becomes
+  `test_a_stale_uploads_held_rows_are_passed_over_or_waited_for_outside_the_lock`; 0.4.1 joins
+  the older releases with a side-by-side case (`test_release_n_plus_1_and_n_plus_2_share_the_names_of_the_two_sites`:
+  uploads held each way and raced, the day's checkpoint held each way and raced; seen failing
+  on 0.4.1's source), and the 0.4.0 case begins its uploads from 0.4.0 and no longer runs this
+  tree's `begin_upload` beside it. (5) Review round (two reviews): an unchained session's
+  `waits` count no read that passes over held rows (`Read.skip`: `begin_upload`'s stale
+  uploads), so its name's wait and its parts' wait each get half of what is left, not a third;
+  the tests' `pg_locks` counts (waiters of the chain's lock, of a name, of a table's rows) are
+  of the test's own database only, as the chain's key and a day's name are the same in every
+  xdist worker's database on the shared server (seen: a whole run failed once on another
+  worker's waiter for the chain's lock).
 
 ### Batch 2b: the decision's record in one statement (designed, reviewed, parked behind a trigger)
 
@@ -1379,6 +1495,113 @@ reach, and `verify` passing.
   `MENDARI_ROUND_TRIPS=update` wrote no change. (7) The simulator's committed seeds were run
   again on both databases in the whole runs: every seed still makes its run (no seed moved).
   No mark changes.
+- **Batch 6 as built (2026-12-09):** every exclusive session of the registry (`hub/registry.py`),
+  its sites (`hub/sites.py`), their reports (`hub/site_reports.py`) and publisher evaluations
+  (`hub/evaluations.py`) is one statement under the registry's lock: its opening, named reads
+  (`hub/opening.py`: `Opening`, `found_in`; on a reader the same reads run one by one, so a check
+  made before the lock reads what its session reads again), checks in Python, then one write sent
+  with its `COMMIT`. (0) First, from the unchanged code, a scenario over every site through its
+  branches (namespaces made, refused and retyped; tokens past their caps; keys added, refused and
+  revoked; versions published, counter-signed or not, one refused under the lock with its archive
+  dropped and one whose archive a purge took first; claims made, refused, approved and decided
+  twice; reviews, recalls, a deletion; sites registered, verified, refused and closed, their keys
+  added and revoked; tickets issued, replayed, corrected and withdrawn, with the nonces'
+  housekeeping; reports accepted; evaluations published, sent again and superseded), on a fixed
+  clock with every draw seeded, its tables dumped and held to what that code wrote
+  (`tests/test_registry_rows.py`, `tests/fixtures/registry_rows/`, both databases, its own
+  commit): the converted path matches it byte for byte, rows, events, chain hashes and
+  signatures. (1) The lock's baselines, rewritten from a whole run on Postgres:
+  `decide_claim` 17, `accept_submission` 16, `request_ticket` 16, `publish` 13, `countersign`
+  13, `publish_evaluation` 13, `withdraw_ticket` 10, `claim` 9, `add_site_key` 8, `add_key` 7,
+  `delete` 7, `recall` 6, `revoke_key` 6, `revoke_site_key` 6, `create_namespace` 5,
+  `mint_token` 5, `review` 5, `revoke_token` 5, `close_site` 5, `decide_site` 5,
+  `register_site` 5, `set_publisher_type` 4, each to 1 (`purge_archives` was 1 already); none is
+  listed in `LOCK_EXEMPTIONS`. `request_ticket` keeps its two sessions (the nonce spent whatever
+  follows, then the ticket), each at 1. Each site's largest statement now carries its opening's
+  reads with its writes, so its parameters rose (7 to 36 at most, `decide_claim`) and its rows
+  (2 to 13 at most); its bytes fell at every site but `publish` (10,200 to 10,995: its one
+  statement carries the opening's five reads beside the version's row, the largest of the old
+  thirteen alone) and `close_site` (475 to 478). `JobStore._finish` keeps main's 50,436 bytes
+  and `_Reports.save_report` its 73,480 (runs saved reports 17 and 2 bytes smaller with no change
+  of code: noise inside `BYTES_ROOM`, kept as batch 3b kept its figure). (2) The chain hashes each row
+  as its write lays it out (`record_event(stored=(kind, row))`, checked against the table's
+  columns as the schema makes them, `COLUMNS`), never read back after the write; an update's
+  row is the opening's `SELECT *` with the change applied. Section 2.4's property test
+  (`tests/test_registry_row_projection.py`): for each of the 16 kinds on SQLite and on Postgres,
+  every projection the scenario's sessions lay out equals `SELECT *` of its row after the
+  commit (`_row_sha`), read on a connection of its own, and the columns the database gives back
+  are `COLUMNS`, in order; the text a request gives, drawn for every kind whose row holds one
+  (`DRAWN`: namespaces, publisher tokens, claims, reviews, recalls (their record's reason),
+  deletions, key revocations, sites and site keys), of every class of character but a surrogate
+  and NUL where the text is free and every printable class where `_label` takes it (Hypothesis,
+  25 draws a database, `derandomize`d so the bytes the ratchet holds are the same at each run,
+  and one example that is not ASCII), is stored as laid out, each kind storing a draw that is not
+  ASCII; `verify` passes after each. The kinds not drawn hold no text a request gives (ids, keys,
+  hashes, times, states) or a record a key signs (`versions.metadata`, `acceptances.record`,
+  `evaluations.body`, `site_reports.body`: canonical JSON, as `yanks.record` is). No kind
+  needed an exemption; no kind names `hub_archives`. The openings lock no row: every table they
+  read is written only under the registry's lock, but `hub_archives` (an insert that does
+  nothing on a conflict, before the lock), `hub_site_nonces` (below), `hub_token_use`, the rate
+  buckets and the idempotency keys, none of which a converted site updates from what it read.
+  (3) A site record's old nonces leave the lock: forgotten after the session that spent one
+  (`request_ticket`, `withdraw_ticket`), in an unchained transaction whose opening reads
+  `FORGET_BATCH` (1,000) old keys and locks none, and whose one delete, sent with its `COMMIT`
+  in one round trip, takes each by its key where it is still old, on Postgres only those it
+  locks inside that statement (`FOR UPDATE SKIP LOCKED`, keyed to the range the opening read):
+  no row lock of it outlives a statement the server runs alone, so a process stopped anywhere
+  holds none (section 2.5). Its count is the guard's, returned. Before, each such session
+  deleted every old nonce under the lock; the rows differ only while more than 1,000 are old at
+  once, and the next session forgets the next 1,000. It is best effort: a forgetting that fails
+  (a busy store, a lost connection) is logged and changes no answer (the review found the first
+  build answered a kept withdrawal `StoreBusy` or `PartlyDone`). **Beside 0.4.1**, which deletes
+  every old nonce in its site record's session under the chain's lock (no mark rises, so it is
+  not fenced): the first build locked the old rows in its opening, between two round trips, and
+  0.4.1's delete waited for them under the chain's lock (the review reproduced 3 s to its lock
+  timeout; the new side-by-side case saw 5.02 s and `StoreBusy`); now its delete passes over
+  them, and 0.4.1's held delete is passed over at once. `hub_site_nonces` is listed in
+  `BOTH_WAYS` as (d), with its cases (`test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for`:
+  stopped once its delete and `COMMIT` left; `test_a_forgetting_of_nonces_stopped_after_its_opening_holds_no_row_a_delete_waits_for`:
+  stopped after its opening, a delete of the same row under the lock within a statement's
+  bound, seen failing on the first build), the side-by-side case with 0.4.1
+  (`tests/test_older_releases.py`, `test_release_n_plus_1_and_this_tree_forget_a_sites_old_nonces_side_by_side`,
+  its driver's `withdraw_ticket` step), and `tests/test_site_tickets.py`'s cases of the bound
+  (`FORGET_BATCH` at 2: 7 nonces, 5 old, one at the cutoff kept), of a held row passed over at
+  once, and of a failing forgetting answered 201 and 200 (CHANGELOG, Upgrades).
+  (4) What stays under the lock
+  as CPU (section 2.6), measured on this Mac: a counter-signature is 54 µs (Ed25519, 2,000
+  signatures), and the check `countersign` and `decide_claim` make of each version they sign
+  (`_not_genuine`: the archive hashed and its signature verified) about 1.0 ms for the demo
+  agent's 22,979-byte archive, both once a version listed; the waiting versions' archives come
+  in the opening (`_WAITING`, joined with `hub_archives`). (5) Round trips: no baseline names
+  these sites, and `MENDARI_ROUND_TRIPS=update`, direct and through PgBouncer, wrote no change.
+  (6) The simulator's committed seeds were run again on both databases (the whole runs on
+  Postgres, `tests/test_simulator*.py` alone on SQLite): every seed still makes its run (no
+  seed moved). No mark changes: no table, event or payload key changed.
+  (7) The review round (two independent reviews): `found_in` refuses, in a converted session, an
+  opening that is not the one the session read (`Session.reads`; a helper's own `Opening`, as
+  `_site_row`'s, would have found the session's first read's rows). `delete` reads the version
+  that can need its archive by its key, the version being deleted (an archive names its
+  agent and version, checked by the publish that kept it, as `purge_archives` keys it), no
+  longer every version on `archive_sha256`, which no index holds. The opening reads that stay unbounded, each the same query the
+  session ran under the lock before the batch: `review`'s next ordinal (`MAX(ordinal)` over
+  `hub_reviews`: a review is an operator's act, a few a version), `mint_token`'s tokens of the
+  organization (bounded by its cap of live tokens, with the revoked ones it keeps),
+  `_live_reads`' superseded reports of a site (one a correction), and `countersign`'s waiting
+  versions with their archives (those published while the registry had no signing key, signed
+  once); each moves before the lock as a hint, or gets its index, when one grows. The ratchet's
+  same-table report reads each write a data-modifying `WITH` carries (`round_trips.written`):
+  `publish_evaluation`'s insert and update of `hub_evaluations` is listed again, with the four
+  earlier sites a `WITH` had hidden (7 sites in all). The lock's baselines were rewritten from a
+  whole run on Postgres (`update`), then held (`check`) over another: no statement count, row
+  count or shape moved; bytes rose only where the drawn text now reaches a site (`recall` 1,252
+  to 1,544, `register_site` 565 to 961, `review` 746 to 969, `delete` 717 to 969 with its keyed
+  read, `mint_token` 674 to 965, `revoke_key` 520 to 830, `revoke_site_key` 570 to 824,
+  `decide_site` 523 to 801, `add_site_key` 658 to 782, `close_site` 478 to 750, `claim` 1,053 to
+  1,212), each a session's parameters, the same statement; the noise of `_Decisions.record`,
+  `save_report` and `JobStore._finish` (1 to 17 bytes lower) kept at the earlier figures. Round
+  trips: no baseline names a hub site; `delete` adds one reader's read before the lock. The
+  whole suite passed on SQLite too (`tests/test_simulator*.py` and its committed seeds among it),
+  and on Postgres in both whole runs, direct and pooled round trips included: no seed moved.
 
 ### Batch 7: the opens, and the ratchet held to 1
 
@@ -1387,6 +1610,81 @@ reach, and `verify` passing.
   (D1).
 - **Acceptance:** the whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` with the
   baseline's every figure 1 but the listed; a cold start of a current schema at 0 statements.
+
+- **Batch 7 as built (2026-12-09):** (0) What `[open]` and `[open: schema]` name: the counter
+  (`tests/support/round_trips.py`) keys a store's open `[open: schema]` when a statement of it
+  made or changed the schema (DDL), `[open]` otherwise; its statements are those after its
+  opening, counted from `check_baseline`. Does a current schema's open need the chain's lock at
+  all? Its reads alone would be consistent in one snapshot (a schema and its mark commit
+  together), but without the lock an older release started during a newer one's migration
+  would open on the old mark and be fenced at its first write, where with it it waits for the
+  migration and is refused at its open ("made by a newer Mendari"), as ADR-0028 has it. So the
+  lock stays, and the open's reads move into the round trip that takes it. (1) On Postgres the
+  open's opening is one pipeline (`_schema_opening`, `core/db.py`): `BEGIN`, the schema's lock
+  and its bounds, a read of the catalog (`_SCHEMA_CATALOG`: the mark's table, the chain and
+  every table and index the schema makes, each with whether it is a table or an index and has
+  columns, as `columns` and `relations` read them) and the read of the mark (`_SCHEMA_MARK`);
+  `check_baseline` and `_missing` judge that read (`SchemaRead`) in Python, the same judgement,
+  and the open commits. The mark's read cannot fail where its table is not there (an empty
+  database, a pre-release one): it finds the table as it runs (`to_regclass`) and reads it only
+  then, through `query_to_xml` (core Postgres, no XML library needed), NULL where it is not
+  there; a value no XML holds is refused as any mark no Mendari writes
+  (`test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it`). So no opening is ever
+  rolled back and its lock let go before the open judged what it read: the first build did
+  (nothing in the package makes a savepoint, `test_no_savepoint_is_made_in_the_package`), sent
+  the opening again without the mark's read, and, where another open had made the table
+  meanwhile, read the mark under the lock, which review found in 21 of 30 racing cold starts of
+  an empty schema.
+  `test_cold_starts_racing_on_an_empty_database_run_no_statement_under_the_lock_but_one`
+  (3 races of 6 opens, each store): one open makes the schema (3 statements), every other runs
+  0 in 2 round trips; it fails on the first build. A migration's missing tables and indexes are
+  read before it: a migration only adds columns, which `test_a_migration_only_adds_columns`
+  (`tests/test_migrate.py`, every store from every older mark) pins. SQLite's open is
+  unchanged. The round trip is ended on the client past the schema lock's wait, the ordinary
+  statement's bound and the margin
+  (`test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon`, frozen as
+  the catalog's read passes); with either bound off the lock and the reads are two round trips,
+  each ended past its own, as before the batch
+  (`test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client`, direct and pooled).
+  Both on, a server that stops answering as the reads run after a lock granted at once is cut
+  past both bounds (60 s more at the defaults), not past the reads' alone: one round trip cannot
+  tell when the lock was granted; the open as a whole is still cut no later than before (the
+  two waits and one margin, where it was the two waits and two margins). (2) Figures, rewritten
+  from a whole run on Postgres:
+  `_Base.__init__ [open]` 3 to 0, `RegistryStore.__init__ [open]` 3 to 0 (bytes 1,373 and 414
+  to 0; rows 87 and 31 to 85 and 29, the catalog's rows its opening returns), `[open: schema]`
+  8 to 5 and 7 to 4 (a migration from `/1`: its ALTER TABLEs, then the schema's script, the
+  fence's and the mark; an empty database's 3). `tests/test_lock_ratchet.py`'s
+  `test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock`, for each store: a
+  current schema, an older one not told to migrate, a newer one and a pre-release one each run 0
+  statements under the lock and hold it past their opening for their end alone (2 round trips
+  in all, the pre-release one too); an empty database 3, a migration from `/1` 5 and 4. The
+  outcomes are the same on SQLite and Postgres (`tests/test_schema_baseline.py`,
+  `tests/test_migrate.py`, `tests/test_writer_fence.py`, both databases). (3) Listed in
+  `LOCK_EXEMPTIONS`: `_Base.__init__ [open: schema]` at 5 and `RegistryStore.__init__ [open:
+  schema]` at 4 statements; `_Decisions.record`'s statements bound 1 (it was None, "its
+  baseline's"), and `LockExemption.statements` is an `int`: no site is left unconverted. (4)
+  The check is strict: `HELD_TO_ONE` is set, so a site over 1 not listed fails whatever its
+  baseline says (`test_a_site_of_lock_exemptions_is_held_to_its_own_bounds`, and the xdist probe,
+  whose 4-statement site fails "held to 1" against its own baseline of 4). The
+  baseline: 96 sites, every one at 1 but the two `[open]` at 0 and the two `[open: schema]`;
+  the noise of `_Decisions.record`, `save_report`, `JobStore._finish` and `publish_evaluation`
+  (1 to 17 bytes lower) kept at the earlier figures. (5) The counter's `held_trips` no longer
+  subtracts an opening pipeline's statements (`held_shared`). (6) `docs/engineering-standard.md`
+  row 4 rewritten (D1): held, one statement under the lock at every site but the listed, the
+  lock held for one round trip; still to hold, a write in no round trip held (batch 2b, parked).
+  (7) Round trips: no round-trips baseline changed (none names an open);
+  `test_a_session_is_counted_in_its_three_parts` counts a new database's open by its opening's
+  round trips (one: its statements are sent together, the counter's `shared`), where it counted
+  its one opening statement; `tests/test_round_trips.py`, direct and pooled, passes. No mark
+  changes.
+  (8) After review (2026-12-09): the mark's read made unable to fail (above), the client's
+  bounds kept with one bound off, the migration's shape pinned, `LockExemption.statements` an
+  `int`. Statement, row and shape baselines rewritten from a whole Postgres run
+  (`MENDARI_LOCK_RATCHET=update`) came out unchanged (bytes: 1 and 17 of noise, kept); the
+  check over the whole suite on Postgres: 96 sites, the most 5 (`[open: schema]`), nothing
+  over, 13,062 passed (the one failure `test_dependabot_watches_every_manifest`, from an
+  untracked worktree folder); `-m older` on Postgres 88 passed, 3 skipped.
 
 ### Batch 8: overload, one organization against another, connections
 
@@ -1431,6 +1729,175 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
   or list them, not pass them by name alone.
 - **Acceptance:** the tests above, and the bench's baseline rewritten from a run on a quiet
   machine, its rows gaining each organization's p99.
+- **Batch 8 as built (2026-12-09):** (0) The job: `tests/support/load_job.py` (the driver;
+  servers started as `mendari serve` through `tests/support/load_server.py`, which counts every
+  psycopg connection in the process by its opener and each pool's `get_stats()`, and the
+  sessions that held the chain's lock through `tests/support/round_trips.py`), open-loop load
+  from spawned client processes (lag p99 2 to 4 ms), probes in a process of their own, both
+  organizations through the metered stub; CI's job `load` (Postgres and PgBouncer started as
+  `round-trips` starts them; `--shape two | two-5ms` and `--pooler` on a run by hand,
+  `load_shape` and `load_pooler`, passed through the environment), its report in the job
+  summary and kept as an artifact, about 2.5 minutes of load (the two parts' 60 s, their warm
+  up and the servers' starts) plus the containers and `uv sync`. Its judgement is tested fast,
+  each threshold failing a run that breaks it (`tests/test_load_job.py`, 22 tests).
+  (1) **On `3646db54`** (`--tree` a scratch worktree, this tree's driver and stopped writer; the
+  machine at load 6.4 to 6.9): twice the capacity, 391/s offered, 136/s served; **1,983 of
+  15,286 refusals took over 100 ms** (a 503's p50 68 ms, p99 263 ms; successes p50 260, p99 476
+  ms); the hold probe's p99 **830 ms**, over 500; the queue's 340 ms, liveness 6 ms; nothing
+  unrecorded, the chain verified, the lock's share of a second 0.48 at the median (0.26 to
+  0.53); 6 connections at most of 11. One organization against another: B alone p99 57 ms,
+  beside A 146 ms; **with A's ledger row's writer stopped, the chain's lock was held 5.00 s**
+  (its bound, waiting for the stopped row), **B's p99 15.0 s** and 283 of B's 391 refused, A
+  recorded 903 decisions where it had 3,638. So both parts fail there, as the plan said.
+  (2) **A defect the job showed, fixed** (`server/guard.py`, `server/capacity.py`): a refusal
+  for want of a slot came after sign-in, whose look-up of the credential waited for a thread
+  and a reader behind the work in the slots: 90 ms at the median on this branch before the fix
+  (450 of 3,800 over 100 ms in a 15 s trial). The slot is now reserved before sign-in, on the
+  event loop (`ModelWork.reserve`), and claimed for the organization sign-in names (`claim`;
+  `cancel` gives back one never claimed); a request with an idempotency key takes its slot
+  after sign-in as before. A first form (refusing before sign-in only while every slot was
+  taken, without reserving) left 9 of 3,364 refusals over 100 ms (101 to 113 ms), each the race
+  between the early check and the slot taken after sign-in; reserving closes it. Reserving
+  alone made B meet the slots full (6 of 391 refused beside A, 4 with A stopped): A's requests
+  beyond its share held reservations while they signed in. So the credential's last
+  organization (`Seen`: a digest of the `Authorization` header, else the cookies, 4,096 kept,
+  then forgotten whole) refuses work of an organization that holds its share with its
+  reservations before it reserves; it only ever refuses, and `claim` holds the organization
+  sign-in names to its share as before. Tests: `tests/test_capacity.py`
+  (`test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_looked_up`, seen
+  failing with the guard reverted, 3 look-ups for 2; the reservations' and the hint's
+  accounting). One answer changes: while every slot is taken, an unknown credential is told
+  `503`, not `401`.
+  (3) **On this branch, the figures** (all 60 s, `capacity` from `bench_chain.json`):
+  install shape, direct, load 2.7 to 5.6: 391/s offered, **166/s served**, 9,961 successes
+  (p50 166, p99 232 ms), 13,508 refusals (p50 2.5, **p99 13.8 ms, none over 100 ms**); probes
+  p99: liveness 10 ms, queue 117 ms, **hold 204 ms**; pool wait p50 29, p99 44 ms; unrecorded
+  0, the chain verified; **the lock's share of each second 0.744 at the median** (0.69 to
+  0.78); connections at most 8 (readers 4, writers 2, counters 2, the unchained pool unused,
+  the open's 0 during load) against 11. Through PgBouncer (transaction mode), load 4.3 to 5.0:
+  166/s served, refusals p99 12.1 ms, none over 100 ms, hold 198 ms, queue 111 ms; `SHOW
+  CLIENTS` at most 8 against 11, `SHOW POOLS` none waiting. Organizations (install, direct,
+  load 5.6 to 4.9): **B alone p99 35 ms, beside A 125 ms, with A's writer stopped 125 ms**; B
+  never refused; A at 223.5/s offered, 3,256 recorded in 20 s (p99 121 ms), 1,214 refused at
+  its share; with the writer stopped (after 0.46 s) **the longest hold of the chain's lock 26
+  ms**, A recorded 3,252 decisions; nothing unrecorded, the chain verified. Through PgBouncer:
+  B 37.5 / 131 / 135 ms, longest hold 27 ms. Two processes, the database 1 ms away (load 4.7
+  to 6.7): 437/s offered, 240/s served, refusals p99 22 ms, none over 100, lock share 0.92 at
+  the median, **the hold probe 616 ms at p99, over 500** (queue 158, liveness 4): a hold is a
+  chained write and waits its turn at a lock busy 92% of each second; not judged on a machine
+  this loaded, and listed in the standard. 5 ms not run (on demand).
+  (4) **Not held, reported** (`NOT_YET_HELD`): B's p99 beside A within 20% of B alone. A's
+  share (16 of 28) bounds the slots it holds, not the queue it makes: one process serves its
+  capacity with about 8 decisions at once, so every decision, B's too, queues behind A's.
+  Before the fix B beside A was 190 ms, and the hint brought it to 125 ms; within 20% of 35 ms
+  needs fair queuing between organizations or a smaller share, the owner's decision. The job
+  prints it, and says so the day it holds.
+  (5) **Connections** (`tests/support/connection_budget.py`, held by
+  `tests/test_connection_budget.py`): a process opens `stores × (readers + writers + counters +
+  unchained) + 1` (the open's own connection, one store at a time, closed before its pools
+  open; the look-up of a cut commit reads on a reader, 0): 11, or 21 with the registry. The
+  install 12 at most (one engine and the backup's one) against Postgres's 100; the hosted
+  service 21 an instance, against Neon's pooler (PgBouncer, 10,000 clients) and the compute's
+  `max_connections`. The guide states both, and a test holds it to the formula; a Postgres
+  store asked for more sessions of every kind than its pools hold held 10 at most, the open's
+  connection 1. (6) **Waits** (`tests/support/waits.py`, `tests/test_bounded_waits.py`): an ast
+  walk over `src/mendari` finds each connection taken, queue `get`, `wait`, `acquire`, `join`,
+  future `result`, a subprocess's wait, sleep and advisory lock; a bound is read from its code
+  (a timeout that is not None, a non-blocking form, a `threading.Timer` started before the wait
+  that kills the same process, a kill just before it, `lock_timeout` sent before an advisory
+  lock), never from a name; 13 are listed with why (pacing sleeps, the watchdog's, the
+  sandbox's, `parallel.py`'s, the guard's wait for a cancelled thread). The plan's seven: the
+  two `child.wait()` in `hub/regression.py` found bounded by their Timer and their kill (and
+  unbounded with the kill removed), the rest listed. Shown failing on a planted
+  `threading.Event().wait()` and `time.sleep(1)` in `core/db.py`. (7) The bench's baseline is
+  not rewritten: the machine's load stayed over 2 (1.3 to 6.9) for every run of this batch; it
+  is the open item, with each organization's p99 its rows must gain. No mark changes.
+- **Batch 8 after its two reviews (2026-12-09):** every finding fixed, each with a test.
+  (a) **Keyed decisions were never measured, and failed** (the reviews' first finding):
+  `mendari.client` keys every decision, and the guard reserved early only for unkeyed ones.
+  With this driver (every other decision keyed) on the branch before the fix (85fa7079, 20 s,
+  load 5.3): keyed refusals p50 142 ms, p99 177 ms, 100/s served. Now a keyed request reserves
+  as any other and a replay gives its reservation back after sign-in (`test_while_every_slot_
+  is_taken_work_is_refused_before_its_credential_is_looked_up`, with a counted `cancel`); while
+  every slot is taken a replay of a known key is a 503 it may retry. (b) **Only API keys
+  reserve early, and only once seen**: a credential `Seen` does not know (unknown, revoked, a
+  session, an access token, a CDS JWT) takes its slot after sign-in, holding none while it is
+  looked up, and is told 401 again (`test_credentials_no_key_s_hold_no_slot_while_they_are_
+  looked_up`: with the guard as it was, 2 of 4 strangers took both slots and the signed-in
+  organization was refused). The hint is kept for keys only, whose organization is fixed: a
+  session switching organizations keeps its id and cookie, so a cookie-keyed hint went stale
+  and refused under the old share for ever (`test_a_person_who_switched_organizations_is_not_
+  refused_by_the_old_ones_share`, `test_only_an_api_key_is_kept_as_a_hint_of_its_organization`).
+  (c) The job: every other decision keyed; a fourth phase, B beside a stream of credentials
+  that are no key's at A's rate (each a 401 or a quick 503); B refused in any phase fails the
+  run, outside `NOT_YET_HELD`, and B's p99 counts a refusal as never served (infinite); B's p99
+  with the writer stopped held against B beside A by 20% or 250 ms, whichever is more (two
+  reviewer runs at load 5 to 9 differed by 54 ms with the writer moving nothing; the base's
+  stopped writer costs 15 s); each opener held to its own bound (the open's `direct` at most 1,
+  each pool its size: three leaked connections, planted in a scratch tree, now fail it, 15 s,
+  load 5.3); the harness fails as itself when it sends under 95% of the rate or 50 ms late at
+  p99; PgBouncer never read fails the run; the budget from the servers' own settings; the orgs
+  part honours `--shape` and watches PgBouncer; the hold and queue probes every 0.25 s (about
+  240 answers in 60 s, so the p99 is not one sample's stall); the client processes' schedules
+  shifted only where they offer (a pause shifted by a gap of a zero rate never began, and the
+  strangers' second process offered for ever: found by the first run of the phase). The by-
+  hand shapes run in `.github/workflows/load.yml` alone, which ci.yml's job `load` calls at the
+  install's shape. A lock held longer on every write is left to the bench's `--check` in
+  `round-trips`, said so in the standard. (d) Waits: aliased imports (`import time as t`, `from
+  subprocess import run`, `from concurrent import futures`) resolved from the module's own
+  imports, `_time.sleep` no longer passed by name; positional `True`/`None`/constants of `get`,
+  `join`, `result`; `futures.wait` and `asyncio.wait` before any `wait`; a negative time,
+  `float('inf')`, `math.inf`, `TIMEOUT_MAX`, a parameter defaulting to `None`, an attribute the
+  module sets to `None` and a local from a function of the module that may return an endless
+  value are no bound; a timer must be started on every path to the wait and not cancelled
+  between. One site more is listed with why: `core/db.py`'s `pool.connection(timeout=waited)`,
+  endless with `MENDARI_DB_CONNECT_WAIT_S=0` (14 listed). (e) Connections: the install is **23
+  at most** (an operator's command, `mendari-site verify` or an upgrade's checks, runs in a
+  one-off engine container beside the engine, counted as a process: 11 + 11 + the backup's 1),
+  the hosted service 21 an instance, **20 through the pooled endpoint and 1 on the direct one**
+  (`DATABASE_URL_UNPOOLED`) while a store opens.
+  **Figures, all 60 s per part, this driver** (`r8sum` of each report):
+  - *This branch, direct* (load 3.3 to 5.4): 391/s offered and sent (lag p99 2.4 ms), **124/s
+    served**, 16,008 refusals p50 2.8, **p99 15 ms, none over 100** (keyed: p99 15 ms); probes
+    p99 liveness 7 ms, queue 87 ms (233 answers), **hold 155 ms** (202); unrecorded 0, chain
+    verified; lock share median **0.708** (0.66 to 0.75); 8 connections at most (readers 4,
+    writers 2, counters 2, the open's 0 under load) of 11. Orgs: **B alone p99 52 ms, beside
+    credentials no key's 51 ms, beside A 210 ms, A's writer stopped 202 ms**, never refused;
+    3,352 strangers all 401; A 223.5/s offered and sent, 1,816 recorded with the writer stopped;
+    **longest hold with it stopped 27 ms**; nothing unrecorded, chain verified. Isolation not
+    held (210 against 52).
+  - *This branch, PgBouncer* (load 4.7 to 7.0): 122/s served, refusals p99 14 ms, none over
+    100; hold 175 ms, queue 106 ms; `SHOW CLIENTS` at most 8 of 11 (237 reads), none waiting.
+    Orgs: B 58 / 42 / 199 / 198 ms, never refused, longest hold 30 ms.
+  - *Two processes, 1 ms* (load 5.1 to 7.0): 437/s offered, 211/s served, refusals p99 8.5 ms;
+    **hold 481 ms at p99** (114 answers), under 500 only just, lock share median 0.946.
+  - *3646db54* (`--tree`, two runs, load 5.5 to 6.0 and 5.6 to 7.8): 151 and 154/s served;
+    refusals p50 58 and 57 ms, **p99 95 and 86 ms: 81 and 4 over 100 ms** (101 to 118 ms). With
+    the implementer's run (1,983 of 15,286 over, p99 263 ms, load 6.4 to 6.9) and the
+    reviewer's (35, p99 86 ms, load 5.1 to 7.6): **the base's overload failure is the 100 ms
+    tail of its refusals, marginal and unsteady** (4 to 1,983 over); its hold probe passed in
+    three of four runs (252 and 278 ms here; 830 ms only in the implementer's single run), so
+    the hold's failure there was not stable. **The orgs part fails there every time and by
+    far**: with A's writer stopped the chain's lock held **5.00 s** (its bound), **B refused 284
+    of 294** (p99 infinite; the ten served took 15 s), A recorded **0** (3,353 refused) in both
+    runs; the reviewer's and the implementer's runs agree (5.00 s, 283 of 391 refused).
+  - Served with half the decisions keyed is lower on this branch than on the base (124 against
+    151/s; unkeyed, the implementer measured 166 against 136): a keyed decision costs more here.
+    Not this batch's to change; an open item.
+  - *Measured again before 0.4.2* (2026-12-09, the overload part, three runs each in turn, load
+    2.9 to 6.5, half keyed): served **main (4ab719e4) 127.4, 126.5, 126.5/s; 0.4.1 90.3, 91.0,
+    91.8; 3646db54 158.4, 158.8, 158.8**; the lock's share (median) 0.70, 0.38 and 0.49. Not
+    noise: 0.4.2 serves 40% more than 0.4.1 and 20% less than the code before E3 with the
+    database 0 ms away. Why is the next thing to find.
+  - *The refusal's bound* (0.4.2): the job failed on main's first run (4ab719e4), one refusal of
+    some 11,000 at 108 ms on a shared runner, on the code whose PR run had none. At most one
+    refusal in 1,000 may now take more than 100 ms, none more than 250; 3646db54 (35 to 58 of
+    14,000) and 0.4.1 (18,000 of 18,050) still fail it, and each run reports its late ones.
+  The whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` (`-n 6`, 16:12 to 16:24, load
+  4.4 rising to 17.8 from other work): every test passed but
+  `test_dependabot_watches_every_manifest`, which fails only here (it walks another task's
+  untracked `.claude/worktrees/`); the ratchet held. The bench's baseline is not rewritten:
+  the machine was never under 2 for a run (3.2 to 19 through the afternoon).
 
 ## 6. What it costs
 

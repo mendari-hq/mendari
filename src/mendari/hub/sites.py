@@ -28,8 +28,10 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import re
 import secrets
+import sqlite3
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -39,11 +41,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mendari.core import clock
-from mendari.core.db import read_back
+from mendari.core.db import Delete, Insert, Read, Update, Write, read_back, repeatable
 from mendari.core.origin import COMPOSITE_PROVIDER_TYPES, LOCAL_PROVIDER_TYPES
-from mendari.errors import HubError
+from mendari.errors import HubError, MendariError
 from mendari.evals.share import MIN_DATASET, Name, SharedAgent
 from mendari.hub import archive, site_signing
+from mendari.hub.opening import Found, Opening, found_in, laid
 
 if TYPE_CHECKING:
     from mendari.core.db import Backend, Session
@@ -107,10 +110,51 @@ def key_proof_holds(public: Ed25519PublicKey, site_id: str, proof: str) -> bool:
     return True
 
 
-def _site_row(db: Session, site_id: str) -> dict[str, Any] | None:
-    if not _SITE_ID.match(site_id):
+def _site_update(site_id: str, changed: Mapping[str, Any]) -> Update:
+    """The update of a site's row by its id: `changed`, its columns and their values."""
+    return Update("hub_sites", ("id",), tuple(changed), ((site_id, *changed.values()),))
+
+
+# A site key's row, every column, with its site's organization, name and status (`site_org`,
+# `site_name`, `site_status`): a key whose site is not there is no row.
+_KEY_WITH_SITE = (
+    f"SELECT {', '.join(f'k.{column}' for column in _KEY_FIELDS.split(', '))}, "
+    "s.org AS site_org, s.name AS site_name, s.status AS site_status "
+    "FROM hub_site_keys k JOIN hub_sites s ON s.id = k.site WHERE k.key_id = ?"
+)
+
+
+def _key_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A site key's own row (every column) from what `_KEY_WITH_SITE` read."""
+    return {column: row[column] for column in _KEY_FIELDS.split(", ")}
+
+
+def signer_read(opening: Opening, record: Mapping[str, Any]) -> Opening:
+    """`opening` with the read of the key that signed a site record, with its site
+    (`signer`)."""
+    return opening.read("signer", _KEY_WITH_SITE, (record["key_id"],))
+
+
+def _signer_of(row: Mapping[str, Any] | None, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The site key that signed `record` (`signer_read`), when it is a live key of the verified
+    site the record names (else None: one answer for every way it is not, so none is told
+    apart): its row with its site's `org` and `site_name`."""
+    if row is None or row["site"] != record["site"] or row["revoked_at"] is not None:
         return None
-    return db.one(f"SELECT {_SITE_FIELDS} FROM hub_sites WHERE id = ?", (site_id,))
+    if not _SITE_ID.match(str(row["site"])) or row["site_status"] != "verified":
+        return None
+    return {**_key_row(row), "org": row["site_org"], "site_name": row["site_name"]}
+
+
+def _site_row(db: Session, site_id: str) -> dict[str, Any] | None:
+    return found_in(db, _site_read(Opening(), site_id)).row("site")
+
+
+def _site_read(opening: Opening, site_id: str) -> Opening:
+    """`opening` with the read of a site's row, every column (`site`), where `site_id` is one."""
+    if not _SITE_ID.match(site_id):
+        return opening
+    return opening.read("site", f"SELECT {_SITE_FIELDS} FROM hub_sites WHERE id = ?", (site_id,))
 
 
 def _keys(db: Session, site_id: str) -> list[dict[str, Any]]:
@@ -121,6 +165,10 @@ def _keys(db: Session, site_id: str) -> list[dict[str, Any]]:
     return [{**row, "compromised": bool(row["compromised"])} for row in rows]
 
 
+_logger = logging.getLogger("mendari.hub")
+# The nonces past their use one transaction forgets at most (`SiteStore._forget_nonces`): the
+# rest are forgotten after the next record.
+FORGET_BATCH = 1_000
 TICKET_DAYS = 30  # owner decision 5: a ticket lasts 30 days; an unreported one is listed for good
 MAX_TICKET_BYTES = 8_000
 NOT_A_SITE_KEY = "the record is not signed with a live key of a verified site"
@@ -251,49 +299,66 @@ def wholly_local(configuration: Mapping[str, str], names: Mapping[str, Any]) -> 
     return True
 
 
-def _recall_free(db: Session, namespace: str, name: str, version: str) -> bool:
-    """Whether a version is still neither yanked nor deleted (read again in the writing
-    transaction)."""
+def recall_read(opening: Opening, namespace: str, name: str, version: str) -> Opening:
+    """`opening` with the read of a version's yank and its deletion (`recalled`): it is free of
+    both where it finds none (read again in the writing transaction)."""
     key = (namespace, name, version)
     where = "WHERE namespace = ? AND name = ? AND version = ?"
-    return not (
-        db.one(f"SELECT version FROM hub_yanks {where}", key)
-        or db.one(f"SELECT version FROM hub_deletions {where}", key)
+    return opening.read(
+        "recalled",
+        f"SELECT version FROM hub_yanks {where} UNION ALL SELECT version FROM hub_deletions "
+        f"{where}",
+        (*key, *key),
     )
 
 
-def live_result(
-    db: Session,
+def unlisted_read(opening: Opening, namespace: str) -> Opening:
+    """`opening` with the read of the namespace's claim where it is not approved
+    (`unlisted`): a version of it is not listed where it finds one."""
+    return opening.read(
+        "unlisted",
+        "SELECT namespace FROM hub_claims WHERE namespace = ? AND status <> 'approved'",
+        (namespace,),
+    )
+
+
+def _live_reads(
+    opening: Opening,
     site: str,
     version: tuple[str, str, str],
     digest: str,
     configuration: str,
     commitment: str,
-    *,
-    excluding: str | None = None,
-) -> bool:
-    """Whether a site holds a live result for a version (namespace, name, version) with its
-    digest, a configuration and a dataset: an open ticket not yet expired, a reported one
-    (whose report LP-22f may supersede), or a withdrawn one: withdrawing a ticket never frees
-    its dataset for a second run (the adversarial review of LP-22e). An expired ticket stays
-    counted as unreported, for good. Keyed on the version beside the digest, so two versions
-    that share a digest are two results (ADR-0034)."""
-    now = _iso(clock.utc_now())
-    rows = db.all(
+) -> Opening:
+    """`opening` with what `_live` decides on: the site's tickets for the version, digest,
+    configuration and dataset (`live`), and its tickets whose report a correction superseded
+    (`superseded`)."""
+    opening.read(
+        "live",
         "SELECT id, status, expires_at FROM hub_tickets WHERE site = ? AND namespace = ? AND "
         "name = ? AND version = ? AND digest = ? AND configuration = ? AND commitment = ?",
         (site, *version, digest, configuration, commitment),
     )
+    return opening.read(
+        "superseded",
+        "SELECT r.ticket FROM hub_site_reports r WHERE r.site = ? AND r.id IN "
+        "(SELECT supersedes FROM hub_site_reports WHERE supersedes IS NOT NULL)",
+        (site,),
+    )
+
+
+def _live(found: Found, *, excluding: str | None = None) -> bool:
+    """Whether a site holds a live result for a version (namespace, name, version) with its
+    digest, a configuration and a dataset (`_live_reads`): an open ticket not yet expired, a
+    reported one (whose report LP-22f may supersede), or a withdrawn one: withdrawing a ticket
+    never frees its dataset for a second run (the adversarial review of LP-22e). An expired
+    ticket stays counted as unreported, for good. Keyed on the version beside the digest, so two
+    versions that share a digest are two results (ADR-0034)."""
+    now = _iso(clock.utc_now())
+    rows = found.rows("live")
     # A reported ticket whose report a correction superseded is no longer live, so a
     # correction can itself be corrected (the adversarial review of LP-22f).
-    superseded = {
-        str(row["ticket"])
-        for row in db.all(
-            "SELECT r.ticket FROM hub_site_reports r WHERE r.site = ? AND r.id IN "
-            "(SELECT supersedes FROM hub_site_reports WHERE supersedes IS NOT NULL)",
-            (site,),
-        )
-    }
+    superseded = {str(row["ticket"]) for row in found.rows("superseded")}
     return any(
         _status(row, now) in ("open", "reported", "withdrawn")
         for row in rows
@@ -306,10 +371,11 @@ class SiteStore:
 
     _db: Backend
 
-    def _site_or_404(self, db: Session, site_id: str, org: str | None) -> dict[str, Any]:
-        """A site, to its own organization or to the operator (`org` None). Another
-        organization's site answers as one that does not exist."""
-        row = _site_row(db, site_id)
+    @staticmethod
+    def _site_or_404(found: Found, org: str | None) -> dict[str, Any]:
+        """A site (`_site_read`), to its own organization or to the operator (`org` None).
+        Another organization's site answers as one that does not exist."""
+        row = found.row("site")
         if row is None or (org is not None and row["org"] != org):
             raise HubError("no such site", 404)
         return row
@@ -336,23 +402,36 @@ class SiteStore:
         if reason is not None:
             payload["reason"] = _label(reason, "the reason", 200)
         site_id = secrets.token_hex(8)
-        with self._db.session(exclusive=True) as db:
-            if most is not None:
-                held = db.one("SELECT COUNT(*) AS n FROM hub_sites WHERE org = ?", (org,))
-                if held is not None and int(held["n"]) >= most:
-                    raise HubError(f"an organization has {most} sites at most", 409)
-            db.all(
-                "INSERT INTO hub_sites (id, org, name, status, created_at, created_by) "
-                "VALUES (?, ?, ?, 'pending', ?, ?)",
-                (site_id, org, name, _now(), by),
-            )
+        opening = Opening()
+        if most is not None:
+            opening.read("count", "SELECT COUNT(*) AS n FROM hub_sites WHERE org = ?", (org,))
+        # The organization's sites in the opening, for its cap; the site and its event in one
+        # write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            held = found_in(db, opening).row("count")
+            if most is not None and held is not None and int(held["n"]) >= most:
+                raise HubError(f"an organization has {most} sites at most", 409)
+            made = {
+                "id": site_id,
+                "org": org,
+                "name": name,
+                "status": "pending",
+                "created_at": _now(),
+                "created_by": by,
+                "decided_at": None,
+                "decided_by": None,
+                "note": None,
+                "closed_at": None,
+                "closed_by": None,
+            }
             record_event(
                 db,
                 "site.registered",
                 f"site:{site_id}",
                 {"site": site_id, **payload},
-                row=("sites", "id = ?", (site_id,)),
+                stored=("sites", made),
             )
+            db.commit_with([Insert("hub_sites", *laid(made))], "")
         return read_back(lambda: self.site_record(site_id))
 
     def decide_site(
@@ -366,25 +445,23 @@ class SiteStore:
 
         by = _label(by, "who decides", 200)
         note = _label(note, "the note", 300)
-        with self._db.session(exclusive=True) as db:
-            site = self._site_or_404(db, site_id, None)
+        opening = _site_read(Opening(), site_id)
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            site = self._site_or_404(found_in(db, opening), None)
             if by_org is not None and site["org"] == by_org:
                 raise HubError("a reviewer does not decide their own organization's site", 403)
             if site["status"] != "pending":
                 raise HubError(f"the site is already {site['status']}", 409)
             status = "verified" if verify else "refused"
-            db.all(
-                "UPDATE hub_sites SET status = ?, decided_at = ?, decided_by = ?, note = ? "
-                "WHERE id = ?",
-                (status, _now(), by, note, site_id),
-            )
+            changed = {"status": status, "decided_at": _now(), "decided_by": by, "note": note}
             decided = {"site": site_id, "org": site["org"], "by": by, "note": note}
-            row = ("sites", "id = ?", (site_id,))
+            row = ("sites", {**site, **changed})
             # Each name written out: the route inventory reads them (tests/test_shipped.py).
             if verify:
-                record_event(db, "site.verified", f"site:{site_id}", decided, row=row)
+                record_event(db, "site.verified", f"site:{site_id}", decided, stored=row)
             else:
-                record_event(db, "site.refused", f"site:{site_id}", decided, row=row)
+                record_event(db, "site.refused", f"site:{site_id}", decided, stored=row)
+            db.commit_with([_site_update(site_id, changed)], "")
         return read_back(lambda: self.site_record(site_id))
 
     def close_site(self, site_id: str, *, org: str | None, by: str, reason: str) -> dict[str, Any]:
@@ -393,21 +470,20 @@ class SiteStore:
         from mendari.hub.registry import _label, _now, record_event
 
         by, reason = _label(by, "who closes", 200), _label(reason, "the reason", 200)
-        with self._db.session(exclusive=True) as db:
-            site = self._site_or_404(db, site_id, org)
+        opening = _site_read(Opening(), site_id)
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            site = self._site_or_404(found_in(db, opening), org)
             if site["status"] == "closed":
                 raise HubError("the site is already closed", 409)
-            db.all(
-                "UPDATE hub_sites SET status = 'closed', closed_at = ?, closed_by = ? WHERE id = ?",
-                (_now(), by, site_id),
-            )
+            changed = {"status": "closed", "closed_at": _now(), "closed_by": by}
             record_event(
                 db,
                 "site.closed",
                 f"site:{site_id}",
                 {"site": site_id, "org": site["org"], "by": by, "reason": reason},
-                row=("sites", "id = ?", (site_id,)),
+                stored=("sites", {**site, **changed}),
             )
+            db.commit_with([_site_update(site_id, changed)], "")
         return read_back(lambda: self.site_record(site_id))
 
     def add_site_key(
@@ -437,36 +513,50 @@ class SiteStore:
                 "and the key (`mendari site init` makes it)",
                 403,
             )
-        with self._db.session(exclusive=True) as db:
-            site = self._site_or_404(db, site_id, org)
+        opening = _site_read(Opening(), site_id)
+        opening.read("publisher", "SELECT key_id FROM hub_keys WHERE key_id = ?", (key_id,))
+        opening.read("held", "SELECT key_id FROM hub_site_keys WHERE key_id = ?", (key_id,))
+        opening.read(
+            "live",
+            "SELECT COUNT(*) AS n FROM hub_site_keys WHERE site = ? AND revoked_at IS NULL",
+            (site_id,),
+        )
+        # The site, the key's other roles and the site's live keys in the opening; the key and
+        # its event in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            found = found_in(db, opening)
+            site = self._site_or_404(found, org)
             if site["status"] in ("closed", "refused"):
                 raise HubError(f"the site is {site['status']}", 409)
-            if db.one("SELECT key_id FROM hub_keys WHERE key_id = ?", (key_id,)):
+            if found.rows("publisher"):
                 raise HubError(
                     "that key is a publisher's key: a site key signs for a site only", 409
                 )
-            if db.one("SELECT key_id FROM hub_site_keys WHERE key_id = ?", (key_id,)):
+            if found.rows("held"):
                 raise HubError("that key is a site key already", 409)
-            live = db.one(
-                "SELECT COUNT(*) AS n FROM hub_site_keys WHERE site = ? AND revoked_at IS NULL",
-                (site_id,),
-            )
+            live = found.row("live")
             if live is not None and int(live["n"]) >= MAX_SITE_KEYS:
                 raise HubError(
                     f"a site holds {MAX_SITE_KEYS} live keys at most: revoke one first", 409
                 )
-            db.all(
-                "INSERT INTO hub_site_keys (key_id, site, public_pem, created_at, added_by, "
-                "compromised) VALUES (?, ?, ?, ?, ?, 0)",
-                (key_id, site_id, public_pem, _now(), by),
-            )
+            added = {
+                "key_id": key_id,
+                "site": site_id,
+                "public_pem": public_pem,
+                "created_at": _now(),
+                "added_by": by,
+                "revoked_at": None,
+                "revoked_by": None,
+                "compromised": 0,
+            }
             record_event(
                 db,
                 "site.key_added",
                 f"site:{site_id}",
                 {"site": site_id, "org": site["org"], "key_id": key_id, "by": by},
-                row=("site_keys", "key_id = ?", (key_id,)),
+                stored=("site_keys", added),
             )
+            db.commit_with([Insert("hub_site_keys", *laid(added))], "")
         return {"site": site_id, "key_id": key_id}
 
     def revoke_site_key(
@@ -478,18 +568,22 @@ class SiteStore:
         from mendari.hub.registry import _label, _now, record_event
 
         by, reason = _label(by, "who revokes", 200), _label(reason, "the reason", 200)
-        with self._db.session(exclusive=True) as db:
-            row = db.one(f"SELECT {_KEY_FIELDS} FROM hub_site_keys WHERE key_id = ?", (key_id,))
-            site = None if row is None else _site_row(db, row["site"])
-            if row is None or site is None or (org is not None and site["org"] != org):
+        opening = Opening().read("key", _KEY_WITH_SITE, (key_id,))
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            held = found_in(db, opening).row("key")
+            row = None if held is None else _key_row(held)
+            if held is None or row is None or not _SITE_ID.match(str(held["site"])):
+                raise HubError("no such site key", 404)
+            site = {"org": held["site_org"]}
+            if org is not None and site["org"] != org:
                 raise HubError("no such site key", 404)  # another organization's: the same
             if row["revoked_at"] is not None:
                 raise HubError("that key is already revoked", 409)
-            db.all(
-                "UPDATE hub_site_keys SET revoked_at = ?, revoked_by = ?, compromised = ? "
-                "WHERE key_id = ?",
-                (_now(), by, 1 if compromised else 0, key_id),
-            )
+            changed = {
+                "revoked_at": _now(),
+                "revoked_by": by,
+                "compromised": 1 if compromised else 0,
+            }
             record_event(
                 db,
                 "site.key_revoked",
@@ -502,14 +596,18 @@ class SiteStore:
                     "reason": reason,
                     "compromised": compromised,
                 },
-                row=("site_keys", "key_id = ?", (key_id,)),
+                stored=("site_keys", {**row, **changed}),
             )
+            revoked = Update(
+                "hub_site_keys", ("key_id",), tuple(changed), ((key_id, *changed.values()),)
+            )
+            db.commit_with([revoked], "")
         return read_back(lambda: self.site_record(row["site"]))
 
     def site_record(self, site_id: str, *, org: str | None = None) -> dict[str, Any]:
         """A site with its keys, to its own organization or the operator (`org` None)."""
         with self._db.session(exclusive=False) as db:
-            site = self._site_or_404(db, site_id, org)
+            site = self._site_or_404(found_in(db, _site_read(Opening(), site_id)), org)
             return {**site, "keys": _keys(db, site_id)}
 
     def sites(self, *, org: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
@@ -569,47 +667,96 @@ class SiteStore:
     def _signer(self, db: Session, record: Mapping[str, Any]) -> dict[str, Any] | None:
         """The site key that signed `record`, when it is a live key of the verified site the
         record names (else None: one answer for every way it is not, so none is told apart)."""
-        key = db.one(
-            f"SELECT {_KEY_FIELDS} FROM hub_site_keys WHERE key_id = ?", (record["key_id"],)
-        )
-        if key is None or key["site"] != record["site"] or key["revoked_at"] is not None:
-            return None
-        site = _site_row(db, key["site"])
-        if site is None or site["status"] != "verified":
-            return None
-        return {**key, "org": site["org"], "site_name": site["name"]}
+        return _signer_of(found_in(db, signer_read(Opening(), record)).row("signer"), record)
 
-    def _checked_record(
-        self, db: Session, record: Mapping[str, Any], format: str
-    ) -> dict[str, Any]:
-        """A site record's key, signature, time and nonce, in that order (LP-22e): the key is
-        a live key of a verified site, the signature is that key's over the record's exact
-        fields, the time is within the skew, and the nonce is new for the site (it is spent
-        here, in the caller's transaction)."""
+    @staticmethod
+    def _record_reads(opening: Opening, record: Mapping[str, Any], format: str) -> Opening:
+        """`opening` with what `_checked_record` decides on (`signer_read`, and the record's
+        nonce, `nonce`), once `record` has the fields of its `format`."""
         problem = site_signing.shape_problem(record, format)
         if problem:
             raise HubError(f"not a {format} record: {problem}")
-        signer = self._signer(db, record)
+        return signer_read(opening, record).read(
+            "nonce",
+            "SELECT nonce FROM hub_site_nonces WHERE site = ? AND nonce = ?",
+            (record["site"], record["nonce"]),
+        )
+
+    @staticmethod
+    def _checked_record(found: Found, record: Mapping[str, Any]) -> tuple[dict[str, Any], Write]:
+        """A site record's key, signature, time and nonce, in that order (LP-22e), from what
+        its session's opening read (`_record_reads`): the key is a live key of a verified site,
+        the signature is that key's over the record's exact fields, the time is within the
+        skew, and the nonce is new for the site. The signer, and the write that spends the
+        nonce, in the caller's transaction."""
+        signer = _signer_of(found.row("signer"), record)
         if signer is None:
             raise HubError(NOT_A_SITE_KEY, 403)
         public = archive.load_public_key(str(signer["public_pem"]).encode())
         if not site_signing.signature_holds(record, public):
             raise HubError("the record's signature does not hold", 403)
         _refuse_skew(record)
-        # Nonces older than twice the skew can never be sent again (their record's time is
-        # refused), so they are forgotten (the adversarial review of LP-22e).
-        forget = clock.utc_now() - timedelta(seconds=2 * site_signing.MAX_SKEW_S)
-        db.all("DELETE FROM hub_site_nonces WHERE created_at < ?", (_iso(forget),))
-        if db.one(
-            "SELECT nonce FROM hub_site_nonces WHERE site = ? AND nonce = ?",
-            (record["site"], record["nonce"]),
-        ):
+        if found.rows("nonce"):
             raise HubError("that record was sent before (its nonce is used)", 409)
-        db.all(
-            "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (?, ?, ?)",
-            (record["site"], record["nonce"], _iso(clock.utc_now())),
+        now = _iso(clock.utc_now())
+        spent = {"site": record["site"], "nonce": record["nonce"], "created_at": now}
+        return signer, Insert("hub_site_nonces", *laid(spent))
+
+    def _forget_nonces(self) -> None:
+        """Nonces older than twice the skew can never be sent again (their record's time is
+        refused), so they are forgotten (the adversarial review of LP-22e): after a record's
+        session committed, outside the chain's lock, in a transaction of its own (notes/plans/
+        e3-completion.md, section 2.5), `FORGET_BATCH` at most a time.
+
+        Its opening reads the old keys and locks none; its one delete, sent with its `COMMIT`,
+        takes each by its key where it is still old, on Postgres only those it locks at once
+        (`FOR UPDATE SKIP LOCKED` inside the statement: one another transaction holds, a second
+        forgetting or 0.4.1's delete under the chain's lock, is passed over, never waited for).
+        So no row lock of it outlives a statement the server runs alone: a process stopped
+        anywhere holds nothing 0.4.1's delete, or a nonce spent under the lock, waits for
+        (invariant W's (d)). Its count is the guard's, returned: a key passed over or gone
+        meanwhile is not an error.
+
+        Best effort: the record it follows is kept and answered whatever becomes of this, so a
+        failure (a busy store, a lost connection) is logged and left to the next record's
+        forgetting, never the request's answer."""
+        forget = _iso(clock.utc_now() - timedelta(seconds=2 * site_signing.MAX_SKEW_S))
+        old = Read(
+            "SELECT site, nonce FROM hub_site_nonces WHERE created_at < ? "
+            f"ORDER BY site, nonce LIMIT {FORGET_BATCH}",
+            (forget,),
         )
-        return signer
+        try:
+            with repeatable(), self._db.unchained([old]) as db:
+                keys = tuple((str(row["site"]), str(row["nonce"])) for row in db.found[0])
+                if keys:
+                    db.commit_with([self._forgotten(keys, forget)], "")
+        except Exception as error:
+            import psycopg
+
+            if not isinstance(error, (MendariError, sqlite3.Error, psycopg.Error)):
+                raise
+            _logger.warning(
+                "site nonces not forgotten (left to the next record's forgetting): %s: %s",
+                type(error).__name__,
+                error,
+            )
+
+    def _forgotten(self, keys: tuple[tuple[str, str], ...], forget: str) -> Delete:
+        """The delete of the old nonces `keys` (the opening's, in key order) where each is
+        still older than `forget`; on Postgres only those the statement locks at once, among
+        the old keys up to the last read (`FOR UPDATE SKIP LOCKED`: bounded, never a wait). The
+        guard's: its count is returned, never held."""
+        where = "created_at < ?"
+        params: tuple[str, ...] = (forget,)
+        if self._db.kind == "postgres":
+            where += (
+                " AND (site, nonce) IN (SELECT site, nonce FROM hub_site_nonces "
+                "WHERE created_at < ? AND (site, nonce) <= (?, ?) FOR UPDATE SKIP LOCKED)"
+            )
+            params += (forget, *keys[-1])
+        key = ("site", "nonce")
+        return Delete("hub_site_nonces", key, keys, where=where, where_params=params, guard=True)
 
     def site_signer(self, record: Any, format: str) -> str:
         """The key id of a site record signed with a live key of a verified site, within the
@@ -657,8 +804,11 @@ class SiteStore:
         namespace, name = request.agent.id.split("/")
         # Who signed, first, before anything about the agent is answered; the nonce is spent
         # here whatever follows, so a refused request is signed again, never replayed.
-        with self._db.session(exclusive=True) as db:
-            signer = self._checked_record(db, record, site_signing.TICKET_REQUEST)
+        checked = self._record_reads(Opening(), record, site_signing.TICKET_REQUEST)
+        with self._db.session(exclusive=True, reads=checked.reads) as db:
+            signer, spent = self._checked_record(found_in(db, checked), record)
+            db.commit_with([spent], "")
+        self._forget_nonces()
         try:  # as the public reads it: an unlisted namespace's version does not exist
             found = self.version(namespace, name, request.agent.version)  # type: ignore[attr-defined]
         except HubError:
@@ -678,39 +828,32 @@ class SiteStore:
                 409,
             )
         configuration = _canonical_text(request.configuration)
-        with self._db.session(exclusive=True) as db:
-            # Checked again where the ticket is written: the key, the site and the listing
-            # may have changed since (the adversarial review of LP-22e).
-            if self._signer(db, record) is None:
+        version = (namespace, name, request.agent.version)
+        opening = signer_read(Opening(), record)
+        unlisted_read(opening, namespace)
+        recall_read(opening, *version)
+        if request.supersedes is not None:
+            self.correction_reads(opening, request.supersedes)  # type: ignore[attr-defined]
+        _live_reads(
+            opening, request.site, version, request.agent.digest, configuration, request.commitment
+        )
+        # Checked again where the ticket is written, in the opening: the key, the site and the
+        # listing may have changed since (the adversarial review of LP-22e). The ticket, its
+        # correction and their events in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            found = found_in(db, opening)
+            if _signer_of(found.row("signer"), record) is None:
                 raise HubError(NOT_A_SITE_KEY, 403)
-            unlisted = db.one(
-                "SELECT namespace FROM hub_claims WHERE namespace = ? AND status <> 'approved'",
-                (namespace,),
-            )
-            if unlisted:
+            if found.rows("unlisted"):
                 raise HubError("no such published version", 404)
-            if not _recall_free(db, namespace, name, request.agent.version):
+            if found.rows("recalled"):
                 raise HubError("that version is recalled: it takes no evaluation", 409)
             corrected = None
-            version = (namespace, name, request.agent.version)
             if request.supersedes is not None:
                 corrected = self.correction_target(  # type: ignore[attr-defined]
-                    db,
-                    request.site,
-                    request.supersedes,
-                    version,
-                    request.agent.digest,
-                    configuration,
+                    found, request.site, version, request.agent.digest, configuration
                 )
-            if live_result(
-                db,
-                request.site,
-                version,
-                request.agent.digest,
-                configuration,
-                request.commitment,
-                excluding=None if corrected is None else str(corrected["ticket"]),
-            ):
+            if _live(found, excluding=None if corrected is None else str(corrected["ticket"])):
                 raise HubError(
                     "this site has a live ticket or report for this version, configuration and "
                     "dataset already: one live result each (a correction names the report it "
@@ -720,32 +863,29 @@ class SiteStore:
             secret = secrets.token_urlsafe(32)
             ticket_id = secrets.token_hex(8)
             created = clock.utc_now()
+            issued = {
+                "id": ticket_id,
+                "site": request.site,
+                "key_id": request.key_id,
+                "namespace": namespace,
+                "name": name,
+                "version": request.agent.version,
+                "digest": request.agent.digest,
+                "configuration": configuration,
+                "remote_consent": 1 if request.remote_consent else 0,
+                "commitment": request.commitment,
+                "n": request.n,
+                "nonce": request.nonce,
+                "created_at": _iso(created),
+                "expires_at": _iso(created + timedelta(days=TICKET_DAYS)),
+                "status": "open",
+                "submit_sha256": hashlib.sha256(secret.encode()).hexdigest(),
+            }
             # The answer is the row as this write keeps it, with its secret, shown this once:
             # never a read the store could refuse after the write was kept (ADR-0029; a busy
             # read lost the secret, `PartlyDone`, the ticket kept and never usable).
-            (row,) = db.all(
-                "INSERT INTO hub_tickets (id, site, key_id, namespace, name, version, digest, "
-                "configuration, remote_consent, commitment, n, nonce, created_at, expires_at, "
-                "status, submit_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                f"'open', ?) RETURNING {_TICKET_FIELDS}",
-                (
-                    ticket_id,
-                    request.site,
-                    request.key_id,
-                    namespace,
-                    name,
-                    request.agent.version,
-                    request.agent.digest,
-                    configuration,
-                    1 if request.remote_consent else 0,
-                    request.commitment,
-                    request.n,
-                    request.nonce,
-                    _iso(created),
-                    _iso(created + timedelta(days=TICKET_DAYS)),
-                    hashlib.sha256(secret.encode()).hexdigest(),
-                ),
-            )
+            row = {field: issued[field] for field in _TICKET_FIELDS.split(", ")}
+            writes: list[Write] = [Insert("hub_tickets", *laid(issued))]
             record_event(
                 db,
                 "site.ticket_issued",
@@ -759,21 +899,23 @@ class SiteStore:
                     "version": request.agent.version,
                     "digest": request.agent.digest,
                 },
-                row=("tickets", "id = ?", (ticket_id,)),
+                stored=("tickets", issued),
             )
             if request.supersedes is not None:
-                db.all(
-                    "INSERT INTO hub_ticket_corrections (ticket, supersedes, created_at) "
-                    "VALUES (?, ?, ?)",
-                    (ticket_id, request.supersedes, _iso(created)),
-                )
+                opened = {
+                    "ticket": ticket_id,
+                    "supersedes": request.supersedes,
+                    "created_at": _iso(created),
+                }
                 record_event(
                     db,
                     "site.correction_opened",
                     f"site:{request.site}",
                     {"ticket": ticket_id, "site": request.site, "supersedes": request.supersedes},
-                    row=("corrections", "ticket = ?", (ticket_id,)),
+                    stored=("corrections", opened),
                 )
+                writes.append(Insert("hub_ticket_corrections", *laid(opened)))
+            db.commit_with(writes, "")
         return {"ticket": _ticket_shown(row), "submit_secret": secret}
 
     def withdraw_ticket(self, ticket_id: str, record: Mapping[str, Any]) -> dict[str, Any]:
@@ -790,11 +932,14 @@ class SiteStore:
             ) from None
         if withdrawal.ticket != ticket_id:
             raise HubError("the withdrawal names another ticket")
-        with self._db.session(exclusive=True) as db:
-            signer = self._checked_record(db, record, site_signing.TICKET_WITHDRAWAL)
-            ticket = db.one(
-                "SELECT site, status, expires_at FROM hub_tickets WHERE id = ?", (ticket_id,)
-            )
+        opening = self._record_reads(Opening(), record, site_signing.TICKET_WITHDRAWAL)
+        opening.read("ticket", "SELECT * FROM hub_tickets WHERE id = ?", (ticket_id,))
+        # The record's key, its nonce and the ticket in the opening; the nonce spent, the
+        # ticket withdrawn and its event in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            found = found_in(db, opening)
+            signer, spent = self._checked_record(found, record)
+            ticket = found.row("ticket")
             if ticket is None or ticket["site"] != signer["site"]:
                 raise HubError("no such ticket", 404)
             # An expired ticket is not withdrawn: it stays unreported, for good (the
@@ -802,14 +947,16 @@ class SiteStore:
             status = _status(ticket, _iso(clock.utc_now()))
             if status != "open":
                 raise HubError(f"the ticket is {status}", 409)
-            db.all("UPDATE hub_tickets SET status = 'withdrawn' WHERE id = ?", (ticket_id,))
             record_event(
                 db,
                 "site.ticket_withdrawn",
                 f"site:{signer['site']}",
                 {"ticket": ticket_id, "site": signer["site"], "org": signer["org"]},
-                row=("tickets", "id = ?", (ticket_id,)),
+                stored=("tickets", {**ticket, "status": "withdrawn"}),
             )
+            withdrawn = Update("hub_tickets", ("id",), ("status",), ((ticket_id, "withdrawn"),))
+            db.commit_with([spent, withdrawn], "")
+        self._forget_nonces()
         return read_back(lambda: self.ticket(ticket_id))
 
     def ticket(self, ticket_id: str) -> dict[str, Any]:
