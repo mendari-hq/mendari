@@ -90,6 +90,12 @@ distributed = false
 notice = "Copyright (c) Deque Systems, Inc."
 also = "Its third-party notices: LICENSE-3RD-PARTY.txt beside it."
 
+[[material]]
+name = "Wycheproof"
+where = "verifiers/log/test/known-answers.json: 21 of its tests of ML-DSA-65 verification, each as it is there (the file names its source and commit)"
+licence = "Apache License 2.0"
+distributed = false
+
 # The mendari.co page's typefaces, served from web/fonts/ beside their licences (not in any package).
 [[material]]
 name = "Newsreader"

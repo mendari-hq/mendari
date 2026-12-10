@@ -88,7 +88,7 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 
-  - package-ecosystem: npm # the log's second verifier: development tools only
+  - package-ecosystem: npm # the log's second verifier: its one library, and development tools
     directory: /verifiers/log
     schedule:
       interval: monthly
@@ -98,8 +98,11 @@ updates:
     groups:
       log-verifier:
         update-types: [minor, patch]
+        # The library that verifies ML-DSA-65 comes alone: its code is read before it moves
+        # (verifiers/log/README.md), and what it needs moves with it.
+        exclude-patterns: ["@noble/*"]
     ignore:
-      # As for the Hub, whose versions these are (tests/test_log_verifiers_apart.py): a pull
+      # As for the Hub, whose versions the tools' are (tests/test_log_verifiers_apart.py): a pull
       # request that moves one of the two fails until the other is moved in it.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]

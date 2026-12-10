@@ -16,7 +16,6 @@ import {
   type Route,
   ROUTES,
   type TrustEntry,
-  Unsupported,
   verifyDirectory,
   verifyLogKeys,
   verifyReceipt,
@@ -28,7 +27,6 @@ import { directoryFiles, readRegular } from "./node-files.js";
 const VALID = 0;
 const MISUSED = 2;
 const REFUSED = 20;
-const UNSUPPORTED = 21;
 
 const MAX_ENTRY = 64 * 1_024; // two keys of the longest kind take 6 KiB
 const MAX_ANSWER = 256 * 1_024 * 1_024; // the specification gives an answer no cap
@@ -43,7 +41,7 @@ Every argument but the route is a regular file (no pipe) or a folder, and each o
 once. A trust entry is
 {"origin": ..., "kind": "engine" or "registry", "from": ..., "keys": [...]}. A route is one of
 ${ROUTES.map((route) => `  "${route}"`).join("\n")}
-exit: ${VALID} valid, ${MISUSED} misused or not readable, ${REFUSED} refused, ${UNSUPPORTED} not decided (an ML-DSA-65 signature)`;
+exit: ${VALID} valid, ${MISUSED} misused or not readable, ${REFUSED} refused`;
 
 /** The command was not given what it needs: no verdict on any log. */
 class Misused extends Error {}
@@ -182,9 +180,6 @@ try {
   if (error instanceof Refused) {
     console.log(`refused: ${error.message}`);
     process.exitCode = REFUSED;
-  } else if (error instanceof Unsupported) {
-    console.error(`NOT VERIFIED: ${error.message}`);
-    process.exitCode = UNSUPPORTED;
   } else if (error instanceof Misused) {
     console.error(`${error.message}\n\n${USAGE}`);
     process.exitCode = MISUSED;

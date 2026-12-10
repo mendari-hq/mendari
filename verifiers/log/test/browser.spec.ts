@@ -8,7 +8,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import type { Verdict } from "./cases.js";
 import { OWN } from "./own.js";
-import { listed, notYetRun, PACKAGE, VECTORS } from "./vector-files.js";
+import { listed, PACKAGE, VECTORS } from "./vector-files.js";
 
 interface Vectors {
   own(name: string): Promise<void>;
@@ -20,14 +20,20 @@ declare global {
 }
 
 const ORIGIN = "http://localhost"; // a secure context, which WebCrypto needs
-const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript" };
+const TYPES: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".json": "application/json",
+};
 const { files, logs } = listed();
 
-/** The file a request is for: the page, the compiled module or a vector, and nothing else. */
+/** The file a request is for: the page, the compiled module, its library or a vector, and nothing
+ * else. No request reaches the network. */
 function served(pathname: string): string | undefined {
   const path = normalize(decodeURIComponent(pathname));
   if (path === "/") return join(PACKAGE, "browser", "index.html");
-  if (path.startsWith("/dist/")) return join(PACKAGE, path);
+  if (path.startsWith("/dist/") || path.startsWith("/node_modules/@noble/"))
+    return join(PACKAGE, path);
   if (path.startsWith("/vectors/")) return join(VECTORS, path.slice("/vectors/".length));
   return undefined;
 }
@@ -44,12 +50,8 @@ async function open(page: Page): Promise<void> {
   await page.waitForFunction(() => globalThis.vectors !== undefined);
 }
 
-/** Every verdict passes, but for the cases the list names, which are exactly the unsupported. */
-function check(file: string, verdicts: readonly Verdict[]): void {
-  expect(verdicts.filter(({ result }) => result === "fail")).toEqual([]);
-  const unsupported = verdicts.filter(({ result }) => result === "unsupported");
-  expect(unsupported.map(({ name }) => name).sort()).toEqual((notYetRun()[file] ?? []).sort());
-}
+const check = (verdicts: readonly Verdict[]): void =>
+  expect(verdicts.filter(({ result }) => result !== "pass")).toEqual([]);
 
 for (const file of files) {
   test(file, async ({ page }) => {
@@ -63,7 +65,7 @@ for (const file of files) {
     const count = lists.reduce((sum, list) => sum + Object.keys(list ?? {}).length, 0);
     expect(count).toBeGreaterThan(0);
     expect(verdicts).toHaveLength(count);
-    check(file, verdicts);
+    check(verdicts);
   });
 }
 
@@ -74,7 +76,7 @@ test("logs", async ({ page }) => {
   for (const name of logs) {
     verdicts.push(await page.evaluate((held) => globalThis.vectors!.log(held), name));
   }
-  check("logs", verdicts);
+  check(verdicts);
 });
 
 for (const name of Object.keys(OWN)) {

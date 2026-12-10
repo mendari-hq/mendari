@@ -18,11 +18,10 @@ interface Case {
   readonly from?: string;
 }
 
-/** `unsupported`: the case needs a signature this verifier cannot check yet (ML-DSA-65). */
 export interface Verdict {
   readonly file: string;
   readonly name: string;
-  readonly result: "pass" | "fail" | "unsupported";
+  readonly result: "pass" | "fail";
   readonly detail?: string;
 }
 
@@ -543,7 +542,6 @@ async function judged(
   try {
     given = `valid: ${shown(await check())}`;
   } catch (error) {
-    if (error instanceof log.Unsupported) return { file, name, result: "unsupported" };
     if (!(error instanceof log.Refused)) return fail(`the runner or the verifier broke: ${error}`);
     given = placeOf(error.code, error.at);
   }

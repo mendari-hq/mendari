@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Small logs of the tests' own, made by RFC 9162's definitions and keys drawn for each run: nothing
 // here uses the tree that is tested.
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+
 import { type Bytes, concat, H, text } from "../src/bytes.js";
 import { encodeLeaf, type ExportFiles, toBase64, toHex } from "../src/index.js";
 
@@ -68,14 +70,15 @@ export async function signer(): Promise<Signer> {
   );
 }
 
-/** A key of ML-DSA-65's form, whose lines hold `length` bytes that no key signed. */
-export async function mldsa65(length: number): Promise<Signer> {
-  const publicKey = new Uint8Array(1_952).fill(7);
+/** Signed by the library that verifies: that it is right is for the vectors and the known answers. */
+export async function mldsa65(): Promise<Signer> {
+  const { publicKey, secretKey } = ml_dsa65.keygen();
   const id = (await H(text(`${ORIGIN}\nmendari-mldsa65\n`), publicKey)).slice(0, 4);
   return {
     text: `${ORIGIN}+${toHex(id)}+mendari-mldsa65:${toBase64(publicKey)}`,
     publicKey,
-    line: async () => `— ${ORIGIN} ${toBase64(concat(id, new Uint8Array(length)))}\n`,
+    line: async (message) =>
+      `— ${ORIGIN} ${toBase64(concat(id, ml_dsa65.sign(text(message), secretKey)))}\n`,
   };
 }
 

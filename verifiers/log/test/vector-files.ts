@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The vectors on disk: the one path outside this folder that anything here reads. npm runs every
 // script from this folder, which both test runs start from.
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const PACKAGE = process.cwd();
@@ -18,10 +18,4 @@ export function listed(): { files: string[]; logs: string[] } {
     else throw new Error(`${held.name}: neither a vector file nor the logs`);
   }
   return { files: files.sort(), logs: logs.sort() };
-}
-
-/** The cases this verifier cannot run yet, by file: each needs an ML-DSA-65 signature verified. */
-export function notYetRun(): Record<string, string[]> {
-  const path = join(PACKAGE, "test", "not-yet-run.json");
-  return JSON.parse(readFileSync(path, "utf8")) as Record<string, string[]>;
 }

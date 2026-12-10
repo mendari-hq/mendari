@@ -2,8 +2,9 @@
 """The log's two verifiers share nothing but the specification and its vectors (ADR-0039,
 docs/spec/log.md section 13): the one in TypeScript (`verifiers/log/`) reads no file outside its
 folder but `tests/vectors/log/` and never names the Python one, and no Python file imports from
-`verifiers/`. What the TypeScript one could share through a package is held too: it has no runtime
-dependency, and its tools are the exact versions its lockfile and the Hub pin."""
+`verifiers/`. What the TypeScript one could share through a package is held too: it runs on one
+library, for ML-DSA-65, which one module imports, at the exact versions its lockfile pins, and its
+tools are those the Hub pins."""
 
 from __future__ import annotations
 
@@ -24,6 +25,9 @@ IMPORTS = re.compile(r"""(?:\bfrom|\bimport)\s*\(?\s*["']([^"'\s]+)["']""")
 # The two modules of `src/` that run in Node alone. Every other one runs in a browser as it is, so
 # it can open no file.
 NODE_ONLY = {"src/cli.ts", "src/node-files.ts"}
+# The one import from a package, and the module that makes it.
+LIBRARY = "@noble/post-quantum"
+LIBRARY_IMPORT = {"src/mldsa65.ts": {f"{LIBRARY}/ml-dsa.js"}}
 
 
 def _files(*folders: str) -> list[str]:
@@ -78,14 +82,17 @@ def test_the_verifier_reads_nothing_outside_its_folder_but_the_vectors() -> None
     assert [path for path, text in _sources().items() if absolute.search(text)] == []
 
 
-def test_only_the_command_line_opens_files_and_nothing_is_imported_from_a_package() -> None:
+def test_only_the_command_line_opens_files_and_one_module_imports_the_library() -> None:
+    imported = {}
     for path, text in _sources().items():
         if not path.startswith("src/"):
             continue
         packages = {name for name in IMPORTS.findall(text) if not name.startswith("./")}
-        assert all(name.startswith("node:") for name in packages), path
-        assert not packages or path in NODE_ONLY, path
+        if library := {name for name in packages if not name.startswith("node:")}:
+            imported[path] = library
+        assert packages == library or path in NODE_ONLY, path
         assert not re.search(r"\b(?:require|fetch|process\.binding)\s*\(", text), path
+    assert imported == LIBRARY_IMPORT
 
 
 def test_the_checks_above_find_what_they_are_for() -> None:
@@ -100,19 +107,28 @@ def test_the_checks_above_find_what_they_are_for() -> None:
     assert IMPORTS.findall("import a from 'b';\nawait import(\"c\")") == ["b", "c"]
 
 
-def test_the_verifier_has_no_runtime_dependency_and_exact_tools() -> None:
+def test_the_verifier_runs_on_one_library_and_every_version_is_exact() -> None:
     package = json.loads((ROOT / VERIFIER / "package.json").read_text())
     lock = json.loads((ROOT / VERIFIER / "package-lock.json").read_text())["packages"]
     hub = json.loads((ROOT / "hub" / "package-lock.json").read_text())["packages"]
     kinds = {name for name in package if name.lower().endswith("dependencies")}
-    assert kinds == {"devDependencies"}
+    assert kinds == {"dependencies", "devDependencies"}
+    exact = re.compile(r"\d+\.\d+\.\d+")
+    assert set(package["dependencies"]) == {LIBRARY}
+    # What would ship: the library and what it needs, its author's, each named at one version.
+    shipped = {path.removeprefix("node_modules/"): held for path, held in lock.items()
+               if path and not held.get("dev")}  # fmt: skip
+    assert set(shipped) == {LIBRARY, "@noble/ciphers", "@noble/curves", "@noble/hashes"}
+    for needs in (package, *shipped.values()):
+        for name, version in needs.get("dependencies", {}).items():
+            assert exact.fullmatch(version), f"{name}: {version} is no exact version"
+            assert shipped[name]["version"] == version
     tools = package["devDependencies"]
     assert set(tools) == {"typescript", "@types/node", "@playwright/test"}
     for name, version in tools.items():
-        assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"{name}: {version} is no exact version"
+        assert exact.fullmatch(version), f"{name}: {version} is no exact version"
         assert lock[f"node_modules/{name}"]["version"] == version
         assert hub[f"node_modules/{name}"]["version"] == version, f"{name}: the Hub pins another"
-    assert all(held.get("dev") for path, held in lock.items() if path), "a package that would ship"
     assert all("integrity" in held for path, held in lock.items() if path)
 
 

@@ -41,16 +41,6 @@ export class Refused extends Error {
   }
 }
 
-/** Neither valid nor refused: the result rests on a signature this verifier cannot check yet.
- * It is never a `Refused`, and nothing here turns it into a result. */
-export class Unsupported extends Error {
-  override readonly name = "Unsupported";
-
-  constructor() {
-    super("unsupported: an ML-DSA-65 signature, which this verifier cannot check yet");
-  }
-}
-
 /** A document, a text or a list out of its form or past its cap is at no leaf and no head. (A proof
  * past its cap names its own place.) */
 const UNPLACED: ReadonlySet<Code> = new Set<Code>(["malformed", "too_large"]);

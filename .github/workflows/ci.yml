@@ -806,7 +806,10 @@ jobs:
           cache-dependency-path: verifiers/log/package-lock.json
       - run: npm ci
         working-directory: verifiers/log
-      - name: Its development tools have no critical advisories (npm audit); it ships no dependency
+      - name: The library it runs on has no high or critical advisories (npm audit)
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: verifiers/log
+      - name: Nor have its development tools a critical one
         run: npm audit --audit-level=critical
         working-directory: verifiers/log
       - run: npm run typecheck

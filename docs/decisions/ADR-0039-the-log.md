@@ -316,9 +316,8 @@ All organizations of a deployment share one tree, as they share one chain.
     byte, so no verifier takes it for a C2SP-assigned type, and a C2SP verifier ignores its
     line as one from an unknown key. The note cap, 16 KiB with 4 lines, fits its line (about
     4,420 characters; its signature is 3,309 bytes, and took 411 µs to sign and 94 µs to
-    verify, measured at load 30). The Python verifier accepts it from `/1`; the TypeScript
-    verifier accepts it once its library is chosen, which is a phase item (point 9). No signer
-    makes an ML-DSA-65 line before both accept it (ADR-0035, verifiers before signers).
+    verify, measured at load 30). Both verifiers check it from `/1` (point 9), as they must before
+    any signer makes an ML-DSA-65 line (ADR-0035, verifiers before signers).
 - **Keys over time** (spec §7.4). A trust entry is the origin, the log's kind, and one key per
   algorithm. A new key is brought in by an **introduction**, a signed note that names the tree size
   from which it governs (`from`), signed by every key of the entry before it **and by the new key**
@@ -536,13 +535,17 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 ### 9. A second verifier, in TypeScript, sharing no code
 
 - **Where.** `verifiers/log/`, its own package: TypeScript compiled by `tsc`, Node 24 as the hub,
-  SHA-256 and Ed25519 from WebCrypto, which Node 24 and current browsers provide, and no
-  runtime dependency. ML-DSA-65 needs a library: one is chosen, pinned and reviewed in a phase
-  of its own before any signer makes an ML-DSA-65 line. Until then the TypeScript verifier takes
-  a trust entry that holds an ML-DSA-65 key: it holds the key and its signature lines to their
-  forms, refuses a head or an introduction that lacks one it must have, and ends as
-  `unsupported`, which is neither valid nor refused, wherever the result rests on such a
-  signature.
+  SHA-256 and Ed25519 from WebCrypto, which Node 24 and current browsers provide, and one runtime
+  dependency, for ML-DSA-65.
+- **ML-DSA-65 is `@noble/post-quantum`'s** (0.7.1, MIT; chosen on 2026-12-10), pinned with the
+  three packages of the same author it brings, and imported by one module. It gives every answer of
+  Wycheproof's and NIST's ML-DSA-65 verification tests, the same code runs in Node and in a browser,
+  and it shares nothing with the Python verifier's OpenSSL. It is **not independently audited**, as
+  it says itself; a verifier handles no secret, so what is asked of it is to be right, and not to be
+  constant in time. Over: WebCrypto's own ML-DSA-65, which needs no dependency and gave the same
+  answers in Node 24 and in Chromium, but which Node calls experimental and has only from 24.7, built
+  with OpenSSL 3.5 or later: elsewhere such a log could not be checked. It takes the library's place
+  once Node calls it stable.
 - **No shared code.** It is written from `docs/spec/log.md` alone, by an engineer who did not
   write the first. A test fails if any of its files reads a file outside its folder but
   `tests/vectors/log/`, and if the first verifier's module is named in it. The vectors are
@@ -669,8 +672,7 @@ Each was settled for this revision; each names what it was chosen over.
    the volume leak stated at its true resolution, each of an organization's own events. Over:
    a tree for each organization, which hides volume and gives up that order.
 2. **The ML-DSA-65 key is a Mendari-named key type** outside C2SP's assigned space until C2SP
-   assigns one; both verifiers accept it, the TypeScript one once its library is chosen
-   (point 4). Over: a type byte taken from C2SP's space ahead of an assignment.
+   assigns one; both verifiers accept it (point 4). Over: a type byte taken from C2SP's space ahead of an assignment.
 3. **Hosted heads go to a write-once object store** with a compliance-mode retention lock of 6
    years and versioning; the provider is open, and nothing in phases 0 to 3 depends on it
    (point 6). Over: a store chosen now, or retention left open.
@@ -771,7 +773,6 @@ stays at 326 of 600).
 - **The hosted service's scheduled interval**, which the platform's plan sets: it bounds how
   long a hosted receipt stays pending, and the registry's hourly head needs an hourly job.
 - **The default batch interval** at a site, from the plan's measurement.
-- **The TypeScript library that verifies ML-DSA-65**, a phase item of the build.
 - **Release numbers**: the plan proposes the phases' releases; the owner approves each.
 
 ## Alternatives considered

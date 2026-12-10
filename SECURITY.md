@@ -483,7 +483,7 @@ threat, its mitigation and the test that checks it. The CI job `security` runs:
 - `npm audit` on the Hub website: its runtime dependencies at `high`, and all of them, dev tools
   included, at `critical` (a dev tool never reaches the site, and a high advisory in one with no
   fixed version must not stop every change). The job `log-verifiers` runs it on the log's second
-  verifier (`verifiers/log`), which has dev tools alone, at `critical`;
+  verifier (`verifiers/log`) at the same two levels: its one library and what that brings, then all;
 - an OWASP ZAP scan of the running API with sign-in on, where medium and high risks fail (the
   rate limits run in `log` mode there, so the scan is counted, not refused).
 

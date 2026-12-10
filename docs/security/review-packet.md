@@ -238,7 +238,7 @@ browser suite. The per-stage detail and each deviation from the plan are in `tas
   scan with sign-in on), `hub-site` (the Hub against a seeded registry, an agent whose text
   tries to run a script among them: its Playwright tests and the OWASP ZAP baseline),
   `log-verifiers` (the log's second verifier over the log's test vectors, and npm audit of its
-  tools), `pilot-check` (a pilot organization end to end against a mock identity
+  library and tools), `pilot-check` (a pilot organization end to end against a mock identity
   provider, PHI mode `encrypt`), `sandbox-e2e` (SMART launches from smart-launcher-v2, in open
   mode and into an engine with sign-in on and the launcher registered) and `fhir-conformance`
   (the HL7 validator). Weekly and by hand, `conformance.yml` runs Inferno's SMART client and
