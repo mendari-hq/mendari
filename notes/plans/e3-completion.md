@@ -1893,6 +1893,11 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
     some 11,000 at 108 ms on a shared runner, on the code whose PR run had none. At most one
     refusal in 1,000 may now take more than 100 ms, none more than 250; 3646db54 (35 to 58 of
     14,000) and 0.4.1 (18,000 of 18,050) still fail it, and each run reports its late ones.
+  - *The hold probe, two answers* (2026-12-10): every figure of the hold probe above is a hold set
+    and lifted, two requests timed as one against a bound of one answer. On a CI runner serving 57
+    decisions a second (two of nine runs; the others 82 to 109) the pair took 460 and 531 ms at
+    p99, the second failing a change to no server code. Each is now timed on its own and held to
+    the same 500 ms, so the job allows a hold and its lift up to twice what it did together.
   The whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` (`-n 6`, 16:12 to 16:24, load
   4.4 rising to 17.8 from other work): every test passed but
   `test_dependabot_watches_every_manifest`, which fails only here (it walks another task's

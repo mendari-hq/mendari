@@ -6,6 +6,9 @@ no server and no database, only what the job reads from them."""
 from __future__ import annotations
 
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +97,12 @@ def overload_found(**changed: Any) -> dict[str, Any]:
     probe = {"count": 10, "p99_s": 0.2, "failed": 0, "why": []}
     found: dict[str, Any] = {
         "misanswered": {"count": 0, "examples": []},
-        "probes": {"live": dict(probe), "queue": dict(probe), "hold": dict(probe)},
+        "probes": {
+            "live": dict(probe),
+            "queue": dict(probe),
+            "hold": dict(probe),
+            "lift": dict(probe),
+        },
         "unrecorded": 0,
         "verified": True,
         "successes": 100,
@@ -132,7 +140,7 @@ def test_an_overload_run_that_breaks_a_statement_fails_naming_it(
     assert len(failures) == 1 and said in failures[0]
 
 
-@pytest.mark.parametrize("name", ["live", "queue", "hold"])
+@pytest.mark.parametrize("name", ["live", "queue", "hold", "lift"])
 def test_a_probe_slower_than_half_a_second_or_failing_fails_the_run(name: str) -> None:
     found = overload_found()
     found["probes"][name]["p99_s"] = 0.501
@@ -435,3 +443,46 @@ def test_each_client_process_interleaves_and_a_pause_ends_its_segment() -> None:
     assert interleaved(share, 1, 2) == [(0.0, 0.0), (10.01, 50.0), (20.0, 0.0)]
     due = list(due_times(interleaved(share, 1, 2), 30.0))
     assert len(due) == 500 and due[-1] < 20.0
+
+
+@pytest.mark.parametrize("set_as", [201, 503])
+def test_a_hold_set_and_its_lift_are_two_answers(set_as: int) -> None:
+    """Each is timed on its own, and a hold that was not set has no lift."""
+    asked: list[str] = []
+
+    class Server(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_: Any) -> None: ...
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["content-length"]))
+            asked.append("hold")
+            time.sleep(0.05)
+            body = b'{"id": "h1"}'
+            self.send_response(set_as)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_DELETE(self) -> None:
+            asked.append(self.path)
+            time.sleep(0.05)
+            self.send_response(204)
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        people = {"governance": "a=b"}
+        ends = time.perf_counter() + 0.7
+        found = load_job._probe(server.server_address[1], people, "hold", ends)
+        server.shutdown()
+    (sets, unset), (lifts, unlifted) = found["hold"], found["lift"]
+    assert set(found) == {"hold", "lift"} and sets and unlifted == []
+    assert min(sets) >= 0.05
+    if set_as == 201:
+        assert asked == ["hold", "/api/holds/h1"] * len(sets)
+        assert len(lifts) == len(sets) and unset == [] and min(lifts) >= 0.05
+    else:
+        assert asked == ["hold"] * len(sets) and lifts == [] and len(unset) == len(sets)

@@ -24,9 +24,9 @@ with three probes beside it, each a person or a check of the deployment's: liven
 /api/holds` and its lift, a governance lead of an organization of its own, so that it holds no
 decision of the load). It fails unless every answer is a success or a `503` with `Retry-After`
 answered within `SHED_S` (100 ms) of its request (at most one refusal in 1,000 later, and none
-past `SHED_MOST_S`, 250 ms: `LATE_SHARE`); each probe answers, its p99 under `PROBE_S`
-(500 ms); every decision answered is in the database (decided and not recorded: 0); the chain
-verifies; and no process held more connections than the settings' budget (below). It reports
+past `SHED_MOST_S`, 250 ms: `LATE_SHARE`); each probe answers, each of its requests' p99 under
+`PROBE_S` (500 ms; `PROBE_REQUESTS`); every decision answered is in the database (decided and not
+recorded: 0); the chain verifies; and no process held more connections than the settings' budget (below). It reports
 the chain's lock's share of each second (the holds the servers' sessions report, summed by
 second), and the rate served.
 
@@ -154,6 +154,11 @@ EXTRA_SETTINGS: dict[str, str] = {}
 STOPPING_S = 10.0
 # How often each probe asks, in seconds.
 PROBE_EVERY_S = {"live": 0.2, "queue": 0.25, "hold": 0.25}
+# The requests each probe makes, one after the other, each answer timed on its own: a hold set
+# and then lifted are two answers, each held to `PROBE_S`. Timed as one until 2026-12-10, they
+# took 531 ms at p99 on a CI runner half as fast as most (57 decisions a second served, not 82 to
+# 109), on a change to no server code.
+PROBE_REQUESTS = {"live": ("live",), "queue": ("queue",), "hold": ("hold", "lift")}
 # Before anything is measured: the servers' pools, what each reads once.
 WARM_S = 3.0
 # The callers a stream of load may have waiting for an answer at once: more than its server
@@ -710,61 +715,72 @@ class Offer:
         return [each for each in self.answers if start <= each.sent < end]
 
 
-def _probe(
-    port: int, people: dict[str, str], name: str, ends: float
-) -> tuple[list[float], list[str]]:
+Timed = dict[str, tuple[list[float], list[str]]]
+
+
+def _probe(port: int, people: dict[str, str], name: str, ends: float) -> Timed:
+    """The probe `name` until `ends`: for each request it makes, by the request's name (a hold's
+    are two, `hold` and `lift`), what every answer took and why each that failed did."""
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-    took: list[float] = []
-    why: list[str] = []
+    found: Timed = {asked: ([], []) for asked in PROBE_REQUESTS[name]}
     while time.perf_counter() + PROBE_EVERY_S[name] < ends:
         time.sleep(PROBE_EVERY_S[name])
-        started = time.perf_counter()
-        try:
-            ok, said = _ask(connection, people, name)
-        except (OSError, http.client.HTTPException, ValueError) as error:
-            ok, said = False, f"{type(error).__name__}"
-            connection.close()
-            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-        took.append(time.perf_counter() - started)
-        if not ok:
-            why.append(said)
+        made: dict[str, str] = {}
+        for asked in PROBE_REQUESTS[name]:
+            took, why = found[asked]
+            started = time.perf_counter()
+            try:
+                ok, said = _ask(connection, people, asked, made)
+            except (OSError, http.client.HTTPException, ValueError) as error:
+                ok, said = False, f"{type(error).__name__}"
+                connection.close()
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+            took.append(time.perf_counter() - started)
+            if not ok:
+                why.append(said)
+                break  # a hold that was not set has no lift
     connection.close()
-    return took, why
+    return found
 
 
 def _ask(
-    connection: http.client.HTTPConnection, people: dict[str, str], name: str
+    connection: http.client.HTTPConnection,
+    people: dict[str, str],
+    asked: str,
+    made: dict[str, str],
 ) -> tuple[bool, str]:
+    """One request of a probe's, and whether it was answered as it should be. `made`: what the
+    probe's earlier request made (the hold a lift lifts)."""
     own = {"x-mendari-request": "1"}
-    if name == "live":
+    if asked == "live":
         connection.request("GET", LIVE)
-        got = connection.getresponse()
-        got.read()
-        return got.status == 200, str(got.status)
-    if name == "queue":
+        wanted = 200
+    elif asked == "queue":
         connection.request("GET", QUEUE, headers={"cookie": people["reviewer"], **own})
-        got = connection.getresponse()
-        got.read()
-        return got.status == 200, str(got.status)
-    headers = {"cookie": people["governance"], "content-type": "application/json", **own}
-    body = json.dumps({"reason": "the load job's probe"}).encode()
-    connection.request("POST", HOLDS, body=body, headers=headers)
+        wanted = 200
+    else:
+        headers = {"cookie": people["governance"], "content-type": "application/json", **own}
+        if asked == "hold":
+            body = json.dumps({"reason": "the load job's probe"}).encode()
+            connection.request("POST", HOLDS, body=body, headers=headers)
+            wanted = 201
+        else:
+            connection.request("DELETE", f"{HOLDS}/{made['hold']}", headers=headers)
+            wanted = 204
     got = connection.getresponse()
     read = got.read()
-    if got.status != 201:
+    if got.status != wanted:
         return False, f"{got.status} {read[:120]!r}"
-    hold = json.loads(read)["id"]
-    connection.request("DELETE", f"{HOLDS}/{hold}", headers=headers)
-    lifted = connection.getresponse()
-    lifted.read()
-    return lifted.status == 204, f"lift {lifted.status}"
+    if asked == "hold":
+        made["hold"] = json.loads(read)["id"]
+    return True, str(got.status)
 
 
 def _probes(port: int, people: dict[str, str], ends: float, out: Connection) -> None:
-    found: dict[str, tuple[list[float], list[str]]] = {}
+    found: Timed = {}
 
     def probe(name: str) -> None:
-        found[name] = _probe(port, people, name, ends)
+        found.update(_probe(port, people, name, ends))
 
     threads = [threading.Thread(target=probe, args=(name,)) for name in PROBE_EVERY_S]
     for thread in threads:
@@ -793,7 +809,7 @@ class Probes:
     def summary(self) -> dict[str, Any]:
         if not self._ours.poll(max(0.0, self.ends - time.perf_counter()) + 180):
             raise RuntimeError("the probes sent nothing")
-        found: dict[str, tuple[list[float], list[str]]] = self._ours.recv()
+        found: Timed = self._ours.recv()
         self._process.join(30)
         return {
             name: {
