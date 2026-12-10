@@ -45,7 +45,8 @@ What no one can check from the log alone, and why, is listed in §12.
   `malformed` otherwise.
 - A whole number (a size, an index, a time, a `from`), in a note or in JSON, is written in
   decimal with no sign, leading zero, fraction or exponent, and is at most 2^63 - 1:
-  `malformed` otherwise.
+  `malformed` otherwise. That bound is for notes and JSON only: a `u64` field of an entry (§5)
+  holds any value its 8 bytes do.
 - `||`: concatenation. Strings in `"..."` are ASCII.
 - `ms(t)`: a leaf's `time` as Unix milliseconds (§7.1).
 
@@ -60,6 +61,13 @@ each line of `heads.jsonl` and a recalled list. A text that is not UTF-8, one th
 byte order mark, a member written twice, a lone surrogate, a number outside JSON's grammar or
 nesting past the depth below is `malformed` in each. A parser that keeps the last of two members,
 as many do, would read one document as another verifier does not.
+
+**The members of a document this page defines are read in the order the page writes them**, each
+whole before the next, and the items of a list in the list's. A member that is missing is
+`malformed` at its place in that order. A member the page does not name is refused (`malformed`)
+after every member it does name of the same object, and before what follows that object. So a
+document with two faults gives the code of the first one read. The order of the members in the
+text itself says nothing.
 
 The canonical text of a JSON text is:
 
@@ -103,9 +111,10 @@ another chain id such as `hold:<id>`), a `kind` (`event`), a `payload` (canonica
     hash = hex(H(text(prev_hash || US || subject || US || kind || US || payload || US || time)))
 
 where `US` is U+001F and `prev_hash` is the previous event's `hash`, or 64 `0` characters for
-the first event. No `subject` or `kind` holds U+001F; the payload is canonical JSON, which
-escapes it. A verifier given an event's `prev_hash`, `subject`, `kind`, `payload` and `time`
-recomputes `hash` so (`event_hash`, §10.2).
+the first event. No `subject` or `kind` holds U+001F, and a leaf where one does is refused (§5);
+the payload is canonical JSON, which escapes it. A verifier given an event's `prev_hash`,
+`subject`, `kind`, `payload` and `time` recomputes `hash` so (`event_hash`, §10.2). A payload it is
+given that holds U+0000 is no text (§2) and has no hash: `malformed`, before anything is compared.
 
 Every payload of every kind but the deployment's (`deployment.recorded`, `input_hash.epoch`,
 and the others `DEPLOYMENT_KINDS` lists) has a member `org`: the organization the event is
@@ -118,10 +127,10 @@ kind of log it is in (the trust entry's `kind`, §7.4):
   string where it is `null` or absent (the deployment's own stream).
 - **`registry`** (`hub_events`): the **namespace** the event is about: the payload's
   `namespace` member where it is a string; else the part before the first `/` of its `agent`
-  member where that is a string; else the part after `namespace:` of a `subject` that starts
-  with `namespace:`; else the empty string (the registry's own stream). A registry payload's
-  `org` member (the organization that claims the namespace, or `null`: `hub/registry.py`) is
-  **not** its stream key and is never compared with a leaf's `org`.
+  member where that is a string (the whole of it where it has no `/`); else the part after
+  `namespace:` of a `subject` that starts with `namespace:`; else the empty string (the registry's
+  own stream). A registry payload's `org` member (the organization that claims the namespace, or
+  `null`: `hub/registry.py`) is **not** its stream key and is never compared with a leaf's `org`.
 
 A verifier computes it from the payload as received (§3: members read, nothing re-written). A
 payload that is not an object, or an `engine` payload whose `org` is neither a string nor
@@ -132,7 +141,8 @@ payload that is not an object, or an `engine` payload whose `org` is neither a s
 A leaf's **entry** is a byte string. Its leaf hash is `H(0x00 || entry)` (§6.1). Every entry
 starts with `framed(text(label))`, and the label says what follows. An entry with any other
 label, with bytes left over after its last field, or with a field past its cap is refused
-(`leaf`).
+(`leaf`). So is an event leaf (§5.1, §5.4) whose `subject` or `kind` holds U+001F: the chain's hash
+puts that character between the two (§4), so one `event_hash` would fit two ways to split them.
 
 ### 5.1 An event leaf: `mendari.log-leaf/1`
 
@@ -178,9 +188,11 @@ Leaf 0 of every log is its bridge to the chain before the log:
 
 `seq`, `time` and `head_hash` are those of the chain's last event when the log was opened
 (the migration that made it, ADR-0039 point 12), or `0`, the empty string and 32 zero bytes
-for an empty chain. `origin` is the log's (§7.1). The first event leaf's `prev_hash` MUST equal
-`head_hash`, so the tree extends the chain and every signed daily checkpoint
-(`mendari.checkpoint/1`) made before it.
+for an empty chain: all three or none, since a chain's first `seq` is 1. A `time` that is there is
+in the form of §7.1. `origin` is the log's (§7.1). The first event leaf follows the bridge as any
+later one follows the event leaf before it (§10.4 step 6): its `prev_hash` is `head_hash`, its
+`seq` is greater and its `time` is not earlier. So the tree extends the chain and every signed
+daily checkpoint (`mendari.checkpoint/1`) made before it.
 
 ### 5.3 A key leaf: `mendari.log-key-leaf/1`
 
@@ -224,7 +236,8 @@ transaction draws one and writes nothing); leaf indices do not.
 An inclusion proof for leaf `i` in a tree of `size` is the list of hashes RFC 9162 §2.1.3.1
 defines. To verify it against `root`, as RFC 9162 §2.1.3.2:
 
-1. If `i >= size`, fail (`inclusion`).
+1. If `i >= size`, or a hash of the proof is not 32 bytes, fail (`inclusion`). Without the second,
+   whoever signs the root could sign one that two lists of hashes lead to, cut in other places.
 2. `fn = i`, `sn = size - 1`, `r = leaf_hash`.
 3. For each `p` in the proof, in order:
    1. If `sn == 0`, fail.
@@ -234,7 +247,8 @@ defines. To verify it against `root`, as RFC 9162 §2.1.3.2:
    3. Shift `fn` and `sn` right by one.
 4. Valid if and only if `sn == 0` and `r == root`.
 
-A proof longer than 63 hashes is refused before step 1 (`too_large`).
+A proof longer than 63 hashes, the most that a tree of 2^63 - 1 leaves needs, is refused before
+step 1 (`too_large`).
 
 ### 6.4 Consistency
 
@@ -256,7 +270,8 @@ A consistency proof from `size1` to `size2` (`1 <= size1 <= size2`) is the list 
    3. Shift `fn` and `sn` right by one.
 7. Valid if and only if `fr == root1`, `sr == root2` and `sn == 0`.
 
-A proof longer than 63 hashes is refused before step 1 (`too_large`).
+A proof longer than 64 hashes is refused before step 1 (`too_large`): one more than an inclusion
+proof's, since the hash of step 5 is in the proof where `size1` is not a power of two.
 
 **What a proof that fails shows.** A proof is not signed: one that fails may only be damaged, cut
 or left out, and shows nothing of the two heads, with one exception. Where step 7 is reached with
@@ -282,9 +297,10 @@ and, for the registry only, one more line:
 
     recalls <b64(recalled-set hash)>\n
 
-- `origin`: the log's name, at most 255 bytes of printable ASCII with no space or `+`, and MUST
+- `origin`: the log's name, 1 to 255 bytes of printable ASCII with no space or `+`, and MUST
   NOT start with `mendari.` (so a head's text and an introduction's, §7.4, never parse as each
-  other); longer is `too_large`, whatever it holds, and any other form `malformed`. A deployment's
+  other); longer is `too_large`, whatever it holds, and any other form, the empty one too,
+  `malformed`. A deployment's
   is fixed when its log is opened (`<host>/mendari/log` by default, kept in `settings` as
   `log.origin`); a registry's is `<host>/mendari/registry-log`. It never changes for the life of
   the log, whatever the host becomes.
@@ -311,11 +327,11 @@ here and in the texts of §7.4. A later format version may add lines; `/1` verif
 them, so a head never says more than its verifier read.
 
 **`ms(t)`** for a leaf's `time` `t`, which MUST match `YYYY-MM-DDTHH:mm:SS.fff+00:00`, with
-the month `MM` 01 to 12, the day `DD` a day of that month (29 February only in a Gregorian leap
-year), the hour `HH` 00 to 23, the minute `mm` and the second `SS` 00 to 59, and `fff` three
-digits (`time` otherwise): the number of days from 1970-01-01 to that date in the proleptic
-Gregorian calendar, times 86,400,000, plus `HH` × 3,600,000, `mm` × 60,000, `SS` × 1,000 and
-`fff`. It is exact: a leaf's time has millisecond resolution and is UTC.
+the year `YYYY` 0001 to 9999, the month `MM` 01 to 12, the day `DD` a day of that month (29
+February only in a Gregorian leap year), the hour `HH` 00 to 23, the minute `mm` and the second
+`SS` 00 to 59, and `fff` three digits (`time` otherwise): the number of days from 1970-01-01 to that
+date in the proleptic Gregorian calendar, times 86,400,000, plus `HH` × 3,600,000, `mm` × 60,000,
+`SS` × 1,000 and `fff`. It is exact: a leaf's time has millisecond resolution and is UTC.
 
 **A head is released only once committed.** A signer MUST NOT serve, return, print or export a
 head before the row that holds it committed, and MUST serve heads as read back from where they
@@ -338,7 +354,7 @@ line, a key held or not, the key name is one or more characters, none of them U+
 
 - **Ed25519**: as C2SP signed notes define it. `key_id` is the first 4 bytes of
   `H(text(key name) || 0x0A || 0x01 || public_key)`; a 32-byte public key; a 64-byte signature
-  (RFC 8032).
+  (RFC 8032), checked as the paragraphs below say.
 - **ML-DSA-65** (FIPS 204; ADR-0035), a **Mendari-named key type**, outside the type bytes
   C2SP assigns, until C2SP assigns one to ML-DSA-65 and a later version of this page moves to
   it. `key_id` is the first 4 bytes of
@@ -346,8 +362,35 @@ line, a key held or not, the key name is one or more characters, none of them U+
   public key; a 3,309-byte signature over the same text, with an empty context. A C2SP verifier
   ignores its line as one from a key it does not hold.
 
-At most 4 signature lines; a note of at most 16 KiB (an ML-DSA-65 line is about 4,420
-characters).
+A note is read in this order: it is at most 16 KiB (`too_large`; an ML-DSA-65 line is about 4,420
+characters); it is UTF-8 with no U+0000; it holds a blank line, and what follows the last `\n\n` is
+its signature lines (`malformed`); they are at most 4, a last one that no `\n` ends counted with
+them (`too_large`); the last is ended, and there is one at least; each line, in its order, is in
+the form above (`malformed`). Then its text is read (§7.1, §7.4).
+
+**An Ed25519 signature** `R || S` (32 bytes each) of a message `M` under a public key `A` verifies
+if and only if all of these hold, and is `signature` otherwise, as one of another length is:
+
+1. `A` and `R` are each the canonical encoding of a point of the curve: its `y`, the low 255 bits
+   read little-endian, is less than `p = 2^255 - 19`, and the top bit is 0 where its `x` is 0.
+2. Neither is a point of **small order**, one whose order divides 8. There are 8 of them: `y` is 1
+   or `p - 1` for one each, 0 for two, and `Y` or `p - Y` for the four of order 8, with `Y` =
+   2707385501144840649318225287225658788936804267575313519463743609750303402022. So steps 1 and 2
+   together refuse a `y` that is not less than `p` or is one of these five, whatever the top bit,
+   and bytes that are no point.
+3. `S`, read little-endian, is less than `L = 2^252 + 27742317777372353535851937790883648493`.
+4. `[S]B = R + [h]A`, with `B` the base point and `h` the SHA-512 of `R || A || M` read
+   little-endian and reduced modulo `L`: the equation **without the cofactor**. A verifier computes
+   `[S]B - [h]A` and compares its encoding with `R` byte for byte.
+
+RFC 8032 leaves 2 open, and lets a verifier multiply both sides of 4 by 8. Libraries differ in
+both, so one head would be valid to one verifier and refused by another. Under a key of small order
+`[h]A` is one of 8 points whatever was signed, so anyone makes signatures that satisfy 4: whoever
+puts such a key in a trust entry, or has one introduced, lets everyone sign. A signature whose `R`
+is of small order gives its signer's key away. Most libraries do 3 and 4 and not all of 1 and 2: a
+verifier that uses one makes the check of 1 and 2 itself. Such a key is refused here, where a line
+by it is verified, and not where the key is read (§7.3). A key that is the sum of a point of small
+order and another is of neither kind above, and is held to step 4 as any is.
 
 ### 7.3 Keys and their names
 
@@ -357,23 +400,30 @@ A verifier key is written as a string:
 - ML-DSA-65: `<key name>+<hex(key_id)>+mendari-mldsa65:<b64(public_key)>`, which no C2SP
   parser reads as one of its types.
 
+A string with fewer than two `+` is `malformed`, before its name is held to its cap. Then the part
+before the first `+` is held to an origin's form (§7.1), and the whole string MUST be exactly what
+its name, its algorithm and its public key give, written as above (`malformed`).
+
 A key also has Mendari's id, which names its algorithm (ADR-0035): `ed25519:` or `mldsa65:`
 and 16 hex digits of `H(public_key)`.
 
 ### 7.4 Trust entries and introductions
 
 A verifier holds, for each origin it trusts, a **trust entry**: the origin, the log's `kind`
-(`engine` or `registry`), the tree size from which the entry governs (`from`, 1 for a log's
-first entry), and one verifier key per algorithm (two at most). It comes from configuration;
-for the hosted service, from the root entry published in its locked store (ADR-0039 point 6);
-for a registry, as below. It never comes from a head, and never from an engine's API on first
-use.
+(`engine` or `registry`), the tree size from which the entry governs (`from`, at least 1, and 1 for
+a log's first entry), and one verifier key per algorithm (one at least, two at most), each under
+the origin's name. It comes from configuration; for the hosted service, from the root entry
+published in its locked store (ADR-0039 point 6); for a registry, as below. It never comes from a
+head, and never from an engine's API on first use.
 
 A log publishes its keys as `mendari.log-keys/1`:
 
     {"format": "mendari.log-keys/1", "origin": "<origin>", "kind": "engine",
      "root": {"from": 1, "keys": ["<verifier key>", ...]},
      "introductions": ["<note>", ...]}
+
+`root` is in the form of a trust entry, or the document is `malformed`; each key's name is compared
+with `origin` as that key is read, before the next. The order of an entry's keys says nothing.
 
 An **introduction** is a signed note whose text is
 
@@ -386,10 +436,10 @@ An **introduction** is a signed note whose text is
 It is valid against entry E, the entry in force at size `from - 1`, if and only if `from` is
 greater than E's `from`, and the note is accepted (§7.5) against E **and** carries a valid
 signature by the new key (proof of possession: `missing_signature` or `signature` otherwise).
-The new key's name is the origin, or its text does not parse (`malformed`).
-The **entry it makes** is E with `from` set to the introduction's, and the new key in place of
-E's key of the same algorithm, or added where E has none of that algorithm. Introductions are
-listed in increasing `from`, strictly (`keys`). The **entry in force at size `s`** is the root
+Its `from` is at least 1 and the new key's name is the origin, or its text does not parse
+(`malformed`). The **entry it makes** is E with `from` set to the introduction's, and the new key in
+place of E's key of the same algorithm, or added where E has none of that algorithm. Introductions
+are listed in increasing `from`, strictly (`keys`). The **entry in force at size `s`** is the root
 entry with every introduction whose `from` is at most `s` applied in order. A verifier holding
 a later entry than the root starts from it, and refuses a head of a size below its `from`
 (`missing_signature`): it holds no key for that part of the log. A client applies only the
@@ -457,7 +507,8 @@ The **export directory** of a site (`backups/log/`, ADR-0039 point 6) holds:
 - `tile/...` as above;
 - `checkpoint`: the newest exported head, as a note;
 - `heads.jsonl`: every exported head, oldest first, one JSON object a line,
-  `{"note": "<the note>"}`, appended, never rewritten;
+  `{"note": "<the note>"}`, appended, never rewritten. A line is at most 131,072 bytes (128 KiB),
+  its `\n` not counted: every note fits, even with each of its bytes written as an escape;
 - `log-keys.json`: the `mendari.log-keys/1` document.
 
 An export is written from **one snapshot**: `checkpoint`, the head appended to `heads.jsonl`,
@@ -602,9 +653,8 @@ code.
 ### 10.1 A head
 
 Given a note, a trust entry and the introductions to apply (a client's accepted ones, §10.3;
-a directory's `log-keys.json`, §10.4): parse the note (signature lines after the last `\n\n`;
-at least one; `malformed`), then §7.1, then §7.5 against the entry in force at its size with
-those introductions. Return `(origin, size, root, time)`.
+a directory's `log-keys.json`, §10.4): read the note (§7.2), then its text (§7.1), then §7.5 against
+the entry in force at its size with those introductions. Return `(origin, size, root, time)`.
 
 ### 10.2 A receipt
 
@@ -617,7 +667,8 @@ pending receipt if kept:
    receipt has members §9.1 does not name). Otherwise it has every member §9.1 requires, each
    in its form, and none §9.1 does not name (`malformed`). The form of `origin`, `head` and
    `event.payload` is a JSON string and no more, as is that of a pending receipt's `origin`,
-   `subject` and `url`: what they hold is for the steps below.
+   `subject` and `url`: what they hold is for the steps below. Each item of `proof` is 32 bytes,
+   and a salt is 32 bytes (`malformed`).
 2. Verify `head` (§10.1). Its origin MUST be the receipt's (`origin`).
 3. `index < size` (`inclusion`).
 4. Decode `leaf` (§5). It MUST be an event leaf of the label the trust entry's `kind` uses:
@@ -625,16 +676,17 @@ pending receipt if kept:
 5. If a pending receipt is given: it is at most 32 KiB (`too_large`) and in the form of §9.2,
    with or without `answer` (`malformed`), and the leaf's `subject` and `event_hash` MUST be its
    `subject` and `event_hash` (`event_hash`).
-6. If `event` is present: recompute `event_hash` from it and the leaf (§4); it MUST equal the
-   leaf's (`event_hash`). The stream key (§4, for the trust entry's `kind`) computed from its
-   payload and the leaf's `subject` MUST equal the leaf's `org` (`event_hash`): on an engine's
-   log the payload's `org`, `null` or absent read as empty; on a registry's the namespace,
-   whatever the payload's `org` is.
+6. If `event` is present: recompute `event_hash` from it and the leaf (§4; `malformed` where the
+   payload holds U+0000); it MUST equal the leaf's (`event_hash`). The stream key (§4, for the trust
+   entry's `kind`) computed from its payload and the leaf's `subject` MUST equal the leaf's `org`
+   (`event_hash`): on an engine's log the payload's `org`, `null` or absent read as empty; on a
+   registry's the namespace, whatever the payload's `org` is.
 7. If an answer is given: `event` MUST be present, the leaf's `kind` MUST be
    `decision.created` (`answer`). The answer MUST have a `D` (§9.3; not JSON, or not an object,
    is `malformed`). Then there MUST be a salt: the one the caller supplied, else the receipt's,
-   else the pending receipt's; the leaf's `subject` MUST be the id in `D`; and `answer_sha256`
-   recomputed (§9.3) MUST equal the payload's (`answer`).
+   else the pending receipt's, and where there are more only that first one counts; the leaf's
+   `subject` MUST be the id in `D`; and `answer_sha256` recomputed (§9.3) MUST equal the payload's
+   (`answer`).
 8. Verify the inclusion proof of `H(0x00 || leaf)` at `index` against `root` (§6.3,
    `inclusion`).
 9. Update the client state with the head (§10.3).
@@ -649,8 +701,12 @@ A client keeps, for each origin:
   applied (§7.4), and never with an introduction it did not accept;
 - `U`: the heads it accepted that no export it checked covers yet, each as its size and its
   **receipt time** (the client's own clock when it accepted the head, never the head's
-  `time`), in the order accepted. Sizes in `U` increase, as do receipt times;
+  `time`), in the order accepted, so that sizes in `U` increase;
 - the evidence of a fork, if any (below).
+
+**A client that holds evidence of a fork** answers `fork` to every head, receipt, export check and
+pull (§10.6) of that origin, before any other check and with its state as it was, until a person
+clears it.
 
 **Introductions.** A client takes introductions only from a `mendari.log-keys/1` document `L`
 that passes §10.4 step 1 against its trust entry (`malformed`, `origin`, `keys`,
@@ -678,7 +734,7 @@ an introduction, the key it replaced signs nothing that client accepts at or pas
   Each is a function of the tree's leaves, so two that differ are two histories.
 - Of two sizes: fetch the consistency proof from the smaller to the larger and verify it with
   the roots of both (§6.4). One that shows a fork (§6.4) is `fork`. One that fails in any other
-  way is `consistency`, and one of more than 63 hashes `too_large`: the heads are shown to be
+  way is `consistency`, and one of more than 64 hashes `too_large`: the heads are shown to be
   neither one history nor two. The head is refused, the state stays as it was (the introductions
   taken apart), and nothing is evidence: the proof came from the server, unsigned. The same head
   passes with the right proof, so the client SHOULD fetch the proof again. While it fails, the
@@ -692,14 +748,15 @@ Given a new head `N` and the kept state, in this order:
    here is not kept and is evidence of nothing; the same head may pass later (§12, a clock that
    jumped).
 3. No `K`: keep `N`; append `(N.size, clock)` to `U`.
-4. `N.size == K.size`: compare them (above); keep the one with the later `time`. `U` is
-   unchanged.
+4. `N.size == K.size`: compare them (above); keep the one with the later `time`, `K` where they
+   are equal. `U` is unchanged.
 5. `N.size > K.size`: compare them (above). `N.time` MUST NOT be before `K.time` (`time`). Keep
    `N`; append `(N.size, clock)` to `U`.
 6. `N.size < K.size`: compare them (above). Keep `K`. A server that answers a smaller head than
    one it signed before is shown, not trusted: the client reports `rolled_back` if `N` is the
-   newest head the server offers (`GET /api/log/head`), once until it keeps a larger head. A
-   smaller head not shown to be consistent is what the comparison says, not `rolled_back`.
+   newest head the server offers (`GET /api/log/head`), once until it keeps a head larger than `K`:
+   a later one of `K`'s size (step 4) does not make it report again. A smaller head not shown to be
+   consistent is what the comparison says, not `rolled_back`.
 
 **The export check.** At least once every `T` (3,600,000 ms by default), and before it
 reports a log as verified, the client fetches from the export itself (the hosted store, or a
@@ -709,7 +766,8 @@ site's published export), never through the engine's API, and from one snapshot 
 7. Takes `L` (Introductions, above; `fork` where it does not agree with `I`). Verifies `E`
    (§10.1) against the entry in force at `E.size` as `I` now gives it, and its `time` (step 2).
 8. Compares `E` with `K` (above), the consistency proof fetched from the engine, and keeps `K` in
-   every case. On `fork` it stops. An export behind the client's head is the export's lag: it is
+   every case. With no `K` there is nothing to compare: `K` stays empty and the check gives no
+   code. On `fork` it stops. An export behind the client's head is the export's lag: it is
    compared, and is never `rolled_back`. Where the proof fails (`consistency`, `too_large`), `E`
    is not shown to cover anything: step 9 is left out, step 10 is still run, and its code is
    given where it has one, else the proof's. The engine serves the proof to this client alone,
@@ -717,9 +775,9 @@ site's published export), never through the engine's API, and from one snapshot 
 9. Drops from `U` every entry whose size is at most `E.size`: `E` covers it (every head the
    client accepted is a prefix of `K`, and `E` is consistent with `K`).
 10. If an entry of `U` has a receipt time more than `T` before the client's clock:
-    `stale_export`, at that entry's size. The operator served the client a head and has not,
-    within `T`, exported one that covers it. Only the oldest entry need be compared: `U` is in
-    order.
+    `stale_export`, at the size of the first such entry in `U`'s order. The operator served the
+    client a head and has not, within `T`, exported one that covers it. Every entry is compared:
+    where the client's own clock was set back between two heads, a later one has waited longer.
 
 So an operator that keeps one client on a fork past the exported size, and never exports
 past the point where the fork starts, is reported within `T` of the first head of that fork,
@@ -727,28 +785,30 @@ however many heads the client accepts after it; an honest export that lags the c
 head by less than `T` is never reported.
 
 On `fork`, the client keeps as evidence both notes, with the consistency proof that shows the
-fork where their sizes differ, or both lists of introductions past its trust entry, and refuses
-every later receipt from that origin until a person clears it. Each of these is a proof,
-checkable by anyone with the trust entry, that the signer showed two histories, and nobody makes
-one without a key the client trusts or trusted: two signed heads of one size that say two things;
-two signed heads and a proof that leads to the larger one's root from another smaller tree; two
-lists of signed texts. Two notes of different sizes with no such proof are only a suspicion,
-until someone recomputes both roots from the tiles.
+fork where their sizes differ, or both lists of introductions past its trust entry, as their
+notes: its own side first, then the one served. Each of these is a proof, checkable by anyone with
+the trust entry, that the signer showed two histories, and nobody makes one without a key the
+client trusts or trusted: two signed heads of one size that say two things; two signed heads and a
+proof that leads to the larger one's root from another smaller tree; two lists of signed texts. Two
+notes of different sizes with no such proof are only a suspicion, until someone recomputes both
+roots from the tiles.
 
 ### 10.4 A whole log, from an export directory alone
 
 Given an export directory (§8.2) and the log's root trust entry, in this order:
 
-1. **Keys.** `log-keys.json` parses, the text of each introduction with it (`malformed`): its
-   members are read in the order §7.4 writes them, and a list's items in the list's. Its
-   `origin` and `kind` are the entry's (`origin`); its `root` equals the entry, its keys in any
-   order (`keys`); its introductions are in increasing `from` (`keys`) and each is valid against
-   the entry in force before it (§7.4; `missing_signature`, `signature`), each introduction
-   checked whole before the next. Where the verifier's entry has a greater `from` than `root`
-   (§7.4, a later entry), `root` need not equal it: the introductions are checked from `root`,
-   and then one of them MUST make the verifier's entry, its `from` and its keys (`keys`).
-2. **Heads.** `heads.jsonl` parses whole first: one line or more, each ended by `\n` and an
-   object with the one member `note` (`malformed`). Then, in its order, each head `j`:
+1. **Keys.** `log-keys.json` parses, in the order of §3 and the text of each introduction with it
+   (`malformed`, and `too_large` past a cap). Its `origin` and `kind` are the entry's (`origin`);
+   its `root` equals the entry, its keys in any order (`keys`); its introductions are in increasing
+   `from` (`keys`) and each is valid against the entry in force before it (§7.4;
+   `missing_signature`, `signature`), each introduction checked whole before the next. Where the
+   verifier's entry has a greater `from` than `root` (§7.4, a later entry), `root` need not equal
+   it: the introductions are checked from `root`, and then one of them MUST make the verifier's
+   entry, its `from` and its keys (`keys`).
+2. **Heads.** `heads.jsonl` parses whole first, one line or more, each line whole before the next:
+   it is not past its cap (`too_large`, ended or not), is ended by `\n`, and is an object with the
+   one member `note` (`malformed`). So no export makes a verifier read one line without bound.
+   Then, in its order, each head `j`:
    1. verify it (§10.1);
    2. its size is not smaller than head `j-1`'s (`rolled_back`);
    3. if its size equals head `j-1`'s, its root is the same, and on a registry's log its
@@ -768,25 +828,33 @@ Given an export directory (§8.2) and the log's root trust entry, in this order:
 5. **Entries.** Each level-0 hash MUST be `H(0x00 || entry)` of its entry in the bundles
    (`tiles`, at the first such index; a missing bundle at its first index, and so are bytes left
    over after a bundle's last entry, once its entries hold).
-6. **Leaves**, in index order. Leaf 0 MUST be a bridge whose origin is the log's (`bridge`, an
-   entry that does not decode included). For every later leaf `i`, in this order:
+6. **Leaves**, in index order. Leaf 0 MUST be a bridge whose origin is the log's, with a `seq`
+   other than 0, a `time` in the form of §7.1 and a `head_hash` that is not all zeros, or with none
+   of the three (§5.2; `bridge`, an entry that does not decode included). For every later leaf `i`,
+   in this order:
    1. it is an event leaf or a key leaf (`leaf`);
    2. a key leaf MUST hold, byte for byte, the introduction of `log-keys.json` whose `from`
       is `i + 1` (`keys`);
    3. an event leaf's `prev_hash` MUST equal the `event_hash` of the previous event leaf, or,
       for the first, the bridge's `head_hash` (`chain`): no event was dropped, added or moved
       between two leaves;
-   4. its `seq` MUST be greater than the previous event leaf's (`order`);
+   4. its `seq` MUST be greater than the previous event leaf's, or, for the first, the bridge's
+      (`order`);
    5. its `time` MUST be in the form of §7.1 and `ms(time)` not before the previous event
-      leaf's (`time`);
+      leaf's, or, for the first, the bridge's where that has one (`time`);
    6. its `org_prev` MUST be the index of the last earlier event leaf with its `org`, or `0`
       if there is none (`org_walk`).
 
    Then every introduction whose `from` is at most the last head's size MUST have its key
    leaf (`keys`). One whose `from` is past it is pending (§8.2): its key leaf is under no head
    yet, and is required once a head covers index `from - 1`.
-7. **Heads against leaves.** Each head's `time` MUST NOT be before `ms(time)` of any event
-   leaf it covers (`time`, at that head's size).
+7. **Heads against leaves**, each head in its order, both checks before the next head:
+   1. its `time` MUST NOT be before `ms(time)` of any event leaf it covers (`time`, at that head's
+      size); the bridge is no event leaf;
+   2. on a registry's log, its `recalls` MUST be the hash §10.6 defines, recomputed from the
+      `subject` and the `event_hash` of every `agent.yanked` leaf at an index below its size
+      (`recalls`, at that head's size). The set only grows, so a verifier sorts and hashes it again
+      only for a head that covers a recall more than the one before it.
 8. Valid. Report the number of leaves (the bridge and the key leaves among them), of heads, and
    of organizations' streams (never their names, and without the deployment's own).
 
@@ -799,8 +867,8 @@ Given an organization's leaves served with their indices and payloads
 1. Verify the head (§10.1).
 2. Verify each inclusion (§6.3, `inclusion`); then each entry MUST be an event leaf of the
    label the log's `kind` uses (`leaf`).
-3. For each leaf, recompute `event_hash` from its payload (§4); it MUST be the leaf's
-   (`event_hash`).
+3. For each leaf, recompute `event_hash` from its payload (§4; `malformed` where that holds
+   U+0000); it MUST be the leaf's (`event_hash`).
 4. Every leaf's `org`, and the stream key (§4, for the log's `kind`) of its payload and
    `subject`, are the organization's, or on a registry's log the namespace's (`org_walk`).
 5. Walking back from the last leaf through `org_prev` reaches every leaf served and no other,
@@ -808,7 +876,8 @@ Given an organization's leaves served with their indices and payloads
    (`org_walk`). Every leaf's `org_prev` MUST be less than its own index, so the indices served
    strictly increase. It is reported at the first leaf served whose `org_prev` is not less than
    its index, or is not the index of the leaf served before it, else at the first leaf served.
-   Where a first leaf was asked for, none served is `org_walk`, and so is a leaf before it.
+   Where a first leaf was asked for, none served is `org_walk`, and so is a leaf before it. Where
+   none was, none served is valid, with 0 leaves: an organization may have no event yet.
 
 This shows that **no event of the organization between its first and last leaf served is
 missing**, against any change after the head, and that each leaf's labels are its payload's.
@@ -836,21 +905,27 @@ payload are served to anyone. `GET /v1/log/recalls?size=<size>` serves:
                   "event_hash": "<hex>"}, ...]}
 
 in the order above. A namespace or name is 1 to 63 of `a-z`, `0-9` and `-`, starting with a
-letter or digit, and a version is `<n>.<n>.<n>` with an optional `-` or `+` suffix of
-`0-9A-Za-z.-`, 64 bytes at most (`hub/registry.py`): anything else, or a version listed twice,
-is refused (`malformed`). Anyone holding the public entries and payloads recomputes the list:
-each listed index is an `agent.yanked` leaf of that subject and `event_hash`, and every such
-leaf below `size` is listed.
+letter or digit. A version is `<n>.<n>.<n>`, each `<n>` one or more of the digits `0-9` (leading
+zeros are allowed, and no number is too large), then at most one suffix, a `-` or a `+` and one or
+more of `0-9A-Za-z.-`; it is 64 bytes at most (`hub/registry.py`). Anything else, or a version
+listed twice, is refused (`malformed`). The list's `size` is at least 1 (`malformed`), and its
+`origin` a JSON string and no more: step 4 compares it. Anyone holding the entries recomputes the
+list: each listed index is an `agent.yanked` leaf of that subject and `event_hash`, and every such
+leaf below `size` is listed. §10.4 step 7 recomputes its hash for every head of an export. A pull
+holds an `index` to its form only: the head's hash does not cover it.
 
-Given the client's trust entry for the registry's origin, the client's clock, its maximum head
-age (6 hours by default; a site MAY set it lower, to 5 minutes at least), and a version to pull,
-in this order:
+Given the client's state for the registry's origin (§10.3), the client's clock, its maximum head
+age (21,600,000 ms, 6 hours, by default; a site MAY set it lower, to 300,000 ms, 5 minutes, at
+least), and a version to pull, in this order. A maximum age outside those bounds is the caller's
+mistake and no failure of the registry: a verifier refuses to run with it, and gives no code.
 
-1. Fetch the newest head; verify it (§10.1).
+1. Where the registry serves its `mendari.log-keys/1` document, take it (§10.3, "Introductions");
+   then fetch the newest head and verify it (§10.1). In the other order, the first pull after a key
+   was replaced would refuse an honest head (`missing_signature`).
 2. Its `time` is not more than 600,000 ms after the client's clock (`time`; a head refused so
    may pass later, §12, a clock that jumped), and not more than the maximum head age before it
    (`stale`).
-3. Update the client state (§10.3). A head smaller than the kept one refuses the pull
+3. Update the client state (§10.3 steps 3 to 6). A head smaller than the kept one refuses the pull
    (`rolled_back`), each time and not once: its list could leave out a recall the kept head
    covers.
 4. Fetch the recalled list for that head's size (`malformed` as above); its `size` and origin are
@@ -871,36 +946,41 @@ exists.
 
 ## 11. Errors
 
-Each failure is one code. A verifier reports the code and the leaf index or head size where
-it applies, never the bytes it was given.
+Each failure is one code, with the **place** the table gives it: a leaf's index or a head's size,
+or none. A verifier reports the code and the place, never the bytes it was given.
 
-| Code | Meaning |
-|---|---|
-| `malformed` | Not valid JSON, not a note, a field missing, extra or of the wrong form; a text that is not UTF-8 or holds U+0000; a number lexeme JSON does not allow; a non-canonical number of a head |
-| `too_large` | Past a cap of the table below |
-| `origin` | An origin the trust entry does not name, or that differs between a receipt and its head |
-| `missing_signature` | A key of the entry in force did not sign, or a new key did not sign its introduction |
-| `signature` | A signature by a key of the entry in force does not verify |
-| `keys` | Keys out of order, a root that is not the trust entry, an introduction with no key leaf, or a key leaf that is not its introduction |
-| `leaf` | An entry with an unknown label, left-over bytes or a field past its cap |
-| `event_hash` | The event recomputed is not the leaf's; a payload's `org` is not the leaf's; a full receipt names another event than its pending one |
-| `answer` | The answer's commitment recomputed is not the payload's |
-| `artifact` | A pulled archive is not the one its `agent.published` event names |
-| `inclusion` | An index past the head's size, an inclusion proof that does not verify, or a receipt for another head than the one asked for |
-| `consistency` | A consistency proof that does not verify and shows no fork (§6.4): the two heads may be consistent, and another proof may show it |
-| `fork` | Two histories of one origin, shown: two heads of one size that say two roots (or two `recalls`), a proof that shows a fork (§6.4), or an exported head that is not the tiles' (§10.4); two lists of introductions of which neither's texts are a prefix of the other's (§10.3) |
-| `rolled_back` | A head smaller than one the same origin served before |
-| `stale_export` | A head the client accepted more than `T` before its clock (by its own receipt time) that no exported head covers |
-| `time` | A time that goes backwards, is before a leaf its head covers, is too far ahead of the verifier's clock, or is not in the form |
-| `stale` | A head older than the maximum age |
-| `bridge` | Leaf 0 is not the log's bridge |
-| `chain` | An event leaf's `prev_hash` is not the previous event leaf's `event_hash` |
-| `order` | `seq` does not increase |
-| `org_walk` | An organization's stream skips or adds a leaf, or holds another organization's |
-| `tiles` | Tiles or entry bundles that do not give the head's root |
-| `recalls` | The recalled list is not the one the head commits to |
-| `recalled` | The version asked for is recalled (not an error of the log) |
-| `pending` | A pending receipt (not an error of the log) |
+"The head's size" is that of the head being checked, "the leaf's index" the one its receipt, its
+stream or its place in the export gives. Where the table names a place, there is none only where
+there is no such head or leaf to name: a signature, an origin or a time of a key document, an
+introduction or a root introduction, and an entry, an answer or a time checked alone.
+
+| Code | Meaning | Place |
+|---|---|---|
+| `malformed` | Not valid JSON, not a note, a field missing, extra or of the wrong form; a text that is not UTF-8 or holds U+0000; a number lexeme JSON does not allow; a non-canonical number of a head | None |
+| `too_large` | Past a cap of the table below | None; a proof past its cap, where `inclusion` or `consistency` would have it |
+| `origin` | An origin the trust entry does not name, or that differs between a receipt and its head | The head's size |
+| `missing_signature` | A key of the entry in force did not sign, or a new key did not sign its introduction | The head's size |
+| `signature` | A signature by a key of the entry in force does not verify, or is by a key no signature verifies under (§7.2) | The head's size |
+| `keys` | Keys out of order, a root that is not the trust entry, an introduction with no key leaf, or a key leaf that is not its introduction | The index of the key leaf, there or missing (`from - 1`); none for a fault of the document |
+| `leaf` | An entry with an unknown label, left-over bytes, a field past its cap, or U+001F in an event's `subject` or `kind`; a leaf of another type than the one called for | The leaf's index |
+| `event_hash` | The event recomputed is not the leaf's; a payload's `org` is not the leaf's; a full receipt names another event than its pending one | The leaf's index |
+| `answer` | The answer's commitment recomputed is not the payload's | The leaf's index |
+| `artifact` | A pulled archive is not the one its `agent.published` event names | The leaf's index |
+| `inclusion` | An index past the head's size, an inclusion proof that does not verify, or a receipt for another head than the one asked for | The leaf's index |
+| `consistency` | A consistency proof that does not verify and shows no fork (§6.4): the two heads may be consistent, and another proof may show it | The served head's size; `size2` of a proof checked alone |
+| `fork` | Two histories of one origin, shown: two heads of one size that say two roots (or two `recalls`), a proof that shows a fork (§6.4), or an exported head that is not the tiles' (§10.4); two lists of introductions of which neither's texts are a prefix of the other's (§10.3) | The size of the served head, or of the exported one; none for two lists, and none from a client that holds evidence already |
+| `rolled_back` | A head smaller than one the same origin served before | The head's size |
+| `stale_export` | A head the client accepted more than `T` before its clock (by its own receipt time) that no exported head covers | That head's size, not the exported one's |
+| `time` | A time that goes backwards, is before a leaf its head covers, is too far ahead of the verifier's clock, or is not in the form | The size of the head, or the index of the leaf, whose time it is |
+| `stale` | A head older than the maximum age | The head's size |
+| `bridge` | Leaf 0 is not the log's bridge, or has some and not all of `seq`, `time` and `head_hash` | 0 |
+| `chain` | An event leaf's `prev_hash` is not the previous event leaf's `event_hash`, or, for the first, the bridge's `head_hash` | The leaf's index |
+| `order` | `seq` does not increase, from the bridge on | The leaf's index |
+| `org_walk` | An organization's stream skips or adds a leaf, or holds another organization's | The leaf's index; none where no leaf was served |
+| `tiles` | Tiles or entry bundles that do not give the head's root | None for a tile (§10.4 step 3); for a bundle, the index step 5 says |
+| `recalls` | The recalled list, or the recalls among the leaves, are not those the head commits to | The head's size |
+| `recalled` | The version asked for is recalled (not an error of the log) | None |
+| `pending` | A pending receipt (not an error of the log) | None |
 
 A cap is checked before the form of what it bounds: a text past its cap is `too_large` whatever
 it holds, and a list past its cap whatever its members are. The caps of an entry and its texts are
@@ -910,8 +990,10 @@ it holds, and a list past its cap whatever its members are. The caps of an entry
 |---|---|
 | A framed text in an entry | 255 bytes (`time`, `org`, `subject`, `kind`, `origin`). The longest subject Mendari makes is a registry version's, 192 bytes (63 + 1 + 63 + 1 + 64) |
 | An entry | 1,024 bytes; a key leaf 16,448 bytes |
-| A proof | 63 hashes |
+| An inclusion proof | 63 hashes |
+| A consistency proof | 64 hashes |
 | A note | 16 KiB; 4 signature lines; 255 bytes of origin |
+| A line of `heads.jsonl` | 128 KiB, its `\n` not counted |
 | A receipt | 32 KiB |
 | `mendari.log-keys/1` | 256 KiB; 2 keys an entry; 16 introductions |
 | `mendari.registry-recalls/1` | 16 MiB |
@@ -976,8 +1058,10 @@ The vectors are in `tests/vectors/log/` (the files and what each covers:
       {"name": "<what it checks>", "input": {...}, "error": "<code of §11>", "at": <index or size>}]}
 
 A case with `output` MUST give exactly that output; a case with `error` MUST fail with that
-code, at that index or size where it names one, and no other. A negative case also names the
-valid case it changes (`from`). A case of `client.json` is a sequence: its `output` lists the
-client's state after each step, with the code of a step that gave one. Bytes are `b64`, hashes
-`hex` where §4 uses hex and `b64` where a head does, as each case names. An implementation
-conforms when it gives every case's output or error.
+code, at the place `at` (§11) and no other; with no `at`, the failure has no place. A negative case
+also names the valid case it changes (`from`). A case of `client.json` (a client's heads and export
+checks) or of `pulls.json` (a client's registry pulls) is a sequence: its `output` lists the
+client's state after each step, the evidence of a fork it holds with it, and the code and the place
+of a step that gave one. A whole number is written in its digits, up to 2^64 - 1, past what a float
+holds. Bytes are `b64`, hashes `hex` where §4 uses hex and `b64` where a head does, as each case
+names. An implementation conforms when it gives every case's output or error.

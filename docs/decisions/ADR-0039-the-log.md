@@ -185,9 +185,11 @@ All organizations of a deployment share one tree, as they share one chain.
   tampered ones fail.
 - **The old chain's head is leaf 0**, the bridge: `framed("mendari.log-bridge/1") ||
   framed(origin) || u64(seq) || framed(time) || head_hash`, the chain's last event when the
-  migration opens the log (point 12). Leaf 1's `prev_hash` must equal it. So every daily
-  checkpoint signed before the log still proves what it proved, and a rewrite of anything
-  before the bridge breaks leaf 0 and every head after it.
+  migration opens the log (point 12), or 0, no time and 32 zero bytes for an empty chain. The
+  first event leaf follows it as any event follows the one before: its `prev_hash` equals
+  `head_hash`, its `seq` is greater and its time not earlier. So every daily checkpoint signed
+  before the log still proves what it proved, and a rewrite of anything before the bridge breaks
+  leaf 0 and every head after it.
 - **Stored as C2SP tiles** (`tlog-tiles`, height 8): a full tile never changes, and a set of
   tiles is a static tree anyone can fetch and check. A partial tile has one row, replaced in
   the same write that widens it (spec §8; the plan's `log_tiles`).
@@ -451,7 +453,8 @@ All organizations of a deployment share one tree, as they share one chain.
     client whose last head predates the rotation, once that client has seen the export's list.
   - Two heads shown to be two histories are `fork`, and the client keeps both notes (and the
     consistency proof that shows it, where their sizes differ), a proof that the signer showed
-    two histories, and refuses every later receipt from that origin until a person clears it.
+    two histories. It then answers `fork` to everything from that origin (a receipt, an export
+    check, a pull), before any other check, until a person clears it.
     A consistency proof is not signed, so one that only fails refuses the head it came with
     (`consistency`) and can be fetched again: nobody without a key can lock a client out of an
     honest log (spec §10.3). So the locked store acts as a weak
@@ -551,12 +554,13 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   refuses a second recall, `hub/registry.py`), so the set only grows. `agent.yanked` is a public
   kind: its payload is the recall record the registry already serves with the version
   (`yank`). The list is served beside the head (`GET /v1/log/recalls`).
-- **What the client checks on every pull:** the head's signatures against the entry it trusts
-  for that registry; its age, at most 6 hours by default (`MENDARI_REGISTRY_MAX_HEAD_AGE_S`,
-  which a site may set lower, to 5 minutes at least) and no more than 10 minutes ahead of the
-  client's clock; consistency with the last head it kept; the recalled list against the head's
-  hash, refusing a recalled version whatever else the registry says; and the receipt of the
-  version's `agent.published` event, **with its payload**, whose `agent`, `version`,
+- **What the client checks on every pull:** the registry's key document, where it serves one,
+  before the head, so that the first pull after a key is replaced passes; the head's signatures
+  against the entry it trusts for that registry; its age, at most 6 hours by default
+  (`MENDARI_REGISTRY_MAX_HEAD_AGE_S`, which a site may set lower, to 5 minutes at least) and no more
+  than 10 minutes ahead of the client's clock; consistency with the last head it kept; the recalled
+  list against the head's hash, refusing a recalled version whatever else the registry says; and the
+  receipt of the version's `agent.published` event, **with its payload**, whose `agent`, `version`,
   `archive_sha256` and `digest` must be those of the archive the client downloaded and
   computed (`artifact`). Inclusion of some published leaf is not enough: the leaf must be the
   archive's.
@@ -566,8 +570,9 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   - a rollback is a smaller head;
   - a recall withheld by a stale head fails its age;
   - a recall withheld by a fresh head whose `recalls` line leaves it out is a signed statement
-    that the leaves disprove: anyone holding the registry's public entries and their
-    `agent.yanked` payloads recomputes the set;
+    that the leaves disprove: anyone holding the registry's entries recomputes the set from the
+    `subject` and the `event_hash` of its `agent.yanked` leaves, and the check of a whole export
+    does so for every head (`recalls`, spec §10.4 step 7);
   - another archive served under a valid receipt fails `artifact`.
   The client alone does not catch a recall hidden by a fork shown only to it; two clients or a
   witness comparing heads do. Stated, not hidden.

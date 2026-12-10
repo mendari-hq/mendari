@@ -14,8 +14,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   receipts, what a client keeps, a registry pull), and a module that checks each of them with the
   standard library and pyca/cryptography only. **No engine writes a log yet, and nothing the
   engine runs imports the module.** The vectors (`tests/vectors/log/`, made by
-  `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 13
-  files of cases, 11 honest logs and 52 tampered ones, each code of the page given by one at
+  `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 14
+  files of cases, 14 honest logs and 89 tampered ones, each code of the page given by one at
   least, and cases with two faults that hold the order the page checks in. The trees and proofs
   are those Go's `golang.org/x/mod/sumdb/tlog` gives. The module's tests are measured by mutation
   with the gate code's. A test holds, on SQLite and on Postgres, straight and through PgBouncer,
