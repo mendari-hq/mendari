@@ -301,7 +301,7 @@ CONSTANTS: dict[str, Any] = {
     "mendari.core.spec.MUST_PASS_RECALL_FLOOR": 0.8,
     "mendari.core.spec.MAX_JUDGE_ERRORS": 0.05,
     "mendari.core.spec._AGENT_ID": re.compile("^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"),
-    "mendari.core.spec._SEMVER": re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$"),
+    "mendari.core.spec._SEMVER": re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"),
     "mendari.core.spec._KEY": re.compile("^[a-z][a-z0-9_]*$"),
     "mendari.core.spec.MAX_LICENSE_CHARS": 200,
     "mendari.core.spec._SPDX_TOKEN": re.compile(r"\(|\)|[^\s()]+"),

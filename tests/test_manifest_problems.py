@@ -94,6 +94,7 @@ def test_versions_are_ordered_by_their_numbers_and_their_length_is_bounded() -> 
     longest = "1.2.3-" + "a" * (MAX_VERSION_CHARS - 6)
     assert len(longest) == MAX_VERSION_CHARS and is_version(longest)
     assert not is_version(longest + "a")
+    assert not is_version("\u0661.2.3")  # ASCII digits only, as the registry and the log hold it
 
 
 @pytest.mark.parametrize(

@@ -77,7 +77,7 @@ MAX_JUDGE_ERRORS = 0.05
 # An id, a version and a key of the manifest, each held with `fullmatch`: `$` alone also
 # matches before a final line break, and a manifest is another party's file.
 _AGENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$")
-_SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+_SEMVER = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
 _KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 # An SPDX license expression (`license`, at most `MAX_LICENSE_CHARS`): identifiers (or
 # `LicenseRef-…`, optionally after `DocumentRef-…:`), `AND`, `OR`, `WITH` an exception, and
