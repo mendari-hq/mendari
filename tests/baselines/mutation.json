@@ -1,6 +1,6 @@
 {
   "format": "mendari-mutation/1",
-  "about": "The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
+  "about": "The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py, log_format.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
   "floor": 100.0,
   "equivalent": [
     {
@@ -157,6 +157,17 @@
       "after": "parts = (part.lstrip(\"XX0XX\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
       "reason": "lstrip takes a set of characters: 'XX0XX' strips X and 0, and a run of digits holds no X",
       "hash": "e51d0f5fe782"
+    },
+    {
+      "function": "mendari.log_format.verify_consistency",
+      "before": "if not 0 < first < second or not proof:",
+      "after": "if not 0 <= first < second or not proof:",
+      "reason": "it lets `first` 0 past this check alone, and the function then refuses it with the same code and place: `first & (first - 1)` is 0, so `first_root` goes before the proof, which is not empty; `fn` is -1, odd, and stays -1 under every shift, so each hash of the proof makes `fr` the hash of itself and `fr`; and the end, if no hash is refused before it, needs `fr` to be `first_root` again: a SHA-256 cycle, which nobody can make",
+      "rests_on": [
+        "mendari.log_format._trailing_zeros",
+        "mendari.log_format.node_hash"
+      ],
+      "hash": "a41c0944d191"
     }
   ],
   "unmutated": [
@@ -279,6 +290,11 @@
       "function": "mendari.core.spec.WrittenOutput.source",
       "reason": "a property, which mutmut does not mutate since it is decorated: it only hands the model to `_output_source`, which mutmut mutates",
       "hash": "0de7543b405a"
+    },
+    {
+      "function": "mendari.log_format._not_json",
+      "reason": "one statement, `raise ValueError`, in which none of mutmut's operators changes anything; `NaN` and the infinities refused are held by tests/test_log_canonical.py",
+      "hash": "0932cec80466"
     }
   ],
   "hangs": []

@@ -41,6 +41,36 @@ def test_each_case_gives_its_output_or_its_error(name: str, case: dict[str, Any]
         assert refused.value.at == case["at"]
 
 
+# The codes said of the head at its size, and those said of the leaf at its index; any other is
+# said of no place.
+OF_THE_HEAD = {"origin", "missing_signature", "signature", "time", "stale", "fork", "rolled_back"}
+OF_THE_HEAD |= {"recalls"}
+OF_THE_LEAF = {"inclusion", "leaf", "event_hash", "answer", "artifact"}
+
+
+def place_of(name: str, case: dict[str, Any]) -> int | None:
+    """The index or the size a refusal is said at."""
+    given, code = case["input"], case["error"]
+    if name in ("inclusion", "consistency"):
+        return int(given["index" if name == "inclusion" else "second"])
+    long_proof = code == "too_large" and len(given.get("receipt", "")) in range(1, 32 * 1024)
+    if code in OF_THE_LEAF or long_proof:
+        return int(json.loads(given["receipt"])["index"])
+    note = given["note"] if "note" in given else json.loads(given["receipt"]).get("head")
+    return int(note.split("\n")[1]) if code in OF_THE_HEAD else None
+
+
+@pytest.mark.parametrize("name", ["inclusion", "consistency", "note", "receipt", "registry"])
+def test_each_refusal_names_the_index_or_the_size_it_is_of(name: str) -> None:
+    refusals = [case for case in vector(name)["cases"] if "error" in case]
+    assert refusals
+    for case in refusals:
+        with pytest.raises(lf.LogRefused) as refused:
+            FILES[name](case["input"])
+        found = refused.value.code, refused.value.at
+        assert found == (case["error"], place_of(name, case)), case["name"]
+
+
 def codes_of_the_spec() -> set[str]:
     page = (ROOT / "docs" / "spec" / "log.md").read_text(encoding="utf-8")
     section = page.split("\n## 11. Errors\n")[1].split("\n## 12.")[0]

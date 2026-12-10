@@ -790,7 +790,7 @@ DATACLASSES: dict[str, dict[str, Any]] = {
         "frozen": True,
         "fields": {
             "entry": REQUIRED,
-            "note": None,
+            "note": "",
             "head": None,
             "introductions": (),
             "uncovered": (),
@@ -1382,7 +1382,7 @@ CLASS_BODIES: dict[str, list[str]] = {
     "mendari.log_format.Client": [
         "class Client",
         "entry: TrustEntry",
-        "note: str | None = None",
+        "note: str = ''",
         "head: Head | None = None",
         "introductions: tuple[Introduction, ...] = ()",
         "uncovered: tuple[tuple[int, int], ...] = ()",

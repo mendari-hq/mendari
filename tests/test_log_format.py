@@ -128,6 +128,12 @@ def test_an_entry_is_held_at_its_cap_and_a_key_leaf_at_its_own() -> None:
     assert len(lf.encoded(key_leaf)) == 16_448
     assert lf.decoded(lf.encoded(key_leaf), "registry") == key_leaf
     assert refusal(lf.encoded, lf.KeyLeaf(key_leaf.introduction + "k"))[0] == "leaf"
+    assert refusal(lf.encoded, lf.KeyLeaf("\0")) == ("leaf", None)
+
+
+def test_a_registry_event_s_stream_is_what_comes_before_its_agent_s_first_slash() -> None:
+    for agent, stream in (("acme/triage", "acme"), ("acme/a/b", "acme"), ("acme", "acme")):
+        assert lf.stream_key("registry", {"agent": agent}, "s") == stream
 
 
 @pytest.mark.parametrize("changed", [{"prev_hash": "a" * 62}, {"event_hash": ""}, {"nonce": b"n"}])
@@ -360,6 +366,12 @@ def test_a_note_is_held_at_its_caps() -> None:
     assert refusal(lf.verify_head, longer, ENTRY) == ("too_large", None)
 
 
+def test_a_note_s_text_ends_at_its_last_blank_line() -> None:
+    line = "\N{EM DASH} x AAAAAAA=\n"
+    assert lf.read_note("a\n\nb\n\n" + line).text == "a\n\nb\n"
+    assert refusal(lf.read_note, "a\0\n\n" + line) == ("malformed", None)
+
+
 def test_an_origin_is_held_at_its_cap() -> None:
     longest = "o" * 255
     key = lf.public_of(longest, OLD)
@@ -480,6 +492,9 @@ def test_an_introduction_needs_the_entry_before_it_and_the_new_key() -> None:
 
 def test_an_introduction_s_text_in_another_form_is_malformed() -> None:
     text = lf.read_note(introduction(NEW, 10, OLD, NEW)).text
+    assert lf.read_introduction(introduction(NEW, 10, OLD, NEW)).time == NOW
+    at_the_epoch = lf.signed(text.replace(f"time {NOW}", "time 0"), ORIGIN, [OLD, NEW])
+    assert lf.read_introduction(at_the_epoch).time == 0
     elsewhere = text.replace(text_of(NEW), text_of(NEW, "other.example/log"))
     for changed in (
         text.replace("mendari.log-key/1", "mendari.log-key/2"), text.replace("from 10", "from 0"),
@@ -532,6 +547,8 @@ def test_a_registry_s_root_introduction_is_held_by_its_acceptance_key() -> None:
     text = lf.root_text(ORIGIN, lf.public_of(ORIGIN, OLD), NOW)
     entry = lf.root_entry(lf.signed(text, ORIGIN, [OTHER]), acceptance)
     assert entry == lf.trust_entry(ORIGIN, "registry", 1, [text_of(OLD)])
+    at_the_epoch = lf.signed(text.replace(f"time {NOW}", "time 0"), ORIGIN, [OTHER])
+    assert lf.root_entry(at_the_epoch, acceptance) == entry
 
     def code(changed: str, *signers: Ed25519PrivateKey) -> str:
         return refusal(lf.root_entry, lf.signed(changed, ORIGIN, signers), acceptance)[0]
@@ -570,6 +587,20 @@ def test_every_proof_made_verifies_and_only_for_its_place(size: int, data: Any) 
     for wrong in ([*proof, bytes(32)], [bytes(32), *proof]):
         refused = refusal(lf.verify_consistency, first, size, wrong, held, root)
         assert refused == ("consistency", size)
+
+
+def test_a_tree_s_levels_end_at_its_root() -> None:
+    one, other = lf.leaf_hash(b"1"), lf.leaf_hash(b"2")
+    assert lf.tree_levels([one]) == [[one]]
+    assert lf.tree_levels([one, other]) == [[one, other], [lf.node_hash(one, other)]]
+
+
+def test_a_proof_between_equal_sizes_is_refused_even_where_its_hashes_lead_to_the_root() -> None:
+    levels = lf.tree_levels([lf.leaf_hash(bytes([n])) for n in range(3)])
+    root, path = lf.root_at(levels, 3), [levels[0][2], levels[1][0]]
+    assert lf.node_hash(path[1], path[0]) == root
+    lf.verify_consistency(3, 3, [], root, root)
+    assert refusal(lf.verify_consistency, 3, 3, path, root, root) == ("consistency", 3)
 
 
 def test_a_proof_is_held_at_its_cap_before_anything_else() -> None:
@@ -704,6 +735,38 @@ def test_a_receipt_s_payload_is_json_with_an_org_of_its_own_kind() -> None:
     assert receipt_code(receipt_of(event={"payload": "\0"})) == "malformed"
 
 
+def test_a_receipt_s_index_is_checked_before_its_leaf() -> None:
+    bridge = base64.b64encode(lf.encoded(lf.Bridge(ORIGIN, 0, "", ZERO))).decode()
+    sent = json.dumps(receipt_of(leaf=bridge)).encode()
+    assert refusal(lf.verify_receipt, sent, ENTRY) == ("leaf", 1)
+    sent = json.dumps(receipt_of(leaf=bridge, index=2)).encode()  # the head's size
+    assert refusal(lf.verify_receipt, sent, ENTRY) == ("inclusion", 2)
+    sent = json.dumps(receipt_of(leaf="AAAA")).encode()
+    assert refusal(lf.verify_receipt, sent, ENTRY) == ("leaf", 1)
+
+
+def test_what_is_signed_after_a_rotation_is_checked_with_the_introductions() -> None:
+    """A receipt, a stream and a pull whose head the new key signed."""
+    note = introduction(NEW, 2, OLD, NEW)
+    taken = lf.checked_keys(keys_of(note), ENTRY).introductions
+
+    def by_new(signed: str) -> str:
+        return lf.signed(lf.read_note(signed).text, ORIGIN, [NEW])
+
+    sent = json.dumps(receipt_of(head=by_new(receipt_of()["head"]))).encode()
+    assert lf.verify_receipt(sent, ENTRY, taken).index == 1
+    assert refusal(lf.verify_receipt, sent, ENTRY) == ("missing_signature", 2)
+    head, served = streamed()
+    head = by_new(head)
+    assert lf.verify_stream(head, ENTRY, "default", served, introductions=taken) == 3
+    refused = refusal(lf.verify_stream, head, ENTRY, "default", served)
+    assert refused == ("missing_signature", 4)
+    listed = keys_of(note, kind="registry")
+    code, client = pulled(5, lf.Client(REGISTRY), by=NEW, log_keys=listed)
+    assert code is None and client.head is not None
+    assert pulled(5, lf.Client(REGISTRY), by=NEW)[0] == "missing_signature"
+
+
 def test_a_pending_receipt_kept_is_itself_held_to_its_form() -> None:
     leaf = lf.decoded(base64.b64decode(receipt_of()["leaf"]), "engine")
     assert isinstance(leaf, lf.EventLeaf)
@@ -789,7 +852,7 @@ def test_the_view_is_what_the_route_s_answer_decided() -> None:
         }
         assert refusal(lf.answer_view, route, body) == ("malformed", None)
         assert refusal(lf.answer_view, route, b'{"decision":[]}') == ("malformed", None)
-    with pytest.raises(ValueError, match="no route"):
+    with pytest.raises(ValueError, match=r"\Ano route whose answer can be checked\Z"):
         lf.answer_view("POST /fhir/$decide", body)
     actions = b'{"actions":[{"release":1,"id":"a"},2,{"nested":{"release":3}}],"release":4}'
     assert lf.written(lf.answer_view(decide, actions)) == (
@@ -856,6 +919,28 @@ def test_a_refused_head_leaves_the_introductions_taken_with_it() -> None:
     assert (bad.client, bad.code) == (lf.Client(ENTRY), "malformed")
 
 
+def test_the_head_kept_of_one_size_is_the_later_and_the_first_of_one_time() -> None:
+    kept = tree_note(HONEST, 20)
+    client = lf.client_head(lf.Client(ENTRY), kept, NOW).client
+    assert client.note == kept
+    again = lf.signed(lf.read_note(kept).text, ORIGIN, [OLD, OTHER])
+    assert lf.client_head(client, again, NOW) == lf.Outcome(client)
+    later = tree_note(HONEST, 20, NOW + 1)
+    held = lf.client_head(client, later, NOW + 1).client
+    assert held.note == later and held.head is not None and held.head.time == NOW + 1
+    proof = lf.consistency_proof(HONEST, 20, 30)
+    early = lf.client_head(held, tree_note(HONEST, 30), NOW + 1, proof=proof)
+    assert (early.client, early.code, early.at) == (held, "time", 30)
+
+
+def test_an_exported_head_that_forks_is_kept_as_evidence() -> None:
+    kept, other = tree_note(HONEST, 20), tree_note(FORKED, 20)
+    client = lf.client_head(lf.Client(ENTRY), kept, NOW).client
+    outcome = lf.client_export(client, other, keys_of(), NOW)
+    assert (outcome.code, outcome.at) == ("fork", 20)
+    assert outcome.client == dataclasses.replace(client, evidence=((kept,), (other,)))
+
+
 def test_rolled_back_is_said_once_for_each_size_kept() -> None:
     def said(client: lf.Client, size: int, newest: bool = True) -> lf.Outcome:
         assert client.head is not None
@@ -865,13 +950,15 @@ def test_rolled_back_is_said_once_for_each_size_kept() -> None:
 
     client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, 20), NOW).client
     assert said(client, 10, newest=False).code is None  # an older receipt's head
+    older, proof = tree_note(HONEST, 10), lf.consistency_proof(HONEST, 10, 20)
+    assert lf.client_head(client, older, NOW, proof=proof).code is None  # as where none is said
     first = said(client, 10)
     assert (first.code, first.at) == ("rolled_back", 10)
     assert first.client.head == client.head
     assert said(first.client, 10).code is None
     assert said(said(first.client, 20).client, 9).code is None
     grown = said(first.client, 30)
-    assert grown.code is None
+    assert grown.code is None and grown.client.rolled_back is False
     assert said(grown.client, 10).code == "rolled_back"
 
 
@@ -885,7 +972,7 @@ def test_an_export_check_before_any_head_takes_the_keys_and_no_more() -> None:
 def test_an_exported_head_is_held_to_the_clock_and_its_signatures() -> None:
     client = lf.Client(ENTRY)
     late = lf.client_export(client, tree_note(HONEST, 20, NOW + 600_001), keys_of(), NOW)
-    assert (late.code, late.at) == ("time", 20)
+    assert (late.client, late.code, late.at) == (client, "time", 20)
     unsigned = lf.client_export(client, note_of(OTHER), keys_of(), NOW)
     assert (unsigned.code, unsigned.at) == ("missing_signature", 5)
     other = lf.client_export(client, note_of(OLD), b"", NOW)
@@ -966,6 +1053,10 @@ def test_the_recalled_list_s_hash_is_the_specification_s() -> None:
 def test_a_recalled_list_is_held_to_its_form() -> None:
     longest = f"{'n' * 63}/{'m' * 63}@1.0.0-{'r' * 58}"
     assert lf.read_recalls(recalled(longest, "0/0@0.0.0+a.b-C")).size == 5
+    first = {"version": "a/b@1.0.0", "index": 0, "event_hash": ZERO}
+    least = lf.read_recalls(recalled(size=1, recalls=[first]))
+    assert (least.size, least.recalls) == (1, (lf.Recall("a/b@1.0.0", 0, ZERO),))
+    assert refusal(lf.read_recalls, recalled(size=0)) == ("malformed", None)
     for version in (
         longest + "r", "n" + longest, longest.replace("@", "m@"), "a/b@1.0", "a/b@1.0.0-",
         "a/b@1.0.0 ", "a/b@1.0.0\n", "a/b@1.0.0_x", "-a/b@1.0.0", "a/-b@1.0.0", "A/b@1.0.0",
@@ -993,19 +1084,26 @@ REGISTRY = lf.trust_entry(ORIGIN, "registry", 1, [text_of(OLD)])
 ARCHIVE = b"an archive"
 
 
-def pulled(size: int, client: lf.Client, **changed: Any) -> tuple[str | None, lf.Client]:
-    """What pulling `acme/triage@1.0.0` gives where the registry's newest head is of `size`."""
+def pulled(
+    size: int,
+    client: lf.Client,
+    agent: str = "acme/triage",
+    by: Ed25519PrivateKey = OLD,
+    **changed: Any,
+) -> tuple[str | None, lf.Client]:
+    """What pulling `agent`'s 1.0.0 gives where the registry's newest head is of `size`: a roll
+    back is said at that size."""
     digest = hashlib.sha256(ARCHIVE).hexdigest()
     payload = json.dumps(
-        {"agent": "acme/triage", "version": "1.0.0", "archive_sha256": digest, "digest": digest}
+        {"agent": agent, "version": "1.0.0", "archive_sha256": digest, "digest": digest}
     )
-    subject, kind = "acme/triage@1.0.0", "agent.published"
+    subject, kind = f"{agent}@1.0.0", "agent.published"
     hashed = lf.event_hash(ZERO, subject, kind, payload, TIME)
     leaf = event(log="registry", subject=subject, kind=kind, org="acme", event_hash=hashed)
     leaf = dataclasses.replace(leaf, prev_hash=ZERO)
     entries, levels = log_of(leaf, *(event(log="registry", seq=n) for n in range(8, 12)))
     head = lf.Head(ORIGIN, size, lf.root_at(levels, size), NOW, lf.recalls_hash(()))
-    note = lf.signed(lf.head_text(head), ORIGIN, [OLD])
+    note = lf.signed(lf.head_text(head), ORIGIN, [by])
     receipt = receipt_of(
         leaf=base64.b64encode(entries[1]).decode(),
         proof=[base64.b64encode(p).decode() for p in lf.inclusion_proof(levels, 1, size)],
@@ -1024,6 +1122,7 @@ def pulled(size: int, client: lf.Client, **changed: Any) -> tuple[str | None, lf
         digest=digest,
     )
     outcome = lf.verify_pull(client, dataclasses.replace(pull, **changed), NOW)
+    assert outcome.code != "rolled_back" or outcome.at == size
     return outcome.code, outcome.client
 
 
@@ -1032,10 +1131,17 @@ def test_a_registry_behind_the_kept_head_is_refused_every_time() -> None:
     leave out a recall the kept head covers."""
     code, client = pulled(5, lf.Client(REGISTRY))
     assert code is None and client.head is not None and client.head.size == 5
+    assert lf.read_note(client.note).text == lf.head_text(client.head)
+    assert client.uncovered == ((5, NOW),)
     for _ in range(3):
         code, client = pulled(4, client)
         assert code == "rolled_back" and client.head is not None and client.head.size == 5
+        assert client.rolled_back is True
     assert pulled(5, client)[0] is None
+
+
+def test_a_pulled_version_is_what_follows_the_last_at_sign() -> None:
+    assert pulled(5, lf.Client(REGISTRY), agent="acme/a@b")[0] is None
 
 
 def test_a_pull_takes_the_registry_s_keys_and_refuses_after_a_fork() -> None:
@@ -1046,3 +1152,75 @@ def test_a_pull_takes_the_registry_s_keys_and_refuses_after_a_fork() -> None:
     other = keys_of(introduction(OTHER, 30, OLD, OTHER), kind="registry")
     code, client = pulled(5, client, log_keys=other)
     assert code == "fork" and pulled(5, client) == ("fork", client)
+
+
+# -- a whole log, made to fail in one place -------------------------------------------------------
+
+
+def exported(entries: list[bytes], *heads: tuple[int, int], listed: str = "") -> dict[str, bytes]:
+    """An export directory of fewer than 256 entries, with a head of each size and time, signed
+    by every key (a verifier ignores the ones its entry does not hold), and the introduction
+    `listed`."""
+    levels = lf.tree_levels([lf.leaf_hash(entry) for entry in entries])
+    notes = [
+        lf.signed(lf.read_note(tree_note(levels, size, time)).text, ORIGIN, [OLD, NEW])
+        for size, time in heads
+    ]
+    return {
+        "log-keys.json": keys_of(*filter(None, [listed])),
+        "heads.jsonl": "".join(json.dumps({"note": note}) + "\n" for note in notes).encode(),
+        "checkpoint": notes[-1].encode(),
+        lf.tile_path(0, 0, len(entries)): b"".join(levels[0]),
+        lf.entries_path(0, len(entries)): lf.entries_bundle(entries),
+    }
+
+
+def second(number: int, milli: int = 0) -> str:
+    return f"2026-12-09T08:00:0{number}.{milli:03}+00:00"
+
+
+def chain_of(*changes: dict[str, Any]) -> list[bytes]:
+    """The entries of the bridge and of an event of `default` for each of `changes`, linked, a
+    second apart."""
+    entries = [lf.encoded(lf.Bridge(ORIGIN, 0, "", ZERO))]
+    for n, changed in enumerate(changes, 1):
+        linked = {"prev_hash": f"{n - 1:064x}", "event_hash": f"{n:064x}", "org_prev": n - 1}
+        entries.append(lf.encoded(event(**{"seq": n, "time": second(n), **linked, **changed})))
+    return entries
+
+
+def test_a_log_is_refused_at_the_first_leaf_that_is_wrong() -> None:
+    good = chain_of({}, {}, {})
+    assert lf.verify_log(exported(good, (2, NOW), (4, NOW)), ENTRY) == lf.LogReport(4, 2, 1)
+    for entries, refused in (
+        (good[1:], ("bridge", 0)),
+        ([*good[:2], b"\0\0\0\1x", good[3]], ("leaf", 2)),
+        (chain_of({}, {"seq": 1}, {}), ("order", 2)),
+        (chain_of({}, {"time": "x"}, {}), ("time", 2)),
+    ):
+        assert refusal(lf.verify_log, exported(entries, (len(entries), NOW)), ENTRY) == refused
+
+
+def test_a_head_is_held_to_the_time_of_its_very_last_leaf() -> None:
+    entries, last = chain_of({}, {}, {}), lf.ms(second(3))
+    assert lf.verify_log(exported(entries, (4, last)), ENTRY).heads == 1
+    assert refusal(lf.verify_log, exported(entries, (4, last - 1)), ENTRY) == ("time", 4)
+
+
+def test_a_key_leaf_hides_no_time_and_is_missed_where_it_should_be() -> None:
+    """The event after a key leaf is held to the time of the one before it, and so is a head
+    whose last leaf is the key leaf."""
+    note = introduction(NEW, 3, OLD, NEW)
+    key_leaf = lf.encoded(lf.KeyLeaf(note))
+
+    def rotated(*heads: tuple[int, int], time: str = second(2)) -> dict[str, bytes]:
+        bridge, one, two = chain_of({}, {"time": time})
+        return exported([bridge, one, key_leaf, two], *heads, listed=note)
+
+    first = lf.ms(second(1))
+    assert lf.verify_log(rotated((3, first), (4, NOW)), ENTRY) == lf.LogReport(4, 2, 1)
+    early = rotated((4, NOW), time=second(0, 999))
+    assert refusal(lf.verify_log, early, ENTRY) == ("time", 3)
+    assert refusal(lf.verify_log, rotated((3, first - 1), (4, NOW)), ENTRY) == ("time", 3)
+    unmade = exported(chain_of({}, {}, {}), (4, NOW), listed=note)
+    assert refusal(lf.verify_log, unmade, ENTRY) == ("keys", 2)

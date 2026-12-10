@@ -188,16 +188,16 @@ def _utf8(text: str, code: str) -> bytes:
     return data
 
 
-def _not_json(_: str) -> Any:
-    """`NaN` and the infinities, which Python's parser would take."""
-    raise LogRefused(MALFORMED)
+def _not_json() -> Any:
+    """`NaN` and the infinities, which Python's parser would take: `parsed` says `malformed`."""
+    raise ValueError
 
 
 def _members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """An object's members, each key once."""
+    """An object's members, each key once: `parsed` says `malformed`."""
     members = dict(pairs)
     if len(members) != len(pairs):
-        raise LogRefused(MALFORMED)
+        raise ValueError
     return members
 
 
@@ -205,20 +205,17 @@ def _check_json(value: Any) -> None:
     """No text of `value` holds a lone surrogate, and it nests no deeper than `MAX_DEPTH`."""
     level, depth = [value], 0
     while level:
+        if depth == MAX_DEPTH and any(isinstance(held, dict | list) for held in level):
+            raise LogRefused(MALFORMED)
         inner: list[Any] = []
-        nests = False
         for held in level:
             if isinstance(held, str) and not _well_formed(held):
                 raise LogRefused(MALFORMED)
             if isinstance(held, dict):
-                nests = True
                 inner.extend(held)
                 inner.extend(held.values())
             if isinstance(held, list):
-                nests = True
                 inner.extend(held)
-        if nests and depth == MAX_DEPTH:
-            raise LogRefused(MALFORMED)
         level, depth = inner, depth + 1
 
 
@@ -237,7 +234,7 @@ def parsed(data: bytes) -> Any:
             data.decode(),
             parse_int=Number,
             parse_float=Number,
-            parse_constant=lambda name: _not_json(name),
+            parse_constant=lambda _: _not_json(),
             object_pairs_hook=lambda pairs: _members(pairs),
         )
     except (ValueError, RecursionError):
@@ -568,19 +565,21 @@ def tree_levels(hashes: Sequence[bytes]) -> list[list[bytes]]:
     return levels
 
 
-def _subtree(levels: Sequence[Sequence[bytes]], start: int, end: int) -> bytes:
-    """`MTH` of leaves `start` to `end`, where a subtree of the tree starts at `start`: its whole
-    subtrees, the smallest (the last) first."""
-    height = _lowest_bit(end - start)
-    root, end = levels[height][(end >> height) - 1], end - (1 << height)
-    while end > start:
-        height = _lowest_bit(end - start)
-        root, end = node_hash(levels[height][(end >> height) - 1], root), end - (1 << height)
+def _subtree(levels: Sequence[Sequence[bytes]], start: int, size: int) -> bytes:
+    """`MTH` of the `size` leaves from `start`, where a subtree of the tree starts at `start`: its
+    whole subtrees, one for each bit of `size`, the smallest (the last) first."""
+    end = start + size
+    heights = [height for height in range(size.bit_length()) if size >> height & 1]
+    nodes = [levels[height][(end >> height) - 1] for height in heights]
+    root = nodes[0]
+    for node in nodes[1:]:
+        root = node_hash(node, root)
     return root
 
 
-def _lowest_bit(number: int) -> int:
-    return (number & -number).bit_length() - 1
+def _trailing_zeros(number: int) -> int:
+    """How many times a whole number from 1 halves before it is odd."""
+    return (number ^ (number - 1)).bit_length() - 1
 
 
 def _split(size: int) -> int:
@@ -600,10 +599,10 @@ def inclusion_proof(levels: Sequence[Sequence[bytes]], index: int, size: int) ->
     while end - start > 1:
         middle = start + _split(end - start)
         if index < middle:
-            proof.append(_subtree(levels, middle, end))
+            proof.append(_subtree(levels, middle, end - middle))
             end = middle
         else:
-            proof.append(_subtree(levels, start, middle))
+            proof.append(_subtree(levels, start, middle - start))
             start = middle
     return proof[::-1]
 
@@ -615,13 +614,13 @@ def consistency_proof(levels: Sequence[Sequence[bytes]], first: int, second: int
     while end != first:
         middle = start + _split(end - start)
         if first <= middle:
-            proof.append(_subtree(levels, middle, end))
+            proof.append(_subtree(levels, middle, end - middle))
             end = middle
         else:
-            proof.append(_subtree(levels, start, middle))
+            proof.append(_subtree(levels, start, middle - start))
             start = middle
-    if start > 0:
-        proof.append(_subtree(levels, start, end))
+    if start:
+        proof.append(_subtree(levels, start, end - start))
     return proof[::-1]
 
 
@@ -640,8 +639,8 @@ def verify_inclusion(
             raise LogRefused(INCLUSION, index)
         if fn % 2 == 1 or fn == sn:
             r = node_hash(p, r)
-            while fn % 2 == 0 and fn != 0:
-                fn, sn = fn >> 1, sn >> 1
+            shift = _trailing_zeros(fn)  # until `fn` is odd: it is not 0, as `sn` is not
+            fn, sn = fn >> shift, sn >> shift
         else:
             r = node_hash(r, p)
         fn, sn = fn >> 1, sn >> 1
@@ -662,17 +661,16 @@ def verify_consistency(
     hashes = list(proof)
     if first & (first - 1) == 0:
         hashes.insert(0, first_root)
-    fn, sn = first - 1, second - 1
-    while fn % 2 == 1:
-        fn, sn = fn >> 1, sn >> 1
+    shift = _trailing_zeros(first)  # while `fn`, which is `first - 1`, is odd
+    fn, sn = (first - 1) >> shift, (second - 1) >> shift
     fr = sr = hashes[0]
     for c in hashes[1:]:
         if sn == 0:
             raise LogRefused(CONSISTENCY, second)
         if fn % 2 == 1 or fn == sn:
             fr, sr = node_hash(c, fr), node_hash(c, sr)
-            while fn % 2 == 0 and fn != 0:
-                fn, sn = fn >> 1, sn >> 1
+            shift = _trailing_zeros(fn)  # until `fn` is odd: it is not 0, as `sn` is not
+            fn, sn = fn >> shift, sn >> shift
         else:
             sr = node_hash(sr, c)
         fn, sn = fn >> 1, sn >> 1
@@ -805,14 +803,15 @@ def _check_signed(note: Note, keys: Sequence[VerifierKey], at: int | None) -> No
     """Every one of `keys` signed the note (`missing_signature`), and no line by one of them
     fails (`signature`); a line by any other key is ignored (7.5)."""
     lines = [
-        [line for line in note.signatures if (line.name, line.hint) == (key.name, key_hint(key))]
+        (key, line.signature)
         for key in keys
+        for line in note.signatures
+        if (line.name, line.hint) == (key.name, key_hint(key))
     ]
-    if not all(lines):
+    if {key for key, _ in lines} != set(keys):
         raise LogRefused(MISSING_SIGNATURE, at)
-    for key, by_key in zip(keys, lines, strict=True):
-        if not all(_verifies(key, line.signature, note.text) for line in by_key):
-            raise LogRefused(SIGNATURE, at)
+    if not all(_verifies(key, signature, note.text) for key, signature in lines):
+        raise LogRefused(SIGNATURE, at)
 
 
 # -- heads (section 7.1) --------------------------------------------------------------------------
@@ -845,10 +844,9 @@ def _lines(text: str, count: int) -> list[str]:
 
 def _named(line: str, name: str) -> str:
     """What a line `<name> <value>` says, or `malformed`."""
-    found, _, value = line.partition(" ")
-    if found != name:
+    if not line.startswith(name + " "):
         raise LogRefused(MALFORMED)
-    return value
+    return line.removeprefix(name + " ")
 
 
 def read_head(text: str, log: str) -> Head:
@@ -1328,12 +1326,13 @@ def verify_receipt(
 @dataclass(frozen=True)
 class Client:
     """What a client keeps of an origin: its trust entry; the last head it accepted and its note
-    (`K`); the introductions it accepted (`I`); each head it accepted that no export it checked
-    covers, as its size and the client's clock then (`U`); the evidence of a fork, as the two
-    sides' notes; and whether it reported a roll back since it kept a head of this size."""
+    (`K`; `None` and the empty string before any); the introductions it accepted (`I`); each head
+    it accepted that no export it checked covers, as its size and the client's clock then (`U`);
+    the evidence of a fork, as the two sides' notes; and whether it reported a roll back since it
+    kept a head of this size."""
 
     entry: TrustEntry
-    note: str | None = None
+    note: str = ""
     head: Head | None = None
     introductions: tuple[Introduction, ...] = ()
     uncovered: tuple[tuple[int, int], ...] = ()
@@ -1356,7 +1355,7 @@ def _with_keys(client: Client, log_keys: bytes) -> Outcome:
     try:
         served = checked_keys(log_keys, client.entry).introductions
     except LogRefused as refused:
-        return Outcome(client, refused.code, refused.at)
+        return Outcome(client, refused.code)
     ours = tuple([held.note for held in client.introductions])
     theirs = tuple([held.note for held in served])
     both = min(len(ours), len(theirs))
@@ -1386,24 +1385,24 @@ def _apart(kept: Head, other: Head, proof: Sequence[bytes]) -> str | None:
     return None
 
 
-def _compared(client: Client, note: str, head: Head, proof: Sequence[bytes]) -> Outcome:
-    """The client once a verified head is compared with the one it keeps: with both notes as
-    evidence where they are two histories."""
-    if client.head is None or client.note is None:
-        return Outcome(client)
-    code = _apart(client.head, head, proof)
+def _compared(client: Client, note: str, head: Head, proof: Sequence[bytes]) -> Outcome | None:
+    """What a verified head gives where it and the one the client keeps are not one history, with
+    both notes as evidence where they are two; `None` where they are, or where it keeps none."""
+    code = None if client.head is None else _apart(client.head, head, proof)
+    if code is None:
+        return None
     if code == FORK:
         client = replace(client, evidence=((client.note,), (note,)))
-    return Outcome(client) if code is None else Outcome(client, code, head.size)
+    return Outcome(client, code, head.size)
 
 
 def _updated(
     client: Client, note: str, head: Head, clock: int, proof: Sequence[bytes], newest: bool
 ) -> Outcome:
     """Steps 3 to 6 of 10.3, for a head verified and within the clock's bound."""
-    compared = _compared(client, note, head, proof)
-    if compared.code is not None:
-        return compared
+    apart = _compared(client, note, head, proof)
+    if apart is not None:
+        return apart
     kept = client.head
     if kept is not None and head.size < kept.size:
         if client.rolled_back or not newest:
@@ -1465,9 +1464,9 @@ def client_export(
         check_clock(head, clock)
     except LogRefused as refused:
         return Outcome(client, refused.code, refused.at)
-    compared = _compared(client, note, head, proof)
-    if compared.code is not None:
-        return compared
+    apart = _compared(client, note, head, proof)
+    if apart is not None:
+        return apart
     waiting = tuple([held for held in client.uncovered if held[0] > head.size])
     client = replace(client, uncovered=waiting)
     if waiting and clock - waiting[0][1] > every:
@@ -1557,11 +1556,10 @@ def _exported_entries(files: Mapping[str, bytes], hashes: Sequence[bytes]) -> li
 
 
 def _bridge_of(entry: bytes, trusted: TrustEntry) -> Bridge:
-    leaf: EventLeaf | Bridge | KeyLeaf | None
     try:
         leaf = decoded(entry, trusted.kind)
     except LogRefused:
-        leaf = None
+        raise LogRefused(BRIDGE, 0) from None
     if not isinstance(leaf, Bridge) or leaf.origin != trusted.origin:
         raise LogRefused(BRIDGE, 0)
     return leaf
@@ -1666,18 +1664,19 @@ def verify_stream(
     for held in served:
         hashed = leaf_hash(held.entry)
         verify_inclusion(held.index, head.size, hashed, held.proof, head.root)
-    leaves = [_event_at(held.entry, entry.kind, held.index) for held in served]
-    for held, leaf in zip(served, leaves, strict=True):
+    leaves = [(held, _event_at(held.entry, entry.kind, held.index)) for held in served]
+    for held, leaf in leaves:
         _check_event(leaf, held.payload, held.index)
-    for held, leaf in zip(served, leaves, strict=True):
+    for held, leaf in leaves:
         key = stream_key(entry.kind, parsed(held.payload.encode()), leaf.subject)
         if leaf.org != org or key != org:
             raise LogRefused(ORG_WALK, held.index)
-    for before, held, leaf in zip(served, served[1:], leaves[1:], strict=False):
-        if leaf.org_prev != before.index:
+    for place in range(1, len(leaves)):
+        held, leaf = leaves[place]
+        if leaf.org_prev != served[place - 1].index:
             raise LogRefused(ORG_WALK, held.index)
-    if served:
-        _check_start(served[0].index, leaves[0].org_prev, asked)
+    if leaves:
+        _check_start(leaves[0][0].index, leaves[0][1].org_prev, asked)
     elif asked is not None:
         raise LogRefused(ORG_WALK)
     return len(served)
@@ -1685,9 +1684,8 @@ def verify_stream(
 
 def _check_start(first: int, org_prev: int, asked: int | None) -> None:
     """The stream served starts at its own first leaf or at the first one asked for."""
-    if first == asked:
-        return
-    if org_prev != 0 or (asked is not None and first < asked):
+    before = asked is not None and first < asked
+    if before or (first != asked and org_prev != 0):
         raise LogRefused(ORG_WALK, first)
 
 

@@ -48,12 +48,10 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py,
-# log_format.py; CI: the job mutation, its runs'
-# times in tests/baselines/mutation_job.json; a Mac about 2 minutes with the 1,754 mutants at load
-# 2 to 3, 2.3 and 3.9 with 2,129 at load 5 rising to 20, and 2.3 in two with the 2,134 at load 3 to
-# 12, 2026-12-03): every survivor
-# is killed by a test or recorded as equivalent, and every function with no mutant recorded as
-# unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its reason rests
+# log_format.py; CI: the job mutation, its runs' times in tests/baselines/mutation_job.json; a Mac
+# 8.5 minutes with the 5,274 mutants, four at a time (--max-children 4) at load 5 to 10,
+# 2026-12-09): every survivor is killed by a test or recorded as equivalent, and every function
+# with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its reason rests
 # on, and check_mutants.py says the new one when that code changes. A verdict counts only as the
 # session's own report confirms it; a mutant mutmut stopped at its limits (a busy machine), or whose
 # verdict nothing confirms, is run again alone by check_mutants.py (--budget), and one that hangs
@@ -61,7 +59,7 @@ uv run python scripts/check_coverage.py --base origin/main
 # records it adds. mutants/ keeps verdicts between runs, and no session's report confirms a verdict
 # a reused one kept: remove it for a fresh one.
 # run_mutmut.py is `mutmut run` making what mutmut skips in the arguments of `len` and
-# `isinstance`, and an f-string's words (2,134 mutants on 2026-12-03, not 1,578); the check
+# `isinstance`, and an f-string's words (on 2026-12-03 2,134 mutants, not 1,578); the check
 # fails a mutants/ made otherwise, or before the code or the tests changed.
 rm -rf mutants && PYTHONHASHSEED=0 uv run python scripts/run_mutmut.py && uv run python scripts/check_mutants.py --base origin/main
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
@@ -100,8 +98,8 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   and in the code. Its former name appears in no tracked text file outside `notes/`, `tasks/`,
   `licenses/`, vendored folders, lockfiles, binaries and the log's generated vectors, and the
   five former reference agents' ids in none outside `notes/` and `tasks/`. One rule holds both,
-  `tests/test_vocabulary.py`, and it lets through only the words that merely hold the letters (`package`, `packet`,
-  `unpack`, `backpack`, `struct.pack`).
+  `tests/test_vocabulary.py`, and it lets through only the words that merely hold the letters
+  (`package`, `packet`, `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
   keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
   its migrations since (`core/db.py`: `mendari-engine/4`, `mendari-registry/3`, ADR-0028), and a

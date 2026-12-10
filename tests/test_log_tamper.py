@@ -96,6 +96,15 @@ def test_a_tile_or_a_bundle_cut_or_grown_is_refused(base: str) -> None:
             assert refused_at(base, {**files, path: data + b"\0"})[0] == "tiles", path
 
 
+def test_tiles_of_another_root_and_a_missing_bundle_are_said_where_they_are() -> None:
+    files = directory(LOGS / "honest-271")
+    tile = files["tile/0/000"]
+    changed = {**files, "tile/0/000": bytes(32) + tile[32:]}
+    assert refused_at("honest-271", changed) == ("tiles", None)
+    del files["tile/entries/001.p/15"]
+    assert refused_at("honest-271", files) == ("tiles", 256)
+
+
 def test_the_heads_file_is_whole_lines_of_one_note_each() -> None:
     files = directory(LOGS / "honest-rotation")
     heads = files["heads.jsonl"]
