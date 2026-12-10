@@ -24,7 +24,7 @@ TAMPERED = {
     "seq-rewrite", "drop", "drop-fresh", "backdate", "backdate-head", "bad-time", "org-skip",
     "bridge-hash", "bridge-origin", "wrong-key", "stripped", "rotation-old-key",
     "rotation-not-cosigned", "rotation-no-leaf", "rotation-rogue-leaf",
-    "rotation-pending-covered", "checkpoint-other",
+    "rotation-pending-covered", "checkpoint-other", "head-earlier", "bridge-cut", "bridge-again",
 }  # fmt: skip
 
 

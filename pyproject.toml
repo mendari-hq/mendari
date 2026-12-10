@@ -168,6 +168,7 @@ only_mutate = [
     "src/mendari/core/policy.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
+    "src/mendari/log_format.py",
 ]
 also_copy = ["agents", "docs"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
@@ -185,6 +186,10 @@ pytest_add_cli_args_test_selection = [
     "tests/test_policy_reasons.py",
     "tests/test_manifest_problems.py",
     "tests/test_workflow_runs.py",
+    "tests/test_log_vectors.py",
+    "tests/test_log_tamper.py",
+    "tests/test_log_canonical.py",
+    "tests/test_log_format.py",
 ]
 
 [tool.ruff]
@@ -275,11 +280,13 @@ ignore_imports = [
 
 # The release token's format and verifier (ADR-0037, section 4): one module, which the engine
 # signs with and a runner's client checks with, so the two cannot drift. It stands alone, on the
-# standard library and pyca/cryptography (`tests/test_release_tokens.py` holds the rest).
+# standard library and pyca/cryptography (`tests/test_release_tokens.py` holds the rest). The
+# log's format and verifier (ADR-0039) stands alone in the same way: whoever checks a log need
+# trust nothing else of Mendari.
 [[tool.importlinter.contracts]]
-name = "The release token's format imports nothing of Mendari"
+name = "The formats of the release token and the log import nothing of Mendari"
 type = "forbidden"
-source_modules = ["mendari.release_format"]
+source_modules = ["mendari.release_format", "mendari.log_format"]
 forbidden_modules = [
     "mendari.agent_kit",
     "mendari.alerts",

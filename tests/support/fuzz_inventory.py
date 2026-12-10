@@ -21,6 +21,7 @@ from __future__ import annotations
 CORE = "test_fuzz_core_parsers.py"
 STANDARDS = "test_fuzz_standards_parsers.py"
 SERVER_HUB = "test_fuzz_server_hub_parsers.py"
+LOG = "test_fuzz_log_parsers.py"
 
 # A parser of untrusted input, fuzzed directly: a target of the file named calls it.
 FUZZED: dict[str, str] = {
@@ -43,6 +44,8 @@ FUZZED: dict[str, str] = {
     "core/telemetry.py": CORE,  # a request's `traceparent` header, and its method
     # A release token a runner sends back, and the key set and introductions it is checked by.
     "release_format.py": CORE,
+    # What a verifier of a log is given: heads, receipts, keys, tiles, an answer (ADR-0039).
+    "log_format.py": LOG,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,

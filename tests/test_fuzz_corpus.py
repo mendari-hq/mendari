@@ -25,6 +25,7 @@ import pytest
 
 from tests import (  # the targets register themselves as they are defined
     test_fuzz_core_parsers,
+    test_fuzz_log_parsers,
     test_fuzz_server_hub_parsers,
     test_fuzz_standards_parsers,
 )
@@ -32,7 +33,12 @@ from tests.support.parser_cases import TARGETS, Nested
 from tests.support.timing import time_bound
 
 CORPUS = Path(__file__).parent / "fixtures" / "fuzz"
-FILES = (test_fuzz_core_parsers, test_fuzz_standards_parsers, test_fuzz_server_hub_parsers)
+FILES = (
+    test_fuzz_core_parsers,
+    test_fuzz_standards_parsers,
+    test_fuzz_server_hub_parsers,
+    test_fuzz_log_parsers,
+)
 FIELDS = {"target", "input", "found", "fixed"}
 
 
@@ -78,4 +84,4 @@ def test_every_target_is_one_the_corpus_can_name() -> None:
     assert all(module.__name__ for module in FILES)
     for path in CORPUS.glob("*.json"):
         assert json.loads(path.read_text(encoding="utf-8"))["target"] in TARGETS, path.name
-    assert {name.split(".")[0] for name in TARGETS} == {"core", "standards", "server_hub"}
+    assert {name.split(".")[0] for name in TARGETS} == {"core", "standards", "server_hub", "log"}

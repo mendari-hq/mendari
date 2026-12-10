@@ -1,8 +1,9 @@
 # The log: `mendari.log/1`
 
-Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). Nothing here is built
-yet. This page is normative: a second implementer builds from it alone. Where it and the record
-disagree, this page is the one to fix.
+Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). The verifier
+(`mendari/log_format.py`) and the test vectors (§13) are built; no engine writes a log yet. This
+page is normative: a second implementer builds from it alone. Where it and the record disagree,
+this page is the one to fix.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in the
 [agent manifest spec](agent-manifest.md).
@@ -39,7 +40,12 @@ What no one can check from the log alone, and why, is listed in §12.
 - `text(s)`: the UTF-8 bytes of `s`. A text MUST be valid UTF-8 and MUST NOT hold U+0000.
 - `H(b)`: SHA-256 of `b`, 32 bytes.
 - `hex(b)`: lowercase hexadecimal. `b64(b)`: base64 with padding (RFC 4648 §4). `b64url(b)`:
-  base64url with no padding (RFC 4648 §5).
+  base64url with no padding (RFC 4648 §5). A decoder takes only what the encoder writes
+  (no whitespace, no other padding, no non-zero trailing bits, no upper-case hex):
+  `malformed` otherwise.
+- A whole number (a size, an index, a time, a `from`), in a note or in JSON, is written in
+  decimal with no sign, leading zero, fraction or exponent, and is at most 2^63 - 1:
+  `malformed` otherwise.
 - `||`: concatenation. Strings in `"..."` are ASCII.
 - `ms(t)`: a leaf's `time` as Unix milliseconds (§7.1).
 
@@ -72,12 +78,13 @@ The canonical text of a JSON text is:
   joined by `,`, `}`. Keys sort by their Unicode code points (not UTF-16 code units). Two
   members with one key are refused (`malformed`).
 
-There is no whitespace anywhere. **The lexeme rule governs.** For every text Mendari writes,
-whose numbers are integers in decimal and floats as Python's `repr` writes them (shortest round
-trip: `1.0`, `0.1`, `1e-07`, `1.2345678901234568e+17`, `-0.0`), the canonical text equals the
-output of Python's `json.dumps(value, sort_keys=True, separators=(",", ":"))` with
-`ensure_ascii` left true over the values the text holds. For any other text only the rules
-above hold. `canonical.json` (§13) holds cases for each rule.
+Arrays and objects nested more than 256 deep are refused (`malformed`), so that every verifier
+refuses the same texts. There is no whitespace anywhere. **The lexeme rule governs.** For every
+text Mendari writes, whose numbers are integers in decimal and floats as Python's `repr` writes
+them (shortest round trip: `1.0`, `0.1`, `1e-07`, `1.2345678901234568e+17`, `-0.0`), the
+canonical text equals the output of Python's `json.dumps(value, sort_keys=True, separators=(",",
+":"))` with `ensure_ascii` left true over the values the text holds. For any other text only the
+rules above hold. `canonical.json` (§13) holds cases for each rule.
 
 ## 4. The chain an event belongs to
 
@@ -109,7 +116,9 @@ kind of log it is in (the trust entry's `kind`, §7.4):
   `org` member (the organization that claims the namespace, or `null`: `hub/registry.py`) is
   **not** its stream key and is never compared with a leaf's `org`.
 
-A verifier computes it from the payload as received (§3: members read, nothing re-written).
+A verifier computes it from the payload as received (§3: members read, nothing re-written). A
+payload that is not an object, or an `engine` payload whose `org` is neither a string nor
+`null`, is refused (`malformed`).
 
 ## 5. Leaves
 
@@ -256,11 +265,12 @@ and, for the registry only, one more line:
 
     recalls <b64(recalled-set hash)>\n
 
-- `origin`: the log's name, at most 255 bytes of printable ASCII with no space or `+`, and
-  MUST NOT start with `mendari.` (so a head's text and an introduction's, §7.4, never parse as
-  each other). A deployment's is fixed when its log is opened (`<host>/mendari/log` by
-  default, kept in `settings` as `log.origin`); a registry's is `<host>/mendari/registry-log`.
-  It never changes for the life of the log, whatever the host becomes.
+- `origin`: the log's name, at most 255 bytes of printable ASCII with no space or `+`, and MUST
+  NOT start with `mendari.` (so a head's text and an introduction's, §7.4, never parse as each
+  other); longer is `too_large`, any other form `malformed`. A deployment's is fixed when its log
+  is opened (`<host>/mendari/log` by default, kept in `settings` as `log.origin`); a registry's
+  is `<host>/mendari/registry-log`. It never changes for the life of the log, whatever the host
+  becomes.
 - `size`: decimal, no leading zero, at least 1.
 - `root`: 32 bytes.
 - `time`: decimal milliseconds since the Unix epoch, no leading zero. A signer MUST set it to
@@ -276,7 +286,7 @@ and, for the registry only, one more line:
     clock. It **holds**: it builds the tree and signs nothing, and alerts (`log.clock`), until
     its clock is within that bound (§12, a clock that jumped). A head 300,000 ms ahead of its
     signer is still inside the 600,000 ms a verifier allows (§10.3 step 2).
-- `recalls`: §10.6.
+- `recalls`: §10.6. A registry's head MUST have it and an engine's MUST NOT (`malformed`).
 
 No other line, no blank line, nothing after the last `\n`. A text that differs in any of
 this is refused (`malformed`). A later format version may add lines; `/1` verifiers refuse
@@ -304,7 +314,9 @@ The note is the text, a blank line, and one or more signature lines:
 
 `—` is U+2014 and is followed by one space. The key name is the origin. The signed message is
 the text, every byte of it up to and including its last `\n`. A `key_id` is a hint: a line is
-matched to a key by name and `key_id`, then its signature is verified with that key.
+matched to a key by name and `key_id`, then its signature is verified with that key. On any
+line, a key held or not, the key name is one or more characters, none of them U+0020 or below,
+`+` or U+007F, and at least one byte follows the 4 of the `key_id` (`malformed`).
 
 - **Ed25519**: as C2SP signed notes define it. `key_id` is the first 4 bytes of
   `H(text(key name) || 0x0A || 0x01 || public_key)`; a 32-byte public key; a 64-byte signature
@@ -394,10 +406,12 @@ A head (or an introduction) is accepted against entry E if and only if:
 
 A head is checked against the entry in force at its size (§7.4). Lines from keys E does not
 hold are ignored, as C2SP signed notes require. A missing signature from a key E holds is
-`missing_signature`; a bad one is `signature`. So stripping the ML-DSA-65 line from a head
-whose entry holds an ML-DSA-65 key makes it fail (no downgrade, ADR-0035 point 3), and a key an
-introduction replaced signs nothing a verifier accepts at a size from that introduction's
-`from` on.
+`missing_signature`; a bad one is `signature`. Every key of E is looked for first, then every
+line of a key of E is verified, so a head with one signature missing and another bad is
+`missing_signature`. For an introduction the order is: its text, its `from` (`keys`), its origin,
+E's keys, then the new key. So stripping the ML-DSA-65 line from a head whose entry holds an
+ML-DSA-65 key makes it fail (no downgrade, ADR-0035 point 3), and a key an introduction replaced
+signs nothing a verifier accepts at a size from that introduction's `from` on.
 
 ## 8. Tiles, entry bundles and the export
 
@@ -572,13 +586,14 @@ pending receipt if kept:
 1. The receipt is at most 32 KiB (`too_large`), its JSON parses and its `format` is
    `mendari.log-receipt/1` (`malformed`). If it has a member `status` whose value is
    `pending`, it is not verified: `pending`, before any other check of its members (a pending
-   receipt has members §9.1 does not name). Otherwise it has no member §9.1 does not name
-   (`malformed`).
+   receipt has members §9.1 does not name). Otherwise it has every member §9.1 requires, each
+   in its form, and none §9.1 does not name (`malformed`).
 2. Verify `head` (§10.1). Its origin MUST be the receipt's (`origin`).
 3. `index < size` (`inclusion`).
 4. Decode `leaf` (§5). It MUST be an event leaf of the label the trust entry's `kind` uses:
    `mendari.log-leaf/1` for `engine`, `mendari.registry-log-leaf/1` for `registry` (`leaf`).
-5. If a pending receipt is given: the leaf's `subject` and `event_hash` MUST be its
+5. If a pending receipt is given: it is at most 32 KiB (`too_large`) and in the form of §9.2,
+   with or without `answer` (`malformed`), and the leaf's `subject` and `event_hash` MUST be its
    `subject` and `event_hash` (`event_hash`).
 6. If `event` is present: recompute `event_hash` from it and the leaf (§4); it MUST equal the
    leaf's (`event_hash`). The stream key (§4, for the trust entry's `kind`) computed from its
@@ -587,7 +602,9 @@ pending receipt if kept:
    whatever the payload's `org` is.
 7. If an answer is given: `event` MUST be present, the leaf's `kind` MUST be
    `decision.created`, its `subject` MUST be the id in `D` (§9.3), and `answer_sha256`
-   recomputed (§9.3) MUST equal the payload's (`answer`).
+   recomputed (§9.3) MUST equal the payload's (`answer`). The salt is the one the caller
+   supplied, else the receipt's, else the pending receipt's; with none, `answer`. An answer
+   with no `D` (not JSON, not an object) is `malformed`.
 8. Verify the inclusion proof of `H(0x00 || leaf)` at `index` against `root` (§6.3,
    `inclusion`).
 9. Update the client state with the head (§10.3).
@@ -633,9 +650,9 @@ Given a new head `N` and the kept state, in this order:
    `K.time` (`time`). Keep `N`; append `(N.size, clock)` to `U`.
 6. `N.size < K.size`: fetch the consistency proof from `N.size` to `K.size` and verify it
    (`fork` on failure). Keep `K`. A server that answers a smaller head than one it signed
-   before is shown, not trusted: the client reports `rolled_back` once if `N` is the newest
-   head the server offers (`GET /api/log/head`). A smaller head that is not consistent is
-   `fork`, not `rolled_back`.
+   before is shown, not trusted: the client reports `rolled_back` if `N` is the newest head the
+   server offers (`GET /api/log/head`), once until it keeps a larger head. A smaller head that is
+   not consistent is `fork`, not `rolled_back`.
 
 **The export check.** At least once every `T` (3,600,000 ms by default), and before it
 reports a log as verified, the client fetches from the export itself (the hosted store, or a
@@ -672,28 +689,31 @@ anyone with the trust entry, that the signer showed two histories.
 
 Given an export directory (§8.2) and the log's root trust entry, in this order:
 
-1. **Keys.** `log-keys.json` parses (`malformed`); its `origin` and `kind` are the entry's
-   (`origin`); its `root` equals the entry (`keys`); its introductions are in increasing
-   `from` (`keys`) and each is valid against the entry in force before it (§7.4;
-   `missing_signature`, `signature`).
-2. **Heads**, in the order of `heads.jsonl`, each head `j`:
+1. **Keys.** `log-keys.json` parses, the text of each introduction with it (`malformed`); its
+   `origin` and `kind` are the entry's (`origin`); its `root` equals the entry, its keys in any
+   order (`keys`); its introductions are in increasing `from` (`keys`) and each is valid against
+   the entry in force before it (§7.4; `missing_signature`, `signature`), each introduction
+   checked whole before the next.
+2. **Heads.** `heads.jsonl` parses whole first: one line or more, each ended by `\n` and an
+   object with the one member `note` (`malformed`). Then, in its order, each head `j`:
    1. verify it (§10.1);
    2. its size is not smaller than head `j-1`'s (`rolled_back`);
    3. if its size equals head `j-1`'s, its root is the same (`fork`);
    4. its `time` is not earlier than head `j-1`'s (`time`).
 
-   `checkpoint` MUST be the last of them, byte for byte (`malformed`).
+   `checkpoint` MUST be the last of them, byte for byte (`malformed`). `log-keys.json`,
+   `heads.jsonl` or `checkpoint` missing is `malformed`.
 3. **The last head and the tiles.** The last head's root MUST be `MTH` of the first `size`
    level-0 hashes the tiles hold, and every hash of a tile above level 0 MUST be the one the
-   level below gives (`tiles`).
+   level below gives (`tiles`). A tile that is missing or of another length is `tiles`.
 4. **Earlier heads.** Each earlier head's root MUST be `MTH` of the first `size` level-0
    hashes of those same tiles, recomputed, not proved (`fork`, at the first such head's size):
    the tiles that give the last head do not give an earlier signed one, so two histories were
    signed.
 5. **Entries.** Each level-0 hash MUST be `H(0x00 || entry)` of its entry in the bundles
-   (`tiles`, at the first such index).
-6. **Leaves**, in index order. Leaf 0 MUST be a bridge whose origin is the log's (`bridge`).
-   For every later leaf `i`, in this order:
+   (`tiles`, at the first such index; a missing bundle at its first index).
+6. **Leaves**, in index order. Leaf 0 MUST be a bridge whose origin is the log's (`bridge`, an
+   entry that does not decode included). For every later leaf `i`, in this order:
    1. it is an event leaf or a key leaf (`leaf`);
    2. a key leaf MUST hold, byte for byte, the introduction of `log-keys.json` whose `from`
       is `i + 1` (`keys`);
@@ -711,8 +731,8 @@ Given an export directory (§8.2) and the log's root trust entry, in this order:
    yet, and is required once a head covers index `from - 1`.
 7. **Heads against leaves.** Each head's `time` MUST NOT be before `ms(time)` of any event
    leaf it covers (`time`, at that head's size).
-8. Valid. Report the number of leaves, of heads, and of organizations' streams (never their
-   names).
+8. Valid. Report the number of leaves (the bridge and the key leaves among them), of heads, and
+   of organizations' streams (never their names, and without the deployment's own).
 
 ### 10.5 An organization's events, complete
 
@@ -721,13 +741,17 @@ Given an organization's leaves served with their indices and payloads
 (or the tiles, §8.2), in this order:
 
 1. Verify the head (§10.1).
-2. Verify each inclusion (§6.3, `inclusion`).
+2. Verify each inclusion (§6.3, `inclusion`); then each entry MUST be an event leaf of the
+   label the log's `kind` uses (`leaf`).
 3. For each leaf, recompute `event_hash` from its payload (§4); it MUST be the leaf's
    (`event_hash`).
 4. Every leaf's `org`, and the stream key (§4, for the log's `kind`) of its payload and
    `subject`, are the organization's, or on a registry's log the namespace's (`org_walk`).
 5. Walking back from the last leaf through `org_prev` reaches every leaf served and no other,
-   and ends at a leaf whose `org_prev` is `0` or at the first leaf asked for (`org_walk`).
+   and ends at a leaf whose `org_prev` is `0` or at the first leaf asked for (`org_walk`). It is
+   reported at the first leaf served whose `org_prev` is not the index of the leaf served
+   before it, else at the first leaf served. Where a first leaf was asked for, none served is
+   `org_walk`, and so is a leaf before it.
 
 This shows that **no event of the organization between its first and last leaf served is
 missing**, against any change after the head, and that each leaf's labels are its payload's.
@@ -769,14 +793,17 @@ in this order:
 2. Its `time` is not more than 600,000 ms after the client's clock (`time`; a head refused so
    may pass later, §12, a clock that jumped), and not more than the maximum head age before it
    (`stale`).
-3. Update the client state (§10.3).
-4. Fetch the recalled list for that head's size (`malformed` as above); its `size` and origin
-   are the head's (`recalls`); its hash is the head's `recalls` (`recalls`). If the version is
-   in it, the pull is refused (`recalled`), whatever else the registry says.
-5. Fetch the receipt of the version's `agent.published` event for that head
-   (`GET /v1/log/receipts?version=<namespace>/<name>@<version>&size=<size>`). Its `event` MUST
-   be present (`malformed`) and its head MUST be the head of step 1 (`inclusion`). Verify it
-   (§10.2 steps 1 to 8, with no answer).
+3. Update the client state (§10.3). A head smaller than the kept one refuses the pull
+   (`rolled_back`), each time and not once: its list could leave out a recall the kept head
+   covers.
+4. Fetch the recalled list for that head's size (`malformed` as above); its `size` and origin are
+   the head's (`recalls`); its hash, over the list in the order served, is the head's `recalls`
+   (`recalls`). If the version is in it, the pull is refused (`recalled`), whatever else the
+   registry says.
+5. Fetch the receipt of the version's `agent.published` event for that head (`GET
+   /v1/log/receipts?version=<namespace>/<name>@<version>&size=<size>`). It is in its form (§10.2
+   step 1), its `event` MUST be present (`malformed`) and its head MUST be the note of step 1,
+   byte for byte (`inclusion`). Verify it (§10.2 steps 2 to 8, with no answer).
 6. The leaf's `kind` MUST be `agent.published` and its `subject` the version's; the payload's
    `agent` MUST be `<namespace>/<name>`, its `version` the version, its `archive_sha256` the
    SHA-256 of the archive bytes the client downloaded, and its `digest` the agent digest the
@@ -794,7 +821,7 @@ it applies, never the bytes it was given.
 |---|---|
 | `malformed` | Not valid JSON, not a note, a field missing, extra or of the wrong form; a text that is not UTF-8 or holds U+0000; a number lexeme JSON does not allow; a non-canonical number of a head |
 | `too_large` | Past a cap of the table below |
-| `origin` | An origin the trust entry does not name, or that differs between a receipt and its head, or a list and its head |
+| `origin` | An origin the trust entry does not name, or that differs between a receipt and its head |
 | `missing_signature` | A key of the entry in force did not sign, or a new key did not sign its introduction |
 | `signature` | A signature by a key of the entry in force does not verify |
 | `keys` | Keys out of order, a root that is not the trust entry, an introduction with no key leaf, or a key leaf that is not its introduction |
@@ -880,13 +907,16 @@ it applies, never the bytes it was given.
 ## 13. Test vectors
 
 The vectors are in `tests/vectors/log/` (the files and what each covers:
-`notes/plans/e5-log-vectors.md`). Every file is JSON:
+`notes/plans/e5-log-vectors.md`; what each file's `input` and `output` hold: the folder's
+`README.md`). Every file is JSON:
 
     {"format": "mendari.log-vectors/1", "file": "<name>", "cases": [
       {"name": "<what it checks>", "input": {...}, "output": {...}},
       {"name": "<what it checks>", "input": {...}, "error": "<code of §11>", "at": <index or size>}]}
 
 A case with `output` MUST give exactly that output; a case with `error` MUST fail with that
-code, at that index or size where it names one, and no other. Bytes are `b64`, hashes `hex`
-where §4 uses hex and `b64` where a head does, as each case names. An implementation conforms
-when it gives every case's output or error.
+code, at that index or size where it names one, and no other. A negative case also names the
+valid case it changes (`from`). A case of `client.json` is a sequence: its `output` lists the
+client's state after each step, with the code of a step that gave one. Bytes are `b64`, hashes
+`hex` where §4 uses hex and `b64` where a head does, as each case names. An implementation
+conforms when it gives every case's output or error.

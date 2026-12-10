@@ -14,11 +14,14 @@ import re
 from typing import Any
 
 import pytest
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
 from mendari import log_format as lf
 from tests.conftest import ROOT
 from tests.support import log_cases
 from tests.support.log_cases import FILES, LOGS, SUMDB, VECTORS, vector
+from tests.support.mldsa65 import Signer
 
 CASES = [(name, case) for name in FILES for case in vector(name)["cases"]]
 RULE = "leaf i's hash is SHA-256(0x00 || u64 big-endian i)"
@@ -145,3 +148,18 @@ def test_the_trees_and_proofs_are_those_go_s_sumdb_gave() -> None:
             assert proofs.get(place, given["proof"]) == given["proof"], case["name"]
             compared += place in proofs
     assert compared
+
+
+def test_the_vectors_ml_dsa_65_signer_is_pyca_s() -> None:
+    """The generator's deterministic signer (`tests/support/mldsa65.py`) makes the public key pyca
+    makes of a seed, the same signature each time, and one pyca verifies."""
+    for number in range(3):
+        seed = bytes([number]) * 32
+        ours, theirs = Signer(seed), MLDSA65PrivateKey.from_seed_bytes(seed).public_key()
+        assert ours.public == theirs.public_bytes_raw()
+        for text in (b"", b"a head", bytes(5000)):
+            signature = ours.sign(text)
+            assert signature == ours.sign(text)
+            theirs.verify(signature, text)
+            with pytest.raises(InvalidSignature):
+                theirs.verify(signature, text + b"\0")

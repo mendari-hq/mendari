@@ -173,7 +173,7 @@ INPUT_HASH_KEY = secrets.token_bytes(32)
 HASH_KEY_B64 = base64.b64encode(INPUT_HASH_KEY).decode()
 PHI_KEY = secrets.token_bytes(32)  # test keys for PHI mode `encrypt` (`encrypt_mode`)
 PHI_KEY_B64 = base64.b64encode(PHI_KEY).decode()
-# The edit loop, `uv run pytest -m core -n 2` (1,115 tests, about 30 s; the full suite takes
+# The edit loop, `uv run pytest -m core -n 2` (1,387 tests, about 30 s; the full suite takes
 # about 15 min): agent loading, decisions, policy, the audit and the statistics. Only files in
 # tests/ itself, and never a slow test in one: `-m core` replaces the default marker filter, so
 # a browser or slow test marked core would run. This list is the only place a test is made core
@@ -190,8 +190,11 @@ CORE = {
     "test_actions.py", "test_caps_together.py", "test_triage_fixture.py",
     "test_fixture_agents.py", "test_workflow_runs.py", "test_workflow_run_store.py",
     "test_workflow_run_verify.py", "test_workflow_run_decisions.py", "test_audit_hardening.py",
-    "test_brief_gates.py", "test_cli_help.py", "test_validation_brief.py",
+    "test_brief_gates.py", "test_cli_help.py", "test_validation_brief.py", "test_log_vectors.py",
 }  # fmt: skip
+# Of the log's vectors, the files whose cases are core, so that the loop stays fast
+# (`notes/plans/e5-log-vectors.md`).
+CORE_VECTORS = ("leaf", "inclusion", "receipt")
 CORE_ONLY = "core"  # the marker expression that collects only CORE's files
 
 
@@ -319,6 +322,9 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     for item in items:
         core = item.path.parent == ROOT / "tests" and item.path.name in CORE
+        if item.path.name == "test_log_vectors.py":
+            case = item.name.partition("[")[2]
+            core = case.startswith(tuple(f"{name}: " for name in CORE_VECTORS))
         if core and item.get_closest_marker("slow") is None:
             item.add_marker(pytest.mark.core)
     part = suite_parts.chosen(config)

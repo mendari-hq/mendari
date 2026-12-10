@@ -40,6 +40,7 @@ GATE = (
     "src/mendari/core/policy.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
+    "src/mendari/log_format.py",
 )
 
 

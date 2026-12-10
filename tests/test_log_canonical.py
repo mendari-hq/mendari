@@ -44,7 +44,7 @@ def test_the_canonical_text_is_core_canonical_s(value: Any) -> None:
         assert lf.canonical(text.encode()) == expected
 
 
-@given(st.from_regex(r"-?(?:0|[1-9][0-9]{0,30})(?:\.[0-9]{1,20})?(?:[eE][-+]?[0-9]{1,5})?\Z"))
+@given(st.from_regex(r"\A-?(?:0|[1-9][0-9]{0,30})(?:\.[0-9]{1,20})?(?:[eE][-+]?[0-9]{1,5})?\Z"))
 def test_a_number_is_kept_as_it_was_written(lexeme: str) -> None:
     assert lf.canonical(f' [ {lexeme} , {{"n": {lexeme}}}]'.encode()) == (
         f'[{lexeme},{{"n":{lexeme}}}]'
@@ -107,6 +107,7 @@ def test_nesting_is_bounded_at_its_edge(opened: str, closed: str) -> None:
         assert refused.value.code == "malformed"
 
 
+@pytest.mark.usefixtures("release_agents")
 def test_every_record_and_payload_the_demo_writes_is_canonical_to_the_log_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

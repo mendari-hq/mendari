@@ -7,7 +7,7 @@ Python 3.11+ · uv · pydantic v2 · FastAPI · SQLite (local) or Postgres (Verc
 ```bash
 uv sync                                   # install (dev group included)
 uv run pytest -n 6                        # full suite, about 11,500 tests; warnings are errors
-uv run pytest -m core -n 2                # the edit loop, 1,115 tests in half a minute (only its files are collected): manifest loading, decisions, policy and its caps, actions, audit
+uv run pytest -m core -n 2                # the edit loop, 1,387 tests in half a minute (only its files are collected): manifest loading, decisions, policy and its caps, actions, audit
 uv run pytest tests/test_<area>.py        # and the file for what you changed (not with -m core, which filters it)
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
@@ -47,7 +47,8 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py; CI: the job mutation, its runs'
+# The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py,
+# log_format.py; CI: the job mutation, its runs'
 # times in tests/baselines/mutation_job.json; a Mac about 2 minutes with the 1,754 mutants at load
 # 2 to 3, 2.3 and 3.9 with 2,129 at load 5 rising to 20, and 2.3 in two with the 2,134 at load 3 to
 # 12, 2026-12-03): every survivor
@@ -69,6 +70,7 @@ uv run lint-imports                       # the import contracts (pyproject.toml
 uv run python scripts/check_doc_snippets.py  # the API examples (dashboard/snippets) on a local server
 uv run mendari demo                       # the bundled demo agent end to end, offline
 uv run python scripts/demo_agent_data.py  # regenerate the demo agent's datasets and simulated grades (--check in CI)
+uv run python scripts/log_vectors.py      # regenerate the log's test vectors, tests/vectors/log (--check in CI)
 uv run python -m tests.support.fixture_agents   # regenerate the fixture agents' datasets and cards (--check; the tests run it)
 uv run python -m tests.support.fixture_records  # regenerate the chart-summary fixture's FHIR records (--check; likewise)
 uv run python scripts/fhir_r4_schema.py   # regenerate the R4 structure rules from HL7's pinned schema
@@ -144,6 +146,10 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   annotations`, so that no annotation runs. Every literal in a function (a string's words, a
   number, a truth value) is changed by some mutant (`tests/test_mutation_score.py`). The whole
   list, and what holds each: `scripts/check_mutants.py`, "What the score covers".
+- **The log's format is its specification's** (ADR-0039, `docs/spec/log.md`): `log_format.py` is
+  the verifier, stands alone (the standard library and pyca/cryptography) and is measured with the
+  gate code. What each vector must give is written in `scripts/log_vectors.py` from the page,
+  which never imports the verifier; a new rule gets a valid case and a negative one.
 - **Policy only lowers automation.** Caps (per-label, provider failure, risk level) may turn
   AUTO into HUMAN_REVIEW, never the reverse. Risk-level limits live in `core/policy.py`, not
   in manifests (ADR-0002).

@@ -448,8 +448,9 @@ jobs:
 
   mutation:
     # The gate code's mutation score (scripts/check_mutants.py, tests/baselines/mutation.json):
-    # mutmut changes core/policy.py, core/spec.py and core/workflow_runs.py one mutant at a time and runs the tests
-    # [tool.mutmut] selects that reach the function it changed. It runs through
+    # mutmut changes core/policy.py, core/spec.py, core/workflow_runs.py and log_format.py one
+    # mutant at a time and runs the tests [tool.mutmut] selects that reach the function it
+    # changed. It runs through
     # scripts/run_mutmut.py, which makes the mutants mutmut alone never makes, in the arguments of
     # `len` and `isinstance` and of an f-string's words, and a mutants/ made otherwise fails. The
     # tests run with Hypothesis's examples fixed, no test failed for its time and each mutant's
@@ -505,8 +506,9 @@ jobs:
           uv run python scripts/check_mutants.py --budget "$budget" ${BASE:+--base "$BASE" --base origin/main} --summary "$GITHUB_STEP_SUMMARY"
 
   demo-agent:
-    # The bundled demo agent's data is reproducible from its script, and the agent validates,
-    # passes its behaviour tests, evaluates and runs the offline demo.
+    # The bundled demo agent's data is reproducible from its script, as the log's test vectors
+    # are from theirs, and the agent validates, passes its behaviour tests, evaluates and runs
+    # the offline demo.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -519,6 +521,8 @@ jobs:
       - run: uv sync --locked
       - name: The demo agent's test set is its script's, byte for byte
         run: uv run python scripts/demo_agent_data.py --check
+      - name: The log's test vectors are their script's, byte for byte
+        run: uv run python scripts/log_vectors.py --check
       - name: The demo agent validates, passes its behaviour tests and evaluates
         run: |
           uv run mendari validate agents/portal-message-agent

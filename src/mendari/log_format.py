@@ -1,0 +1,1813 @@
+# SPDX-License-Identifier: Apache-2.0
+"""`mendari.log/1`: the log's format and its verifier (ADR-0039, `docs/spec/log.md`).
+
+Every algorithm of the specification's sections 3 to 10, and only those: canonical JSON, the
+chain's event hash, leaves, the Merkle tree and its proofs, signed heads, keys and their
+introductions, tiles and bundles, receipts, a client's state, a whole log from an export
+directory, an organization's stream, and a registry pull. The page is normative: where this
+module and it disagree, one of them has a bug, and the vectors (`tests/vectors/log/`) say which.
+
+- **A failure is one code.** Each check raises `LogRefused` with a code of section 11 and, where
+  the specification names a place, the leaf's index or the head's size (`at`). It never repeats
+  what it was given. The checks run in the order the page writes them, so one input gives one
+  code. What a client is served (`client_head`, `client_export`, `verify_pull`) gives an
+  `Outcome` instead: the state after it, and the code where something was wrong.
+- **What a verifier requires comes from its trust entry, never from what it is sent**: every key
+  of the entry in force signs, and a line by one of them that fails is refused beside a good one.
+- **It reads no clock, file or address.** A caller gives the time, the bytes and the proofs.
+- **It stands alone**, as `release_format.py` does: the standard library and pyca/cryptography,
+  nothing of Mendari (an import contract holds it to that).
+
+It keeps the shape of the gate code, so that its tests are measured by mutation
+(`scripts/check_mutants.py`).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
+
+# The codes (section 11), each the lower case of its name.
+MALFORMED = "malformed"
+TOO_LARGE = "too_large"
+ORIGIN = "origin"
+MISSING_SIGNATURE = "missing_signature"
+SIGNATURE = "signature"
+KEYS = "keys"
+LEAF = "leaf"
+EVENT_HASH = "event_hash"
+ANSWER = "answer"
+ARTIFACT = "artifact"
+INCLUSION = "inclusion"
+CONSISTENCY = "consistency"
+FORK = "fork"
+ROLLED_BACK = "rolled_back"
+STALE_EXPORT = "stale_export"
+TIME = "time"
+STALE = "stale"
+BRIDGE = "bridge"
+CHAIN = "chain"
+ORDER = "order"
+ORG_WALK = "org_walk"
+TILES = "tiles"
+RECALLS = "recalls"
+RECALLED = "recalled"
+PENDING = "pending"
+
+# The kinds of log, and the label of each one's event leaves (section 5).
+ENGINE_LOG = "engine"
+REGISTRY_LOG = "registry"
+EVENT_LABELS = {ENGINE_LOG: "mendari.log-leaf/1", REGISTRY_LOG: "mendari.registry-log-leaf/1"}
+BRIDGE_LABEL = "mendari.log-bridge/1"
+KEY_LEAF_LABEL = "mendari.log-key-leaf/1"
+
+KEYS_FORMAT = "mendari.log-keys/1"
+INTRODUCTION_FORMAT = "mendari.log-key/1"
+ROOT_FORMAT = "mendari.log-root/1"
+RECEIPT_FORMAT = "mendari.log-receipt/1"
+RECALLS_FORMAT = "mendari.registry-recalls/1"
+ANSWER_LABEL = "mendari.answer/1"
+RECALLS_LABEL = "mendari.recalls/1"
+
+# A key's algorithm, as Mendari's key ids name it (ADR-0035), and what its C2SP key id and its
+# verifier key hold for it (sections 7.2 and 7.3).
+ED25519_KEY = "ed25519"
+ML_DSA_65_KEY = "mldsa65"
+ED25519_TYPE = b"\x01"
+ML_DSA_65_TYPE = b"mendari-mldsa65\n"
+ML_DSA_65_PREFIX = "mendari-mldsa65:"
+PUBLIC_BYTES = {ED25519_KEY: 32, ML_DSA_65_KEY: 1952}
+HINT_BYTES = 4
+
+# The caps (section 11).
+MAX_TEXT_BYTES = 255
+MAX_ENTRY_BYTES = 1024
+MAX_KEY_LEAF_BYTES = 16_448
+MAX_PROOF_HASHES = 63
+MAX_NOTE_BYTES = 16 * 1024
+MAX_SIGNATURES = 4
+MAX_RECEIPT_BYTES = 32 * 1024
+MAX_KEYS_BYTES = 256 * 1024
+MAX_ENTRY_KEYS = 2
+MAX_INTRODUCTIONS = 16
+MAX_RECALLS_BYTES = 16 * 1024 * 1024
+MAX_DEPTH = 256  # how deep JSON's arrays and objects nest (section 3)
+MAX_WHOLE = 2**63 - 1
+
+HASH_BYTES = 32
+NONCE_BYTES = 16
+SALT_BYTES = 32
+TILE_WIDTH = 256
+TILE_HEIGHT = 8
+
+# Milliseconds: how far ahead of its own clock a signer signs (section 7.1) and a verifier
+# accepts (10.3), how often a client checks the export, and how old a registry's head may be.
+SIGNER_AHEAD_MS = 300_000
+CLOCK_AHEAD_MS = 600_000
+EXPORT_EVERY_MS = 3_600_000
+MAX_HEAD_AGE_MS = 21_600_000
+
+# The answers a caller can check (section 9.3), the first of them the decision itself.
+ROUTES = (
+    "POST /api/agents/{namespace}/{name}/decide",
+    "POST /api/agents/{namespace}/{name}/fhir/decide",
+    "POST /api/smart/decide",
+)
+NOT_DECIDED = frozenset({"outputs", "notice", "receipt", "replay"})
+
+DECISION_CREATED = "decision.created"
+AGENT_PUBLISHED = "agent.published"
+
+_UNIT = "\x1f"
+_MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+_DAYS_TO_1970 = 719_162  # from 0001-01-01, in the proleptic Gregorian calendar
+_TIME = re.compile(
+    r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})\.([0-9]{3})\+00:00\Z"
+)
+_WHOLE = re.compile(r"\A(?:0|[1-9][0-9]{0,18})\Z")
+_HEX_HASH = re.compile(r"\A[0-9a-f]{64}\Z")
+_ORIGIN = re.compile(r"\A(?!mendari\.)[!-*,-~]+\Z")
+_SIGNATURE_LINE = re.compile("\\A\N{EM DASH} ([^\x00-\x20+\x7f]+) ([A-Za-z0-9+/=]+)\\Z")
+_VERSION = re.compile(
+    r"\A[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}"
+    r"@(?=.{1,64}\Z)[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?\Z"
+)
+
+_KEYS_MEMBERS = frozenset({"format", "origin", "kind", "root", "introductions"})
+_ROOT_MEMBERS = frozenset({"from", "keys"})
+_RECEIPT_MEMBERS = frozenset({"format", "origin", "index", "leaf", "proof", "head"})
+_RECEIPT_MAY_HOLD = frozenset({"event", "answer"})
+_PENDING_MEMBERS = frozenset({"format", "status", "origin", "subject", "event_hash", "url"})
+_PENDING_MAY_HOLD = frozenset({"answer"})
+_EVENT_MEMBERS = frozenset({"payload"})
+_ANSWER_MEMBERS = frozenset({"salt"})
+_HEAD_MEMBERS = frozenset({"note"})
+_RECALLS_MEMBERS = frozenset({"format", "origin", "size", "recalls"})
+_RECALL_MEMBERS = frozenset({"version", "index", "event_hash"})
+_NONE_MORE: frozenset[str] = frozenset()
+
+
+class LogRefused(ValueError):
+    """What was given is not what the log's format allows, or not what its trusted keys, its tree
+    or its chain hold: `code` is one of section 11's, `at` the leaf's index or the head's size
+    where it applies. The message repeats nothing that was given."""
+
+    def __init__(self, code: str, at: int | None = None):
+        super().__init__(code if at is None else f"{code} at {at}")
+        self.code = code
+        self.at = at
+
+
+# -- canonical JSON (section 3) -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Number:
+    """A JSON number as it was received: its lexeme, never parsed and printed again."""
+
+    lexeme: str
+
+
+def _utf8(text: str, code: str) -> bytes:
+    """`text(s)` of section 2: UTF-8 with no U+0000, or `code`."""
+    try:
+        data = text.encode()
+    except UnicodeEncodeError:
+        raise LogRefused(code) from None
+    if b"\0" in data:
+        raise LogRefused(code)
+    return data
+
+
+def _not_json(_: str) -> Any:
+    """`NaN` and the infinities, which Python's parser would take."""
+    raise LogRefused(MALFORMED)
+
+
+def _members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object's members, each key once."""
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise LogRefused(MALFORMED)
+    return members
+
+
+def _check_json(value: Any) -> None:
+    """No text of `value` holds a lone surrogate, and it nests no deeper than `MAX_DEPTH`."""
+    level, depth = [value], 0
+    while level:
+        inner: list[Any] = []
+        nests = False
+        for held in level:
+            if isinstance(held, str) and not _well_formed(held):
+                raise LogRefused(MALFORMED)
+            if isinstance(held, dict):
+                nests = True
+                inner.extend(held)
+                inner.extend(held.values())
+            if isinstance(held, list):
+                nests = True
+                inner.extend(held)
+        if nests and depth == MAX_DEPTH:
+            raise LogRefused(MALFORMED)
+        level, depth = inner, depth + 1
+
+
+def _well_formed(text: str) -> bool:
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def parsed(data: bytes) -> Any:
+    """The JSON value `data` holds, each number a `Number`."""
+    try:
+        value = json.loads(
+            data.decode(),
+            parse_int=Number,
+            parse_float=Number,
+            parse_constant=lambda name: _not_json(name),
+            object_pairs_hook=lambda pairs: _members(pairs),
+        )
+    except (ValueError, RecursionError):
+        raise LogRefused(MALFORMED) from None
+    _check_json(value)
+    return value
+
+
+def written(value: Any) -> str:
+    """The canonical text of a value `parsed` gave."""
+    if isinstance(value, Number):
+        return value.lexeme
+    parts = []
+    if isinstance(value, dict):
+        for key in sorted(value):
+            parts.append(json.dumps(key) + ":" + written(value[key]))
+        return "{" + ",".join(parts) + "}"
+    if isinstance(value, list):
+        for item in value:
+            parts.append(written(item))
+        return "[" + ",".join(parts) + "]"
+    return json.dumps(value)
+
+
+def canonical(data: bytes) -> str:
+    """The canonical text of the JSON text `data`."""
+    return written(parsed(data))
+
+
+# What the formats' members hold, each refused as `malformed` in another form.
+
+
+def _object(value: Any, must: frozenset[str], may: frozenset[str]) -> dict[str, Any]:
+    if not isinstance(value, dict) or not must <= set(value) <= must | may:
+        raise LogRefused(MALFORMED)
+    return value
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        raise LogRefused(MALFORMED)
+    return value
+
+
+def _list(value: Any) -> list[Any]:
+    if not isinstance(value, list):
+        raise LogRefused(MALFORMED)
+    return value
+
+
+def _whole(text: str, least: int) -> int:
+    """A whole number in decimal: no sign, no leading zero, from `least` to 2^63 - 1."""
+    if _WHOLE.match(text) is None or not least <= int(text) <= MAX_WHOLE:
+        raise LogRefused(MALFORMED)
+    return int(text)
+
+
+def _count(value: Any, least: int) -> int:
+    """A whole number written as a JSON number."""
+    if not isinstance(value, Number):
+        raise LogRefused(MALFORMED)
+    return _whole(value.lexeme, least)
+
+
+def _hex_hash(value: Any) -> str:
+    if _HEX_HASH.match(_text(value)) is None:
+        raise LogRefused(MALFORMED)
+    return str(value)
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def _unb64(value: Any) -> bytes:
+    """The bytes `value` writes in base64, only as an encoder writes them."""
+    text = _text(value)
+    try:
+        data = base64.b64decode(text)
+    except ValueError:
+        raise LogRefused(MALFORMED) from None
+    if _b64(data) != text:
+        raise LogRefused(MALFORMED)
+    return data
+
+
+def _hash(value: Any) -> bytes:
+    data = _unb64(value)
+    if len(data) != HASH_BYTES:
+        raise LogRefused(MALFORMED)
+    return data
+
+
+def read_salt(value: Any) -> bytes:
+    """An answer's salt: 32 bytes in base64url with no padding."""
+    text = _text(value)
+    try:
+        salt = base64.urlsafe_b64decode(text + "=")
+    except ValueError:
+        raise LogRefused(MALFORMED) from None
+    if len(salt) != SALT_BYTES or base64.urlsafe_b64encode(salt).decode() != text + "=":
+        raise LogRefused(MALFORMED)
+    return salt
+
+
+# -- the chain (section 4) ------------------------------------------------------------------------
+
+
+def event_hash(prev_hash: str, subject: str, kind: str, payload: str, time: str) -> str:
+    """The chain's hash of an event, in hex."""
+    joined = _UNIT.join((prev_hash, subject, kind, payload, time))
+    return hashlib.sha256(_utf8(joined, MALFORMED)).hexdigest()
+
+
+def stream_key(log: str, payload: Any, subject: str) -> str:
+    """The stream an event is in, from its payload (as `parsed` gave it) and its subject: on an
+    engine's log its organization, on a registry's the namespace it is about; the empty string
+    for the deployment's, or the registry's, own."""
+    if not isinstance(payload, dict):
+        raise LogRefused(MALFORMED)
+    if log == ENGINE_LOG:
+        org = payload.get("org")
+        return "" if org is None else _text(org)
+    namespace, agent = payload.get("namespace"), payload.get("agent")
+    if isinstance(namespace, str):
+        return namespace
+    if isinstance(agent, str):
+        return agent.partition("/")[0]
+    if subject.startswith("namespace:"):
+        return subject.removeprefix("namespace:")
+    return ""
+
+
+def _month_days(year: int, month: int) -> int:
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    return 29 if leap and month == 2 else _MONTH_DAYS[month - 1]
+
+
+def ms(time: str) -> int:
+    """A leaf's time as Unix milliseconds (section 7.1), or `time` in any other form."""
+    found = _TIME.match(time)
+    if found is None:
+        raise LogRefused(TIME)
+    year, month, day, hour, minute, second, milli = [int(part) for part in found.groups()]
+    if not 1 <= month <= 12 or not 1 <= day <= _month_days(year, month):
+        raise LogRefused(TIME)
+    if hour > 23 or minute > 59 or second > 59:
+        raise LogRefused(TIME)
+    before = year - 1
+    days = before * 365 + before // 4 - before // 100 + before // 400 - _DAYS_TO_1970
+    days += sum(_month_days(year, earlier) for earlier in range(1, month)) + day - 1
+    return (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + milli
+
+
+# -- leaves (section 5) ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EventLeaf:
+    """An event of the chain, as a leaf of the log of kind `log` (5.1, 5.4): the hashes in hex."""
+
+    log: str
+    seq: int
+    time: str
+    org: str
+    subject: str
+    kind: str
+    org_prev: int
+    prev_hash: str
+    event_hash: str
+    nonce: bytes
+
+
+@dataclass(frozen=True)
+class Bridge:
+    """Leaf 0: the chain's last event when the log was opened (5.2), its hash in hex."""
+
+    origin: str
+    seq: int
+    time: str
+    head_hash: str
+
+
+@dataclass(frozen=True)
+class KeyLeaf:
+    """A key's introduction, the whole signed note, as a leaf (5.3)."""
+
+    introduction: str
+
+
+def _framed(data: bytes) -> bytes:
+    return len(data).to_bytes(4) + data
+
+
+def _leaf_text(text: str) -> bytes:
+    data = _utf8(text, LEAF)
+    if len(data) > MAX_TEXT_BYTES:
+        raise LogRefused(LEAF)
+    return _framed(data)
+
+
+def _leaf_u64(number: int) -> bytes:
+    if not 0 <= number < 2**64:
+        raise LogRefused(LEAF)
+    return number.to_bytes(8)
+
+
+def _leaf_hash(text: str) -> bytes:
+    if _HEX_HASH.match(text) is None:
+        raise LogRefused(LEAF)
+    return bytes.fromhex(text)
+
+
+def encoded(leaf: EventLeaf | Bridge | KeyLeaf) -> bytes:
+    """A leaf's entry, or `leaf` where a field has another form or is past its cap."""
+    if isinstance(leaf, KeyLeaf):
+        entry = _leaf_text(KEY_LEAF_LABEL) + _framed(_utf8(leaf.introduction, LEAF))
+        if len(entry) > MAX_KEY_LEAF_BYTES:
+            raise LogRefused(LEAF)
+        return entry
+    if isinstance(leaf, Bridge):
+        return (
+            _leaf_text(BRIDGE_LABEL)
+            + _leaf_text(leaf.origin)
+            + _leaf_u64(leaf.seq)
+            + _leaf_text(leaf.time)
+            + _leaf_hash(leaf.head_hash)
+        )
+    entry = (
+        _leaf_text(EVENT_LABELS[leaf.log])
+        + _leaf_u64(leaf.seq)
+        + _leaf_text(leaf.time)
+        + _leaf_text(leaf.org)
+        + _leaf_text(leaf.subject)
+        + _leaf_text(leaf.kind)
+        + _leaf_u64(leaf.org_prev)
+        + _leaf_hash(leaf.prev_hash)
+        + _leaf_hash(leaf.event_hash)
+        + leaf.nonce
+    )
+    if len(leaf.nonce) != NONCE_BYTES or len(entry) > MAX_ENTRY_BYTES:
+        raise LogRefused(LEAF)
+    return entry
+
+
+def _taken(data: bytes, start: int, length: int) -> tuple[bytes, int]:
+    """`length` bytes of an entry from `start`, and where the next field starts."""
+    end = start + length
+    if end > len(data):
+        raise LogRefused(LEAF)
+    return data[start:end], end
+
+
+def _taken_text(data: bytes, start: int, cap: int) -> tuple[str, int]:
+    length, start = _taken(data, start, 4)
+    if int.from_bytes(length) > cap:
+        raise LogRefused(LEAF)
+    held, end = _taken(data, start, int.from_bytes(length))
+    try:
+        text = held.decode()
+    except UnicodeDecodeError:
+        raise LogRefused(LEAF) from None
+    if "\0" in text:
+        raise LogRefused(LEAF)
+    return text, end
+
+
+def _taken_u64(data: bytes, start: int) -> tuple[int, int]:
+    held, end = _taken(data, start, 8)
+    return int.from_bytes(held), end
+
+
+def decoded(entry: bytes, log: str) -> EventLeaf | Bridge | KeyLeaf:
+    """The leaf `entry` holds in a log of kind `log`, or `leaf`: another label, a field past its
+    cap or cut short, or bytes left over."""
+    label, at = _taken_text(entry, 0, MAX_TEXT_BYTES)
+    leaf: EventLeaf | Bridge | KeyLeaf
+    cap = MAX_ENTRY_BYTES
+    if label == KEY_LEAF_LABEL:
+        cap = MAX_KEY_LEAF_BYTES
+        introduction, at = _taken_text(entry, at, cap)
+        leaf = KeyLeaf(introduction)
+    elif label == BRIDGE_LABEL:
+        origin, at = _taken_text(entry, at, MAX_TEXT_BYTES)
+        seq, at = _taken_u64(entry, at)
+        time, at = _taken_text(entry, at, MAX_TEXT_BYTES)
+        head_hash, at = _taken(entry, at, HASH_BYTES)
+        leaf = Bridge(origin, seq, time, head_hash.hex())
+    elif label == EVENT_LABELS[log]:
+        seq, at = _taken_u64(entry, at)
+        time, at = _taken_text(entry, at, MAX_TEXT_BYTES)
+        org, at = _taken_text(entry, at, MAX_TEXT_BYTES)
+        subject, at = _taken_text(entry, at, MAX_TEXT_BYTES)
+        kind, at = _taken_text(entry, at, MAX_TEXT_BYTES)
+        org_prev, at = _taken_u64(entry, at)
+        prev_hash, at = _taken(entry, at, HASH_BYTES)
+        hashed, at = _taken(entry, at, HASH_BYTES)
+        nonce, at = _taken(entry, at, NONCE_BYTES)
+        leaf = EventLeaf(
+            log, seq, time, org, subject, kind, org_prev, prev_hash.hex(), hashed.hex(), nonce
+        )
+    else:
+        raise LogRefused(LEAF)
+    if at != len(entry) or at > cap:
+        raise LogRefused(LEAF)
+    return leaf
+
+
+# -- the tree (section 6) -------------------------------------------------------------------------
+
+
+def leaf_hash(entry: bytes) -> bytes:
+    return hashlib.sha256(b"\x00" + entry).digest()
+
+
+def node_hash(left: bytes, right: bytes) -> bytes:
+    return hashlib.sha256(b"\x01" + left + right).digest()
+
+
+def tree_levels(hashes: Sequence[bytes]) -> list[list[bytes]]:
+    """The complete subtrees over the leaf hashes: level 0 the hashes, and each level above the
+    nodes over two whole nodes of the one below."""
+    levels = [list(hashes)]
+    while len(levels[-1]) > 1:
+        below = levels[-1]
+        pairs = range(0, len(below) - 1, 2)
+        levels.append([node_hash(below[left], below[left + 1]) for left in pairs])
+    return levels
+
+
+def _subtree(levels: Sequence[Sequence[bytes]], start: int, end: int) -> bytes:
+    """`MTH` of leaves `start` to `end`, where a subtree of the tree starts at `start`: its whole
+    subtrees, the smallest (the last) first."""
+    height = _lowest_bit(end - start)
+    root, end = levels[height][(end >> height) - 1], end - (1 << height)
+    while end > start:
+        height = _lowest_bit(end - start)
+        root, end = node_hash(levels[height][(end >> height) - 1], root), end - (1 << height)
+    return root
+
+
+def _lowest_bit(number: int) -> int:
+    return (number & -number).bit_length() - 1
+
+
+def _split(size: int) -> int:
+    """The largest power of two smaller than `size`."""
+    return 1 << ((size - 1).bit_length() - 1)
+
+
+def root_at(levels: Sequence[Sequence[bytes]], size: int) -> bytes:
+    """The root of the tree's first `size` leaves."""
+    return _subtree(levels, 0, size)
+
+
+def inclusion_proof(levels: Sequence[Sequence[bytes]], index: int, size: int) -> list[bytes]:
+    """RFC 9162 section 2.1.3.1: the proof that leaf `index` is in the tree of `size`."""
+    start, end = 0, size
+    proof: list[bytes] = []
+    while end - start > 1:
+        middle = start + _split(end - start)
+        if index < middle:
+            proof.append(_subtree(levels, middle, end))
+            end = middle
+        else:
+            proof.append(_subtree(levels, start, middle))
+            start = middle
+    return proof[::-1]
+
+
+def consistency_proof(levels: Sequence[Sequence[bytes]], first: int, second: int) -> list[bytes]:
+    """RFC 9162 section 2.1.4.1: the proof that the tree of `first` starts the one of `second`."""
+    start, end = 0, second
+    proof: list[bytes] = []
+    while end != first:
+        middle = start + _split(end - start)
+        if first <= middle:
+            proof.append(_subtree(levels, middle, end))
+            end = middle
+        else:
+            proof.append(_subtree(levels, start, middle))
+            start = middle
+    if start > 0:
+        proof.append(_subtree(levels, start, end))
+    return proof[::-1]
+
+
+def verify_inclusion(
+    index: int, size: int, leaf: bytes, proof: Sequence[bytes], root: bytes
+) -> None:
+    """Leaf hash `leaf` is at `index` of the tree of `size` with that root (6.3), or
+    `inclusion`."""
+    if len(proof) > MAX_PROOF_HASHES:
+        raise LogRefused(TOO_LARGE, index)
+    if not 0 <= index < size:
+        raise LogRefused(INCLUSION, index)
+    fn, sn, r = index, size - 1, leaf
+    for p in proof:
+        if sn == 0:
+            raise LogRefused(INCLUSION, index)
+        if fn % 2 == 1 or fn == sn:
+            r = node_hash(p, r)
+            while fn % 2 == 0 and fn != 0:
+                fn, sn = fn >> 1, sn >> 1
+        else:
+            r = node_hash(r, p)
+        fn, sn = fn >> 1, sn >> 1
+    if sn != 0 or r != root:
+        raise LogRefused(INCLUSION, index)
+
+
+def verify_consistency(
+    first: int, second: int, proof: Sequence[bytes], first_root: bytes, second_root: bytes
+) -> None:
+    """The tree of `first` leaves starts the tree of `second` (6.4), or `consistency`."""
+    if len(proof) > MAX_PROOF_HASHES:
+        raise LogRefused(TOO_LARGE, second)
+    if first == second and not proof and first_root == second_root:
+        return
+    if not 0 < first < second or not proof:
+        raise LogRefused(CONSISTENCY, second)
+    hashes = list(proof)
+    if first & (first - 1) == 0:
+        hashes.insert(0, first_root)
+    fn, sn = first - 1, second - 1
+    while fn % 2 == 1:
+        fn, sn = fn >> 1, sn >> 1
+    fr = sr = hashes[0]
+    for c in hashes[1:]:
+        if sn == 0:
+            raise LogRefused(CONSISTENCY, second)
+        if fn % 2 == 1 or fn == sn:
+            fr, sr = node_hash(c, fr), node_hash(c, sr)
+            while fn % 2 == 0 and fn != 0:
+                fn, sn = fn >> 1, sn >> 1
+        else:
+            sr = node_hash(sr, c)
+        fn, sn = fn >> 1, sn >> 1
+    if fr != first_root or sr != second_root or sn != 0:
+        raise LogRefused(CONSISTENCY, second)
+
+
+# -- keys and notes (sections 7.2 and 7.3) --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VerifierKey:
+    """A public key under its name, which is the origin it signs for."""
+
+    name: str
+    algorithm: str
+    public: bytes
+
+
+@dataclass(frozen=True)
+class Signature:
+    """One signature line of a note: the key's name, its key id (a hint) and the signature."""
+
+    name: str
+    hint: bytes
+    signature: bytes
+
+
+@dataclass(frozen=True)
+class Note:
+    """A signed note: its text, the bytes signed, and its signature lines."""
+
+    text: str
+    signatures: tuple[Signature, ...]
+
+
+def _checked_origin(origin: str) -> str:
+    """An origin in its form (7.1), or `malformed`; `too_large` past its cap."""
+    if _ORIGIN.match(origin) is None:
+        raise LogRefused(MALFORMED)
+    if len(origin) > MAX_TEXT_BYTES:
+        raise LogRefused(TOO_LARGE)
+    return origin
+
+
+def key_hint(key: VerifierKey) -> bytes:
+    """A key's C2SP key id: 4 bytes that say which key a line is by, and prove nothing."""
+    named = ED25519_TYPE if key.algorithm == ED25519_KEY else ML_DSA_65_TYPE
+    return hashlib.sha256(key.name.encode() + b"\n" + named + key.public).digest()[:HINT_BYTES]
+
+
+def key_text(key: VerifierKey) -> str:
+    """A verifier key as a string (7.3)."""
+    if key.algorithm == ED25519_KEY:
+        return f"{key.name}+{key_hint(key).hex()}+{_b64(ED25519_TYPE + key.public)}"
+    return f"{key.name}+{key_hint(key).hex()}+{ML_DSA_65_PREFIX}{_b64(key.public)}"
+
+
+def read_key(value: Any) -> VerifierKey:
+    """The verifier key a string writes: only as `key_text` writes it."""
+    text = _text(value)
+    parts = text.split("+", 2)
+    name, held = _checked_origin(parts[0]), parts[-1]
+    if held.startswith(ML_DSA_65_PREFIX):
+        public = _unb64(held.removeprefix(ML_DSA_65_PREFIX))
+        key = VerifierKey(name, ML_DSA_65_KEY, public)
+    else:
+        key = VerifierKey(name, ED25519_KEY, _unb64(held).removeprefix(ED25519_TYPE))
+    if len(key.public) != PUBLIC_BYTES[key.algorithm] or key_text(key) != text:
+        raise LogRefused(MALFORMED)
+    return key
+
+
+def mendari_key_id(key: VerifierKey) -> str:
+    """Mendari's id of a key, which names its algorithm (ADR-0035)."""
+    return f"{key.algorithm}:{hashlib.sha256(key.public).hexdigest()[:16]}"
+
+
+def public_of(name: str, private: Ed25519PrivateKey | MLDSA65PrivateKey) -> VerifierKey:
+    """The verifier key of a signer's key, under `name`."""
+    algorithm = ED25519_KEY if isinstance(private, Ed25519PrivateKey) else ML_DSA_65_KEY
+    return VerifierKey(name, algorithm, private.public_key().public_bytes_raw())
+
+
+def read_note(note: str) -> Note:
+    """A note's text and its signature lines, or `malformed`; `too_large` past a cap."""
+    if len(_utf8(note, MALFORMED)) > MAX_NOTE_BYTES:
+        raise LogRefused(TOO_LARGE)
+    text, blank, signed_by = note.rpartition("\n\n")
+    if not blank or not signed_by.endswith("\n"):
+        raise LogRefused(MALFORMED)
+    lines = signed_by.removesuffix("\n").split("\n")
+    if len(lines) > MAX_SIGNATURES:
+        raise LogRefused(TOO_LARGE)
+    return Note(text + "\n", tuple([_read_signature(line) for line in lines]))
+
+
+def _read_signature(line: str) -> Signature:
+    found = _SIGNATURE_LINE.match(line)
+    if found is None:
+        raise LogRefused(MALFORMED)
+    held = _unb64(found[2])
+    if len(held) <= HINT_BYTES:
+        raise LogRefused(MALFORMED)
+    return Signature(found[1], held[:HINT_BYTES], held[HINT_BYTES:])
+
+
+def signature_line(key: VerifierKey, signature: bytes) -> str:
+    return f"\N{EM DASH} {key.name} {_b64(key_hint(key) + signature)}\n"
+
+
+def signed(text: str, name: str, signers: Iterable[Ed25519PrivateKey | MLDSA65PrivateKey]) -> str:
+    """The note of `text` with a line by each signer, under the key name `name`."""
+    lines = [signature_line(public_of(name, key), key.sign(text.encode())) for key in signers]
+    return text + "\n" + "".join(lines)
+
+
+def _verifies(key: VerifierKey, signature: bytes, text: str) -> bool:
+    try:
+        if key.algorithm == ED25519_KEY:
+            Ed25519PublicKey.from_public_bytes(key.public).verify(signature, text.encode())
+        else:
+            MLDSA65PublicKey.from_public_bytes(key.public).verify(signature, text.encode())
+    except InvalidSignature:
+        return False
+    return True
+
+
+def _check_signed(note: Note, keys: Sequence[VerifierKey], at: int | None) -> None:
+    """Every one of `keys` signed the note (`missing_signature`), and no line by one of them
+    fails (`signature`); a line by any other key is ignored (7.5)."""
+    lines = [
+        [line for line in note.signatures if (line.name, line.hint) == (key.name, key_hint(key))]
+        for key in keys
+    ]
+    if not all(lines):
+        raise LogRefused(MISSING_SIGNATURE, at)
+    for key, by_key in zip(keys, lines, strict=True):
+        if not all(_verifies(key, line.signature, note.text) for line in by_key):
+            raise LogRefused(SIGNATURE, at)
+
+
+# -- heads (section 7.1) --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Head:
+    """What a head says: the tree's size and root, its time, and on a registry's log the hash of
+    its recalled versions."""
+
+    origin: str
+    size: int
+    root: bytes
+    time: int
+    recalls: bytes | None = None
+
+
+def head_text(head: Head) -> str:
+    text = f"{head.origin}\n{head.size}\n{_b64(head.root)}\ntime {head.time}\n"
+    return text if head.recalls is None else f"{text}recalls {_b64(head.recalls)}\n"
+
+
+def _lines(text: str, count: int) -> list[str]:
+    """The `count` lines of a note's text, each ended, or `malformed`."""
+    lines = text.split("\n")
+    if len(lines) != count + 1:
+        raise LogRefused(MALFORMED)
+    return lines
+
+
+def _named(line: str, name: str) -> str:
+    """What a line `<name> <value>` says, or `malformed`."""
+    found, _, value = line.partition(" ")
+    if found != name:
+        raise LogRefused(MALFORMED)
+    return value
+
+
+def read_head(text: str, log: str) -> Head:
+    """The head a note's text says, on a log of kind `log`."""
+    registry = log == REGISTRY_LOG
+    lines = _lines(text, 5 if registry else 4)
+    return Head(
+        _checked_origin(lines[0]),
+        _whole(lines[1], 1),
+        _hash(lines[2]),
+        _whole(_named(lines[3], "time"), 0),
+        _hash(_named(lines[4], "recalls")) if registry else None,
+    )
+
+
+def head_time(clock: int, newest: int | None, previous: int | None) -> int:
+    """The time a signer gives a head: the latest of its clock, the newest event leaf the head
+    covers and the previous committed head (`None`: there is none)."""
+    return max(time for time in (clock, newest, previous) if time is not None)
+
+
+def signer_holds(time: int, clock: int) -> bool:
+    """Whether a signer signs nothing: the head's time is too far past its own clock."""
+    return time > clock + SIGNER_AHEAD_MS
+
+
+def heartbeat_allowed(time: int, previous: int) -> bool:
+    """Whether a head of the previous one's size may be signed: only at a later time."""
+    return time > previous
+
+
+# -- trust (section 7.4) --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TrustEntry:
+    """What a verifier holds of an origin: the kind of its log, the tree size the entry governs
+    from, and its keys, one an algorithm, in the order of their algorithms' names."""
+
+    origin: str
+    kind: str
+    start: int
+    keys: tuple[VerifierKey, ...]
+
+
+@dataclass(frozen=True)
+class Introduction:
+    """A new key of an origin, from a tree size on, and the note that introduces it."""
+
+    origin: str
+    start: int
+    key: VerifierKey
+    time: int
+    note: str
+
+
+@dataclass(frozen=True)
+class LogKeys:
+    """A `mendari.log-keys/1` document, checked against a trust entry."""
+
+    origin: str
+    kind: str
+    root: TrustEntry
+    introductions: tuple[Introduction, ...]
+
+
+def _sorted_keys(keys: Iterable[VerifierKey]) -> tuple[VerifierKey, ...]:
+    return tuple(sorted(keys, key=lambda key: key.algorithm))
+
+
+def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
+    """A trust entry of verifier keys written as strings."""
+    if len(keys) > MAX_ENTRY_KEYS:
+        raise LogRefused(TOO_LARGE)
+    held = _sorted_keys([read_key(key) for key in keys])
+    algorithms = {key.algorithm for key in held}
+    if not held or len(algorithms) != len(held) or {key.name for key in held} != {origin}:
+        raise LogRefused(MALFORMED)
+    if kind not in EVENT_LABELS or start < 1:
+        raise LogRefused(MALFORMED)
+    return TrustEntry(origin, kind, start, held)
+
+
+def introduction_text(origin: str, start: int, key: VerifierKey, time: int) -> str:
+    return f"{INTRODUCTION_FORMAT}\n{origin}\nfrom {start}\n{key_text(key)}\ntime {time}\n"
+
+
+def read_introduction(note: str) -> Introduction:
+    """What an introduction's note says; its signatures are `introduced`'s to check."""
+    lines = _lines(read_note(note).text, 5)
+    origin, key = _checked_origin(lines[1]), read_key(lines[3])
+    if lines[0] != INTRODUCTION_FORMAT or key.name != origin:
+        raise LogRefused(MALFORMED)
+    start, time = _whole(_named(lines[2], "from"), 1), _whole(_named(lines[4], "time"), 0)
+    return Introduction(origin, start, key, time, note)
+
+
+def _entry_made(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
+    """The entry with the new key in place of its key of that algorithm, or beside the other."""
+    new = introduction.key
+    others = [key for key in entry.keys if key.algorithm != new.algorithm]
+    return replace(entry, start=introduction.start, keys=_sorted_keys([*others, new]))
+
+
+def introduced(entry: TrustEntry, introduction: Introduction) -> TrustEntry:
+    """The entry an introduction makes of the one in force before it, where it is valid: later
+    than it (`keys`), of its origin, signed by every key of it and by the new key."""
+    if introduction.start <= entry.start:
+        raise LogRefused(KEYS)
+    if introduction.origin != entry.origin:
+        raise LogRefused(ORIGIN)
+    note = read_note(introduction.note)
+    _check_signed(note, entry.keys, None)
+    _check_signed(note, (introduction.key,), None)
+    return _entry_made(entry, introduction)
+
+
+def entry_in_force(
+    entry: TrustEntry, introductions: Iterable[Introduction], size: int
+) -> TrustEntry:
+    """The entry that governs a head of `size`: `entry` with each accepted introduction whose
+    `from` is at most that applied."""
+    for introduction in introductions:
+        if introduction.start <= size:
+            entry = _entry_made(entry, introduction)
+    return entry
+
+
+def checked_keys(data: bytes, entry: TrustEntry) -> LogKeys:
+    """A `mendari.log-keys/1` document whose root is the trust entry and whose introductions
+    each hold against the entry before it (10.4, step 1)."""
+    if len(data) > MAX_KEYS_BYTES:
+        raise LogRefused(TOO_LARGE)
+    document = _object(parsed(data), _KEYS_MEMBERS, _NONE_MORE)
+    if document["format"] != KEYS_FORMAT:
+        raise LogRefused(MALFORMED)
+    origin, kind = _text(document["origin"]), _text(document["kind"])
+    held = _object(document["root"], _ROOT_MEMBERS, _NONE_MORE)
+    root = trust_entry(origin, kind, _count(held["from"], 1), _list(held["keys"]))
+    notes = _list(document["introductions"])
+    if len(notes) > MAX_INTRODUCTIONS:
+        raise LogRefused(TOO_LARGE)
+    introductions = tuple([read_introduction(_text(note)) for note in notes])
+    if (origin, kind) != (entry.origin, entry.kind):
+        raise LogRefused(ORIGIN)
+    if root != entry:
+        raise LogRefused(KEYS)
+    for introduction in introductions:
+        entry = introduced(entry, introduction)
+    return LogKeys(origin, kind, root, introductions)
+
+
+def root_text(origin: str, key: VerifierKey, time: int) -> str:
+    return f"{ROOT_FORMAT}\n{origin}\nkind {REGISTRY_LOG}\n{key_text(key)}\ntime {time}\n"
+
+
+def root_entry(note: str, acceptance: bytes) -> TrustEntry:
+    """The root entry of a registry's log, from its root introduction, signed by the registry's
+    acceptance key (the 32 bytes of an Ed25519 public key) a client already holds."""
+    held = read_note(note)
+    lines = _lines(held.text, 5)
+    origin = _checked_origin(lines[1])
+    entry = trust_entry(origin, _named(lines[2], "kind"), 1, [lines[3]])
+    _whole(_named(lines[4], "time"), 0)
+    if lines[0] != ROOT_FORMAT or entry.kind != REGISTRY_LOG:
+        raise LogRefused(MALFORMED)
+    _check_signed(held, (VerifierKey(origin, ED25519_KEY, acceptance),), None)
+    return entry
+
+
+def verify_head(note: str, entry: TrustEntry, introductions: Sequence[Introduction] = ()) -> Head:
+    """The head a note holds, accepted against the entry in force at its size (10.1)."""
+    held = read_note(note)
+    head = read_head(held.text, entry.kind)
+    if head.origin != entry.origin:
+        raise LogRefused(ORIGIN, head.size)
+    if head.size < entry.start:
+        raise LogRefused(MISSING_SIGNATURE, head.size)
+    _check_signed(held, entry_in_force(entry, introductions, head.size).keys, head.size)
+    return head
+
+
+def check_clock(head: Head, clock: int) -> None:
+    """A head is at most 600,000 ms ahead of the verifier's clock (10.3, step 2)."""
+    if head.time > clock + CLOCK_AHEAD_MS:
+        raise LogRefused(TIME, head.size)
+
+
+# -- tiles and bundles (section 8) ----------------------------------------------------------------
+
+
+def _numbered(number: int, width: int) -> str:
+    """A tile's number in groups of three digits, and its width where it is partial."""
+    digits = str(number)
+    digits = "0" * (-len(digits) % 3) + digits
+    groups = ["x" + digits[at : at + 3] for at in range(0, len(digits), 3)]
+    named = "/".join([*groups[:-1], groups[-1].removeprefix("x")])
+    return named if width == TILE_WIDTH else f"{named}.p/{width}"
+
+
+def tile_path(level: int, number: int, width: int) -> str:
+    return f"tile/{level}/{_numbered(number, width)}"
+
+
+def entries_path(number: int, width: int) -> str:
+    return f"tile/entries/{_numbered(number, width)}"
+
+
+def org_path(bundle: str, number: int, width: int) -> str:
+    return f"org/{bundle}/{_numbered(number, width)}"
+
+
+def tile_spans(count: int) -> Iterator[tuple[int, int]]:
+    """The tiles that hold `count` things: each one's number and width, the last one partial
+    where they do not fill it."""
+    return (
+        (start // TILE_WIDTH, min(TILE_WIDTH, count - start))
+        for start in range(0, count, TILE_WIDTH)
+    )
+
+
+def entries_bundle(entries: Iterable[bytes]) -> bytes:
+    return b"".join([len(entry).to_bytes(2) + entry for entry in entries])
+
+
+def read_entries(data: bytes, first: int, hashes: Sequence[bytes]) -> list[bytes]:
+    """The entries a bundle holds from leaf `first` on, each the one its leaf hash is of, or
+    `tiles` at the first that is not."""
+    entries: list[bytes] = []
+    at = 0
+    for index, expected in enumerate(hashes, first):
+        start = at + 2
+        at = start + int.from_bytes(data[at:start])
+        entry = data[start:at]
+        if at > len(data) or leaf_hash(entry) != expected:
+            raise LogRefused(TILES, index)
+        entries.append(entry)
+    if at != len(data):
+        raise LogRefused(TILES, first + len(hashes))
+    return entries
+
+
+def org_bundle(records: Iterable[tuple[int, bytes]]) -> bytes:
+    return b"".join(
+        [index.to_bytes(8) + len(entry).to_bytes(2) + entry for index, entry in records]
+    )
+
+
+def read_org_bundle(data: bytes, count: int) -> list[tuple[int, bytes]]:
+    """The `count` records an organization's bundle holds, each a leaf's index and entry."""
+    records: list[tuple[int, bytes]] = []
+    at = 0
+    for _ in range(count):
+        sized, start = at + 8, at + 10
+        index = int.from_bytes(data[at:sized])
+        at = start + int.from_bytes(data[sized:start])
+        if at > len(data):
+            raise LogRefused(TILES)
+        records.append((index, data[start:at]))
+    if at != len(data):
+        raise LogRefused(TILES)
+    return records
+
+
+# -- receipts and answers (sections 9 and 10.2) ---------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A caller's own answer: the route that gave it, its bytes as received, and the salt where
+    the caller kept or sent one (else the receipt's, else the pending receipt's)."""
+
+    route: str
+    body: bytes
+    salt: bytes | None = None
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """A receipt's members in their form, nothing of them verified."""
+
+    origin: str
+    index: int
+    entry: bytes
+    proof: tuple[bytes, ...]
+    note: str
+    payload: str | None
+    salt: bytes | None
+
+
+@dataclass(frozen=True)
+class PendingReceipt:
+    """What a pending receipt names: the event, and the answer's salt where it holds it."""
+
+    subject: str
+    event_hash: str
+    salt: bytes | None
+
+
+@dataclass(frozen=True)
+class Proved:
+    """What a valid receipt proves: the leaf at its index of the tree its head signs, and the
+    event's payload (as `parsed` gives it) where the receipt carried one."""
+
+    index: int
+    head: Head
+    note: str
+    leaf: EventLeaf
+    payload: dict[str, Any] | None
+
+
+def answer_view(route: str, body: bytes) -> dict[str, Any]:
+    """What of an answer its decision committed to (9.3): the decision, with no action's release
+    token, and the outputs."""
+    if route not in ROUTES:
+        raise ValueError("no route whose answer can be checked")
+    answer = parsed(body)
+    decision = answer
+    if isinstance(answer, dict) and route != ROUTES[0]:
+        decision = answer.get("decision")
+    if not isinstance(decision, dict):
+        raise LogRefused(MALFORMED)
+    outputs = answer.get("outputs", {})
+    if route == ROUTES[0]:
+        decision = {name: held for name, held in decision.items() if name not in NOT_DECIDED}
+    if isinstance(decision.get("actions"), list):
+        decision = {**decision, "actions": [_unreleased(held) for held in decision["actions"]]}
+    return {"decision": decision, "outputs": outputs}
+
+
+def _unreleased(action: Any) -> Any:
+    if not isinstance(action, dict):
+        return action
+    return {name: held for name, held in action.items() if name != "release"}
+
+
+def answer_commitment(salt: bytes, view: dict[str, Any]) -> str:
+    """`answer_sha256`: the view's canonical text under the salt, in hex."""
+    framed = _framed(ANSWER_LABEL.encode()) + _framed(salt) + _framed(written(view).encode())
+    return hashlib.sha256(framed).hexdigest()
+
+
+def _salt_in(document: dict[str, Any]) -> bytes | None:
+    if "answer" not in document:
+        return None
+    return read_salt(_object(document["answer"], _ANSWER_MEMBERS, _NONE_MORE)["salt"])
+
+
+def _receipt_document(data: bytes) -> dict[str, Any]:
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise LogRefused(TOO_LARGE)
+    document = parsed(data)
+    if not isinstance(document, dict) or document.get("format") != RECEIPT_FORMAT:
+        raise LogRefused(MALFORMED)
+    return document
+
+
+def read_receipt(data: bytes) -> Receipt:
+    """A receipt in its form (10.2, step 1); `pending` for one that is pending."""
+    document = _receipt_document(data)
+    if document.get("status") == PENDING:
+        raise LogRefused(PENDING)
+    _object(document, _RECEIPT_MEMBERS, _RECEIPT_MAY_HOLD)
+    payload = None
+    if "event" in document:
+        payload = _text(_object(document["event"], _EVENT_MEMBERS, _NONE_MORE)["payload"])
+    return Receipt(
+        _text(document["origin"]),
+        _count(document["index"], 0),
+        _unb64(document["leaf"]),
+        tuple([_hash(held) for held in _list(document["proof"])]),
+        _text(document["head"]),
+        payload,
+        _salt_in(document),
+    )
+
+
+def read_pending(data: bytes) -> PendingReceipt:
+    """A pending receipt (9.2) in its form."""
+    document = _object(_receipt_document(data), _PENDING_MEMBERS, _PENDING_MAY_HOLD)
+    if document["status"] != PENDING:
+        raise LogRefused(MALFORMED)
+    _text(document["origin"])
+    _text(document["url"])
+    subject, hashed = _text(document["subject"]), _hex_hash(document["event_hash"])
+    return PendingReceipt(subject, hashed, _salt_in(document))
+
+
+def _event_at(entry: bytes, log: str, index: int) -> EventLeaf:
+    """The event leaf an entry holds, or `leaf` at its index."""
+    leaf = _leaf_at(entry, log, index)
+    if not isinstance(leaf, EventLeaf):
+        raise LogRefused(LEAF, index)
+    return leaf
+
+
+def _leaf_at(entry: bytes, log: str, index: int) -> EventLeaf | Bridge | KeyLeaf:
+    try:
+        return decoded(entry, log)
+    except LogRefused:
+        raise LogRefused(LEAF, index) from None
+
+
+def _check_event(leaf: EventLeaf, payload: str, index: int) -> None:
+    """The event recomputed from its payload and its leaf is the leaf's."""
+    recomputed = event_hash(leaf.prev_hash, leaf.subject, leaf.kind, payload, leaf.time)
+    if recomputed != leaf.event_hash:
+        raise LogRefused(EVENT_HASH, index)
+
+
+def _check_answer(
+    answer: Answer, salts: Sequence[bytes | None], leaf: EventLeaf, payload: Any, index: int
+) -> None:
+    """The answer is the one the decision's event committed to, under the first salt there is."""
+    if payload is None or leaf.kind != DECISION_CREATED:
+        raise LogRefused(ANSWER, index)
+    view = answer_view(answer.route, answer.body)
+    salt = next((held for held in salts if held is not None), None)
+    if salt is None or view["decision"].get("id") != leaf.subject:
+        raise LogRefused(ANSWER, index)
+    if answer_commitment(salt, view) != payload.get("answer_sha256"):
+        raise LogRefused(ANSWER, index)
+
+
+def _proved(
+    receipt: Receipt,
+    entry: TrustEntry,
+    introductions: Sequence[Introduction],
+    pending: bytes | None,
+    answer: Answer | None,
+) -> Proved:
+    """Steps 2 to 8 of 10.2, for a receipt in its form."""
+    index = receipt.index
+    head = verify_head(receipt.note, entry, introductions)
+    if head.origin != receipt.origin:
+        raise LogRefused(ORIGIN, head.size)
+    if index >= head.size:
+        raise LogRefused(INCLUSION, index)
+    leaf = _event_at(receipt.entry, entry.kind, index)
+    kept = None if pending is None else read_pending(pending)
+    if kept is not None and (leaf.subject, leaf.event_hash) != (kept.subject, kept.event_hash):
+        raise LogRefused(EVENT_HASH, index)
+    payload = None
+    if receipt.payload is not None:
+        _check_event(leaf, receipt.payload, index)
+        payload = parsed(receipt.payload.encode())
+        if stream_key(entry.kind, payload, leaf.subject) != leaf.org:
+            raise LogRefused(EVENT_HASH, index)
+    if answer is not None:
+        salts = (answer.salt, receipt.salt, None if kept is None else kept.salt)
+        _check_answer(answer, salts, leaf, payload, index)
+    verify_inclusion(index, head.size, leaf_hash(receipt.entry), receipt.proof, head.root)
+    return Proved(index, head, receipt.note, leaf, payload)
+
+
+def verify_receipt(
+    data: bytes,
+    entry: TrustEntry,
+    introductions: Sequence[Introduction] = (),
+    *,
+    pending: bytes | None = None,
+    answer: Answer | None = None,
+) -> Proved:
+    """A receipt, steps 1 to 8 of 10.2, with the pending receipt and the answer where a caller
+    has them. Step 9 is the client's: `client_head` with the receipt's head."""
+    return _proved(read_receipt(data), entry, introductions, pending, answer)
+
+
+# -- a client's state (section 10.3) --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Client:
+    """What a client keeps of an origin: its trust entry; the last head it accepted and its note
+    (`K`); the introductions it accepted (`I`); each head it accepted that no export it checked
+    covers, as its size and the client's clock then (`U`); the evidence of a fork, as the two
+    sides' notes; and whether it reported a roll back since it kept a head of this size."""
+
+    entry: TrustEntry
+    note: str | None = None
+    head: Head | None = None
+    introductions: tuple[Introduction, ...] = ()
+    uncovered: tuple[tuple[int, int], ...] = ()
+    evidence: tuple[tuple[str, ...], ...] = ()
+    rolled_back: bool = False
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """A client's state after a step, and the code of what was wrong, with its place."""
+
+    client: Client
+    code: str | None = None
+    at: int | None = None
+
+
+def _with_keys(client: Client, log_keys: bytes) -> Outcome:
+    """The client with the introductions of a key document it checked, or `fork` where they and
+    its own are two histories."""
+    try:
+        served = checked_keys(log_keys, client.entry).introductions
+    except LogRefused as refused:
+        return Outcome(client, refused.code, refused.at)
+    ours = tuple([held.note for held in client.introductions])
+    theirs = tuple([held.note for held in served])
+    both = min(len(ours), len(theirs))
+    if ours[:both] != theirs[:both]:
+        return Outcome(replace(client, evidence=(ours, theirs)), FORK)
+    if len(theirs) > both:
+        client = replace(client, introductions=served)
+    return Outcome(client)
+
+
+def _prepared(client: Client, log_keys: bytes | None) -> Outcome:
+    """The client before a head: refused since a fork, or with the introductions served."""
+    if client.evidence:
+        return Outcome(client, FORK)
+    return Outcome(client) if log_keys is None else _with_keys(client, log_keys)
+
+
+def _apart(kept: Head, other: Head, proof: Sequence[bytes]) -> str | None:
+    """Why two heads of one origin are not one history, or `None` where they are."""
+    if kept.size == other.size:
+        return None if kept.root == other.root else FORK
+    first, second = sorted((kept, other), key=lambda head: head.size)
+    try:
+        verify_consistency(first.size, second.size, proof, first.root, second.root)
+    except LogRefused as refused:
+        return FORK if refused.code == CONSISTENCY else refused.code
+    return None
+
+
+def _compared(client: Client, note: str, head: Head, proof: Sequence[bytes]) -> Outcome:
+    """The client once a verified head is compared with the one it keeps: with both notes as
+    evidence where they are two histories."""
+    if client.head is None or client.note is None:
+        return Outcome(client)
+    code = _apart(client.head, head, proof)
+    if code == FORK:
+        client = replace(client, evidence=((client.note,), (note,)))
+    return Outcome(client) if code is None else Outcome(client, code, head.size)
+
+
+def _updated(
+    client: Client, note: str, head: Head, clock: int, proof: Sequence[bytes], newest: bool
+) -> Outcome:
+    """Steps 3 to 6 of 10.3, for a head verified and within the clock's bound."""
+    compared = _compared(client, note, head, proof)
+    if compared.code is not None:
+        return compared
+    kept = client.head
+    if kept is not None and head.size < kept.size:
+        if client.rolled_back or not newest:
+            return Outcome(client)
+        return Outcome(replace(client, rolled_back=True), ROLLED_BACK, head.size)
+    if kept is not None and head.size == kept.size:
+        later = head.time > kept.time
+        return Outcome(replace(client, note=note, head=head) if later else client)
+    if kept is not None and head.time < kept.time:
+        return Outcome(client, TIME, head.size)
+    waiting = (*client.uncovered, (head.size, clock))
+    return Outcome(
+        replace(client, note=note, head=head, uncovered=waiting, rolled_back=False),
+    )
+
+
+def client_head(
+    client: Client,
+    note: str,
+    clock: int,
+    *,
+    proof: Sequence[bytes] = (),
+    log_keys: bytes | None = None,
+    newest: bool = False,
+) -> Outcome:
+    """The client given a head: the engine's key document where it was fetched with it, the
+    consistency proof between it and the head kept, and whether the server offers it as its
+    newest."""
+    prepared = _prepared(client, log_keys)
+    if prepared.code is not None:
+        return prepared
+    client = prepared.client
+    try:
+        head = verify_head(note, client.entry, client.introductions)
+        check_clock(head, clock)
+    except LogRefused as refused:
+        return Outcome(client, refused.code, refused.at)
+    return _updated(client, note, head, clock, proof, newest)
+
+
+def client_export(
+    client: Client,
+    note: str,
+    log_keys: bytes,
+    clock: int,
+    *,
+    proof: Sequence[bytes] = (),
+    every: int = EXPORT_EVERY_MS,
+) -> Outcome:
+    """The client's export check, steps 7 to 10: the export's newest head and its key document,
+    from one snapshot, and the consistency proof between that head and the one kept. `every` is
+    `T`."""
+    prepared = _prepared(client, log_keys)
+    if prepared.code is not None:
+        return prepared
+    client = prepared.client
+    try:
+        head = verify_head(note, client.entry, client.introductions)
+        check_clock(head, clock)
+    except LogRefused as refused:
+        return Outcome(client, refused.code, refused.at)
+    compared = _compared(client, note, head, proof)
+    if compared.code is not None:
+        return compared
+    waiting = tuple([held for held in client.uncovered if held[0] > head.size])
+    client = replace(client, uncovered=waiting)
+    if waiting and clock - waiting[0][1] > every:
+        return Outcome(client, STALE_EXPORT, waiting[0][0])
+    return Outcome(client)
+
+
+# -- a whole log, from an export directory alone (section 10.4) -----------------------------------
+
+
+@dataclass(frozen=True)
+class LogReport:
+    """What a valid log holds: its leaves (the bridge and the key leaves among them), its heads,
+    and its organizations' streams, counted and never named."""
+
+    leaves: int
+    heads: int
+    streams: int
+
+
+def _exported(files: Mapping[str, bytes], path: str) -> bytes:
+    data = files.get(path)
+    if data is None:
+        raise LogRefused(MALFORMED)
+    return data
+
+
+def _exported_notes(data: bytes) -> list[str]:
+    """The notes of `heads.jsonl`, oldest first."""
+    lines = data.split(b"\n")
+    if lines.pop() != b"" or not lines:
+        raise LogRefused(MALFORMED)
+    return [_text(_object(parsed(line), _HEAD_MEMBERS, _NONE_MORE)["note"]) for line in lines]
+
+
+def _exported_heads(
+    notes: Sequence[str], entry: TrustEntry, introductions: Sequence[Introduction]
+) -> list[Head]:
+    """Step 2: each head verified, and none smaller, of another root or earlier than the one
+    before it."""
+    heads: list[Head] = []
+    for note in notes:
+        head = verify_head(note, entry, introductions)
+        before = heads[-1] if heads else head
+        if head.size < before.size:
+            raise LogRefused(ROLLED_BACK, head.size)
+        if head.size == before.size and head.root != before.root:
+            raise LogRefused(FORK, head.size)
+        if head.time < before.time:
+            raise LogRefused(TIME, head.size)
+        heads.append(head)
+    return heads
+
+
+def _leaf_tiles(files: Mapping[str, bytes], size: int) -> list[bytes]:
+    """The level-0 hashes of the tiles of a tree of `size`."""
+    hashes: list[bytes] = []
+    for number, width in tile_spans(size):
+        tile = files.get(tile_path(0, number, width))
+        if tile is None or len(tile) != width * HASH_BYTES:
+            raise LogRefused(TILES)
+        hashes.extend([tile[at : at + HASH_BYTES] for at in range(0, len(tile), HASH_BYTES)])
+    return hashes
+
+
+def _check_upper_tiles(files: Mapping[str, bytes], levels: Sequence[Sequence[bytes]]) -> None:
+    """Every tile above level 0 holds the hashes the level below gives."""
+    for height in range(TILE_HEIGHT, len(levels), TILE_HEIGHT):
+        nodes = levels[height]
+        for number, width in tile_spans(len(nodes)):
+            start = number * TILE_WIDTH
+            held = files.get(tile_path(height // TILE_HEIGHT, number, width))
+            if held != b"".join(nodes[start : start + width]):
+                raise LogRefused(TILES)
+
+
+def _exported_entries(files: Mapping[str, bytes], hashes: Sequence[bytes]) -> list[bytes]:
+    """Step 5: each leaf's entry, the one its level-0 hash is of."""
+    entries: list[bytes] = []
+    for number, width in tile_spans(len(hashes)):
+        start = number * TILE_WIDTH
+        bundle = files.get(entries_path(number, width))
+        if bundle is None:
+            raise LogRefused(TILES, start)
+        entries.extend(read_entries(bundle, start, hashes[start : start + width]))
+    return entries
+
+
+def _bridge_of(entry: bytes, trusted: TrustEntry) -> Bridge:
+    leaf: EventLeaf | Bridge | KeyLeaf | None
+    try:
+        leaf = decoded(entry, trusted.kind)
+    except LogRefused:
+        leaf = None
+    if not isinstance(leaf, Bridge) or leaf.origin != trusted.origin:
+        raise LogRefused(BRIDGE, 0)
+    return leaf
+
+
+def _ms_at(time: str, index: int) -> int:
+    try:
+        return ms(time)
+    except LogRefused:
+        raise LogRefused(TIME, index) from None
+
+
+def _walked(
+    entries: Sequence[bytes], trusted: TrustEntry, introductions: Sequence[Introduction]
+) -> tuple[list[int | None], int]:
+    """Step 6, the leaves in order: the time of the newest event leaf at or before each index
+    (`None` before the first), and the number of organizations' streams."""
+    notes = {introduction.start - 1: introduction.note for introduction in introductions}
+    chained = _bridge_of(entries[0], trusted).head_hash
+    previous: EventLeaf | None = None
+    newest: list[int | None] = [None]
+    streams: dict[str, int] = {}
+    for index, entry in enumerate(entries[1:], 1):
+        leaf = _leaf_at(entry, trusted.kind, index)
+        latest = newest[-1]
+        if isinstance(leaf, Bridge):
+            raise LogRefused(LEAF, index)
+        if isinstance(leaf, KeyLeaf):
+            if notes.pop(index, None) != leaf.introduction:
+                raise LogRefused(KEYS, index)
+            newest.append(latest)
+            continue
+        if leaf.prev_hash != chained:
+            raise LogRefused(CHAIN, index)
+        if previous is not None and leaf.seq <= previous.seq:
+            raise LogRefused(ORDER, index)
+        time = _ms_at(leaf.time, index)
+        if latest is not None and time < latest:
+            raise LogRefused(TIME, index)
+        if leaf.org_prev != streams.get(leaf.org, 0):
+            raise LogRefused(ORG_WALK, index)
+        chained, previous, streams[leaf.org] = leaf.event_hash, leaf, index
+        newest.append(time)
+    missing = [index for index in notes if index < len(entries)]
+    if missing:
+        raise LogRefused(KEYS, missing[0])
+    return newest, len(set(streams) - {""})
+
+
+def verify_log(files: Mapping[str, bytes], entry: TrustEntry) -> LogReport:
+    """A whole log, from the files of an export directory by their path in it and the log's root
+    trust entry."""
+    introductions = checked_keys(_exported(files, "log-keys.json"), entry).introductions
+    notes = _exported_notes(_exported(files, "heads.jsonl"))
+    heads = _exported_heads(notes, entry, introductions)
+    if _exported(files, "checkpoint") != notes[-1].encode():
+        raise LogRefused(MALFORMED)
+    last = heads[-1]
+    hashes = _leaf_tiles(files, last.size)
+    levels = tree_levels(hashes)
+    if root_at(levels, last.size) != last.root:
+        raise LogRefused(TILES)
+    _check_upper_tiles(files, levels)
+    for head in heads:
+        if root_at(levels, head.size) != head.root:
+            raise LogRefused(FORK, head.size)
+    newest, streams = _walked(_exported_entries(files, hashes), entry, introductions)
+    for head in heads:
+        covered = newest[head.size - 1]
+        if covered is not None and head.time < covered:
+            raise LogRefused(TIME, head.size)
+    return LogReport(last.size, len(heads), streams)
+
+
+# -- an organization's events, complete (section 10.5) --------------------------------------------
+
+
+@dataclass(frozen=True)
+class StreamLeaf:
+    """A leaf of an organization's stream as it is served: its index, its entry, its event's
+    payload, and its inclusion proof in the head served with it."""
+
+    index: int
+    entry: bytes
+    payload: str
+    proof: tuple[bytes, ...]
+
+
+def verify_stream(
+    note: str,
+    entry: TrustEntry,
+    org: str,
+    served: Sequence[StreamLeaf],
+    *,
+    asked: int | None = None,
+    introductions: Sequence[Introduction] = (),
+) -> int:
+    """The number of leaves served of an organization's stream (on a registry's log, of a
+    namespace's), where none between the first and the last is missing. `asked` is the index of
+    the first leaf asked for, where the stream was not asked for from its start."""
+    head = verify_head(note, entry, introductions)
+    for held in served:
+        hashed = leaf_hash(held.entry)
+        verify_inclusion(held.index, head.size, hashed, held.proof, head.root)
+    leaves = [_event_at(held.entry, entry.kind, held.index) for held in served]
+    for held, leaf in zip(served, leaves, strict=True):
+        _check_event(leaf, held.payload, held.index)
+    for held, leaf in zip(served, leaves, strict=True):
+        key = stream_key(entry.kind, parsed(held.payload.encode()), leaf.subject)
+        if leaf.org != org or key != org:
+            raise LogRefused(ORG_WALK, held.index)
+    for before, held, leaf in zip(served, served[1:], leaves[1:], strict=False):
+        if leaf.org_prev != before.index:
+            raise LogRefused(ORG_WALK, held.index)
+    if served:
+        _check_start(served[0].index, leaves[0].org_prev, asked)
+    elif asked is not None:
+        raise LogRefused(ORG_WALK)
+    return len(served)
+
+
+def _check_start(first: int, org_prev: int, asked: int | None) -> None:
+    """The stream served starts at its own first leaf or at the first one asked for."""
+    if first == asked:
+        return
+    if org_prev != 0 or (asked is not None and first < asked):
+        raise LogRefused(ORG_WALK, first)
+
+
+# -- a registry pull (section 10.6) ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Recall:
+    """A recalled version, and the leaf and the event that recalled it."""
+
+    version: str
+    index: int
+    event_hash: str
+
+
+@dataclass(frozen=True)
+class RecallList:
+    """A `mendari.registry-recalls/1` document in its form."""
+
+    origin: str
+    size: int
+    recalls: tuple[Recall, ...]
+
+
+@dataclass(frozen=True)
+class Pull:
+    """What a client fetched to pull `version` (`<namespace>/<name>@<version>`): the newest head
+    and the consistency proof between it and the one kept, the recalled list and the published
+    event's receipt for that head, the archive's bytes and the agent digest computed from them,
+    and the log's key document where it was fetched."""
+
+    version: str
+    note: str
+    proof: tuple[bytes, ...]
+    recalls: bytes
+    receipt: bytes
+    archive: bytes
+    digest: str
+    log_keys: bytes | None = None
+
+
+def _read_recall(value: Any) -> Recall:
+    held = _object(value, _RECALL_MEMBERS, _NONE_MORE)
+    version = _text(held["version"])
+    if _VERSION.match(version) is None:
+        raise LogRefused(MALFORMED)
+    return Recall(version, _count(held["index"], 0), _hex_hash(held["event_hash"]))
+
+
+def read_recalls(data: bytes) -> RecallList:
+    """A recalled list in its form, each version once."""
+    if len(data) > MAX_RECALLS_BYTES:
+        raise LogRefused(TOO_LARGE)
+    document = _object(parsed(data), _RECALLS_MEMBERS, _NONE_MORE)
+    if document["format"] != RECALLS_FORMAT:
+        raise LogRefused(MALFORMED)
+    recalls = tuple([_read_recall(held) for held in _list(document["recalls"])])
+    if len({recall.version for recall in recalls}) != len(recalls):
+        raise LogRefused(MALFORMED)
+    return RecallList(_text(document["origin"]), _count(document["size"], 1), recalls)
+
+
+def recalls_hash(recalls: Sequence[Recall]) -> bytes:
+    """What a registry's head says of its recalled versions, listed in the order given."""
+    lines = [_framed(f"{held.version} {held.event_hash}".encode()) for held in recalls]
+    counted = _framed(RECALLS_LABEL.encode()) + len(lines).to_bytes(4)
+    return hashlib.sha256(counted + b"".join(lines)).digest()
+
+
+def _check_not_recalled(pull: Pull, head: Head) -> None:
+    """Step 4: the list is the one the head commits to, and the version is not in it."""
+    listed = read_recalls(pull.recalls)
+    if (listed.origin, listed.size) != (head.origin, head.size):
+        raise LogRefused(RECALLS, head.size)
+    if recalls_hash(listed.recalls) != head.recalls:
+        raise LogRefused(RECALLS, head.size)
+    if pull.version in {recall.version for recall in listed.recalls}:
+        raise LogRefused(RECALLED)
+
+
+def _check_published(client: Client, pull: Pull) -> None:
+    """Steps 5 and 6: the version's published event, in this head, names the archive."""
+    receipt = read_receipt(pull.receipt)
+    if receipt.payload is None:
+        raise LogRefused(MALFORMED)
+    if receipt.note != pull.note:
+        raise LogRefused(INCLUSION, receipt.index)
+    proved = _proved(receipt, client.entry, client.introductions, None, None)
+    agent, _, version = pull.version.rpartition("@")
+    named = {
+        "agent": agent,
+        "version": version,
+        "archive_sha256": hashlib.sha256(pull.archive).hexdigest(),
+        "digest": pull.digest,
+    }
+    held = proved.payload or {}
+    if (proved.leaf.kind, proved.leaf.subject) != (AGENT_PUBLISHED, pull.version):
+        raise LogRefused(ARTIFACT, proved.index)
+    if {name: held.get(name) for name in named} != named:
+        raise LogRefused(ARTIFACT, proved.index)
+
+
+def verify_pull(
+    client: Client, pull: Pull, clock: int, *, max_age: int = MAX_HEAD_AGE_MS
+) -> Outcome:
+    """The client after a pull, and the code of why the version is refused. A registry whose
+    newest head is smaller than the one kept is refused every time (`rolled_back`): its list
+    could leave out a recall the client's head covers."""
+    prepared = _prepared(client, pull.log_keys)
+    if prepared.code is not None:
+        return prepared
+    client = prepared.client
+    try:
+        head = verify_head(pull.note, client.entry, client.introductions)
+        check_clock(head, clock)
+        if clock - head.time > max_age:
+            raise LogRefused(STALE, head.size)
+        updated = _updated(client, pull.note, head, clock, pull.proof, True)
+        client = updated.client
+        if updated.code is not None:
+            return updated
+        if client.head is not None and head.size < client.head.size:
+            raise LogRefused(ROLLED_BACK, head.size)
+        _check_not_recalled(pull, head)
+        _check_published(client, pull)
+    except LogRefused as refused:
+        return Outcome(client, refused.code, refused.at)
+    return Outcome(client)
