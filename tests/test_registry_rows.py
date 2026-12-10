@@ -43,8 +43,9 @@ from mendari.core import clock
 from mendari.core.agent import Agent, load_agent
 from mendari.core.decision import Decision
 from mendari.errors import HubError
+from mendari.evals import harness
 from mendari.evals.harness import Evaluation, evaluation, resolve_dataset
-from mendari.hub import archive, evaluations, site_signing, yank
+from mendari.hub import archive, evaluations, registry, site_signing, yank
 from mendari.hub.registry import RegistryStore
 from mendari.hub.site_signing import Site, init_site
 from tests.conftest import ROOT, TRIAGE_DIR, shared_benchmark
@@ -55,6 +56,10 @@ DEMO_DIR = ROOT / "agents" / "portal-message-agent"
 START = datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
 # The registry's own signing key: fixed bytes, so its counter-signatures are the same at each run.
 REGISTRY_SEED = bytes(range(64, 96))
+# The version of the tree that wrote the reference: an evaluation signs the engine's, so its id
+# and its signature follow it. Fixed, so that a release changes no row and the reference stays
+# what that tree wrote.
+REFERENCE_VERSION = "0.4.1"
 
 
 class Clock:
@@ -80,7 +85,10 @@ def pem(n: int) -> str:
 def fixed_draws(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     """Every draw fixed and the clock still: ids, nonces and secrets from counters, a site's key
     and commitment secret from them too, the chain stamped from the clock; the registry signs
-    with a fixed key and runs no regression check in a child process."""
+    with a fixed key and runs no regression check in a child process; the engine's version is
+    the reference's."""
+    for module in (harness, evaluations, registry):
+        monkeypatch.setattr(module, "__version__", REFERENCE_VERSION)
     counter = itertools.count(1)
     keys = itertools.count(200)
     monkeypatch.setattr(secrets, "token_hex", lambda n=32: f"{next(counter):0{2 * n}x}")
