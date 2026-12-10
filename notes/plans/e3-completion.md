@@ -1888,7 +1888,21 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
     2.9 to 6.5, half keyed): served **main (4ab719e4) 127.4, 126.5, 126.5/s; 0.4.1 90.3, 91.0,
     91.8; 3646db54 158.4, 158.8, 158.8**; the lock's share (median) 0.70, 0.38 and 0.49. Not
     noise: 0.4.2 serves 40% more than 0.4.1 and 20% less than the code before E3 with the
-    database 0 ms away. Why is the next thing to find.
+    database 0 ms away.
+  - *Why* (2026-12-09, 30 s a run, each tree in turn, load 5 to 10): **not E3's writes, the
+    keys.** `3646db54` reads no `Idempotency-Key` on a decision (ADR-0037 came in 0.4.0), so the
+    half-keyed mix gives it less to do. **Unkeyed, the two serve alike**: 0.4.2 150.6 and 159.3/s,
+    3646db54 149.7 and 159.8, and 0.4.2's p50 is lower (168 to 179 ms against 225 to 243). A first
+    pair is left out (34.6 and 145.4/s: the machine's load rose to 22 in it). Compare trees from
+    before and after 0.4.0 unkeyed only.
+  - *What a key costs*: every decision keyed, 0.4.2 serves 104 to 106/s against 152 to 159
+    unkeyed (three runs each), the server at 1.5 cores in both: some 4.5 ms more CPU a served
+    decision. Tried on it, three runs each: no look-up before the slot 109 to 113/s; the
+    reservation's commit not waited for on disk 102 to 103; six counters' connections for two 99
+    to 104. So neither the disk nor the pool, and the look-up is what makes a resend safe.
+    `_pg_sql` read each statement a character at a time in Python; as one expression, **keyed
+    110.6, 106.6, 114.6/s against 104.5, 101.2, 106.8, unkeyed 156.8, 152.2, 160.6 against 148.9,
+    153.5, 154.1**. The rest of a key's cost is its statements' and its middleware's own work.
   - *The refusal's bound* (0.4.2): the job failed on main's first run (4ab719e4), one refusal of
     some 11,000 at 108 ms on a shared runner, on the code whose PR run had none. At most one
     refusal in 1,000 may now take more than 100 ms, none more than 250; 3646db54 (35 to 58 of

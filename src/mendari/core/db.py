@@ -3383,48 +3383,24 @@ class SqliteBackend(Backend):
             self._pool = None
 
 
+# What `_pg_sql` reads of a statement: a quoted string, a comment (`--` to the line's end, `/*` to
+# `*/`), each to the statement's end where nothing closes it, a `?` and a `%`. Nothing else of it
+# is looked at, so a statement is read by the expression's engine and never a character at a time
+# in Python: every statement passes here, the chain's write under its lock among them.
+_PG_MARKS = re.compile(r"'[^']*(?:''[^']*)*'?|--[^\n]*\n?|/\*.*?(?:\*/|\Z)|\?|%", re.DOTALL)
+
+
 def _pg_sql(sql: str, has_params: bool) -> str:
     """Translate SQLite `?` bind placeholders to psycopg `%s`, ignoring `?` inside single-quoted
     string literals and SQL comments, and escaping literal `%` when parameters are supplied."""
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch == "'":
-            j = i + 1
-            while j < n:
-                if sql[j] == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
-            segment = sql[i:j]
-            out.append(segment.replace("%", "%%") if has_params else segment)
-            i = j
-        elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            j = sql.find("\n", i + 2)
-            j = n if j == -1 else j + 1
-            segment = sql[i:j]
-            out.append(segment.replace("%", "%%") if has_params else segment)
-            i = j
-        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            j = sql.find("*/", i + 2)
-            j = n if j == -1 else j + 2
-            segment = sql[i:j]
-            out.append(segment.replace("%", "%%") if has_params else segment)
-            i = j
-        elif ch == "?":
-            out.append("%s")
-            i += 1
-        elif ch == "%" and has_params:
-            out.append("%%")
-            i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+
+    def translated(found: re.Match[str]) -> str:
+        text = found[0]
+        if text == "?":
+            return "%s"
+        return text.replace("%", "%%") if has_params else text
+
+    return _PG_MARKS.sub(translated, sql)
 
 
 class PostgresSession(Session):
