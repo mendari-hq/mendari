@@ -8,7 +8,8 @@ model.
 its own store handle and its own built decisions, as two processes of a deployment have), and
 several *workers*, each doing a few *operations* on its instance: a decision (alone, or after
 earlier ones), an action asked for afterwards, a hold set or lifted, a review (a right one, a
-wrong one, one of a decision that awaits none), an outcome, a rating, a wait. What each does
+wrong one, one of a decision that awaits none), an outcome, a rating, a wait, a turn of the log's
+integrator (ADR-0039). What each does
 next is drawn from the seed, from what the run has made so far.
 
 **How it is one run.** The workers are threads of a baton scheduler (`tests/sim/scheduler.py`):
@@ -33,7 +34,10 @@ hold; what the engine then answers is held to it. An operation the engine refuse
 the model's refusal. At the end of a run: the chain verifies, no stop was passed
 (`check_stop_order`, the product's), every decision is in the store as the model has it (the
 state machine's own comparison, `Steps.check`), and the store holds the decisions and the
-holds the model holds, no more and no fewer.
+holds the model holds, no more and no fewer. Last, the log: an integrator that begins there takes
+what is left, each committed event is then exactly one leaf, in the chain's order, and the
+specification's own verifier takes the whole log. So any plan's chain is a log's, and in the plan
+`log` integrators race and crash beside the decisions.
 
 **What a decision may read late.** Version 0.3.0 reads the holds, and the state of the
 decisions a new one follows, before it takes the chain's lock. So a decision is held to the
@@ -100,8 +104,10 @@ from mendari.core import db as db_module
 from mendari.core.audit import HOLD_TRIES_S
 from mendari.core.audit._order import check_stop_order
 from mendari.core.db import PostgresBackend, retried
+from mendari.core.log.integrator import Integrator
 from mendari.core.phi import PhiPolicy
 from mendari.errors import ReviewError, StoreBusy, WorkflowRunConflict
+from mendari.log_format import EventLeaf, LogRefused
 from mendari.server.serving import HOLD_SECONDS, Serving, start_serving
 from tests.conftest import message, postgres_target
 from tests.sim.reference_model import (
@@ -128,6 +134,7 @@ from tests.sim.review_machine import (
     Steps,
 )
 from tests.sim.scheduler import Scheduler, Stuck, Worker
+from tests.support import log_tables
 
 # The fail points a worker hands the baton back at. A statement's `after` adds nothing its next
 # `before` (or the commit) does not, and the upstream points are not reached: no agent here
@@ -142,6 +149,9 @@ YIELDS = frozenset(
         "decision.authorize.after_hold_read",
         "decision.record.before",
         "decision.record.after",
+        "log.integrate.read",
+        "log.sign",
+        "log.integrate.write",
     }
 )
 # Where an operation may be told to crash.
@@ -152,6 +162,9 @@ CRASH_AT = (
     "decision.record.before",
     "decision.record.after",
 )
+# Where a turn of the integrator may be.
+LOG_CRASH_AT = ("log.integrate.read", "log.sign", "log.integrate.write")
+LOG_KEY = bytes(range(32))  # every instance's, as a deployment's
 # A hold's scope by name (`review_machine.SCOPES`): the last four cover the first version of
 # the agent in this organization, the first four cover nothing of it.
 COVERING = SCOPES[4:]
@@ -253,6 +266,16 @@ PLANS: dict[str, Plan] = {
         weights={"decide": 6, "hold": 3, "lift": 2},
         kinds={"refill": 1},
     ),
+    # Integrators on two instances, racing each other beside decisions, and dying where they are.
+    "log": Plan(
+        instances=2,
+        workers=4,
+        ops=8,
+        weights={"decide": 4, "ask": 2, "review": 2, "integrate": 6},
+        kinds=ALL_KINDS,
+        crash=150,
+        fail=40,
+    ),
 }
 # What an automated decision releases on its own word, and a hold stops: an action asked for
 # afterwards whose arguments are a menu.
@@ -290,8 +313,9 @@ class Finding:
     same, read from the chain), `model` (the store, or an answer, is not what the reference
     model says), `verify` (the chain does not verify), `kept` (the store holds more or less
     than was committed), `error` (an operation failed with an error nothing planted), `cut` (a
-    write told to meet a cut that the server did not commit in time, `Simulation.cut`) or
-    `stuck`."""
+    write told to meet a cut that the server did not commit in time, `Simulation.cut`), `log`
+    (an integrator refused the log or its events, an event is not exactly one leaf, or the log does
+    not verify) or `stuck`."""
 
     kind: str
     what: str
@@ -386,6 +410,7 @@ class Instance:
         self.store: AuditStore
         self.agents: list[Decision]
         self.serving: Serving | None = None
+        self.integrators: dict[str, Integrator] = {}  # a worker's own: a turn is one thread's
         self.open()
 
     def open(self) -> None:
@@ -397,6 +422,7 @@ class Instance:
             with suppress(Exception):
                 self.store.close()
         self.store = AuditStore(simulation.target)
+        self.integrators = {}
         simulation.stores.append(self.store)
         if not simulation.plan.served:
             self.agents = [
@@ -830,7 +856,7 @@ class Simulation:
         for how, rate in rates:
             if op.told is None and kind != "wait" and draw.randrange(1000) < rate:
                 if how == "crash":
-                    point = draw.choice(CRASH_AT)
+                    point = draw.choice(LOG_CRASH_AT if kind == "integrate" else CRASH_AT)
                 else:
                     point = "db.commit.sent" if how == "cut" else "db.commit.before"
                 nth = draw.randint(1, 6) if point == "db.statement.before" else 1
@@ -1315,6 +1341,23 @@ class Simulation:
 
         return f"rate {rating} {ident}", run, on_commit, on_answer, {}
 
+    def op_integrate(self, hand: Hand) -> Any:
+        def run(instance: Instance) -> Any:
+            integrator = instance.integrators.setdefault(
+                hand.name, Integrator(instance.store, LOG_KEY)
+            )
+            return integrator.turn()
+
+        def on_answer(op: Op) -> None:
+            if op.error is not None:
+                self.failed(op)
+            elif op.answer.alert is not None:
+                self.found("log", f"#{op.n} said {op.answer.alert}: {op.answer.why}")
+            else:
+                op.result = f"{op.answer.leaves} leaves" if op.answer.ran else "gave way"
+
+        return "a turn of the integrator", run, None, on_answer, {}
+
     def op_wait(self, hand: Hand) -> Any:
         seconds = self.planner.choice((0.2, 1.5, 6.0))  # the last: longer than a hold is kept
 
@@ -1401,6 +1444,8 @@ class Simulation:
                         f"the model {want.outcome}, {want.status}, actions "
                         f"{[(a.name, a.disposition, a.reason) for a in want.actions]}",
                     )
+            if verified["ok"] is True:
+                self.judge_log(store, [event["seq"] for event in events])
         return Run(
             seed=self.seed,
             plan=self.plan,
@@ -1412,6 +1457,24 @@ class Simulation:
             findings=list(self.findings),
             ops=list(self.ops),
         )
+
+    def judge_log(self, store: AuditStore, seqs: list[int]) -> None:
+        """The log, once an integrator that begins here took what is left: each committed event is
+        exactly one leaf, in the chain's order, and the whole verifies."""
+        last = Integrator(store, LOG_KEY)
+        said = last.turn()
+        while said.more:
+            said = last.turn()
+        if said.alert is not None:
+            self.found("log", f"the last turn said {said.alert}: {said.why}")
+            return
+        made = [leaf.seq for leaf in log_tables.leaves(self.target) if isinstance(leaf, EventLeaf)]
+        if made != seqs:
+            self.found("log", f"the log holds the events {made}, the chain {seqs}")
+        try:
+            log_tables.verified(self.target, LOG_KEY)
+        except LogRefused as refused:
+            self.found("log", f"the log does not verify: {refused}")
 
 
 @contextmanager

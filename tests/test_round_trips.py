@@ -28,6 +28,9 @@ is tried once), so that what it used is written in a session of its own
 holds every one of its calls, priced. The refused record itself sends nothing in that scenario:
 its figures are the decision's other sessions and the usage's.
 
+`log.integrate` is no request: one turn of the log's integrator (ADR-0039) over a decision's
+events, as every turn with something to do is.
+
 A figure that rose fails with its name: a round trip was added. A figure that fell fails too,
 and says what to write in the baseline, so that a gain is kept. A later change that means to
 lower a figure edits the baseline and nothing here. The counts are a warm server's: the least
@@ -71,6 +74,7 @@ from fastapi.testclient import TestClient
 from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.core.db import Insert
+from mendari.core.log.integrator import Integrator, Turn
 from mendari.errors import StoreBusy
 from mendari.providers.agent import AgentProvider
 from mendari.server.app import create_app
@@ -411,6 +415,9 @@ SCENARIOS = [
     Scenario("health", sign_in=True, phi="encrypt"),
 ]
 
+INTEGRATE = "log.integrate"
+NAMES = [*(scenario.name for scenario in SCENARIOS), INTEGRATE]
+
 # Linked decisions compared with the unlinked decision of the same shape (ADR-0030).
 COMPARED = {
     "decide-after/open/off/AUTO": "decide/open/off/AUTO",
@@ -716,8 +723,7 @@ def baseline() -> dict[str, Any]:
 
 def write_baseline(held: dict[str, Any]) -> None:
     """The file as it is kept: a scenario a line, in the order they run here."""
-    order = [scenario.name for scenario in SCENARIOS]
-    names = sorted(held["scenarios"], key=lambda name: order.index(name) if name in order else -1)
+    names = sorted(held["scenarios"], key=lambda name: NAMES.index(name) if name in NAMES else -1)
     lines = [f"    {json.dumps(name)}: {json.dumps(held['scenarios'][name])}" for name in names]
     head = {key: value for key, value in held.items() if key != "scenarios"}
     text = (
@@ -769,6 +775,36 @@ def test_a_request_costs_what_the_baseline_says(
         if scenario.outcome in PAID:  # every call the stub answered is in the ledger, priced
             with encrypted_store(target) as store:
                 assert ledger_counts(store.usage_ledger()) == (len(calls), len(calls))
+    hold_to_the_baseline(scenario.name, taken, request)
+
+
+def test_a_turn_of_the_integrator_costs_what_the_baseline_says(
+    target: str,
+    trips: RoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Four round trips: the pool's check of its connection, the opening with everything the turn
+    reads, the last leaf of each stream its events are in, and the write with its `COMMIT`. A turn
+    with nothing to do has no stream to ask for and no write."""
+    taken = []
+    with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
+        integrator = Integrator(store, bytes(range(32)))
+        for n in range(WARM + TAKEN):
+            server.decide(example(ROUTINE))
+            with trips.measure() as measured:
+                said = integrator.turn()
+            assert said.signed and said.leaves
+            if n >= WARM:
+                taken.append(measured)
+        with trips.measure() as idle:
+            assert integrator.turn() == Turn()
+    assert idle.round_trips <= min(measured.round_trips for measured in taken)
+    hold_to_the_baseline(INTEGRATE, taken, request)
+
+
+def hold_to_the_baseline(name: str, taken: list[Measured], request: pytest.FixtureRequest) -> None:
+    """The least of what was measured is what the baseline says, or is written to it (`UPDATE`)."""
     warm = min(taken, key=lambda measured: measured.round_trips)
     assert warm.outside == 0, "a round trip outside any session of the backend"
     now = figures(warm)
@@ -776,10 +812,10 @@ def test_a_request_costs_what_the_baseline_says(
         assert not os.environ.get("PYTEST_XDIST_WORKER"), "write the baseline with -n0"
         if "direct" in request.node.callspec.id:
             held = baseline()
-            held["scenarios"][scenario.name] = now
+            held["scenarios"][name] = now
             write_baseline(held)
         return
-    said = moved(scenario.name, baseline()["scenarios"].get(scenario.name), now)
+    said = moved(name, baseline()["scenarios"].get(name), now)
     sessions = "\n".join(f"    {line}" for line in warm.lines())
     each = [measured.round_trips for measured in taken]
     assert not said, "\n".join(
@@ -789,7 +825,7 @@ def test_a_request_costs_what_the_baseline_says(
 
 def test_the_baseline_names_the_scenarios_run_here_and_no_other() -> None:
     held = baseline()["scenarios"]
-    assert sorted(held) == sorted(scenario.name for scenario in SCENARIOS)
+    assert sorted(held) == sorted(NAMES)
     for name, kept in held.items():
         assert sorted(kept) == sorted(FIGURES), name
         assert all(type(value) is int and value >= 0 for value in kept.values()), name

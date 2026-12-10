@@ -1,6 +1,6 @@
 {
   "format": "mendari-sim-seeds/1",
-  "about": "The seeds the simulator's tests run (tests/test_simulator.py, tests/test_simulator_faults.py), each with its plan (tests/sim/simulator.py, PLANS). A seed is a whole run: the same seed interleaves the same workers at the same places and writes the same chain, on SQLite and on Postgres. `replay`: runs held to be the same each time. `hold_faults`: for each of the four hold faults of 0.3.0 (ADR-0031), a run that makes its race; wave E4's phase 1 closed them (ADR-0037), so each seed must make its race and find nothing. `planted`: for each planted fault (tests/sim/planted.py), a run that finds nothing in unchanged code and finds the fault once it is planted.",
+  "about": "The seeds the simulator's tests run (tests/test_simulator.py, tests/test_simulator_faults.py), each with its plan (tests/sim/simulator.py, PLANS). A seed is a whole run: the same seed interleaves the same workers at the same places and writes the same chain, on SQLite and on Postgres. `replay`: runs held to be the same each time. `hold_faults`: for each of the four hold faults of 0.3.0 (ADR-0031), a run that makes its race; wave E4's phase 1 closed them (ADR-0037), so each seed must make its race and find nothing. `planted`: for each planted fault (tests/sim/planted.py), a run that finds nothing in unchanged code and finds the fault once it is planted. `log`: runs in which the log's integrators (ADR-0039) race and die at their fail points, each the same each time on one database.",
   "replay": [
     {"plan": "mixed", "seed": 9},
     {"plan": "mixed", "seed": 11},
@@ -20,5 +20,9 @@
     "PF-5": {"plan": "reviews", "seed": 6},
     "PF-6": {"plan": "failing", "seed": 0},
     "PF-9": {"plan": "decide beside holds", "seed": 0}
-  }
+  },
+  "log": [
+    {"plan": "log", "seed": 4},
+    {"plan": "log", "seed": 5}
+  ]
 }
