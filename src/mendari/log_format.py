@@ -1400,8 +1400,8 @@ def verify_receipt(
     pending: bytes | None = None,
     answer: Answer | None = None,
 ) -> Proved:
-    """A receipt, steps 1 to 8 of 10.2, with the pending receipt and the answer where a caller
-    has them. Step 9 is the client's: `client_head` with the receipt's head."""
+    """A receipt alone, steps 1 to 8 of 10.2, with the pending receipt and the answer where a
+    caller has them. Who keeps a state for the origin gives it to `client_receipt` instead."""
     return _proved(read_receipt(data), entry, introductions, pending, answer)
 
 
@@ -1410,12 +1410,14 @@ def verify_receipt(
 
 @dataclass(frozen=True)
 class ForkEvidence:
-    """What shows two histories of one origin, the client's own side first: two heads' notes and,
-    where their sizes differ, the consistency proof that shows the fork; or the notes of two lists
-    of introductions past the client's trust entry."""
+    """What shows two histories of one origin, the client's own side first: two heads' notes,
+    where their sizes differ the consistency proof that shows the fork, and the notes of the
+    introductions the client held then, by which and its trust entry anyone verifies the two
+    heads; or the notes of two lists of introductions past the client's trust entry."""
 
     heads: tuple[str, ...] = ()
     proof: tuple[bytes, ...] = ()
+    held: tuple[str, ...] = ()
     lists: tuple[tuple[str, ...], ...] = ()
 
 
@@ -1496,12 +1498,18 @@ def _compared(client: Client, note: str, head: Head, proof: Sequence[bytes]) -> 
         return None
     if code == FORK:
         between = () if kept.size == head.size else tuple(proof)
-        client = replace(client, evidence=ForkEvidence((client.note, note), between))
+        held = tuple([introduction.note for introduction in client.introductions])
+        client = replace(client, evidence=ForkEvidence((client.note, note), between, held))
     return Outcome(client, code, head.size)
 
 
 def _updated(
-    client: Client, note: str, head: Head, clock: int, proof: Sequence[bytes], newest: bool
+    client: Client,
+    note: str,
+    head: Head,
+    clock: int,
+    proof: Sequence[bytes],
+    newest: bool = False,
 ) -> Outcome:
     """Steps 3 to 6 of 10.3, for a head verified and within the clock's bound."""
     apart = _compared(client, note, head, proof)
@@ -1545,6 +1553,34 @@ def client_head(
     except LogRefused as refused:
         return Outcome(client, refused.code, refused.at)
     return _updated(client, note, head, clock, proof, newest)
+
+
+def client_receipt(
+    client: Client,
+    data: bytes,
+    clock: int,
+    *,
+    proof: Sequence[bytes] = (),
+    log_keys: bytes | None = None,
+    pending: bytes | None = None,
+    answer: Answer | None = None,
+) -> tuple[Outcome, Proved | None]:
+    """The client given a receipt, and what the receipt proves where there is no code: refused
+    since a fork, or with the introductions served, then 10.2 whole. The head of a receipt refused
+    in steps 1 to 8 is not kept, and one a receipt holds is never offered as the newest."""
+    prepared = _prepared(client, log_keys)
+    if prepared.code is not None:
+        return prepared, None
+    client = prepared.client
+    try:
+        proved = verify_receipt(
+            data, client.entry, client.introductions, pending=pending, answer=answer
+        )
+        check_clock(proved.head, clock)
+    except LogRefused as refused:
+        return Outcome(client, refused.code, refused.at), None
+    updated = _updated(client, proved.note, proved.head, clock, proof)
+    return updated, proved if updated.code is None else None
 
 
 def client_export(
@@ -1700,13 +1736,14 @@ def _walked(
     entries: Sequence[bytes], trusted: TrustEntry, introductions: Sequence[Introduction]
 ) -> tuple[list[int | None], list[Recall], int]:
     """Step 6, the leaves in order, the first event against the bridge: the time of the newest
-    event leaf at or before each index (`None` before the first), the recalls, and the number of
-    organizations' streams."""
+    event leaf at or before each index (`None` before the first), a registry's recalls, and the
+    number of organizations' streams. A registry recalls a version in its form, and once: a
+    recalled list that said otherwise would be refused by every client (10.6)."""
     notes = {introduction.start - 1: introduction.note for introduction in introductions}
     bridge, latest = _bridge_of(entries[0], trusted)
     chained, seq = bridge.head_hash, bridge.seq
     newest: list[int | None] = [None]
-    recalled: list[Recall] = []
+    recalled: dict[str, Recall] = {}
     streams: dict[str, int] = {}
     for index, entry in enumerate(entries[1:], 1):
         leaf = _leaf_at(entry, trusted.kind, index)
@@ -1726,14 +1763,16 @@ def _walked(
             raise LogRefused(TIME, index)
         if leaf.org_prev != streams.get(leaf.org, 0):
             raise LogRefused(ORG_WALK, index)
-        if leaf.kind == AGENT_YANKED:
-            recalled.append(Recall(leaf.subject, index, leaf.event_hash))
+        if (trusted.kind, leaf.kind) == (REGISTRY_LOG, AGENT_YANKED):
+            if _VERSION.match(leaf.subject) is None or leaf.subject in recalled:
+                raise LogRefused(LEAF, index)
+            recalled[leaf.subject] = Recall(leaf.subject, index, leaf.event_hash)
         chained, seq, latest, streams[leaf.org] = leaf.event_hash, leaf.seq, time, index
         newest.append(time)
     missing = [index for index in notes if index < len(entries)]
     if missing:
         raise LogRefused(KEYS, missing[0])
-    return newest, recalled, len(set(streams) - {""})
+    return newest, list(recalled.values()), len(set(streams) - {""})
 
 
 def _check_heads(
@@ -1810,8 +1849,9 @@ def verify_stream(
     for held, leaf in leaves:
         _check_event(leaf, held.payload, held.index)
     for held, leaf in leaves:
-        key = stream_key(entry.kind, parsed(held.payload.encode()), leaf.subject)
-        if leaf.org != org or key != org:
+        if leaf.org != org:
+            raise LogRefused(ORG_WALK, held.index)
+        if stream_key(entry.kind, parsed(held.payload.encode()), leaf.subject) != org:
             raise LogRefused(ORG_WALK, held.index)
     before = None
     for held, leaf in leaves:

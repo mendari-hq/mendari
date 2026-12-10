@@ -5,7 +5,10 @@ Cases for any implementation of [`docs/spec/log.md`](../../../docs/spec/log.md) 
 apart), the same bytes each time; `--check` fails on any difference. The keys are made from fixed
 seeds and sign nothing but these files. Everything here is synthetic.
 
-A file is `{"format": "mendari.log-vectors/1", "file": "<name>", "cases": [...]}`. A case has a
+A file but `tree-sumdb.json` (below) is
+`{"format": "mendari.log-vectors/1", "file": "<name>", "cases": [...]}`; `tree`, `inclusion` and
+`consistency` also have a member `leaf_hash_rule`, a sentence for a reader that says how their leaf
+hashes are made. A case has a
 `name`, an `input`, and an `output` that MUST be given exactly, or an `error` (a code of the
 specification's section 11), with `at`, its place (an index or a size, by the same section): a case
 with no `at` MUST fail at no place. `from` names the valid case a negative one changes. "(two codes)"
@@ -31,7 +34,7 @@ its `keys` says nothing, and an `output` writes Ed25519's first.
 | `keys` (7.4, 7.5) | `entry`, `log_keys` (the document, or `null` for none; with `log_keys_bytes` in some) and `size`; or with `note` in place of `size`; or `acceptance_key` (a public key's 32 bytes) and `root_introduction` | `entry`: the one in force at `size`; or the head; or `entry`: the root the introduction gives |
 | `answer` (9.3) | `route`, `body` (the answer's bytes), `salt` (base64url); with `answer_sha256`, the one to compare with (`answer` where it differs) | `answer_sha256` |
 | `receipt` (10.2, steps 1 to 8) | `entry`, `receipt`; with `pending`, the one kept; with `answer`: `route`, `body`, and `salt` where the caller supplied it | `index`, `size` (the head's), `subject`, `kind`, `event_hash` |
-| `client` (10.3) | `entry` and `steps`, from an empty state with `T` 3,600,000 ms. A step: `source` (`engine`, steps 1 to 6, or `export`, steps 7 to 10), `note`, `clock`, `proof` (what the server gave as the proof between its head and the kept one, the smaller first), `log_keys` where served, and for the engine `newest` (the head is the newest the server offers) | `after`: a state after each step (below) |
+| `client` (10.3) | `entry` and `steps`, from an empty state with `T` 3,600,000 ms. A step: `source` (`engine`, steps 1 to 6; `export`, steps 7 to 10; or `receipt`, "A receipt"), `note` (of a `receipt` step, `receipt` in its place, with `pending` and `answer` as `receipt`'s input has them), `clock`, `proof` (what the server gave as the proof between its head and the kept one, the smaller first), `log_keys` where served, and for the engine `newest` (the head is the newest the server offers) | `after`: a state after each step (below) |
 | `stream` (10.5) | `entry`, `org`, `note`, `asked` (the index of the first leaf asked for, or `null`: from the start), `leaves` (`index`, `leaf`, `payload`, `proof`) | `leaves`: how many |
 | `registry` (10.6) | `entry`, `kept` (a head the client accepted before: `note`, `clock`; or `null`), `version` (`<namespace>/<name>@<version>`), `note`, `proof` (between it and the kept head), `recalls`, `receipt`, `archive`, `digest` (the agent digest), `clock`, `max_age` (ms); with `log_keys`, the key document served; with `recalls_bytes` in some | `K`: the head kept after the pull |
 | `pulls` (10.6) | `entry` and `steps`, the pulls of one client from an empty state: each as `registry`'s input, without `entry` and `kept` | `after`: a state after each pull (below) |
@@ -44,9 +47,21 @@ refused:
 - `U`: `[size, receipt time]` of each head no export covers yet;
 - `fork`: the evidence it holds, or `null`. Two heads are
   `{"notes": ["<the kept note>", "<the one served>"]}`, with `proof` (base64, as it was served) where
-  their sizes differ; two lists of introductions are `{"introductions": [["<note>", ...], ["<note>",
+  their sizes differ, and `held` (the notes of `I` after that step) where `I` is not empty; two
+  lists of introductions are `{"introductions": [["<note>", ...], ["<note>",
   ...]]}`, those the client held past its trust entry, then those served past it;
 - `code`, where the step gave one, and `at`, where that code has a place.
+
+`tree-sumdb.json` is what Go's `golang.org/x/mod/sumdb/tlog` gave for the same trees as `tree`'s
+(leaf `i` has the hash `H(0x00 || u64(i))`, its `leaf_hash_rule`). It has no `cases`, and every hash
+in it is hex:
+
+- `roots`: an object, the root of the tree of each size, the size as a string of digits. Compute
+  each (6.1): it MUST be the one given;
+- `inclusion`: a list of `{"size", "index", "path"}`. `path` is the inclusion proof of leaf `index`
+  in the tree of `size`: it MUST verify (6.3) with that leaf's hash and `roots[size]`;
+- `consistency`: a list of `{"first", "second", "path"}`. `path` is the consistency proof between
+  the trees of those two sizes: it MUST verify (6.4) with their two `roots`.
 
 `logs/<case>/` is an export directory (8.2) and `expect.json`, which is not part of the export:
 `{"entry", "valid": true, "leaves", "heads", "streams"}`, or `{"entry", "error", "at"}`, with no `at`

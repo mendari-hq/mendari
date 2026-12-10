@@ -333,6 +333,22 @@ def test_client(case: tuple[str, bytes | None, list[bytes]]) -> None:
     assert outcome.code is None or outcome.code in CODES
 
 
+@fuzz(
+    st.tuples(documents(RECEIPT), documents(KEYS) | st.none(), hashes),
+    examples=[(encoded(RECEIPT), None, []), (encoded(RECEIPT), encoded(KEYS), []), (b"x", b"", [])],
+)
+def test_client_receipt(case: tuple[bytes, bytes | None, list[bytes]]) -> None:
+    sent, log_keys, proof = case
+    client = log_format.Client(ENTRY)
+    for _ in range(2):
+        outcome, proved = log_format.client_receipt(
+            client, sent, CLOCK, proof=proof, log_keys=log_keys
+        )
+        assert outcome.code is None or outcome.code in CODES
+        assert (proved is None) == (outcome.code is not None)
+        client = outcome.client
+
+
 ARCHIVE = b"an archive"
 REGISTRY_HEAD = head(PUBLISHED, NO_RECALLS)
 NONE_RECALLED = encoded({**RECALLS, "recalls": []})

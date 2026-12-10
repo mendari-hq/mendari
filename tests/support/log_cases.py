@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import functools
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +162,8 @@ def answer(given: dict[str, Any]) -> Any:
     return {"answer_sha256": made}
 
 
-def receipt(given: dict[str, Any]) -> Any:
+def own_decision(given: dict[str, Any]) -> tuple[bytes | None, lf.Answer | None]:
+    """The pending receipt and the answer an input gives with a receipt."""
     pending, answered = given.get("pending"), given.get("answer")
     own = None
     if answered is not None:
@@ -172,12 +173,13 @@ def receipt(given: dict[str, Any]) -> Any:
             unb64(answered["body"]),
             None if salt is None else lf.read_salt(salt),
         )
-    proved = lf.verify_receipt(
-        given["receipt"].encode(),
-        entry_of(given["entry"]),
-        pending=None if pending is None else pending.encode(),
-        answer=own,
-    )
+    return None if pending is None else pending.encode(), own
+
+
+def receipt(given: dict[str, Any]) -> Any:
+    pending, own = own_decision(given)
+    entry = entry_of(given["entry"])
+    proved = lf.verify_receipt(given["receipt"].encode(), entry, pending=pending, answer=own)
     return {
         "index": proved.index,
         "size": proved.head.size,
@@ -193,7 +195,53 @@ def evidence_shown(evidence: lf.ForkEvidence | None) -> dict[str, Any] | None:
     if evidence.lists:
         return {"introductions": [list(side) for side in evidence.lists]}
     shown: dict[str, Any] = {"notes": list(evidence.heads)}
-    return {**shown, "proof": [b64(p) for p in evidence.proof]} if evidence.proof else shown
+    if evidence.proof:
+        shown["proof"] = [b64(p) for p in evidence.proof]
+    if evidence.held:
+        shown["held"] = list(evidence.held)
+    return shown
+
+
+def evidence_of(shown: dict[str, Any]) -> lf.ForkEvidence:
+    """The evidence a state shows."""
+    if "introductions" in shown:
+        return lf.ForkEvidence(lists=tuple(tuple(side) for side in shown["introductions"]))
+    proof = tuple(unb64(p) for p in shown.get("proof", []))
+    return lf.ForkEvidence(tuple(shown["notes"]), proof, tuple(shown.get("held", [])))
+
+
+def _valid_from(entry: lf.TrustEntry, notes: Sequence[str]) -> list[lf.Introduction]:
+    introductions = [lf.read_introduction(held) for held in notes]
+    for introduction in introductions:
+        entry = lf.introduced(entry, introduction)
+    return introductions
+
+
+def _verified(note: str, entry: lf.TrustEntry, held: Sequence[lf.Introduction]) -> lf.Head | None:
+    try:
+        return lf.verify_head(note, entry, held)
+    except lf.LogRefused:
+        return None
+
+
+def shows_two_histories(evidence: lf.ForkEvidence, entry: lf.TrustEntry) -> bool:
+    """Whether evidence convinces someone who holds the trust entry and nothing of the client's
+    (§10.3, "Whoever holds the trust entry checks it so")."""
+    if evidence.lists:
+        ours, theirs = ([i.text for i in _valid_from(entry, side)] for side in evidence.lists)
+        both = min(len(ours), len(theirs))
+        return ours[:both] != theirs[:both]
+    held = _valid_from(entry, evidence.held)
+    own = [_verified(evidence.heads[0], entry, held[:n]) for n in range(len(held) + 1)]
+    kept = next((head for head in own if head is not None), None)
+    served = _verified(evidence.heads[1], entry, held)
+    if kept is None or served is None:
+        return False
+    if kept.size == served.size:
+        return (kept.root, kept.recalls) != (served.root, served.recalls)
+    first, second = sorted((kept, served), key=lambda head: head.size)
+    shown = lf._roots_shown(first.size, second.size, evidence.proof, first.root)
+    return len(shown) == 2 and shown[0] != first.root and shown[1] == second.root
 
 
 def state_shown(client: lf.Client) -> dict[str, Any]:
@@ -226,6 +274,19 @@ def after(client: lf.Client, step: dict[str, Any]) -> lf.Outcome:
             log_keys=log_keys,
             newest=step["newest"],
         )
+    if step["source"] == "receipt":
+        pending, own = own_decision(step)
+        outcome, proved = lf.client_receipt(
+            client,
+            step["receipt"].encode(),
+            step["clock"],
+            proof=proof,
+            log_keys=log_keys,
+            pending=pending,
+            answer=own,
+        )
+        assert (proved is None) == (outcome.code is not None)
+        return outcome
     assert step["source"] == "export" and log_keys is not None
     return lf.client_export(client, step["note"], log_keys, step["clock"], proof=proof)
 

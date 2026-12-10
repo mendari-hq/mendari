@@ -20,7 +20,7 @@ HONEST = {
     "honest", "honest-271", "honest-bridge-empty", "honest-rotation", "honest-heartbeat",
     "honest-skew", "honest-rotation-pending", "honest-clock-jump", "honest-two-keys",
     "honest-held", "honest-registry", "honest-bridge-edge", "honest-recalls",
-    "honest-heads-line",
+    "honest-heads-line", "honest-published-digits", "honest-engine-yanked",
 }  # fmt: skip
 TAMPERED = {
     "rewrite", "rewrite-unsigned", "cut", "cut-earlier", "fork", "reorder", "reorder-fresh",
@@ -38,6 +38,9 @@ TAMPERED = {
     "first-seq", "first-time", "first-seq-after-key", "first-time-after-key",
     "recalls-left-out", "recalls-late", "recalls-early", "recalls-dropped-later",
     "recalls-of-none", "recalls-in-chain-order", "recalls-other-version", "recalls-other-event",
+    "org-skip-own", "org-skip-own-first", "org-skip-registry", "rotation-leaf-line-more",
+    "rotation-keys-line-more", "rotation-no-leaves", "heads-missing", "checkpoint-missing",
+    "bundle-length-past-end", "recall-other-digits", "recall-no-version", "recall-twice",
     # Two faults, of which the order of §10.4 names one.
     "keys-before-heads", "heads-parsed-first", "cut-wrong-key", "fork-earlier",
     "heads-before-checkpoint", "checkpoint-before-tiles", "tiles-before-fork",
@@ -45,6 +48,9 @@ TAMPERED = {
     "time-before-walk", "leaves-in-order", "keys-after-leaves", "keys-before-times",
     "leaves-before-times", "time-before-recalls", "recalls-before-next-time",
     "heads-line-long-cut", "heads-line-before-long", "heads-long-not-ended",
+    "keys-before-heads-missing", "heads-before-checkpoint-missing",
+    "checkpoint-missing-before-tiles", "walk-before-recall", "recall-before-next-walk",
+    "recall-before-times", "recall-before-recalls",
 }  # fmt: skip
 
 

@@ -9,6 +9,7 @@ one thing; and the trees, their proofs and their roots are those Go's `sumdb/tlo
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from typing import Any
@@ -96,6 +97,22 @@ def test_each_negative_case_names_the_valid_case_it_changes() -> None:
                 assert case["from"] in valid, (name, named)
             if "from" in case:
                 assert case["from"] in valid, (name, named)
+
+
+def test_the_evidence_of_every_fork_convinces_whoever_holds_the_trust_entry() -> None:
+    """Where the client had taken introductions, only with those kept beside the two heads."""
+    needed = 0
+    for name, case in CASES:
+        for step in steps_of(case):
+            if step["fork"] is None:
+                continue
+            entry = log_cases.entry_of(case["input"]["entry"])
+            evidence = log_cases.evidence_of(step["fork"])
+            assert log_cases.shows_two_histories(evidence, entry), (name, case["name"])
+            if evidence.held:
+                alone = dataclasses.replace(evidence, held=())
+                needed += not log_cases.shows_two_histories(alone, entry)
+    assert needed >= 6
 
 
 def test_the_proofs_made_are_the_proofs_of_the_vectors() -> None:

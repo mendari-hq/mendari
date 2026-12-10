@@ -804,7 +804,7 @@ DATACLASSES: dict[str, dict[str, Any]] = {
     },
     "mendari.log_format.ForkEvidence": {
         "frozen": True,
-        "fields": {"heads": (), "proof": (), "lists": ()},
+        "fields": {"heads": (), "proof": (), "held": (), "lists": ()},
     },
     "mendari.log_format.Client": {
         "frozen": True,
@@ -917,6 +917,13 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
         "answer": "None",
     },
     "mendari.log_format.client_head": {"proof": "()", "log_keys": "None", "newest": "False"},
+    "mendari.log_format._updated": {"newest": "False"},
+    "mendari.log_format.client_receipt": {
+        "proof": "()",
+        "log_keys": "None",
+        "pending": "None",
+        "answer": "None",
+    },
     "mendari.log_format.client_export": {"proof": "()", "every": "EXPORT_EVERY_MS"},
     "mendari.log_format.verify_stream": {"asked": "None", "introductions": "()"},
     "mendari.log_format.verify_pull": {"max_age": "MAX_HEAD_AGE_MS"},
@@ -1405,6 +1412,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "class ForkEvidence",
         "heads: tuple[str, ...] = ()",
         "proof: tuple[bytes, ...] = ()",
+        "held: tuple[str, ...] = ()",
         "lists: tuple[tuple[str, ...], ...] = ()",
     ],
     "mendari.log_format.Client": [

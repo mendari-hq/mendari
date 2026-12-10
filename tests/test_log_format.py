@@ -26,7 +26,7 @@ from mendari import notices
 from mendari.core import accounts
 from mendari.hub import registry
 from tests.conftest import ROOT
-from tests.support import log_points
+from tests.support import log_cases, log_points
 
 ORIGIN = "log.example/mendari/log"
 NOW = 1_800_000_000_000
@@ -1194,6 +1194,143 @@ def test_the_export_is_checked_against_the_interval_the_client_chose() -> None:
         given = {} if every is None else {"every": every}
         outcome = lf.client_export(client, behind, keys_of(), clock, proof=proof, **given)
         assert (outcome.code, outcome.at) == (code, None if code is None else 20)
+
+
+DECIDED = lf.encoded(
+    event(
+        subject="d-1",
+        org_prev=0,
+        prev_hash=ZERO,
+        event_hash=lf.event_hash(ZERO, "d-1", "decision.created", '{"org":"default"}', TIME),
+    )
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class History:
+    """What one signer says: a tree of 40 leaves with a decision at 1, and its introductions, each
+    with the key it makes."""
+
+    levels: list[list[bytes]]
+    introductions: tuple[tuple[int, str, Ed25519PrivateKey], ...]
+
+    def head(self, size: int, beat: int) -> str:
+        made = [OLD, *(key for start, _, key in self.introductions if start <= size)]
+        head = lf.Head(ORIGIN, size, lf.root_at(self.levels, size), NOW + size * 1000 + beat)
+        return lf.signed(lf.head_text(head), ORIGIN, [made[-1]])
+
+    def keys(self, listed: int) -> bytes:
+        return keys_of(*[note for _, note, _ in self.introductions[:listed]])
+
+    def receipt(self, size: int, beat: int) -> bytes:
+        proof = lf.inclusion_proof(self.levels, 1, size)
+        made = {
+            "format": "mendari.log-receipt/1",
+            "origin": ORIGIN,
+            "index": 1,
+            "leaf": base64.b64encode(DECIDED).decode(),
+            "proof": [base64.b64encode(held).decode() for held in proof],
+            "head": self.head(size, beat),
+            "event": {"payload": '{"org":"default"}'},
+        }
+        return json.dumps(made).encode()
+
+
+def history(parts: int, *turns: tuple[int, Ed25519PrivateKey]) -> History:
+    """The leaves are one history's up to `parts`, and this one's own from it."""
+    entries = [bytes([n, n >= parts]) for n in range(40)]
+    entries[1] = DECIDED
+    made, by = [], OLD
+    for start, key in turns:
+        made.append((start, introduction(key, start, by, key), key))
+        by = key
+    return History(lf.tree_levels([lf.leaf_hash(entry) for entry in entries]), tuple(made))
+
+
+ONE = history(40, (12, NEW), (26, OTHER))
+TWO = history(14, (12, NEW), (30, OTHER))
+SERVED = st.tuples(
+    st.sampled_from(["head", "receipt", "export"]),
+    st.integers(2, 40),
+    st.integers(0, 999),
+    st.integers(0, 2) | st.none(),
+    st.booleans(),
+)
+
+
+def given_to(client: lf.Client, told: History, step: Any) -> lf.Outcome:
+    """The client after a step one history serves it, with the larger head's own proof."""
+    source, size, beat, listed, newest = step
+    kept = size if client.head is None else client.head.size
+    first, second = sorted((size, kept))
+    proof = lf.consistency_proof(told.levels, first, second)
+    keys, clock = None if listed is None else told.keys(listed), NOW + 100_000
+    if source == "head":
+        note = told.head(size, beat)
+        return lf.client_head(client, note, clock, proof=proof, log_keys=keys, newest=newest)
+    if source == "export":
+        listing = told.keys(listed or 0)
+        return lf.client_export(client, told.head(size, beat), listing, clock, proof=proof)
+    sent = told.receipt(size, beat)
+    outcome, proved = lf.client_receipt(client, sent, clock, proof=proof, log_keys=keys)
+    assert (proved is None) == (outcome.code is not None)
+    return outcome
+
+
+@given(st.lists(SERVED, min_size=2, max_size=8))
+def test_one_history_never_makes_a_fork_however_it_is_served(steps: list[Any]) -> None:
+    """Heads, receipts and exports in any order, with lists of introductions that lag: an honest
+    signer is never shown as two."""
+    client = lf.Client(ENTRY)
+    for step in steps:
+        outcome = given_to(client, ONE, step)
+        allowed = {None, "missing_signature"} | ({"rolled_back"} if step[0] == "head" else set())
+        assert outcome.code in allowed
+        client = outcome.client
+        assert client.evidence is None
+
+
+@given(st.lists(st.tuples(st.booleans(), SERVED), min_size=2, max_size=8))
+def test_every_fork_s_evidence_convinces_whoever_holds_the_trust_entry(steps: list[Any]) -> None:
+    client = lf.Client(ENTRY)
+    for other, step in steps:
+        outcome = given_to(client, TWO if other else ONE, step)
+        if outcome.code == "fork":
+            assert outcome.client.evidence is not None
+            assert log_cases.shows_two_histories(outcome.client.evidence, ENTRY)
+            return
+        client = outcome.client
+        assert client.evidence is None
+
+
+def test_a_fork_after_a_rotation_keeps_the_introductions_it_is_checked_with() -> None:
+    client = given_to(lf.Client(ENTRY), ONE, ("head", 20, 0, 1, True)).client
+    outcome = given_to(client, TWO, ("receipt", 20, 0, None, False))
+    assert (outcome.code, outcome.at) == ("fork", 20)
+    heads = (ONE.head(20, 0), TWO.head(20, 0))
+    held = (ONE.introductions[0][1],)
+    assert outcome.client.evidence == lf.ForkEvidence(heads, held=held)
+    for note in heads:  # neither is anything to the trust entry alone
+        assert refusal(lf.verify_head, note, ENTRY) == ("missing_signature", 20)
+
+
+def test_a_receipt_given_to_a_client_proves_its_leaf_only_where_its_head_is_taken() -> None:
+    sent, clock = ONE.receipt(10, 0), NOW + 10_000
+    outcome, proved = lf.client_receipt(lf.Client(ENTRY), sent, clock)
+    assert proved == lf.verify_receipt(sent, ENTRY)
+    assert outcome == lf.client_head(lf.Client(ENTRY), ONE.head(10, 0), clock)
+    assert outcome.client.uncovered == ((10, clock),)
+    held = outcome.client
+    larger = ONE.receipt(11, 0)
+    assert lf.client_receipt(held, larger, clock) == (lf.Outcome(held, "consistency", 11), None)
+    ahead = lf.client_receipt(held, larger, NOW + 11_000 - 600_001)
+    assert ahead == (lf.Outcome(held, "time", 11), None)
+    assert lf.client_receipt(held, b"{}", clock) == (lf.Outcome(held, "malformed"), None)
+    pending = json.dumps({"format": "mendari.log-receipt/1", "status": "pending"}).encode()
+    assert lf.client_receipt(held, pending, clock) == (lf.Outcome(held, "pending"), None)
+    for own in ({"pending": b"{}"}, {"answer": lf.Answer(lf.ROUTES[0], b"{}")}):
+        refused, unproved = lf.client_receipt(held, sent, clock, **own)
+        assert refused.code in ("malformed", "answer") and unproved is None
 
 
 # -- an organization's stream ---------------------------------------------------------------------

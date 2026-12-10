@@ -441,7 +441,8 @@ All organizations of a deployment share one tree, as they share one chain.
   the roots from both sides). An export behind the client's head is only checked for a fork.
   - **`stale_export` counts from what the client received.** For each head it accepts with a
     new size the client keeps that size and its own clock at the time; any such head older
-    than an hour by that clock that no exported head covers is `stale_export`. Checking only
+    than an hour by that clock that no exported head covers is `stale_export` (so a clock that
+    was ahead and then set right puts the report off by as much). Checking only
     the last head kept would never fire for a client that keeps receiving heads, since each
     one replaces the last: an operator could serve it a fork that starts after the exported
     size and never export past that size.
@@ -451,9 +452,10 @@ All organizations of a deployment share one tree, as they share one chain.
     for nothing after its `from`, and two lists of introductions of which neither extends the
     other are `fork`. So a thief of a retired key cannot introduce a key of its own to a
     client whose last head predates the rotation, once that client has seen the export's list.
-  - Two heads shown to be two histories are `fork`, and the client keeps both notes (and the
-    consistency proof that shows it, where their sizes differ), a proof that the signer showed
-    two histories. It then answers `fork` to everything from that origin (a receipt, an export
+  - Two heads shown to be two histories are `fork`, and the client keeps both notes, the
+    consistency proof that shows it, where their sizes differ, and the introductions it held, by
+    which anyone with the trust entry verifies heads signed since a key was replaced: a proof that
+    the signer showed two histories. It then answers `fork` to everything from that origin (a receipt, an export
     check, a pull), before any other check, until a person clears it.
     A consistency proof is not signed, so one that only fails refuses the head it came with
     (`consistency`) and can be fetched again: nobody without a key can lock a client out of an
@@ -551,7 +553,11 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 - **The recalled set in every head.** The registry's head has a `recalls` line: the hash of the
   sorted list of every recalled version with its `agent.yanked` event's hash, up to that head
   (spec §10.6). A version is recalled at most once and nothing un-recalls one (the registry
-  refuses a second recall, `hub/registry.py`), so the set only grows. `agent.yanked` is a public
+  refuses a second recall, `hub/registry.py`), so the set only grows. A recall of a subject that
+  is no version in the spec's form would make every client refuse the list for good: releases up to
+  0.4.2 took a version in another script's digits, so the log opens only where no such version is
+  left to recall (the plan, phase 4), and a log that holds such a recall is refused (spec §10.4
+  step 6). `agent.yanked` is a public
   kind: its payload is the recall record the registry already serves with the version
   (`yank`). The list is served beside the head (`GET /v1/log/recalls`).
 - **What the client checks on every pull:** the registry's key document, where it serves one,
