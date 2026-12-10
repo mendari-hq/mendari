@@ -1,11 +1,11 @@
 # Wave E5: the log, build plan
 
-The plan for [ADR-0039](../../docs/decisions/ADR-0039-the-log.md) (Proposed), the specification
+The plan for [ADR-0039](../../docs/decisions/ADR-0039-the-log.md) (Accepted), the specification
 [`docs/spec/log.md`](../../docs/spec/log.md) and its vectors (`e5-log-vectors.md`). It covers
 statement 6 of `docs/engineering-standard.md`. The record holds the decisions and their
 reasons; this page holds the order of work, what each step touches, and what it must not
-break. Nothing here starts before the record's design review. Revised after the two design
-reviews of 2026-12-08, and again after the focused re-check of their fixes.
+break. Revised after the two design reviews of 2026-12-08, and again after the focused re-check
+of their fixes; accepted by the owner on 2026-12-09.
 
 ## What holds across every step
 
@@ -51,17 +51,15 @@ reviews of 2026-12-08, and again after the focused re-check of their fixes.
   fuzzer, derandomized, its found inputs kept as a corpus (`tests/test_fuzz_log_parsers.py`).
 - **Vocabulary and tree.** `tests/test_vocabulary.py` and `tests/test_public_tree.py` pass;
   `verifiers/` is added to the public tree's list.
-- **Older releases.** 0.4.0 is on PyPI; it joins `tests/support/older.py`'s `RELEASES` with
-  E3's batch 3b (release 0.4.1, see Order), so `-m older` runs it against `mendari-engine/5`.
+- **Older releases.** `tests/support/older.py`'s `RELEASES` holds 0.4.0 and 0.4.1, and gains 0.4.2
+  with the next release, so `-m older` runs each against `mendari-engine/5`.
 
 ## Order
 
 E5 needs E4's formats (merged in 0.4.0) and ADR-0038's `unchained` pool (in `core/db.py`). It
-also needs **E3's batch 3b** (`notes/plans/e3-completion.md`, "Batch 3b"; release 0.4.1): the
-ten sites leave the chain's lock there, and that release adds 0.4.0 to `RELEASES`, which phase
-2's fence test (a 0.4.0 engine against `mendari-engine/5`) and its lock ratchet's baseline both
-rest on. Phase 2 branches from a `main` that holds batch 3b; phases 0 and 1 touch no runtime
-path and need not wait. It needs nothing of ADR-0038's batch 2b or ADR-0033's group commit: the integrator's link check
+also needed E3's batches 3b and 3c (`notes/plans/e3-completion.md`; releases 0.4.1 and 0.4.2),
+where the last sites left the chain's lock: both are on `main`, so no phase waits for E3. It
+needs nothing of ADR-0038's batch 2b or ADR-0033's group commit: the integrator's link check
 (ADR-0039 point 1) does not rest on the order of visibility; if either lands first, the `seq`
 visibility test (phase 0) is run again on it before phase 2 merges, as a check of progress.
 
@@ -70,7 +68,7 @@ visibility test (phase 0) is run again on it before phase 2 merges, as a check o
 | 0. Specification, vectors, `mendari/log_format.py`, the generator, the third-implementation check, the order trial | merges alone | any (no runtime path) | none |
 | 1. The second verifier in TypeScript, CI's `log-verifiers`, the browser run | merges alone | any | none |
 | 1b. The TypeScript verifier's ML-DSA-65 library: chosen, pinned, reviewed; its vectors run | merges alone, before any signer makes an ML-DSA-65 line | any | none |
-| 2. The engine's log: migration, integrator, tiles, heads, key leaves, receipts, the answer's commitment, routes, lag (after batch 3b, 0.4.1) | with 3, one pull request | 0.5.0 | `mendari-engine/5` |
+| 2. The engine's log: migration, integrator, tiles, heads, key leaves, receipts, the answer's commitment, routes, lag | with 3, one pull request | 0.5.0 | `mendari-engine/5` |
 | 3. The site's export and clients: `backups/log/`, `mendari log verify`, `mendari.client`'s last head and export check | with 2 | 0.5.0 | the same raise |
 | 4. The registry's log: its tables, recalled set, hourly heads, `mendari.registry-keys/2`, the root introduction, the pull's checks | after 3 | 0.5.1 | `mendari-registry/4` |
 | 5. The numbers, the trials, the standard's row | with 4 | 0.5.1 | none |
@@ -203,7 +201,7 @@ tests and the vectors, pinned exactly, reviewed; the not-yet-run list empties.
 **Tests:**
 
 - `tests/test_log_migration.py`: 4 to 5 on SQLite and Postgres with a chain in it; the bridge
-  names the head; a 0.4.0 engine is fenced (`-m older`); every event before the bridge hashes
+  names the head; each older engine, 0.4.0 to 0.4.2, is fenced (`-m older`); every event before the bridge hashes
   as before; `audit verify` holds after.
 - `tests/test_log_integrator.py`: batches of 1, 255, 256, 257, 4,096 and 10,000 events (the
   last in three batches); two integrators racing on Postgres (one gets the try-lock, the other

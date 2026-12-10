@@ -1,11 +1,12 @@
 # ADR-0039: The log
 
 ## Status
-Proposed, 2026-12-08; revised the same day after two independent design reviews (one of
-cryptographic and protocol soundness, one of cost, yield and fit), and again after a focused
-re-check of those fixes. Nothing is built. Drafted
+Accepted, 2026-12-09, by the owner. Proposed on 2026-12-08, revised the same day after two
+independent design reviews (one of cryptographic and protocol soundness, one of cost, yield and
+fit), and again after a focused re-check of those fixes. Nothing is built yet. Drafted
 for wave E5 of the engineering program (`notes/engineering.md`, "E5. The log"; statement 6 of
-`docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`). Its specification
+`docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`), and its
+round trips, marks and pools checked again at 0.4.2 (`9c3d441a`): unchanged. Its specification
 is `docs/spec/log.md`, its test vectors are planned in `notes/plans/e5-log-vectors.md`, and
 its build plan is `notes/plans/e5-log.md`. The defaults the revision settled are listed under
 "Defaults settled", each with the alternative it was chosen over.
@@ -599,10 +600,9 @@ See the section of that name below.
   `time`, `subject`, `kind`, `prev_hash`, `hash`, and `org` against the stream key of its
   payload and subject, spec §4: the payload's `org` on the engine's log, the namespace on the
   registry's).
-- **Older engines** are fenced by the mark (`WriterFenced`), as for every raise. 0.4.0 is on
-  PyPI; it joins the older releases the suite runs (`tests/support/older.py`, `RELEASES`) with
-  E3's batch 3b (release 0.4.1), which E5's phase 2 therefore follows, so the fence is tested
-  against it. Going back past the raise is a restore of the backup the upgrade made, as
+- **Older engines** are fenced by the mark (`WriterFenced`), as for every raise. The
+  fence is tested against each release the suite runs (`tests/support/older.py`, `RELEASES`),
+  0.4.0 and 0.4.1 among them, and 0.4.2 once it joins them with the next release. Going back past the raise is a restore of the backup the upgrade made, as
   for every raise.
 - **Older verifiers.** A 0.4.x release refuses to open a `/5` database (a mark naming a newer
   schema, `core/db.py`), so its `audit verify` never reads one. What stays checkable with a

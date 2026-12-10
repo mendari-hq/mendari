@@ -1,6 +1,6 @@
 # The log: `mendari.log/1`
 
-Status: **Proposed** with [ADR-0039](../decisions/ADR-0039-the-log.md). Nothing here is built
+Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). Nothing here is built
 yet. This page is normative: a second implementer builds from it alone. Where it and the record
 disagree, this page is the one to fix.
 
