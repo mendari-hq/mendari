@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from mendari import log_format as lf
@@ -641,6 +641,8 @@ def test_a_proof_is_of_a_leaf_and_a_tree_there_are() -> None:
     assert refusal(lf.verify_inclusion, -1, 2, two, [one], root) == ("inclusion", -1)
     assert lf._roots_shown(1, 2, [two], one) == (one, root)
     assert lf._roots_shown(0, 2, [two], one) == ()
+    for other in (two[:-1], two + b"\0"):
+        assert lf._roots_shown(1, 2, [other], one) == ()
 
 
 def test_a_proof_past_its_cap_shows_no_fork() -> None:
@@ -998,6 +1000,22 @@ def test_no_proof_makes_a_fork_of_two_heads_of_one_tree(one: int, other: int, da
         assert not outcome.client.evidence
         again = lf.client_head(outcome.client, note, NOW, proof=right)
         assert again.code is None
+
+
+@given(st.integers(1, 39), st.data())
+def test_a_proof_cut_into_other_lengths_shows_no_fork(first: int, data: Any) -> None:
+    """A node's hash is of its two sides end to end: the same bytes cut elsewhere would lead to
+    the larger head's root, and to another smaller one."""
+    second = data.draw(st.integers(first + 1, 40))
+    right = lf.consistency_proof(HONEST, first, second)
+    assume(len(right) > 1)
+    at, shift = data.draw(st.integers(0, len(right) - 2)), data.draw(st.integers(1, 63))
+    assume(shift != 32)
+    joined = right[at] + right[at + 1]
+    proof = [*right[:at], joined[:shift], joined[shift:], *right[at + 2 :]]
+    client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, first), NOW).client
+    outcome = lf.client_head(client, tree_note(HONEST, second), NOW, proof=proof)
+    assert outcome == lf.Outcome(client, "consistency", second)
 
 
 @given(st.integers(11, 39), st.data())

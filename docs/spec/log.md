@@ -242,7 +242,9 @@ A consistency proof from `size1` to `size2` (`1 <= size1 <= size2`) is the list 
 §2.1.4.1 defines. To verify it against `root1` and `root2`, as RFC 9162 §2.1.4.2:
 
 1. If `size1 == size2`: valid if and only if the proof is empty and `root1 == root2`.
-2. If `size1 > size2`, or `size1 == 0`, or the proof is empty, fail (`consistency`).
+2. If `size1 > size2`, or `size1 == 0`, or the proof is empty, or a hash of it is not 32 bytes,
+   fail (`consistency`). Without the last, a byte moved from one hash to the next, where the two
+   are hashed side by side, would still give `sr == root2`, and another `fr`.
 3. If `size1` is a power of two, put `root1` before the proof's first hash.
 4. `fn = size1 - 1`, `sn = size2 - 1`. While `fn` is odd, shift `fn` and `sn` right together.
 5. `fr = sr =` the proof's first hash.

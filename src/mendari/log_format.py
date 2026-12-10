@@ -659,8 +659,12 @@ def _roots_shown(
     first: int, second: int, proof: Sequence[bytes], first_root: bytes
 ) -> tuple[bytes, ...]:
     """The roots of the trees of `first` and of `second` leaves that a proof between them leads to
-    (6.4, steps 2 to 6), or nothing where it is of another length than such a proof."""
+    (6.4, steps 2 to 6), or nothing where it is of another length than such a proof. A hash of
+    another length is refused: a byte moved between two that are hashed side by side would lead
+    to the larger root from another smaller one, and so make a fork of nothing."""
     if not 0 < first < second or not proof:
+        return ()
+    if any([len(held) != HASH_BYTES for held in proof]):
         return ()
     hashes = list(proof)
     if first & (first - 1) == 0:

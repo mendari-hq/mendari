@@ -554,6 +554,16 @@ def tree_files() -> list[Cases]:
     )
     unproved = {**between(3, 5), "proof": [], "second_root": ruled.root(3).hex()}
     consistency.refuses("no proof between two sizes of one root", "3 to 5", unproved, "consistency")
+    # The larger root is of the same bytes, so only the hashes' lengths refuse it.
+    seed, beside, left = byte_moved(ruled.consistency(3, 4))
+    moved = {**between(3, 4), "proof": hexes([seed, beside, left])}
+    moved["first_root"] = node(left, seed).hex()
+    consistency.refuses(
+        "a byte moved from a hash to the one before, leading to the roots given",
+        "3 to 4",
+        moved,
+        "consistency",
+    )
     many = {**was, "proof": ["00" * 32] * 64}
     consistency.refuses("a proof of 64 hashes", "6 to 13", many, "too_large")
     back = {**many, "first": 13, "second": 6}
@@ -1690,6 +1700,12 @@ def introductions_compared(gives: Gives, first: Callable[[], Story], from_: str)
     )
 
 
+def byte_moved(proof: Sequence[bytes]) -> list[bytes]:
+    """The proof with the second hash's first byte at the end of the first: where the two are
+    hashed side by side, what they make is the same."""
+    return [proof[0] + proof[1][:1], proof[1][1:], *proof[2:]]
+
+
 def proofs_that_fail(
     gives: Gives, first: Callable[[], Story], split: Tree, larger: str, behind: str
 ) -> None:
@@ -1699,11 +1715,13 @@ def proofs_that_fail(
     one, two = [(100, t)], [(100, t), (200, t + 2 * m)]
     good = proof_between(TREE, 100, 200)
     damaged = [b64(flipped(TREE.consistency(100, 200)[0])), *good[1:]]
+    moved = [b64(held) for held in byte_moved(TREE.consistency(100, 200))]
     many = [b64(bytes(32))] * 64
     for name, proof, code in (
         ("one bit of a proof", damaged, "consistency"),
         ("no proof", [], "consistency"),
         ("a proof cut", good[:-1], "consistency"),
+        ("a byte of a proof moved from a hash to the one before", moved, "consistency"),
         ("a proof of 64 hashes", many, "too_large"),
     ):
         gives(
