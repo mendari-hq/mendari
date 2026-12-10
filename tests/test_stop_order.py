@@ -31,7 +31,7 @@ import yaml
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.core import clock
-from mendari.core.audit import _order
+from mendari.core.audit import ENGINE_SCHEMA, _order
 from mendari.core.audit._order import StopOrder, check_stop_order
 from mendari.core.policy import GovernanceOverride
 from tests.conftest import message
@@ -259,8 +259,8 @@ def test_what_waits_for_a_person_is_never_flagged(store: AuditStore, tmp_path: P
 def test_a_race_in_a_chain_written_before_this_wave_is_legacy_never_a_broken_chain(
     store: AuditStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Planted by moving where legacy ends past this engine's mark (`mendari-engine/4`).
-    monkeypatch.setattr(_order, "ORDERED_FROM", _order.ORDERED_FROM + 1)
+    # Planted by moving where legacy ends past this engine's mark.
+    monkeypatch.setattr(_order, "ORDERED_FROM", ENGINE_SCHEMA.version + 1)
     agent = blind(store, writing(tmp_path))
     store.hold_automation(
         org=None, agent_id=None, agent_digest=None, reason="a synthetic drill", set_by="test"

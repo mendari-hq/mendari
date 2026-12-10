@@ -13,7 +13,7 @@ beside it), a REPEATABLE READ, READ ONLY transaction on Postgres.
 
 **The baseline** (`Baseline`). The first release's schema is each store's baseline: the
 transaction that makes a store's schema also marks it, a row `schema` naming `<store>/<version>`
-(`mendari-engine/4`, `mendari-registry/3` now). Every open, read-only included, reads the mark
+(`mendari-engine/5`, `mendari-registry/3` now). Every open, read-only included, reads the mark
 before anything else: a write open in the schema lock, a read-only one in one snapshot (it never
 waits for a writer), which holds a schema and its mark together since they commit together. A
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
@@ -175,6 +175,10 @@ def stops_at() -> float | None:
 # A store's migration: brings the schema of the version it found (the argument) up to the
 # current one's, in the schema lock, before the schema's new tables are made (`connect`).
 Migration = Callable[["Session", int], None]
+# The rows a store's schema begins with: statements (each ended by its `;`) for the version an open
+# found (None: an empty database), run once its tables are there, with the fence, in the transaction
+# that makes or raises the mark (`connect`). One script on Postgres: no round trip of their own.
+FirstRows = Callable[[int | None], Sequence[str]]
 
 # What an open says of a store a pre-release Mendari made: its anchor table without a mark.
 PRE_RELEASE = (
@@ -1480,6 +1484,7 @@ def _open_schema(
     migration: Migration,
     *,
     migrate: bool,
+    first_rows: FirstRows = lambda found: (),
     bound_waits: Callable[[], None] = lambda: None,
     read: SchemaRead | None = None,
 ) -> tuple[int | None, WritesRefused | None]:
@@ -1507,7 +1512,7 @@ def _open_schema(
     if statements:
         run_ddl(statements)
     if found is None or found < baseline.version:
-        run_ddl(_fence_statements(kind, baseline))
+        run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
         _mark(db, baseline, found)
     return found, None
 
@@ -3091,6 +3096,7 @@ class SqliteBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
+        first_rows: FirstRows = lambda found: (),
         bounds: Bounds | None = None,
     ):
         self.path = path
@@ -3115,12 +3121,19 @@ class SqliteBackend(Backend):
         if self._memory is None:
             self._pool = _SqlitePool(path)
         try:
-            self._open(schema, migration, baseline, migrate)
+            self._open(schema, migration, baseline, migrate, first_rows)
         except BaseException:
             self.close()
             raise
 
-    def _open(self, schema: str, migration: Migration, baseline: Baseline, migrate: bool) -> None:
+    def _open(
+        self,
+        schema: str,
+        migration: Migration,
+        baseline: Baseline,
+        migrate: bool,
+        first_rows: FirstRows,
+    ) -> None:
         """Make, mark or migrate the store's schema, or find it current (`_open_schema`)."""
         ddl = schema.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
         # IMMEDIATE, the schema lock: one process makes, marks or migrates the schema at a time,
@@ -3141,7 +3154,14 @@ class SqliteBackend(Backend):
                         db.all(statement)
 
                 found, self.refusal = _open_schema(
-                    db, self.kind, baseline, _statements(ddl), run_ddl, migration, migrate=migrate
+                    db,
+                    self.kind,
+                    baseline,
+                    _statements(ddl),
+                    run_ddl,
+                    migration,
+                    migrate=migrate,
+                    first_rows=first_rows,
                 )
                 if failpoints.ENABLED:
                     failpoints.hit("db.commit.before")
@@ -3658,6 +3678,7 @@ class PostgresBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
+        first_rows: FirstRows = lambda found: (),
         bounds: Bounds | None = None,
     ):
         self.lock_key = lock_key
@@ -3758,6 +3779,7 @@ class PostgresBackend(Backend):
                             run_ddl,
                             migration,
                             migrate=migrate,
+                            first_rows=first_rows,
                             bound_waits=bound_waits,
                             read=read,
                         )
@@ -4187,6 +4209,7 @@ def connect(
     migrate_url: str | None = None,
     read_only: bool = False,
     migrate: bool = False,
+    first_rows: FirstRows = lambda found: (),
     bounds: Bounds | None = None,
     times_lock: bool = False,
 ) -> Backend:
@@ -4197,6 +4220,7 @@ def connect(
     existing database without writing anything (above). `migrate` brings an older store up to
     this release's version (`migration`, then the schema's new tables and indexes, the fence and
     the mark, in one transaction); without it an older store is opened to read only (`refusal`).
+    `first_rows`: the rows that transaction writes beside the mark (`FirstRows`).
     `bounds` are how long its work may wait (default: the deployment's, `MENDARI_DB_...`).
     `times_lock`: its exclusive sessions' waits for their lock and holds of it are timed
     (`Backend.times_lock`), the audit chain's store's alone. A URL of another scheme is
@@ -4213,6 +4237,7 @@ def connect(
             baseline=baseline,
             read_only=read_only,
             migrate=migrate,
+            first_rows=first_rows,
             bounds=bounds,
         )
     elif "://" in target:
@@ -4228,6 +4253,7 @@ def connect(
             baseline=baseline,
             read_only=read_only,
             migrate=migrate,
+            first_rows=first_rows,
             bounds=bounds,
         )
     backend.times_lock = times_lock

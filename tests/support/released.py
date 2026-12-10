@@ -33,6 +33,8 @@ CHAIN = {"engine": "audit_events", "registry": "hub_events"}
 ADDED_TABLES = {"engine": ("monitor_days",), "registry": ()}
 # ADR-0037's idempotency keys: the tables the engine's `/4` and the registry's `/3` added.
 KEY_TABLES = {"engine": ENGINE_TABLES, "registry": REGISTRY_TABLES}
+# ADR-0039's log: the tables the engine's `/5` added, and its rows of `settings`.
+LOG_TABLES = {"engine": ("log_heads", "log_tiles", "log_leaves"), "registry": ()}
 BASELINES = {"engine": ENGINE_SCHEMA, "registry": REGISTRY_SCHEMA}
 
 
@@ -91,8 +93,9 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
     """A store this release made turned into the shape an earlier mark had, with what it holds:
     `to=1` is the released `/1` shape (0.1.2 and 0.2.0: the fence and `writer` gone, tables and
     columns added since dropped, mark `/1`); for the engine, `to=2` is the `/2` shape (0.2.1 and
-    0.2.2: the workflow-run index and four columns dropped) and `to=3` the `/3` shape (0.3.0 to
-    0.3.3: the idempotency keys' tables dropped, ADR-0037); for the registry, `to=2` is the `/2`
+    0.2.2: the workflow-run index and four columns dropped), `to=3` the `/3` shape (0.3.0 to
+    0.3.3: the idempotency keys' tables dropped, ADR-0037) and `to=4` the `/4` shape (0.4.0 to
+    0.4.2: the log dropped, ADR-0039); for the registry, `to=2` is the `/2`
     shape (its idempotency tables dropped). A mark below this release's has `writer` set back
     to it, with its fence. Its chain verifies as it did (`writer` is no part of an event's
     hash)."""
@@ -100,11 +103,16 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
     chain = CHAIN[kind]
     rule = f"{chain}_writer"
     current = BASELINES[kind].version
-    # The tables ADR-0037's keys added (engine /4, registry /3), dropped first.
-    drop_keys = [f"DROP TABLE {added}" for added in reversed(KEY_TABLES[kind])]
+    # The log (engine /5), then the tables ADR-0037's keys added (engine /4, registry /3).
+    drop_log = [f"DROP TABLE {added}" for added in LOG_TABLES[kind]]
+    if kind == "engine":
+        drop_log.append("DELETE FROM settings WHERE name LIKE 'log.%'")
+    keyed = kind == "engine" and to == 4
+    kept = () if keyed else reversed(KEY_TABLES[kind])
+    drop_keys = [*drop_log, *(f"DROP TABLE {added}" for added in kept)]
     drop_mark_3: list[str] = []
     if kind == "engine":
-        if to not in (1, 2, 3):
+        if to not in (1, 2, 3, 4):
             raise ValueError(f"unsupported downgrade target {kind}/{to}")
         # Drop the partial index before the columns it indexes (SQLite refuses DROP COLUMN on an
         # indexed column).

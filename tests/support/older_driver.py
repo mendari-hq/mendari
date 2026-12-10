@@ -42,43 +42,16 @@ These take an organization's agent store and a registry as 0.3.1 has them (`Agen
 - `ticket` (`registry`, `site`, `fields`): a site's ticket request, signed with the keys in the
   folder `site` and sent to the registry at `registry`: the ticket and its secret.
 
-These take what 0.4.0 has, release N of the plan's section 2.5 (`AgentStore.add_part`,
-`JobStore._keep` and `_release`, each locking its row `NOWAIT` under the chain's lock), for the
-side-by-side case of release N and N+1 (`tests/test_older_releases.py`): each answers what it
-did, or how it was refused (`refused`: the error's type, its `wait` for a busy store, its
-`status` for a store's refusal), and how long it took (`took`, seconds):
-
-- `add_part` (`org`, `upload_id`, `n`, `data`: base64): part `n` of an upload under way;
-- `begin_upload` (`org`, `size`, `sha256`, and `hold_s`, 0 unless given): an upload begun (its
-  id), or refused (429: the organization's uploads under way at their bound). With `hold_s`,
-  held as `job_keep`'s, the chain's lock held meanwhile;
-- `job_keep` (`org`, `job_id`, `claim`, `done`, `line`, `header`, and `hold_s`, 0 unless
-  given): a slice's one case (its ledger line, and the job's header) kept with the job under
-  `claim`: whether it was kept. With `hold_s`, its session waits that long where its write and
-  its `COMMIT` are about to leave (the fail point `db.commit.before`), its row and the chain's
-  lock held meanwhile, for the other side to be seen waiting for it;
-- `job_release` (`org`, `job_id`, `claim`): the claim given back, if the job still has it (a
-  busy store lets it expire instead, as `_release` does).
-
-This takes what 0.4.1 has, release N+1 of batch 3c (`record_checkpoint`'s day kept under the
-chain's lock, alone with the day's name, tried and never waited for), for the side-by-side case
-of N+1 and N+2; `begin_upload` above is the other site of batch 3c:
-
-- `record_checkpoint` (`key`: an Ed25519 private key's 32 raw bytes, hex, and `hold_s`, 0
-  unless given): the chain verified and its day's statement signed with `key` and kept (`ok`,
-  whether `signed`, its `key_id`, and `refused`: `statement_refused`, the day's row holding what
-  this key did not sign), or how a busy store refused it. With `hold_s`, held that long, once,
-  just before its insert of the day's row leaves (the fail point `db.statement.before`), the
-  chain's lock and the day's name held meanwhile.
-
 And, for the side-by-side case of 0.4.1 and this tree forgetting a site's old nonces (E3 batch
 6: 0.4.1 deletes every old nonce in a site record's session, under the chain's lock; this tree
 after it, outside the lock):
 
 - `withdraw_ticket` (`target`, `ticket_id`, `record`: the signed withdrawal, and `hold_s`, 0
   unless given): the ticket withdrawn by 0.4.1's registry on `target` (its status), or how a
-  busy store refused it. With `hold_s`, held as `job_keep`'s: its delete of the old nonces done
-  and their rows and the chain's lock held meanwhile.
+  busy store refused it, and how long it took (`took`, seconds). With `hold_s`, its session waits
+  that long where its write and its `COMMIT` are about to leave (the fail point
+  `db.commit.before`): its delete of the old nonces done and their rows and the chain's lock held
+  meanwhile.
 
 Standard output carries nothing but these lines: whatever the release prints goes to standard
 error."""
@@ -227,70 +200,7 @@ class Driver:
             issued: dict[str, Any] = client.request_ticket(record)
         return issued
 
-    # -- release N's row locks under the chain's lock (0.4.0) ------------------------------------
-
-    def add_part(self, org: str, upload_id: str, n: int, data: str) -> dict[str, Any]:
-        return _timed(lambda: self._agents().add_part(org, upload_id, n, base64.b64decode(data)))
-
-    def begin_upload(self, org: str, size: int, sha256: str, hold_s: float = 0.0) -> dict[str, Any]:
-        def begin() -> Any:
-            return self._agents().begin_upload(org, by="user:n", size=size, sha256=sha256)
-
-        return _held(begin, hold_s)
-
-    def job_keep(
-        self,
-        org: str,
-        job_id: str,
-        claim: str,
-        done: int,
-        line: Any,
-        header: Any,
-        hold_s: float = 0.0,
-    ) -> dict[str, Any]:
-        from mendari.evals import store_jobs
-
-        def keep() -> dict[str, Any]:
-            whole = store_jobs._Whole([line], header, [1], ["case"])
-            kept, _ = self._jobs()._keep(org, job_id, claim, done, whole, {})
-            return {"kept": kept}
-
-        return _held(keep, hold_s)
-
-    def job_release(self, org: str, job_id: str, claim: str) -> dict[str, Any]:
-        return _timed(lambda: self._jobs()._release(org, job_id, claim) or {})
-
-    # -- release N+1's names under the chain's lock (0.4.1) --------------------------------------
-
-    def record_checkpoint(self, key: str, hold_s: float = 0.0) -> dict[str, Any]:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        from mendari.core import failpoints
-
-        signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
-
-        def keep() -> dict[str, Any]:
-            checked = self._store().record_checkpoint(signer=signer)
-            signed = checked.get("signed")
-            return {
-                "ok": checked["ok"],
-                "signed": signed is not None,
-                "key_id": None if signed is None else signed.get("key_id"),
-                "refused": checked.get("statement_refused"),
-            }
-
-        held: list[float] = []
-
-        def hold(name: str, context: Any) -> None:
-            sql = str(context.get("sql", ""))
-            if hold_s and not held and sql.startswith("INSERT INTO checkpoint_statements"):
-                held.append(hold_s)  # its insert of the day's row: held once
-                time.sleep(hold_s)
-
-        with failpoints.install({"db.statement.before": hold}):
-            return _timed(keep)
-
-    # -- release N+1's site records under the chain's lock (0.4.1) -------------------------------
+    # -- a site's records under the chain's lock (0.4.1) -----------------------------------------
 
     def withdraw_ticket(
         self, target: str, ticket_id: str, record: Any, hold_s: float = 0.0
@@ -318,11 +228,6 @@ class Driver:
     def _decision(self) -> Any:
         self._store()
         return self.decision
-
-    def _jobs(self) -> Any:
-        from mendari.evals.store_jobs import JobStore
-
-        return JobStore(self._agents(), served=dict, decision_for=lambda *_: None)  # type: ignore[arg-type]
 
     def _agents(self) -> Any:
         from mendari.core.agent_store import AgentStore
@@ -411,11 +316,6 @@ def main() -> int:
         "served": driver.served,
         "approve": driver.approve,
         "ticket": driver.ticket,
-        "add_part": driver.add_part,
-        "begin_upload": driver.begin_upload,
-        "job_keep": driver.job_keep,
-        "job_release": driver.job_release,
-        "record_checkpoint": driver.record_checkpoint,
         "withdraw_ticket": driver.withdraw_ticket,
     }
     for line in sys.stdin:

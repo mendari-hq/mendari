@@ -103,7 +103,7 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   (`package`, `packet`, `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
   keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
-  its migrations since (`core/db.py`: `mendari-engine/4`, `mendari-registry/3`, ADR-0028), and a
+  its migrations since (`core/db.py`: `mendari-engine/5`, `mendari-registry/3`, ADR-0028), and a
   database a pre-release made is refused, never read or migrated. Every other format the release
   writes is at `/1`.
 - **An older writer is refused by the database** (ADR-0028). Every chained insert names the

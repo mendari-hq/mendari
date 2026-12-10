@@ -14,6 +14,7 @@ from mendari.core.db import Session as _Session
 from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
 from mendari.core.spec import Outcome
+from mendari.settings import log_origin
 
 Rating = Literal["up", "down"]
 
@@ -86,6 +87,10 @@ RUN_OUTCOMES = ("ok", "partial", "failed")
 # `settings` row (+ the day) that says the organizations a day left were reported, once.
 MONITOR_KEPT_DAYS = 7
 MONITOR_REPORTED = "monitor_reported:"
+# The log (ADR-0039, `core/log/`): its origin, fixed when it is opened, and the verifier key it was
+# first signed with, written with its first head.
+LOG_ORIGIN = "log.origin"
+LOG_ROOT = "log.root"
 # What a CDS Hooks card's feedback chains (LP-23f, `record_card_feedback`).
 CARD_FEEDBACK = "card.feedback"
 # Each kind of event by what it is about. On a decision: the kinds the FHIR export reads
@@ -253,7 +258,7 @@ DEPLOYMENT_KINDS = frozenset(
     }
 )
 
-# The engine's schema at its mark, `mendari-engine/4` (`core/db.py`): the first release's, the
+# The engine's schema at its mark, `mendari-engine/5` (`core/db.py`): the first release's, the
 # baseline, with its migrations (`_migrate`). Refused at open when made by a pre-release
 # Mendari. One chain runs through `audit_events` (`_append_many` reads its head over every
 # row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
@@ -784,6 +789,29 @@ CREATE INDEX IF NOT EXISTS written_assignments_user
     ON written_assignments (user_id, org, created_at);
 CREATE INDEX IF NOT EXISTS written_assignments_round
     ON written_assignments (round_id, item_id);
+CREATE TABLE IF NOT EXISTS log_leaves (
+    leaf          BIGINT PRIMARY KEY,
+    seq           BIGINT UNIQUE,
+    org           TEXT,
+    org_prev      BIGINT,
+    nonce         {blob},
+    introduction  TEXT
+);
+CREATE INDEX IF NOT EXISTS log_leaves_org ON log_leaves (org, leaf);
+CREATE TABLE IF NOT EXISTS log_tiles (
+    level   INTEGER NOT NULL,
+    idx     BIGINT NOT NULL,
+    width   INTEGER NOT NULL,
+    hashes  {blob} NOT NULL,
+    PRIMARY KEY (level, idx)
+);
+CREATE TABLE IF NOT EXISTS log_heads (
+    size  BIGINT NOT NULL,
+    time  BIGINT NOT NULL,
+    root  {blob} NOT NULL,
+    note  TEXT NOT NULL,
+    PRIMARY KEY (size, time)
+);
 CREATE TABLE IF NOT EXISTS monitor_days (
     day         TEXT NOT NULL,
     org         TEXT NOT NULL,
@@ -860,10 +888,20 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # lease and the ids its effects take, outside the chain; a part a row for a request with several
 # effects. No answer is stored. Expired rows are purged by the retention job, in batches.
 
+# The `log_` tables (ADR-0039, docs/spec/log.md, `core/log/`): the signed log over the chain,
+# outside its lock, written by the integrator alone once the log is opened (`_first_rows`).
+# `log_leaves` is a leaf a row, what its entry holds that its event does not: leaf 0 the bridge
+# (`seq` the chain's last event when the log was opened, 0 for none); an event's leaf its `seq`, its
+# stream (`org`, empty for the deployment's own), the leaf before it there (`org_prev`, 0 for none)
+# and its `nonce`; a key's leaf its `introduction`, the signed note, and no `seq`. `log_tiles` is
+# the tree, 256 hashes wide and 8 levels high a tile: a full one never changes, and a partial one
+# is one row, replaced by the write that widens it. `log_heads` is each signed head, with the note
+# as it is served.
+
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
     name="mendari-engine",
-    version=4,
+    version=5,
     anchor="audit_events",
     table="settings",
     key="name",
@@ -915,7 +953,9 @@ def _migrate(db: _Session, found: int) -> None:
     `agent_digest` and `held_from` on `decisions`. `decisions_workflow_run` is new: the schema
     makes it.
     3 to 4: idempotency keys (ADR-0037): `idempotency_keys` and `idempotency_parts` are new, and
-    the schema makes them; nothing is altered. The raise fences every release before it."""
+    the schema makes them; nothing is altered. The raise fences every release before it.
+    4 to 5: the log (ADR-0039): `log_leaves`, `log_tiles` and `log_heads` are new, and the schema
+    makes them; nothing is altered. `_first_rows` opens the log on the chain as it then is."""
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
     if found < 3:
@@ -932,3 +972,17 @@ def _migrate(db: _Session, found: int) -> None:
             db.all("ALTER TABLE decisions ADD COLUMN after_ids TEXT")
             db.all("ALTER TABLE decisions ADD COLUMN agent_digest TEXT")
             db.all("ALTER TABLE decisions ADD COLUMN held_from TEXT")
+
+
+def _first_rows(found: int | None) -> list[str]:
+    """What opens the log (ADR-0039, point 12) in the transaction that makes the schema or brings it
+    from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
+    bridge, leaf 0, which names the chain's last event (0: an empty chain). An older release chains
+    nothing after it: the fence is raised in the same transaction."""
+    if found is not None and found >= 5:
+        return []
+    origin = log_origin().replace("'", "''")
+    return [
+        f" INSERT INTO settings (name, value) VALUES ('{LOG_ORIGIN}', '{origin}');",
+        " INSERT INTO log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM audit_events;",
+    ]

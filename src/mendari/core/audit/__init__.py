@@ -128,6 +128,8 @@ from mendari.core.audit._schema import (
     KEY_OVERLAP_HOURS,
     KEYS_CHAIN,
     KNOWN,
+    LOG_ORIGIN,
+    LOG_ROOT,
     MACHINE_ROLES,
     MONITOR_KEPT_DAYS,
     NOTICE_EVENT,

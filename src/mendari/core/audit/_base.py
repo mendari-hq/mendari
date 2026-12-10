@@ -22,6 +22,7 @@ from mendari.core.audit._schema import (
     KNOWN,
     PROTECTED,
     RETIRED,
+    _first_rows,
     _migrate,
 )
 from mendari.core.canonical import canonical
@@ -151,6 +152,7 @@ class _Base(RateBuckets):
             migrate_url=migrate_url,
             read_only=read_only,
             migrate=migrate,
+            first_rows=_first_rows,
             times_lock=True,  # the chain's lock: the access line's and the histogram's
         )
         self.path = str(target) if self._db.kind == "sqlite" else None

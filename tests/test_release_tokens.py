@@ -923,14 +923,6 @@ def test_the_format_imports_only_the_standard_library_and_pyca_cryptography(modu
     assert "mendari" not in roots
 
 
-def test_nothing_of_mendari_imports_the_log_s_format_yet() -> None:
-    """ADR-0039's phase 0 ships no runtime path (`notes/plans/e5-log.md`): the engine's log, its
-    export and its clients come after, and take this test out."""
-    package = ROOT / "src" / "mendari"
-    naming = [p.name for p in package.rglob("*.py") if "log_format" in p.read_text("utf-8")]
-    assert naming == []
-
-
 def test_what_the_vectors_expect_never_comes_from_the_verifier() -> None:
     """The generator and the writers it uses import nothing of Mendari."""
     for path in (

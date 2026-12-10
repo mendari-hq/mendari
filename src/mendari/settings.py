@@ -12,9 +12,10 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from mendari import release_format
+from mendari import log_format, release_format
 from mendari.errors import MendariError
 from mendari.release_format import PublicKey
 
@@ -733,3 +734,75 @@ def _release_ttl_s() -> int:
     if not _is_whole(raw) or not least <= int(raw) <= most:
         raise MendariError(f"{RELEASE_TTL_S} must be a whole number of seconds, {least} to {most}")
     return int(raw)
+
+
+# -- the log (ADR-0039) ---------------------------------------------------------------------------
+LOG_KEY = "MENDARI_LOG_KEY"
+LOG_NEXT_KEY = "MENDARI_LOG_NEXT_KEY"
+LOG_BATCH_MS = "MENDARI_LOG_BATCH_MS"
+LOG_ORIGIN = "MENDARI_LOG_ORIGIN"
+DEFAULT_LOG_BATCH_MS = 200
+# The host of a deployment no one reaches by an address of its own, in its log's origin.
+LOCAL_HOST = "localhost"
+
+
+@dataclass(frozen=True)
+class LogSettings:
+    """How this deployment signs its log: its key's seed (None: the tree is built and no head is
+    signed), the seed of the key a rotation introduces, and how often a batch is integrated."""
+
+    key: bytes | None
+    next_key: bytes | None
+    batch_ms: int
+
+
+def log_settings() -> LogSettings:
+    """The log's settings, read and checked (`MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`,
+    `MENDARI_LOG_BATCH_MS`). A malformed one stops the server, as the checkpoint key's does:
+
+    - each key: 32 random bytes in base64 (`openssl rand -base64 32`), an Ed25519 seed; the next
+      one only beside the first, and another than it;
+    - the batch: whole milliseconds, 50 to 1,000 (default 200)."""
+    key, following = _log_seed(LOG_KEY), _log_seed(LOG_NEXT_KEY)
+    if following is not None and key in (None, following):
+        raise MendariError(f"{LOG_NEXT_KEY}: set only beside {LOG_KEY}, and to another key")
+    batch_ms = _count(LOG_BATCH_MS, DEFAULT_LOG_BATCH_MS, least=50, most=1_000)
+    return LogSettings(key, following, batch_ms)
+
+
+def _log_seed(name: str) -> bytes | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        seed = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        seed = b""
+    if len(seed) != 32:
+        raise MendariError(
+            f"{name} must be 32 random bytes in base64 (openssl rand -base64 32), an Ed25519 key "
+            "that signs the log"
+        )
+    return seed
+
+
+def log_origin() -> str:
+    """The name a log opened now is given for its life (docs/spec/log.md section 7.1):
+    $MENDARI_LOG_ORIGIN, else `<host>/mendari/log` of $MENDARI_PUBLIC_URL, else of `localhost`.
+    No origin starts with `mendari.` (the specification keeps it for other texts), as a host often
+    does: that host's is `log.<host>/mendari/log`, a name under its own.
+    Read when a database's log is opened, with its schema, and never after."""
+    given = os.environ.get(LOG_ORIGIN, "").strip()
+    if not given:
+        address = urlsplit(os.environ.get("MENDARI_PUBLIC_URL", "").strip())
+        host = address.netloc.rpartition("@")[2].lower() or LOCAL_HOST
+        given = f"{'log.' if host.startswith('mendari.') else ''}{host}/mendari/log"
+    try:
+        return log_format.read_head(
+            log_format.head_text(log_format.Head(given, 1, bytes(32), 0)), log_format.ENGINE_LOG
+        ).origin
+    except log_format.LogRefused:
+        raise MendariError(
+            f"{LOG_ORIGIN} must be the log's name, such as decide.example.org/mendari/log: 1 to "
+            "255 printable ASCII characters with no space or +, not starting with mendari."
+        ) from None

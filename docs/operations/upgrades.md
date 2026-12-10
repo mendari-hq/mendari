@@ -9,7 +9,7 @@ of a backup made before it
 ## The mark
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row
-`schema` (`mendari-engine/4` since 0.4.0), and the registry's `hub_meta` row `schema`
+`schema` (`mendari-engine/5`; 0.4.0 to 0.4.2 wrote `/4`), and the registry's `hub_meta` row `schema`
 (`mendari-registry/3` since 0.4.0). Every open reads the mark first:
 
 | The mark is | A release of Mendari |
@@ -23,7 +23,7 @@ Each store marks its schema in the transaction that makes it: the engine's `sett
 another, or none, as an older release's does: a trigger before insert on the chain's table
 (`audit_events`, and the registry's `hub_events`), on SQLite and Postgres. Nothing of the
 refused transaction is kept, and the error the older release meets says what to do: `this
-database was migrated to mendari-engine/4: stop this engine and run the release that writes
+database was migrated to mendari-engine/5: stop this engine and run the release that writes
 that mark`.
 
 So an engine of the release before that is still running when the database is migrated makes
@@ -77,6 +77,13 @@ The order, wherever Mendari runs:
    decisions ...` (or `audit_events, the chain's ...`). Run it again once that reader has ended
    (on a busy deployment, run it outside the scheduled checkpoint and any verification or
    export). SQLite's readers never hold it back.
+
+   **The log's name is fixed here.** The `/4` to `/5` migration adds the tables of the signed log
+   over the audit trail ([ADR-0039](../decisions/ADR-0039-the-log.md)) and opens it: it alters no
+   table, reads only the chain's last event, and writes the log's name (its origin), which never
+   changes afterwards. The name is `<host>/mendari/log` of `MENDARI_PUBLIC_URL`, or
+   `MENDARI_LOG_ORIGIN` where it is set, as the process that migrates has them: run the migration
+   with the settings the server has. With neither it is `localhost/mendari/log`.
 4. **Start the new release.**
 
 Only a named step migrates. A server started on an older database does not migrate it: it opens

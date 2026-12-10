@@ -323,7 +323,10 @@ def test_an_upgrade_on_kubernetes_migrates_with_a_job_between_the_old_and_the_ne
     (container,) = spec["template"]["spec"]["containers"]
     assert container["image"] == engine["image"]  # the release's image, set as the Deployment's
     assert container["command"] == ["sh", "-c", 'mendari migrate --db "$DATABASE_URL"']
-    assert container["envFrom"] == [{"secretRef": {"name": "mendari-secrets"}}]
+    # The engine's configuration too: the log's origin, which the migration fixes for the life of
+    # the database, comes from the deployment's address (ADR-0039).
+    config = {"configMapRef": {"name": "mendari-config"}}
+    assert container["envFrom"] == [config, {"secretRef": {"name": "mendari-secrets"}}]
     assert container["securityContext"] == engine["securityContext"]
     assert spec["template"]["spec"]["securityContext"] == {"runAsNonRoot": True, "runAsUser": 10001}
     # The order, where the Job is applied and where the templates are introduced.
