@@ -518,8 +518,11 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 - **Where.** `verifiers/log/`, its own package: TypeScript compiled by `tsc`, Node 24 as the hub,
   SHA-256 and Ed25519 from WebCrypto, which Node 24 and current browsers provide, and no
   runtime dependency. ML-DSA-65 needs a library: one is chosen, pinned and reviewed in a phase
-  of its own before any signer makes an ML-DSA-65 line; until then the TypeScript verifier
-  refuses a trust entry that holds an ML-DSA-65 key, and says why.
+  of its own before any signer makes an ML-DSA-65 line. Until then the TypeScript verifier takes
+  a trust entry that holds an ML-DSA-65 key: it holds the key and its signature lines to their
+  forms, refuses a head or an introduction that lacks one it must have, and ends as
+  `unsupported`, which is neither valid nor refused, wherever the result rests on such a
+  signature.
 - **No shared code.** It is written from `docs/spec/log.md` alone, by an engineer who did not
   write the first. A test fails if any of its files reads a file outside its folder but
   `tests/vectors/log/`, and if the first verifier's module is named in it. The vectors are

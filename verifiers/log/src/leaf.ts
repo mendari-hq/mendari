@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Sections 4 and 5: the event a leaf commits to, its stream, and the entries of the tree.
-import { type Bytes, concat, framed, fromHex, fromUtf8, H, text, toHex, u64 } from "./bytes.js";
+import {
+  type Bytes,
+  concat,
+  copyOf,
+  framed,
+  fromHex,
+  fromUtf8,
+  H,
+  text,
+  toHex,
+  u64,
+} from "./bytes.js";
 import { asObject, parseJsonText } from "./json.js";
 import { Refused } from "./refused.js";
 
@@ -74,7 +85,7 @@ class Fields {
   bytes(length: number): Bytes {
     if (length > this.entry.length - this.#at) throw new Refused("leaf");
     this.#at += length;
-    return this.entry.slice(this.#at - length, this.#at);
+    return copyOf(this.entry.subarray(this.#at - length, this.#at));
   }
 
   number(length: number): bigint {

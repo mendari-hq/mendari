@@ -2,7 +2,7 @@
 // Section 10.3: what a client keeps of a log, and how each head it is served or finds in the export
 // changes it. A step returns the next state and changes nothing it was given. Where a step throws
 // `Unsupported` there is no next state: the client's is as it was.
-import { type Bytes, equal } from "./bytes.js";
+import { type Bytes, copyOf, equal } from "./bytes.js";
 import {
   checkNotAhead,
   type Head,
@@ -77,6 +77,10 @@ export const newClient = (
   fork: null,
   isRollbackReported: false,
 });
+
+/** A proof of this module's own. A step takes its copies before its first `await`: what it checks is
+ * then what it keeps, whatever the caller does with its buffers meanwhile or after. */
+export const copied = (proof: readonly Uint8Array[]): readonly Bytes[] => proof.map(copyOf);
 
 export const trustOf = ({ entry, introductions }: ClientState): Trust => ({ entry, introductions });
 
@@ -164,7 +168,8 @@ export const engineStep = (
   served: ServedHead & { readonly newest: boolean },
 ): Promise<Step> =>
   stepped(state, async (held) => {
-    const { note, clock, proof } = served;
+    const { clock } = served;
+    const [note, proof] = [copyOf(served.note), copied(served.proof)];
     if (served.logKeys !== undefined) await takeLogKeys(held, served.logKeys);
     const head = await verifyHead(note, trustOf(held.state));
     checkNotAhead(head, clock);
@@ -197,7 +202,8 @@ export const exportStep = (
   exported: ServedHead & { readonly logKeys: Uint8Array },
 ): Promise<Step> =>
   stepped(state, async (held) => {
-    const { note, clock, proof, logKeys } = exported;
+    const { clock, logKeys } = exported;
+    const [note, proof] = [copyOf(exported.note), copied(exported.proof)];
     await takeLogKeys(held, logKeys);
     const head = await verifyHead(note, trustOf(held.state));
     checkNotAhead(head, clock);

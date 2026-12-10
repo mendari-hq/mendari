@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 7.4: trust entries, introductions, `mendari.log-keys/1` and a registry's root
 // introduction; section 10.1, a head.
-import { type Bytes, fromBase64, ofLength, whole } from "./bytes.js";
+import { type Bytes, copyOf, fromBase64, ofLength, whole } from "./bytes.js";
 import { asArray, asObject, asString, asWhole, onlyMembers, parseJson } from "./json.js";
 import type { LogKind } from "./leaf.js";
 import {
@@ -17,7 +17,7 @@ import {
 } from "./note.js";
 import { placed, Refused } from "./refused.js";
 
-const MAX_LOG_KEYS = 256 * 1_024;
+export const MAX_LOG_KEYS = 256 * 1_024;
 const MAX_KEYS = 2;
 const MAX_INTRODUCTIONS = 16;
 const MAX_AHEAD = 600_000n;
@@ -200,6 +200,7 @@ export async function rootFromIntroduction(
   note: Uint8Array,
   acceptanceKey: Bytes,
 ): Promise<TrustEntry> {
+  const acceptance = copyOf(acceptanceKey);
   const signed = parseNote(note);
   const lines = textLines(signed, 5);
   if (lines[0] !== "mendari.log-root/1") throw new Refused("malformed");
@@ -207,7 +208,7 @@ export async function rootFromIntroduction(
   if (lines[2] !== "kind registry") throw new Refused("malformed");
   const key = await parseVerifierKey(lines[3], origin);
   whole(after("time", lines[4]));
-  await checkSignatures(signed, [await ed25519Key(origin, acceptanceKey)]);
+  await checkSignatures(signed, [await ed25519Key(origin, acceptance)]);
   return { origin, kind: "registry", from: 1n, keys: [key] };
 }
 

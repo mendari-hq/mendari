@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 10.5: an organization's events, or a registry namespace's, with none missing between the
 // first leaf served and the last.
-import type { Bytes } from "./bytes.js";
+import { type Bytes, copyOf } from "./bytes.js";
 import { type Head, type Trust, verifyHead } from "./keys.js";
 import { decodeLeaf, eventHash, type EventLeaf, streamKey } from "./leaf.js";
 import { placed, Refused } from "./refused.js";
@@ -52,23 +52,23 @@ export async function verifyStream(
 ): Promise<{ readonly head: Head; readonly leaves: bigint }> {
   const { kind } = trust.entry;
   const { org } = served;
+  // An entry is read twice, its hash and then its fields: both of one copy.
+  const held = served.leaves.map((leaf) => ({ ...leaf, entry: copyOf(leaf.entry) }));
   const head = await verifyHead(served.note, trust);
-  for (const { index, entry, proof } of served.leaves) {
-    await placed(index, async () =>
-      verifyInclusion({
-        index,
-        size: head.size,
-        leafHash: await leafHash(entry),
-        proof,
-        root: head.root,
-      }),
-    );
+  for (const { index, entry, proof } of held) {
+    await verifyInclusion({
+      index,
+      size: head.size,
+      leafHash: await leafHash(entry),
+      proof,
+      root: head.root,
+    });
   }
   const leaves: (ServedLeaf & { leaf: EventLeaf })[] = [];
-  for (const held of served.leaves) {
-    const leaf = await placed(held.index, () => decodeLeaf(kind, held.entry));
-    if (leaf.type !== "event") throw new Refused("leaf", held.index);
-    leaves.push({ ...held, leaf });
+  for (const one of held) {
+    const leaf = await placed(one.index, () => decodeLeaf(kind, one.entry));
+    if (leaf.type !== "event") throw new Refused("leaf", one.index);
+    leaves.push({ ...one, leaf });
   }
   for (const { index, leaf, payload } of leaves) {
     const hash = await placed(index, () => eventHash(leaf, payload));

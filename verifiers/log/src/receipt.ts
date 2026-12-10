@@ -19,7 +19,7 @@ import { decodeLeaf, eventHash, type EventLeaf, streamKey } from "./leaf.js";
 import { placed, Refused } from "./refused.js";
 import { leafHash, verifyInclusion } from "./tree.js";
 
-const MAX_RECEIPT = 32 * 1_024;
+export const MAX_RECEIPT = 32 * 1_024;
 const FORMAT = "mendari.log-receipt/1";
 const SALT = 32;
 

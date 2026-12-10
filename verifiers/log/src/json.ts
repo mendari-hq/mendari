@@ -131,7 +131,7 @@ export const parseJson = (bytes: Uint8Array): Json => parseJsonText(fromUtf8(byt
 
 /** By Unicode code point. `<` on strings compares UTF-16 code units, which puts U+1F600 (D83D
  * DE00) before U+FFFF. */
-export function byCodePoint(a: string, b: string): number {
+function byCodePoint(a: string, b: string): number {
   for (let i = 0; i < a.length && i < b.length; i += 1) {
     if (a.charCodeAt(i) !== b.charCodeAt(i)) {
       // Two pairs that differ in their low halves alone are in the order of those halves.

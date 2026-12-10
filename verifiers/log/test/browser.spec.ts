@@ -10,7 +10,7 @@ import type { Verdict } from "./cases.js";
 import { listed, notYetRun, PACKAGE, VECTORS } from "./vector-files.js";
 
 interface Vectors {
-  smallOrder(): Promise<string[]>;
+  more(): Promise<Verdict[]>;
   file(name: string): Promise<Verdict[]>;
   log(name: string): Promise<Verdict>;
 }
@@ -76,7 +76,9 @@ test("logs", async ({ page }) => {
   check("logs", verdicts);
 });
 
-test("a head nobody signed, under a key of small order, is refused", async ({ page }) => {
+test("the cases the vectors do not have yet", async ({ page }) => {
   await open(page);
-  expect(await page.evaluate(() => globalThis.vectors!.smallOrder())).toEqual([]);
+  const verdicts = await page.evaluate(() => globalThis.vectors!.more());
+  expect(verdicts.length).toBeGreaterThan(0);
+  expect(verdicts.filter(({ result }) => result !== "pass")).toEqual([]);
 });

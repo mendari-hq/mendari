@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // The verifier's command line, in Node only. It prints a result, a code and a place, and nothing of
 // what it read: no payload, no salt, no key.
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
 import {
+  type Bytes,
   fromBase64Url,
   type GivenAnswer,
+  MAX_LOG_KEYS,
+  MAX_RECEIPT,
   parseTrustEntry,
   Refused,
   type Route,
@@ -18,37 +21,48 @@ import {
   verifyLogKeys,
   verifyReceipt,
 } from "./index.js";
-import { directoryReader } from "./node-files.js";
+import { directoryReader, readRegular, TooLong } from "./node-files.js";
 
+// Node itself exits with 1 (an error nothing caught, a build that is not there) and with other small
+// numbers: a verdict has one Node never gives.
 const VALID = 0;
-const REFUSED = 1;
 const MISUSED = 2;
-const UNSUPPORTED = 3;
+const REFUSED = 20;
+const UNSUPPORTED = 21;
+
+const MAX_ENTRY = 64 * 1_024; // two keys of the longest kind take 6 KiB
+const MAX_SALT = 64; // 43 characters and a line's end
 
 const USAGE = `usage:
   cli.js verify-dir <export directory> --entry <trust entry>
   cli.js verify-receipt <receipt> --entry <trust entry> [--log-keys <file>]
          [--pending <receipt>] [--answer <file> --route <route> [--salt-file <file>]]
 
-Every argument but the route is a file or a folder. A trust entry is
+Every argument but the route is a regular file (no pipe) or a folder, and each option is given
+once. A trust entry is
 {"origin": ..., "kind": "engine" or "registry", "from": ..., "keys": [...]}. A route is one of
 ${ROUTES.map((route) => `  "${route}"`).join("\n")}
-exit: ${VALID} valid, ${REFUSED} refused, ${MISUSED} misused or not readable, ${UNSUPPORTED} not decided (an ML-DSA-65 signature)`;
+exit: ${VALID} valid, ${MISUSED} misused or not readable, ${REFUSED} refused, ${UNSUPPORTED} not decided (an ML-DSA-65 signature)`;
 
 /** The command was not given what it needs: no verdict on any log. */
 class Misused extends Error {}
 
-async function file(path: string, what: string): Promise<Uint8Array<ArrayBuffer>> {
+/** Its bytes, or its first `most + 1` where it is longer, which the check of it refuses. */
+async function file(path: string, what: string, most?: number): Promise<Bytes> {
+  let bytes;
   try {
-    return new Uint8Array(await readFile(path));
-  } catch {
-    throw new Misused(`${what} cannot be read`);
+    bytes = await readRegular(path, most);
+  } catch (error) {
+    throw new Misused(`${what} ${error instanceof TooLong ? "is too long" : "cannot be read"}`);
   }
+  if (bytes === null) throw new Misused(`${what} is no file`);
+  return bytes;
 }
 
 async function entryOf(path: string | undefined): Promise<TrustEntry> {
   if (path === undefined) throw new Misused("--entry is needed: the verifier trusts nothing else");
-  const bytes = await file(path, "the trust entry");
+  const bytes = await file(path, "the trust entry", MAX_ENTRY);
+  if (bytes.length > MAX_ENTRY) throw new Misused("the trust entry is too long");
   try {
     return await parseTrustEntry(bytes);
   } catch (error) {
@@ -64,8 +78,9 @@ async function verifyDir(folder: string, entry: TrustEntry): Promise<string> {
   return `valid: ${leaves} leaves, ${heads} heads, ${streams} organizations' streams`;
 }
 
-async function saltIn(path: string): Promise<Uint8Array<ArrayBuffer>> {
-  const written = new TextDecoder().decode(await file(path, "the salt")).replace(/\r?\n$/, "");
+async function saltIn(path: string): Promise<Bytes> {
+  const bytes = await file(path, "the salt", MAX_SALT);
+  const written = new TextDecoder().decode(bytes).replace(/\r?\n$/, "");
   let salt;
   try {
     salt = fromBase64Url(written);
@@ -101,14 +116,17 @@ async function verifyOneReceipt(
   entry: TrustEntry,
   options: Options,
 ): Promise<string> {
-  const receipt = await file(path, "the receipt");
+  const receipt = await file(path, "the receipt", MAX_RECEIPT);
   const { pending, "log-keys": logKeys } = options;
   const answer = await answerOf(options);
   const given = {
-    ...(pending === undefined ? {} : { pending: await file(pending, "the pending receipt") }),
+    ...(pending === undefined
+      ? {}
+      : { pending: await file(pending, "the pending receipt", MAX_RECEIPT) }),
     ...(answer === undefined ? {} : { answer }),
   };
-  const listed = logKeys === undefined ? undefined : await file(logKeys, "the log's keys");
+  const listed =
+    logKeys === undefined ? undefined : await file(logKeys, "the log's keys", MAX_LOG_KEYS);
   const introductions = listed === undefined ? [] : await verifyLogKeys(listed, entry);
   const { index, head } = await verifyReceipt(receipt, { entry, introductions }, given);
   const checked = answer === undefined ? "" : ", and the answer is the one it committed to";
@@ -117,10 +135,12 @@ async function verifyOneReceipt(
 
 function parsedArgs(args: string[]): { values: Options; positionals: string[] } {
   const option = { type: "string" } as const;
+  let parsed;
   try {
-    return parseArgs({
+    parsed = parseArgs({
       args,
       allowPositionals: true,
+      tokens: true,
       options: {
         entry: option,
         "log-keys": option,
@@ -133,6 +153,10 @@ function parsedArgs(args: string[]): { values: Options; positionals: string[] } 
   } catch {
     throw new Misused("an option there is not, or one with no value");
   }
+  // `parseArgs` keeps the last of two and says nothing, of the trust entry too.
+  const given = parsed.tokens.flatMap((token) => (token.kind === "option" ? [token.name] : []));
+  if (new Set(given).size < given.length) throw new Misused("an option given twice");
+  return parsed;
 }
 
 async function run(args: readonly string[]): Promise<string> {

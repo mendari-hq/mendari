@@ -51,12 +51,17 @@ export class Unsupported extends Error {
   }
 }
 
-/** Runs `check`, placing a refusal that names no place at `at`. */
+/** A document, a text or a list out of its form or past its cap is at no leaf and no head. (A proof
+ * past its cap names its own place.) */
+const UNPLACED: ReadonlySet<Code> = new Set<Code>(["malformed", "too_large"]);
+
+/** Runs `check`, placing at `at` a refusal that names no place and whose code has one. */
 export async function placed<T>(at: bigint, check: () => T | Promise<T>): Promise<T> {
   try {
     return await check();
   } catch (error) {
-    if (error instanceof Refused && error.at === undefined) throw new Refused(error.code, at);
+    if (error instanceof Refused && error.at === undefined && !UNPLACED.has(error.code))
+      throw new Refused(error.code, at);
     throw error;
   }
 }

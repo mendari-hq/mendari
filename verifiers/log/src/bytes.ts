@@ -5,7 +5,7 @@ import { Refused } from "./refused.js";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 
-export const MAX_WHOLE = 2n ** 63n - 1n;
+const MAX_WHOLE = 2n ** 63n - 1n;
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -27,6 +27,10 @@ export function joined(parts: readonly Uint8Array[]): Bytes {
 }
 
 export const concat = (...parts: readonly Uint8Array[]): Bytes => joined(parts);
+
+/** A copy that shares nothing with `bytes`. A `Buffer` is a `Uint8Array`, and its `slice` is a view
+ * of the same memory: what a caller gave is copied so, never with `slice`. */
+export const copyOf = (bytes: Uint8Array): Bytes => new Uint8Array(bytes);
 
 export function equal(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -61,7 +65,6 @@ function unsigned(value: bigint, length: number): Bytes {
   return bytes;
 }
 
-export const u16 = (value: number): Bytes => unsigned(BigInt(value), 2);
 export const u32 = (value: number): Bytes => unsigned(BigInt(value), 4);
 export const u64 = (value: bigint): Bytes => unsigned(value, 8);
 export const framed = (bytes: Uint8Array): Bytes => concat(u32(bytes.length), bytes);

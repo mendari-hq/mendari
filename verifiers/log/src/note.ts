@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Sections 7.2, 7.3 and 7.5: signed notes, origins, verifier keys and what a signature check
 // requires.
-import { type Bytes, equal, fromBase64, fromHex, fromUtf8, H, ofLength, text } from "./bytes.js";
+import {
+  type Bytes,
+  copyOf,
+  equal,
+  fromBase64,
+  fromHex,
+  fromUtf8,
+  H,
+  ofLength,
+  text,
+} from "./bytes.js";
 import { Refused, Unsupported } from "./refused.js";
 
 const MAX_NOTE = 16 * 1_024;
@@ -134,7 +144,7 @@ const SMALL_ORDER = [
 ].map(fromHex);
 
 function isSmallOrder(point: Bytes): boolean {
-  const y = point.slice();
+  const y = copyOf(point);
   y[31] = (y[31] ?? 0) & 0x7f;
   return SMALL_ORDER.some((held) => equal(held, y));
 }
@@ -145,8 +155,9 @@ async function ed25519Verifies(
   signature: Bytes,
 ): Promise<boolean> {
   if (signature.length !== ED25519_SIGNATURE) return false;
-  // A key of small order verifies signatures that no one made. Node refuses one and Chromium takes
-  // it, so it is refused here, and one input gives one result in both.
+  // A key of small order verifies signatures that no one made, and libraries differ on one, and on an
+  // R of small order. Both are refused here, so that one input gives one result everywhere. The rest
+  // is WebCrypto's: S below the group's order, and the equation with no cofactor.
   if (isSmallOrder(publicKey) || isSmallOrder(signature.slice(0, 32))) return false;
   let key: CryptoKey;
   try {

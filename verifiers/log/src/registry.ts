@@ -2,6 +2,7 @@
 // Section 10.6: a registry's recalled list, and a pull of one version.
 import {
   type Bytes,
+  copyOf,
   equal,
   framed,
   fromHex,
@@ -14,6 +15,7 @@ import {
 } from "./bytes.js";
 import {
   type ClientState,
+  copied,
   engineStep,
   type Step,
   stepped,
@@ -36,7 +38,7 @@ import { Refused } from "./refused.js";
 const MAX_RECALLS = 16 * 1_024 * 1_024;
 const LEAST_AGE = 300_000n;
 /** The greatest age a site may take of a head: it may only set a lower one. */
-export const MAX_HEAD_AGE = 21_600_000n;
+const MAX_HEAD_AGE = 21_600_000n;
 const MAX_VERSION = 64;
 const VERSION =
   /^([a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62})@([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)$/;
@@ -72,7 +74,9 @@ function parseRecalls(bytes: Uint8Array): Recalls {
     const hash = ofLength(fromHex(asString(recall.members.get("event_hash"))), 32);
     recalls.set(version, toHex(hash));
   }
-  return { origin: asString(members.get("origin")), size: asWhole(members.get("size")), recalls };
+  // A head's size, so at least 1.
+  const size = asWhole(members.get("size"), 1n);
+  return { origin: asString(members.get("origin")), size, recalls };
 }
 
 const recallsHash = (recalls: ReadonlyMap<string, string>): Promise<Bytes> =>
@@ -109,7 +113,8 @@ export async function verifyPull(state: ClientState, pull: Pull): Promise<Step> 
   if (maxAge < LEAST_AGE || maxAge > MAX_HEAD_AGE)
     throw new RangeError("a maximum age out of range");
   return stepped(state, async (held) => {
-    const { note, proof, clock } = pull;
+    const { clock } = pull;
+    const [note, proof] = [copyOf(pull.note), copied(pull.proof)];
     if (pull.logKeys !== undefined) await takeLogKeys(held, pull.logKeys);
     const head = await verifyHead(note, trustOf(held.state), clock);
     if (clock - head.time > maxAge) throw new Refused("stale", head.size);

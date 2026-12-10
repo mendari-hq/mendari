@@ -236,7 +236,9 @@ browser suite. The per-stage detail and each deviation from the plan are in `tas
   Tests marked "SQLite and Postgres" run on both when `MENDARI_TEST_DATABASE_URL` is set.
 - **CI** (`.github/workflows/ci.yml`): the job `security` (pip-audit, npm audit, an OWASP ZAP
   scan with sign-in on), `hub-site` (the Hub against a seeded registry, an agent whose text
-  tries to run a script among them: its Playwright tests and the OWASP ZAP baseline), `pilot-check` (a pilot organization end to end against a mock identity
+  tries to run a script among them: its Playwright tests and the OWASP ZAP baseline),
+  `log-verifiers` (the log's second verifier over the log's test vectors, and npm audit of its
+  tools), `pilot-check` (a pilot organization end to end against a mock identity
   provider, PHI mode `encrypt`), `sandbox-e2e` (SMART launches from smart-launcher-v2, in open
   mode and into an engine with sign-in on and the launcher registered) and `fhir-conformance`
   (the HL7 validator). Weekly and by hand, `conformance.yml` runs Inferno's SMART client and

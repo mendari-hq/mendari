@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Sections 8 and 10.4: a whole log, from an export directory and its trust entry alone.
-import { type Bytes, equal } from "./bytes.js";
+import { type Bytes, copyOf, equal } from "./bytes.js";
 import { asObject, asString, onlyMembers, parseJson } from "./json.js";
 import {
   type Head,
   type Introduction,
+  MAX_LOG_KEYS,
   type TrustEntry,
   verifyHead,
   verifyLogKeys,
@@ -17,9 +18,14 @@ import { leafHash, Tree } from "./tree.js";
 const HASH = 32;
 const TILE = 256n;
 const NEWLINE = 10;
+/** The longest entry a bundle can frame, with its length. One past an entry's cap is `leaf`, once
+ * its hash holds, so a bundle is read past the caps. */
+const MAX_FRAMED = 2 + 0xffff;
 
-/** Reads one file of the export by its path, with `/` between its parts; `null`: there is none. */
-export type ReadFile = (path: string) => Promise<Bytes | null>;
+/** Reads one file of the export by its path, with `/` between its parts; `null`: there is none. Of a
+ * file longer than `most` bytes, where that is given, its first `most + 1` are enough: no more need
+ * be read to refuse it. */
+export type ReadFile = (path: string, most?: number) => Promise<Bytes | null>;
 
 export interface CheckedLog {
   readonly leaves: bigint;
@@ -28,17 +34,21 @@ export interface CheckedLog {
   readonly streams: bigint;
 }
 
+/** How many of a level's `total` items tile `n` holds. */
+const widthOf = (n: bigint, total: bigint): number =>
+  Number(total - n * TILE < TILE ? total - n * TILE : TILE);
+
 /** The path of tile `n` of a level, or of an entry bundle, where `total` items fill the level. */
-function tilePath(level: string, n: bigint, total: bigint): string {
+export function tilePath(level: string, n: bigint, total: bigint): string {
   const digits = `${n}`;
   const groups = digits.padStart(Math.ceil(digits.length / 3) * 3, "0").match(/.{3}/g) ?? [];
-  const width = total - n * TILE;
+  const width = widthOf(n, total);
   const name = groups.map((group, i) => (i < groups.length - 1 ? `x${group}` : group)).join("/");
-  return `tile/${level}/${name}${width < TILE ? `.p/${width}` : ""}`;
+  return `tile/${level}/${name}${width < Number(TILE) ? `.p/${width}` : ""}`;
 }
 
-async function needed(read: ReadFile, path: string): Promise<Bytes> {
-  const bytes = await read(path);
+async function needed(read: ReadFile, path: string, most?: number): Promise<Bytes> {
+  const bytes = await read(path, most);
   if (bytes === null) throw new Refused("malformed");
   return bytes;
 }
@@ -84,7 +94,8 @@ async function checkHeads(
   }
   const [last, lastNote] = [heads.at(-1), notes.at(-1)];
   if (last === undefined || lastNote === undefined) throw new Refused("malformed");
-  if (!equal(await needed(read, "checkpoint"), lastNote)) throw new Refused("malformed");
+  if (!equal(await needed(read, "checkpoint", lastNote.length), lastNote))
+    throw new Refused("malformed");
   return { heads, last };
 }
 
@@ -93,9 +104,9 @@ async function readLevel(read: ReadFile, level: bigint, size: bigint): Promise<B
   const total = size >> (8n * level);
   const tiles: Bytes[] = [];
   for (let n = 0n; n * TILE < total; n += 1n) {
-    const tile = await read(tilePath(`${level}`, n, total));
-    const width = total - n * TILE < TILE ? total - n * TILE : TILE;
-    if (tile === null || tile.length !== Number(width) * HASH) throw new Refused("tiles");
+    const length = widthOf(n, total) * HASH;
+    const tile = await read(tilePath(`${level}`, n, total), length);
+    if (tile === null || tile.length !== length) throw new Refused("tiles");
     tiles.push(tile);
   }
   // Only now is `total` known to be a number of hashes that were read.
@@ -124,7 +135,8 @@ async function checkTiles(read: ReadFile, heads: readonly Head[], last: Head): P
 async function readEntries(read: ReadFile, hashes: Bytes, size: bigint): Promise<readonly Bytes[]> {
   const entries: Bytes[] = [];
   for (let first = 0n; first < size; first += TILE) {
-    const bundle = await read(tilePath("entries", first / TILE, size));
+    const n = first / TILE;
+    const bundle = await read(tilePath("entries", n, size), widthOf(n, size) * MAX_FRAMED);
     if (bundle === null) throw new Refused("tiles", first);
     let offset = 0;
     for (let index = first; index < size && index < first + TILE; index += 1n) {
@@ -133,7 +145,7 @@ async function readEntries(read: ReadFile, hashes: Bytes, size: bigint): Promise
       const start = offset + 2;
       offset = start + high * 256 + low;
       if (offset > bundle.length) throw new Refused("tiles", index);
-      const entry = bundle.slice(start, offset);
+      const entry = copyOf(bundle.subarray(start, offset)); // kept, where the reader's may change
       const at = Number(index) * HASH;
       if (!equal(await leafHash(entry), hashes.subarray(at, at + HASH)))
         throw new Refused("tiles", index);
@@ -211,7 +223,10 @@ function timeOf(time: string, index: bigint): bigint {
 
 /** Section 10.4. */
 export async function verifyDirectory(read: ReadFile, entry: TrustEntry): Promise<CheckedLog> {
-  const introductions = await verifyLogKeys(await needed(read, "log-keys.json"), entry);
+  const introductions = await verifyLogKeys(
+    await needed(read, "log-keys.json", MAX_LOG_KEYS),
+    entry,
+  );
   const { heads, last } = await checkHeads(read, { entry, introductions });
   const hashes = await checkTiles(read, heads, last);
   const entries = await readEntries(read, hashes, last.size);

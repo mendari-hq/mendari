@@ -3,7 +3,7 @@
 // the language and WebCrypto, so one build runs in Node and in a browser; `node-files.ts` and
 // `cli.ts`, which read files, are apart. A check returns, or throws `Refused` with its one code, or
 // throws `Unsupported`, which is neither.
-export * from "./bytes.js";
+export { type Bytes, fromBase64, fromBase64Url, fromHex, toBase64, toHex } from "./bytes.js";
 export {
   type ClientState,
   engineStep,
@@ -20,6 +20,7 @@ export {
   entryInForce,
   type Head,
   type Introduction,
+  MAX_LOG_KEYS,
   parseTrustEntry,
   rootFromIntroduction,
   type Trust,
@@ -34,6 +35,7 @@ export {
   answerSha256,
   type CheckedReceipt,
   type GivenAnswer,
+  MAX_RECEIPT,
   type Route,
   ROUTES,
   verifyReceipt,

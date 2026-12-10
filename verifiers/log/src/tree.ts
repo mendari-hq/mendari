@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 6: the Merkle tree, as RFC 9162 hashes and proves one.
-import { type Bytes, equal, H } from "./bytes.js";
+import { type Bytes, copyOf, equal, H } from "./bytes.js";
 import { Refused } from "./refused.js";
 
 const HASH = 32;
@@ -19,8 +19,9 @@ export class Tree {
 
   /** The tree of these leaf hashes, 32 bytes each, one after another. */
   static async of(leafHashes: Bytes): Promise<Tree> {
-    const levels = [leafHashes];
-    for (let below = leafHashes; below.length >= 2 * HASH; ) {
+    const leaves = copyOf(leafHashes); // the caller's may change after
+    const levels = [leaves];
+    for (let below = leaves; below.length >= 2 * HASH; ) {
       const count = Math.floor(below.length / (2 * HASH));
       const level = new Uint8Array(count * HASH);
       for (let start = 0; start < count; start += BATCH) {
@@ -48,7 +49,7 @@ export class Tree {
 
   /** The hashes of level `height`: each covers 2^height leaves. */
   level(height: number): Bytes {
-    return this.levels[height] ?? new Uint8Array(0);
+    return (this.levels[height] ?? new Uint8Array(0)).slice();
   }
 
   /** `MTH` of the first `size` leaves. */
@@ -57,7 +58,7 @@ export class Tree {
     let root: Bytes | undefined;
     for (let height = 0, left = Number(size); left > 0; height += 1, left = Math.floor(left / 2)) {
       if (left % 2 === 0) continue;
-      const node = this.level(height).slice((left - 1) * HASH, left * HASH);
+      const node = (this.levels[height] ?? new Uint8Array(0)).slice((left - 1) * HASH, left * HASH);
       root = root === undefined ? node : await nodeHash(node, root);
     }
     if (root === undefined) throw new RangeError("a size the tree does not hold");
@@ -73,10 +74,10 @@ export interface Inclusion {
   readonly root: Bytes;
 }
 
-/** Section 6.3. Refused with `inclusion`, or `too_large`. */
+/** Section 6.3. Refused with `inclusion`, or `too_large`, at the index. */
 export async function verifyInclusion(given: Inclusion): Promise<void> {
-  if (given.proof.length > MAX_PROOF) throw new Refused("too_large");
-  const refused = new Refused("inclusion");
+  if (given.proof.length > MAX_PROOF) throw new Refused("too_large", given.index);
+  const refused = new Refused("inclusion", given.index);
   if (given.index < 0n || given.index >= given.size) throw refused;
   let [fn, sn, r] = [given.index, given.size - 1n, given.leafHash];
   for (const p of given.proof) {
@@ -102,10 +103,10 @@ export interface Consistency {
 
 /** Section 6.4. `fork`: the proof leads to the second root from another first tree, which no one
  * can make between two heads of one history. `neither`: it shows nothing. A proof past its cap is
- * refused (`too_large`). */
+ * refused (`too_large`), at the second size. */
 export async function consistency(given: Consistency): Promise<"consistent" | "fork" | "neither"> {
   const { first, second, firstRoot, secondRoot } = given;
-  if (given.proof.length > MAX_PROOF) throw new Refused("too_large");
+  if (given.proof.length > MAX_PROOF) throw new Refused("too_large", second);
   if (first === second) {
     return given.proof.length === 0 && equal(firstRoot, secondRoot) ? "consistent" : "neither";
   }
@@ -132,7 +133,8 @@ export async function consistency(given: Consistency): Promise<"consistent" | "f
   return equal(fr, firstRoot) ? "consistent" : "fork";
 }
 
-/** Section 6.4, as a check of its own: refused with `consistency` whatever the proof shows. */
+/** Section 6.4, as a check of its own: refused with `consistency` whatever the proof shows, at
+ * the second size. */
 export async function verifyConsistency(given: Consistency): Promise<void> {
-  if ((await consistency(given)) !== "consistent") throw new Refused("consistency");
+  if ((await consistency(given)) !== "consistent") throw new Refused("consistency", given.second);
 }

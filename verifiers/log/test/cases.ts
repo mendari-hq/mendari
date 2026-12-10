@@ -2,6 +2,7 @@
 // Runs one case of tests/vectors/log/ against the verifier and says how it went. It reads no
 // file and uses nothing of Node, so the same compiled code runs in Node (vectors.test.ts) and in
 // Chromium (browser.spec.ts).
+import { u64 } from "../src/bytes.js";
 import * as log from "../src/index.js";
 
 type Input = Record<string, unknown>;
@@ -11,7 +12,8 @@ export interface Case {
   readonly input: Input;
   readonly output?: unknown;
   readonly error?: string;
-  readonly at?: bigint;
+  /** The place of the error; `null`: it has none. Where it is not named it is not compared. */
+  readonly at?: bigint | null;
 }
 
 /** `unsupported`: the case needs a signature this verifier cannot check yet (ML-DSA-65). */
@@ -23,7 +25,7 @@ export interface Verdict {
 }
 
 /** The files of an export directory, by path; `null` where there is none. */
-export type Reader = (path: string) => Promise<log.Bytes | null>;
+export type Reader = log.ReadFile;
 
 /** `JSON.parse` with every whole number a bigint, read from its own text: a size may pass 2^53. */
 export function parseVectors(text: string): unknown {
@@ -37,8 +39,8 @@ export function parseVectors(text: string): unknown {
   );
 }
 
-/** One text for two equal values, whatever the order of their members. */
-function shown(value: unknown): string {
+/** One JSON text for two equal values, whatever the order of their members. */
+export function shown(value: unknown): string {
   if (typeof value === "bigint") return `${value}`;
   if (Array.isArray(value)) return `[${value.map(shown).join(",")}]`;
   if (typeof value === "object" && value !== null) {
@@ -241,7 +243,7 @@ async function ruleRoot(size: bigint): Promise<string> {
     for (let start = 0; start < Number(size); start += batch) {
       const end = Math.min(start + batch, Number(size));
       const made = await Promise.all(
-        Array.from({ length: end - start }, (_, i) => log.leafHash(log.u64(BigInt(start + i)))),
+        Array.from({ length: end - start }, (_, i) => log.leafHash(u64(BigInt(start + i)))),
       );
       made.forEach((hash, i) => hashes.set(hash, (start + i) * 32));
     }
@@ -305,10 +307,23 @@ async function receipt(input: Members): Promise<unknown> {
 const proofOf = (held: Members): log.Bytes[] =>
   held.strings("proof").map((hash) => decoded(log.fromBase64, hash));
 
-async function client(input: Members): Promise<unknown> {
+const shownEvidence = (evidence: log.Evidence | null): unknown => {
+  if (evidence === null) return null;
+  if (evidence.of === "introductions") return { lists: evidence.lists };
+  return {
+    notes: evidence.notes.map((note) => new TextDecoder().decode(note)),
+    proof: evidence.proof.map(log.toBase64),
+  };
+};
+
+/** A step's `evidence`, and the place of a code but `stale_export`, are compared where the case names
+ * them. */
+async function client(input: Members, output: unknown): Promise<unknown> {
+  const wanted = (output as { after?: object[] } | undefined)?.after ?? [];
   let state = log.newClient(await input.entry());
   const after: unknown[] = [];
-  for (const item of input.list("steps")) {
+  for (const [i, item] of input.list("steps").entries()) {
+    const isNamed = (name: string): boolean => Object.hasOwn(wanted[i] ?? {}, name);
     const held = new Members(item);
     const source = held.string("source");
     const given = {
@@ -336,7 +351,8 @@ async function client(input: Members): Promise<unknown> {
       U: state.uncovered.map(({ size, received }) => [size, received]),
       fork: state.fork !== null,
       code: step.code,
-      at: step.code === "stale_export" ? step.at : undefined,
+      at: step.code === "stale_export" || isNamed("at") ? (step.at ?? null) : undefined,
+      evidence: isNamed("evidence") ? shownEvidence(state.fork) : undefined,
     });
   }
   return { after };
@@ -379,7 +395,7 @@ async function registry(input: Members): Promise<unknown> {
     if (step.code !== undefined) throw new Error(`the kept head is refused: ${step.code}`);
     state = step.state;
   }
-  const pulled = await log.verifyPull(state, {
+  const pull: log.Pull = {
     version: input.string("version"),
     note: input.document("note"),
     proof: proofOf(input),
@@ -389,13 +405,19 @@ async function registry(input: Members): Promise<unknown> {
     digest: input.string("digest"),
     clock: input.whole("clock"),
     maxAge: input.whole("max_age"),
-  });
+    ...(input.has("log_keys") ? { logKeys: input.document("log_keys") } : {}),
+  };
+  // `times`: the same pull again, from the state the one before left. The last one's result.
+  const times = input.has("times") ? input.whole("times") : 1n;
+  let pulled = await log.verifyPull(state, pull);
+  for (let i = 1n; i < times; i += 1n) pulled = await log.verifyPull(pulled.state, pull);
   if (pulled.code !== undefined) throw new log.Refused(pulled.code, pulled.at);
   const kept = pulled.state.kept;
   return { K: kept === null ? null : { size: kept.head.size, time: kept.head.time } };
 }
 
-const RUNNERS: Readonly<Record<string, (input: Members) => Promise<unknown>>> = {
+type Runner = (input: Members, output: unknown) => Promise<unknown>;
+const RUNNERS: Readonly<Record<string, Runner>> = {
   answer,
   canonical: async (input) => ({ canonical: log.canonicalText(input.base64("json")) }),
   client,
@@ -436,12 +458,12 @@ const RUNNERS: Readonly<Record<string, (input: Members) => Promise<unknown>>> = 
 async function judged(
   file: string,
   name: string,
-  wanted: { output: unknown } | { error: string; at: bigint | undefined },
+  wanted: { output: unknown } | { error: string; at: bigint | null | undefined },
   run: () => Promise<unknown>,
 ): Promise<Verdict> {
   const expected =
     "error" in wanted
-      ? `${wanted.error}${wanted.at === undefined ? "" : ` at ${wanted.at}`}`
+      ? `${wanted.error}${wanted.at === undefined ? "" : ` at ${wanted.at ?? "no place"}`}`
       : shown(wanted.output);
   let given: string;
   try {
@@ -453,7 +475,7 @@ async function judged(
       return { file, name, result: "fail", detail: `the runner or the verifier broke: ${error}` };
     }
     const placed = "error" in wanted && wanted.at !== undefined;
-    given = `${error.code}${placed ? ` at ${error.at}` : ""}`;
+    given = `${error.code}${placed ? ` at ${error.at ?? "no place"}` : ""}`;
     if (!("error" in wanted)) given = `refused: ${given}`;
   }
   return given === expected
@@ -486,7 +508,7 @@ async function runCases(file: string, document: Record<string, unknown>): Promis
     }
     const input = new Members(held.input);
     const run = async (): Promise<unknown> => {
-      const output = await runner(input);
+      const output = await runner(input, held.output);
       input.done();
       return output;
     };
@@ -517,7 +539,7 @@ async function runSumdb(document: Record<string, unknown>): Promise<Verdict[]> {
   for (const { size, index, path } of document["inclusion"] as Path[]) {
     verdicts.push(
       await judged(file, `leaf ${index} of ${size}`, valid, async () => {
-        const leafHash = await log.leafHash(log.u64(index));
+        const leafHash = await log.leafHash(u64(index));
         const proof = path.map(log.fromHex);
         await log.verifyInclusion({ index, size, leafHash, proof, root: rootOf(size) });
         return { valid: true };
@@ -544,7 +566,7 @@ export async function runLog(name: string, expect: string, read: Reader): Promis
   const entry = await held.entry();
   const run = async (): Promise<unknown> => ({ ...(await log.verifyDirectory(read, entry)) });
   if (held.has("error")) {
-    const at = held.has("at") ? held.whole("at") : undefined;
+    const at = held.has("at") ? (held.any("at") === null ? null : held.whole("at")) : undefined;
     const error = held.string("error");
     held.done();
     return judged("logs", name, { error, at }, run);

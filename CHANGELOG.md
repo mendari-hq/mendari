@@ -26,7 +26,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   and the tampered logs among them, in Node and, the same compiled module, in Chromium (the CI
   job `log-verifiers`), but for 8 cases that need an ML-DSA-65 signature verified: those it
   answers "unsupported", never valid, and a test holds their list exact until its library is
-  chosen. Its command line checks an export directory or a receipt. It is in no package or image,
+  chosen. Its command line checks an export directory or a receipt: it reads regular files alone,
+  and of each no more than its check needs, so that a hostile folder cannot hang it or fill the
+  memory. It is in no package or image,
   and the browser is an environment its tests run in, not a feature of the product.
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused

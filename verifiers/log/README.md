@@ -29,14 +29,21 @@ node dist/src/cli.js verify-receipt <receipt> --entry <trust entry> \
 ```
 
 A trust entry is a JSON file, `{"origin", "kind", "from", "keys"}`. It comes from you, never from the
-log that is checked.
+log that is checked. Each option is given once.
 
 | Exit | Meaning |
 |---|---|
 | 0 | Valid |
-| 1 | Refused: the code of the specification's section 11, and the leaf index or head size where it applies |
 | 2 | Misused, or a file that cannot be read: no verdict |
-| 3 | Not decided: the result rests on an ML-DSA-65 signature |
+| 20 | Refused: the code of the specification's section 11, and the leaf index or head size where it applies |
+| 21 | Not decided: the result rests on an ML-DSA-65 signature |
+
+Any other is Node's own (1 where the build is missing, say), and no verdict. Only 0 is valid.
+
+Files are read as ones their maker may have made to hurt: a pipe, a device or a folder is no file,
+and no more of a file is read than its check needs. So an export with a pipe for its `checkpoint` is
+refused as one with no `checkpoint`. The specification gives `heads.jsonl` and an answer no cap: one
+past 1 GiB is no verdict.
 
 It prints no payload, salt or key. `verify-receipt` keeps nothing between two runs, so it compares
 the receipt's head with no earlier one (section 10.3): a program does, with `receiptStep`.
@@ -50,6 +57,12 @@ valid nor a refusal. The vectors it cannot run for that reason are named in `tes
 and a test fails if one that could run is listed or one that cannot is not.
 
 **The hosted store's organization bundles** (section 8.2), which no vector covers.
+
+## Cases the vectors do not have yet
+
+`test/more-cases.ts` makes cases in the vectors' form for checks that no vector holds, and both test
+runs run them. They belong in `tests/vectors/log/`, where any implementation is held to them: one that
+a vector file gains is taken out here.
 
 ## The browser
 
