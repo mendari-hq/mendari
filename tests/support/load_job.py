@@ -26,9 +26,9 @@ decision of the load). It fails unless every answer is a success or a `503` with
 answered within `SHED_S` (100 ms) of its request (at most one refusal in 1,000 later, and none
 past `SHED_MOST_S`, 250 ms: `LATE_SHARE`); each probe answers, each of its requests' p99 under
 `PROBE_S` (500 ms; `PROBE_REQUESTS`); every decision answered is in the database (decided and not
-recorded: 0); the chain verifies; and no process held more connections than the settings' budget (below). It reports
-the chain's lock's share of each second (the holds the servers' sessions report, summed by
-second), and the rate served.
+recorded: 0); the chain verifies; and no process held more connections than the settings'
+budget (below). It reports the chain's lock's share of each second (the holds the servers'
+sessions report, summed by second), and the rate served.
 
 **One organization against another** (`--part orgs`), at the install's shape, every decision
 metered (each record writes `usage_ledger`): three phases of a third of `--seconds` each, on
