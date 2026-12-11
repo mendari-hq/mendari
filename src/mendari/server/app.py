@@ -244,11 +244,13 @@ class ReviewRequest(BaseModel):
 
 
 def receipt_asker(request: Request) -> str | None:
-    """Who asked, for a caller who may fetch a receipt and not read the audit trail (a
-    decide-scoped key, an EHR launch, a CDS client: `receipt` without `read`): only its own
-    decisions' receipts are its. None for a caller who may read the trail; "" (which asked for
-    nothing) for one the chain names nobody as."""
-    if principal_of(request).may("read"):
+    """Who asked, for a caller who may fetch a receipt and not read the audit trail: only its own
+    decisions' receipts are its. Every scoped credential is one (no scope reaches the trail's
+    routes, `scopes.needed`, even one that gives `read` through a FHIR type), as are an EHR
+    launch and a CDS client (`receipt` without `read`). None for a caller who may read the trail
+    (unscoped, with `read`); "" (which asked for nothing) for one the chain names nobody as."""
+    principal = principal_of(request)
+    if principal.grant is None and principal.may("read"):
         return None
     return tenancy.requester() or ""
 

@@ -18,7 +18,9 @@ what no other engine could run. R4 has a resource for a decision-support result,
 - `OperationOutcome`, when there is anything to say: R4/US Core findings, provider failures and
   why an input was refused, by path and rule, never by value.
 - `Provenance`: the audit trail's own for this decision, with the GuidanceResponse and Task as
-  targets.
+  targets, read back once the decision is recorded. Where the database is still busy then, the
+  answer is not held back (ADR-0039, point 5): the Provenance is left out and an
+  `OperationOutcome` issue (`information`, `incomplete`) names where to read it.
 
 References between the entries are their `urn:uuid` full URLs. References to the input (the
 Task's `for` and `focus`, the GuidanceResponse's and RequestGroup's `subject`) are the absolute
@@ -137,18 +139,29 @@ def response(
     result: DecisionResult,
     task: Mapping[str, Any],
     agent: Agent,
-    provenance: Mapping[str, Any],
+    provenance: Mapping[str, Any] | None,
     data: Mapping[str, Any],
 ) -> dict[str, Any]:
     """The `collection` Bundle `$decide` returns, linked by `urn:uuid` full URLs. `provenance` is
-    the audit trail's Provenance for the decision (`audit_fhir.provenance`); `data` is the input
-    Bundle, whose full URLs make the references to it absolute."""
+    the audit trail's Provenance for the decision (`audit_fhir.provenance`; None: it could not be
+    read back once the decision was recorded, and an issue says where to read it); `data` is the
+    input Bundle, whose full URLs make the references to it absolute."""
     urls = {kind: _urn(result, kind) for kind in ("GuidanceResponse", "RequestGroup", "Task")}
     urls |= {kind: _urn(result, kind) for kind in ("Parameters", "OperationOutcome")}
     task = _located(task, data)
     subject = task.get("for")
     engine = _engine(result)
     issues = _issues(result)
+    if provenance is None:
+        issues.append(
+            {
+                "severity": "information",
+                "code": "incomplete",
+                "diagnostics": "the audit trail's Provenance was not read back (the database was "
+                "busy once the decision was recorded); read it at "
+                f"/fhir/Provenance?target=Task/{result.id}",
+            }
+        )
     agent_ref = f"{result.agent_id}@{result.agent_version}"
     guidance: dict[str, Any] = {
         "resourceType": "GuidanceResponse",
@@ -202,8 +215,9 @@ def response(
             "issue": issues,
         }
         entries.append((urls["OperationOutcome"], outcome))
-    with_targets = {**provenance, "target": [*provenance.get("target", []), *targets]}
-    entries.append((f"urn:uuid:{uuid.uuid5(_NAMESPACE, str(provenance['id']))}", with_targets))
+    if provenance is not None:
+        with_targets = {**provenance, "target": [*provenance.get("target", []), *targets]}
+        entries.append((f"urn:uuid:{uuid.uuid5(_NAMESPACE, str(provenance['id']))}", with_targets))
     return {
         "resourceType": "Bundle",
         "type": "collection",
@@ -453,7 +467,9 @@ _FOCUS_DOC = (
 )
 _RETURN_DOC = (
     "A collection Bundle: GuidanceResponse (first), RequestGroup, Task, Parameters, "
-    "OperationOutcome (when there are findings) and Provenance, linked by urn:uuid full URLs. "
+    "OperationOutcome (when there is anything to say) and Provenance, linked by urn:uuid full "
+    "URLs. Where the database is busy once the decision is recorded, the Provenance is left out "
+    "and an OperationOutcome issue (information, incomplete) names where to read it. "
     "References to `data` are the absolute URLs its entries give, else `Type/id`, relative to "
     "the client's own FHIR server. GuidanceResponse.identifier and Task.identifier carry the "
     f"decision id ({DECISION_ID_SYSTEM}), the key for review, audit and feedback."

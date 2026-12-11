@@ -524,7 +524,23 @@ All organizations of a deployment share one tree, as they share one chain.
     narrowest reading until the hosted service's own integration is built, phase 3). A read
     of the log that fails while waiting (`Unavailable`, `LogRefused`) answers the pending
     receipt, never an error, as does an `Idempotency-Key` replay whose read fails: the decision
-    is recorded, and the answer says so. The log's name a pending receipt carries is read when
+    is recorded, and the answer says so.
+  - **As built, after phase 2b's re-check (2026-12-11).** The same holds for the two reads
+    other than the log's made after the record on an answer's path. `/decide` signs its
+    released actions' tokens from where each was proposed on the chain (`release_points`), a
+    read after the commit: the record's write does not return `seq` (above), and making it
+    return it would add work under the chain's lock, so the points are still read after it,
+    tried again while busy as a read that answers kept work is (ADR-0029, `read_back`). Where
+    that read still fails, the answer is given with its receipt and salt, and each released
+    action whose token was not issued carries `release: null`; asking for the action again
+    (`/actions`, the same name and arguments) judges the stops now and gives a fresh token, as
+    after a replay's `not_replayed`. `POST /fhir/$decide` reads its Provenance back the same
+    way; where that fails, its Bundle is answered without the Provenance, with an
+    `OperationOutcome` issue (`information`, `incomplete`) naming
+    `/fhir/Provenance?target=Task/{id}`. Neither changes the view: `release` is removed from
+    it, and `$decide` has none. Before, either read's failure was a `503 PartlyDone` that lost
+    the answer, its salt and the decision's id. The other routes (`/fhir/decide`, SMART, CDS
+    Hooks) read nothing after the record but the log. The log's name a pending receipt carries is read when
     the app is made, and refreshed by each read of the log, so no answer reads the database
     for it.
 - **What a full receipt holds:** the leaf's entry and index, its inclusion proof, the head, and

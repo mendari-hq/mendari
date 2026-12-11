@@ -92,6 +92,18 @@ class Signal:
             except RuntimeError:  # its loop has closed: nobody waits there any more
                 continue
 
+    def wake(self) -> None:
+        """Wake every wait under way on an event loop (`changed`) without a newer head: the
+        runner that would sign one stopped, and each wait looks again whether it is still to
+        wait (`wait_for`). A thread's `wait` is woken only by a head."""
+        with self._turned:
+            waiting = list(self._waiting)
+        for loop, event in waiting:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # its loop has closed: nobody waits there any more
+                continue
+
     def seen(self) -> int:
         """How many turns have signed so far: taken before a read, so that a head signed after
         it, and before the wait, is not missed (`wait`)."""
@@ -417,15 +429,18 @@ async def wait_for(
     signal: Signal,
     seconds: int,
     clock: Callable[[], float],
+    waits: Callable[[], bool] = lambda: True,
 ) -> Found | None:
-    """The receipt once it is full, or as it stands when `seconds` have passed: read again each
-    time `signal` says a head was seen, and once more at the end. It waits on the event loop."""
+    """The receipt once it is full, or as it stands when `seconds` have passed, or once a wait
+    no longer ends in a full one here (`waits`, asked each time the wait wakes: the runner
+    stopped, `Signal.wake`): read again each time `signal` says a head was seen, and once more
+    at the end. It waits on the event loop."""
     until = clock() + seconds
     while True:
         seen = signal.seen()  # before the read: a head signed during it wakes the wait at once
         held = await found()
         left = until - clock()
-        if held is None or held.full or left <= 0:
+        if held is None or held.full or left <= 0 or not waits():
             return held
         await signal.changed(seen, left)
 

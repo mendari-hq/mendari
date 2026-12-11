@@ -60,7 +60,7 @@ class Turns(Protocol):
 class LogRunner:
     """The integrator's batches on a thread of its own (`start`, `stop`), or one at a time on the
     caller's (`step`). `stopping` says the server is stopping (its drain began): the thread ends
-    at its next batch."""
+    at its next batch, and wakes the requests that wait for a head (`Signal.wake`)."""
 
     def __init__(
         self,
@@ -86,6 +86,7 @@ class LogRunner:
         self._told = 0  # the size of the newest head the signal was told of
         self._ended = threading.Event()
         self._thread: threading.Thread | None = None
+        self._over = False  # the thread's loop has ended: it signs nothing more
 
     # -- one batch --------------------------------------------------------------------------
 
@@ -178,7 +179,7 @@ class LogRunner:
 
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return self._thread is not None and self._thread.is_alive() and not self._over
 
     def start(self) -> None:
         """The thread, started once."""
@@ -195,12 +196,19 @@ class LogRunner:
             self._thread.join(STOP_WAIT_S)
 
     def _run(self) -> None:
-        while not self._ended.is_set() and not self._stopping():
-            try:
-                self.step()
-            except Exception as error:  # nothing but the stop ends the thread (ADR-0039, point 4)
-                logger.warning("a batch of the log's integrator failed: %s", type(error).__name__)
-            self._ended.wait(self._log.batch_ms / 1000)
+        try:
+            while not self._ended.is_set() and not self._stopping():
+                try:
+                    self.step()
+                except Exception as error:  # nothing but the stop ends it (ADR-0039, point 4)
+                    logger.warning(
+                        "a batch of the log's integrator failed: %s", type(error).__name__
+                    )
+                self._ended.wait(self._log.batch_ms / 1000)
+        finally:
+            # No head comes from here any more: the waits under way (`Prefer: wait`) answer now.
+            self._over = True
+            self._signal.wake()
 
 
 def run_scheduled(store: AuditStore, log: LogSettings) -> tuple[dict[str, Any], str | None]:

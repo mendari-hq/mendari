@@ -675,7 +675,11 @@ A caller that sends `Prefer: wait=<seconds>` (an integer, 1 to 5) gets the full 
 answer when a head covers the leaf within that time, else the pending one. Where the engine that
 answers signs no head (no key, a hosted function, the drain begun), it answers the pending one at
 once, without waiting; so does an answer whose read of the log fails, since the decision is
-recorded.
+recorded. No other read made after the record holds the answer back either: a released action
+whose release token could not be signed is answered with `release: null` (asked for again, the
+action gets a fresh one), and a `POST /fhir/$decide` whose Provenance could not be read back is
+answered without it, an `OperationOutcome` issue (`information`, `incomplete`) naming where to
+read it. Neither changes the view (§9.3): `release` is not in it, and `$decide` has none.
 
 ### 9.3 The answer's commitment
 

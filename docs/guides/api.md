@@ -378,7 +378,9 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   process's own monotonic clock as well as on its wall clock. Once it has seen a token, a
   released answer without one is refused (`ReleaseDowngraded`). A replay never carries a token
   (`replay.unavailable` says `not_replayed`): the client then asks for the action again under a
-  new key, which judges the stops as they stand and gives a fresh token.
+  new key, which judges the stops as they stand and gives a fresh token. A first answer whose
+  tokens could not be signed (the database busy once the decision was recorded) is not held
+  back: each released action's `release` is `null`, and asking for the action again gives one.
 - **`run_action(decision, name, effect)`** asks for the action (the stops judged now), checks
   its token, takes an online action's start (`POST /api/actions/{id}/start`; a `contact` or an
   `order`, whose answer says `check: online`), calls your `effect(effect_key=<the action's id>)`,

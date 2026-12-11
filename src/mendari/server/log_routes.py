@@ -121,7 +121,7 @@ class LogAnswers:
         async def read() -> Found | None:
             return await anyio.to_thread.run_sync(found)
 
-        held = await wait_for(read, self.signal, seconds, self._clock)
+        held = await wait_for(read, self.signal, seconds, self._clock, self._waits)
         if held is None or not held.full:
             return pending
         full = {**held.document, "answer": {"salt": salt_text(salt)}}

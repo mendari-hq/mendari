@@ -125,6 +125,12 @@ def add_decide_routes(
         person's draft (the review queue keeps it for them); `not_released` with an automated
         or a blocked decision, which returns none of what the agent wrote and keeps none.
 
+        Where this deployment signs release tokens, each released action carries its token
+        (`release`, ADR-0037), signed once the decision is recorded. A database busy then never
+        holds the answer back: that action's `release` is `null`, its token not issued, and
+        asking for the action again (`POST …/actions`, the same name and arguments) gives a
+        fresh one, as after a replay's `not_replayed`.
+
         The answer's `receipt` proves it was logged (ADR-0039; docs/spec/log.md section 9): pending,
         with the answer's salt, until a signed head covers its leaf (`GET` its `url` then);
         `Prefer: wait=<1 to 5>` waits that long at most for the full one. Send your own salt as

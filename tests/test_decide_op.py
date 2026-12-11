@@ -417,3 +417,33 @@ def test_an_agent_without_fhir_input_is_a_422(client: TestClient) -> None:
 def test_the_definition_promises_only_what_happens() -> None:
     description = decide_op.operation_definition()["description"]
     assert "503" not in description and "never echoed" not in description
+
+
+def test_a_decision_whose_provenance_cannot_be_read_back_is_answered_without_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit trail's Provenance is read back once the decision committed: a database still
+    busy then never holds the answer back (ADR-0039, point 5). The Bundle comes without the
+    Provenance, and an OperationOutcome issue says so and where to read it."""
+    from mendari.core import db as core_db
+    from mendari.core.audit import AuditStore
+    from mendari.errors import StoreBusy
+
+    def busy(self: AuditStore, decision_id: str, **options: Any) -> dict[str, Any] | None:
+        raise StoreBusy("connection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(AuditStore, "get", busy)
+        patched.setattr(core_db, "READ_BACK_S", 0.2)
+        response = client.post("/fhir/$decide", json=parameters(TRIAGE, load("triage.json")))
+    assert response.status_code == 200, response.text
+    bundle = response.json()
+    kinds = [e["resource"]["resourceType"] for e in bundle["entry"]]
+    assert kinds == ["GuidanceResponse", "RequestGroup", "Task", "Parameters", "OperationOutcome"]
+    found = entries(bundle)
+    decision_id = found["GuidanceResponse"]["identifier"][0]["value"]
+    (issue,) = [i for i in found["OperationOutcome"]["issue"] if i["code"] == "incomplete"]
+    assert issue["severity"] == "information"
+    assert f"/fhir/Provenance?target=Task/{decision_id}" in issue["diagnostics"]
+    searched = client.get(f"/fhir/Provenance?target=Task/{decision_id}").json()
+    assert [e["resource"]["resourceType"] for e in searched["entry"]] == ["Provenance"]

@@ -276,6 +276,37 @@ def test_a_wait_where_nothing_signs_here_is_not_waited(
     assert took < 1.0, took  # well under one batch of a second's wait
 
 
+def test_a_wait_under_way_when_the_drain_begins_is_answered_within_a_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller already waiting when the drain begins is not held for the rest of its 5 s: the
+    runner stops at its next batch and wakes the waits under way, each of which finds that a
+    wait no longer ends in a full receipt here and answers the pending one."""
+    signing(monkeypatch)
+    monkeypatch.setenv("MENDARI_LOG_BATCH_MS", "200")
+    monkeypatch.setattr(deadline, "_STOP", None)  # the drain's stop is the process's
+    monkeypatch.setattr(Integrator, "turn", lambda self, **options: Turn())  # signs nothing
+    app = create_app(db_path=tmp_path / "drained.db", agents_paths=minis(tmp_path))
+    with TestClient(app) as client:
+        answered: dict[str, Any] = {}
+
+        def waiter() -> None:
+            answered["receipt"] = decided(client, Prefer="wait=5")[0]["receipt"]
+            answered["at"] = time.monotonic()
+
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        ends = time.monotonic() + 5
+        while not app.state.log_signal._waiting and time.monotonic() < ends:
+            time.sleep(0.01)
+        assert app.state.log_signal._waiting  # the wait is under way
+        began = time.monotonic()
+        app.state.stop.begin()
+        thread.join(10)
+    assert answered["receipt"]["status"] == "pending"
+    assert answered["at"] - began < 1.5, answered["at"] - began  # a batch (0.2 s), not 5 s
+
+
 def test_waits_for_receipts_hold_no_slot_from_a_decision_sent_without_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -447,6 +478,8 @@ def test_a_decide_scoped_key_fetches_the_receipts_of_its_own_decisions_only(
 
         decider = key("decider", scopes=scopes.DECIDE)
         another = key("another", scopes=scopes.DECIDE)
+        # Deciding and reading a FHIR type gives `read`, yet no scope reaches the trail: an asker.
+        mixed = key("mixed", scopes=f"{scopes.DECIDE} system/Task.rs")
         service = key("service")
         ids = {}
         for name, headers in (("decider", decider), ("service", service)):
@@ -469,16 +502,19 @@ def test_a_decide_scoped_key_fetches_the_receipts_of_its_own_decisions_only(
             404
         )
         assert client.get(own, headers=another).status_code == 404
+        assert client.get(own, headers=mixed).status_code == 404
         # Another event of its own decision: the trail's, which it does not read.
         trail = client.get(f"/api/audit/{ids['decider']}", headers=service).json()["events"]
         other = next(e for e in trail if e["event"] != log_format.DECISION_CREATED)
         assert client.get(own, params={"event": other["hash"]}, headers=decider).status_code == (
             404
         )
+        assert client.get(own, params={"event": other["hash"]}, headers=mixed).status_code == 404
         assert client.get(own, params={"event": other["hash"]}, headers=service).status_code == 200
         # Nothing else of the log, nor the trail.
         for path in ("/api/log/head", "/api/log/stream", f"/api/audit/{ids['decider']}"):
             assert client.get(path, headers=decider).status_code == 403
+            assert client.get(path, headers=mixed).status_code == 403
 
 
 NO_SUCH = "no receipt: no such decision or event"
