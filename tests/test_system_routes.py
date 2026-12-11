@@ -576,6 +576,23 @@ def test_a_backup_is_reported_with_the_jobs_secret_only(site: Site) -> None:
     assert shown["state"] == "attention" and "The last backup failed" in shown["detail"]
 
 
+def test_the_logs_export_answers_the_jobs_secret_where_people_sign_in(site: Site) -> None:
+    """The site's jobs ask for the log's export with the jobs' secret alone, as for every
+    scheduled route: signing in does not stand in its way, and nothing else is let through."""
+    client = site.client
+    route = "/api/internal/log/export?daily=0"
+    assert client.post(route, content=b"").status_code == 401
+    wrong = {"authorization": "Bearer not-the-secret"}
+    assert client.post(route, content=b"", headers=wrong).status_code == 401
+    assert client.post(route, content=b"", headers=site.operator).status_code == 401
+    # What jobs.sh asks to tell an engine with the route from one before it, which answers 401
+    # to a route it does not know: a daily it does not take is 422, before any credential.
+    assert client.post("/api/internal/log/export?daily=2", content=b"").status_code == 422
+    answered = client.post(route, content=b"", headers={"authorization": f"Bearer {CRON}"})
+    assert answered.status_code == 200
+    assert answered.headers["content-type"] == "application/x-tar"
+
+
 def test_without_the_jobs_secret_the_backup_report_is_not_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

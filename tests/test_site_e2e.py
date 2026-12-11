@@ -320,7 +320,7 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
         if status.exists():
             break
         time.sleep(2)
-    assert status.read_text().strip() == "ok"
+    assert status.read_text().strip() == "ok", site.run("logs", "jobs").stdout[-4000:]
     (backup,) = sorted(site.folder.glob("backups/mendari-*.dump"))
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
     ran = site.run("logs", "jobs").stdout

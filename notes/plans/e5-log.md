@@ -476,6 +476,13 @@ Where the plan or the spec left a choice, the narrowest reading:
   asked, not by what the served receipt names. `check_export()` answers `verified` when no head
   kept waits for an export. The vectors run through `LogHeads` with the state read back from the
   file before every step.
+- **An older engine under these jobs.** A rollback runs an engine before the export under the
+  new `jobs.sh`, and 0.2.0 answers the route `401` (an unknown route asks to sign in), as a
+  wrong secret would. So on a `401` the jobs ask `?daily=2` with no credential: an engine with
+  the route answers `422` before it reads one (the export failed: the secret), and an older one
+  `401` again (nothing to export). The route is public in the access table, its secret checked
+  in the route, as every scheduled route's: the site's end-to-end run found it missing there
+  (`tests/test_system_routes.py` now asks it with sign-in on).
 - **Left as it is:** a line of `heads.jsonl` torn by a crash in the middle of its append (a
   machine that lost power) is sent as it is and refused (`malformed`) until a person removes the
   torn tail: the jobs never cut the file themselves. One export at a time writes the folder

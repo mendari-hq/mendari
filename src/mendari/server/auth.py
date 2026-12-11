@@ -314,6 +314,8 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         # A backup reported by the schedule that made it (the one-install template's nightly
         # dump): the same secret, checked there.
         ("POST", r"^/api/internal/backup\Z", "public"),
+        # The log's export to the one-machine install's backups (ADR-0039, point 6): likewise.
+        ("POST", r"^/api/internal/log/export\Z", "public"),
         ("GET", r"^/api/notice\Z", "read"),
         ("GET", r"^/api/holds\Z", "read"),
         ("POST", r"^/api/holds\Z", "approve"),

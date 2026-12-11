@@ -652,6 +652,20 @@ if [ -n "$sent" ]; then
 fi
 [ "$out" = - ] || exec >"$out"
 [ -f "$ANSWERS/$name.fail" ] && exit 8
+if [ -f "$ANSWERS/$name.unknown" ]; then  # an engine that has no such route, behind its sign-in
+    [ "$shown" = yes ] && printf '  HTTP/1.1 401 Unauthorized\\n' >&2
+    printf 'wget: server returned error: HTTP/1.1 401 Unauthorized\\n' >&2
+    exit 1
+fi
+if [ -f "$ANSWERS/$name.refused" ]; then  # the route there, the secret refused
+    case $path in
+    *daily=2*) code='422 Unprocessable Content' ;;
+    *) code='401 Unauthorized' ;;
+    esac
+    [ "$shown" = yes ] && printf '  HTTP/1.1 %s\\n' "$code" >&2
+    printf 'wget: server returned error: HTTP/1.1 %s\\n' "$code" >&2
+    exit 1
+fi
 if [ -f "$ANSWERS/$name.notfound" ]; then  # an engine that has no such route
     [ "$shown" = yes ] && printf '  HTTP/1.1 404 Not Found\\n' >&2
     printf 'wget: server returned error: HTTP/1.1 404 Not Found\\n' >&2
@@ -1223,14 +1237,32 @@ def test_one_export_at_a_time_and_a_lock_a_killed_run_left_is_taken(tmp_path: Pa
 
 
 @posix
-def test_an_engine_that_exports_no_log_is_passed_over_quietly(tmp_path: Path) -> None:
-    """A rollback runs an engine before 0.5.0 under these jobs: it has no such route."""
+@pytest.mark.parametrize("answer", ["notfound", "unknown"])
+def test_an_engine_that_exports_no_log_is_passed_over_quietly(tmp_path: Path, answer: str) -> None:
+    """A rollback runs an engine before 0.5.0 under these jobs: it has no such route, and answers
+    404, or 401 as it asks to sign in for a route it does not know (0.2.0 does), and 401 again
+    to the question only an engine with the route answers 422."""
     jobs = Jobs(tmp_path)
-    (jobs.answers / f"{LOG_ROUTE}.notfound").write_text("")
+    (jobs.answers / f"{LOG_ROUTE}.{answer}").write_text("")
     ran = jobs.run("log")
     assert ran.returncode == 0 and ran.stdout + ran.stderr == ""
     assert not (jobs.backups / "log").exists() or not any((jobs.backups / "log").iterdir())
     assert jobs.run("once").returncode == 0 and jobs.status() == "ok"
+
+
+@posix
+def test_an_engine_that_refuses_the_secret_for_the_log_fails_the_export(tmp_path: Path) -> None:
+    """An engine with the route that answers 401 refused the secret: said, and unhealthy."""
+    jobs = Jobs(tmp_path)
+    (jobs.answers / f"{LOG_ROUTE}.refused").write_text("")
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "the engine refused the jobs' secret for the log's export" in ran.stderr
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    assert jobs.asked() == [
+        "POST /api/internal/log/export?daily=0 ok",
+        "POST /api/internal/log/export?daily=2 none",
+    ]
 
 
 @posix

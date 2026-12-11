@@ -225,8 +225,9 @@ monitor() {
 }
 
 # send PATH SENT OUT: a scheduled route asked with the file SENT as its body, the answer in the
-# file OUT. 0: it went well; 2: the engine has no such route (404: an older engine); 1 otherwise.
-# One too busy now (503) is asked again first.
+# file OUT. 0: it went well; 2: the engine has no such route (404); 3: it was refused (401: the
+# secret, or an engine that has no such route and asks to sign in for it); 1 otherwise. One too
+# busy now (503) is asked again first.
 send() {
     status=$(mktemp) || return 1
     tries=1
@@ -240,6 +241,10 @@ send() {
             rm -f "$status"
             return 2
         fi
+        if grep -q 'HTTP/[0-9.]* 401 ' "$status"; then
+            rm -f "$status"
+            return 3
+        fi
         if [ "$tries" -ge "$BUSY_TRIES" ] || ! grep -q '^ *HTTP/[0-9.]* 503 ' "$status"; then
             rm -f "$status"
             return 1
@@ -248,6 +253,19 @@ send() {
         sleep "$BUSY_WAIT"
         tries=$((tries + 1))
     done
+}
+
+# route_known PATH: whether the engine has the route PATH, asked so that one that has it answers
+# 422 (what it is asked is not what it takes) before it reads any credential.
+route_known() {
+    known=$(mktemp) || return 0
+    wget -q -S -T "$PATIENCE" -O /dev/null --post-data '' "$ENGINE_URL$1" 2>"$known"
+    if grep -q 'HTTP/[0-9.]* 422 ' "$known"; then
+        rm -f "$known"
+        return 0
+    fi
+    rm -f "$known"
+    return 1
 }
 
 # put FROM TO: the file FROM as TO, whole or not at all (copied beside it, then renamed).
@@ -297,6 +315,17 @@ exported() {
     2)
         rm -rf "$work"  # an engine before the log's export: nothing to write
         return 0
+        ;;
+    3)
+        rm -rf "$work"
+        # An engine before the log's export answers 401 to it, as to any route it does not
+        # know: it asks to sign in. One that has the route checks what it is asked before the
+        # secret, so a daily it does not take is answered 422 there, whatever the secret.
+        if ! route_known "/api/internal/log/export?daily=2"; then
+            return 0
+        fi
+        problem "log: the engine refused the jobs' secret for the log's export"
+        return 1
         ;;
     *)
         rm -rf "$work"

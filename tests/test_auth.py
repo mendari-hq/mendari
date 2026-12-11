@@ -495,6 +495,8 @@ PUBLIC = {
     ("GET", "/api/internal/log"),
     # A backup reported by the schedule that made it: the same secret, checked there.
     ("POST", "/api/internal/backup"),
+    # The log's export to the one-machine install's backups (ADR-0039, point 6): the same.
+    ("POST", "/api/internal/log/export"),
     # The signed daily checkpoint (LP-21k): a hash and a day, published.
     ("GET", "/api/audit/checkpoint"),
 }
