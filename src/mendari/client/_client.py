@@ -665,8 +665,8 @@ class Client:
         except CallFailed as failed:
             raise LogCheckFailed(
                 NO_HEAD,
-                detail=f"the log's head could not be read (HTTP {failed.answer.status}): nothing "
-                "is kept under its entry until one verifies by it",
+                detail=f"{failed}: nothing is kept under the log's entry until a head verifies "
+                "by it",
             ) from None
 
     def _keep_pending(self, trust: LogTrust, answer: Answer, subject: str) -> tuple[str, ...]:
