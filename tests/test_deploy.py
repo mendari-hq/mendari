@@ -1330,6 +1330,8 @@ STATE = Path(os.environ["DOCKER_STATE"])
 state = json.loads(STATE.read_text())
 SITE = Path(state["site"])
 SERVICES = ["engine", "jobs", "postgres", "proxy"]
+REOPENED = "restored.example/mendari/log/0badc0de"  # the name a restore's reopening draws
+ADDED = "site.example/mendari/log/5eed1e55"  # the log's name an upgrade adds
 
 
 def settings():
@@ -1394,6 +1396,9 @@ if ARGS[0] == "compose":
             done(1, err="error: This database was made by a newer Mendari (mendari-engine/3)\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
+        if "log reopen --new-log" in asked:
+            state["reopened"] = asked
+            done(out=f"The log is now {REOPENED}.\n\n  MENDARI_LOG_ORIGIN={REOPENED}\n\n")
 elif ARGS[0] == "inspect":
     done(out="healthy\n" if ARGS[-1][2:] in state["running"] else "exited\n")
 elif ARGS[0] == "run":
@@ -1406,6 +1411,19 @@ elif ARGS[0] == "run":
             values["MENDARI_IMAGE"], values["MENDARI_IMAGE_PREVIOUS"] = new, now
             (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
         done(out=f"image: {new}\n")
+    if installer[0] == "added":  # what a release after the install brought (the log's)
+        values = settings()
+        if values.get("MENDARI_LOG_KEY"):
+            done(out="nothing to add: the settings hold every one this version reads\n")
+        values["MENDARI_LOG_KEY"], values["MENDARI_LOG_ORIGIN"] = "a-new-key", ADDED
+        (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        done(out=f"added MENDARI_LOG_KEY (the log's key): generated\n"
+                 f"added MENDARI_LOG_ORIGIN (the log's name): {ADDED}\n")
+    if installer[0] == "log-origin":
+        values = settings()
+        values["MENDARI_LOG_ORIGIN"] = installer[installer.index("--origin") + 1]
+        (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        done(out=f"MENDARI_LOG_ORIGIN={values['MENDARI_LOG_ORIGIN']}\n")
 done()
 """
 
@@ -1638,6 +1656,24 @@ def test_a_restore_that_stops_after_the_swap_starts_nothing_and_says_what_is_in_
     assert "recorded again" not in told and "Nothing of the database was replaced" not in told
 
 
+@posix
+def test_a_restore_opens_a_new_log_with_the_engines_stopped_and_records_its_name(
+    tmp_path: Path,
+) -> None:
+    """A restore opens a log of a new name on the copy (ADR-0039, point 12), saying every engine
+    is stopped (step 1 stopped them), and writes the name it printed into .env, the one the
+    engines sign once started: a name the database alone holds is never signed."""
+    site = rolled_forward(tmp_path)
+    ran = site.run("restore", f"backups/{KEPT}", "--yes")
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    lines = site.lines()
+    reopened = first(lines, "log reopen --new-log")
+    assert "--engines-stopped" in lines[reopened]
+    recorded = first(lines, "mendari.install log-origin")
+    assert reopened < recorded < first(lines, STARTS)
+    assert site.settings()["MENDARI_LOG_ORIGIN"] == "restored.example/mendari/log/0badc0de"
+
+
 def upgrading(folder: Path, **state: Any) -> Site:
     """A deployment on OLD, which an upgrade takes to NEW."""
     return Site(folder, image=OLD, **state)
@@ -1658,6 +1694,7 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
         first(lines, "mendari.install migrate --check"),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
+        first(lines, "mendari.install added"),
         first(lines, "mendari.install check"),
         first(lines, r"^stop proxy jobs engine$"),
         first(lines, BACKUP),
@@ -1667,13 +1704,20 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
     ]
     assert order == sorted(order)
     # The checks and the migration ran on the new version; the backup in a container of its own.
-    assert {site.called()[i]["image"] for i in (order[0], order[1], order[3], order[6])} == {NEW}
-    assert re.search(r"^run .* jobs backup$", lines[order[5]])
+    assert {
+        site.called()[i]["image"] for i in (order[0], order[1], order[3], order[4], order[7])
+    } == {NEW}
+    assert re.search(r"^run .* jobs backup$", lines[order[6]])
     (made,) = site.made()
     assert site.note() == {"from": OLD, "to": NEW, "backup": made}
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
-    assert steps == [(str(n), "8") for n in range(1, 9)]
+    assert steps == [(str(n), "9") for n in range(1, 10)]
     assert "mendari-engine: migrated from /2 to /3" in ran.stdout
+    # An .env from before the log gains its key and its name before the migration opens the
+    # log (ADR-0039), with the new version's installer; the upgrade names what it added.
+    gained = site.settings()
+    assert gained["MENDARI_LOG_KEY"] and gained["MENDARI_LOG_ORIGIN"]
+    assert "added MENDARI_LOG_KEY" in ran.stdout and gained["MENDARI_LOG_KEY"] not in ran.stdout
     told = ran.stdout[ran.stdout.index(f"Upgraded to {NEW}") :]
     assert f"backups/{made}" in told and "copy it off this machine" in told
     assert f"{OLD} cannot open it" in told
@@ -1696,16 +1740,17 @@ def test_an_upgrade_with_nothing_to_migrate_never_stops_the_version_running(
         first(lines, "mendari.install migrate --check"),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
+        first(lines, "mendari.install added"),
         first(lines, "mendari.install check"),
         first(lines, BACKUP),
         first(lines, "mendari.install image"),
         first(lines, STARTS),
     ]
     assert order == sorted(order)
-    assert lines[order[4]] == "exec -T jobs /bin/sh /jobs.sh backup"  # in the jobs that run
+    assert lines[order[5]] == "exec -T jobs /bin/sh /jobs.sh backup"  # in the jobs that run
     assert (site.backups / ".upgrade").read_text() == noted
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
-    assert steps == [(str(n), "6") for n in range(1, 7)]
+    assert steps == [(str(n), "7") for n in range(1, 8)]
     assert "Nothing needed migrating" in ran.stdout
 
 
@@ -1874,6 +1919,7 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
         first(lines, "mendari.install migrate --check"),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
+        first(lines, "mendari.install added"),
         first(lines, "mendari.install check"),
         first(lines, r"^stop proxy jobs engine$"),
         first(lines, BACKUP),
@@ -1882,9 +1928,11 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
         first(lines, STARTS),
     ]
     assert order == sorted(order)  # the upgrade's checks, read-only, before anything stops
-    assert {site.called()[i]["image"] for i in (order[0], order[1], order[3], order[6])} == {NEW}
+    assert {
+        site.called()[i]["image"] for i in (order[0], order[1], order[3], order[4], order[7])
+    } == {NEW}
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
-    assert steps == [(str(n), "8") for n in range(1, 9)]
+    assert steps == [(str(n), "9") for n in range(1, 10)]
     (made,) = site.made()
     assert site.note() == {"from": OLD, "to": NEW, "backup": made}  # the backup going back needs
     now = site.settings()

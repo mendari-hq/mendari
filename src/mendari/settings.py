@@ -744,6 +744,10 @@ LOG_ORIGIN = "MENDARI_LOG_ORIGIN"
 LOG_LAG_ALERT_S = "MENDARI_LOG_LAG_ALERT_S"
 DEFAULT_LOG_BATCH_MS = 200
 DEFAULT_LOG_LAG_ALERT_S = 300
+# On the hosted service the log is integrated by a daily job (`vercel.json`): a lag of a day is its
+# schedule, so the bound is a day and an hour there unless set. A bound is at most two days.
+HOSTED_LOG_LAG_ALERT_S = 90_000
+MOST_LOG_LAG_ALERT_S = 172_800
 # The host of a deployment no one reaches by an address of its own, in its log's origin.
 LOCAL_HOST = "localhost"
 
@@ -751,13 +755,16 @@ LOCAL_HOST = "localhost"
 @dataclass(frozen=True)
 class LogSettings:
     """How this deployment signs its log: its key's seed (None: the tree is built and no head is
-    signed), the seed of the key a rotation introduces, how often a batch is integrated, and how
-    old the oldest event no signed head covers may grow before `log.lagging` is alerted."""
+    signed), the seed of the key a rotation introduces, how often a batch is integrated, how old
+    the oldest event no signed head covers may grow before `log.lagging` is alerted, and the
+    log's name as this deployment's settings hold it (`MENDARI_LOG_ORIGIN`; None: unset), outside
+    the database: a head is signed only for a log of that name (ADR-0039, point 12)."""
 
     key: bytes | None = field(repr=False)  # private keys: never in a log line or a traceback
     next_key: bytes | None = field(repr=False)
     batch_ms: int
     lag_alert_s: int = DEFAULT_LOG_LAG_ALERT_S
+    origin: str | None = None
 
 
 def log_settings() -> LogSettings:
@@ -768,13 +775,18 @@ def log_settings() -> LogSettings:
     - each key: 32 random bytes in base64 (`openssl rand -base64 32`), an Ed25519 seed; the next
       one only beside the first, and another than it;
     - the batch: whole milliseconds, 50 to 1,000 (default 200);
-    - the lag's bound: whole seconds, 60 to 86,400 (default 300)."""
+    - the lag's bound: whole seconds, 60 to 172,800 (default 300; on the hosted service, whose
+      daily job integrates the log, 90,000, a day and an hour);
+    - the log's name (`MENDARI_LOG_ORIGIN`), where it is set: a log's name (`log_origin`). A key
+      without it signs nothing: the integrator alerts `log.untrusted` (`core/log/integrator.py`)."""
     key, following = _log_seed(LOG_KEY), _log_seed(LOG_NEXT_KEY)
     if following is not None and key in (None, following):
         raise MendariError(f"{LOG_NEXT_KEY}: set only beside {LOG_KEY}, and to another key")
     batch_ms = _count(LOG_BATCH_MS, DEFAULT_LOG_BATCH_MS, least=50, most=1_000)
-    lag_alert_s = _count(LOG_LAG_ALERT_S, DEFAULT_LOG_LAG_ALERT_S, least=60, most=86_400)
-    return LogSettings(key, following, batch_ms, lag_alert_s)
+    bound = HOSTED_LOG_LAG_ALERT_S if os.environ.get("VERCEL") else DEFAULT_LOG_LAG_ALERT_S
+    lag_alert_s = _count(LOG_LAG_ALERT_S, bound, least=60, most=MOST_LOG_LAG_ALERT_S)
+    origin = log_origin() if os.environ.get(LOG_ORIGIN, "").strip() else None
+    return LogSettings(key, following, batch_ms, lag_alert_s, origin)
 
 
 def _log_seed(name: str) -> bytes | None:

@@ -6,24 +6,37 @@ what a decision's answer carries of it.
 - `GET /api/log/keys`: the log's keys document (`mendari.log-keys/1`).
 - `GET /api/log/receipts/{decision_id}` (`?event=<hex event hash>` for another event of the
   decision): the full receipt, `202` with the pending one (less `answer`) while no head covers its
-  leaf; `404` where the caller's organization has no such decision or event.
+  leaf; `404` where the caller's organization has no such decision or event, and, with its own
+  detail, for one chained before this log was opened.
 - `GET /api/log/proof/consistency?from=<size>&to=<size>`: between two trees heads cover.
 - `GET /api/log/stream` (`?from=<index>&limit=<n>`): the caller's organization's own leaves with
   their payloads and their inclusion proofs in the newest head; in open mode, any organization's
-  (`?org=`, `default` unless named). Another organization's is `404`.
+  (`?org=`, `default` unless named). Another organization's is never served.
 - `GET /api/log/tile/<L>/<N>[.p/<W>]`: hashes, cut to the newest head. `/api/log/tile/entries/...`
   is the whole tree's entries, every organization's, served only in open mode;
   `/api/log/tile/org/...` the caller's organization's own, as an organization bundle (§8.2).
 
-Every route is a read (`server/auth.py`), scoped as the audit routes are: whoever may read a
-decision's audit record (`GET /api/audit/{decision_id}`, which shows every chained payload) may read
-its receipt, and an organization's readers its stream.
+Every route is scoped as the audit routes are (`server/auth.py`): whoever may read a decision's
+audit record (`GET /api/audit/{decision_id}`, which shows every chained payload) may read its
+receipt, and so may a key that asked for the decision and may not read the trail (a decide-scoped
+key: `receipt`), of that decision's `decision.created` only. An EHR launch's and a CDS client's
+credentials are read on their own routes only, so their organization's readers fetch theirs. An
+organization's stream and its bundles hold its administrative events (its keys, people, approvals
+and holds), so they are its administrators', as `/api/audit/administrative` is.
 
 **A decision's answer** (`receipt_member`) on the three plain-JSON decide routes
 (`log_format.ROUTES`) carries `receipt`: pending, with the answer's salt, or full where the caller
 sent `Prefer: wait=<1 to 5>` and a head covered the leaf within it. A caller's own salt comes in
 `Mendari-Answer-Salt` (`answering_of`), refused with `400` before anything runs where it is not
-32 bytes in base64url. The salt is in the answer only: never stored, never logged."""
+32 bytes in base64url. The salt is in the answer only: never stored, never logged.
+
+**A wait** is made only where this process runs the log's integrator and is not stopping (`waits`):
+elsewhere nothing would sign a head within it (no key, the hosted service, whose scheduled job
+integrates, a drain under way), so the pending receipt is answered at once (RFC 7240 lets a server
+ignore a preference). The decision is recorded before it: the request gives its slot for the
+model's work back first (`give_back`, `server/capacity.py`), and waits on the event loop, holding
+no thread of the pool. Each read of the wait is optional: one that fails leaves the pending
+receipt, never an error, since the decision is recorded."""
 
 from __future__ import annotations
 
@@ -33,6 +46,7 @@ import re
 from collections.abc import Callable
 from typing import Annotated, Any
 
+import anyio
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
@@ -41,6 +55,7 @@ from mendari.core import clock, ids, tenancy
 from mendari.core.audit import Answering
 from mendari.core.decision import DecisionResult
 from mendari.core.log.receipts import (
+    BEFORE_LOG,
     MOST_STREAM_PAGE,
     MOST_WAIT_S,
     STREAM_PAGE,
@@ -52,6 +67,7 @@ from mendari.core.log.receipts import (
     tile_named,
     wait_for,
 )
+from mendari.errors import Unavailable
 from mendari.log_format import LogRefused
 
 SALT_HEADER = "mendari-answer-salt"
@@ -59,36 +75,53 @@ SALT_HEADER = "mendari-answer-salt"
 _WAIT = re.compile(rf"\Await=([1-{MOST_WAIT_S}])\Z")
 _LEVEL = re.compile(r"\A(?:0|[1-9][0-9]?)\Z")
 _OCTETS = "application/octet-stream"
+NO_SUCH = "no receipt: no such decision or event"
+CHAINED_BEFORE = (
+    "no receipt: chained before this log was opened (see log.reopened and mendari audit verify)"
+)
 
 
 class LogAnswers:
-    """What the decide routes give their answers of the log: the receipts, and the signal the
-    integrator's thread tells when it signed a head (`app.state.log_signal`, the seam phase 2b-2's
-    thread calls)."""
+    """What the decide routes give their answers of the log: the receipts; the signal the
+    integrator's thread tells when it saw a newer head (`app.state.log_signal`); whether a wait
+    may end in a full receipt here (`waits`: this process runs the integrator and is not
+    stopping); and how a request gives its slot for the model's work back (`give_back`)."""
 
     def __init__(
-        self, receipts: Receipts, signal: Signal, now: Callable[[], float] = clock.monotonic
+        self,
+        receipts: Receipts,
+        signal: Signal,
+        now: Callable[[], float] = clock.monotonic,
+        *,
+        waits: Callable[[], bool] = lambda: False,
+        give_back: Callable[[Request], None] = lambda request: None,
     ):
         self.receipts, self.signal, self._clock = receipts, signal, now
+        self._waits, self._give_back = waits, give_back
 
-    def receipt_member(self, request: Request, result: DecisionResult) -> dict[str, Any]:
+    async def receipt_member(self, request: Request, result: DecisionResult) -> dict[str, Any]:
         """The answer's `receipt` (section 9.2): pending, naming the committed event, with the
-        answer's salt; full, with the salt, where the caller asked to wait and a head covered the
-        leaf in time. A request waits for the integrator's thread and integrates nothing."""
+        answer's salt; full, with the salt, where the caller asked to wait, a wait may end here,
+        and a head covered the leaf in time. A request waits for the integrator's thread and
+        integrates nothing; it waits on the event loop, its slot given back first."""
         assert result.event_hash is not None and result.answer_salt is not None
         salt = result.answer_salt
         pending = self.receipts.pending(result.id, result.event_hash, salt)
         seconds = preferred_wait(request)
-        if seconds is None:
+        if seconds is None or not self._waits():
             return pending
+        self._give_back(request)  # the decision is recorded: the wait calls no model
 
         def found() -> Found | None:
             try:
                 return self.receipts.find(result.id)
-            except LogRefused:  # an answer is never held back for the log: pending, as it is
+            except (LogRefused, Unavailable):  # an answer is never held back for the log
                 return None
 
-        held = wait_for(found, self.signal, seconds, self._clock)
+        async def read() -> Found | None:
+            return await anyio.to_thread.run_sync(found)
+
+        held = await wait_for(read, self.signal, seconds, self._clock)
         if held is None or not held.full:
             return pending
         full = {**held.document, "answer": {"salt": salt_text(salt)}}
@@ -137,17 +170,22 @@ def _unheld(refused: LogRefused) -> HTTPException:
     return HTTPException(503, f"the log does not hold here ({refused.code}): see audit verify")
 
 
-def add_log_routes(app: FastAPI, receipts: Receipts) -> None:
-    """Mount the log's routes, over `receipts`."""
+def add_log_routes(
+    app: FastAPI, receipts: Receipts, *, asker: Callable[[Request], str | None]
+) -> None:
+    """Mount the log's routes, over `receipts`. `asker`: who asked, for a caller who may not
+    read the audit trail and may fetch only the receipts of the decisions it asked for (None for
+    one who may read it)."""
 
     @app.get("/api/log/head", tags=["Audit"], summary="The log's newest head")
     def log_head() -> dict[str, Any]:
         """The newest signed head of the log, as its note (docs/spec/log.md section 7), and the
         log's origin. `404` before the first head is signed."""
-        note = receipts.head()
-        if note is None:
+        found = receipts.head()
+        if found is None:
             raise HTTPException(404, "no head is signed yet")
-        return {"origin": receipts.origin(), "note": note}
+        origin, note = found
+        return {"origin": origin, "note": note}
 
     @app.get("/api/log/keys", tags=["Audit"], summary="The log's keys")
     def log_keys() -> Response:
@@ -167,22 +205,26 @@ def add_log_routes(app: FastAPI, receipts: Receipts) -> None:
         summary="A decision's receipt",
         responses={202: {"description": "pending: no signed head covers the event yet"}},
     )
-    def log_receipt(decision_id: str, event: str | None = None) -> JSONResponse:
+    def log_receipt(request: Request, decision_id: str, event: str | None = None) -> JSONResponse:
         """The receipt of the decision's `decision.created` event (`mendari.log-receipt/1`,
         section 9.1), or of its event whose hash is `event`: its leaf, the leaf's inclusion proof
         and the head it is proved in, and the event's payload. `202` with the pending receipt
         (section 9.2) while no head covers it; `404` where the caller's organization has no such
-        decision or event, or for an event chained before the log was opened, which is never a
-        leaf (`audit verify` proves it). Readable by whoever may read the decision's audit
-        record."""
+        decision or event, and, with its own detail, for an event chained before this log was
+        opened (before its bridge, or before `mendari log reopen`), which is never a leaf of it
+        (`audit verify` proves it). Readable by whoever may read the decision's audit record, and
+        by whoever asked for the decision (a decide-scoped key, an EHR launch, a CDS client) for
+        its `decision.created` only."""
         if event is not None and not checked_hash(event):
             raise HTTPException(422, "event is an event's hash: 64 lowercase hex digits")
         try:
-            found = receipts.find(decision_id, event)
+            found = receipts.find(decision_id, event, asker=asker(request))
         except LogRefused as refused:
             raise _unheld(refused) from None
         if found is None:
-            raise HTTPException(404, "no receipt: no such decision or event in the log")
+            raise HTTPException(404, NO_SUCH)
+        if found is BEFORE_LOG:
+            raise HTTPException(404, CHAINED_BEFORE)
         return JSONResponse(found.document, status_code=200 if found.full else 202)
 
     @app.get("/api/log/proof/consistency", tags=["Audit"], summary="A consistency proof")

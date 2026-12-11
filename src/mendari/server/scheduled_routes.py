@@ -113,7 +113,8 @@ def log_alert_for(
     alerts: AlertSettings | None, store: AuditStore, *, apart: bool = True
 ) -> Callable[[str, str], None]:
     """`alert(kind, why)`: what the log says is wrong (ADR-0039, point 4: `log.order`,
-    `log.untrusted`, `log.clock`, `log.lagging`), as the security log's line (the kind, with its
+    `log.untrusted`, `log.clock`, `log.lagging`, and `log.failed`, a scheduled integration that
+    raised), as the security log's line (the kind, with its
     reason) and one critical alert to MENDARI_ALERT_WEBHOOK (`log_order`, ...), recorded and sent
     again as every alert is. `why` is the integrator's, in the specification's codes, counts and
     seconds: never an event's content. `apart`: posted on a thread of its own, so that the
@@ -338,7 +339,14 @@ def add_scheduled_routes(
         try:
             with repeatable():  # a turn sent again takes up where the last committed
                 ran, why = log_runner.run_scheduled(store, log_settings)
-        except Exception:
+        except Exception as error:
+            # Nothing was signed this run, and the next is a day away: said now, as an alert
+            # a turn says is, by the error's type alone.
+            log_alert_for(alerts, store, apart=False)(
+                log_runner.FAILED,
+                f"the scheduled integration failed ({type(error).__name__}): no head was "
+                "signed this run",
+            )
             scheduled_run(store, "log", ok=False, detail="error")
             raise
         if ran["alert"] is not None:

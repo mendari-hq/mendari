@@ -2374,7 +2374,7 @@ def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     target = _given_target(args.db)
     shown = _servers_database(target, used=False)  # never a database made by a typo
     with AuditStore(target) as store:
-        integrator = Integrator(store, log.key, log.next_key)
+        integrator = Integrator(store, log.key, log.next_key, origin=log.origin)
         ends = clock.monotonic() + LOG_ROTATE_S
         while True:
             turn = integrator.turn(introduce=True)
@@ -2408,8 +2408,10 @@ def cmd_log_reopen(args: argparse.Namespace) -> int:
     """A new log of a new name on a database restored from a backup (ADR-0039, point 12; the
     incident runbook): every row of the log it holds replaced, its bridge at the chain's last
     event, `log.reopened` chained. The new name is MENDARI_LOG_ORIGIN here, else one drawn anew,
-    as a log opened now is given. Run it with the engines stopped: one that held the old log
-    signs nothing of the new one until it restarts."""
+    as a log opened now is given. Run it with the engines stopped: it is refused while an engine's
+    integrator said it ran in the last minutes, unless `--engines-stopped`. It prints the line to
+    set on every instance: an engine signs only the log its MENDARI_LOG_ORIGIN names, so the new
+    log is signed once whoever holds the settings names it."""
     from mendari.core.audit import AuditStore
     from mendari.settings import log_origin
 
@@ -2423,12 +2425,16 @@ def cmd_log_reopen(args: argparse.Namespace) -> int:
     target = _given_target(args.db)
     shown = _servers_database(target, used=False)  # never a database made by a typo
     with AuditStore(target) as store:
-        said = store.reopen_log(origin, by=_command_line_actor())
+        said = store.reopen_log(
+            origin, by=_command_line_actor(), engines_stopped=args.engines_stopped
+        )
     print(
         f"The log of {shown} is now {said['origin']}, opened at the audit trail's last event; "
         f"the log {said['previous']} ({said['leaves']:,} leaves, {said['signed']:,} under its "
-        "newest signed head) is no longer served. Give the new name and its first key to whoever "
-        "verifies the log, and restart the engines."
+        "newest signed head) is no longer served.\n\nSet on every instance, and restart the "
+        "engines (each signs only the log this names):\n"
+        f"  MENDARI_LOG_ORIGIN={said['origin']}\n\nGive the new name and its first key to "
+        "whoever verifies the log."
     )
     return 0
 
@@ -5104,13 +5110,19 @@ def build_parser() -> argparse.ArgumentParser:
         description="Replace every row of the log this database holds with a new log named "
         "MENDARI_LOG_ORIGIN (else a name drawn anew), opened at the audit trail's last event, and "
         "chain log.reopened. For a database restored from a backup: run it with the engines "
-        "stopped (docs/operations/incident-runbook.md).",
+        "stopped (refused while one ran in the last minutes), then set the MENDARI_LOG_ORIGIN it "
+        "prints on every instance (docs/operations/incident-runbook.md).",
     )
     reopen_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
     reopen_log.add_argument(
         "--new-log",
         action="store_true",
         help="confirm: the log's rows are replaced, and its heads are no longer served",
+    )
+    reopen_log.add_argument(
+        "--engines-stopped",
+        action="store_true",
+        help="every engine of this database is stopped, though one ran in the last minutes",
     )
     reopen_log.set_defaults(handler=cmd_log_reopen)
     login_cmd = sub.add_parser("login", help="remember a registry (and a publisher token)")

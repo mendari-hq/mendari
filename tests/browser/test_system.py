@@ -240,7 +240,12 @@ def test_the_log_check_shows_how_far_the_log_is_behind(
     and says how many events no signed head covers yet, beside the bound past which it alerts.
     Without one it is not set up, and says what to set."""
     key = base64.b64encode(bytes(range(32))).decode()  # a synthetic key, the test's own
-    settings = {"MENDARI_LOG_KEY": key, "MENDARI_LOG_BATCH_MS": "50"}
+    # The key and the log's name, as an install writes them (ADR-0039, point 12).
+    settings = {
+        "MENDARI_LOG_KEY": key,
+        "MENDARI_LOG_ORIGIN": "decide.example.org/mendari/log",
+        "MENDARI_LOG_BATCH_MS": "50",
+    }
     with deployment(browser, tmp_path / "keyed.db", monkeypatch, **settings) as site:
         decide(site)
         page = site.window(lead(site))
@@ -257,6 +262,7 @@ def test_the_log_check_shows_how_far_the_log_is_behind(
             "Every event is in a signed head"
         )
     monkeypatch.delenv("MENDARI_LOG_KEY")
+    monkeypatch.delenv("MENDARI_LOG_ORIGIN")
     with deployment(browser, tmp_path / "unkeyed.db", monkeypatch) as site:
         page = site.window(lead(site))
         system(page, "log")

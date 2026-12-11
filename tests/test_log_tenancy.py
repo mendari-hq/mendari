@@ -18,11 +18,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import log_format
-from mendari.core.audit import AuditStore
+from mendari.core.audit import OFF_DECISION_KINDS, AuditStore
+from mendari.core.log import receipts as receipts_module
+from mendari.core.log.tiles import LEAVES
 from mendari.server.app import create_app
-from tests.conftest import encrypt_mode, message
+from tests.conftest import encrypt_mode, message, signed_in
 from tests.support.log_http import ACTIONS, KEY, REFILL, integrated, minis
-from tests.support.log_tables import trusted
+from tests.support.log_tables import direct, trusted
+from tests.test_log_integrator import chained
 
 ORGS = ("north", "south")
 
@@ -48,6 +51,9 @@ def site(tmp_path: Path, db_target: str, monkeypatch: pytest.MonkeyPatch) -> Ite
                 made = store.create_api_key(org=org, name=role, role=role, created_by="t")
                 keys[f"{role}:{org}"] = {"Authorization": f"Bearer {made['key']}"}
             keys[org] = keys[f"viewer:{org}"]
+            # An organization's stream and bundles hold its administrative events: its
+            # administrators' (a person's session; no key is an administrator's).
+            keys[f"admin:{org}"] = signed_in(store, role="admin", org=org, host="testserver")
         for _ in range(2):
             for org in ORGS:
                 answered = client.post(
@@ -70,7 +76,7 @@ def head_of(site: Site, org: str) -> log_format.Head:
 def test_an_organization_s_stream_is_its_own_leaves_and_payloads_complete(site: Site) -> None:
     entry = trusted(site.target, KEY)
     for org in ORGS:
-        served = site.get("/api/log/stream", org)
+        served = site.get("/api/log/stream", f"admin:{org}")
         assert served.status_code == 200, served.text
         document = served.json()
         assert document["org"] == org
@@ -88,11 +94,13 @@ def test_an_organization_s_stream_is_its_own_leaves_and_payloads_complete(site: 
         other = ORGS[1 - ORGS.index(org)]
         assert other not in json.dumps(document)
         # Another organization's stream is not served to it, by any name: its own is.
-        named = site.get("/api/log/stream", org, org=other)
+        named = site.get("/api/log/stream", f"admin:{org}", org=other)
         assert named.status_code == 200 and named.json()["org"] == org
         # Paged: from a leaf on, as many as asked, and the rest after.
         first = document["leaves"][0]["index"]
-        later = site.get("/api/log/stream", org, **{"from": first + 1, "limit": 2}).json()
+        later = site.get(
+            "/api/log/stream", f"admin:{org}", **{"from": first + 1, "limit": 2}
+        ).json()
         assert [item["index"] for item in later["leaves"]] == [
             item["index"] for item in document["leaves"][1:3]
         ]
@@ -114,10 +122,10 @@ def test_the_tiles_carry_hashes_only_and_the_entries_only_the_organization_s_own
         for name in (*ORGS, "decision.created", "default"):
             assert name.encode() not in tile.content
         # The whole tree's entries hold every organization's: not served to one.
-        assert site.get(f"/api/log/tile/entries/000.p/{width}", org).status_code == 404
+        assert site.get(f"/api/log/tile/entries/000.p/{width}", f"admin:{org}").status_code == 404
         # Its own entries, in its own bundle, each the leaf the tile's hash is of.
         mine = [i for i in range(head.size) if _org_at(site, org, i, hashes)]
-        bundle = site.get(f"/api/log/tile/org/000.p/{len(mine)}", org)
+        bundle = site.get(f"/api/log/tile/org/000.p/{len(mine)}", f"admin:{org}")
         assert bundle.status_code == 200, bundle.text
         records = log_format.read_org_bundle(bundle.content, len(mine))
         assert [index for index, _ in records] == mine
@@ -133,7 +141,7 @@ def test_the_tiles_carry_hashes_only_and_the_entries_only_the_organization_s_own
 
 def _org_at(site: Site, org: str, index: int, hashes: list[bytes]) -> bool:
     """Whether leaf `index` is `org`'s, by its own stream as served."""
-    served = site.get("/api/log/stream", org).json()
+    served = site.get("/api/log/stream", f"admin:{org}").json()
     return index in {item["index"] for item in served["leaves"]}
 
 
@@ -152,3 +160,82 @@ def test_open_mode_reads_every_organization_s_rows_and_so_the_whole_tree_s_entri
         hashes = [tile.content[at : at + 32] for at in range(0, len(tile.content), 32)]
         entries = log_format.read_entries(bundle.content, 0, hashes)
         assert isinstance(log_format.decoded(entries[0], log_format.ENGINE_LOG), log_format.Bridge)
+
+
+def test_a_reader_gets_no_administrative_event_from_any_log_route(site: Site) -> None:
+    """An organization's leaves hold its administrative events (`key.created` names who made the
+    key, its name, role and scope), which only its administrators read anywhere else
+    (`/api/audit/administrative`). So its stream and its organization bundles are an
+    administrator's: a reader (a viewer, a service key) gets neither, and nothing any log route
+    serves it names an administrative event."""
+    head = head_of(site, "north")
+    administrative = [kind.encode() for kind in OFF_DECISION_KINDS]
+    for who in ("viewer:north", "service:north"):
+        assert site.get("/api/log/stream", who).status_code == 403
+        assert site.get(f"/api/log/tile/org/000.p/{head.size}", who).status_code == 403
+        assert site.get(f"/api/log/tile/entries/000.p/{head.size}", who).status_code == 403
+        served = [
+            site.get(path, who).content
+            for path in (
+                "/api/log/head",
+                "/api/log/keys",
+                f"/api/log/tile/0/000.p/{head.size}",
+                f"/api/log/proof/consistency?from=1&to={head.size}",
+            )
+        ]
+        for body in served:
+            assert not any(kind in body for kind in administrative)
+            assert b"created_by" not in body
+    # The administrator reads the whole stream, the administrative events among its leaves.
+    stream = site.get("/api/log/stream", "admin:north")
+    assert stream.status_code == 200, stream.text
+    kinds = {json.loads(item["payload"]).get("name") for item in stream.json()["leaves"]}
+    assert kinds != {None}  # `key.created`'s payload names the key
+
+
+def test_an_organization_s_bundles_are_read_by_their_place_past_the_first(
+    tmp_path: Path, db_target: str
+) -> None:
+    """An organization of 700 event leaves, the deployment's among them: its bundles 0 and 1 are
+    full and 2 is a partial of the rest, each record its own leaf in index order, as its stream
+    says; each read by the leaves' places (`org_n`), a seek of the organization's index whatever
+    the length of its history, never a count or an offset over all of it."""
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        chained(store, 700, orgs=("default", None))
+        integrated(db_target)
+        head = log_format.verify_head(
+            client.get("/api/log/head").json()["note"], trusted(db_target, KEY)
+        )
+        mine: list[int] = []
+        start = 0
+        while True:
+            page = client.get("/api/log/stream", params={"from": start, "limit": 1024}).json()
+            if not page["leaves"]:
+                break
+            mine += [item["index"] for item in page["leaves"]]
+            start = mine[-1] + 1
+        assert len(mine) == 350
+        got: list[int] = []
+        for number, width in ((0, 256), (1, 94)):
+            name = f"{number:03d}" if width == 256 else f"{number:03d}.p/{width}"
+            bundle = client.get(f"/api/log/tile/org/{name}")
+            assert bundle.status_code == 200, bundle.text
+            records = log_format.read_org_bundle(bundle.content, width)
+            got += [index for index, _ in records]
+        assert got == mine
+        assert client.get("/api/log/tile/org/001").status_code == 404  # not full
+        assert client.get("/api/log/tile/org/002.p/1").status_code == 404
+        assert head.size > mine[-1]
+    if not db_target.startswith("postgres"):
+        with direct(db_target) as db:
+            for sql, params in (
+                (receipts_module._LAST_PLACE, ("default", 10**6)),
+                (
+                    LEAVES + "WHERE l.org = ? AND l.org_n >= ? AND l.org_n < ? AND l.leaf < ? "
+                    "ORDER BY l.leaf",
+                    ("default", 256, 512, 10**6),
+                ),
+            ):
+                plan = " ".join(str(row[-1]) for row in db.all(f"EXPLAIN QUERY PLAN {sql}", params))
+                assert "log_leaves_org" in plan and "SCAN l" not in plan, plan

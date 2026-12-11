@@ -82,7 +82,7 @@
  "invitations": [],
  "log_heads": [],
  "log_leaves": [
-  "{\"introduction\": null, \"leaf\": 0, \"nonce\": null, \"org\": null, \"org_prev\": null, \"seq\": 0}"
+  "{\"introduction\": null, \"leaf\": 0, \"nonce\": null, \"org\": null, \"org_n\": null, \"org_prev\": null, \"seq\": 0}"
  ],
  "log_tiles": [],
  "log_walked": [],

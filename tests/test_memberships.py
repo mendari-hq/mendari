@@ -470,7 +470,7 @@ def test_labeller_grants_label_only(members: TestClient, store: AuditStore) -> N
         assert members.get(path, headers=headers).status_code == 403, path
     both = member(store, org="clinic-b", roles=["labeller", "viewer"], sub="bo")
     granted = set(me(members, both)["principal"]["permissions"])
-    assert granted == {"label", "read", "discover"}
+    assert granted == {"label", "read", "discover", "receipt"}
 
 
 def test_the_runbook_says_where_each_reserved_role_reaches() -> None:

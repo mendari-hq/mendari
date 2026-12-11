@@ -5,7 +5,8 @@ not from its leaf 0. At ten million leaves a walk from leaf 0 takes minutes, bef
 signed, after every restart of a site and in every run of a scheduled integration.
 
 **What it holds** is `tiles.Checked` at a size N: the last event (its `seq`, hash and time), the
-newest event leaf's time, each stream's last leaf, the keys' leaves and the tree's right edge at N,
+newest event leaf's time, each stream's last leaf and its count of leaves, the keys' leaves and the
+tree's right edge at N,
 with the log's origin and N, as canonical bytes (`mendari.log-walked/1`), under an HMAC-SHA256 of a
 key derived from the log's key's seed by HKDF-SHA256 with a label of its own (`LABEL`). The log's
 key never signs it: a key does one job, and a head is a statement to the world, this a note to the
@@ -85,6 +86,7 @@ def written(origin: str, checked: Checked, key: bytes) -> Insert:
         "time": walk.time,
         "newest": walk.newest,
         "streams": walk.streams,
+        "counts": walk.counts,
         "keys": [[leaf, note] for leaf, note in walk.keys],
         "edge": [base64.b64encode(tile).decode() for tile in right_edge(checked.tree)],
     }
@@ -125,6 +127,7 @@ def _read(said: Any, origin: str) -> Checked | None:
     if said.get("origin") != origin:
         return None
     size, streams, keys, edge = said["size"], said["streams"], said["keys"], said["edge"]
+    counts = said["counts"]
     whole = (int, type(None))
     if not (
         _count(size)
@@ -134,6 +137,8 @@ def _read(said: Any, origin: str) -> Checked | None:
         and isinstance(said["newest"], whole)
         and isinstance(streams, Mapping)
         and all(isinstance(org, str) and _count(leaf) for org, leaf in streams.items())
+        and isinstance(counts, Mapping)
+        and all(isinstance(org, str) and _count(count) for org, count in counts.items())
         and isinstance(keys, list)
         and all(_key(entry) for entry in keys)
         and isinstance(edge, list)
@@ -148,6 +153,7 @@ def _read(said: Any, origin: str) -> Checked | None:
         said["newest"],
         dict(streams),
         [(leaf, note) for leaf, note in keys],
+        dict(counts),
     )
     return Checked(walk, edge_from(size, tiles))
 

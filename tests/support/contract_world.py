@@ -111,6 +111,7 @@ SHARED_CASES = 120  # a site shares the counts of a run of a hundred cases or mo
 ROLE_FOR = {
     "read": "viewer",
     "discover": "viewer",
+    "receipt": "viewer",
     "read_input": "reviewer",
     "decide": "reviewer",
     "review": "reviewer",

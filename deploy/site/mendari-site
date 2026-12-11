@@ -558,8 +558,8 @@ upgrade_to() {
     else
         asked="No database yet (this deployment never started): nothing to migrate."
     fi
-    steps=6
-    [ -z "$due" ] || steps=8
+    steps=7
+    [ -z "$due" ] || steps=9
     done_steps=0
 
     upgrade_step "Whether the database needs migrating, asked of the new version (read-only)"
@@ -573,6 +573,14 @@ upgrade_to() {
     else
         upgrade_step "No database yet (this deployment never started): nothing to verify"
     fi
+
+    # The settings a release after this deployment's install brought (the log's key and name,
+    # ADR-0039), made before the new version reads the settings or migrates, so that the log it
+    # opens is named by .env; nothing else in .env changes, and the version running ignores them.
+    upgrade_step "The settings this version adds, made where .env lacks them"
+    added=$(in_image "$image" added --dir /site </dev/null) ||
+        die "the settings the new version adds could not be written to .env (the line above says why). Nothing was changed, and the version running is still $current."
+    say "$added"
 
     upgrade_step "The settings, read by the new version"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
@@ -920,12 +928,19 @@ cmd_restore() {
     # anew (not MENDARI_LOG_ORIGIN, which names the log replaced). An image older than the log's
     # command has no log to replace.
     if in_engine 'mendari log reopen --help' >/dev/null 2>&1; then
+        # Every engine is stopped here (step 3), so a log.alive the backup holds is not one.
         engine_options="-e MENDARI_LOG_ORIGIN="
-        if ! in_engine 'mendari log reopen --new-log --db "$DATABASE_URL"'; then
+        if ! reopened=$(in_engine 'mendari log reopen --new-log --engines-stopped --db "$DATABASE_URL"'); then
             engine_options=
             die "a new log could not be opened on the restored database (the lines above say why)"
         fi
         engine_options=
+        say "$reopened"
+        # The engines sign only the log MENDARI_LOG_ORIGIN names: the new name, recorded in .env.
+        origin=$(printf '%s\n' "$reopened" | sed -n 's/^ *MENDARI_LOG_ORIGIN=//p')
+        if [ -z "$origin" ] || ! in_image "$(setting MENDARI_IMAGE)" log-origin --dir /site --origin "$origin" </dev/null >/dev/null; then
+            die "the new log's name could not be recorded in .env: set MENDARI_LOG_ORIGIN there to the name printed above before starting Mendari"
+        fi
     fi
     in_engine 'mendari automation hold --all-orgs --reason "restored from a backup" --db "$DATABASE_URL"' ||
         die "automation could not be held on the restored database (the lines above say why)"

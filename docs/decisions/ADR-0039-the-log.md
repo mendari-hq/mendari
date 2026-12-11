@@ -379,6 +379,21 @@ All organizations of a deployment share one tree, as they share one chain.
     60 to 86,400; read once a minute, with the lag `/api/health` shows). Each once an episode:
     sent when it begins, and not again until a turn that ran did not say it (for the lag, until
     it fell under the bound), so a log that stays untrusted pages once, not five times a second.
+  - **As built, after phase 2b's reviews (2026-12-10).**
+    - A turn that raises, a batch that raises whole and a lag read that raises are each logged
+      and tried again; none ends the thread. The lag is read after every batch, whatever its
+      turns did, so turns that always raise still page `log.lagging` once the oldest unsigned
+      event passes the bound.
+    - The runner tells the signal after a batch that signed a head, and also after one whose
+      turns saw a committed head newer than any it told of, so that where two engines share a
+      database the waiters of the one that lost the race wake up as well (`Turn.seen`).
+    - The runner writes `log.alive` (a `settings` row, outside the chain's lock, in a short
+      transaction of its own) once a minute with the lag. `mendari log reopen` uses it (point 12).
+    - The hosted job is listed among the System view's jobs (`log`) where it runs (Vercel with
+      `CRON_SECRET`). A run that raises is alerted (`log.failed`, critical) before the error is
+      recorded. Since that job runs once a day, the hosted default of `MENDARI_LOG_LAG_ALERT_S`
+      is 90,000 s (25 hours), and the bound's maximum is 172,800 s (48 hours); a site's default
+      stays 300 s.
 - **The signer down.** Decisions go on: the integrator is not on their path. Readiness stays
   ready; `/api/health` details and the System view say how far the log is behind (events and
   seconds), and an alert fires past `MENDARI_LOG_LAG_ALERT_S` (300 by default). When the
@@ -466,6 +481,21 @@ All organizations of a deployment share one tree, as they share one chain.
 - **Who may fetch a receipt.** Whoever may read the decision's audit record
   (`GET /api/audit/{decision_id}`, permission `read`, its organization's), which already shows
   every chained payload, `requested_by` included. A receipt shows nothing that route does not.
+  - **As built, after phase 2b's reviews (2026-12-10).** The narrowest reading that lets a
+    caller that cannot read the trail fetch its own receipt: the route takes the permission
+    `receipt`, which every role that reads holds, and which a key scoped to deciding (`decide`)
+    holds too. Such a caller gets the receipt of a decision its key requested (`requested_by`)
+    and nothing more: no `?event=` (an effect receipt's event is read by those who read the
+    trail), and the same `404` for another key's decision as for none. EHR launches and CDS
+    clients hold credentials that are read only on `/api/smart/` and `/cds-services`, so they
+    cannot be given the route: their organization's readers fetch the receipt (spec §9.1).
+  - **The stream and the organization bundles are administrators' only** (`admin`), since they
+    serve every leaf of the organization with its payload, its administrative events among them
+    (its keys, people, approvals and holds), which a reader of its trail is not shown
+    (`/api/audit/administrative` is `admin`'s); the tiles, heads, keys and consistency proofs,
+    which hold hashes only, stay `read`'s. A `404`
+    says whether the decision is unknown (`no such decision or event`) or was chained before
+    the log was opened (`see log.reopened and mendari audit verify`).
 - **It is pending at first.** The answer is never held back for the log. Its receipt says
   `pending` and names the event (`subject`, the decision's id, and `event_hash`, which the
   record's write computes), and carries the answer's salt and a URL. `GET` on the URL answers
@@ -485,6 +515,18 @@ All organizations of a deployment share one tree, as they share one chain.
   it runs the integrator itself under the try-lock, and where another holds it, polls. At most
   one integration is in flight in a process, so `Prefer: wait` callers never crowd the
   2-connection `unchained` pool.
+  - **As built, after phase 2b's reviews (2026-12-10).** The three decide routes are `async`:
+    the decision is made on the thread pool as before, and the wait is on the event loop
+    (`Signal.changed`), after the request's model work slot is given back, so a waiting caller
+    holds neither a slot nor a pool thread. The wait is waited only where this process signs:
+    its runner is running and the drain has not begun. With no key, on Vercel, or in the drain
+    the answer carries the pending receipt at once; a hosted request integrates nothing (the
+    narrowest reading until the hosted service's own integration is built, phase 3). A read
+    of the log that fails while waiting (`Unavailable`, `LogRefused`) answers the pending
+    receipt, never an error, as does an `Idempotency-Key` replay whose read fails: the decision
+    is recorded, and the answer says so. The log's name a pending receipt carries is read when
+    the app is made, and refreshed by each read of the log, so no answer reads the database
+    for it.
 - **What a full receipt holds:** the leaf's entry and index, its inclusion proof, the head, and
   the `decision.created` payload, which under every PHI mode holds only digests and ids. 2,073
   bytes at ten million leaves (measured: an Ed25519 head, a 31-byte origin, the organization
@@ -786,6 +828,25 @@ See the section of that name below.
   - a running integrator holds the old log in memory and refuses the new one (`log.untrusted`,
     `rolled_back`) until it restarts, so the command is run with the engines stopped, as a
     restore leaves them.
+  - **As built, after phase 2b's reviews (2026-12-10).**
+    - **The log's name is held outside the database too.** An engine with a key signs only the
+      log its `MENDARI_LOG_ORIGIN` names: where the database names another, or the setting is
+      unset, a turn writes nothing and says `log.untrusted`, and decisions go on. Otherwise
+      whoever writes the database alone could open a log of their chosen name over a history of
+      their choosing and have the key sign it once the engines restarted. The narrowest reading:
+      the setting is required beside a key, and its absence stops signing, not the server. The
+      installer writes it with the key (`mendari-site upgrade` adds both where an older `.env`
+      lacks them, before the new version migrates), the reopening prints the line to set, and
+      a site's restore records it in `.env`. The hosted deployment must set it beside
+      `MENDARI_LOG_KEY` to the name its database holds.
+    - **Refused beside a running engine.** The command is refused while `log.alive` is within
+      180 s (`ALIVE_S`), unless `--engines-stopped` says every engine is stopped (a restore
+      stops them first, and so says it).
+    - **`log_leaves.org_n`**, an organization's place in its own stream, is written by the
+      integrator with the leaf (and kept in the walk's checkpoint) so that an organization's
+      bundles are read by place through an index (`log_leaves_org_n`), not counted and skipped.
+      It is a serving index: nothing checked rests on it, a bundle whose places do not match is
+      refused (`tiles`), and `audit verify` does not check it.
 - **Only additions.** Nothing chained is rewritten; every event before the bridge hashes as
   before; `audit verify` keeps its checks and adds one: each leaf against its event (`seq`,
   `time`, `subject`, `kind`, `prev_hash`, `hash`, and `org` against the stream key of its

@@ -13,6 +13,7 @@ import pytest
 
 from mendari import settings
 from mendari.errors import MendariError
+from tests.conftest import hosted
 
 KEY = base64.b64encode(bytes(range(32))).decode()
 NEXT = base64.b64encode(bytes(range(32, 64))).decode()
@@ -38,23 +39,46 @@ def test_unset_the_tree_is_built_and_nothing_signed_every_200_ms() -> None:
     assert said.lag_alert_s == 300  # five minutes behind, and `log.lagging` is alerted
 
 
-@pytest.mark.parametrize(("value", "s"), [("60", 60), ("86400", 86_400), (" 900 ", 900)])
-def test_the_lags_bound_is_60_s_to_a_day(
+@pytest.mark.parametrize(
+    ("value", "s"), [("60", 60), ("86400", 86_400), ("172800", 172_800), (" 900 ", 900)]
+)
+def test_the_lags_bound_is_60_s_to_two_days(
     monkeypatch: pytest.MonkeyPatch, value: str, s: int
 ) -> None:
     monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", value)
     assert settings.log_settings().lag_alert_s == s
 
 
-@pytest.mark.parametrize("value", ["59", "86401", "0", "-1", "1.5", "soon"])
+def test_a_hosted_lags_bound_is_past_its_daily_integration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hosted log is integrated by a job that runs once a day: a bound of five minutes would
+    page every day. Its default is 25 hours, and what is set is taken as anywhere."""
+    hosted(monkeypatch)
+    assert settings.log_settings().lag_alert_s == 90_000
+    monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", "3600")
+    assert settings.log_settings().lag_alert_s == 3_600
+
+
+@pytest.mark.parametrize("value", ["59", "172801", "0", "-1", "1.5", "soon"])
 def test_a_lags_bound_past_its_bounds_stops_the_server(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", value)
     with pytest.raises(
-        MendariError, match="MENDARI_LOG_LAG_ALERT_S is a whole number, 60 to 86400"
+        MendariError, match="MENDARI_LOG_LAG_ALERT_S is a whole number, 60 to 172800"
     ):
         settings.log_settings()
+
+
+def test_the_log_s_name_is_held_beside_the_key_only_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`origin` is MENDARI_LOG_ORIGIN as set (None unset): never one drawn, which would name no
+    log the database holds."""
+    assert settings.log_settings().origin is None
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "decide.example.org/mendari/log")
+    assert settings.log_settings().origin == "decide.example.org/mendari/log"
 
 
 def test_each_key_is_an_ed25519_seed_and_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,11 +4,17 @@ the app's that turns a batch every `MENDARI_LOG_BATCH_MS`, and `run_scheduled`, 
 service's scheduled job does where no thread outlives its request.
 
 **A batch** (`LogRunner.step`) turns the integrator, again at once while a turn says `more`; tells
-the app's signal once after a batch whose turn signed a head (a request that waits for its receipt
-waits for that, `core/log/receipts.py`); and signs a heartbeat where no head was signed for
-`HEARTBEAT_S`. A turn that raises ends the batch, never the runner: it is logged by its type, and
-the next batch turns again. A process that dies mid-turn leaves nothing half written (the turn's
-write is one transaction), and the next process's runner integrates it all.
+the app's signal once after a batch in which a turn signed a head or saw a newer committed head
+than the signal was last told of, another engine's on the same database among them (a request that
+waits for its receipt waits for that, `core/log/receipts.py`); and signs a heartbeat where no head
+was signed for `HEARTBEAT_S`. A turn that raises ends the batch, never the runner: it is logged by
+its type, the lag is read all the same (so an integrator that fails every turn is alerted as
+lagging), and the next batch turns again. Nothing a batch raises ends the thread: the stop alone
+does. A process that dies mid-turn leaves nothing half written (the turn's write is one
+transaction), and the next process's runner integrates it all.
+
+**Once a minute** it reads the lag, and writes that it runs (`log.alive`): `mendari log reopen`
+refuses while an engine's integrator said so recently.
 
 **Its alerts**, each sent once an episode (`alert(kind, why)`, which the app makes critical,
 recorded and sent again): `log.order`, `log.untrusted` and `log.clock` as a turn says them, until a
@@ -36,6 +42,7 @@ LAG_READ_S = 60.0  # how often the lag is read for its alert, at most
 STOP_WAIT_S = 5.0  # how long a stop waits for the turn under way
 LOG_RUN_S = 240.0  # a scheduled run's turns start within this (the function's limit is 300 s)
 LAGGING = "log.lagging"
+FAILED = "log.failed"  # a scheduled integration that raised (`server/scheduled_routes.py`)
 # The kinds a turn says, whose episode ends with a turn that ran and said none.
 _TURN_KINDS = frozenset({"log.order", "log.untrusted", "log.clock"})
 
@@ -69,22 +76,27 @@ class LogRunner:
         self._log = log
         self._signal = signal
         self._alert = alert
-        self._integrator: Turns = integrator or Integrator(store, log.key, log.next_key)
+        self._integrator: Turns = integrator or Integrator(
+            store, log.key, log.next_key, origin=log.origin
+        )
         self._stopping = stopping
         self._signed_at = clock.monotonic()  # a heartbeat is an hour after this at the earliest
         self._lag_read_at: float | None = None
         self._alerting: set[str] = set()  # the kinds whose episode is under way
+        self._told = 0  # the size of the newest head the signal was told of
         self._ended = threading.Event()
         self._thread: threading.Thread | None = None
 
     # -- one batch --------------------------------------------------------------------------
 
     def step(self) -> list[Turn]:
-        """One batch: its turns, in order (none where one raised)."""
+        """One batch: its turns, in order (none where one raised). The lag is read after it
+        either way."""
         heartbeat = self._log.key is not None and (
             clock.monotonic() - self._signed_at >= HEARTBEAT_S
         )
         turns: list[Turn] = []
+        raised = False
         try:
             while True:
                 turn = self._integrator.turn(heartbeat=heartbeat)
@@ -96,13 +108,21 @@ class LogRunner:
                     break
         except Exception as error:  # the next batch turns again: a runner never ends on one
             logger.warning("a turn of the log's integrator failed: %s", type(error).__name__)
-            return []
-        finally:
-            if any(turn.signed for turn in turns):
-                self._signed_at = clock.monotonic()
-                self._signal.notify()
+            raised = True
+        self._told_of(turns)
         self._lagging()
-        return turns
+        return [] if raised else turns
+
+    def _told_of(self, turns: list[Turn]) -> None:
+        """The signal told once of a batch whose turns signed a head or saw one newer than it was
+        last told of (another engine may have signed it: this one then signed nothing)."""
+        signed = any(turn.signed for turn in turns)
+        if signed:
+            self._signed_at = clock.monotonic()
+        seen = max((turn.seen for turn in turns), default=0)
+        if signed or seen > self._told:
+            self._told = max(self._told, seen)
+            self._signal.notify()
 
     def _judged(self, turn: Turn) -> None:
         """The alert a turn says, once an episode; a turn that ran and said none ends each."""
@@ -115,15 +135,23 @@ class LogRunner:
             self._send(kind, turn.why or kind)
 
     def _lagging(self) -> None:
-        """`log.lagging`, once an episode, read at most every `LAG_READ_S`; nothing without a
-        key."""
+        """`log.lagging`, once an episode, read at most every `LAG_READ_S`, with `log.alive`
+        written; nothing without a key."""
         if self._log.key is None:
             return
         now = clock.monotonic()
         if self._lag_read_at is not None and now - self._lag_read_at < LAG_READ_S:
             return
         self._lag_read_at = now
-        lag = self._store.log_lag()
+        try:
+            self._store.log_alive()  # that this engine's integrator runs (`mendari log reopen`)
+        except Exception as error:  # written again in a minute: the runner goes on
+            logger.warning("the log's liveness was not written: %s", type(error).__name__)
+        try:
+            lag = self._store.log_lag()
+        except Exception as error:  # read again in a minute: the runner goes on
+            logger.warning("the log's lag could not be read: %s", type(error).__name__)
+            return
         if lag["behind_s"] <= self._log.lag_alert_s:
             self._alerting.discard(LAGGING)
             return
@@ -168,7 +196,10 @@ class LogRunner:
 
     def _run(self) -> None:
         while not self._ended.is_set() and not self._stopping():
-            self.step()
+            try:
+                self.step()
+            except Exception as error:  # nothing but the stop ends the thread (ADR-0039, point 4)
+                logger.warning("a batch of the log's integrator failed: %s", type(error).__name__)
             self._ended.wait(self._log.batch_ms / 1000)
 
 
@@ -178,7 +209,7 @@ def run_scheduled(store: AuditStore, log: LogSettings) -> tuple[dict[str, Any], 
     heartbeat, so that a head is never older than the schedule's interval. What it did: the leaves
     it made, whether a head was signed, whether more is left for the next run, and the alert a
     turn said (None: none); and why, in the specification's words."""
-    integrator = Integrator(store, log.key, log.next_key)
+    integrator = Integrator(store, log.key, log.next_key, origin=log.origin)
     started = clock.monotonic()
     leaves, signed, more = 0, False, False
     alert: str | None = None

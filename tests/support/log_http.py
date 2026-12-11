@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from mendari import log_format
@@ -22,6 +23,7 @@ from mendari.core.log.integrator import Integrator, Turn
 from tests.conftest import CHART_DIR, ROOT
 
 KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the test's own
+ORIGIN = "decide.example.org/mendari/log"  # the log's name, as the settings hold it
 DECIDE, FHIR_DECIDE, SMART_DECIDE = log_format.ROUTES
 MINIS = ROOT / "tests" / "fixtures" / "mini-agents"
 ACTIONS = "mendari-test/actions-mini"
@@ -31,6 +33,14 @@ REFILL = "Could you refill my lisinopril?"  # actions-mini: AUTO, two actions re
 VISIT = "I need to move my appointment."  # written-mini: a reply drafted
 # Not ASCII: a JSON text Mendari writes keeps it as it is, and the canonical text escapes it.
 ABROAD = "Könnten Sie mein Rezept für Lisinopril erneuern? 处方续药 \U0001f48a refill"
+
+
+def signing(monkeypatch: pytest.MonkeyPatch, key: bytes = KEY) -> None:
+    """The settings an engine signs its log with, as an install writes them: the key, and the
+    log's name (MENDARI_LOG_ORIGIN), set before the database is made so that the log it opens
+    is the one they name (ADR-0039, point 12)."""
+    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(key).decode())
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ORIGIN)
 
 
 def minis(tmp_path: Path) -> list[Path]:

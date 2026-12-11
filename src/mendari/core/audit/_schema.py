@@ -91,9 +91,11 @@ RUN_OUTCOMES = ("ok", "partial", "failed")
 MONITOR_KEPT_DAYS = 7
 MONITOR_REPORTED = "monitor_reported:"
 # The log (ADR-0039, `core/log/`): its origin, fixed when it is opened, and the verifier key it was
-# first signed with, written with its first head.
+# first signed with, written with its first head; and when an engine's integrator last ran
+# (`log.alive`, once a minute), which `mendari log reopen` refuses beside.
 LOG_ORIGIN = "log.origin"
 LOG_ROOT = "log.root"
+LOG_ALIVE = "log.alive"
 # What a CDS Hooks card's feedback chains (LP-23f, `record_card_feedback`).
 CARD_FEEDBACK = "card.feedback"
 # Each kind of event by what it is about. On a decision: the kinds the FHIR export reads
@@ -798,10 +800,12 @@ CREATE TABLE IF NOT EXISTS log_leaves (
     seq           BIGINT UNIQUE,
     org           TEXT,
     org_prev      BIGINT,
+    org_n         BIGINT,
     nonce         {blob},
     introduction  TEXT
 );
 CREATE INDEX IF NOT EXISTS log_leaves_org ON log_leaves (org, leaf);
+CREATE INDEX IF NOT EXISTS log_leaves_org_n ON log_leaves (org, org_n);
 CREATE TABLE IF NOT EXISTS log_tiles (
     level   INTEGER NOT NULL,
     idx     BIGINT NOT NULL,
@@ -901,8 +905,10 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # outside its lock, written by the integrator alone once the log is opened (`_first_rows`).
 # `log_leaves` is a leaf a row, what its entry holds that its event does not: leaf 0 the bridge
 # (`seq` the chain's last event when the log was opened, 0 for none); an event's leaf its `seq`, its
-# stream (`org`, empty for the deployment's own), the leaf before it there (`org_prev`, 0 for none)
-# and its `nonce`; a key's leaf its `introduction`, the signed note, and no `seq`. `log_tiles` is
+# stream (`org`, empty for the deployment's own), the leaf before it there (`org_prev`, 0 for none),
+# its place there (`org_n`, from 0: its record in the organization's bundles, an index for serving
+# them that nothing checked rests on) and its `nonce`; a key's leaf its `introduction`, the signed
+# note, and no `seq`. `log_tiles` is
 # the tree, 256 hashes wide and 8 levels high a tile: a full one never changes, and a partial one
 # is one row, replaced by the write that widens it. `log_heads` is each signed head, with the note
 # as it is served. `log_walked` is one row: what an integrator checked of the log, at a size,

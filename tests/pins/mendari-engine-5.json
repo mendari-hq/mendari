@@ -2541,6 +2541,13 @@
      0
     ],
     [
+     "org_n",
+     "BIGINT",
+     false,
+     null,
+     0
+    ],
+    [
      "nonce",
      "BLOB",
      false,
@@ -4660,6 +4667,16 @@
      "leaf"
     ],
     "CREATE INDEX log_leaves_org ON log_leaves (org, leaf)"
+   ],
+   "log_leaves_org_n": [
+    "log_leaves",
+    false,
+    false,
+    [
+     "org",
+     "org_n"
+    ],
+    "CREATE INDEX log_leaves_org_n ON log_leaves (org, org_n)"
    ],
    "log_tiles:pk:level,idx": [
     "log_tiles",

@@ -128,6 +128,10 @@ GENERATED: dict[str, tuple[str, Callable[[], str]]] = {
 # database with the log's first head (`log.root`), so a key made anew where the line was lost
 # signs nothing there (`log.untrusted`, alerted) until the line is put back from the copy kept.
 ADDED_LATER = ("MENDARI_LOG_KEY",)
+# The log's name (docs/spec/log.md section 7.1), made with its key and kept beside it: an engine
+# signs only the log this names, so a name changed in the database alone is never signed on
+# (ADR-0039, point 12). Not a secret; drawn once, from the public address's host, and never again.
+LOG_ORIGIN = "MENDARI_LOG_ORIGIN"
 # Every setting this installer writes, in the order of the file. Anything else found in the
 # file is a person's own addition, and is kept as written.
 MANAGED = (
@@ -154,6 +158,7 @@ MANAGED = (
     "MENDARI_CHECKPOINT_KEY",
     "MENDARI_RELEASE_KEY",
     "MENDARI_LOG_KEY",
+    "MENDARI_LOG_ORIGIN",
     "CRON_SECRET",
     "BACKUP_KEEP_DAYS",
     "MENDARI_ALERT_WEBHOOK",
@@ -210,15 +215,17 @@ SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "The database, the audit trail's signed daily checkpoint, the key that signs an\n"
-        "# action's release token, the key that signs the log over the audit trail, the\n"
-        "# scheduled jobs and the nightly backups (kept in backups/ for BACKUP_KEEP_DAYS days).\n"
-        "# All generated; `mendari release-key rotate` changes the release key, and\n"
-        "# `mendari log rotate-key` the log's (docs/operations/incident-runbook.md).",
+        "# action's release token, the key that signs the log over the audit trail and the\n"
+        "# log's name, the scheduled jobs and the nightly backups (kept in backups/ for\n"
+        "# BACKUP_KEEP_DAYS days). All generated; `mendari release-key rotate` changes the\n"
+        "# release key, `mendari log rotate-key` the log's, and a restore the log's name\n"
+        "# (docs/operations/incident-runbook.md).",
         (
             "POSTGRES_PASSWORD",
             "MENDARI_CHECKPOINT_KEY",
             "MENDARI_RELEASE_KEY",
             "MENDARI_LOG_KEY",
+            "MENDARI_LOG_ORIGIN",
             "CRON_SECRET",
             "BACKUP_KEEP_DAYS",
         ),
@@ -1025,6 +1032,7 @@ def settings(
         values["MENDARI_IMAGE_PREVIOUS"] = existing["MENDARI_IMAGE_PREVIOUS"]
     for name, (_, make) in GENERATED.items():
         values[name] = existing.get(name) or make()
+    values[LOG_ORIGIN] = existing.get(LOG_ORIGIN) or drawn_origin(address.url)
     # The site's own certificate, checked; without one, a self-signed one only when asked for.
     found = certificate(directory)
     if found is None and not make_certificate:
@@ -1109,6 +1117,50 @@ def summary(directory: Path, console: Console, *, shown: str | None = None) -> N
     say("  Next: open the address, sign in as the first administrator, and follow")
     say('  "Finish setting up", which ends at adopting an agent in the Agents view. The System')
     say("  view shows what is ready and what is not.")
+
+
+def drawn_origin(public_url: str) -> str:
+    """A log's name drawn now for the deployment at `public_url`, as the engine draws one
+    (`settings.log_origin`): `<host>/mendari/log/<8 hex digits>`."""
+    from mendari.settings import log_origin
+
+    with _environment({"MENDARI_PUBLIC_URL": public_url, LOG_ORIGIN: ""}):
+        return log_origin()
+
+
+def added(directory: Path) -> tuple[str, ...]:
+    """The settings a release after this deployment's install brought, made now when the file
+    lacks them, with nothing else changed (`mendari-site upgrade` runs it before the new
+    version reads the settings or migrates): each secret of `ADDED_LATER`, and the log's name
+    (drawn from MENDARI_PUBLIC_URL's host). The names written, in order; none when the file
+    holds them all, as a second run finds."""
+    path = directory / SETTINGS
+    values, own = read_settings(path)
+    if not values:
+        raise Refused(f"no {SETTINGS} here yet: run `mendari-site install`")
+    made = [name for name in ADDED_LATER if not values.get(name)]
+    for name in made:
+        values[name] = GENERATED[name][1]()
+    if not values.get(LOG_ORIGIN):
+        values[LOG_ORIGIN] = drawn_origin(values.get("MENDARI_PUBLIC_URL", ""))
+        made.append(LOG_ORIGIN)
+    if made:
+        write_private(path, render(values, own))
+    return tuple(made)
+
+
+def set_log_origin(directory: Path, origin: str) -> None:
+    """Record the log's name a restore opened (`mendari log reopen` prints it), with nothing
+    else changed: the engines sign only the log their MENDARI_LOG_ORIGIN names."""
+    from mendari.settings import log_origin
+
+    path = directory / SETTINGS
+    values, own = read_settings(path)
+    if not values:
+        raise Refused(f"no {SETTINGS} here yet: run `mendari-site install`")
+    with _environment({LOG_ORIGIN: origin}):
+        values[LOG_ORIGIN] = log_origin()  # refused unless it is a log's name
+    write_private(path, render(values, own))
 
 
 def set_image(directory: Path, image: str | None, *, back: bool = False) -> tuple[str, str]:
@@ -1199,6 +1251,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("check", help="build the server on the environment as it is")
     migrating = commands.add_parser("migrate", help="bring the deployment's database up to date")
     migrating.add_argument("--check", action="store_true", help="say what it would do, only")
+    brought = commands.add_parser(
+        "added", help="make the settings a later release brought, with nothing else changed"
+    )
+    brought.add_argument("--dir", required=True)
+    named = commands.add_parser("log-origin", help="record the log's name a restore opened")
+    named.add_argument("--dir", required=True)
+    named.add_argument("--origin", required=True)
     pinned = commands.add_parser("image", help="record the engine image to run")
     pinned.add_argument("--dir", required=True)
     pinned.add_argument("--image")
@@ -1254,6 +1313,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             migrate(check=args.check, say=print)
             if not args.check:
                 print(f"the database is up to date for Mendari {__version__}")
+        elif args.command == "added":
+            brought_now = added(Path(args.dir))
+            values, _ = read_settings(Path(args.dir) / SETTINGS)
+            if not brought_now:
+                print("nothing to add: the settings hold every one this version reads")
+            for name in brought_now:
+                about = GENERATED[name][0] if name in GENERATED else "the log's name"
+                shown = values[name] if name == LOG_ORIGIN else "generated"
+                print(f"added {name} ({about}): {shown}")
+        elif args.command == "log-origin":
+            set_log_origin(Path(args.dir), args.origin)
+            print(f"{LOG_ORIGIN}={args.origin}")
         else:
             now, before = set_image(Path(args.dir), args.image, back=args.back)
             print(f"image: {now}" + (f" (before: {before})" if before else ""))

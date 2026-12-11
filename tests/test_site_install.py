@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,6 +37,7 @@ from mendari.server.app import create_app
 from mendari.standards.fhir_client import GuardedHttp
 from tests.conftest import DASHBOARD, ROOT, member
 from tests.test_auth import CLIENT, IDP, FakeIdp, sign_in
+from tests.test_log_commands import origin_of
 
 PUBLIC = "https://mendari.stmarys.example"
 ADA = "ada@stmarys.example"
@@ -335,6 +337,79 @@ def test_the_logs_key_is_made_for_a_site_installed_before_it(tmp_path: Path) -> 
     assert again.values["MENDARI_LOG_KEY"] != made.values["MENDARI_LOG_KEY"]
     kept = set(install.GENERATED) - {"MENDARI_LOG_KEY"}
     assert {name: again.values[name] for name in kept} == {name: made.values[name] for name in kept}
+
+
+def test_an_install_names_the_log_beside_its_key_once(tmp_path: Path) -> None:
+    """The log's name is drawn with the key, from the public address's host, and kept by every
+    install after: an engine signs only the log its MENDARI_LOG_ORIGIN names (ADR-0039)."""
+    made = run(tmp_path).values
+    assert re.fullmatch(
+        r"log\.mendari\.stmarys\.example/mendari/log/[0-9a-f]{8}", made["MENDARI_LOG_ORIGIN"]
+    )
+    assert run(tmp_path).values["MENDARI_LOG_ORIGIN"] == made["MENDARI_LOG_ORIGIN"]
+
+
+def test_an_upgrade_adds_the_log_s_key_and_name_with_nothing_else_changed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mendari-site upgrade` runs `added` before the new version reads the settings or
+    migrates: an .env from 0.4.x (no log key, no log name) gains both, every other line as it
+    was, and the database the new version opens is the log of that name, signed with that key.
+    Run again, it adds nothing and leaves the file as it is."""
+    run(tmp_path)
+    path = tmp_path / install.SETTINGS
+    older = "".join(
+        line
+        for line in settings_file(tmp_path).splitlines(keepends=True)
+        if not line.startswith(("MENDARI_LOG_KEY=", "MENDARI_LOG_ORIGIN="))
+    )
+    path.write_text(older, encoding="utf-8")
+    assert install.main(["added", "--dir", str(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    now = install.parse(settings_file(tmp_path))
+    assert "added MENDARI_LOG_KEY (the key that signs the log over the audit trail): generated" in (
+        said
+    )
+    assert f"added MENDARI_LOG_ORIGIN (the log's name): {now['MENDARI_LOG_ORIGIN']}" in said
+    assert now["MENDARI_LOG_KEY"] not in said  # a secret is never printed
+    assert len(base64.b64decode(now["MENDARI_LOG_KEY"], validate=True)) == 32
+    before = install.parse(older)
+    assert {k: v for k, v in now.items() if k not in before} == {
+        "MENDARI_LOG_KEY": now["MENDARI_LOG_KEY"],
+        "MENDARI_LOG_ORIGIN": now["MENDARI_LOG_ORIGIN"],
+    }
+    assert {k: now[k] for k in before} == before
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # The new version, on these settings: the log it opens is the one .env names, and it signs.
+    for name in ("MENDARI_LOG_KEY", "MENDARI_LOG_ORIGIN", "MENDARI_PUBLIC_URL"):
+        monkeypatch.setenv(name, now[name])
+    from mendari.settings import log_settings
+
+    assert log_settings().origin == now["MENDARI_LOG_ORIGIN"]
+    target = str(tmp_path / "mendari.db")
+    AuditStore(target).close()
+    assert origin_of(target) == now["MENDARI_LOG_ORIGIN"]
+    # Again: nothing to add, nothing written.
+    written = path.read_bytes()
+    assert install.main(["added", "--dir", str(tmp_path)]) == 0
+    assert "nothing to add" in capsys.readouterr().out
+    assert path.read_bytes() == written
+
+
+def test_a_restore_records_the_new_log_s_name_and_only_a_log_s_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mendari-site restore` records the name `mendari log reopen` printed, with nothing else
+    changed; a text that is no log's name is refused and nothing is written."""
+    run(tmp_path)
+    before = install.parse(settings_file(tmp_path))
+    assert install.main(["log-origin", "--dir", str(tmp_path), "--origin", "a.example/log/2"]) == 0
+    now = install.parse(settings_file(tmp_path))
+    assert now == {**before, "MENDARI_LOG_ORIGIN": "a.example/log/2"}
+    written = settings_file(tmp_path)
+    capsys.readouterr()
+    assert install.main(["log-origin", "--dir", str(tmp_path), "--origin", "no name"]) != 0
+    assert settings_file(tmp_path) == written
 
 
 @pytest.mark.parametrize("lost", sorted(set(install.GENERATED) - set(install.ADDED_LATER)))

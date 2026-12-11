@@ -672,11 +672,12 @@ def decision_replay(
 
 def replayed_receipt(receipts: Receipts, decision_id: str, created: Created) -> dict[str, Any]:
     """A replayed decision's receipt: the full one where a head covers its leaf, else the
-    pending one (also where the log's rows do not hold: an answer is never held back for it)."""
+    pending one (also where the log's rows do not hold, or the database does not answer the
+    log's read: an answer is never held back for it)."""
     if created.logged:
         try:
             found = receipts.find(decision_id)
-        except LogRefused:
+        except (LogRefused, Unavailable):
             found = None
         if found is not None and found.full:
             return found.document

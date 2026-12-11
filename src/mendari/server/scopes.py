@@ -10,9 +10,11 @@
   `.u` would tell a SMART client that `POST /fhir/Task` works; it does not (ADR-0003).
 - **Deciding implies discovering** (ADR-0004 as amended, LP-12c): `DECIDE` also grants
   `DISCOVER`, the read-only lists of the agents a credential may decide with (`GET /api/agents`,
-  `GET /cds-services`), so one decide-scoped credential finds what it decides with. No other
-  read: an agent's detail, examples, datasets, `/openapi.json` and the audit stay closed to a
-  scoped credential. No scope URI of its own.
+  `GET /cds-services`), so one decide-scoped credential finds what it decides with; and
+  `RECEIPT`, the receipt in the log of a decision it asked for (`GET /api/log/receipts/{id}`,
+  ADR-0039: that decision's `decision.created` only, matched on who asked). No other read: an
+  agent's detail, examples, datasets, `/openapi.json` and the audit stay closed to a scoped
+  credential. No scope URI of its own.
 
 A `Grant` only narrows: a principal's effective permissions are its role's intersected with its
 grant's, and a principal with no grant keeps its role's. A scoped principal reaches only the
@@ -41,6 +43,7 @@ OUTCOME = "https://mendari.co/fhir/scope/outcome"
 ACTIONS: dict[str, str] = {DECIDE: "decide", OUTCOME: "outcome"}
 READ = "read"  # the permission every FHIR read scope grants
 DISCOVER = "discover"  # the permission DECIDE implies: the lists of agents to decide with
+RECEIPT = "receipt"  # and the receipts of the decisions it asked for
 # The FHIR types `/fhir` serves to read (`r`, read and vread) and search (`s`). No NamingSystem
 # search is served, so `system/NamingSystem.rs` is not granted.
 SERVED: dict[str, str] = {
@@ -69,9 +72,9 @@ class Grant:
     @property
     def permissions(self) -> frozenset[str]:
         """The Mendari permissions the scopes stand for (intersected with a role's); `DECIDE`
-        brings `DISCOVER` with it."""
+        brings `DISCOVER` and `RECEIPT` with it."""
         read = {READ} if self.fhir else set()
-        discover = {DISCOVER} if DECIDE in self.actions else set()
+        discover = {DISCOVER, RECEIPT} if DECIDE in self.actions else set()
         return frozenset(read | discover | {ACTIONS[uri] for uri in self.actions})
 
     def covers(self, needed: str) -> bool:
@@ -218,6 +221,8 @@ _ROUTE_SCOPES: list[tuple[str, re.Pattern[str], str]] = [
         # The lists of agents a credential may decide with, which deciding needs (`DISCOVER`).
         ("GET", r"^/api/agents\Z", DECIDE),
         ("GET", r"^/cds-services\Z", DECIDE),
+        # A decision's receipt (ADR-0039), of a decision the credential asked for.
+        ("GET", r"^/api/log/receipts/[^/]+\Z", DECIDE),
     ]
 ]
 

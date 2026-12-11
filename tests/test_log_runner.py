@@ -12,7 +12,6 @@ is synthetic."""
 
 from __future__ import annotations
 
-import base64
 import threading
 import time
 from dataclasses import replace
@@ -24,17 +23,18 @@ from fastapi.testclient import TestClient
 
 from mendari import settings
 from mendari.core import failpoints
-from mendari.core.audit import AuditStore
+from mendari.core.audit import LOG_ORIGIN, AuditStore
+from mendari.core.audit._log import ALIVE_S
 from mendari.core.log import runner as runner_module
 from mendari.core.log.integrator import Integrator, Turn
 from mendari.core.log.receipts import Signal
 from mendari.core.log.runner import HEARTBEAT_S, LAG_READ_S, LogRunner
-from mendari.errors import MendariError
+from mendari.errors import MendariError, StoreBusy
 from mendari.providers import deadline
 from mendari.server.app import create_app
 from tests.conftest import hosted as as_hosted
 from tests.conftest import message
-from tests.support.log_http import ACTIONS, KEY, REFILL, minis
+from tests.support.log_http import ACTIONS, KEY, REFILL, minis, signing
 from tests.support.log_tables import direct, notes, taken, verified
 from tests.test_log_integrator import Hands, chained, every_event_is_a_leaf, hands, store, target
 
@@ -57,10 +57,22 @@ class Said:
         return [kind for kind, _ in self.sent]
 
 
+def named(store: AuditStore, log: settings.LogSettings = LOG) -> settings.LogSettings:
+    """`log` with the name of the log `store` opened as its MENDARI_LOG_ORIGIN, as an install
+    sets it, unless it names one."""
+    if log.origin is not None:
+        return log
+    with store._db.snapshot() as db:
+        row = db.one("SELECT value FROM settings WHERE name = ?", (LOG_ORIGIN,))
+    assert row is not None
+    return replace(log, origin=str(row["value"]))
+
+
 def runner_of(
     store: AuditStore, log: settings.LogSettings = LOG, **options: Any
 ) -> tuple[LogRunner, Said, Signal]:
     said, signal = Said(), Signal()
+    log = named(store, log)
     return LogRunner(store, log, signal=signal, alert=said, **options), said, signal
 
 
@@ -203,6 +215,60 @@ def test_without_a_key_nothing_is_lagging(store: AuditStore, hands: Hands) -> No
     assert runner.lag()["behind"] == 3
 
 
+# -- the log's name, held outside the database (ADR-0039, point 12) ------------------------------
+
+
+def test_a_key_with_no_log_name_set_signs_nothing_and_says_so(
+    store: AuditStore, target: str
+) -> None:
+    """MENDARI_LOG_KEY without MENDARI_LOG_ORIGIN: the key signs no log whose name only the
+    database holds. Decisions go on; `log.untrusted` is said once, naming the setting."""
+    said, signal = Said(), Signal()
+    runner = LogRunner(store, replace(LOG, origin=None), signal=signal, alert=said)
+    chained(store, 2)
+    for _ in range(3):
+        runner.step()
+    assert said.kinds == ["log.untrusted"]
+    assert "MENDARI_LOG_ORIGIN" in said.sent[0][1]
+    assert notes(target) == []
+
+
+def test_a_log_named_in_the_database_alone_is_never_signed(store: AuditStore, target: str) -> None:
+    """Whoever writes the database alone renames its log (as `mendari log reopen` does) and
+    restarts the engines: the key signs nothing of it, before or after the restart, until the
+    settings name it, as the person who ran the reopening sets them."""
+    named_before = named(store).origin
+    runner, said, _ = runner_of(store)
+    chained(store, 2)
+    runner.step()
+    assert len(notes(target)) == 1
+    store.reopen_log("elsewhere.example/mendari/log", by="someone", engines_stopped=True)
+    chained(store, 1)
+    restarted, said, _ = runner_of(store, replace(LOG, origin=named_before))
+    for _ in range(3):
+        restarted.step()
+    assert said.kinds == ["log.untrusted"]
+    assert notes(target) == []  # the new log is not signed on
+    set_by_them, said, _ = runner_of(store, replace(LOG, origin="elsewhere.example/mendari/log"))
+    set_by_them.step()
+    assert said.sent == [] and len(notes(target)) == 1
+
+
+def test_a_running_engine_says_so_and_a_reopening_beside_it_is_refused(
+    store: AuditStore, hands: Hands
+) -> None:
+    """The runner writes `log.alive` with its lag, once a minute: a reopening within `ALIVE_S` of
+    it is refused, unless told every engine is stopped, and allowed once it is old."""
+    runner, _, _ = runner_of(store)
+    chained(store, 1)
+    runner.step()
+    with pytest.raises(MendariError, match="--engines-stopped"):
+        store.reopen_log("restored.example/mendari/log", by="someone")
+    hands.ahead(seconds=ALIVE_S + 1)
+    said = store.reopen_log("restored.example/mendari/log", by="someone")
+    assert said["origin"] == "restored.example/mendari/log"
+
+
 # -- what goes wrong ------------------------------------------------------------------------------
 
 
@@ -215,6 +281,110 @@ def test_a_turn_that_raises_never_ends_the_runner(store: AuditStore, target: str
     runner.step()
     every_event_is_a_leaf(target)
     assert said.sent == []
+
+
+def test_a_lag_read_that_raises_never_ends_the_thread(
+    store: AuditStore, target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lag read the database does not answer once (a dropped connection) is read again in a
+    minute; the thread goes on, and signs the events chained after it."""
+    runner, said, _ = runner_of(store)
+    real, calls = store.log_lag, []
+
+    def once() -> dict[str, int]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise StoreBusy("connection")
+        return real()
+
+    monkeypatch.setattr(store, "log_lag", once)
+    runner.start()
+    try:
+        wait_for(lambda: calls)
+        chained(store, 3)
+        wait_for(lambda: len(notes(target)) >= 1 and runner.lag()["behind"] == 0)
+        assert runner.running
+    finally:
+        runner.stop()
+    every_event_is_a_leaf(target)
+    assert said.sent == []
+
+
+def test_a_batch_that_raises_whole_never_ends_the_thread(
+    store: AuditStore, target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever a batch raises, the stop alone ends the thread (ADR-0039, point 4)."""
+    runner, _, _ = runner_of(store)
+    real, calls = runner.step, []
+
+    def step() -> list[Turn]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic")
+        return real()
+
+    monkeypatch.setattr(runner, "step", step)
+    runner.start()
+    try:
+        chained(store, 2)
+        wait_for(lambda: len(calls) > 1 and len(notes(target)) >= 1)
+        assert runner.running
+    finally:
+        runner.stop()
+
+
+def test_turns_that_always_raise_are_alerted_as_lagging(
+    store: AuditStore, target: str, hands: Hands
+) -> None:
+    """An integrator whose every turn raises (an error that is no `LogRefused`) signs nothing: the
+    lag is read after each batch all the same, so `log.lagging`, the runbook's backstop for an
+    integrator that stopped, fires once its bound is passed."""
+    runner, said, _ = runner_of(store, replace(LOG, lag_alert_s=60))
+    chained(store, 1)
+    runner.step()
+    chained(store, 5)
+    with failpoints.install({"log.integrate.read": failpoints.fail(MendariError("synthetic"))}):
+        for _ in range(3):
+            hands.ahead(seconds=LAG_READ_S + 1)
+            assert runner.step() == []
+    assert said.kinds == ["log.lagging"]
+    assert "5 events" in said.sent[0][1]
+
+
+def test_a_head_another_engine_signed_tells_the_signal(store: AuditStore, target: str) -> None:
+    """Two engines on one database: the other wins the log's lock and signs. This runner's next
+    turn signs nothing, and sees that newer head: it tells the signal, so that a request here
+    waiting for its receipt reads it now, not when its wait runs out."""
+    runner, _, signal = runner_of(store)
+    chained(store, 1)
+    runner.step()
+    told = signal.seen()
+    chained(store, 2)
+    assert Integrator(store, KEY).turn().signed  # the other engine
+    turns = runner.step()
+    assert not any(turn.signed for turn in turns)
+    assert signal.seen() == told + 1
+    runner.step()
+    assert signal.seen() == told + 1  # once a head: nothing newer since
+
+
+def test_two_engines_a_wait_for_a_receipt_ends_within_a_few_batches(
+    tmp_path: Path, db_target: str, keyed: None
+) -> None:
+    """Two engines on one database, each with its thread: whichever signs, a wait on either ends
+    once a head covers its leaf."""
+    first = create_app(db_path=db_target, agents_paths=minis(tmp_path / "a"))
+    second = create_app(db_path=db_target, agents_paths=minis(tmp_path / "b"))
+    with TestClient(first) as one, TestClient(second):
+        took = []
+        for _ in range(8):
+            began = time.monotonic()
+            answered = one.post(
+                f"/api/agents/{ACTIONS}/decide", json=message(REFILL), headers={"Prefer": "wait=5"}
+            )
+            took.append(time.monotonic() - began)
+            assert "status" not in answered.json()["receipt"], answered.text
+    assert max(took) < 4.0, took  # a few batches of 50 ms, under a loaded machine
 
 
 @pytest.mark.parametrize("point", ["log.integrate.read", "log.sign", "log.integrate.write"])
@@ -243,7 +413,7 @@ def test_a_crash_at_each_fail_point_leaves_nothing_half_written(
 
 @pytest.fixture
 def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(KEY).decode())
+    signing(monkeypatch)
     monkeypatch.setenv("MENDARI_LOG_BATCH_MS", "50")
 
 

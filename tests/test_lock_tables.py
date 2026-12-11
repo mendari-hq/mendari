@@ -25,6 +25,7 @@ from mendari.core.audit._schema import (
     FIRST_ADMIN,
     HASH_EPOCH,
     KNOWN,
+    LOG_ALIVE,
     LOG_ORIGIN,
     LOG_ROOT,
     MONITOR_REPORTED,
@@ -293,6 +294,8 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     ),
     # The log's first key, with its first head (ADR-0039); its origin is the migration's.
     LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
+    # That an engine's integrator runs, written by its runner once a minute (ADR-0039, point 12).
+    LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
 }
 # The one name written both ways: the log's first key, written down by an integrator's turn and
 # deleted by `mendari log reopen` under the lock, apart by the log's own lock as the log's tables

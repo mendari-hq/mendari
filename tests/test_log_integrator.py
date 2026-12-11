@@ -272,7 +272,7 @@ def test_nothing_is_signed_over_a_row_altered_in_the_database(
         assert said == Turn(leaves=3, signed=True)
         with direct(target) as db:
             db.all("DELETE FROM log_leaves WHERE leaf = 300")
-            db.all("INSERT INTO log_leaves VALUES (?, ?, ?, ?, ?, ?)", original[0])
+            db.all("INSERT INTO log_leaves VALUES (?, ?, ?, ?, ?, ?, ?)", original[0])
         assert store.verify()["ok"] is True
         verified(target, KEY)
         return

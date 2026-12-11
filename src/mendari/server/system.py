@@ -57,6 +57,9 @@ JOBS = (
     ("retention", "deleting kept inputs past their retention"),
     ("checkpoint", "the audit trail's daily checkpoint"),
     ("monitor", "checking each agent for drift"),
+    # Only where the scheduled job integrates the log (the hosted service, `Deployment.log_job`):
+    # elsewhere a thread of the server's does, and a run is counted only if one was made.
+    ("log", "signing the log over the audit trail"),
 )
 # The areas the console groups the checks under, in order.
 ACCESS = "Sign-in and people"
@@ -161,6 +164,9 @@ class Deployment:
     public_url: str | None = None
     forwarded: bool = False  # this request came with an X-Forwarded-For header
     scheduled: bool = False  # the scheduled jobs' secret is set, so their routes answer
+    # The log is integrated by its scheduled job (the hosted service, where no thread of the
+    # server's outlives its request): its run is expected every day as the others are.
+    log_job: bool = False
     runs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     checkpoint: Mapping[str, Any] | None = None
     # The day of the newest checkpoint statement this deployment's key signed: the published one.
@@ -815,7 +821,11 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
     failed = [name for name, run in ran.items() if run["outcome"] == "failed"]
     # Run from the command line, the monitor records nothing: without the scheduled routes its
     # absence says nothing, so it is not counted as missing.
-    expected = [name for name, _ in JOBS if d.scheduled or name != "monitor"]
+    expected = [
+        name
+        for name, _ in JOBS
+        if (d.scheduled or name != "monitor") and (d.log_job or name != "log")
+    ]
     missing = [name for name in expected if name not in ran]
     late = [
         name

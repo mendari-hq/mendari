@@ -12,8 +12,8 @@ from typing import Any
 from mendari import log_format
 from mendari.core import clock
 from mendari.core.audit._chain import _Chain
-from mendari.core.audit._schema import LOG_ORIGIN, LOG_ROOT
-from mendari.core.db import PostgresBackend, Session, _alone_keys
+from mendari.core.audit._schema import LOG_ALIVE, LOG_ORIGIN, LOG_ROOT
+from mendari.core.db import Insert, PostgresBackend, Session, _alone_keys
 from mendari.errors import MendariError
 
 # The events a lag counts, at most: past it, it says "at least".
@@ -31,13 +31,17 @@ LAG = (
     "(SELECT b.seq FROM log_leaves b WHERE b.leaf = 0), 0) "
     f"ORDER BY e.seq LIMIT {LAG_COUNTED}) past"
 )
-# What a reopening reads first, under the chain's lock: the log's name, its leaves and its newest
-# head's size.
+# What a reopening reads first, under the chain's lock: the log's name, its leaves, its newest
+# head's size, and when an engine's integrator last said it ran.
 _OPENED = (
     "SELECT (SELECT value FROM settings WHERE name = ?) AS origin, "
     "(SELECT COUNT(*) FROM log_leaves) AS leaves, "
-    "(SELECT COALESCE(MAX(size), 0) FROM log_heads) AS signed"
+    "(SELECT COALESCE(MAX(size), 0) FROM log_heads) AS signed, "
+    "(SELECT value FROM settings WHERE name = ?) AS alive"
 )
+# How recent an integrator's word that it runs (`log.alive`, written once a minute) refuses a
+# reopening: three of its minutes.
+ALIVE_S = 180
 
 
 def lag_of(row: Any) -> dict[str, int]:
@@ -63,14 +67,27 @@ class _Log(_Chain):
         with self._db.snapshot() as db:
             return _log_lag(db)
 
-    def reopen_log(self, origin: str, *, by: str) -> dict[str, Any]:
+    def log_alive(self) -> None:
+        """That an engine's integrator runs, now (`log.alive`): written by its runner once a
+        minute, outside the chain's lock, in a short transaction of its own. A reopening refuses
+        while one is recent (`ALIVE_S`): an engine left running would go on serving the log it
+        holds."""
+        said = ((LOG_ALIVE, clock.utc_now().isoformat()),)
+        upsert = "ON CONFLICT (name) DO UPDATE SET value = excluded.value"
+        with self._db.unchained() as db:
+            db.commit_with([Insert("settings", ("name", "value"), said, upsert)], "")
+
+    def reopen_log(self, origin: str, *, by: str, engines_stopped: bool = False) -> dict[str, Any]:
         """A log of the name `origin` on this database, in place of the one it holds: what a
         database restored from a backup taken after the log was opened needs, since every head the
         log signed past the backup names leaves the restore took away (ADR-0039, point 12).
 
-        In one exclusive session under the chain's lock (on Postgres also the log's own lock,
-        tried and never waited for: a turn of an integrator under way refuses the reopening at
-        once, which runs with the engines stopped): every row of the log is
+        Refused while an engine's integrator said it ran in the last `ALIVE_S` seconds
+        (`log.alive`), unless `engines_stopped` says every engine is stopped: one left running
+        would go on holding the old log. In one exclusive session under the chain's lock (on
+        Postgres also the log's own lock, tried and never waited for: a turn of an integrator
+        under way refuses the reopening at once, which runs with the engines stopped): every
+        row of the log is
         deleted (its leaves, tiles, heads and walk's checkpoint, and its first key, `log.root`),
         the new name is fixed, the bridge is put at the chain's last event, and `log.reopened` is
         chained, the new log's first event leaf: the name before, its leaves, its newest head's
@@ -92,7 +109,13 @@ class _Log(_Chain):
                         "an integrator is writing the log now: stop every engine of this "
                         "database (and its scheduled integration), then run this again"
                     )
-            found = db.one(_OPENED, (LOG_ORIGIN,))
+            found = db.one(_OPENED, (LOG_ORIGIN, LOG_ALIVE))
+            if found is not None and not engines_stopped and _recent(found["alive"]):
+                raise MendariError(
+                    "an engine's integrator ran in the last few minutes: stop every engine of "
+                    "this database (and its scheduled integration) and run this again, or say "
+                    "--engines-stopped once each is stopped"
+                )
             previous = None if found is None else found["origin"]
             if previous is None or not found["leaves"]:
                 raise MendariError(
@@ -113,6 +136,18 @@ class _Log(_Chain):
             _replaced(db, origin)
             self._append(db, LOG_CHAIN, "log.reopened", said)
         return said
+
+
+def _recent(alive: Any) -> bool:
+    """Whether an integrator's word that it runs is within `ALIVE_S` of now, either way (its clock
+    may be another machine's)."""
+    if alive is None:
+        return False
+    try:
+        said = datetime.fromisoformat(str(alive))
+    except ValueError:
+        return False
+    return abs((clock.utc_now() - said).total_seconds()) < ALIVE_S
 
 
 def _replaced(db: Session, origin: str) -> None:

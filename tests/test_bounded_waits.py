@@ -105,6 +105,11 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         1,
         "the sandbox's worker between its batches, its interval given",
     ),
+    ("core/log/receipts.py", "Signal.changed", "wait", "waiting[1].wait()"): (
+        1,
+        "a `Prefer: wait` caller's wait for a signed head, on the event loop: inside "
+        "`asyncio.wait_for` with the caller's timeout (at most 5 s, its deadline's)",
+    ),
     ("server/guard.py", "to_its_threads_end", "futures", "asyncio.wait((task,))"): (
         1,
         "a request cancelled while its work runs on a thread: the work's end is waited for, "

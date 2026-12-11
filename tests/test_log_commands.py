@@ -75,6 +75,7 @@ def test_rotate_key_introduces_the_next_key_signed_by_both(
     opened: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("MENDARI_LOG_KEY", b64(KEY))
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", origin_of(opened))  # as the settings hold it
     monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", b64(NEXT))
     with AuditStore(opened) as store:
         chained(store, 2)
@@ -107,6 +108,7 @@ def test_rotate_key_needs_the_next_key_beside_the_key(
     opened: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("MENDARI_LOG_KEY", b64(KEY))
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", origin_of(opened))  # as the settings hold it
     monkeypatch.delenv("MENDARI_LOG_NEXT_KEY", raising=False)
     before = taken(opened)
     assert main(["log", "rotate-key", "--db", opened]) == 1
@@ -114,10 +116,32 @@ def test_rotate_key_needs_the_next_key_beside_the_key(
     assert taken(opened) == before
 
 
+@pytest.mark.parametrize("named", ["", "elsewhere.example/mendari/log"])
+def test_rotate_key_introduces_nothing_into_a_log_the_settings_do_not_name(
+    opened: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    named: str,
+) -> None:
+    """The keys sign only the log MENDARI_LOG_ORIGIN names (ADR-0039, point 12): unset, or naming
+    another, nothing is written and the command says why."""
+    monkeypatch.setenv("MENDARI_LOG_KEY", b64(KEY))
+    monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", b64(NEXT))
+    if named:
+        monkeypatch.setenv("MENDARI_LOG_ORIGIN", named)
+    else:
+        monkeypatch.delenv("MENDARI_LOG_ORIGIN", raising=False)
+    before = taken(opened)
+    assert main(["log", "rotate-key", "--db", opened]) == 1
+    assert "log.untrusted" in capsys.readouterr().err
+    assert taken(opened) == before
+
+
 def test_rotate_key_is_refused_where_the_key_document_has_no_room(
     opened: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("MENDARI_LOG_KEY", b64(KEY))
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", origin_of(opened))  # as the settings hold it
     monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", b64(NEXT))
     monkeypatch.setattr(log_format, "MAX_INTRODUCTIONS", 0)
     before = taken(opened)
@@ -132,6 +156,7 @@ def test_rotate_key_turns_until_introduced_never_taking_more_for_done(
     """A process that has not walked the log yet introduces nothing that turn (`more`), and one
     that lost its race did nothing: neither is done."""
     monkeypatch.setenv("MENDARI_LOG_KEY", b64(KEY))
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", origin_of(opened))  # as the settings hold it
     monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", b64(NEXT))
     real = Integrator.turn
     early = [Turn(more=True), Turn(ran=False), Turn(more=True)]
@@ -261,6 +286,23 @@ def test_reopen_is_refused_while_an_integrator_holds_the_log_never_waiting(
         turn.all("SELECT pg_advisory_unlock(?::int, ?::int)", keys)
     assert "integrator is writing the log" in capsys.readouterr().err
     assert taken(opened) == before
+
+
+def test_reopen_is_refused_beside_an_engine_that_ran_in_the_last_minutes(
+    opened: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An engine's integrator writes `log.alive` once a minute: a reopening beside it changes
+    nothing; once each engine is stopped (`--engines-stopped`, as a restore says) it opens the
+    new log and prints the MENDARI_LOG_ORIGIN line to set on every instance."""
+    monkeypatch.delenv("MENDARI_LOG_ORIGIN", raising=False)
+    with AuditStore(opened) as store:
+        store.log_alive()
+    before = taken(opened)
+    assert main(["log", "reopen", "--new-log", "--db", opened]) == 1
+    assert "--engines-stopped" in capsys.readouterr().err
+    assert taken(opened) == before
+    assert main(["log", "reopen", "--new-log", "--engines-stopped", "--db", opened]) == 0
+    assert f"\n  MENDARI_LOG_ORIGIN={origin_of(opened)}\n" in capsys.readouterr().out
 
 
 def test_reopen_needs_a_log_to_replace(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

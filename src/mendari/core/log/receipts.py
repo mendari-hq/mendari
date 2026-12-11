@@ -10,19 +10,25 @@ the organization's, may read it: scoped to the organization the request acts for
 (its inclusion in the head it names), so a tile the database lost or altered is refused here
 (`LogRefused`) rather than handed on.
 
-**Waiting for the log** (`Signal`): an answer is never held back for the log (point 5). A caller
-that asks to wait (`Prefer: wait`, at most `MOST_WAIT_S`) is answered once the integrator's thread
-says a turn signed a head that covers its leaf, or when the wait runs out; the request integrates
-nothing itself. The server's thread (phase 2b-2) calls `Signal.notify` after each turn that signed;
-until it runs, a wait runs out and the receipt is pending."""
+**The log's name** (`origin`) is read once when the app is made (`prime`), so that a pending
+receipt, which every answer carries, costs the answer no read; and again with every read here (one
+column more), so that a log reopened under another name (`mendari log reopen`) is named as it is.
+
+**Waiting for the log** (`Signal`, `wait_for`): an answer is never held back for the log (point 5).
+A caller that asks to wait (`Prefer: wait`, at most `MOST_WAIT_S`) is answered once the integrator's
+thread says a turn saw a head that covers its leaf, or when the wait runs out; the request
+integrates nothing itself, and waits on the event loop, holding no thread of the pool and no slot of
+the model's work (`server/log_routes.py`). Each read it makes is optional: one the database does not
+answer (`Unavailable`) or the log's rows do not hold (`LogRefused`) leaves the pending receipt."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -42,14 +48,22 @@ MOST_WAIT_S = 5  # `Prefer: wait=<seconds>`, an integer, 1 to 5 (section 9.2)
 STREAM_PAGE = 256  # leaves of a stream served at a time, unless fewer are asked for
 MOST_STREAM_PAGE = 1_024
 _TILE = "SELECT hashes FROM log_tiles WHERE level = ? AND idx = ?"
+# An organization's last event leaf under a head, by its index (organization, leaf).
+_LAST_PLACE = "SELECT org_n FROM log_leaves WHERE org = ? AND leaf < ? ORDER BY leaf DESC LIMIT 1"
 _SETTING = "SELECT value FROM settings WHERE name = ?"
+# The log's name and its newest committed head (its columns None before the first), in one read.
+_NEWEST = (
+    "SELECT o.value AS log_origin, h.size, h.time, h.root, h.note FROM settings o "
+    f"LEFT JOIN ({NEWEST_HEAD}) h ON 1 = 1 WHERE o.name = ?"
+)
 # An event of a decision with its leaf, where it has one (`LEAVES`, from the event's side; never
 # the bridge, leaf 0, whose `seq` names the chain's last event when the log was opened), and that
 # `seq` (`opened`): an event at or before it is never a leaf, and has no receipt.
 _EVENT = (
     "SELECT l.leaf, e.seq, l.org, l.org_prev, l.nonce, l.introduction, e.decision_id, e.event, "
     "e.payload, e.created_at, e.prev_hash, e.hash, "
-    "(SELECT b.seq FROM log_leaves b WHERE b.leaf = 0) AS opened "
+    "(SELECT b.seq FROM log_leaves b WHERE b.leaf = 0) AS opened, "
+    "(SELECT o.value FROM settings o WHERE o.name = ?) AS log_origin "
     "FROM decisions d JOIN audit_events e ON e.decision_id = d.id "
     "LEFT JOIN log_leaves l ON l.seq = e.seq AND l.leaf > 0 "
 )
@@ -58,17 +72,25 @@ _TILE_PATH = re.compile(r"\A(?:x[0-9]{3}/)*[0-9]{3}(?:\.p/[1-9][0-9]{0,2})?\Z")
 
 
 class Signal:
-    """Told when a turn of the integrator signed a head (`notify`), for the requests that wait for
-    one (`wait`). The server's integrator thread notifies it; a request only waits."""
+    """Told when a turn of the integrator saw a newer committed head than it told of before, its own
+    or another engine's (`notify`), for the requests that wait for one (`wait`, or `changed` on an
+    event loop). The server's integrator thread notifies it; a request only waits."""
 
     def __init__(self) -> None:
         self._turned = threading.Condition()
         self._count = 0
+        self._waiting: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
 
     def notify(self) -> None:
         with self._turned:
             self._count += 1
             self._turned.notify_all()
+            waiting = list(self._waiting)
+        for loop, event in waiting:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # its loop has closed: nobody waits there any more
+                continue
 
     def seen(self) -> int:
         """How many turns have signed so far: taken before a read, so that a head signed after
@@ -81,14 +103,36 @@ class Signal:
         with self._turned:
             return self._turned.wait_for(lambda: self._count != seen, timeout=max(timeout, 0.0))
 
+    async def changed(self, seen: int, timeout: float) -> bool:
+        """`wait`, on the event loop: no thread is held while it waits."""
+        waiting = (asyncio.get_running_loop(), asyncio.Event())
+        with self._turned:
+            if self._count != seen:
+                return True
+            self._waiting.add(waiting)
+        try:
+            await asyncio.wait_for(waiting[1].wait(), max(timeout, 0.0))
+        except TimeoutError:
+            pass
+        finally:
+            with self._turned:
+                self._waiting.discard(waiting)
+        return self.seen() != seen
+
 
 @dataclass(frozen=True)
 class Found:
     """A receipt as the route serves it: `full` once a head covers the leaf, else the pending
-    form (without `answer`, which Mendari does not keep)."""
+    form (without `answer`, which Mendari does not keep). `before_log`: the event was chained
+    before this log was opened (at or before its bridge, or before `mendari log reopen`), so it
+    is no leaf and has no receipt, though it is in the audit trail (`audit verify` proves it)."""
 
     full: bool
     document: dict[str, Any]
+    before_log: bool = False
+
+
+BEFORE_LOG = Found(False, {}, before_log=True)
 
 
 def _b64(data: bytes) -> str:
@@ -105,7 +149,7 @@ def receipt_url(decision_id: str) -> str:
 
 
 def _head_of(row: Mapping[str, Any] | None) -> tuple[str, Head] | None:
-    if row is None:
+    if row is None or row["note"] is None:
         return None
     note = str(row["note"])
     return note, log_format.read_head(log_format.read_note(note).text, ENGINE_LOG)
@@ -138,15 +182,33 @@ class Receipts:
         self._store = store
         self._origin: str | None = None
 
+    def prime(self) -> None:
+        """The log's name, read now, as the app is made: no answer reads it again. Nothing on a
+        database whose schema this release refuses (its log is not open)."""
+        if self._store._db.refusal is not None:
+            return
+        with self._store._db.session(exclusive=False) as db:
+            self._named(db.one(_SETTING, (LOG_ORIGIN,)), "value")
+
+    def _named(self, row: Mapping[str, Any] | None, column: str) -> str:
+        """The log's name as a read found it, kept for the answers after it."""
+        if row is None or row[column] is None:
+            raise LogRefused(log_format.ORIGIN)
+        self._origin = str(row[column])
+        return self._origin
+
     def origin(self) -> str:
-        """The log's origin, as the migration that opened it wrote it: read once."""
+        """The log's name, as the last read here found it (`prime` first): read anew only where
+        none has been."""
         if self._origin is None:
             with self._store._db.session(exclusive=False) as db:
-                row = db.one(_SETTING, (LOG_ORIGIN,))
-            if row is None:
-                raise LogRefused(log_format.ORIGIN)
-            self._origin = str(row["value"])
+                return self._named(db.one(_SETTING, (LOG_ORIGIN,)), "value")
         return self._origin
+
+    def _newest(self, db: Session) -> tuple[str, tuple[str, Head] | None]:
+        """The log's name and its newest committed head (None before the first), in one read."""
+        row = db.one(_NEWEST, (LOG_ORIGIN,))
+        return self._named(row, "log_origin"), _head_of(row)
 
     def pending(
         self, decision_id: str, event_hash: str, salt: bytes | None = None
@@ -164,19 +226,30 @@ class Receipts:
         document["url"] = receipt_url(decision_id)
         return document
 
-    def find(self, decision_id: str, event: str | None = None) -> Found | None:
+    def find(
+        self, decision_id: str, event: str | None = None, *, asker: str | None = None
+    ) -> Found | None:
         """The receipt of a decision's `decision.created`, or of its event whose hash is `event`:
-        None where the request's organization has no such decision or event."""
+        None where the request's organization has no such decision or event, `BEFORE_LOG` for an
+        event chained before this log was opened. `asker` (a caller who may not read the audit
+        trail, but asked for decisions: a decide-scoped key, an EHR launch, a CDS client): only
+        the `decision.created` of a decision it asked for, as the event's `requested_by` names
+        it, and nothing else."""
+        if asker is not None and event is not None:
+            return None
         where, params = _scoped("d.org")
         kind = "e.event = ?" if event is None else "e.hash = ?"
         wanted = log_format.DECISION_CREATED if event is None else event
-        origin = self.origin()  # read once, before this read's session
         with self._store._db.session(exclusive=False) as db:
             row = db.one(
-                _EVENT + f"WHERE d.id = ? AND {kind} AND {where}", (decision_id, wanted, *params)
+                _EVENT + f"WHERE d.id = ? AND {kind} AND {where}",
+                (LOG_ORIGIN, decision_id, wanted, *params),
             )
-            if row is None or before_log(row["seq"], row["leaf"], row["opened"]):
+            if row is None or (asker is not None and _requested_by(row) != asker):
                 return None
+            origin = self._named(row, "log_origin")
+            if before_log(row["seq"], row["leaf"], row["opened"]):
+                return BEFORE_LOG
             pending = Found(False, self.pending(decision_id, str(row["hash"])))
             head = _head_of(db.one(NEWEST_HEAD))
             if row["leaf"] is None or head is None or head[1].size <= row["leaf"]:
@@ -200,16 +273,17 @@ class Receipts:
             del document["event"]  # a receipt is at most 32 KiB: the leaf still names the event
         return Found(True, document)
 
-    def head(self) -> str | None:
-        """The newest committed head's note."""
+    def head(self) -> tuple[str, str] | None:
+        """The log's name and its newest committed head's note: None before the first."""
         with self._store._db.session(exclusive=False) as db:
-            found = _head_of(db.one(NEWEST_HEAD))
-        return None if found is None else found[0]
+            origin, found = self._newest(db)
+        return None if found is None else (origin, found[0])
 
     def keys(self) -> bytes | None:
         """The log's keys document (`mendari.log-keys/1`, section 7.4): its first key and every
         introduction the log holds. None before the first head."""
         with self._store._db.session(exclusive=False) as db:
+            origin, _ = self._newest(db)
             root = db.one(_SETTING, (LOG_ROOT,))
             leaves = db.all(
                 "SELECT leaf, introduction FROM log_leaves WHERE seq IS NULL AND leaf > 0 "
@@ -217,13 +291,13 @@ class Receipts:
             )
         if root is None:
             return None
-        return Trusted.read(self.origin(), str(root["value"]), leaves).document()
+        return Trusted.read(origin, str(root["value"]), leaves).document()
 
     def consistency(self, first: int, second: int) -> list[bytes] | None:
         """The consistency proof from the tree of `first` leaves to that of `second` (section
         6.4), each the size of a tree a head covers: None past the newest head."""
         with self._store._db.session(exclusive=False) as db:
-            head = _head_of(db.one(NEWEST_HEAD))
+            _, head = self._newest(db)
             if head is None or not 0 < first <= second <= head[1].size:
                 return None
             return log_format.consistency_proof(tiles_at(db, second).levels, first, second)
@@ -232,9 +306,8 @@ class Receipts:
         """An organization's leaves from the index `start` on, `limit` of them at most, each with
         its payload and its inclusion proof in the newest head (section 10.5). None before the
         first head."""
-        origin = self.origin()
         with self._store._db.session(exclusive=False) as db:
-            head = _head_of(db.one(NEWEST_HEAD))
+            origin, head = self._newest(db)
             if head is None:
                 return None
             note, said = head
@@ -261,7 +334,7 @@ class Receipts:
         """A tile's hashes, as the newest head's tree has it: None for a tile, or a width, that
         tree does not call for (a wider partial, or the full tile, stands in for no other)."""
         with self._store._db.session(exclusive=False) as db:
-            head = _head_of(db.one(NEWEST_HEAD))
+            _, head = self._newest(db)
             if head is None or width != _width(head[1].size >> TILE_HEIGHT * level, number):
                 return None
             hashes = tiles_at(db, head[1].size).tile(level, number)
@@ -275,14 +348,13 @@ class Receipts:
         if tenancy.current() is not None:
             return None
         with self._store._db.session(exclusive=False) as db:
-            head = _head_of(db.one(NEWEST_HEAD))
+            origin, head = self._newest(db)
             if head is None or width != _width(head[1].size, number):
                 return None
             first = number * TILE_WIDTH
             rows = db.all(
                 LEAVES + "WHERE l.leaf >= ? AND l.leaf < ? ORDER BY l.leaf", (first, first + width)
             )
-        origin = self.origin()
         return log_format.entries_bundle(entry_of(origin, row) for row in rows)
 
     def org_bundle(self, number: int, width: int) -> bytes | None:
@@ -290,22 +362,36 @@ class Receipts:
         order, records `256N` to `256N + 255` (section 8.2's organization bundle): only the
         organization the request acts for (`default` in open mode)."""
         org = tenancy.current() or tenancy.DEFAULT_ORG
+        first = number * TILE_WIDTH
         with self._store._db.session(exclusive=False) as db:
-            head = _head_of(db.one(NEWEST_HEAD))
+            origin, head = self._newest(db)
             if head is None:
                 return None
-            count = db.one(
-                "SELECT COUNT(*) AS n FROM log_leaves WHERE org = ? AND leaf < ?",
-                (org, head[1].size),
-            )
-            if count is None or width != _width(int(count["n"]), number):
+            # Each leaf's place in its stream (`org_n`), as the integrator wrote it: the last one
+            # under the head says how many there are, and the bundle's are read by place, each in
+            # a seek of the organization's index, whatever its history's length.
+            last = db.one(_LAST_PLACE, (org, head[1].size))
+            count = 0 if last is None else int(last["org_n"]) + 1
+            if width != _width(count, number):
                 return None
             rows = db.all(
-                LEAVES + "WHERE l.org = ? AND l.leaf < ? ORDER BY l.leaf LIMIT ? OFFSET ?",
-                (org, head[1].size, width, number * TILE_WIDTH),
+                LEAVES + "WHERE l.org = ? AND l.org_n >= ? AND l.org_n < ? AND l.leaf < ? "
+                "ORDER BY l.leaf",
+                (org, first, first + width, head[1].size),
             )
-        origin = self.origin()
+        if [row["org_n"] for row in rows] != list(range(first, first + width)):
+            raise LogRefused(log_format.TILES)  # the rows do not hold what their places say
         return log_format.org_bundle((int(row["leaf"]), entry_of(origin, row)) for row in rows)
+
+
+def _requested_by(row: Mapping[str, Any]) -> str | None:
+    """Who asked for the decision, as its `decision.created` payload names them."""
+    try:
+        said = json.loads(str(row["payload"]))
+    except ValueError:
+        return None
+    asker = said.get("requested_by") if isinstance(said, dict) else None
+    return asker if isinstance(asker, str) else None
 
 
 def _width(count: int, number: int) -> int:
@@ -326,19 +412,22 @@ def tile_named(path: str) -> tuple[int, int] | None:
     return number, width
 
 
-def wait_for(
-    found: Callable[[], Found | None], signal: Signal, seconds: int, clock: Callable[[], float]
+async def wait_for(
+    found: Callable[[], Awaitable[Found | None]],
+    signal: Signal,
+    seconds: int,
+    clock: Callable[[], float],
 ) -> Found | None:
     """The receipt once it is full, or as it stands when `seconds` have passed: read again each
-    time `signal` says a head was signed, and once more at the end."""
+    time `signal` says a head was seen, and once more at the end. It waits on the event loop."""
     until = clock() + seconds
     while True:
         seen = signal.seen()  # before the read: a head signed during it wakes the wait at once
-        held = found()
+        held = await found()
         left = until - clock()
         if held is None or held.full or left <= 0:
             return held
-        signal.wait(seen, left)
+        await signal.changed(seen, left)
 
 
 def checked_hash(value: str) -> bool:

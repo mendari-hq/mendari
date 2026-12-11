@@ -30,11 +30,17 @@ from mendari import Decision, log_format
 from mendari.cli import main
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
-from mendari.core.log.integrator import Integrator
+from mendari.core.log.integrator import Integrator, Turn
+from mendari.core.log.receipts import Receipts
+from mendari.core.log.runner import THREAD
+from mendari.errors import StoreBusy
+from mendari.providers import deadline
+from mendari.server import scopes
 from mendari.server.app import create_app
 from mendari.server.auth import permission_for
 from mendari.server.shared import DECIDES
 from tests.conftest import encrypt_mode, message
+from tests.conftest import hosted as as_hosted
 from tests.support.log_http import (
     ACTIONS,
     CHART,
@@ -45,6 +51,7 @@ from tests.support.log_http import (
     integrated,
     minis,
     receipt_bytes,
+    signing,
 )
 from tests.support.log_tables import trusted
 from tests.support.platform import COMMUNICATION, PATIENT
@@ -178,7 +185,8 @@ def test_a_receipt_is_pending_then_full_and_the_full_one_names_the_pending_one_s
 
 def test_an_unknown_decision_or_event_is_404(client: TestClient, db_target: str) -> None:
     document, _ = decided(client)
-    assert client.get("/api/log/receipts/no-such-decision").status_code == 404
+    missing = client.get("/api/log/receipts/no-such-decision")
+    assert missing.status_code == 404 and missing.json()["detail"] == NO_SUCH
     unknown = client.get(f"/api/log/receipts/{document['id']}", params={"event": "0" * 64})
     assert unknown.status_code == 404
     malformed = client.get(f"/api/log/receipts/{document['id']}", params={"event": "XYZ"})
@@ -211,46 +219,29 @@ def test_an_effect_receipt_s_event_is_proved_by_its_hash(
 def test_prefer_wait_gives_the_full_receipt_from_the_integrator_s_batch_never_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`Prefer: wait=2` with the integrator turning every 200 ms on a thread of its own, which
-    tells the app's signal (the seam the server's thread uses): the answer carries the full
-    receipt, with the answer's salt, within the wait, and no turn ran on the request's thread."""
+    """`Prefer: wait=2` with the server's integrator turning every 200 ms on its thread, which
+    tells the app's signal: the answer carries the full receipt, with the answer's salt, within
+    the wait, and no turn ran on the request's thread."""
+    signing(monkeypatch)
+    monkeypatch.setenv("MENDARI_LOG_BATCH_MS", "200")
     target = tmp_path / "wait.db"
-    ran_on: list[int] = []
+    ran_on: set[str] = set()
     turn = Integrator.turn
 
     def watched(self: Integrator, **options: Any) -> Any:
-        ran_on.append(threading.get_ident())
+        ran_on.add(threading.current_thread().name)
         return turn(self, **options)
 
     monkeypatch.setattr(Integrator, "turn", watched)
     app = create_app(db_path=target, agents_paths=minis(tmp_path))
     with TestClient(app) as client:
-        stop = threading.Event()
-
-        def batches() -> None:
-            with AuditStore(str(target)) as store:
-                integrator = Integrator(store, KEY)
-                while not stop.wait(0.2):
-                    if integrator.turn().signed:
-                        app.state.log_signal.notify()
-
-        # Without an integrator the wait runs out and the receipt is pending.
+        assert app.state.log_runner.running
         began = time.monotonic()
-        alone, _ = decided(client, Prefer="wait=1")
-        assert alone["receipt"]["status"] == "pending"
-        assert time.monotonic() - began >= 1.0
-        thread = threading.Thread(target=batches, daemon=True)
-        thread.start()
-        try:
-            began = time.monotonic()
-            document, body = decided(client, Prefer="respond-async, wait=2")
-            waited = time.monotonic() - began
-        finally:
-            stop.set()
-            thread.join(10)
+        document, body = decided(client, Prefer="respond-async, wait=2")
+        waited = time.monotonic() - began
     full = document["receipt"]
     assert "status" not in full and waited < 2.0, (full, waited)
-    assert set(ran_on) == {thread.ident}
+    assert ran_on == {THREAD}
     salt = log_format.read_salt(full["answer"]["salt"])
     proved = log_format.verify_receipt(
         receipt_bytes(full),
@@ -258,6 +249,126 @@ def test_prefer_wait_gives_the_full_receipt_from_the_integrator_s_batch_never_it
         answer=log_format.Answer(DECIDE, body, salt),
     )
     assert proved.leaf.subject == document["id"]
+
+
+@pytest.mark.parametrize("where", ["no key", "vercel", "draining"])
+def test_a_wait_where_nothing_signs_here_is_not_waited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Where this process runs no integrator (no `MENDARI_LOG_KEY`; the hosted service, whose
+    scheduled job integrates; a drain under way, which stopped it), nothing would sign a head
+    within the wait: the pending receipt is answered at once, as RFC 7240 lets a server ignore a
+    preference, and the caller is not held for 5 s that end in it anyway."""
+    if where != "no key":
+        signing(monkeypatch)
+    if where == "vercel":
+        as_hosted(monkeypatch)
+    monkeypatch.setattr(deadline, "_STOP", None)  # the drain's stop is the process's
+    app = create_app(db_path=tmp_path / "nothing.db", agents_paths=minis(tmp_path))
+    with TestClient(app) as client:
+        if where == "draining":
+            app.state.stop.begin()
+        began = time.monotonic()
+        document, _ = decided(client, Prefer="wait=5")
+        took = time.monotonic() - began
+    assert document["receipt"]["status"] == "pending"
+    assert "salt" in document["receipt"]["answer"]
+    assert took < 1.0, took  # well under one batch of a second's wait
+
+
+def test_waits_for_receipts_hold_no_slot_from_a_decision_sent_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two callers wait 5 s for their receipts with every slot of the model's work theirs
+    (`MENDARI_MAX_DECISIONS=2`) and no head coming: each gave its slot back once its decision was
+    recorded, so a third decision, sent without a wait, is decided, not shed (`Overloaded`)."""
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "2")
+    signing(monkeypatch)
+    monkeypatch.setattr(Integrator, "turn", lambda self, **options: Turn())  # signs nothing
+    app = create_app(db_path=tmp_path / "slots.db", agents_paths=minis(tmp_path))
+    with TestClient(app) as client:
+        assert app.state.log_runner.running
+        answers: list[int] = []
+
+        def waiter() -> None:
+            answers.append(decided(client, Prefer="wait=5")[0]["receipt"]["status"] == "pending")
+
+        waiters = [threading.Thread(target=waiter) for _ in range(2)]
+        for thread in waiters:
+            thread.start()
+        try:
+            ends = time.monotonic() + 10
+            while app.state.model_work.held() or len(app.state.log_signal._waiting) < 2:
+                assert time.monotonic() < ends, "the two never waited with their slots back"
+                time.sleep(0.02)
+            plain = client.post(f"/api/agents/{ACTIONS}/decide", json=message(REFILL))
+            assert plain.status_code == 200, plain.text
+        finally:
+            for thread in waiters:
+                thread.join(15)
+    assert answers == [True, True]
+
+
+def test_a_wait_whose_read_the_database_does_not_answer_answers_the_pending_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision is recorded before the wait: a read of the log that the database does not
+    answer (`StoreBusy`) leaves the pending receipt, with its salt, and never turns the recorded
+    decision's answer into a `503` (an answer is never held back for the log, section 9.2)."""
+    signing(monkeypatch)
+    target = tmp_path / "busy.db"
+    app = create_app(db_path=target, agents_paths=minis(tmp_path))
+
+    def busy(self: Receipts, decision_id: str, event: str | None = None, **_: Any) -> None:
+        raise StoreBusy("connection")
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(Receipts, "find", busy)
+        answered = client.post(
+            f"/api/agents/{ACTIONS}/decide", json=message(REFILL), headers={"Prefer": "wait=1"}
+        )
+        assert answered.status_code == 200, answered.text
+        pending = answered.json()["receipt"]
+        assert pending["status"] == "pending" and pending["answer"]["salt"]
+        assert pending["origin"] == client.get("/api/log/head").json().get(
+            "origin", pending["origin"]
+        )
+
+
+def test_the_log_s_name_is_read_once_when_the_app_is_made_never_by_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pending receipt names the log: read when the app is made, so that no answer reads the
+    database for it (a read there that failed would hold a recorded decision's answer back)."""
+    app = create_app(db_path=tmp_path / "named.db", agents_paths=minis(tmp_path))
+    with TestClient(app) as client:
+
+        def unread(self: Any, *args: Any, **kwargs: Any) -> None:
+            raise StoreBusy("connection")
+
+        monkeypatch.setattr(Receipts, "_newest", unread)
+        monkeypatch.setattr(Receipts, "prime", unread)
+        answered = client.post(f"/api/agents/{ACTIONS}/decide", json=message(REFILL))
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["receipt"]["origin"].startswith("localhost/mendari/log/")
+
+
+def test_a_receipt_names_the_log_the_database_holds_after_a_reopening(
+    tmp_path: Path,
+) -> None:
+    """The name read when the app was made is not kept past a reopening: each read of the log
+    refreshes it, so a pending receipt names the new log, never the one it replaced."""
+    db = tmp_path / "renamed.db"
+    app = create_app(db_path=db, agents_paths=minis(tmp_path))
+    with TestClient(app) as client:
+        first, _ = decided(client)
+        before = first["receipt"]["origin"]
+        with AuditStore(db) as store:
+            store.reopen_log("restored.example/mendari/log", by="someone", engines_stopped=True)
+        assert client.get("/api/log/head").status_code in (200, 404)  # a read of the log
+        again, _ = decided(client)
+        assert before != "restored.example/mendari/log"
+        assert again["receipt"]["origin"] == "restored.example/mendari/log"
 
 
 @pytest.mark.parametrize("given", ["wait=0", "wait=6", "wait=two", "wait=", "handling=strict"])
@@ -283,7 +394,9 @@ def test_a_receipt_is_its_organization_s_readers_and_no_one_else_s(
     encrypt_mode(monkeypatch)
     db = tmp_path / "orgs.db"
     app = create_app(db_path=db, agents_paths=minis(tmp_path))
-    for path in ("/api/log/receipts/d-1", "/api/log/stream", "/api/log/head", "/api/log/keys"):
+    assert permission_for("GET", "/api/log/receipts/d-1") == "receipt"
+    assert permission_for("GET", "/api/log/stream") == "admin"
+    for path in ("/api/log/head", "/api/log/keys"):
         assert permission_for("GET", path) == "read"
     with TestClient(app) as client, AuditStore(db) as store:
 
@@ -313,6 +426,67 @@ def test_a_receipt_is_its_organization_s_readers_and_no_one_else_s(
         assert isinstance(leaf, log_format.EventLeaf) and leaf.org == "north"
 
 
+def test_a_decide_scoped_key_fetches_the_receipts_of_its_own_decisions_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key scoped to deciding reads no audit trail, but its decisions' receipts are its own to
+    fetch (`receipt`, matched on the `requested_by` its decisions chained): each one's
+    `decision.created`, and nothing else, not another caller's decision, nor another event."""
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari-org")
+    encrypt_mode(monkeypatch)
+    db = tmp_path / "scoped.db"
+    app = create_app(db_path=db, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db) as store:
+
+        def key(name: str, **options: Any) -> dict[str, str]:
+            made = store.create_api_key(
+                org="north", name=name, role="service", created_by="t", **options
+            )
+            return {"Authorization": f"Bearer {made['key']}"}
+
+        decider = key("decider", scopes=scopes.DECIDE)
+        another = key("another", scopes=scopes.DECIDE)
+        service = key("service")
+        ids = {}
+        for name, headers in (("decider", decider), ("service", service)):
+            answered = client.post(
+                f"/api/agents/{ACTIONS}/decide", json=message(REFILL), headers=headers
+            )
+            assert answered.status_code == 200, answered.text
+            ids[name] = answered.json()["id"]
+        own = f"/api/log/receipts/{ids['decider']}"
+        assert client.get(own, headers=decider).status_code == 202
+        integrated(db)
+        full = client.get(own, headers=decider)
+        assert full.status_code == 200, full.text
+        assert (
+            log_format.verify_receipt(full.content, trusted(str(db), KEY)).leaf.subject
+            == (ids["decider"])
+        )
+        # Another caller's decision, and the same decision for another scoped key: not its own.
+        assert client.get(f"/api/log/receipts/{ids['service']}", headers=decider).status_code == (
+            404
+        )
+        assert client.get(own, headers=another).status_code == 404
+        # Another event of its own decision: the trail's, which it does not read.
+        trail = client.get(f"/api/audit/{ids['decider']}", headers=service).json()["events"]
+        other = next(e for e in trail if e["event"] != log_format.DECISION_CREATED)
+        assert client.get(own, params={"event": other["hash"]}, headers=decider).status_code == (
+            404
+        )
+        assert client.get(own, params={"event": other["hash"]}, headers=service).status_code == 200
+        # Nothing else of the log, nor the trail.
+        for path in ("/api/log/head", "/api/log/stream", f"/api/audit/{ids['decider']}"):
+            assert client.get(path, headers=decider).status_code == 403
+
+
+NO_SUCH = "no receipt: no such decision or event"
+BEFORE_LOG = (
+    "no receipt: chained before this log was opened (see log.reopened and mendari audit verify)"
+)
+
+
 # -- before the log -------------------------------------------------------------------------------
 
 
@@ -329,10 +503,13 @@ def test_a_decision_chained_before_the_log_was_opened_has_no_receipt(
     with AuditStore(db_target) as store:
         since = Decision(triage_agent, store=store)(message(REFILL)).id
     with TestClient(create_app(db_path=db_target)) as client:
-        assert client.get(f"/api/log/receipts/{before}").status_code == 404
+        refused = client.get(f"/api/log/receipts/{before}")
+        # The decision is there: chained before this log, which `audit verify` proves; not gone.
+        assert refused.status_code == 404
+        assert refused.json()["detail"] == BEFORE_LOG, refused.text
         assert client.get(f"/api/log/receipts/{since}").status_code == 202
         integrated(db_target)
-        assert client.get(f"/api/log/receipts/{before}").status_code == 404
+        assert client.get(f"/api/log/receipts/{before}").json()["detail"] == BEFORE_LOG
         full = client.get(f"/api/log/receipts/{since}")
         assert full.status_code == 200, full.text
         proved = log_format.verify_receipt(full.content, trusted(db_target, KEY))

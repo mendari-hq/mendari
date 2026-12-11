@@ -39,7 +39,7 @@ from starlette.middleware import Middleware
 
 from mendari import __version__, notices, settings
 from mendari.alerts import AlertSettings, alert_settings, check_webhook, deliver
-from mendari.core import accounts, actions, clock, idempotency
+from mendari.core import accounts, actions, clock, idempotency, tenancy
 from mendari.core import ids as engine_ids
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
@@ -81,7 +81,7 @@ from mendari.server.errors import add_error_handlers, error_response
 from mendari.server.feedback_routes import _NOTE, add_feedback_routes
 from mendari.server.fhir_routes import MAX_SEARCH_FORM_BYTES, add_fhir_media_types, add_fhir_routes
 from mendari.server.governance_routes import add_governance_routes
-from mendari.server.guard import BodyCap, add_guard
+from mendari.server.guard import BodyCap, add_guard, give_slot_back
 from mendari.server.headers import (
     HSTS,
     SECURITY_HEADERS,
@@ -130,6 +130,7 @@ from mendari.server.shared import (
     input_reader,
     logged_reads_for,
     mounted_routes,
+    principal_of,
     runs_deployment_for,
 )
 from mendari.server.smart_routes import add_smart_routes
@@ -240,6 +241,16 @@ class ReviewRequest(BaseModel):
                 "texts gives each held text a verdict by its output's name: release or withhold"
             )
         return value
+
+
+def receipt_asker(request: Request) -> str | None:
+    """Who asked, for a caller who may fetch a receipt and not read the audit trail (a
+    decide-scoped key, an EHR launch, a CDS client: `receipt` without `read`): only its own
+    decisions' receipts are its. None for a caller who may read the trail; "" (which asked for
+    nothing) for one the chain names nobody as."""
+    if principal_of(request).may("read"):
+        return None
+    return tenancy.requester() or ""
 
 
 def create_app(
@@ -566,9 +577,17 @@ def create_app(
     # integrator's thread tells when a turn signed a head (phase 2b-2's seam): an answer that
     # waits for its receipt (`Prefer: wait`) waits for that, and integrates nothing itself.
     receipts = Receipts(store)
+    receipts.prime()  # the log's name, read once: no answer's pending receipt reads it again
     app.state.log_signal = log_signal
     app.state.log_runner = log_runner
-    log_answers = LogAnswers(receipts, log_signal)
+    # A wait ends in a full receipt only where this process's runner signs heads and is not
+    # stopping: elsewhere the pending receipt is answered at once, as RFC 7240 allows.
+    log_answers = LogAnswers(
+        receipts,
+        log_signal,
+        waits=lambda: runs_log and log_runner.running and not stop.stopping,
+        give_back=lambda request: give_slot_back(request, model_work),
+    )
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
@@ -670,7 +689,7 @@ def create_app(
         releases=releases,
         log=log_answers,
     )
-    add_log_routes(app, receipts)
+    add_log_routes(app, receipts, asker=receipt_asker)
     add_action_routes(app, store, decision_for=decision_for, releases=releases)
     add_agent_report_routes(
         app,

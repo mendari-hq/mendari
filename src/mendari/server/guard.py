@@ -159,6 +159,16 @@ def credential_of(request: Request) -> str | None:
     return credential.strip()
 
 
+def give_slot_back(request: Request, work: ModelWork) -> None:
+    """The request's slot for work that calls a model, if it holds one, given back: as its answer
+    starts, however it ends, or before, by a route whose model work is over and that waits for
+    something else (a receipt's head, `server/log_routes.py`)."""
+    slot: Slot | None = getattr(request.state, "model_slot", None)
+    if slot is not None:
+        request.state.model_slot = None
+        work.release(slot)
+
+
 async def to_its_threads_end(work: Callable[[], Awaitable[None]]) -> None:
     """Run `work` (a request, its route included) in a task of its own, and, if this task is
     cancelled, cancel `work` as a task group would, and wait for it to end before ending too.
@@ -243,10 +253,7 @@ def add_guard(
 
     def give_back(request: Request) -> None:
         """The request's slot for work that calls a model, if it holds one, given back."""
-        slot: Slot | None = getattr(request.state, "model_slot", None)
-        if slot is not None:
-            request.state.model_slot = None
-            work.release(slot)
+        give_slot_back(request, work)
         reserved: Reserved | None = getattr(request.state, "model_reserved", None)
         if reserved is not None:  # refused before `admit` claimed it, or never claimed
             request.state.model_reserved = None

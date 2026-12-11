@@ -634,8 +634,8 @@ OWN_PATH = "a provider's own path: a decision, or a run, asks it"
 NOT_A_RUN: dict[tuple[str, str], str] = {
     ("cli.py", "cmd_decide"): LIVE,
     ("mcp.py", "_decide"): LIVE,
-    ("server/decide_routes.py", "decide"): LIVE,
-    ("server/decide_routes.py", "decide_fhir"): LIVE,
+    # Each route's decision, made on the thread pool (`decided_now`) while the route awaits it.
+    ("server/decide_routes.py", "decided_now"): LIVE,
     ("server/fhir_routes.py", "fhir_decide"): LIVE,
     ("server/smart_routes.py", "decide_for"): LIVE,
     ("standards/cds_hooks.py", "invoke"): LIVE,

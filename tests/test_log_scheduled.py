@@ -8,7 +8,6 @@ Every event, key and secret is synthetic."""
 
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,11 +19,11 @@ from fastapi.testclient import TestClient
 from mendari.core.audit import AuditStore
 from mendari.core.log import runner as runner_module
 from mendari.core.log.integrator import Integrator
-from mendari.server import system
+from mendari.server import scheduled_routes, system
 from mendari.server.app import create_app
 from tests.conftest import ROOT
 from tests.conftest import hosted as as_hosted
-from tests.support.log_http import KEY, minis
+from tests.support.log_http import KEY, minis, signing
 from tests.support.log_tables import direct, heads, notes, verified
 from tests.test_log_integrator import chained, every_event_is_a_leaf
 
@@ -39,7 +38,7 @@ def hosted(
     """A deployment with the scheduled jobs' secret and the log's key, and no thread of its own:
     as the hosted service runs (`VERCEL`)."""
     monkeypatch.setenv("CRON_SECRET", CRON)
-    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(KEY).decode())
+    signing(monkeypatch)
     as_hosted(monkeypatch)
     app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
     with TestClient(app) as client:
@@ -117,6 +116,30 @@ def test_the_scheduled_integration_says_what_a_turn_found(
     assert notes(target) == signed  # nothing signed over the tiles
 
 
+def test_a_scheduled_integration_that_raises_is_alerted_and_recorded(
+    hosted: tuple[TestClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next run is a day away: a run that raised says so now, `log.failed` by the error's
+    type alone, and is recorded failed for the System view, before the error is raised on."""
+    client, target = hosted
+    said: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        scheduled_routes.security_log, "event", lambda kind, **f: said.append((kind, f))
+    )
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("synthetic: nothing to see")
+
+    monkeypatch.setattr(runner_module, "run_scheduled", broken)
+    with pytest.raises(Exception, match="RuntimeError"):  # the error's type, raised on
+        client.get("/api/internal/log", headers=SECRET)
+    assert ("log.failed", {"outcome": "error", "reason": "failed"}) in said
+    with AuditStore(target) as store:
+        run = store.runs()["log"]
+    assert (run["outcome"], run["detail"]) == ("failed", "error")
+    assert not [f for _, f in said if "synthetic" in str(f)]  # the type, never the message
+
+
 def test_vercel_calls_the_scheduled_integration_daily() -> None:
     """At an hour of its own, as every other schedule there: the plan the hosted service runs
     takes a job once a day."""
@@ -140,7 +163,7 @@ def test_health_shows_how_far_the_log_is_behind(
 ) -> None:
     """Events no signed head covers, and how long since the oldest of them was chained; whether a
     key signs here, and the bound past which it alerts."""
-    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(KEY).decode())
+    signing(monkeypatch)
     monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", "120")
     as_hosted(monkeypatch)  # no thread: the test integrates
     client = TestClient(create_app(db_path=db_target, agents_paths=minis(tmp_path)))

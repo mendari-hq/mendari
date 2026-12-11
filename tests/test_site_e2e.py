@@ -405,8 +405,12 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
         assert operator.post(f"/api/agents/{DEMO}/decide", json=body).status_code == 200
     later = head(site.run("verify").stdout)
     assert later["events"] > at_backup["events"] and later["head"] != at_backup["head"]
+    named_before = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
     restored = site.run("restore", f"backups/{newest.name}", "--yes")
     assert restored.returncode == 0, restored.stdout[-3000:] + restored.stderr[-3000:]
+    # A new log of a new name, recorded in .env: the engines sign it, and only it (ADR-0039).
+    named_now = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
+    assert named_now != named_before and f"MENDARI_LOG_ORIGIN={named_now}" in restored.stdout
     assert head(restored.stdout) == at_backup  # the trail as it was at the backup, verified
     assert "kept as mendari_before_" in restored.stdout
     holds = json.loads(site.run("holds").stdout)
@@ -461,14 +465,16 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     upgraded = site.run("upgrade", "--source", str(newer_source(site.folder.parent)))
     assert upgraded.returncode == 0, upgraded.stdout[-3000:] + upgraded.stderr[-3000:]
     steps = [
-        "1 of 6. Whether the database needs migrating, asked of the new version (read-only)",
+        "1 of 7. Whether the database needs migrating, asked of the new version (read-only)",
         "mendari-engine: /3, up to date",
-        "2 of 6. The audit trail, checked with the new version, read-only",
+        "2 of 7. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
-        "3 of 6. The settings, read by the new version",
-        "4 of 6. A backup, before anything changes",
-        "5 of 6. Recording the new version",
-        "6 of 6. Starting the new version in place of mendari-engine:site-",
+        "3 of 7. The settings this version adds, made where .env lacks them",
+        "nothing to add",
+        "4 of 7. The settings, read by the new version",
+        "5 of 7. A backup, before anything changes",
+        "6 of 7. Recording the new version",
+        "7 of 7. Starting the new version in place of mendari-engine:site-",
         "Upgraded to mendari-engine:site-",
         "Nothing needed migrating",
         "./mendari-site rollback",
@@ -538,17 +544,20 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     new = install.parse(site.settings())["MENDARI_IMAGE"]
     in_order(
         upgraded.stdout,
-        "1 of 8. Whether the database needs migrating, asked of the new version (read-only)",
+        "1 of 9. Whether the database needs migrating, asked of the new version (read-only)",
         "mendari-engine: /1, would be migrated to /3",
-        "2 of 8. The audit trail, checked with the new version, read-only",
+        "2 of 9. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
-        "3 of 8. The settings, read by the new version",
-        f"4 of 8. Stopping the version running ({RELEASED})",
-        "5 of 8. A backup, with nothing writing to the database",
-        "6 of 8. The database, brought up to date by the new version",
+        "3 of 9. The settings this version adds, made where .env lacks them",
+        "added MENDARI_LOG_KEY (the key that signs the log over the audit trail): generated",
+        "added MENDARI_LOG_ORIGIN (the log's name): ",
+        "4 of 9. The settings, read by the new version",
+        f"5 of 9. Stopping the version running ({RELEASED})",
+        "6 of 9. A backup, with nothing writing to the database",
+        "7 of 9. The database, brought up to date by the new version",
         "mendari-engine: migrated from /1 to /3",
-        "7 of 8. Recording the new version",
-        "8 of 8. Starting the new version",
+        "8 of 9. Recording the new version",
+        "9 of 9. Starting the new version",
         f"Upgraded to {new}. It migrated the database: {RELEASED} cannot open it any more.",
         "copy it off this machine",
     )
@@ -559,6 +568,17 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert site.engine_image() == new and site.serves()
     operator = site.sign_in(ADA)
     decide(operator, 2, "I would like to book a visit next week.")
+    # The .env of a release before the log gained its key and name, and the new version signs
+    # the log that name names (ADR-0039).
+    gained = install.parse(site.settings())
+    assert gained["MENDARI_LOG_KEY"] and gained["MENDARI_LOG_ORIGIN"]
+    for _ in range(60):
+        signed = operator.get("/api/log/head")
+        if signed.status_code == 200:
+            break
+        time.sleep(2)
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["origin"] == gained["MENDARI_LOG_ORIGIN"]
 
     # 3. .env names 0.2.0 again over the migrated database (an upgrade stopped between its
     # migration and recording the new version; an older script's interrupted rollback): the
@@ -566,7 +586,7 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert install.set_image(site.folder, None, back=True) == (RELEASED, new)
     again = site.run("upgrade", "--source", str(ROOT))
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    in_order(again.stdout, "1 of 6.", "mendari-engine: /3, up to date", "Nothing needed migrating")
+    in_order(again.stdout, "1 of 7.", "mendari-engine: /3, up to date", "Nothing needed migrating")
     assert "Stopping the version running" not in again.stdout
     assert site.note() == note and site.serves()
     # Built again from this copy: a new image (each build is), of the same version.

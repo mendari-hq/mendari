@@ -596,6 +596,10 @@ entries are apart, in **organization bundles**:
   its first bundle is written, kept by the deployment, and told only to that organization's
   members (with its log routes, §9.1's permission). It is never the organization's id, nor
   derived from it.
+- An engine serves an organization's bundles (`GET /api/log/tile/org/...`) and its stream
+  (`GET /api/log/stream`, §10.5) to its organization's **administrators** only: they hold its
+  administrative events with their payloads (its keys, people, approvals and holds), which a
+  reader of its trail is not shown. The whole tree's bundles (`tile/entries/...`) likewise.
 
 **Who reads the hosted store.** `tile/` (hashes only), `heads/`, `checkpoint` and
 `log-keys.json`, and the root entry the service publishes there (§7.4), are public: anyone
@@ -635,7 +639,12 @@ every organization's bundles. The store holds entries, never payloads.
 - A receipt is at most 32 KiB.
 - `GET /api/log/receipts/{decision_id}` (and `?event=<hex event_hash>` for another event of
   that decision) answers to whoever may read that decision's audit record, its organization's
-  (`GET /api/audit/{decision_id}`), which already shows every chained payload.
+  (`GET /api/audit/{decision_id}`), which already shows every chained payload. A key scoped to
+  deciding gets the receipt of a decision it requested (the payload's `requested_by`), without
+  `event`, and nothing else: another's decision answers `404` as an unknown one does. An EHR
+  launch or a CDS client cannot fetch one (their credentials are read only on their own routes):
+  their organization's readers do. A `404` says whether the decision is unknown or was chained
+  before the log was opened.
 - **The answers that carry a member `receipt`** (full, or pending, §9.2), each plain JSON:
   `POST /api/agents/{namespace}/{name}/decide`, `POST /api/agents/{namespace}/{name}/fhir/decide`
   and `POST /api/smart/decide`. `POST /fhir/$decide` (a FHIR resource) and CDS Hooks
@@ -663,7 +672,10 @@ not keep), `202` with the same pending body less `answer` before. A caller SHOUL
 pending receipt until the full one is checked against it (§10.2, step 5).
 
 A caller that sends `Prefer: wait=<seconds>` (an integer, 1 to 5) gets the full receipt in the
-answer when a head covers the leaf within that time, else the pending one.
+answer when a head covers the leaf within that time, else the pending one. Where the engine that
+answers signs no head (no key, a hosted function, the drain begun), it answers the pending one at
+once, without waiting; so does an answer whose read of the log fails, since the decision is
+recorded.
 
 ### 9.3 The answer's commitment
 
@@ -962,7 +974,7 @@ verified and compared. One that is missing is `malformed` there.
 ### 10.5 An organization's events, complete
 
 Given an organization's leaves served with their indices and payloads
-(`GET /api/log/stream`), a head that covers the last of them, and an inclusion proof for each
+(`GET /api/log/stream`, served to its administrators, §8.2), a head that covers the last of them, and an inclusion proof for each
 (or the tiles, §8.2), in this order:
 
 1. Verify the head (§10.1).

@@ -169,17 +169,22 @@ ROLES = ("viewer", "reviewer", "service", "governance", "admin")
 # `discover` (every role; never an EHR launch): the lists of the agents a principal may decide
 # with, `GET /api/agents` and `GET /cds-services`, which a decide-scoped credential also reaches
 # (server/scopes.py, ADR-0004 as amended).
+# `receipt` (every role that reads): a decision's receipt in the log (ADR-0039), which a
+# decide-scoped credential also reaches for the decisions it asked for (server/scopes.py).
 PERMISSIONS: dict[str, frozenset[str]] = {
-    "viewer": frozenset({"read", "discover"}),
-    "reviewer": frozenset({"read", "discover", "read_input", "decide", "review", "outcome"}),
-    "service": frozenset({"read", "discover", "decide", "outcome"}),
+    "viewer": frozenset({"read", "discover", "receipt"}),
+    "reviewer": frozenset(
+        {"read", "discover", "receipt", "read_input", "decide", "review", "outcome"}
+    ),
+    "service": frozenset({"read", "discover", "receipt", "decide", "outcome"}),
     # `promote` (LP-20h): signing off an agent store's version to be served to the organization,
     # people only; never its author (the store refuses one), and not the automation approval.
-    "governance": frozenset({"read", "discover", "approve", "promote"}),
+    "governance": frozenset({"read", "discover", "receipt", "approve", "promote"}),
     "admin": frozenset(
         {
             "read",
             "discover",
+            "receipt",
             "read_input",
             "decide",
             "review",
@@ -395,9 +400,14 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("PUT", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
         ("DELETE", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
         ("POST", r"^/api/connections/[^/]+/[^/]+/check\Z", "keys"),
-        # The log (ADR-0039, `server/log_routes.py`): a decision's receipt is whoever may read
-        # its audit record, an organization's stream its readers, each scoped as the audit
-        # routes are; the head, the keys and the tiles (hashes) carry no organization's rows.
+        # The log (ADR-0039, `server/log_routes.py`), each scoped as the audit routes are. An
+        # organization's stream and its bundles hold its administrative events (its keys,
+        # people, approvals and holds), which only its administrators read anywhere else (above):
+        # theirs. A decision's receipt is whoever may read its audit record, or asked for the
+        # decision (`receipt`, `Principal.may`); the head, the keys and the tiles (hashes) carry
+        # no organization's rows.
+        ("GET", r"^/api/log/(stream\Z|tile/(org|entries)/)", "admin"),
+        ("GET", r"^/api/log/receipts/[^/]+\Z", "receipt"),
         ("GET", r"^/api/log/", "read"),
         ("GET", r"^/api/", "read"),
     ]

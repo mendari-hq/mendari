@@ -29,8 +29,8 @@ from mendari.log_format import (
 NO_HASH = "0" * 64  # a chain's, before its first event
 # A leaf's row with its event's, for a `WHERE` on either (`l`, `e`).
 LEAVES = (
-    "SELECT l.leaf, l.seq, l.org, l.org_prev, l.nonce, l.introduction, e.decision_id, e.event, "
-    "e.payload, e.created_at, e.prev_hash, e.hash "
+    "SELECT l.leaf, l.seq, l.org, l.org_prev, l.org_n, l.nonce, l.introduction, e.decision_id, "
+    "e.event, e.payload, e.created_at, e.prev_hash, e.hash "
     "FROM log_leaves l LEFT JOIN audit_events e ON e.seq = l.seq "
 )
 PAGE = 4_096  # leaves read at a time
@@ -143,7 +143,9 @@ class Walk:
     """The chain as the leaves so far have it: the last event (its `seq`, its hash, and its time in
     milliseconds, None where the log was opened on an empty chain), the time of the newest event
     leaf (None while there is none: the bridge is no event leaf), the last leaf of each stream (a
-    stream it does not name has none), and the keys' leaves, `(index, introduction)`, in order."""
+    stream it does not name has none), the keys' leaves, `(index, introduction)`, in order, and how
+    many leaves each stream has (`counts`: where its next leaf is in an organization bundle,
+    section 8.2, written beside it as `org_n`, an index for serving that no check rests on)."""
 
     seq: int
     chained: str
@@ -151,6 +153,7 @@ class Walk:
     newest: int | None = None
     streams: dict[str, int] = field(default_factory=dict)
     keys: list[tuple[int, str]] = field(default_factory=list)
+    counts: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def after(cls, row: Mapping[str, Any]) -> Walk:
@@ -160,7 +163,9 @@ class Walk:
 
     def copy(self) -> Walk:
         """A walk of its own, from where this one is."""
-        return replace(self, streams=dict(self.streams), keys=list(self.keys))
+        return replace(
+            self, streams=dict(self.streams), keys=list(self.keys), counts=dict(self.counts)
+        )
 
     def follow(self, index: int, event: Mapping[str, Any], org: str) -> int:
         """`event`, in the stream `org`, is the leaf at `index`: the leaf before it in its stream.
@@ -187,6 +192,7 @@ class Walk:
         before = self.streams.get(org, 0)
         self.seq, self.chained, self.time, self.newest = event["seq"], event["hash"], time, time
         self.streams[org] = index
+        self.counts[org] = self.counts.get(org, 0) + 1
         return before
 
     def kept(self, index: int, origin: str, row: Mapping[str, Any]) -> bytes:

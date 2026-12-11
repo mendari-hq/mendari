@@ -67,6 +67,7 @@ from mendari.core.session_seal import SealError
 from mendari.core.site_codes import SiteCodeMaps
 from mendari.errors import AgentNotFoundError, FhirError, SmartError
 from mendari.server import security_log, sessions
+from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Auth, chain_name, ehr_id
 from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import refuse_links
@@ -375,7 +376,7 @@ def add_smart_routes(
         tags=["SMART on FHIR"],
         summary="Decide for the launch's patient",
     )
-    def smart_decide(request: Request, body: SmartDecideRequest) -> dict[str, Any]:
+    async def smart_decide(request: Request, body: SmartDecideRequest) -> dict[str, Any]:
         """Read the record from the EHR, decide, and return the decision and its FHIR Task.
 
         Needs an EHR launch (`/smart/launch`, the `__Host-mendari_smart` cookie; with sign-in on,
@@ -385,23 +386,28 @@ def add_smart_routes(
         browser's (a later one replaced it): nothing is read or decided. With sign-in on the
         decision is the EHR's registered organization's. The answer's `receipt`, `Prefer: wait`
         and `Mendari-Answer-Salt` are as `…/decide`'s (`decision` is what is committed to)."""
-        answering = answering_of(request, outputs=False)
-        refuse_links(request)
-        session = session_of(request)
-        decision = decision_for(body.agent_id)
-        # What the EHR does not offer, as the site declared it for this organization.
-        org = tenancy.current() or tenancy.DEFAULT_ORG
-        declared = None if declarations is None else declarations.for_base(session["iss"], org)
-        with ehr(request, session) as fhir:
-            result, task = decide_for(
-                decision,
-                fhir,
-                session["patient"],
-                body.focus,
-                declared=declared,
-                answering=answering,
-            )
-        receipt = log.receipt_member(request, result)
+
+        def decided_now() -> tuple[Any, dict[str, Any]]:
+            answering = answering_of(request, outputs=False)
+            refuse_links(request)
+            session = session_of(request)
+            decision = decision_for(body.agent_id)
+            # What the EHR does not offer, as the site declared it for this organization.
+            org = tenancy.current() or tenancy.DEFAULT_ORG
+            declared = None if declarations is None else declarations.for_base(session["iss"], org)
+            with ehr(request, session) as fhir:
+                return decide_for(
+                    decision,
+                    fhir,
+                    session["patient"],
+                    body.focus,
+                    declared=declared,
+                    answering=answering,
+                )
+
+        # The decision on a thread of the pool; its receipt on the event loop (`LogAnswers`).
+        result, task = await on_a_thread(decided_now)
+        receipt = await log.receipt_member(request, result)
         return {
             "decision": result.to_dict(),
             "task": task,

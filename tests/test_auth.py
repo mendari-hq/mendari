@@ -194,7 +194,15 @@ def test_signing_in_starts_a_session_with_the_mapped_role(app: TestClient, idp: 
         "kind": "user",
         "name": "Nurse Kim",
         "roles": ["reviewer"],
-        "permissions": ["decide", "discover", "outcome", "read", "read_input", "review"],
+        "permissions": [
+            "decide",
+            "discover",
+            "outcome",
+            "read",
+            "read_input",
+            "receipt",
+            "review",
+        ],
         "org": "default",
         "actor": f"{IDP}|u1",  # no verified email: the subject, qualified by its issuer
     }
@@ -591,13 +599,15 @@ WRITTEN_GRADING = {
 
 # What each role may do (server/auth.py PERMISSIONS), written out as the oracle.
 ROLE_PERMISSIONS = {  # every role also lists the agents (`discover`, ADR-0004 as amended)
-    "viewer": {"read", "discover"},
-    "reviewer": {"read", "discover", "read_input", "decide", "review", "outcome"},
-    "service": {"read", "discover", "decide", "outcome"},
-    "governance": {"read", "discover", "approve", "promote"},
+    # Every role that reads fetches receipts (`receipt`, ADR-0039, point 5).
+    "viewer": {"read", "discover", "receipt"},
+    "reviewer": {"read", "discover", "read_input", "decide", "review", "outcome", "receipt"},
+    "service": {"read", "discover", "decide", "outcome", "receipt"},
+    "governance": {"read", "discover", "approve", "promote", "receipt"},
     "admin": {
         "read",
         "discover",
+        "receipt",
         "read_input",
         "decide",
         "review",
@@ -643,6 +653,8 @@ ROUTE_SCOPE = {
     # Deciding implies listing the agents to decide with (`discover`, ADR-0004 as amended).
     ("GET", "/api/agents"): DECIDE,
     ("GET", "/cds-services"): DECIDE,
+    # Deciding fetches its own decisions' receipts (`receipt`, ADR-0039, point 5).
+    ("GET", "/api/log/receipts/{decision_id}"): DECIDE,
 }
 SCOPED_KEYS = [
     ("viewer", "system/*.rs"),
@@ -794,9 +806,14 @@ def test_every_route_principal_role_and_scope_gets_what_it_should(
     assert set(ROUTE_SCOPE) <= set(routes)
     assert {r: needed(*r) for r in routes if needed(*r)} == ROUTE_SCOPE
     lists = {("GET", "/api/agents"), ("GET", "/cds-services")}
+    receipts = {("GET", "/api/log/receipts/{decision_id}")}
     for route, scope in ROUTE_SCOPE.items():  # a scope stands for the route's own permission
         implied = (
-            "discover" if route in lists else next(iter(parse(scope).permissions - {"discover"}))
+            "discover"
+            if route in lists
+            else "receipt"
+            if route in receipts
+            else next(iter(parse(scope).permissions - {"discover", "receipt"}))
         )
         assert permission_for(*route) == implied, route
     assert {role: set(p) for role, p in auth_module.PERMISSIONS.items()} == ROLE_PERMISSIONS
@@ -1655,7 +1672,7 @@ def test_a_scoped_key_reaches_only_what_its_scopes_name(app: TestClient, idp: Fa
     me = app.get("/api/auth/me", headers=machine).json()["principal"]
     assert me["kind"] == "key" and me["roles"] == ["service"]
     assert me["scope"] == f"{DECIDE} system/Task.r"
-    assert me["permissions"] == ["decide", "discover", "read"]  # the role's, narrowed
+    assert me["permissions"] == ["decide", "discover", "read", "receipt"]  # the role's, narrowed
     assert me["expires_at"] == made.json()["expires_at"]
 
 
@@ -1679,7 +1696,13 @@ def test_an_unscoped_key_keeps_its_role(app: TestClient, idp: FakeIdp) -> None:
     machine = {"authorization": f"Bearer {key_for(app, idp)}"}
     assert app.get("/api/audit", headers=machine).status_code == 200
     me = app.get("/api/auth/me", headers=machine).json()["principal"]
-    assert me["scope"] is None and me["permissions"] == ["decide", "discover", "outcome", "read"]
+    assert me["scope"] is None and me["permissions"] == [
+        "decide",
+        "discover",
+        "outcome",
+        "read",
+        "receipt",
+    ]
 
 
 def test_keys_list_scope_expiry_and_who_revoked_them_never_the_key(

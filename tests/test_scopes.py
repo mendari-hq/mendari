@@ -124,7 +124,8 @@ def test_a_key_s_scopes_must_be_usable_by_its_role(role: str, scope: str, refuse
 
 def test_a_grant_stands_for_permissions() -> None:
     assert parse("system/Task.r").permissions == {"read"}
-    assert parse(DECIDE).permissions == {"decide", "discover"}  # deciding finds the agents
+    # Deciding finds the agents, and fetches its own decisions' receipts (ADR-0039, point 5).
+    assert parse(DECIDE).permissions == {"decide", "discover", "receipt"}
     assert parse(f"{OUTCOME} system/CodeSystem.s").permissions == {"outcome", "read"}
 
 

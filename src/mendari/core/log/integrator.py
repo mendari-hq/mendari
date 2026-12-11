@@ -51,7 +51,7 @@ back from the database once committed (`heads.newest_head`)."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from mendari import log_format
@@ -145,8 +145,10 @@ class Turn:
     """What one turn did: the leaves it made (a key's among them), whether it signed a head and
     whether it introduced the next key; what is wrong, as an alert names it, and why, in the
     specification's words; whether more waits than one turn does (events past `MAX_EVENTS`, or
-    leaves still to walk past `CHECKED_A_TURN`); and whether it ran at all (another integrator was
-    at it)."""
+    leaves still to walk past `CHECKED_A_TURN`); whether it ran at all (another integrator was
+    at it); and the size of the newest committed head this process has seen after it, its own or
+    another engine's on the same database (0: none yet), by which a wait for a receipt is told
+    that a head may cover it (`core/log/runner.py`)."""
 
     leaves: int = 0
     signed: bool = False
@@ -155,6 +157,7 @@ class Turn:
     why: str | None = None
     more: bool = False
     ran: bool = True
+    seen: int = field(default=0, compare=False)  # what a turn did is the rest
 
 
 class _Late(Exception):
@@ -179,7 +182,8 @@ class _State:
     trusted: Trusted | None  # None: no head was ever signed, and there is no key
     rooted: bool  # whether the first key is written down, as it is with the first head
     head: Head | None
-    events: list[tuple[Mapping[str, Any], str, int]]  # each with its stream and the leaf before
+    # each with its stream, the leaf before it there, and its place there (`org_n`)
+    events: list[tuple[Mapping[str, Any], str, int, int]]
     walk: Walk  # past these events
     saved: int  # the size of the checkpoint stored, as this process knows it (0: none that holds)
 
@@ -207,15 +211,33 @@ class _Built:
     saved: int | None = None  # the size of the checkpoint stored once this is committed
 
 
+class _AsRead:
+    """The log's name as this process first reads it from the database: what a tool or a test that
+    drives a turn on a database it holds is given, never a server (`origin`)."""
+
+
+AS_READ = _AsRead()
+# Why a turn refuses a log of another name than the one it is held to.
+NAMED_OTHERWISE = (
+    "origin: the database names its log otherwise than MENDARI_LOG_ORIGIN, or that setting is "
+    "unset: a head is signed only for the log the settings name (after `mendari log reopen`, set "
+    "MENDARI_LOG_ORIGIN to the name it printed on every instance and restart them)"
+)
+
+
 class Integrator:
     """The log's writer, a turn at a time on the thread that runs it; any number of them, in any
     process, may race.
 
     `key` and `next_key` are Ed25519 seeds (`settings.log_settings`): without one the tree is built
-    and nothing is signed. `exported` reads the newest head published outside the database, None
-    where none was: asked on the first turn and once a minute. What it raises ends the turn, which
-    signed nothing, and the next turn asks again; so does `WriterFenced` (or `NotMigrated`) where
-    the store's mark is not this release's."""
+    and nothing is signed. `origin` is the log's name held outside the database
+    (`MENDARI_LOG_ORIGIN`): with a key, a turn writes nothing to a log of another name, or where
+    it is None, and says `log.untrusted` (`NAMED_OTHERWISE`); whoever writes the database alone
+    cannot so open a log of a name of their choosing and have this key sign their history in it
+    (ADR-0039, point 12). `AS_READ`: the name this process first read. `exported` reads the newest
+    head published outside the database, None where none was: asked on the first turn and once a
+    minute. What it raises ends the turn, which signed nothing, and the next turn asks again; so
+    does `WriterFenced` (or `NotMigrated`) where the store's mark is not this release's."""
 
     def __init__(
         self,
@@ -223,10 +245,12 @@ class Integrator:
         key: bytes | None,
         next_key: bytes | None = None,
         *,
+        origin: str | _AsRead | None = AS_READ,
         exported: Callable[[], str | None] = lambda: None,
     ):
         self._db = store._db
         self._key, self._next = key, next_key
+        self._named = origin
         self._seeds = [seed for seed in (key, next_key) if seed is not None]
         self._exported = exported
         self._published: str | None = None
@@ -262,7 +286,8 @@ class Integrator:
             except _Late as late:
                 ended = Turn(alert=ORDER, why=str(late))
             except LogRefused as refused:
-                ended = Turn(alert=UNTRUSTED, why=str(refused))
+                why = NAMED_OTHERWISE if refused.code == log_format.ORIGIN else str(refused)
+                ended = Turn(alert=UNTRUSTED, why=why)
                 break
             else:
                 self._idle = said == Turn()
@@ -317,7 +342,7 @@ class Integrator:
             self._known = built.known
         if built.saved is not None:
             self._saved = built.saved
-        return built.turn
+        return replace(built.turn, seen=0 if self._known is None else self._known.size)
 
     def _planned(
         self, db: Session, found: Sequence[Rows], heartbeat: bool, introduce: bool
@@ -332,8 +357,11 @@ class Integrator:
         if LOG_ORIGIN not in said or not newest or not isinstance(newest[0]["leaf"], int):
             raise LogRefused(log_format.BRIDGE)
         origin, size = said[LOG_ORIGIN], newest[0]["leaf"] + 1
-        # A log of another name since (`mendari log reopen`): this process held the old one.
+        # A log of another name since (`mendari log reopen`): this process held the old one. With
+        # a key, a log of another name than the settings hold (or none) is signed by no one here.
         if self._origin not in (None, origin):
+            raise LogRefused(log_format.ORIGIN)
+        if self._key is not None and not isinstance(self._named, _AsRead) and self._named != origin:
             raise LogRefused(log_format.ORIGIN)
         self._origin = origin
         # The migration wrote the bridge and no tile: the first turn puts it in the tree.
@@ -379,7 +407,8 @@ class Integrator:
         for index, event in enumerate(events, size):
             try:
                 org = stream_of(event)
-                placed.append((event, org, walk.follow(index, event, org)))
+                place = walk.counts.get(org, 0)  # its record in the organization's bundles
+                placed.append((event, org, walk.follow(index, event, org), place))
             except LogRefused as refused:
                 if refused.code == log_format.CHAIN:  # the one an event not yet visible leaves
                     raise _Late(str(refused)) from None
@@ -473,9 +502,15 @@ class Integrator:
         walk = state.walk
         rows: list[dict[str, Any]] = []
         hashes: list[bytes] = []
-        for index, (event, org, org_prev) in enumerate(state.events, size):
+        for index, (event, org, org_prev, org_n) in enumerate(state.events, size):
             nonce = ids.token_bytes(NONCE_BYTES)
-            placed = {"leaf": index, "org": org, "org_prev": org_prev, "nonce": nonce}
+            placed = {
+                "leaf": index,
+                "org": org,
+                "org_prev": org_prev,
+                "nonce": nonce,
+                "org_n": org_n,
+            }
             rows.append({**event, **placed, "introduction": None})
             hashes.append(entry_hash(state.origin, rows[-1]))  # placed at its index, if refused
         if signing.introduce:
@@ -491,7 +526,7 @@ class Integrator:
             changed = {**_edge_tiles(state.checked.tree), **changed}
         writes: list[Write] = []
         if rows:
-            columns = ("leaf", "seq", "org", "org_prev", "nonce", "introduction")
+            columns = ("leaf", "seq", "org", "org_prev", "org_n", "nonce", "introduction")
             values = tuple(tuple(row.get(name) for name in columns) for row in rows)
             writes.append(Insert("log_leaves", columns, values))
         if changed:

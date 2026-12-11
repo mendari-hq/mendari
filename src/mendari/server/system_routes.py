@@ -460,6 +460,7 @@ def system_deployment_for(
             or None,
             forwarded=bool(request.headers.get("x-forwarded-for")),
             scheduled=bool(cron_secret),
+            log_job=bool(cron_secret) and bool(os.environ.get("VERCEL")),
             runs=runs,
             checkpoint=store.last_checkpoint(),
             statement_day=signed_day,

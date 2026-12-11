@@ -422,6 +422,20 @@ CASES: list[Case] = [
         "ok",
         "leaves no record when it is run from the command line",
     ),
+    # The hosted log's scheduled integration (ADR-0039): expected only where it is scheduled.
+    (
+        "scheduled_jobs",
+        {"log_job": True},
+        "attention",
+        "No run on record yet: signing the log over the audit trail.",
+    ),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run("failed", "RuntimeError")}},
+        "attention",
+        "The last run failed for: signing the log over the audit trail",
+    ),
+    ("scheduled_jobs", {"log_job": True, "runs": {**healthy().runs, "log": run()}}, "ok", "ran"),
     # Backups.
     ("backup", {}, "ok", "backed up and the backup file was read back"),
     ("backup", {"runs": {}}, "not_set", "No backup has been reported"),

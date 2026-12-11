@@ -354,6 +354,26 @@ narrowest reading, here so a review can overturn it:
 written; the lock ratchet and the decision round trips unchanged; the round trips' new
 scenarios recorded.
 
+### After the two reviews (2b, 2026-12-10)
+
+Fifteen findings, each fixed with a test that failed first (ADR-0039 points 4, 5 and 12, "As
+built, after phase 2b's reviews", say each decision):
+
+- the stream and the organization and entry bundles are `admin`'s (they hold the deployment's
+  administrative events); a new permission `receipt` lets a `decide`-scoped key fetch the
+  receipts of its own decisions (EHR launches and CDS clients cannot be given the route);
+- `Prefer: wait` waits on the event loop with the model slot given back, and only where this
+  process signs; a read that fails answers the pending receipt (also on a replay);
+- an organization's bundles are read by `org_n`, its place in its stream, through an index;
+- `MENDARI_LOG_ORIGIN` is required beside a key and held outside the database: a name changed
+  in the database alone is never signed; the installer writes it, `mendari-site upgrade` adds it
+  and the key to an older `.env`, and a restore records the new name;
+- `log.alive`, written by the runner once a minute, refuses a reopening beside a running engine
+  (`--engines-stopped` otherwise); `log.failed` alerts a hosted run that raised, whose job the
+  System view now lists, and the hosted lag bound defaults to 25 hours;
+- the runner survives a lag read and a batch that raise, pages `log.lagging` when every turn
+  raises, and tells its waiters of a head another engine signed.
+
 ## Phase 3: the site's export and clients
 
 **Files:**
