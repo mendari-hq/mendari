@@ -55,6 +55,12 @@ STATE = "state"  # the file cannot be read, written or locked
 MAX_PENDING = 1_000  # pending receipts kept per origin, the oldest dropped past it
 LOCK_WAIT_S = 10.0  # how long another process's hold on the file is waited for
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*://")
+LOCK_STEP_S = 0.01  # the pause between two tries of the lock
+
+
+def _monotonic() -> float:
+    """The process's monotonic clock: the client imports nothing of the engine's (ADR-0037)."""
+    return time.monotonic()
 
 
 class LogCheckFailed(Exception):
@@ -242,15 +248,15 @@ class LogHeads:
         """The file's lock, waited for `LOCK_WAIT_S` at most (where the system has `fcntl`)."""
         if fcntl is None:  # pragma: no cover - Windows
             return
-        deadline = time.monotonic() + LOCK_WAIT_S
+        deadline = _monotonic() + LOCK_WAIT_S
         while True:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                if _monotonic() >= deadline:
                     raise _unusable(f"was held by another process for {LOCK_WAIT_S:g} s") from None
-                time.sleep(0.01)
+                time.sleep(LOCK_STEP_S)
             except OSError as error:
                 raise _unusable(f"could not be locked ({type(error).__name__})") from None
 

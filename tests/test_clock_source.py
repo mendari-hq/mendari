@@ -46,6 +46,8 @@ EXEMPT = {
     # The log's checks (docs/spec/log.md section 10.3) on the client's wall clock, in ms.
     ("client/_client.py", "time.time"): {"_wall_ms": 1},
     ("client/_releases.py", "time.monotonic"): {"_monotonic": 1},
+    # The log's state file: how long another process's lock on it is waited for.
+    ("client/_logs.py", "time.monotonic"): {"_monotonic": 1},
     ("client/_releases.py", "time.time"): {"_wall": 1},
     ("agent_kit.py", "time.monotonic"): {"Deduplicated.once": 1},
     # The watchdog cancels a stuck socket on the OS clock: a virtual one would cut live sockets.

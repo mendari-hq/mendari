@@ -96,6 +96,11 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "the client's pause between tries (`mendari.client`), of a length given: a "
         "`Retry-After` of at most `LONGEST_WAIT_S`, or the backoff, within its deadline",
     ),
+    ("client/_logs.py", "LogHeads._locked", "sleep", "time.sleep(LOCK_STEP_S)"): (
+        1,
+        "the client's wait for another process's lock on its state file of the log's heads, "
+        "`LOCK_STEP_S` at a time, until `LOCK_WAIT_S` (10 s) has passed: then `state`",
+    ),
     ("sandbox/fhir_workflow.py", "wait_for", "sleep", "time.sleep(3)"): (
         1,
         "the sandbox's worker (docker compose's demo, not the engine) polling for its FHIR "
