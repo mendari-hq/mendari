@@ -88,6 +88,9 @@ TOO_DEEP_BODY = f"a request body {TOO_DEEP}"
 # 256 KiB/s, 2 Mbit/s, a slow link (the rate the outbound reads hold an answer to, a Bulk file
 # and a registry's archive).
 BODY_FLOOR_BYTES_PER_S = 256 * 1024
+# What a refusal of a body still unread says (a `408`, a `413`, a `422` in its middle): the
+# connection is closed after it, not kept for the rest of a body nobody reads (RFC 9110, 15.5.9).
+CLOSE = {"connection": "close"}
 
 
 def body_within_s(limit: int) -> float:
@@ -112,11 +115,15 @@ class BodyCap:
     answers first and no body is read before the sign-in check.
 
     Time: from the route's first asking for the body, each part is waited for no longer than
-    what is left of `within_s`, and past it the body stops with a `408`, whether the client
-    sends a byte at a time or stops sending (httpx's and uvicorn's timeouts bound neither: the
-    server's, between requests only). Once the body is whole, what the route waits for after it
-    (a client gone, `http.disconnect`) passes untouched. With `limit` None (a registry served on
-    its own, whose routes cap their own bodies), only the time is held."""
+    what is left of `within_s` (on the engine's clock, which the simulator moves), in the
+    route's own task (`asyncio.timeout`), and past it the body stops with a `408`, whether the
+    client sends a byte at a time or stops sending (httpx's and uvicorn's timeouts bound
+    neither: the server's, between requests only). Once the body is whole, what the route waits
+    for after it (a client gone, `http.disconnect`) passes untouched. Once the answer has begun
+    (a route that streams it without reading its body, whose wait for the client's going reads
+    it), a body past its time or its size is the client gone (`http.disconnect`): a status can
+    no longer be sent. A refusal mid-body closes the connection (`CLOSE`). With `limit` None (a
+    registry served on its own, whose routes cap their own bodies), only the time is held."""
 
     def __init__(
         self,
@@ -154,6 +161,12 @@ class BodyCap:
         depth = TextDepth()
         deadline: float | None = None
         whole = False
+        started = False  # the answer has begun: a status can no longer be sent
+
+        def refused(status: int, detail: str) -> Message:
+            if started:  # no status can be sent now: the body ends as the client gone
+                return {"type": "http.disconnect"}
+            raise StarletteHTTPException(status, detail, CLOSE)  # answered by `_http_error`
 
         async def counted() -> Message:
             nonlocal received, deadline, whole
@@ -163,22 +176,28 @@ class BodyCap:
                 deadline = clock.monotonic() + self.within_s
             left = deadline - clock.monotonic()
             if left <= 0:
-                raise StarletteHTTPException(408, self.late)
+                return refused(408, self.late)
             try:
-                message = await asyncio.wait_for(receive(), timeout=left)
+                async with asyncio.timeout(left):
+                    message = await receive()
             except TimeoutError:
-                raise StarletteHTTPException(408, self.late) from None
+                return refused(408, self.late)
             if message["type"] == "http.request":
                 part = message.get("body", b"")
                 received += len(part)
                 whole = not message.get("more_body", False)
-                if limit is not None and received > limit:  # answered by `_http_error`
-                    raise StarletteHTTPException(413, self.detail)
+                if limit is not None and received > limit:
+                    return refused(413, self.detail)
                 if limit is not None and depth.fed(part, last=whole):
-                    raise StarletteHTTPException(422, TOO_DEEP_BODY)
+                    return refused(422, TOO_DEEP_BODY)
             return message
 
-        await self.app(scope, counted, send)
+        async def sent(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        await self.app(scope, counted, sent)
 
     @property
     def detail(self) -> str:
@@ -193,8 +212,9 @@ class BodyCap:
     def too_large(self, path: str) -> JSONResponse:
         """The `413` a route gives (`_http_error`): an OperationOutcome on FHIR routes."""
         if fhir_route(path):
-            return operation_outcome(413, [{"code": "too-costly", "diagnostics": self.detail}])
-        return JSONResponse(identified({"detail": self.detail}), 413)
+            issue = {"code": "too-costly", "diagnostics": self.detail}
+            return operation_outcome(413, [issue], CLOSE)
+        return JSONResponse(identified({"detail": self.detail}), 413, CLOSE)
 
 
 def credential_of(request: Request) -> str | None:

@@ -373,7 +373,7 @@ class _client:
         if self.given is not None:
             return self.given
         # A busy engine is asked again; each answer is read within the timeout in all.
-        self.made = httpx.Client(timeout=60, transport=Retrying(), event_hooks=read_within(60))
+        self.made = read_within(httpx.Client(timeout=60, transport=Retrying()), 60)
         return self.made
 
     def __exit__(self, *_: object) -> None:

@@ -31,6 +31,7 @@ from mendari import retrying
 from mendari.client import (
     OPERATIONS,
     Answer,
+    AnswerTooLarge,
     CallFailed,
     Client,
     ReleaseDowngraded,
@@ -772,6 +773,30 @@ def test_the_client_imports_only_the_retry_policy_and_the_release_and_log_format
                 else:
                     root = name.split(".")[0]
                     assert root in sys.stdlib_module_names | {"__future__", "httpx"}, name
+
+
+def test_an_answer_past_its_cap_is_refused_as_it_comes_never_held_whole() -> None:
+    """Whatever answers at the engine's address cannot fill the runner's memory within the
+    timeout: an answer is read as it comes and no further than `MAX_ANSWER_BYTES` (16 MiB, far
+    above any of the engine's), past it `AnswerTooLarge`. Of 64 parts of 1 MiB, the 17th is
+    the last taken."""
+    taken: list[int] = []
+
+    def endless() -> Iterator[bytes]:
+        for _ in range(64):
+            taken.append(1)
+            yield b" " * 2**20
+
+    def huge(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=endless())
+
+    with (
+        Client(URL, transport=httpx.MockTransport(huge)) as client,
+        pytest.raises(AnswerTooLarge, match="16777216 bytes at most"),
+    ):
+        client.lift("h-1")
+    assert len(taken) == 17
+    assert client_module.MAX_ANSWER_BYTES == 16 * 2**20
 
 
 def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(

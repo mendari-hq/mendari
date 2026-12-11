@@ -623,7 +623,7 @@ def test_no_library_logs_a_url_when_the_host_logs_info(
     create_app(db_path=tmp_path / "a.db")
     answered = httpx.MockTransport(lambda request: httpx.Response(200, json={"id": "pt-secret"}))
 
-    def post(url: str, **options: Any) -> httpx.Response:
+    def post(url: str, *, now: Any = None, **options: Any) -> httpx.Response:
         with httpx.Client(transport=answered) as client:
             return client.post(url, **options)
 

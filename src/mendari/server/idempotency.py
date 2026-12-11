@@ -376,7 +376,9 @@ class Idempotency:
         try:
             body = await _body(receive)
         except StarletteHTTPException as refused:
-            capped = JSONResponse(identified({"detail": refused.detail}), refused.status_code)
+            capped = JSONResponse(
+                identified({"detail": refused.detail}), refused.status_code, refused.headers
+            )
             await capped(scope, receive, send)
             return
         request = Request(scope)

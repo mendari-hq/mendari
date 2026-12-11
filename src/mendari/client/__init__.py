@@ -36,7 +36,7 @@ pyca/cryptography.
 
 from __future__ import annotations
 
-from mendari.client._client import OPERATIONS, Answer, CallFailed, Client, Ran
+from mendari.client._client import OPERATIONS, Answer, AnswerTooLarge, CallFailed, Client, Ran
 from mendari.client._logs import ExportChecked, LogCheckFailed, LogHeads, LogTrust, SplitView
 from mendari.client._releases import ReleaseDowngraded, Releases, entry_of
 from mendari.release_format import ReleaseRefused, Trusted
@@ -46,6 +46,7 @@ __all__ = [
     "DEADLINE_S",
     "OPERATIONS",
     "Answer",
+    "AnswerTooLarge",
     "CallFailed",
     "Client",
     "ExportChecked",

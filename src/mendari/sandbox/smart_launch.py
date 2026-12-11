@@ -116,11 +116,8 @@ def run(
     agent_id = agent.id
     patient = patient or find_patient(fhir, agent)
     iss = f"{launcher.rstrip('/')}/v/r4/fhir"
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=60,
-        transport=Retrying(),
-        event_hooks=read_within(60),  # each answer within the timeout in all
+    with read_within(  # each answer within the timeout in all
+        httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()), 60
     ) as browser:
         started = browser.get(
             f"{engine}/smart/launch",
@@ -180,11 +177,8 @@ def from_launch_url(url: str, *, engine: str) -> dict[str, Any]:
     engine = engine.rstrip("/")
     if not url.startswith(f"{engine}/smart/launch?"):
         raise MendariError(f"the launch URL is not {engine}/smart/launch")
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=60,
-        transport=Retrying(),
-        event_hooks=read_within(60),  # each answer within the timeout in all
+    with read_within(  # each answer within the timeout in all
+        httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()), 60
     ) as browser:
         started = browser.get(url)
         authorize = _redirect(started, "the engine's launch")

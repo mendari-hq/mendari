@@ -148,11 +148,8 @@ def run(
     governed = None if approve is None else resolve_agent(approve)
     primary = loaded.manifest.questions[loaded.manifest.policy.primary]
     # A busy engine (ADR-0029: a 503 with a Retry-After) is asked again.
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=60,
-        transport=Retrying(transport),
-        event_hooks=read_within(60),  # each answer within the timeout in all
+    with read_within(  # each answer within the timeout in all
+        httpx.Client(follow_redirects=False, timeout=60, transport=Retrying(transport)), 60
     ) as http:
         pilot = Pilot(engine, http)
         health = pilot.expect(pilot.call("GET", "/api/health", {}), 200, "health")

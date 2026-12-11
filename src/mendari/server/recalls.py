@@ -88,10 +88,10 @@ def fetch_yanks(registry: str, *, deadline_s: float = DEADLINE_S) -> list[dict[s
     if failpoints.ENABLED:
         failpoints.hit("upstream.registry.before")
     with (
-        httpx.Client(
-            timeout=TIMEOUT_S,
-            follow_redirects=False,
-            event_hooks=read_within(deadline_s, engine_clock.monotonic),
+        read_within(
+            httpx.Client(timeout=TIMEOUT_S, follow_redirects=False),
+            deadline_s,
+            engine_clock.monotonic,
         ) as http,
         http.stream("GET", f"{registry.rstrip('/')}/v1/yanks") as response,
     ):
@@ -122,10 +122,10 @@ def fetch_signs(registry: str) -> bool:
     if failpoints.ENABLED:
         failpoints.hit("upstream.registry.before")
     with (
-        httpx.Client(  # the body is never read; were it, within the whole answer's bound
-            timeout=TIMEOUT_S,
-            follow_redirects=False,
-            event_hooks=read_within(DEADLINE_S, engine_clock.monotonic),
+        read_within(  # the body is never read; were it, within the whole answer's bound
+            httpx.Client(timeout=TIMEOUT_S, follow_redirects=False),
+            DEADLINE_S,
+            engine_clock.monotonic,
         ) as http,
         http.stream("GET", f"{registry.rstrip('/')}/v1/registry-key") as response,
     ):

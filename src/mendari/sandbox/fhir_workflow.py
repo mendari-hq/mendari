@@ -134,7 +134,7 @@ def run_worker(fhir: str, engine: str, *, agent_id: str, interval: float, once: 
     namespace, name = agent_id.split("/")
     # A busy engine (ADR-0029: a 503 with a Retry-After, its decision not recorded) is asked
     # again, and so is a FHIR server that says when to.
-    with httpx.Client(timeout=30, transport=Retrying(), event_hooks=read_within(30)) as client:
+    with read_within(httpx.Client(timeout=30, transport=Retrying()), 30) as client:
         while True:
             processed = _process_batch(
                 client, fhir, f"{engine}/api/agents/{namespace}/{name}/fhir/decide"

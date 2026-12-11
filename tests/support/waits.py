@@ -62,10 +62,12 @@ take no constant of that kind);
   `child.wait()`);
 - a **wait after a kill**: the statement before the wait kills or terminates the object waited
   on (a killed process is reaped at once);
-- for `client`: a client built with `event_hooks` that hold a call of `read_within`
-  (`mendari/retrying.py`), whose hook ends every answer's read once it has taken longer than
-  its bound in all; a module function of httpx never is (it takes no hooks: `retrying`'s
-  `get_within` and `post_within` are its bounded forms);
+- for `client`: an `httpx.Client` built as the first argument of a call of `read_within`
+  (`mendari/retrying.py`), which holds each try of its every request, from when it is sent to
+  the last byte of its answer, to its bound in all; an `httpx.AsyncClient` never is
+  (`read_within` holds a client that reads as it is called, and the package builds none that
+  waits on an event loop), nor a module function of httpx (it builds a client of its own:
+  `retrying`'s `get_within` and `post_within` are its bounded forms);
 - for `stream`: the read is the iterable of a `for` (or `async for`) loop whose body holds an
   `if` that compares a monotonic clock's reading (a call of `monotonic`, `_monotonic` or
   `perf_counter`, by any receiver: the engine's `clock.monotonic()`, a client's own) and
@@ -175,6 +177,8 @@ class _Module:
     contextvars: frozenset[str]
     nones: frozenset[str]
     endless: frozenset[str]
+    # The calls that are the first argument of a call of `read_within` (`id`s of their nodes).
+    held: frozenset[int] = frozenset()
 
 
 def read_source(source: str, path: str, contextvars: frozenset[str] = frozenset()) -> list[Site]:
@@ -186,6 +190,7 @@ def read_source(source: str, path: str, contextvars: frozenset[str] = frozenset(
         contextvars=contextvars | _bound_to_contextvar(tree),
         nones=_set_to_none(tree),
         endless=_endless_functions(tree),
+        held=_held_within(tree),
     )
     sites: list[Site] = []
     for function, node, scope in _calls_and_strings(tree):
@@ -457,7 +462,7 @@ def _judge(
         yield "subprocess", text, timed(keywords.get("timeout"))
         return
     if canonical in _HTTP_CLIENTS:
-        yield "client", text, _reads_within(keywords.get("event_hooks"))
+        yield "client", text, canonical == "httpx.Client" and id(node) in module.held
         return
     if canonical in _HTTP_CALLS:
         yield "client", text, False
@@ -700,11 +705,12 @@ def _after_a_kill(scope: _Scope, receiver: str) -> bool:
     )
 
 
-def _reads_within(hooks: ast.expr | None) -> bool:
-    """Whether a client's `event_hooks` hold a call of `read_within`."""
-    return hooks is not None and any(
-        isinstance(call, ast.Call) and _name_of(call.func) == "read_within"
-        for call in ast.walk(hooks)
+def _held_within(tree: ast.Module) -> frozenset[int]:
+    """The calls each the first argument of a call of `read_within` (their nodes' `id`s)."""
+    return frozenset(
+        id(call.args[0])
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and _name_of(call.func) == "read_within" and call.args
     )
 
 

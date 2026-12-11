@@ -329,7 +329,12 @@ def _post(
             failpoints.hit("upstream.alert.before")
         # Its answer read within `timeout` in all, not each read (`retrying.read_within`).
         response = post_within(
-            settings.webhook, content=body, headers=headers, timeout=timeout, follow_redirects=False
+            settings.webhook,
+            content=body,
+            headers=headers,
+            timeout=timeout,
+            now=clock.monotonic,
+            follow_redirects=False,
         )
         if failpoints.ENABLED:
             failpoints.hit("upstream.alert.after")

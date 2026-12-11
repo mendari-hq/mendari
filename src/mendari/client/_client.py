@@ -71,6 +71,10 @@ EXPORT_CAPS = {"checkpoint": log_format.MAX_NOTE_BYTES, "log-keys.json": log_for
 # most, each 32 bytes in base64 (past it, no proof was read: `consistency`).
 HEAD_CAP = log_format.MAX_HEAD_LINE_BYTES + 1024
 PROOF_CAP = (log_format.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
+# Every other answer is read no further than this: the engine's largest (a decision's, its texts
+# for a person included) is far below it, so whatever answers at the engine's address cannot fill
+# the runner's memory within the timeout (`AnswerTooLarge`).
+MAX_ANSWER_BYTES = 16 * 2**20
 # How many times a step is asked again when another client of the state file kept another head
 # between its proof and the step (`Moved`).
 STEP_TRIES = 5
@@ -95,6 +99,14 @@ def _monotonic_now() -> float:
 def _wall_ms() -> int:
     """The client's wall clock in ms: a head's time is held to it (section 10.3, step 2)."""
     return int(time.time() * 1000)
+
+
+def _parsed(content: bytes) -> Any:
+    """An answer's body as JSON, or None where it is not JSON."""
+    try:
+        return json.loads(content)
+    except ValueError:
+        return None
 
 
 def _as_sent(value: Any) -> Any:
@@ -125,6 +137,11 @@ class Answer:
     # The decisions whose pending receipts keeping this one dropped past `MAX_PENDING`: their
     # later checks refuse (`dropped`), since nothing is left to check them against.
     log_dropped: tuple[str, ...] = ()
+
+
+class AnswerTooLarge(Exception):
+    """An answer larger than `MAX_ANSWER_BYTES`: no answer of the engine's is, so it is not the
+    engine's word, and nothing of it is kept."""
 
 
 class CallFailed(Exception):
@@ -187,14 +204,17 @@ class Client:
         headers = {"accept": "application/json"}
         if token:
             headers["authorization"] = f"Bearer {token}"
-        self._http = httpx.Client(
-            base_url=str(url).rstrip("/"),
-            headers=headers,
-            timeout=timeout_s,
-            follow_redirects=False,
-            transport=Retrying(transport, deadline_s=deadline_s),
-            # Every answer read within the timeout in all, not each read (`read_within`).
-            event_hooks=read_within(timeout_s, _monotonic_now),
+        # Every answer read within the timeout in all, not each read (`read_within`).
+        self._http = read_within(
+            httpx.Client(
+                base_url=str(url).rstrip("/"),
+                headers=headers,
+                timeout=timeout_s,
+                follow_redirects=False,
+                transport=Retrying(transport, deadline_s=deadline_s),
+            ),
+            timeout_s,
+            _monotonic_now,
         )
         self._audience = audience
         self.releases = Releases(self._key_set, pinned=pinned)
@@ -222,14 +242,24 @@ class Client:
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        response = self._http.request(method, path, json=json, headers=headers)
+        with self._http.stream(method, path, json=json, headers=headers) as response:
+            # Read as it comes, no further than `MAX_ANSWER_BYTES` (a host that sends without end
+            # holds no memory) nor longer than the timeout once its headers are in (the client's
+            # own bound, `read_within`, holds the try as a whole).
+            deadline = _monotonic() + self._timeout_s
+            taken = bytearray()
+            for part in response.iter_bytes():
+                taken += part
+                if len(taken) > MAX_ANSWER_BYTES:
+                    raise AnswerTooLarge(f"an answer is {MAX_ANSWER_BYTES} bytes at most")
+                if _monotonic() > deadline:
+                    raise httpx.ReadTimeout(
+                        f"the answer took longer than {self._timeout_s:g} s in all",
+                        request=response.request,
+                    )
+        content = bytes(taken)
         arrived = _monotonic()
-        body: Any = None
-        if response.content:
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
+        body = _parsed(content) if content else None
         replayed = response.headers.get(REPLAYED_HEADER) == "true"
         replay = body.get("replay") if isinstance(body, dict) else None
         unavailable = replay.get("unavailable") if isinstance(replay, dict) else None
@@ -240,7 +270,7 @@ class Client:
             replayed=replayed,
             unavailable=dict(unavailable) if isinstance(unavailable, dict) else {},
             arrived=arrived,
-            content=response.content,
+            content=content,
         )
 
     @staticmethod
@@ -585,11 +615,12 @@ class Client:
                     found.append(_capped(held.read(EXPORT_CAPS[name] + 1), name))
             return found
         base = where if where.endswith("/") else f"{where}/"
-        with httpx.Client(
-            transport=self._export_transport,
-            timeout=self._timeout_s,
-            follow_redirects=False,
-            event_hooks=read_within(self._timeout_s, _monotonic_now),
+        with read_within(
+            httpx.Client(
+                transport=self._export_transport, timeout=self._timeout_s, follow_redirects=False
+            ),
+            self._timeout_s,
+            _monotonic_now,
         ) as reader:
             read: list[bytes | None] = []
             for name in EXPORT_FILES:

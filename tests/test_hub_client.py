@@ -119,6 +119,30 @@ def test_push_then_pull_verifies_and_caches(hub: Hub, tmp_path: Path) -> None:
     assert resolve_agent("site-a/inbox").digest == agent.digest  # the cache is on the search path
 
 
+def test_a_push_is_held_to_the_timeout_and_its_archive_at_a_slow_link_s_rate(
+    tmp_path: Path,
+) -> None:
+    """Each try of a request is held to its bound in all, its upload included (`read_within`):
+    a push's is the client's timeout and its archive at `ARCHIVE_FLOOR_BYTES_PER_S`, so a large
+    archive on a slow link is still sent, never cut at the timeout alone."""
+    from mendari.retrying import READ_WITHIN
+
+    agent = copy_agent(tmp_path, "site-a/inbox")
+    key = archive.Ed25519PrivateKey.generate()
+    bounds: list[tuple[float, int]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bounds.append((request.extensions[READ_WITHIN], len(request.read())))
+        return httpx.Response(201, json={"digest": agent.digest})
+
+    with RegistryClient(
+        "https://registry.example", "ohr_token", transport=httpx.MockTransport(answer)
+    ) as registry:
+        registry.push(agent, key)
+    [(bound_s, size)] = bounds
+    assert bound_s == client.TIMEOUT + size / client.ARCHIVE_FLOOR_BYTES_PER_S
+
+
 def test_a_cached_copy_is_used_as_it_is_and_fetched_again_once_it_is_not_the_registrys(
     hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -992,15 +1016,15 @@ def test_a_registry_on_its_own_answers_a_body_that_stops_arriving_with_a_408(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A registry served on its own (`mendari registry serve`) reads a body within its bound
-    (`guard.body_within_s` of its largest body, an archive: 400 s at the defaults), as the
-    engine does: a publisher that sends part of an archive, then nothing, is answered `408`
-    once it has passed (here made 0.2 s), never waited for."""
+    (its largest body, an archive, at `guard.BODY_FLOOR_BYTES_PER_S`: 400 s), as the engine
+    does: a publisher that sends part of an archive, then nothing, is answered `408` once it has
+    passed (here made 0.2 s), never waited for, and the connection is closed after it."""
     import asyncio
 
     from mendari.hub import registry as registry_module
     from tests.conftest import run_async
 
-    monkeypatch.setattr(registry_module, "body_within_s", lambda limit: 0.2)
+    monkeypatch.setattr(registry_module, "BODY_FLOOR_BYTES_PER_S", archive.MAX_ARCHIVE_BYTES / 0.2)
     db = tmp_path / "registry.db"
     with RegistryStore(db) as store:
         store.create_namespace("site-a", "community", "")
@@ -1041,3 +1065,19 @@ def test_a_registry_on_its_own_answers_a_body_that_stops_arriving_with_a_408(
 
     run_async(run())
     assert answered[0]["status"] == 408
+    assert (b"connection", b"close") in answered[0]["headers"]
+
+
+def test_a_registry_on_its_own_reads_no_engine_setting_for_its_bodies_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry served on its own holds a body to an archive's time at the floor of a slow
+    link (100 MiB at 256 KiB/s, 400 s), whatever the engine's decision deadline says: a
+    malformed one does not stop it from starting, and a longer one does not lengthen it."""
+    from mendari.server.guard import BodyCap
+
+    for deadline in ("not a number", "1000"):
+        monkeypatch.setenv("MENDARI_DECISION_DEADLINE_S", deadline)
+        app = create_registry_app(tmp_path / f"registry-{len(deadline)}.db")
+        caps = [held for held in app.user_middleware if held.cls is BodyCap]
+        assert [held.kwargs["within_s"] for held in caps] == [400.0], deadline

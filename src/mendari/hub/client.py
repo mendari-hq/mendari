@@ -330,15 +330,18 @@ class RegistryClient:
         # (a signed record's nonce, an archive's digest), and does not replay a resend yet: it
         # refuses it, never doing it twice. A refusal after a lost answer therefore says the
         # write may already be done (`_json`).
-        self._http = httpx.Client(
-            base_url=self.url,
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-            transport=Retrying(_Watched(transport), keys=_registry_write),
-            # Every answer read within the timeout in all, not each read (an archive within
-            # its own bound, `archive`).
-            event_hooks=read_within(timeout, clock.monotonic),
+        # Every answer read within the timeout in all, not each read (an archive within its own
+        # bound, `archive`).
+        self._http = read_within(
+            httpx.Client(
+                base_url=self.url,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=False,
+                transport=Retrying(_Watched(transport), keys=_registry_write),
+            ),
+            timeout,
+            clock.monotonic,
         )
 
     def __enter__(self) -> RegistryClient:
@@ -551,10 +554,14 @@ class RegistryClient:
     def push(self, agent: Agent, key: Ed25519PrivateKey) -> dict[str, Any]:
         namespace, name = agent.id.split("/")
         data = archive.build(agent, key)
+        # Sent and answered within the client's timeout and the archive at the slow link's rate:
+        # each try is held to its bound in all, its upload included (`read_within`).
+        bound_s = self._timeout + len(data) / ARCHIVE_FLOOR_BYTES_PER_S
         response = self._http.put(
             f"/v1/agents/{namespace}/{name}/{agent.version}",
             content=data,
             headers={"content-type": "application/octet-stream"},
+            extensions={READ_WITHIN: bound_s},
         )
         return dict(self._json(response))
 

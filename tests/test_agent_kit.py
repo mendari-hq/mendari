@@ -937,6 +937,33 @@ def test_a_body_trickled_past_its_bound_is_a_408(
     assert len(received) == 4 and calls == []
 
 
+def test_each_part_of_a_body_is_waited_for_in_the_request_s_own_task(token: str) -> None:
+    """Each part of a body is waited for in the task that serves the request
+    (`asyncio.timeout`), not in a task of its own for each part (`asyncio.wait_for` on Python
+    3.11: a task's cost a part, and a part taken just as the request is cut could be lost)."""
+    app = create_app(answering)
+    body = json.dumps(body_of()).encode()
+    parts = [body[:5], body[5:]]
+    own: list[bool] = []
+    serving: list[asyncio.Task[Any] | None] = []
+    answered: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        own.append(asyncio.current_task() is serving[0])
+        return {"type": "http.request", "body": parts.pop(0), "more_body": bool(parts)}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        answered.append(dict(message))
+
+    async def serve() -> None:
+        serving.append(asyncio.current_task())
+        await app(_decide_scope(), receive, send)
+
+    asyncio.run(serve())
+    assert answered[0]["status"] == 200
+    assert own == [True, True]
+
+
 def test_a_body_that_stops_arriving_is_a_408_at_its_bound(
     token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

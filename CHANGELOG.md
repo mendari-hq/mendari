@@ -130,22 +130,33 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   minutes for a GiB). Past it, a `HubError`, or a `FhirError` with reason `timeout`.
   `tests/test_bounded_waits.py` reads every such loop in the package (`stream`) and passes it only
   where a deadline is checked as each part arrives.
-- **Every answer Mendari's own clients read whole has a bound on its whole time too**
+- **Every request Mendari's own clients send has a bound on its whole time too**
   (`retrying.read_within`, `get_within`, `post_within`): the registry's client's reads and
   writes, the runner's client (`mendari.client`), a FHIR server's answers, a registry's recalls,
   an alert's webhook, the installer's check of an identity provider and the sandbox's commands
-  each read an answer within their timeout in all (`httpx.ReadTimeout` past it, a failed try
-  where one was), and the agent kit's `authorize` within `timeout_s`.
-  `tests/test_bounded_waits.py` holds every client the package builds (`client`): one without
-  the hook, or a call of httpx's own `get` or `post`, fails it, but the providers', whose one
-  reader checks its own deadline as each part arrives, listed with why.
+  each hold a try, from when it is sent to its answer's last byte, to their timeout in all
+  (`httpx.ReadTimeout` past it, a failed try where one was): each step of the connection, each
+  read of the status line and headers among them, waits no longer than what is left, so a read
+  still waiting ends at the bound, and `Retrying` begins it again at each try. A registry
+  push, its upload included, is held to the timeout and its archive at 256 KiB/s. An alert's
+  webhook holds its bound on the engine's clock. The agent kit's `authorize` reads within `timeout_s`.
+  `tests/test_bounded_waits.py` holds every client the package builds (`client`): one not built
+  through `read_within`, an `httpx.AsyncClient`, or a call of httpx's own `get` or `post`, fails
+  it, but the providers', whose connections wait at most what is left of the attempt and whose
+  one reader checks its own deadline as each part arrives, listed with why.
+- **The runner's client reads an answer no further than 16 MiB** (`mendari.client`,
+  `MAX_ANSWER_BYTES`): past it, `AnswerTooLarge`, before the rest is held, so that whatever
+  answers at the engine's address cannot fill a runner's memory within the timeout.
 - **A request's body arrives within a bound, or is a `408`** (`server/guard.py` `BodyCap`): the
   decision deadline (`MENDARI_DECISION_DEADLINE_S`, 120 s by default), or the body limit at
   256 KiB/s where that is longer, each part waited for no longer than what is left, so a client
   that sends a byte at a time, or stops, holds no slot for work that calls a model past it
-  (`timeout` as an OperationOutcome on FHIR routes). A registry served on its own holds its
-  bodies to 400 s (100 MiB at 256 KiB/s), the agent kit to `BODY_S` (120 s, the longest an
-  engine waits for an agent's answer).
+  (`timeout` as an OperationOutcome on FHIR routes). A `408`, `413` or `422` sent with the body
+  unread carries `Connection: close`. A route that began its answer before reading its body
+  meets a late or oversized body as the client gone, not a status after its answer began. A
+  registry served on its own holds its bodies to 400 s (100 MiB at 256 KiB/s) and reads no
+  engine setting for it, the agent kit to `BODY_S` (120 s, the longest an engine waits for an
+  agent's answer).
 - **Corrected:** 0.4.2's notes below call its lower rate than the code before E3 a cost of E3 not
   yet explained. It is the cost of idempotency keys, which that code did not read: with no key
   the two serve alike (notes/plans/e3-completion.md, batch 8).

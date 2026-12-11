@@ -97,13 +97,17 @@ class GuardedHttp:
         transport: httpx.BaseTransport | None = None,
     ):
         self.allowed = allowed_servers() if allowed is None else frozenset(allowed)
-        self._client = httpx.Client(
-            timeout=TIMEOUT,
-            follow_redirects=False,
-            transport=transport,
-            # Each request carries the trace it is made in, where there is one (`traceparent`),
-            # and each answer is read within `ANSWER_S` in all (a Bulk file within its own).
-            event_hooks={"request": [_traced], **read_within(ANSWER_S, clock.monotonic)},
+        # Each request carries the trace it is made in, where there is one (`traceparent`), and
+        # each answer is read within `ANSWER_S` in all (a Bulk file within its own).
+        self._client = read_within(
+            httpx.Client(
+                timeout=TIMEOUT,
+                follow_redirects=False,
+                transport=transport,
+                event_hooks={"request": [_traced]},
+            ),
+            ANSWER_S,
+            clock.monotonic,
         )
 
     def __enter__(self) -> GuardedHttp:

@@ -701,7 +701,7 @@ from mendari.retrying import read_within
 _Made = httpx.Client
 
 
-def unbounded(transport):
+def unbounded(transport, hooks):
     httpx.Client(timeout=5)
     h.AsyncClient(timeout=5, transport=transport)
     Client(event_hooks={"response": [print]})
@@ -709,23 +709,27 @@ def unbounded(transport):
     httpx.get("https://example.org", timeout=5)
     post("https://example.org", timeout=5)
     httpx.stream("GET", "https://example.org")
+    read_within(h.AsyncClient(timeout=5), 5)
+    httpx.Client(timeout=5, event_hooks=hooks(read_within))
+    read_within(hooks, httpx.Client(timeout=5))
 
 
 def bounded(transport, hooks):
-    httpx.Client(timeout=5, event_hooks=read_within(5))
-    Client(event_hooks={"request": [print], **read_within(5, hooks)})
-    _Made(transport=transport, event_hooks=read_within(60))
+    read_within(httpx.Client(timeout=5), 5)
+    read_within(Client(event_hooks={"request": [print]}), 5, hooks)
+    read_within(_Made(transport=transport), 60)
 """
 
 
-def test_a_client_reads_its_answers_within_a_bound_only_with_read_within_s_hook() -> None:
+def test_a_client_reads_its_answers_within_a_bound_only_built_through_read_within() -> None:
     """httpx's timeout bounds each read of an answer, never the whole: a client the package
-    builds passes only with `read_within`'s hook, by any name it is built under (an alias, an
-    import of the class, a name bound to it); httpx's module functions, which take no hooks,
-    never pass."""
+    builds passes only as the first argument of `read_within`, by any name it is built under (an
+    alias, an import of the class, a name bound to it); an `httpx.AsyncClient` never does, nor
+    a client merely near a call of `read_within`, nor httpx's module functions, which build a
+    client of their own."""
     sites = [site for site in read_source(CLIENTS, "clients.py") if site.kind == "client"]
     loose = [site.function for site in sites if not site.bounded]
-    assert loose == ["unbounded"] * 7
+    assert loose == ["unbounded"] * 10
     held = [site for site in sites if site.function == "bounded"]
     assert len(held) == 3 and all(site.bounded for site in held), held
 
@@ -748,7 +752,7 @@ def test_each_client_without_its_hook_is_found(path: str, function: str) -> None
     loose = (
         source.replace("post_within(", "httpx.post(").replace("get_within(", "httpx.get(")
         if function in ("_post", "reachable")
-        else source.replace("read_within(", "dict(")
+        else source.replace("read_within(", "list(")
     )
     assert loose != source
     judged = {

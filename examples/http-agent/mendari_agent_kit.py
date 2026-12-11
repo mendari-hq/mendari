@@ -553,7 +553,8 @@ async def _bounded_body(request: Request) -> bytes | None:
         if left <= 0:
             raise TimeoutError
         try:
-            chunk = await asyncio.wait_for(anext(parts), timeout=left)
+            async with asyncio.timeout(left):  # in this task: no task of its own for each part
+                chunk = await anext(parts)
         except StopAsyncIteration:
             return bytes(body)
         body += chunk

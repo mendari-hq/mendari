@@ -518,12 +518,14 @@ def test_a_webhook_answer_trickled_a_byte_at_a_time_ends_at_the_post_s_timeout(
     """httpx's timeout bounds each read: a webhook that answers a byte a little inside it is cut
     off once its answer has taken longer than the post's timeout in all, a failed try
     (`ReadTimeout`), never a delivery held for as long as the webhook likes. On a clock moved by
-    hand, a byte every second against a timeout of 5 s: it ends at the 6th of 20."""
-    from mendari import retrying
+    hand, the engine's (`clock.override`, as the simulator's), a byte every second against a
+    timeout of 5 s: it ends at the 6th of 20."""
+    from datetime import UTC, datetime
+
+    from mendari.core import clock
 
     now = [0.0]
     sent: list[int] = []
-    monkeypatch.setattr(retrying, "_now", lambda: now[0])
 
     def trickle() -> Iterator[bytes]:
         for _ in range(20):
@@ -535,6 +537,7 @@ def test_a_webhook_answer_trickled_a_byte_at_a_time_ends_at_the_post_s_timeout(
         return httpx.Response(200, content=trickle())
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", slow)
-    answer = alerts_module._post(AlertSettings(HOOK), "d-1", "decision", b"{}", 5.0)
+    with clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0]):
+        answer = alerts_module._post(AlertSettings(HOOK), "d-1", "decision", b"{}", 5.0)
     assert answer == (None, "ReadTimeout")
     assert len(sent) == 6
