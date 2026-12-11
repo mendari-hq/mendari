@@ -10,7 +10,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ import uvicorn
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
 from mendari.cli import main
+from mendari.core import clock
 from mendari.core.agent import Agent, PatternsRefused, load_agent
 from mendari.core.decision import Decision
 from mendari.core.origin import ORIGIN_FORMAT, pulled_record
@@ -859,6 +860,32 @@ def test_an_archive_larger_than_any_archive_is_refused_as_it_arrives(
 
     with RegistryClient("https://registry.example", transport=httpx.MockTransport(small)) as hub:
         assert hub.archive("site-a", "inbox", "1.0.0") == b"x" * 1024
+
+
+def test_an_archive_trickled_a_byte_at_a_time_is_cut_off_at_its_total_bound() -> None:
+    """httpx's timeout bounds each read, not the answer: a registry that sends a byte a little
+    inside it, without end, is stopped once the archive's whole read has taken longer than its
+    bound, the client's timeout (60 s) and the time the largest archive (100 MiB) takes at the
+    floor rate (256 KiB/s): 460 s. On a clock moved by hand, each byte 30 s after the last."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def trickle() -> Iterator[bytes]:
+        for _ in range(100):  # 3,000 s in all
+            now[0] += 30.0
+            sent.append(1)
+            yield b"\0"
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    with (
+        clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0]),
+        RegistryClient("https://registry.example", transport=httpx.MockTransport(slow)) as hub,
+        pytest.raises(HubError, match="took longer than 460 s"),
+    ):
+        hub.archive("site-a", "inbox", "1.0.0")
+    assert len(sent) == 16  # the first byte past 460 s (480 s), and no further
 
 
 @pytest.mark.parametrize(

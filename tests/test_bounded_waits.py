@@ -2,8 +2,9 @@
 """No wait without a limit (ADR-0029; docs/engineering-standard.md, statement 5;
 notes/plans/e3-completion.md, batch 8): every wait the package's source makes (a pool's
 connection, a queue's get, an event's or a condition's wait, a lock's acquire, a thread's join,
-a future's result, an advisory lock, a sleep outside `core/clock.py`, a subprocess's wait) is
-bounded by its form, as `tests/support/waits.py` reads it, or listed here with why.
+a future's result, an advisory lock, a sleep outside `core/clock.py`, a subprocess's wait, an
+answer read as it comes) is bounded by its form, as `tests/support/waits.py` reads it, or listed
+here with why.
 
 A site is named by its file, function, kind and call's text, never by its line: one that moves
 keeps its record, one whose call changes is found again. A listed site no longer found fails, so
@@ -149,7 +150,7 @@ def test_every_wait_in_the_package_is_bounded_or_listed_with_why() -> None:
     assert all(reason.strip() for _, reason in LISTED.values())
     # The walk finds what it should: the pool's connection, an advisory lock, the timer's waits.
     kinds = {site.kind for site in sites}
-    assert {"connection", "advisory lock", "wait", "acquire", "sleep"} <= kinds
+    assert {"connection", "advisory lock", "wait", "acquire", "sleep", "stream"} <= kinds
     assert not [site for site in sites if site.kind == "sleep" and site.path == CLOCK]
 
 
@@ -514,3 +515,145 @@ def test_the_forms_the_review_found_are_judged_by_what_they_wait_for() -> None:
     )
     held = [site for site in sites if site.function == "bounded"]
     assert len(held) == 10 and all(site.bounded for site in held), held
+
+
+STREAMS = """
+import time
+
+from mendari.core import clock
+
+
+def no_deadline(response):
+    for chunk in response.iter_bytes():
+        pass
+
+
+def a_check_that_does_not_raise(response, deadline):
+    for chunk in response.iter_raw():
+        if clock.monotonic() > deadline:
+            break
+
+
+def a_check_before_the_loop(response, deadline):
+    if clock.monotonic() > deadline:
+        raise TimeoutError
+    for line in response.iter_lines():
+        pass
+
+
+def a_check_of_something_else(response, cap):
+    taken = 0
+    for chunk in response.iter_bytes():
+        taken += len(chunk)
+        if taken > cap:
+            raise ValueError
+
+
+def joined(response):
+    return b"".join(response.iter_bytes())
+
+
+async def awaited(response):
+    async for chunk in response.aiter_bytes():
+        pass
+
+
+def bounded(response, deadline, stop):
+    for chunk in response.iter_bytes():
+        if clock.monotonic() > deadline:
+            raise TimeoutError
+    for text in response.iter_text():
+        if (stop is not None and stop()) or time.monotonic() > deadline:
+            raise TimeoutError("late")
+    for chunk in response.iter_raw():
+        if len(chunk) > 5:
+            raise ValueError
+        elif _monotonic() - deadline > 0:
+            raise TimeoutError
+
+
+async def bounded_async(response, deadline):
+    async for chunk in response.aiter_bytes():
+        if clock.monotonic() > deadline:
+            raise TimeoutError
+"""
+
+
+def test_an_answer_read_as_it_comes_is_bounded_only_by_a_deadline_checked_in_its_loop() -> None:
+    """httpx's timeout bounds each read, never the whole answer (a host that sends a byte a
+    little inside it holds the reader as long as it likes): a stream's read passes only as a
+    loop whose body compares a monotonic clock and raises. A loop with no such check, a check
+    that does not raise, one before the loop, one of the size alone, and a read joined whole
+    are each found unbounded; the bounded forms beside them are not."""
+    sites = [site for site in read_source(STREAMS, "streams.py") if site.kind == "stream"]
+    loose = sorted(site.function for site in sites if not site.bounded)
+    assert loose == sorted(
+        [
+            "no_deadline",
+            "a_check_that_does_not_raise",
+            "a_check_before_the_loop",
+            "a_check_of_something_else",
+            "joined",
+            "awaited",
+        ]
+    )
+    held = [site for site in sites if site.function in ("bounded", "bounded_async")]
+    assert len(held) == 4 and all(site.bounded for site in held), held
+
+
+# The deadline check of each answer the package reads as it comes, as its source writes it, and
+# what it was before (the E5 re-check's three readers): with that, the reader is found unbounded.
+# `_send`'s was a decision's `stop` alone, which a read given none does not have.
+DEADLINES = {
+    "hub/client.py": [
+        (
+            "                if clock.monotonic() > deadline:\n"
+            "                    raise HubError(f\"the registry's archive took longer than "
+            '{bound_s:g} s")\n',
+            "",
+            "RegistryClient.archive",
+        )
+    ],
+    "standards/fhir_client.py": [
+        (
+            "                    if clock.monotonic() > deadline:\n"
+            "                        raise _late()\n",
+            "",
+            "GuardedHttp.raw",
+        ),
+        (
+            "                        if clock.monotonic() > deadline:\n"
+            "                            raise FhirError(\n"
+            '                                f"the download took longer than {bound_s:g} s", '
+            'reason="timeout"\n'
+            "                            )\n",
+            "",
+            "GuardedHttp.download",
+        ),
+        (
+            "                    if (stop is not None and stop()) or "
+            "clock.monotonic() > deadline:\n"
+            "                        raise _late()\n",
+            "                    if stop is not None and stop():\n"
+            "                        raise _late()\n",
+            "GuardedHttp._send",
+        ),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "check", "before", "function"),
+    [(path, *entry) for path, entries in DEADLINES.items() for entry in entries],
+)
+def test_each_answer_read_as_it_comes_is_held_by_its_deadline(
+    path: str, check: str, before: str, function: str
+) -> None:
+    source = (PACKAGE / path).read_text(encoding="utf-8")
+    assert source.count(check) == 1
+    streams = {
+        site.function: site.bounded for site in read_source(source, path) if site.kind == "stream"
+    }
+    assert streams[function]
+    without = read_source(source.replace(check, before), path)
+    assert [site.bounded for site in without if site.function == function] == [False]

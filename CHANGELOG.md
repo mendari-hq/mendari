@@ -121,6 +121,15 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   a character at a time in Python, on every statement sent to Postgres: at twice the capacity,
   every decision with an `Idempotency-Key`, one server serves 6% more (111 decisions a second
   for 104, three runs each, 2026-12-09). What is sent is the same.
+- **An answer read as it comes has a bound on its whole time** (ADR-0029): httpx's timeout bounds
+  each read, so a host that sent a byte a little inside it held the caller for as long as it
+  liked. A registry's archive (`RegistryClient.archive`, its refusal's body too) is now read
+  within the client's timeout and 100 MiB at 256 KiB/s (460 s at the defaults); a FHIR answer
+  (`GuardedHttp`'s JSON reads, given a decision's clocks or not, and `raw`, Bulk's kick-off and
+  polls) within 60 s; a Bulk NDJSON file within 60 s and its `max_bytes` at 256 KiB/s (about 69
+  minutes for a GiB). Past it, a `HubError`, or a `FhirError` with reason `timeout`.
+  `tests/test_bounded_waits.py` reads every such loop in the package (`stream`) and passes it only
+  where a deadline is checked as each part arrives.
 - **Corrected:** 0.4.2's notes below call its lower rate than the code before E3 a cost of E3 not
   yet explained. It is the cost of idempotency keys, which that code did not read: with no key
   the two serve alike (notes/plans/e3-completion.md, batch 8).

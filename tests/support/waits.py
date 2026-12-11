@@ -30,7 +30,11 @@ import futures`), are read from its imports (`_aliases`), never assumed: `t.slee
 `f.result(5)`) is a queue's, a thread's or a future's (a dict's `get` and a string's `join`
 take no constant of that kind);
 - `advisory lock`: a statement's text that takes a Postgres advisory lock and waits for it
-  (`pg_advisory_lock(`, `pg_advisory_xact_lock(`; a `pg_try_` one never waits).
+  (`pg_advisory_lock(`, `pg_advisory_xact_lock(`; a `pg_try_` one never waits);
+- `stream`: an answer read as it comes (`iter_bytes()`, `iter_raw()`, `iter_text()`,
+  `iter_lines()` and their `aiter_` forms, httpx's): a client's timeout bounds each read, never
+  the whole, so a host that sends a byte a little inside it holds the reader for as long as it
+  likes.
 
 **What bounds one, structurally** (`bounded`):
 
@@ -53,6 +57,11 @@ take no constant of that kind);
   `child.wait()`);
 - a **wait after a kill**: the statement before the wait kills or terminates the object waited
   on (a killed process is reaped at once);
+- for `stream`: the read is the iterable of a `for` (or `async for`) loop whose body holds an
+  `if` that compares a monotonic clock's reading (a call of `monotonic`, `_monotonic` or
+  `perf_counter`, by any receiver: the engine's `clock.monotonic()`, a client's own) and
+  raises: the whole answer is held to a deadline, checked as each part arrives. A read that is
+  not a loop's (`b"".join(response.iter_bytes())`) is never bounded by its form;
 - for `advisory lock`: the function that builds the statement also builds the transaction's
   bounds (a call of `limits(...)` or `begin(...)`, `core/db.py`'s `Bounds`, whose
   `lock_timeout` the test checks is sent), so the lock is waited for the lock's bound at most;
@@ -81,6 +90,7 @@ KINDS = (
     "subprocess",
     "sleep",
     "advisory lock",
+    "stream",
 )
 # The one file a sleep may be in: the clock the simulator replaces.
 CLOCK = "core/clock.py"
@@ -97,6 +107,13 @@ _SUBPROCESS = frozenset(
     f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output")
 )
 _FUTURES_WAITS = frozenset({"concurrent.futures.wait", "asyncio.wait"})
+# An answer read as it comes (httpx's), and the calls that read a monotonic clock.
+_STREAM_READS = frozenset(
+    prefix + name
+    for prefix in ("", "a")
+    for name in ("iter_bytes", "iter_raw", "iter_text", "iter_lines")
+)
+_MONOTONIC_READS = frozenset({"monotonic", "_monotonic", "perf_counter"})
 
 
 @dataclass(frozen=True, order=True)
@@ -460,6 +477,8 @@ def _judge(
         yield name, text, timed(given)
     elif name == "communicate":
         yield "subprocess", text, timed(keywords.get("timeout"))
+    elif name in _STREAM_READS:
+        yield "stream", text, _read_to_a_deadline(scope, node)
 
 
 def _a_context_variable(receiver: str, contextvars: frozenset[str]) -> bool:
@@ -656,6 +675,40 @@ def _after_a_kill(scope: _Scope, receiver: str) -> bool:
         and isinstance(before.value.func, ast.Attribute)
         and before.value.func.attr in _KILLS
         and ast.unparse(before.value.func.value) == receiver
+    )
+
+
+def _read_to_a_deadline(scope: _Scope, read: ast.Call) -> bool:
+    """Whether a stream's read is the iterable of a loop whose body holds an `if` that compares
+    a monotonic clock's reading and raises."""
+    if scope.function is None:
+        return False
+    loops = [
+        inner
+        for inner in ast.walk(scope.function)
+        if isinstance(inner, ast.For | ast.AsyncFor) and inner.iter is read
+    ]
+    return any(
+        isinstance(inner, ast.If)
+        and _compares_a_clock(inner.test)
+        and any(
+            isinstance(statement, ast.Raise) for body in inner.body for statement in ast.walk(body)
+        )
+        for loop in loops
+        for statement in loop.body
+        for inner in ast.walk(statement)
+    )
+
+
+def _compares_a_clock(test: ast.expr) -> bool:
+    """Whether a test holds a comparison one of whose sides calls a monotonic clock."""
+    return any(
+        isinstance(compare, ast.Compare)
+        and any(
+            isinstance(call, ast.Call) and _name_of(call.func) in _MONOTONIC_READS
+            for call in ast.walk(compare)
+        )
+        for compare in ast.walk(test)
     )
 
 
