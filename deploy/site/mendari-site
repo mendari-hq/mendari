@@ -577,14 +577,30 @@ upgrade_to() {
     # The settings a release after this deployment's install brought (the log's key and name,
     # ADR-0039), made before the new version reads the settings or migrates, so that the log it
     # opens is named by .env; nothing else in .env changes, and the version running ignores them.
+    # Where this version opens the log (no database yet, or one from before the log), its name
+    # is drawn anew: a name .env kept may have named a log of this site before (an upgrade
+    # rolled back across that migration by a restore), and no log is opened under such a name.
+    fresh=
+    if ! has_database; then
+        fresh=--fresh-origin
+    fi
+    case $asked in
+    *"the log: opened by this version"*) fresh=--fresh-origin ;;
+    esac
     upgrade_step "The settings this version adds, made where .env lacks them"
-    added=$(in_image "$image" added --dir /site </dev/null) ||
+    # shellcheck disable=SC2086  # $fresh is one option, or nothing
+    added=$(in_image "$image" added --dir /site $fresh </dev/null) ||
         die "the settings the new version adds could not be written to .env (the line above says why). Nothing was changed, and the version running is still $current."
     say "$added"
+    # From here .env may hold what `added` wrote: the version running ignores those lines.
+    case $added in
+    "nothing to add"*) unchanged="Nothing was changed" ;;
+    *) unchanged="Nothing was changed but the settings this version adds, written to .env above (the version running ignores them)" ;;
+    esac
 
     upgrade_step "The settings, read by the new version"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
-        die "the new version does not start on these settings (the line above says why). Nothing was changed, and the version running is still $current."
+        die "the new version does not start on these settings (the line above says why). $unchanged, and the version running is still $current."
 
     if [ -n "$due" ]; then
         upgrade_across
@@ -599,7 +615,7 @@ upgrade_in_place() {
     if has_database; then
         upgrade_step "A backup, before anything changes"
         back_up ||
-            die "the backup failed (the lines above say why). Nothing was changed, and the version running is still $current."
+            die "the backup failed (the lines above say why). $unchanged, and the version running is still $current."
     else
         upgrade_step "No database yet: nothing to back up"
     fi
@@ -607,7 +623,7 @@ upgrade_in_place() {
 
     upgrade_step "Recording the new version (the one before is kept for a rollback)"
     in_image "$image" image --dir /site --image "$image" </dev/null ||
-        die "the new version could not be recorded in .env. Nothing was changed, and the version running is still $current."
+        die "the new version could not be recorded in .env. $unchanged, and the version running is still $current."
 
     upgrade_step "Starting the new version in place of $current"
     up_and_wait ||
@@ -855,6 +871,18 @@ kept_export() {
     printf '%s' "MENDARI_IMAGE=$reader docker compose run --rm --no-deps -T engine sh -c 'mendari audit export ${1:+$1 }--since $since --db \"postgresql://mendari:\$POSTGRES_PASSWORD@postgres:5432/$before\"'"
 }
 
+# .env without its MENDARI_LOG_ORIGIN line, every other line as it was and the file its owner's
+# only: what a restore does where the restored database holds no log (cmd_restore).
+forget_log_origin() {
+    grep -q '^MENDARI_LOG_ORIGIN=' "$settings" || return 0
+    kept=$(mktemp "$here/.env.XXXXXX") || return 1
+    if ! chmod 600 "$kept" || ! { grep -v '^MENDARI_LOG_ORIGIN=' "$settings" >"$kept" || [ $? -eq 1 ]; }; then
+        rm -f "$kept"
+        return 1
+    fi
+    mv "$kept" "$settings"
+}
+
 cmd_restore() {
     sure=
     file=
@@ -941,6 +969,12 @@ cmd_restore() {
         if [ -z "$origin" ] || ! in_image "$(setting MENDARI_IMAGE)" log-origin --dir /site --origin "$origin" </dev/null >/dev/null; then
             die "the new log's name could not be recorded in .env: set MENDARI_LOG_ORIGIN there to the name printed above before starting Mendari"
         fi
+    else
+        # The restored database holds no log, and the version serving it opens none. The name
+        # .env holds named the log an upgrade opened since that backup: never to be opened
+        # again, so it is taken out of .env, and the upgrade that opens the log draws a new one.
+        forget_log_origin ||
+            die "the log's name could not be taken out of .env: remove the line MENDARI_LOG_ORIGIN=... there before the next upgrade"
     fi
     in_engine 'mendari automation hold --all-orgs --reason "restored from a backup" --db "$DATABASE_URL"' ||
         die "automation could not be held on the restored database (the lines above say why)"

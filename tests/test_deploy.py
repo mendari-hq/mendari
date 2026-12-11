@@ -1331,7 +1331,7 @@ state = json.loads(STATE.read_text())
 SITE = Path(state["site"])
 SERVICES = ["engine", "jobs", "postgres", "proxy"]
 REOPENED = "restored.example/mendari/log/0badc0de"  # the name a restore's reopening draws
-ADDED = "site.example/mendari/log/5eed1e55"  # the log's name an upgrade adds
+DRAWN = "site.example/mendari/log/{:08x}"  # the log's names an upgrade adds, one drawn a time
 
 
 def settings():
@@ -1413,12 +1413,19 @@ elif ARGS[0] == "run":
         done(out=f"image: {new}\n")
     if installer[0] == "added":  # what a release after the install brought (the log's)
         values = settings()
-        if values.get("MENDARI_LOG_KEY"):
+        fresh = "--fresh-origin" in installer  # the migration opens the log: a name anew
+        said = ""
+        if not values.get("MENDARI_LOG_KEY"):
+            values["MENDARI_LOG_KEY"] = "a-new-key"
+            said += "added MENDARI_LOG_KEY (the log's key): generated\n"
+        if fresh or not values.get("MENDARI_LOG_ORIGIN"):
+            state["drawn"] = state.get("drawn", 0) + 1
+            values["MENDARI_LOG_ORIGIN"] = DRAWN.format(state["drawn"])
+            said += f"added MENDARI_LOG_ORIGIN (the log's name): {values['MENDARI_LOG_ORIGIN']}\n"
+        if not said:
             done(out="nothing to add: the settings hold every one this version reads\n")
-        values["MENDARI_LOG_KEY"], values["MENDARI_LOG_ORIGIN"] = "a-new-key", ADDED
         (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
-        done(out=f"added MENDARI_LOG_KEY (the log's key): generated\n"
-                 f"added MENDARI_LOG_ORIGIN (the log's name): {ADDED}\n")
+        done(out=said)
     if installer[0] == "log-origin":
         values = settings()
         values["MENDARI_LOG_ORIGIN"] = installer[installer.index("--origin") + 1]
@@ -1438,6 +1445,9 @@ MIGRATED = (
 UP_TO_DATE = "mendari-engine: /3, up to date\nmendari-registry: not in this database\n"
 # The backup the upgrade from OLD to NEW made before it migrated, and noted for a rollback.
 KEPT = "mendari-20261127T030000Z.dump"
+# What the new release's check says of a database from before the log: its migration opens it.
+DUE_OPENS = DUE + install.LOG_OPENS + "\n"
+BACKUP_CALL = "jobs.sh backup"  # the backup an upgrade makes, as the stand-in sees its call
 
 
 class Site(Script):
@@ -1721,6 +1731,92 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
     told = ran.stdout[ran.stdout.index(f"Upgraded to {NEW}") :]
     assert f"backups/{made}" in told and "copy it off this machine" in told
     assert f"{OLD} cannot open it" in told
+
+
+def site_state(site: Site, **changes: Any) -> None:
+    """The stand-in `docker`'s answers changed, as the database a step left would answer."""
+    state = json.loads(site.state.read_text())
+    site.state.write_text(json.dumps({**state, **changes}))
+
+
+@posix
+def test_the_upgrade_reads_the_words_the_check_says_where_a_log_is_opened() -> None:
+    """The script matches the check's line by its words (`install.LOG_OPENS`), so a change to
+    one is a change to the other."""
+    matched = "the log: opened by this version"
+    assert install.LOG_OPENS.startswith(matched)
+    assert f'*"{matched}"*) fresh=--fresh-origin' in (SITE / "mendari-site").read_text()
+
+
+@posix
+@pytest.mark.parametrize("opens", [True, False])
+def test_an_upgrade_whose_migration_opens_the_log_draws_its_name_anew(
+    tmp_path: Path, opens: bool
+) -> None:
+    """A name .env holds may have named a log of this site before: an upgrade whose check says
+    the migration opens the log draws the name anew before it (`added --fresh-origin`); one
+    whose migration opens none keeps the name, which names the log the database holds."""
+    site = upgrading(tmp_path, check_says=DUE_OPENS if opens else DUE, migrate_says=MIGRATED)
+    held = "site.example/mendari/log/0ld0ld00"
+    (site.site / ".env").write_text(
+        (site.site / ".env").read_text() + f"MENDARI_LOG_KEY=k\nMENDARI_LOG_ORIGIN={held}\n"
+    )
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    (added,) = [line for line in site.lines() if "mendari.install added" in line]
+    assert added.endswith("--fresh-origin") is opens
+    assert (site.settings()["MENDARI_LOG_ORIGIN"] == held) is not opens
+
+
+@posix
+@pytest.mark.parametrize("failing", ["mendari.install check", BACKUP_CALL, "install image"])
+def test_an_upgrade_that_stops_after_adding_settings_says_what_it_added(
+    tmp_path: Path, failing: str
+) -> None:
+    """Once `added` wrote the log's key and name to .env, an upgrade that stops after it no
+    longer says that nothing was changed: it says .env gained them, which the version running
+    ignores."""
+    site = upgrading(tmp_path, rules=[{"when": failing, "status": 1, "image": NEW}])
+    if failing == BACKUP_CALL:
+        site_state(site, rules=[{"when": failing, "status": 1}])
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 1
+    assert site.settings()["MENDARI_LOG_ORIGIN"]
+    assert "Nothing was changed, and" not in ran.stderr, ran.stderr
+    assert "Nothing was changed but the settings this version adds" in ran.stderr, ran.stderr
+
+
+@posix
+def test_no_log_is_opened_again_under_a_name_a_rolled_back_upgrade_opened_one_under(
+    tmp_path: Path,
+) -> None:
+    """Upgrade across the log's migration (its log named A), roll back with a restore of the
+    backup made before it (the version before opens no log, and the restored database holds
+    none: .env forgets A), then upgrade again: the second log is named otherwise than A, so the
+    key never signs two logs of one name."""
+    site = upgrading(
+        tmp_path,
+        check_says=DUE_OPENS,
+        migrate_says=MIGRATED,
+        rules=[{"when": "log reopen --help", "image": OLD, "status": 1}],
+    )
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    first_name = site.settings()["MENDARI_LOG_ORIGIN"]
+    (made,) = site.made()
+    site_state(site, refused_by=[OLD])  # migrated: the version before cannot open it
+    back = site.run("rollback", "--restore", f"backups/{made}", "--yes")
+    assert back.returncode == 0, back.stdout[-2000:] + back.stderr[-2000:]
+    restored = site.settings()
+    assert restored["MENDARI_IMAGE"] == OLD and "MENDARI_LOG_ORIGIN" not in restored
+    assert restored["MENDARI_LOG_KEY"]  # the key stays: the version before ignores it
+    assert stat.S_IMODE((site.site / ".env").stat().st_mode) == 0o600
+    assert not list(site.site.glob(".env.*"))
+    site_state(site, refused_by=[])  # the restored database is the version before's again
+    again = site.run("upgrade", "--image", NEW)
+    assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
+    second_name = site.settings()["MENDARI_LOG_ORIGIN"]
+    assert second_name and second_name != first_name
 
 
 @posix

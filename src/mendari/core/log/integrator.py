@@ -232,10 +232,12 @@ class Integrator:
     `key` and `next_key` are Ed25519 seeds (`settings.log_settings`): without one the tree is built
     and nothing is signed. `origin` is the log's name held outside the database
     (`MENDARI_LOG_ORIGIN`): with a key, a turn writes nothing to a log of another name, or where
-    it is None, and says `log.untrusted` (`NAMED_OTHERWISE`); whoever writes the database alone
-    cannot so open a log of a name of their choosing and have this key sign their history in it
-    (ADR-0039, point 12). `AS_READ`: the name this process first read. `exported` reads the newest
-    head published outside the database, None where none was: asked on the first turn and once a
+    it is None (which the settings never give beside a key, `settings.log_settings`: a caller
+    that builds one without them), and says `log.untrusted` (`NAMED_OTHERWISE`); whoever writes
+    the database alone cannot so have this key sign a log under a name of their choosing
+    (ADR-0039, point 12; a log wiped under the name in force is the rollback window of point 4).
+    `AS_READ`: the name this process first read. `exported` reads the newest head published
+    outside the database, None where none was: asked on the first turn and once a
     minute. What it raises ends the turn, which signed nothing, and the next turn asks again; so
     does `WriterFenced` (or `NotMigrated`) where the store's mark is not this release's."""
 

@@ -848,13 +848,31 @@ See the section of that name below.
     - **The log's name is held outside the database too.** An engine with a key signs only the
       log its `MENDARI_LOG_ORIGIN` names: where the database names another, or the setting is
       unset, a turn writes nothing and says `log.untrusted`, and decisions go on. Otherwise
-      whoever writes the database alone could open a log of their chosen name over a history of
-      their choosing and have the key sign it once the engines restarted. The narrowest reading:
-      the setting is required beside a key, and its absence stops signing, not the server. The
-      installer writes it with the key (`mendari-site upgrade` adds both where an older `.env`
-      lacks them, before the new version migrates), the reopening prints the line to set, and
-      a site's restore records it in `.env`. The hosted deployment must set it beside
-      `MENDARI_LOG_KEY` to the name its database holds.
+      whoever writes the database alone could rename its log (by `reopen`, or by hand) and have
+      the key sign it under a name of their choosing once the engines restarted. What it does
+      not close: a database-only writer who keeps the name and wipes the log back to an earlier
+      size still gets a fresh engine to sign a new history under the honest name; that is the
+      rollback window point 4 states ("What it leaves"), closed only by a head held outside
+      the database. The installer writes the name with the key (`mendari-site upgrade` adds
+      both where an older `.env` lacks them, before the new version migrates), the reopening
+      prints the line to set, and a site's restore records it in `.env`.
+    - **As built, after phase 2b's re-check (2026-12-11): a key without a name stops the
+      server.** The reviews' reading (the setting's absence stops signing, not the server) left
+      a deployment with the key and no name signing nothing while its health said `signing`
+      and the System view `ok`. `settings.log_settings` now refuses `MENDARI_LOG_KEY` without
+      `MENDARI_LOG_ORIGIN`, saying to set the name before the upgrade that opens the log (its
+      migration names the log from it), or, for a log already open, to the name its database
+      holds. The integrator's own refusal of a log named otherwise stays, for a caller that
+      builds one without the settings. The hosted deployment sets both before the release that
+      opens its log.
+    - **No log is opened twice under one name** (the same re-check). A name `.env` keeps
+      outlives a rollback across the log's migration (a restore under the version before, which
+      opens no log), and the next upgrade would open a second log under that name and key: two
+      histories one key signs. So `mendari migrate --check` (`python -m mendari.install`) says
+      when this version opens the log (no engine store yet, or one before `/5`), the site's
+      upgrade then draws the name anew before the migration (`added --fresh-origin`), and a
+      restore that leaves a database with no log takes the name out of `.env`, so that a newer
+      engine refuses to start on it until an upgrade names a new log.
     - **Refused beside a running engine.** The command is refused while `log.alive` is within
       180 s (`ALIVE_S`), unless `--engines-stopped` says every engine is stopped (a restore
       stops them first, and so says it).

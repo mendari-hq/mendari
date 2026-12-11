@@ -130,6 +130,7 @@ from mendari.core.audit._schema import (
     KEYS_CHAIN,
     KNOWN,
     LOG_ALIVE,
+    LOG_OPENED_AT,
     LOG_ORIGIN,
     LOG_ROOT,
     MACHINE_ROLES,

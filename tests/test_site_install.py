@@ -396,6 +396,49 @@ def test_an_upgrade_adds_the_log_s_key_and_name_with_nothing_else_changed(
     assert path.read_bytes() == written
 
 
+def test_an_upgrade_whose_migration_opens_the_log_draws_its_name_anew(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A name .env holds may have named a log of this site before (an upgrade rolled back across
+    its migration by a restore): where the migration is about to open the log, `mendari-site
+    upgrade` runs `added --fresh-origin`, which draws a new name over it, nothing else changed,
+    so that no log is opened under a name a previous log of the site used."""
+    run(tmp_path)
+    before = install.parse(settings_file(tmp_path))
+    capsys.readouterr()
+    assert install.main(["added", "--dir", str(tmp_path), "--fresh-origin"]) == 0
+    said = capsys.readouterr().out
+    now = install.parse(settings_file(tmp_path))
+    assert now["MENDARI_LOG_ORIGIN"] != before["MENDARI_LOG_ORIGIN"]
+    assert re.fullmatch(
+        r"log\.mendari\.stmarys\.example/mendari/log/[0-9a-f]{8}", now["MENDARI_LOG_ORIGIN"]
+    )
+    assert now == {**before, "MENDARI_LOG_ORIGIN": now["MENDARI_LOG_ORIGIN"]}
+    assert f"MENDARI_LOG_ORIGIN (the log's name, drawn anew): {now['MENDARI_LOG_ORIGIN']}" in said
+    assert now["MENDARI_LOG_KEY"] not in said
+    assert stat.S_IMODE((tmp_path / install.SETTINGS).stat().st_mode) == 0o600
+
+
+def test_migrate_check_says_when_the_migration_opens_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the upgrade reads to know a log is about to be opened: a database without the
+    engine's store, or one before `mendari-engine/5`, is told so; one whose log is open is not."""
+    from tests.support.released import downgrade
+
+    target = tmp_path / "mendari.db"
+    monkeypatch.setenv("DATABASE_URL", str(target))
+    install.migrate(check=True)
+    assert install.LOG_OPENS in capsys.readouterr().out  # no database yet
+    AuditStore(str(target)).close()
+    install.migrate(check=True)
+    assert install.LOG_OPENS not in capsys.readouterr().out
+    downgrade(str(target), "engine", to=4)
+    install.migrate(check=True)
+    said = capsys.readouterr().out
+    assert "would be migrated to /5" in said and install.LOG_OPENS in said
+
+
 def test_a_restore_records_the_new_log_s_name_and_only_a_log_s_name(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

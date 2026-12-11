@@ -87,6 +87,18 @@ The order, wherever Mendari runs:
    migration with the settings the server has. The digits keep two databases migrated alike (a
    staging made from a backup of production, and production) from naming their logs alike.
 
+   **With a key, set the name before this migration.** An engine with `MENDARI_LOG_KEY` signs
+   only the log `MENDARI_LOG_ORIGIN` names, and refuses to start with the key and without the
+   name. So a deployment that signs its log sets `MENDARI_LOG_ORIGIN` beside the key, on every
+   instance and for the process that migrates, before it runs this migration, which then names
+   the log from it. A name drawn by default and never written down would have to be read back
+   from the database (`SELECT value FROM settings WHERE name = 'log.origin'`). Use a name no
+   earlier log of the deployment had: a database restored to before this migration and migrated
+   again opens a new log, and the same key over the same name would sign two histories of one
+   log. `mendari-site upgrade` does this for you (it draws the name anew whenever the migration
+   opens the log), and its restore takes the name out of `.env` when the database it restores
+   holds no log.
+
    It also reads every event of the chain once, in its transaction, for the case below: about 6
    seconds a million events on Postgres (1 on SQLite; measured with compact payloads, so longer
    with full decision records), during which chained writes wait, as for the steps above.

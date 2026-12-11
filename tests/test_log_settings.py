@@ -81,9 +81,24 @@ def test_the_log_s_name_is_held_beside_the_key_only_when_set(
     assert settings.log_settings().origin == "decide.example.org/mendari/log"
 
 
+def test_a_key_without_the_log_s_name_stops_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key signs only the log MENDARI_LOG_ORIGIN names (ADR-0039, point 12): set without it, it
+    would sign nothing while the deployment showed a key. Refused at start, saying what to set and
+    that it is set before the upgrade that opens the log, whose migration names the log from it."""
+    monkeypatch.setenv("MENDARI_LOG_KEY", KEY)
+    with pytest.raises(MendariError) as refused:
+        settings.log_settings()
+    said = str(refused.value)
+    assert "MENDARI_LOG_ORIGIN" in said and "before the upgrade that opens the log" in said
+    assert KEY not in said
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "decide.example.org/mendari/log")
+    assert settings.log_settings().origin == "decide.example.org/mendari/log"
+
+
 def test_each_key_is_an_ed25519_seed_and_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MENDARI_LOG_KEY", f"  {KEY} ")
     monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", NEXT)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "decide.example.org/mendari/log")
     said = settings.log_settings()
     assert (said.key, said.next_key) == (bytes(range(32)), bytes(range(32, 64)))
     shown = repr(said) + str(said)

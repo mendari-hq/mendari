@@ -180,7 +180,8 @@ def health_details_for(
             "last_purge": purged(figures.last_purge),
             # How far the log is behind the chain (ADR-0039, point 4): the events no signed head
             # covers (counted to 10,000), how long since the oldest was chained, whether a key
-            # signs here (MENDARI_LOG_KEY), and the bound past which it alerts
+            # signs here (MENDARI_LOG_KEY, never set without the log's name, MENDARI_LOG_ORIGIN:
+            # `settings.log_settings` refuses that), and the bound past which it alerts
             # (MENDARI_LOG_LAG_ALERT_S). Counts and seconds only; the lag is every organization's,
             # so in memberships mode only the operator's checks show it.
             "log": {

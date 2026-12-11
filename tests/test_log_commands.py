@@ -123,8 +123,9 @@ def test_rotate_key_introduces_nothing_into_a_log_the_settings_do_not_name(
     capsys: pytest.CaptureFixture[str],
     named: str,
 ) -> None:
-    """The keys sign only the log MENDARI_LOG_ORIGIN names (ADR-0039, point 12): unset, or naming
-    another, nothing is written and the command says why."""
+    """The keys sign only the log MENDARI_LOG_ORIGIN names (ADR-0039, point 12): naming another,
+    nothing is written and the command says why (`log.untrusted`); unset beside a key, the
+    settings are refused before anything is read, naming the setting."""
     monkeypatch.setenv("MENDARI_LOG_KEY", b64(KEY))
     monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", b64(NEXT))
     if named:
@@ -133,7 +134,8 @@ def test_rotate_key_introduces_nothing_into_a_log_the_settings_do_not_name(
         monkeypatch.delenv("MENDARI_LOG_ORIGIN", raising=False)
     before = taken(opened)
     assert main(["log", "rotate-key", "--db", opened]) == 1
-    assert "log.untrusted" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert ("log.untrusted" if named else "is set without MENDARI_LOG_ORIGIN") in said, said
     assert taken(opened) == before
 
 

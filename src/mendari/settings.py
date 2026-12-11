@@ -777,11 +777,20 @@ def log_settings() -> LogSettings:
     - the batch: whole milliseconds, 50 to 1,000 (default 200);
     - the lag's bound: whole seconds, 60 to 172,800 (default 300; on the hosted service, whose
       daily job integrates the log, 90,000, a day and an hour);
-    - the log's name (`MENDARI_LOG_ORIGIN`), where it is set: a log's name (`log_origin`). A key
-      without it signs nothing: the integrator alerts `log.untrusted` (`core/log/integrator.py`)."""
+    - the log's name (`MENDARI_LOG_ORIGIN`), where it is set: a log's name (`log_origin`); set
+      wherever the key is, since a key signs only the log it names (ADR-0039, point 12): a key
+      without it, which would sign nothing while the deployment showed a key, stops the server."""
     key, following = _log_seed(LOG_KEY), _log_seed(LOG_NEXT_KEY)
     if following is not None and key in (None, following):
         raise MendariError(f"{LOG_NEXT_KEY}: set only beside {LOG_KEY}, and to another key")
+    if key is not None and not os.environ.get(LOG_ORIGIN, "").strip():
+        raise MendariError(
+            f"{LOG_KEY} is set without {LOG_ORIGIN}: the key signs only the log that setting "
+            f"names. Set {LOG_ORIGIN} to the log's name, such as decide.example.org/mendari/log, "
+            "beside the key on every instance, before the upgrade that opens the log: its "
+            f"migration names the log from {LOG_ORIGIN}. A log already opened is named in its "
+            "database (SELECT value FROM settings WHERE name = 'log.origin'); set that name"
+        )
     batch_ms = _count(LOG_BATCH_MS, DEFAULT_LOG_BATCH_MS, least=50, most=1_000)
     bound = HOSTED_LOG_LAG_ALERT_S if os.environ.get("VERCEL") else DEFAULT_LOG_LAG_ALERT_S
     lag_alert_s = _count(LOG_LAG_ALERT_S, bound, least=60, most=MOST_LOG_LAG_ALERT_S)

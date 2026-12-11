@@ -734,7 +734,8 @@ def _log(d: Deployment) -> SystemCheck:
             "not_set",
             "No key signs the log, so a decision's receipt stays pending and nothing outside "
             "the database proves the audit trail was not rewritten.",
-            "Set MENDARI_LOG_KEY (the one-machine install generates it) and restart.",
+            "Set MENDARI_LOG_KEY and MENDARI_LOG_ORIGIN, the log's name (the one-machine "
+            "install generates both), before the upgrade that opens the log, and restart.",
         )
     if bound and behind_s > bound:
         return _check(

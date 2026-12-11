@@ -221,8 +221,10 @@ def test_without_a_key_nothing_is_lagging(store: AuditStore, hands: Hands) -> No
 def test_a_key_with_no_log_name_set_signs_nothing_and_says_so(
     store: AuditStore, target: str
 ) -> None:
-    """MENDARI_LOG_KEY without MENDARI_LOG_ORIGIN: the key signs no log whose name only the
-    database holds. Decisions go on; `log.untrusted` is said once, naming the setting."""
+    """A runner given a key and no log's name (the settings refuse that pair,
+    `settings.log_settings`; this is the integrator's own refusal, for a caller that builds one
+    without them): the key signs no log whose name only the database holds. Decisions go on;
+    `log.untrusted` is said once, naming the setting."""
     said, signal = Said(), Signal()
     runner = LogRunner(store, replace(LOG, origin=None), signal=signal, alert=said)
     chained(store, 2)

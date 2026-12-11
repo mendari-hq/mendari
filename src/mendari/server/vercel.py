@@ -47,7 +47,9 @@ Configuration comes from the environment:
   and 09:20, each run going on where the last stopped (`/api/internal/monitor`), and the
   checkpoint at 10:00 (`/api/internal/checkpoint`), and the log's integration at 10:30
   (`/api/internal/log`, ADR-0039: no thread outlives a request here, so its heads are signed
-  then, with `MENDARI_LOG_KEY`);
+  then, with `MENDARI_LOG_KEY`, which needs `MENDARI_LOG_ORIGIN`, the log's name, beside it:
+  set both before the deployment whose migration opens the log, which names the log from it;
+  a key without the name stops the function at start);
   `MENDARI_RETENTION_DAYS` (default 30); `MENDARI_STATUS_ORG` is the organization the monitor
   leaves out (the status checks').
 - `MENDARI_REGISTRY`: `on` serves the agent registry under this app, on its database, at

@@ -88,11 +88,16 @@ in the security log. Count the lines by event and `reason` for the window:
   `order`: an event did not become visible in the chain's order after a few reads (a database
   under strain; it is tried again each batch). `untrusted`: the log or the chain in the database
   is not what the integrator walked (a row altered, the log rolled back or replaced since this
-  process started), or its name is not the one `MENDARI_LOG_ORIGIN` holds (or that setting is
-  unset beside the key): nothing is signed over it. Run `mendari audit verify`; check that
-  `MENDARI_LOG_ORIGIN` is the name you set (the one `mendari log reopen` printed, or the
-  installer wrote), never one read from the database, which whoever wrote the database could
-  have chosen; then restart the engines. `clock`: this server's clock is more than five
+  process started), or its name is not the one `MENDARI_LOG_ORIGIN` holds: nothing is signed
+  over it. Run `mendari audit verify`; check that `MENDARI_LOG_ORIGIN` is the name you set (the
+  one `mendari log reopen` printed, the installer wrote, or you set before the upgrade that
+  opened the log), never one read from the database since, which whoever wrote the database
+  could have chosen; then restart the engines. A key with no name set stops the server at start
+  instead (the message names the setting). The first time, set the name before the upgrade
+  that opens the log: its migration names the log from `MENDARI_LOG_ORIGIN`
+  ([Upgrades](upgrades.md)). A deployment whose log was opened before it set one reads the
+  name once from the database it trusts (`SELECT value FROM settings WHERE name =
+  'log.origin'`), checks it against a receipt or head it holds, records it, and sets it. `clock`: this server's clock is more than five
   minutes behind an event's or the last head's time; fix the clock. `lagging`: the oldest event no
   signed head covers is older than `MENDARI_LOG_LAG_ALERT_S`; one of the three above, or an
   integrator that stopped (the server's log names the error's type).

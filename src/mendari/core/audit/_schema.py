@@ -94,6 +94,9 @@ MONITOR_REPORTED = "monitor_reported:"
 # first signed with, written with its first head; and when an engine's integrator last ran
 # (`log.alive`, once a minute), which `mendari log reopen` refuses beside.
 LOG_ORIGIN = "log.origin"
+# The engine's mark whose migration opens the log (ADR-0039, point 12): a store made, or brought
+# from before it, opens its log under `settings.log_origin`'s name (`_first_rows`).
+LOG_OPENED_AT = 5
 LOG_ROOT = "log.root"
 LOG_ALIVE = "log.alive"
 # What a CDS Hooks card's feedback chains (LP-23f, `record_card_feedback`).
@@ -1053,7 +1056,7 @@ def _first_rows(found: int | None) -> list[str]:
     from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
     bridge, leaf 0, which names the chain's last event (0: an empty chain). An older release chains
     nothing after it: the fence is raised in the same transaction."""
-    if found is not None and found >= 5:
+    if found is not None and found >= LOG_OPENED_AT:
         return []
     origin = log_origin().replace("'", "''")
     return [

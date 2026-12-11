@@ -56,7 +56,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   which claims mode took before, is refused, with how many events and how long the first id is:
   every event about that organization chained after it (a review, a purge) would be refused.
 - **Settings of the log:** `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`, `MENDARI_LOG_BATCH_MS`,
-  `MENDARI_LOG_ORIGIN` (`docs/deploying-with-phi.md`).
+  `MENDARI_LOG_ORIGIN` (`docs/deploying-with-phi.md`). **`MENDARI_LOG_KEY` needs
+  `MENDARI_LOG_ORIGIN` beside it**: a key signs only the log that name names, so a key without it
+  stops the server at start, saying so. Set both, on every instance, before the upgrade that opens
+  the log (its migration names the log from `MENDARI_LOG_ORIGIN`); a log already open is named in
+  its database (`log.origin`), and that is the name to set.
 - **The log is signed as the server runs** (E5 phase 2b-2, ADR-0039 point 4): where
   `MENDARI_LOG_KEY` is set, a thread of the server's (`core/log/runner.py`) integrates a batch
   every `MENDARI_LOG_BATCH_MS`, tells the requests that wait for a receipt (`Prefer: wait`), signs a
@@ -69,8 +73,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **`mendari log rotate-key`** introduces `MENDARI_LOG_NEXT_KEY`, signed by both keys, at the next
   batch, and **`mendari log reopen --new-log`** opens a new log of a new name on a database restored
   from a backup (chaining `log.reopened`, a new kind of the unreleased `mendari-engine/5`);
-  `mendari-site restore` runs it. The one-machine install generates `MENDARI_LOG_KEY`, also for a
-  site installed before it.
+  `mendari-site restore` runs it. The one-machine install generates `MENDARI_LOG_KEY` and
+  `MENDARI_LOG_ORIGIN`, also for a site installed before them (`mendari-site upgrade` adds both
+  before the new version migrates). Where that upgrade's migration opens the log, the name is
+  drawn anew even if `.env` holds one, and a restore that leaves a database with no log (a
+  rollback across the migration) takes the name out of `.env`: no log is opened twice under one
+  name and key.
 - **`mendari audit verify` checks the log too**: each leaf against its event and the event's hash,
   the tiles against the leaves, and the newest head's signature, root and keys (`reason: "log"`).
 - **An organization's id is at most 255 bytes of UTF-8, with no U+0000** (`core/tenancy.py`, by
