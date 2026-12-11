@@ -29,8 +29,8 @@
     "start/signed-in/encrypt": {"round_trips": 19, "sessions": 5, "exclusive_sessions": 1, "statements_under_lock": 1},
     "receipt/open/off": {"round_trips": 3, "sessions": 1, "exclusive_sessions": 1, "statements_under_lock": 1},
     "receipt/signed-in/encrypt": {"round_trips": 11, "sessions": 3, "exclusive_sessions": 1, "statements_under_lock": 1},
-    "health/open/off": {"round_trips": 7, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
-    "health/signed-in/encrypt": {"round_trips": 11, "sessions": 2, "exclusive_sessions": 0, "statements_under_lock": 0},
+    "health/open/off": {"round_trips": 8, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
+    "health/signed-in/encrypt": {"round_trips": 12, "sessions": 2, "exclusive_sessions": 0, "statements_under_lock": 0},
     "log.integrate": {"round_trips": 3, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
     "log.receipt": {"round_trips": 6, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0}
   }

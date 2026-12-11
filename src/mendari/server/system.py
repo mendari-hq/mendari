@@ -229,6 +229,7 @@ def checks(deployment: Deployment) -> list[SystemCheck]:
         _audit_chain(deployment),
         _checkpoint(deployment),
         _checkpoint_signing(deployment),
+        _log(deployment),
         _scheduled_jobs(deployment),
         _backup(deployment),
         _alerts(deployment),
@@ -701,6 +702,65 @@ def _checkpoint_signing(d: Deployment) -> SystemCheck:
         "Audit trail view now and then, outside this machine: it is what proves later that the "
         "trail was not rewritten.",
     )
+
+
+def _log(d: Deployment) -> SystemCheck:
+    """The engine's log (ADR-0039): whether a key signs its heads, and how far it is behind the
+    audit trail, against the bound past which it alerts (`MENDARI_LOG_LAG_ALERT_S`)."""
+    label = "Signed log"
+    log = d.health.get("log")
+    if not isinstance(log, Mapping):
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "not_applicable",
+            "This engine does not report its log.",
+        )
+    behind, behind_s, bound = (
+        int(log.get(name) or 0) for name in ("behind", "behind_s", "alert_s")
+    )
+    if not log.get("signing"):
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "not_set",
+            "No key signs the log, so a decision's receipt stays pending and nothing outside "
+            "the database proves the audit trail was not rewritten.",
+            "Set MENDARI_LOG_KEY (the one-machine install generates it) and restart.",
+        )
+    if bound and behind_s > bound:
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "attention",
+            f"The log is {behind:,} events behind the audit trail, the oldest chained "
+            f"{_duration(behind_s)} ago: no signed head covers them, so their receipts are "
+            "pending.",
+            "Check the server's log for the integrator's errors, and the alerts sent "
+            "(log.lagging, log.untrusted, log.order, log.clock); the incident runbook says what "
+            "each means.",
+        )
+    return _check(
+        "log",
+        AUDIT,
+        label,
+        "ok",
+        "The log is signed and follows the audit trail"
+        + (f" ({behind:,} events not yet in a signed head)." if behind else "."),
+    )
+
+
+def _duration(seconds: int) -> str:
+    """Seconds as a person reads them: `301 seconds (5 minutes)`."""
+    if seconds < 120:
+        return f"{seconds} seconds"
+    minutes = seconds // 60
+    if minutes < 120:
+        return f"{seconds} seconds ({minutes} minutes)"
+    return f"{seconds} seconds ({minutes // 60} hours)"
 
 
 # -- the daily jobs -------------------------------------------------------------------------------

@@ -20,7 +20,9 @@ case here, on Postgres, synchronized on the server's own word (`pg_locks`,
   the session at once (`StoreBusy("row")`), never after the lock's bound, and another
   organization's chained write runs as it does with nothing held: a job's row (`store_jobs`),
   which its report locks (batch 5), a SMART session's (`smart_sessions`), which the break-glass
-  locks, and a client's access token (`oauth_tokens`), which a revocation locks (batch 4).
+  locks, and a client's access token (`oauth_tokens`), which a revocation locks (batch 4); and
+  the log's tables (`log_*`), whose own lock an integrator's turn holds and `mendari log
+  reopen` tries (ADR-0039), refused at once with a `MendariError`.
 - **Outside the lock, waited for** (release N+1, batch 3b; N+2, batch 3c): a job's slice, an
   upload's part and an upload's start (the stale uploads' parts) are unchained transactions
   that lock their rows and wait for them, holding no lock of the chain's, while another
@@ -51,12 +53,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mendari import Agent, AuditStore, Decision
 from mendari.core import tenancy
 from mendari.core.agent_store import AgentStore
-from mendari.core.db import Delete, Insert, Read
+from mendari.core.db import Delete, Insert, Read, _alone_keys
 from mendari.core.decision import DecisionResult
 from mendari.core.idempotency import Claim, KeyRaced, KeyScope, claiming
 from mendari.core.phi import key_id
 from mendari.core.registry import resolve_agent
-from mendari.errors import StoreBusy
+from mendari.errors import MendariError, StoreBusy
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.base import Metered
@@ -99,6 +101,10 @@ CASES = {
     "settings": "test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for",
     "store_jobs": "test_a_jobs_held_row_refuses_its_report_at_once_and_b_writes_as_ever",
     "hub_site_nonces": "test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for",
+    **dict.fromkeys(
+        ("log_leaves", "log_tiles", "log_heads", "log_walked"),
+        "test_a_turn_holding_the_log_refuses_a_reopening_at_once",
+    ),
 }
 
 
@@ -580,6 +586,29 @@ def test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for(pg_url: s
             assert took < STATEMENT_S, took
             assert b_writes(store) < STATEMENT_S
         assert store.first_admin() is not None
+        assert store.verify()["ok"] is True
+
+
+def test_a_turn_holding_the_log_refuses_a_reopening_at_once(pg_url: str) -> None:
+    """(b) for the log's tables: a turn of an integrator writes them outside the chain's lock,
+    holding the log's own lock from its opening to its COMMIT; `mendari log reopen`, under the
+    chain's lock, tries that lock in its opening and is refused at once, never after the lock's
+    bound, changing nothing, and B's chained write runs as ever. Let go, it reopens."""
+    with AuditStore(pg_url) as store:
+        keys = _alone_keys(store._db.lock_key, "log")  # type: ignore[attr-defined]
+        with psycopg.connect(pg_url) as turn:
+            held = turn.execute("SELECT pg_try_advisory_xact_lock(%s::int, %s::int)", keys)
+            assert held.fetchone() == (True,)
+            started = time.monotonic()
+            with pytest.raises(MendariError, match="integrator is writing the log"):
+                store.reopen_log("example.org/mendari/log/reopened", by="t")
+            took = time.monotonic() - started
+            assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+            assert waiting_behind(pg_url, turn.info.backend_pid) == 0
+            assert b_writes(store) < STATEMENT_S
+            turn.rollback()
+        said = store.reopen_log("example.org/mendari/log/reopened", by="t")
+        assert said["origin"] == "example.org/mendari/log/reopened"
         assert store.verify()["ok"] is True
 
 

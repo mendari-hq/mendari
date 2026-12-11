@@ -16,6 +16,7 @@ and the bundled demo agent alone.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -230,6 +231,39 @@ def test_the_system_view_shows_every_check_with_its_state_and_what_to_do(
             )
             == 0
         )
+
+
+def test_the_log_check_shows_how_far_the_log_is_behind(
+    browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the log's key, the server's integrator signs what was chained: the check is in order
+    and says how many events no signed head covers yet, beside the bound past which it alerts.
+    Without one it is not set up, and says what to set."""
+    key = base64.b64encode(bytes(range(32))).decode()  # a synthetic key, the test's own
+    settings = {"MENDARI_LOG_KEY": key, "MENDARI_LOG_BATCH_MS": "50"}
+    with deployment(browser, tmp_path / "keyed.db", monkeypatch, **settings) as site:
+        decide(site)
+        page = site.window(lead(site))
+        system(page, "log")
+        check = row(page, "log")
+        expect(check.locator(".check-state")).to_have_text("In order")
+        expect(check.locator("[data-log-lag]")).to_contain_text("alerted past 300 s")
+        for _ in range(50):  # the integrator's thread signs within a few batches
+            if site.store.log_lag()["behind"] == 0:
+                break
+            page.wait_for_timeout(100)
+        system(page, "log")
+        expect(row(page, "log").locator("[data-log-lag]")).to_contain_text(
+            "Every event is in a signed head"
+        )
+    monkeypatch.delenv("MENDARI_LOG_KEY")
+    with deployment(browser, tmp_path / "unkeyed.db", monkeypatch) as site:
+        page = site.window(lead(site))
+        system(page, "log")
+        check = row(page, "log")
+        expect(check.locator(".check-state")).to_have_text("Not set up")
+        expect(check).to_contain_text("What to do: Set MENDARI_LOG_KEY")
+        expect(check.locator("[data-log-lag]")).to_have_count(0)
 
 
 def test_verifying_the_audit_trail_from_the_system_view(

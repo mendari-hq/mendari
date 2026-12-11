@@ -2349,6 +2349,90 @@ def cmd_keys_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+# How long `mendari log rotate-key` turns for the introduction, at most, and what it waits after a
+# turn another integrator won.
+LOG_ROTATE_S = 60.0
+LOG_ROTATE_PAUSE_S = 0.05
+
+
+def cmd_log_rotate_key(args: argparse.Namespace) -> int:
+    """The next key of the log introduced (ADR-0039, point 4, "A rotation", step 2): a leaf at the
+    next batch whose note both keys sign, and the head over it signed by the next key. It turns
+    the integrator until a turn introduced it: a turn that says `more` (this process has not
+    walked the log to its tip) or that another integrator won is not done. Both keys are read from
+    this environment's settings, as the server reads them; neither is printed."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.integrator import Integrator
+    from mendari.settings import LOG_KEY, LOG_NEXT_KEY, log_settings
+
+    log = log_settings()
+    if log.key is None or log.next_key is None:
+        raise MendariError(
+            f"a rotation needs {LOG_KEY} (the key in force) and {LOG_NEXT_KEY} (the next one) set "
+            "here, as on every instance (docs/operations/incident-runbook.md, rotating a key)"
+        )
+    target = _given_target(args.db)
+    shown = _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        integrator = Integrator(store, log.key, log.next_key)
+        ends = clock.monotonic() + LOG_ROTATE_S
+        while True:
+            turn = integrator.turn(introduce=True)
+            if turn.alert is not None:
+                raise MendariError(
+                    f"the log of {shown} introduced no key: {turn.alert} ({turn.why}); "
+                    "follow the incident runbook"
+                )
+            if turn.introduced or (turn.ran and not turn.more):
+                break
+            if clock.monotonic() > ends:
+                raise MendariError(
+                    f"the next key was not introduced within {LOG_ROTATE_S:.0f} s: another "
+                    "integrator held the log, or it is long to walk. Run this again"
+                )
+            if not turn.ran:
+                clock.sleep(LOG_ROTATE_PAUSE_S)
+    if turn.introduced:
+        said = f"The next key of the log of {shown} is introduced, and signs its heads from now on."
+    else:
+        said = f"The next key of the log of {shown} is in force already: nothing was written."
+    print(
+        f"{said}\n\nStep 3: on every instance, set {LOG_KEY} to the value of {LOG_NEXT_KEY}, "
+        f"remove {LOG_NEXT_KEY}, and restart. An instance that holds only the old key signs "
+        "nothing more (log.untrusted)."
+    )
+    return 0
+
+
+def cmd_log_reopen(args: argparse.Namespace) -> int:
+    """A new log of a new name on a database restored from a backup (ADR-0039, point 12; the
+    incident runbook): every row of the log it holds replaced, its bridge at the chain's last
+    event, `log.reopened` chained. The new name is MENDARI_LOG_ORIGIN here, else one drawn anew,
+    as a log opened now is given. Run it with the engines stopped: one that held the old log
+    signs nothing of the new one until it restarts."""
+    from mendari.core.audit import AuditStore
+    from mendari.settings import log_origin
+
+    if not args.new_log:
+        raise MendariError(
+            "a new log replaces every row of the log this database holds, and every head it "
+            "signed is no longer served: say so with --new-log (docs/operations/"
+            "incident-runbook.md, a restore)"
+        )
+    origin = log_origin()
+    target = _given_target(args.db)
+    shown = _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        said = store.reopen_log(origin, by=_command_line_actor())
+    print(
+        f"The log of {shown} is now {said['origin']}, opened at the audit trail's last event; "
+        f"the log {said['previous']} ({said['leaves']:,} leaves, {said['signed']:,} under its "
+        "newest signed head) is no longer served. Give the new name and its first key to whoever "
+        "verifies the log, and restart the engines."
+    )
+    return 0
+
+
 def cmd_release_key_rotate(args: argparse.Namespace) -> int:
     """A new release key, and what to set at each of rotation's three steps (ADR-0037, section
     4, point 5). It reads the current key from this environment's settings, as the server
@@ -4079,7 +4163,7 @@ GROUPS = (
         (),
         (
             *("monitor", "alerts", "usage", "system", "audit", "automation", "access"),
-            *("phi", "notes", "store", "registry", "packet", "release-key"),
+            *("phi", "notes", "store", "registry", "packet", "release-key", "log"),
         ),
     ),
     Group("Standards", (), ("smart", "bulk", "sandbox")),
@@ -5002,6 +5086,33 @@ def build_parser() -> argparse.ArgumentParser:
         description="Make a new release key, introduced by the one in MENDARI_RELEASE_KEY, and "
         "print what to set at each of rotation's three steps. Nothing is changed here.",
     ).set_defaults(handler=cmd_release_key_rotate)
+    log_cmd = sub.add_parser(
+        "log", help="the engine's signed log over the audit trail (ADR-0039)"
+    ).add_subparsers(dest="log_command", required=True)
+    rotate_log = log_cmd.add_parser(
+        "rotate-key",
+        help="introduce MENDARI_LOG_NEXT_KEY, signed by both keys",
+        description="Introduce the next key of the log (MENDARI_LOG_NEXT_KEY) at the next batch, "
+        "its note signed by the key in force (MENDARI_LOG_KEY) and by itself; then say step 3. "
+        "Refused where the log's key document has no room (256 introductions, 4 MiB).",
+    )
+    rotate_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    rotate_log.set_defaults(handler=cmd_log_rotate_key)
+    reopen_log = log_cmd.add_parser(
+        "reopen",
+        help="a new log of a new name on a database restored from a backup",
+        description="Replace every row of the log this database holds with a new log named "
+        "MENDARI_LOG_ORIGIN (else a name drawn anew), opened at the audit trail's last event, and "
+        "chain log.reopened. For a database restored from a backup: run it with the engines "
+        "stopped (docs/operations/incident-runbook.md).",
+    )
+    reopen_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    reopen_log.add_argument(
+        "--new-log",
+        action="store_true",
+        help="confirm: the log's rows are replaced, and its heads are no longer served",
+    )
+    reopen_log.set_defaults(handler=cmd_log_reopen)
     login_cmd = sub.add_parser("login", help="remember a registry (and a publisher token)")
     login_cmd.add_argument("--registry", required=True, help="registry URL")
     login_cmd.add_argument("--token", help="publisher token (omit for read-only)")

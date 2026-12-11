@@ -45,7 +45,9 @@ Configuration comes from the environment:
 - `CRON_SECRET` (16 characters or more): turns on the daily jobs in `vercel.json` (`crons`):
   the retention purge at 08:00 UTC (`/api/internal/retention`), the monitor at 09:00, 09:10
   and 09:20, each run going on where the last stopped (`/api/internal/monitor`), and the
-  checkpoint at 10:00 (`/api/internal/checkpoint`);
+  checkpoint at 10:00 (`/api/internal/checkpoint`), and the log's integration at 10:30
+  (`/api/internal/log`, ADR-0039: no thread outlives a request here, so its heads are signed
+  then, with `MENDARI_LOG_KEY`);
   `MENDARI_RETENTION_DAYS` (default 30); `MENDARI_STATUS_ORG` is the organization the monitor
   leaves out (the status checks').
 - `MENDARI_REGISTRY`: `on` serves the agent registry under this app, on its database, at

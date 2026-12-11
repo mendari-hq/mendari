@@ -105,7 +105,7 @@ OPTIONAL = (
     "BACKUP_KEEP_DAYS",
 )
 # The secrets this installer generates, each with what it is for (the summary names them) and
-# how one is made. Four of them are keys the engine reads as 32 random bytes in base64.
+# how one is made. Five of them are keys the engine reads as 32 random bytes in base64.
 
 
 def _key() -> str:
@@ -119,9 +119,15 @@ GENERATED: dict[str, tuple[str, Callable[[], str]]] = {
     "MENDARI_INPUT_HASH_KEY": ("the key of each input's fingerprint", _key),
     "MENDARI_CHECKPOINT_KEY": ("the key that signs the daily checkpoint", _key),
     "MENDARI_RELEASE_KEY": ("the key that signs release tokens", _key),
+    "MENDARI_LOG_KEY": ("the key that signs the log over the audit trail", _key),
     "CRON_SECRET": ("the scheduled jobs' secret", lambda: secrets.token_urlsafe(32)),
     "MENDARI_ALERT_SECRET": ("the secret that signs alerts", lambda: secrets.token_hex(32)),
 }
+# The secrets a release after the first made: a file installed before holds every other one, and
+# its next install makes these. The log's key (ADR-0039) is one: its first key is written in the
+# database with the log's first head (`log.root`), so a key made anew where the line was lost
+# signs nothing there (`log.untrusted`, alerted) until the line is put back from the copy kept.
+ADDED_LATER = ("MENDARI_LOG_KEY",)
 # Every setting this installer writes, in the order of the file. Anything else found in the
 # file is a person's own addition, and is kept as written.
 MANAGED = (
@@ -147,6 +153,7 @@ MANAGED = (
     "POSTGRES_PASSWORD",
     "MENDARI_CHECKPOINT_KEY",
     "MENDARI_RELEASE_KEY",
+    "MENDARI_LOG_KEY",
     "CRON_SECRET",
     "BACKUP_KEEP_DAYS",
     "MENDARI_ALERT_WEBHOOK",
@@ -203,13 +210,15 @@ SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "The database, the audit trail's signed daily checkpoint, the key that signs an\n"
-        "# action's release token, the scheduled jobs and the nightly backups (kept in backups/\n"
-        "# for BACKUP_KEEP_DAYS days). All generated; `mendari release-key rotate` changes the\n"
-        "# release key.",
+        "# action's release token, the key that signs the log over the audit trail, the\n"
+        "# scheduled jobs and the nightly backups (kept in backups/ for BACKUP_KEEP_DAYS days).\n"
+        "# All generated; `mendari release-key rotate` changes the release key, and\n"
+        "# `mendari log rotate-key` the log's (docs/operations/incident-runbook.md).",
         (
             "POSTGRES_PASSWORD",
             "MENDARI_CHECKPOINT_KEY",
             "MENDARI_RELEASE_KEY",
+            "MENDARI_LOG_KEY",
             "CRON_SECRET",
             "BACKUP_KEEP_DAYS",
         ),
@@ -946,8 +955,10 @@ def settings(
     # The secrets are made together, once. A file that holds some and not the others lost a
     # line: a new database password would not open the database, nor a new key what the old
     # one sealed. Nothing is made in its place.
-    lost = [name for name in GENERATED if not existing.get(name)]
-    if lost and len(lost) < len(GENERATED):
+    # A file made before `ADDED_LATER` lacks them only: they are made now, with nothing else.
+    held = [name for name in GENERATED if name not in ADDED_LATER]
+    lost = [name for name in held if not existing.get(name)]
+    if lost and len(lost) < len(held):
         raise Refused(
             f"{SETTINGS} no longer holds {', '.join(lost)}, generated when this deployment was "
             "installed and never made again: a new one would not open what the old one "

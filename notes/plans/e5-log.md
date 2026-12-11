@@ -311,6 +311,45 @@ narrowest reading, here so a review can overturn it:
 - `log.receipt` (a reader's full receipt) is recorded in the round trips' baseline: 6, one read
   session, nothing under the lock.
 
+### As built (2b-2, 2026-12-10)
+
+- What `tests/test_log_integrator.py` (2a) did not cover of this phase's list, now held: the
+  alerts that reach a person (`log.order`, `log.untrusted`, `log.clock` once an episode, and
+  `log.lagging`), a crash at each fail point through the runner, the thread itself (started by the
+  lifespan, its turns on it alone, stopped by the drain and the lifespan, none on Vercel), the
+  scheduled integration, a rotation and a new log (`tests/test_log_runner.py`,
+  `test_log_scheduled.py`, `test_log_commands.py`). The simulator's log plan and its invariant on
+  every seed were 2a's (`tests/sim/simulator.py`, `judge_log`); this phase moves no draw.
+- **Where the plan proved wrong, the narrowest reading:**
+  - the thread runs only where `MENDARI_LOG_KEY` is set: without one nothing is signed, and a
+    thread turning every batch would race every turn a test or an operator drives (on Postgres a
+    turn that finds the log's lock held does nothing). The first turns with a key make the leaves;
+  - `mendari log reopen` runs eleven plain statements under the chain's lock, not three (ADR-0039,
+    point 12, as built): a list of writes cannot delete a table's rows by a predicate and write it
+    again;
+  - it tries the log's lock on Postgres rather than waiting for it, and is refused while a turn
+    holds it: waiting under the chain's lock for a lock an integrator holds outside it would break
+    invariant W (`tests/test_lock_tables.py`, `log_*` and `log.root` both ways);
+  - an integrator that held the old log refuses a log of another name (`LogRefused(origin)`),
+    besides the size it walked: the restart the runbook asks for is then the only way on;
+  - the hosted `Prefer: wait` integrates nothing itself yet (point 5's "on Vercel, the request
+    integrates"): a receipt there is full once the daily job has run. Left for phase 3;
+  - the install makes `MENDARI_LOG_KEY` for a site installed before it (`install.ADDED_LATER`): a
+    lost line is made again too, and the key then signs nothing there (`log.untrusted`), since the
+    first key is in the database.
+- Health costs one round trip more (`health/open/off` 7 to 8, `health/signed-in/encrypt` 11 to
+  12, `tests/baselines/round_trips.json`): the log's lag, one statement in health's snapshot, read
+  where the deployment's figures are shown (a deployment without memberships, and an operator's
+  System view), never on a
+  decision's path. The decision round trips and the lock ratchet's other sites are unchanged.
+- `log.reopened` is a new code of `CodeSystem/audit-administrative-event`, a fixed resource, so
+  `tests/test_terminology.py` fails until the release's version bump records its new content
+  (`02a534ca518b8741`) under 0.5.0 in `PINNED`: the version is the release's, not this phase's.
+  The pin of `mendari-engine/5` gained `log.reopened`'s keys by hand, as a whole run writes them,
+  since no whole run passes before that bump.
+- `decide.prefer_wait`'s round trips are not recorded: the tests that drive a wait run with a
+  thread whose batches race the counter (every thread is counted).
+
 **Acceptance:** the whole suite on SQLite and Postgres, the browser suite, `-m older`; the pin
 written; the lock ratchet and the decision round trips unchanged; the round trips' new
 scenarios recorded.

@@ -2259,6 +2259,16 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
             "migration's own statements (from /1, its ALTER TABLE), then the schema's script, "
             "the fence's and the mark, one round trip each",
         ),
+        "mendari.core.audit._log:_Log.reopen_log": LockExemption(
+            11,
+            None,
+            "a new log on a restored database (`mendari log reopen`, ADR-0039 point 12), run by "
+            "an operator with the engines stopped: on Postgres the log's own lock, waited for; "
+            "the log's name and size read; its four tables and two settings deleted, its new name "
+            "and bridge written; then `log.reopened` chained (the head read, the insert). A "
+            "delete of a whole table is its table's only write in a list of writes, so each is a "
+            "statement of its own; nothing it writes is a request's",
+        ),
         "mendari.core.agent_store:AgentStore.add_dataset": LockExemption(
             1,
             _dataset_bytes,

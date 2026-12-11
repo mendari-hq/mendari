@@ -1034,6 +1034,13 @@
    "replaced_by",
    "rotated_by"
   ],
+  "log.reopened": [
+   "by",
+   "leaves",
+   "origin",
+   "previous",
+   "signed"
+  ],
   "membership.bound": [
    "id",
    "org",

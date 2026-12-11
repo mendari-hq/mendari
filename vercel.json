@@ -10,7 +10,8 @@
     { "path": "/api/internal/monitor", "schedule": "0 9 * * *" },
     { "path": "/api/internal/monitor", "schedule": "10 9 * * *" },
     { "path": "/api/internal/monitor", "schedule": "20 9 * * *" },
-    { "path": "/api/internal/checkpoint", "schedule": "0 10 * * *" }
+    { "path": "/api/internal/checkpoint", "schedule": "0 10 * * *" },
+    { "path": "/api/internal/log", "schedule": "30 10 * * *" }
   ],
   "functions": {
     "app.py": {

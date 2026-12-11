@@ -237,6 +237,7 @@ class Integrator:
         self._saved = 0  # the size of the checkpoint stored, as this process knows it
         self._trust: tuple[tuple[str, str, int], Trusted] | None = None
         self._idle = False  # whether the last turn found nothing to do
+        self._origin: str | None = None  # the log's name, as this process first read it
 
     def turn(self, *, heartbeat: bool = False, introduce: bool = False) -> Turn:
         """One turn. `heartbeat`: a head even where there is no new leaf, if its time is later than
@@ -331,6 +332,10 @@ class Integrator:
         if LOG_ORIGIN not in said or not newest or not isinstance(newest[0]["leaf"], int):
             raise LogRefused(log_format.BRIDGE)
         origin, size = said[LOG_ORIGIN], newest[0]["leaf"] + 1
+        # A log of another name since (`mendari log reopen`): this process held the old one.
+        if self._origin not in (None, origin):
+            raise LogRefused(log_format.ORIGIN)
+        self._origin = origin
         # The migration wrote the bridge and no tile: the first turn puts it in the tree.
         begun = size > 1 or bool(tiles) or bool(heads)
         stored = stored_tiles(db, size if begun else 0, tiles)

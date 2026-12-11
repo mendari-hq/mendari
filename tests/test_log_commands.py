@@ -18,6 +18,7 @@ import base64
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ import pytest
 from mendari import log_format
 from mendari.cli import main
 from mendari.core.audit import AuditStore
+from mendari.core.db import _alone_keys
 from mendari.core.log.integrator import Integrator, Turn
 from mendari.log_format import Bridge, EventLeaf, KeyLeaf
 from tests.conftest import ROOT
@@ -39,6 +41,7 @@ from tests.support.log_tables import (
     verified,
     written_to,
 )
+from tests.support.timing import time_bound
 from tests.test_log_integrator import chained, every_event_is_a_leaf
 
 KEY = bytes(range(32))
@@ -147,9 +150,7 @@ def test_rotate_key_turns_until_introduced_never_taking_more_for_done(
 # -- reopen ---------------------------------------------------------------------------------------
 
 
-def test_reopen_needs_its_confirmation(
-    opened: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_reopen_needs_its_confirmation(opened: str, capsys: pytest.CaptureFixture[str]) -> None:
     before = taken(opened)
     assert main(["log", "reopen", "--db", opened]) == 1
     assert "--new-log" in capsys.readouterr().err
@@ -212,9 +213,9 @@ def test_reopen_opens_a_log_of_a_new_name_at_the_chains_last_event(
     if NODE is None or not CLI.exists():
         pytest.skip("verifiers/log is not built here (npm ci && npm run build)")
     written_to(tmp_path / "export", opened, KEY)
+    entry = str(tmp_path / "export.entry.json")
     ran = subprocess.run(
-        [NODE, str(CLI), "verify-dir", str(tmp_path / "export")]
-        + ["--entry", str(tmp_path / "export.entry.json")],
+        [NODE, str(CLI), "verify-dir", str(tmp_path / "export"), "--entry", entry],
         capture_output=True,
         text=True,
         timeout=60,
@@ -242,9 +243,27 @@ def test_an_integrator_that_held_the_old_log_signs_nothing_of_the_new_one(opened
         assert Integrator(store, KEY).turn().signed
 
 
-def test_reopen_needs_a_log_to_replace(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_reopen_is_refused_while_an_integrator_holds_the_log_never_waiting(
+    opened: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """On Postgres a turn holds the log's own lock outside the chain's: the reopening, under the
+    chain's lock, tries it and is refused at once (invariant W), and changes nothing."""
+    if not opened.startswith(("postgres://", "postgresql://")):
+        pytest.skip("the log's own lock is Postgres's; SQLite has one writer at a time")
+    with AuditStore(opened) as store:
+        keys = _alone_keys(store._db.lock_key, "log")  # type: ignore[attr-defined]
+    before = taken(opened)
+    with direct(opened) as turn:
+        turn.all("SELECT pg_advisory_lock(?::int, ?::int)", keys)
+        started = time.monotonic()
+        assert main(["log", "reopen", "--new-log", "--db", opened]) == 1
+        assert time.monotonic() - started < time_bound(10)
+        turn.all("SELECT pg_advisory_unlock(?::int, ?::int)", keys)
+    assert "integrator is writing the log" in capsys.readouterr().err
+    assert taken(opened) == before
+
+
+def test_reopen_needs_a_log_to_replace(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     target = str(tmp_path / "fresh.db")
     with AuditStore(target) as store:
         trusted  # noqa: B018  (imported for the export's entry)

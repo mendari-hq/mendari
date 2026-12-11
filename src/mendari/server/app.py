@@ -25,7 +25,8 @@ import logging
 import math
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -49,6 +50,7 @@ from mendari.core.connections import enabled as connections_enabled
 from mendari.core.db import CLIENT_MARGIN_S, READ_BACK_S, WAIT_ROOM_S, time_left
 from mendari.core.decision import RECORD_FIRST_S, CallBudget, Decision, QuotaReached
 from mendari.core.log.receipts import Receipts, Signal
+from mendari.core.log.runner import LogRunner
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.releases import Releases
@@ -107,7 +109,7 @@ from mendari.server.pages import (
     versioned_page,
 )
 from mendari.server.readiness import Stop
-from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for
+from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for, log_alert_for
 from mendari.server.serving import (
     Promoted,
     agent_providers_for,
@@ -350,6 +352,9 @@ def create_app(
     checkpoint_signer = checkpoint_key()  # likewise: a malformed MENDARI_CHECKPOINT_KEY stops it
     # Likewise a malformed MENDARI_RELEASE_KEY (or its next or previous keys): ADR-0037, section 4.
     release_keys = settings.release_settings()
+    # Likewise a malformed MENDARI_LOG_KEY, MENDARI_LOG_NEXT_KEY, MENDARI_LOG_BATCH_MS or
+    # MENDARI_LOG_LAG_ALERT_S (ADR-0039).
+    log_settings = settings.log_settings()
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )
@@ -507,7 +512,32 @@ def create_app(
     logged_reads = logged_reads_for(phi)
 
     default_agent = DEMO_AGENT if DEMO_AGENT in agents else next(iter(sorted(agents)), None)
+    # The log's integrator on a thread of the server's (ADR-0039, point 4): started with the app
+    # where a key signs and a process outlives its requests (not on Vercel, whose scheduled job
+    # integrates instead), stopped when the drain begins and with the app. The signal it tells
+    # when a turn signed a head is what an answer that waits for its receipt (`Prefer: wait`)
+    # waits for: no request integrates anything itself.
+    log_signal = Signal()
+    log_runner = LogRunner(
+        store,
+        log_settings,
+        signal=log_signal,
+        alert=log_alert_for(alerts, store),
+        stopping=lambda: stop.stopping,
+    )
+    runs_log = log_settings.key is not None and not os.environ.get("VERCEL")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if runs_log:
+            log_runner.start()
+        try:
+            yield
+        finally:
+            log_runner.stop()
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Mendari",
         version=__version__,
         summary="Run, review, audit and evaluate healthcare decisions.",
@@ -536,8 +566,9 @@ def create_app(
     # integrator's thread tells when a turn signed a head (phase 2b-2's seam): an answer that
     # waits for its receipt (`Prefer: wait`) waits for that, and integrates nothing itself.
     receipts = Receipts(store)
-    app.state.log_signal = Signal()
-    log_answers = LogAnswers(receipts, app.state.log_signal)
+    app.state.log_signal = log_signal
+    app.state.log_runner = log_runner
+    log_answers = LogAnswers(receipts, log_signal)
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
@@ -617,6 +648,7 @@ def create_app(
         session_lifetime=session_lifetime,
         cap=cap,
         org_limits=org_limits,
+        log_settings=log_settings,
     )
     add_health_routes(app, auth, health_details=health_details, readiness=serving.readiness)
     add_agent_routes(
@@ -778,6 +810,7 @@ def create_app(
         agents=agents,
         health_providers=serving.health_providers,
         running_models=serving.running_models,
+        log_settings=log_settings,
     )
     add_feedback_routes(
         app,

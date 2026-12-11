@@ -38,6 +38,7 @@
     "mendari.core.audit._governance:_Governance.lift_hold": 1,
     "mendari.core.audit._governance:_Governance.revoke_approval": 1,
     "mendari.core.audit._governance:_Governance.revoke_registry_approval": 1,
+    "mendari.core.audit._log:_Log.reopen_log": 11,
     "mendari.core.audit._machines:_Machines.create_api_key": 1,
     "mendari.core.audit._machines:_Machines.register_client": 1,
     "mendari.core.audit._machines:_Machines.replace_client_keys": 1,

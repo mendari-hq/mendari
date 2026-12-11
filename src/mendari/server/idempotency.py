@@ -236,6 +236,9 @@ ROUTES: dict[tuple[str, str], Route] = {
         "natural", "natural: retention again purges nothing more"
     ),
     ("GET", "/api/internal/monitor"): Route("natural", "natural: the monitor's day claims"),
+    ("GET", "/api/internal/log"): Route(
+        "natural", "natural: a turn integrates what the last did not, each event once"
+    ),
     # Reads that record a first sight, found by measuring every GET
     # (tests/test_idempotency_routes.py): each writes once, keyed by what it records.
     ("GET", "/api/agents/{namespace}/{name}"): Route(

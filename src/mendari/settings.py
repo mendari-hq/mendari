@@ -741,7 +741,9 @@ LOG_KEY = "MENDARI_LOG_KEY"
 LOG_NEXT_KEY = "MENDARI_LOG_NEXT_KEY"
 LOG_BATCH_MS = "MENDARI_LOG_BATCH_MS"
 LOG_ORIGIN = "MENDARI_LOG_ORIGIN"
+LOG_LAG_ALERT_S = "MENDARI_LOG_LAG_ALERT_S"
 DEFAULT_LOG_BATCH_MS = 200
+DEFAULT_LOG_LAG_ALERT_S = 300
 # The host of a deployment no one reaches by an address of its own, in its log's origin.
 LOCAL_HOST = "localhost"
 
@@ -749,25 +751,30 @@ LOCAL_HOST = "localhost"
 @dataclass(frozen=True)
 class LogSettings:
     """How this deployment signs its log: its key's seed (None: the tree is built and no head is
-    signed), the seed of the key a rotation introduces, and how often a batch is integrated."""
+    signed), the seed of the key a rotation introduces, how often a batch is integrated, and how
+    old the oldest event no signed head covers may grow before `log.lagging` is alerted."""
 
     key: bytes | None = field(repr=False)  # private keys: never in a log line or a traceback
     next_key: bytes | None = field(repr=False)
     batch_ms: int
+    lag_alert_s: int = DEFAULT_LOG_LAG_ALERT_S
 
 
 def log_settings() -> LogSettings:
     """The log's settings, read and checked (`MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`,
-    `MENDARI_LOG_BATCH_MS`). A malformed one stops the server, as the checkpoint key's does:
+    `MENDARI_LOG_BATCH_MS`, `MENDARI_LOG_LAG_ALERT_S`). A malformed one stops the server, as the
+    checkpoint key's does:
 
     - each key: 32 random bytes in base64 (`openssl rand -base64 32`), an Ed25519 seed; the next
       one only beside the first, and another than it;
-    - the batch: whole milliseconds, 50 to 1,000 (default 200)."""
+    - the batch: whole milliseconds, 50 to 1,000 (default 200);
+    - the lag's bound: whole seconds, 60 to 86,400 (default 300)."""
     key, following = _log_seed(LOG_KEY), _log_seed(LOG_NEXT_KEY)
     if following is not None and key in (None, following):
         raise MendariError(f"{LOG_NEXT_KEY}: set only beside {LOG_KEY}, and to another key")
     batch_ms = _count(LOG_BATCH_MS, DEFAULT_LOG_BATCH_MS, least=50, most=1_000)
-    return LogSettings(key, following, batch_ms)
+    lag_alert_s = _count(LOG_LAG_ALERT_S, DEFAULT_LOG_LAG_ALERT_S, least=60, most=86_400)
+    return LogSettings(key, following, batch_ms, lag_alert_s)
 
 
 def _log_seed(name: str) -> bytes | None:

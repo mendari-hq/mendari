@@ -87,7 +87,7 @@ views.system = async (main, params) => {
     ${areas.map((area, index) => `
       <section class="panel" aria-labelledby="system-area-${index}">
         <h2 id="system-area-${index}">${esc(area.name)}</h2>
-        <ul class="check-list">${area.checks.map((check) => checkRow(check, ehrs)).join("")}</ul>
+        <ul class="check-list">${area.checks.map((check) => checkRow(check, ehrs, health?.log)).join("")}</ul>
       </section>`).join("")}
     ${erasePanel(health)}
   </div>`;
@@ -126,7 +126,7 @@ function recallBanner(recalls) {
   </div>`;
 }
 
-function checkRow(check, ehrs) {
+function checkRow(check, ehrs, log) {
   return `<li class="check-row" data-check="${esc(check.key)}" data-state="${esc(check.state)}">
     ${stateBadge(check.state)}
     <div class="check-body">
@@ -135,6 +135,7 @@ function checkRow(check, ehrs) {
       ${check.action ? `<p><b>What to do:</b> ${esc(check.action)}</p>` : ""}
       ${check.at ? `<p class="muted">As of ${esc(time(check.at))}.</p>` : ""}
       ${check.key === "ehr" ? ehrList(ehrs) : ""}
+      ${check.key === "log" ? logLag(log) : ""}
     </div>
     <div class="check-actions">${checkActions(check)}</div>
   </li>`;
@@ -159,6 +160,18 @@ function checkActions(check) {
     default:
       return "";
   }
+}
+
+// How far the engine's log is behind the audit trail (ADR-0039), as health counts it: events and
+// seconds only, beside the bound past which it alerts.
+function logLag(log) {
+  if (!log || !log.signing) return "";
+  const behind = Number(log.behind) || 0;
+  const seconds = Number(log.behind_s) || 0;
+  const said = behind
+    ? `${plural(behind, "event")} not yet in a signed head, the oldest ${seconds.toLocaleString()} s old`
+    : "Every event is in a signed head";
+  return `<p class="muted" data-log-lag>${esc(said)}; alerted past ${esc(Number(log.alert_s).toLocaleString())} s.</p>`;
 }
 
 // The EHRs registered to this organization, each with its own check.

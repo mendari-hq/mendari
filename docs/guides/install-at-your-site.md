@@ -127,11 +127,12 @@ The script ends with a summary of what it made and where. It never prints a secr
 | `tls/` | Your certificate and key, as you put them there (or the self-signed one, with its note). |
 | `backups/` | A database backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade (going back across it is its restore). **Copy them off the machine**: a backup on the same disk does not survive the disk. |
 
-The seven secrets it generated, each from the system's random source: the database's password
+The eight secrets it generated, each from the system's random source: the database's password
 (`POSTGRES_PASSWORD`), the key that seals kept inputs (`MENDARI_PHI_KEY`), the key of each
 input's fingerprint (`MENDARI_INPUT_HASH_KEY`), the key that signs the daily checkpoint
 (`MENDARI_CHECKPOINT_KEY`), the key that signs an action's release token
-(`MENDARI_RELEASE_KEY`), the scheduled jobs' secret (`CRON_SECRET`) and the secret that signs
+(`MENDARI_RELEASE_KEY`), the key that signs the log over the audit trail (`MENDARI_LOG_KEY`), the
+scheduled jobs' secret (`CRON_SECRET`) and the secret that signs
 alerts (`MENDARI_ALERT_SECRET`).
 
 The defaults it set:
@@ -389,6 +390,7 @@ own settings in full, and many more.
 | `POSTGRES_PASSWORD` | The database's password. |
 | `MENDARI_CHECKPOINT_KEY` | Signs the audit trail's daily checkpoint. |
 | `MENDARI_RELEASE_KEY` | Signs the token an answer that releases an action carries, for the system that runs it to check (`/.well-known/mendari-release-keys`). `mendari release-key rotate` prints how to change it: `MENDARI_RELEASE_NEXT_KEY` first, then the new key with `MENDARI_RELEASE_PREVIOUS_KEYS` (lines you add to `.env`), with `MENDARI_PUBLIC_URL` as the server has it. `MENDARI_RELEASE_TTL_S` shortens a token's life (60 seconds at most). |
+| `MENDARI_LOG_KEY` | Signs the heads of the log over the audit trail ([ADR-0039](../decisions/ADR-0039-the-log.md)), which make each decision's receipt. Made by `mendari-site install`, also for a site installed before it; its first key is kept in the database with the first head, so a lost line signs nothing until it is put back. `mendari log rotate-key` changes it: `MENDARI_LOG_NEXT_KEY` first, on every instance, then the command, then the new key ([the runbook](../operations/incident-runbook.md)). `MENDARI_LOG_BATCH_MS` sets how often a batch is signed, `MENDARI_LOG_LAG_ALERT_S` how far behind it may fall before an alert, and `MENDARI_LOG_ORIGIN` the log's name (read once, when its database is made). |
 | `CRON_SECRET` | What the daily jobs show the engine. It is of no use from outside: the front refuses their routes. |
 | `BACKUP_KEEP_DAYS` | How many days a backup is kept in `backups/`: all but the one the last upgrade that migrated the database made, kept until the next such upgrade. |
 | `MENDARI_ALERT_WEBHOOK`, `MENDARI_ALERT_SECRET` | Where alerts go (empty until you set it; treat it as a secret), and the secret that signs them. |

@@ -83,6 +83,16 @@ in the security log. Count the lines by event and `reason` for the window:
   release could make, information only. `error`: alerted as `audit_order`; this release holds
   every write to its stops under the chain's lock, so treat it as an incident: run
   `mendari audit verify` and read its `order` findings (ids only).
+- `log.order`, `log.untrusted`, `log.clock`, `log.lagging` (each also a critical alert,
+  `log_order` and so on, once an episode; ADR-0039): the engine's log is not being signed.
+  `order`: an event did not become visible in the chain's order after a few reads (a database
+  under strain; it is tried again each batch). `untrusted`: the log or the chain in the database
+  is not what the integrator walked (a row altered, the log rolled back or replaced since this
+  process started): nothing is signed over it, so run `mendari audit verify`, and after a restore
+  or `mendari log reopen` restart the engines. `clock`: this server's clock is more than five
+  minutes behind an event's or the last head's time; fix the clock. `lagging`: the oldest event no
+  signed head covers is older than `MENDARI_LOG_LAG_ALERT_S`; one of the three above, or an
+  integrator that stopped (the server's log names the error's type).
 - `decide.unrecorded`: a decision was made and could not be recorded, so it had no effect, after
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
@@ -272,7 +282,7 @@ new log whose first leaf, the bridge, names the restored chain's last event, und
 (`MENDARI_LOG_ORIGIN` where it is set, which must then differ from the old one, else one drawn
 anew), and chains `log.reopened`, which names the old log, its size and the new one: the new
 log's first event, so whoever holds it reads which log it replaced. Nothing chained is changed.
-It prints the new name: record it in the incident, beside the old. The key can stay (each head
+It is refused while an engine is writing the log (stop it first). It prints the new name: record it in the incident, beside the old. The key can stay (each head
 names its log, so nothing the new log signs verifies as the old one's); if it may have leaked,
 rotate it ([Rotating a key](#rotating-a-key)). Then start the engines with `MENDARI_LOG_KEY`: the
 first head covers the new log. An engine left running through it holds the old log in memory and

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The scheduled jobs' routes, under `/api/internal`: the daily checkpoint, the purge of kept
-inputs and notes, a backup's report and the monitor.
+inputs and notes, a backup's report, the monitor and the log's integration where no thread runs.
 
 Each answers only `Authorization: Bearer $CRON_SECRET` (`require_cron`), before any database
 work: without `CRON_SECRET` it is not found. Its first read is then the store's mark: an
@@ -17,6 +17,7 @@ import hmac
 import logging
 import math
 import secrets
+import threading
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Literal
@@ -30,11 +31,13 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.db import repeatable
+from mendari.core.log import runner as log_runner
 from mendari.errors import MendariError, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
 from mendari.evals.monitoring import organizations as monitored_organizations
 from mendari.server import security_log
 from mendari.server.system_routes import scheduled_run
+from mendari.settings import LogSettings
 
 # The scheduled monitor's time (the function's `maxDuration` is 300 s, vercel.json). It sends
 # pending alerts again for at most MONITOR_RETRY_SECONDS, then starts no organization after
@@ -106,6 +109,41 @@ def stops_passed(alerts: AlertSettings | None, store: AuditStore, order: list[An
         _alert(alerts, store, "audit.order", "audit_order", message)
 
 
+def log_alert_for(
+    alerts: AlertSettings | None, store: AuditStore, *, apart: bool = True
+) -> Callable[[str, str], None]:
+    """`alert(kind, why)`: what the log says is wrong (ADR-0039, point 4: `log.order`,
+    `log.untrusted`, `log.clock`, `log.lagging`), as the security log's line (the kind, with its
+    reason) and one critical alert to MENDARI_ALERT_WEBHOOK (`log_order`, ...), recorded and sent
+    again as every alert is. `why` is the integrator's, in the specification's codes, counts and
+    seconds: never an event's content. `apart`: posted on a thread of its own, so that the
+    integrator's thread never waits on a webhook."""
+
+    def alert(kind: str, why: str) -> None:
+        security_log.event(kind, outcome="error", reason=kind.removeprefix("log."))
+        message = f"the engine's log: {why}; follow the incident runbook (the log)"
+        post = (alerts, store, kind, kind.replace(".", "_"), message)
+        if apart:
+            threading.Thread(
+                target=_posted, args=post, name="mendari-log-alert", daemon=True
+            ).start()
+        else:
+            _alert(*post)
+
+    return alert
+
+
+def _posted(
+    alerts: AlertSettings | None, store: AuditStore, event: str, kind: str, message: str
+) -> None:
+    """`_alert` on a thread of its own: what it raises is logged by its type, never left to the
+    thread's end."""
+    try:
+        _alert(alerts, store, event, kind, message)
+    except Exception as error:
+        security_log.event("alert.unsent", outcome="error", reason=type(error).__name__)
+
+
 def _alert(
     alerts: AlertSettings | None, store: AuditStore, event: str, kind: str, message: str
 ) -> None:
@@ -148,6 +186,7 @@ def add_scheduled_routes(
     agents: dict[str, Agent],
     health_providers: dict[str, dict[str, str]],
     running_models: dict[str, dict[str, str | None]],
+    log_settings: LogSettings,
 ) -> None:
     """Mount the scheduled jobs' routes. `cron_secret` is their credential (empty: they are
     not found). The checkpoint signs with `checkpoint_signer`, clears `published` (the newest
@@ -285,6 +324,31 @@ def add_scheduled_routes(
         else:
             scheduled_run(store, "monitor", ok=True)
         return answered
+
+    @app.get("/api/internal/log", include_in_schema=False)
+    def scheduled_log(request: Request) -> dict[str, Any]:
+        """The log's integration where no thread of the server's runs (the hosted service,
+        `vercel.json`; ADR-0039, point 4): the integrator's turns until none says `more`, none
+        started past `LOG_RUN_S`, then a heartbeat where none signed (`run_scheduled`). A turn
+        that says what is wrong is alerted (`log_alert_for`), and nothing is signed over it. The
+        answer: the leaves made, whether a head was signed, whether more is left for the next
+        run, and the alert (None). The run is recorded `ok`, `partial` (`more`) or `failed` (the
+        alert's kind). `Authorization: Bearer $CRON_SECRET` only, as the purge."""
+        require_cron(request, "log")
+        try:
+            with repeatable():  # a turn sent again takes up where the last committed
+                ran, why = log_runner.run_scheduled(store, log_settings)
+        except Exception:
+            scheduled_run(store, "log", ok=False, detail="error")
+            raise
+        if ran["alert"] is not None:
+            log_alert_for(alerts, store, apart=False)(ran["alert"], why or ran["alert"])
+            scheduled_run(store, "log", ok=False, detail=ran["alert"])
+        elif ran["more"]:
+            scheduled_run(store, "log", ok=True, outcome="partial", detail="more")
+        else:
+            scheduled_run(store, "log", ok=True)
+        return ran
 
     def monitor_each_organization() -> dict[str, Any]:
         """What the scheduled monitor does (`scheduled_monitor`), and its answer."""

@@ -326,6 +326,27 @@ CASES: list[Case] = [
     ("checkpoint_signing", {}, "ok", "checkpoint of 2026-11-23 is signed"),
     ("checkpoint_signing", {"health": health(checkpoint_key=None)}, "not_set", "not signed"),
     ("checkpoint_signing", {"statement_day": None}, "attention", "no checkpoint has been signed"),
+    # The engine's log (ADR-0039): signed, and how far behind against its bound.
+    ("log", {}, "ok", "signed and follows the audit trail."),
+    (
+        "log",
+        {"health": health(log={"signing": True, "behind": 12, "behind_s": 30, "alert_s": 300})},
+        "ok",
+        "(12 events not yet in a signed head)",
+    ),
+    (
+        "log",
+        {"health": health(log={"signing": False, "behind": 9, "behind_s": 900, "alert_s": 300})},
+        "not_set",
+        "receipt stays pending",
+    ),
+    (
+        "log",
+        {"health": health(log={"signing": True, "behind": 1500, "behind_s": 7300, "alert_s": 300})},
+        "attention",
+        "1,500 events behind the audit trail, the oldest chained 7300 seconds (2 hours) ago",
+    ),
+    ("log", {"health": health(log=None)}, "not_applicable", "does not report its log"),
     # The scheduled jobs.
     ("scheduled_jobs", {}, "ok", "and the drift check ran"),
     (
@@ -625,6 +646,7 @@ def test_every_state_of_every_check_is_covered() -> None:
         "audit_chain": {"ok", "attention"},
         "checkpoint": {"ok", "attention", "not_set"},
         "checkpoint_signing": {"ok", "attention", "not_set"},
+        "log": {"ok", "attention", "not_set", "not_applicable"},
         "scheduled_jobs": {"ok", "attention", "not_set"},
         "backup": {"ok", "attention", "not_set"},
         "alerts": {"ok", "attention", "not_set"},
@@ -661,7 +683,7 @@ def test_the_answer_counts_the_states_and_says_whether_setting_up_is_finished() 
     answered = system.answer(healthy(), version="9.9.9")
     assert answered.format == "mendari.system-checks/1" and answered.version == "9.9.9"
     assert answered.checked_at == "2026-11-23T12:00:00+00:00"
-    assert answered.summary == {"ok": 19, "attention": 0, "not_set": 1, "not_applicable": 0}
+    assert answered.summary == {"ok": 20, "attention": 0, "not_set": 1, "not_applicable": 0}
     assert sum(answered.summary.values()) == len(KEYS)
     # In use (a decision made, an agent adopted): not a fresh install, whatever is unset.
     assert answered.setup.fresh is False and answered.setup.finished is False

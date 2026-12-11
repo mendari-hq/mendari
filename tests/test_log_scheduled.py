@@ -23,6 +23,7 @@ from mendari.core.log.integrator import Integrator
 from mendari.server import system
 from mendari.server.app import create_app
 from tests.conftest import ROOT
+from tests.conftest import hosted as as_hosted
 from tests.support.log_http import KEY, minis
 from tests.support.log_tables import direct, heads, notes, verified
 from tests.test_log_integrator import chained, every_event_is_a_leaf
@@ -39,7 +40,7 @@ def hosted(
     as the hosted service runs (`VERCEL`)."""
     monkeypatch.setenv("CRON_SECRET", CRON)
     monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(KEY).decode())
-    monkeypatch.setenv("VERCEL", "1")
+    as_hosted(monkeypatch)
     app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
     with TestClient(app) as client:
         assert not app.state.log_runner.running
@@ -50,10 +51,14 @@ def test_the_scheduled_integration_answers_only_the_cron_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("CRON_SECRET", raising=False)
-    client = TestClient(create_app(db_path=tmp_path / "none.db", agents_paths=minis(tmp_path)))
+    client = TestClient(
+        create_app(db_path=tmp_path / "none.db", agents_paths=minis(tmp_path / "none"))
+    )
     assert client.get("/api/internal/log").status_code == 404  # no secret set: no route
     monkeypatch.setenv("CRON_SECRET", CRON)
-    client = TestClient(create_app(db_path=tmp_path / "some.db", agents_paths=minis(tmp_path)))
+    client = TestClient(
+        create_app(db_path=tmp_path / "some.db", agents_paths=minis(tmp_path / "some"))
+    )
     assert client.get("/api/internal/log").status_code == 401
     wrong = {"authorization": "Bearer " + CRON[:-1] + "x"}
     assert client.get("/api/internal/log", headers=wrong).status_code == 401
@@ -137,7 +142,7 @@ def test_health_shows_how_far_the_log_is_behind(
     key signs here, and the bound past which it alerts."""
     monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(KEY).decode())
     monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", "120")
-    monkeypatch.setenv("VERCEL", "1")  # no thread: the test integrates
+    as_hosted(monkeypatch)  # no thread: the test integrates
     client = TestClient(create_app(db_path=db_target, agents_paths=minis(tmp_path)))
     assert lag_of(client) == {"signing": True, "behind": 0, "behind_s": 0, "alert_s": 120}
     with AuditStore(db_target) as store:
@@ -150,11 +155,11 @@ def test_health_shows_how_far_the_log_is_behind(
 
 def test_the_system_view_checks_the_log() -> None:
     def deployment(log: dict[str, Any]) -> system.Deployment:
-        return system.Deployment(
-            health={"log": log}, ready={}, now=system.engine_clock.utc_now()
-        )
+        return system.Deployment(health={"log": log}, ready={}, now=system.engine_clock.utc_now())
 
-    unsigned = system._log(deployment({"signing": False, "behind": 3, "behind_s": 9, "alert_s": 300}))
+    unsigned = system._log(
+        deployment({"signing": False, "behind": 3, "behind_s": 9, "alert_s": 300})
+    )
     assert unsigned.state == "not_set" and "MENDARI_LOG_KEY" in str(unsigned.action)
     behind = system._log(
         deployment({"signing": True, "behind": 40, "behind_s": 301, "alert_s": 300})

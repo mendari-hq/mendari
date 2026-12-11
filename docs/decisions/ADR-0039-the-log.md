@@ -351,7 +351,11 @@ All organizations of a deployment share one tree, as they share one chain.
     the job's interval, which the platform's plan sets (Not decided here).
   - **As built (phase 2b, 2026-12-10).** The thread (`core/log/runner.py`, `LogRunner`) is the
     app's: made by `create_app`, started by the app's lifespan (so by `mendari serve` and any
-    ASGI server that runs a lifespan), never on Vercel (`VERCEL` set), one a process. It starts a
+    ASGI server that runs a lifespan) only where `MENDARI_LOG_KEY` is set, never on Vercel
+    (`VERCEL` set), one a process. Without a key a server runs no integrator (the narrowest
+    reading of "the tree is built and nothing signed": no head is signed either way, a thread
+    turning every batch for no receipt would only add load and race the turns an operator or a
+    test drives, and the first turns with a key make every leaf, 4,096 a turn). It starts a
     turn `MENDARI_LOG_BATCH_MS` after the last one ended, so turns never overlap, and the next
     at once while a turn says `more`; after a turn that signed it tells the app's `log_signal`,
     which a `Prefer: wait` request waits on. It signs a heartbeat when it has signed no head for
@@ -755,17 +759,22 @@ See the section of that name below.
   second head of one log (the incident runbook). The command opens a log of a new name on it as
   the migration opens one, on a database at `/5`:
   - in one exclusive session under the chain's lock, and on Postgres the log's own lock as well,
-    waited for in the session's opening, so that a turn under way ends before (on SQLite the
-    turn's write finds the origin changed and drops what it built): every row of the log goes
+    tried and never waited for (as built: waiting for it under the chain's lock would wait for an
+    integrator's turn, which holds it outside that lock, invariant W), so that a turn under way
+    refuses the command at once, run as it is with the engines stopped (on SQLite the turn's
+    write finds the origin changed and drops what it built): every row of the log goes
     (leaves, tiles, heads, the checkpoint of the walk, the first key written down), the new
     origin is fixed, the bridge names the chain's last event, and `log.reopened` is chained
     after it, the deployment's own event (the old origin, its leaves, the newest head's size, the
     new origin, who), so it is the new log's first event leaf and the new log says which it
     replaced;
-  - three statements under the lock (the leaves deleted, the bridge written, then the rest with
-    the event and its `COMMIT`), listed in `LOCK_EXEMPTIONS` as the migration's are: one list of
-    writes (ADR-0038, point 2) cannot delete a table's rows by a predicate and write a row of
-    that table again;
+  - as built, eleven statements under the lock, each its own round trip (on Postgres the log's
+    own lock tried; the name and size read; the four tables and two settings deleted; the new name
+    and the bridge written; the chain's head read and `log.reopened` inserted), listed in
+    `LOCK_EXEMPTIONS` as the migration's are. The design said three; one list of writes
+    (ADR-0038, point 2) cannot delete a table's rows by a predicate and write a row of that table
+    again, and this operator's command, run with the engines stopped, holds no request's lock,
+    so the plain statements were kept rather than a list built around that rule;
   - refused without its confirmation (`--new-log`), for the origin in force (the new one is
     `MENDARI_LOG_ORIGIN` where set, else a default drawn anew, as the migration draws one), and
     on a database whose log is not open (an older mark: migrate it);

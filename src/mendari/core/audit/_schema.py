@@ -84,7 +84,7 @@ FIRST_ADMIN_BY = "first-administrator setting"
 # `detail` is a fixed code, never a message or a count of anyone's data; a run that left part of
 # its work (`partial`, the monitor's: ADR-0028) says how much of the deployment's own work is
 # left (`left:<n>`, organizations not monitored yet).
-RUN_JOBS = ("retention", "checkpoint", "monitor", "backup", "audit.verify", "ehr.check")
+RUN_JOBS = ("retention", "checkpoint", "monitor", "backup", "audit.verify", "ehr.check", "log")
 RUN_OUTCOMES = ("ok", "partial", "failed")
 # The scheduled monitor's day (`monitor_days`, ADR-0028): how many days it keeps, and the
 # `settings` row (+ the day) that says the organizations a day left were reported, once.
@@ -254,6 +254,7 @@ DEPLOYMENT_KINDS = frozenset(
     {
         "deployment.recorded",
         "input_hash.epoch",
+        "log.reopened",
         "phi.rotated",
         "retention.purged",
         "sessions.ended",

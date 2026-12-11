@@ -323,6 +323,7 @@ NOT_ON_A_DECISION = {
     "registry_agent.approved",
     "registry_agent.revoked",
     "deployment.recorded",
+    "log.reopened",  # a new log on a restored database (`log`, ADR-0039, point 12)
     "key.created",
     "key.revoked",
     "client.registered",

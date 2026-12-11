@@ -30,7 +30,9 @@ from mendari.core.log.integrator import Integrator, Turn
 from mendari.core.log.receipts import Signal
 from mendari.core.log.runner import HEARTBEAT_S, LAG_READ_S, LogRunner
 from mendari.errors import MendariError
+from mendari.providers import deadline
 from mendari.server.app import create_app
+from tests.conftest import hosted as as_hosted
 from tests.conftest import message
 from tests.support.log_http import ACTIONS, KEY, REFILL, minis
 from tests.support.log_tables import direct, notes, taken, verified
@@ -284,6 +286,8 @@ def test_the_server_integrates_on_a_thread_of_its_own(
 def test_the_thread_stops_when_the_drain_begins(
     tmp_path: Path, keyed: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The drain's stop is the process's (`deadline.stop_by`): undone with this test.
+    monkeypatch.setattr(deadline, "_STOP", None)
     app = create_app(db_path=tmp_path / "drain.db", agents_paths=minis(tmp_path))
     with TestClient(app):
         assert app.state.log_runner.running
@@ -293,7 +297,7 @@ def test_the_thread_stops_when_the_drain_begins(
 
 def test_no_thread_is_started_on_vercel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A function there lives for its request: the scheduled job integrates instead."""
-    monkeypatch.setenv("VERCEL", "1")
+    as_hosted(monkeypatch)
     app = create_app(db_path=tmp_path / "hosted.db", agents_paths=minis(tmp_path))
     with TestClient(app):
         assert not app.state.log_runner.running

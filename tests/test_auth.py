@@ -483,6 +483,8 @@ PUBLIC = {
     ("GET", "/api/internal/retention"),
     ("GET", "/api/internal/monitor"),
     ("GET", "/api/internal/checkpoint"),
+    # The log's integration where no thread runs (ADR-0039): the same secret.
+    ("GET", "/api/internal/log"),
     # A backup reported by the schedule that made it: the same secret, checked there.
     ("POST", "/api/internal/backup"),
     # The signed daily checkpoint (LP-21k): a hash and a day, published.

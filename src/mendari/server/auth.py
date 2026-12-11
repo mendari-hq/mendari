@@ -304,6 +304,8 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("GET", r"^/api/audit/checkpoint\Z", "public"),
         # The scheduled monitor (LP-21f): the same secret, checked there.
         ("GET", r"^/api/internal/monitor\Z", "public"),
+        # The log's integration where no thread runs (ADR-0039): the same secret, checked there.
+        ("GET", r"^/api/internal/log\Z", "public"),
         # A backup reported by the schedule that made it (the one-install template's nightly
         # dump): the same secret, checked there.
         ("POST", r"^/api/internal/backup\Z", "public"),

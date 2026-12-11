@@ -334,9 +334,7 @@ def test_the_logs_key_is_made_for_a_site_installed_before_it(tmp_path: Path) -> 
     assert len(base64.b64decode(again.values["MENDARI_LOG_KEY"], validate=True)) == 32
     assert again.values["MENDARI_LOG_KEY"] != made.values["MENDARI_LOG_KEY"]
     kept = set(install.GENERATED) - {"MENDARI_LOG_KEY"}
-    assert {name: again.values[name] for name in kept} == {
-        name: made.values[name] for name in kept
-    }
+    assert {name: again.values[name] for name in kept} == {name: made.values[name] for name in kept}
 
 
 @pytest.mark.parametrize("lost", sorted(set(install.GENERATED) - set(install.ADDED_LATER)))
@@ -872,7 +870,7 @@ def test_the_commands(
     again[again.index(str(answers))] = "-"
     assert install.main(again) == 0
     assert capsys.readouterr().out.strip() == (
-        "The settings are written: /opt/mendari/.env. No secret was generated: the 7 this "
+        "The settings are written: /opt/mendari/.env. No secret was generated: the 8 this "
         "deployment has are kept as they were."
     )
     assert settings_file(site) == written

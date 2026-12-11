@@ -915,6 +915,18 @@ cmd_restore() {
     # before anything is written to it.
     migrate_now ||
         die "the restored database could not be brought up to date by $(setting MENDARI_IMAGE) (the lines above say why)"
+    # A new log of a new name (ADR-0039, point 12): every head the log signed after the backup
+    # names leaves the restore took away, so the restored log is not signed on. Its name is drawn
+    # anew (not MENDARI_LOG_ORIGIN, which names the log replaced). An image older than the log's
+    # command has no log to replace.
+    if in_engine 'mendari log reopen --help' >/dev/null 2>&1; then
+        engine_options="-e MENDARI_LOG_ORIGIN="
+        if ! in_engine 'mendari log reopen --new-log --db "$DATABASE_URL"'; then
+            engine_options=
+            die "a new log could not be opened on the restored database (the lines above say why)"
+        fi
+        engine_options=
+    fi
     in_engine 'mendari automation hold --all-orgs --reason "restored from a backup" --db "$DATABASE_URL"' ||
         die "automation could not be held on the restored database (the lines above say why)"
     held=yes

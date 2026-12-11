@@ -51,7 +51,9 @@ def test_a_lags_bound_past_its_bounds_stops_the_server(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", value)
-    with pytest.raises(MendariError, match="MENDARI_LOG_LAG_ALERT_S is a whole number, 60 to 86400"):
+    with pytest.raises(
+        MendariError, match="MENDARI_LOG_LAG_ALERT_S is a whole number, 60 to 86400"
+    ):
         settings.log_settings()
 
 

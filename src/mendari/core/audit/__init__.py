@@ -87,6 +87,7 @@ from mendari.core.audit._decisions import (
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
 from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
 from mendari.core.audit._health import HealthFigures, _Health
+from mendari.core.audit._log import LAG, LAG_COUNTED, LOG_CHAIN, _Log, lag_of
 from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Machines, _thumbprint
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations
@@ -242,6 +243,7 @@ class AuditStore(
     _AdministrativeEvents,
     _Statistics,
     _WorkflowRuns,
+    _Log,
 ):
     def __enter__(self) -> AuditStore:
         return self

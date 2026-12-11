@@ -89,6 +89,7 @@ NAVIGABLE = {
     "/api/internal/retention",
     "/api/internal/monitor",  # the scheduled monitor: the same secret
     "/api/internal/checkpoint",  # the scheduled checkpoint: the same secret
+    "/api/internal/log",  # the scheduled integration of the log: the same secret
     "/api/audit/checkpoint",  # the signed checkpoint: public, a hash and a day
 }
 

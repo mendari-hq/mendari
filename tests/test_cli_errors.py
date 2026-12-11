@@ -111,6 +111,8 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     ),
     "keys generate": (["--out", "{file}"], {}),
     "keys register": (["--namespace", "x", "--public-key", "{missing}", "--registry", DEAD], {}),
+    "log rotate-key": (["--db", "{missing_db}"], {}),
+    "log reopen": (["--new-log", "--db", "{missing_db}"], {}),
     "login": (["--registry", DEAD], {}),
     "push": ([TRIAGE, "--key", "{missing}", "--registry", DEAD], {}),
     "pull": (["x/y", "--registry", DEAD], {}),

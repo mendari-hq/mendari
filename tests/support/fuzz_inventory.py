@@ -184,6 +184,8 @@ OWN: tuple[str, ...] = (
     "core/audit/_feedback.py",
     "core/audit/_governance.py",
     "core/audit/_health.py",
+    # the log's lag and its reopening (ADR-0039): the chain's and the log's own rows
+    "core/audit/_log.py",
     "core/audit/_machines.py",
     "core/audit/_notes.py",
     "core/audit/_operations.py",
@@ -209,6 +211,7 @@ OWN: tuple[str, ...] = (
     "core/log/__init__.py",
     "core/log/heads.py",
     "core/log/integrator.py",
+    "core/log/runner.py",  # the integrator's batches: what a turn says, and the lag
     "core/log/tiles.py",
     "core/log/walked.py",
     "core/migration.py",

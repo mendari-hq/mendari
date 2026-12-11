@@ -38,6 +38,7 @@
     "mendari.core.audit._governance:_Governance.lift_hold": {"bytes": 614, "parameters": 25},
     "mendari.core.audit._governance:_Governance.revoke_approval": {"bytes": 386, "parameters": 10},
     "mendari.core.audit._governance:_Governance.revoke_registry_approval": {"bytes": 397, "parameters": 10},
+    "mendari.core.audit._log:_Log.reopen_log": {"bytes": 405, "parameters": 7},
     "mendari.core.audit._machines:_Machines.create_api_key": {"bytes": 786, "parameters": 17},
     "mendari.core.audit._machines:_Machines.register_client": {"bytes": 1662, "parameters": 15},
     "mendari.core.audit._machines:_Machines.replace_client_keys": {"bytes": 1438, "parameters": 14},

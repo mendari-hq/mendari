@@ -87,6 +87,8 @@ setting, ADR-0022: it made its administrator, once, with the membership's id; or
 signed in to a database that no longer takes it), `system.audit.verified`, `audit.order`
 (the scheduled checkpoint's verification found a decision or a release past a stop, ADR-0037:
 the decisions' ids and a count; `error` for one since `mendari-engine/4`, else `legacy`),
+`log.order|untrusted|clock|lagging` (the engine's log, ADR-0039: what its integrator found wrong,
+each once an episode and alerted; the kind's last word as the reason, never an event's content),
 `system.alert.tested` and `system.ehr.checked` (an operator's actions, `server/system_routes.py`:
 who acted and whether it passed), `system.run.unrecorded` (a scheduled job's run could not be
 recorded: the error's type), `store.busy` (a wait on the database ran out, ADR-0029: the wait,

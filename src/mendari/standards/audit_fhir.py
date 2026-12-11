@@ -397,6 +397,8 @@ _ADMINISTRATIVE: dict[str, tuple[str, str, dict[str, str] | None]] = {
     "sessions.ended": ("D", "Sessions ended", {}),
     "phi.rotated": ("U", "PHI key rotation batch", _CONFIGURATION),
     "input_hash.epoch": ("C", "Input hash key epoch", _CONFIGURATION),
+    # A new log of a new name on a restored database (ADR-0039, point 12): names and counts.
+    "log.reopened": ("U", "Log reopened", _CONFIGURATION),
     # An agent store's versions (LP-20e): the digest and who acted, never a file.
     "store_version.created": ("C", "Agent store version added", None),
     "store_version.withdrawn": ("U", "Agent store version withdrawn", None),

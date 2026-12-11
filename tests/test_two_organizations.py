@@ -172,6 +172,9 @@ DEPLOYMENT_WIDE: dict[Route, str] = {
     "its own, one alert each, counts only. Not called: tests/test_monitor_cron.py",
     ("GET", "/api/internal/checkpoint"): "the operator's cron (CRON_SECRET): the whole chain, "
     "the deployment's. Not called: tests/test_signed_checkpoint.py",
+    ("GET", "/api/internal/log"): "the operator's cron (CRON_SECRET) where no thread runs: the "
+    "log over the whole chain, the deployment's; counts only. Not called: "
+    "tests/test_log_scheduled.py",
     ("GET", "/api/audit/checkpoint"): "the signed checkpoint, the deployment's: a hash and a "
     "day, no organization's data. Not called: tests/test_signed_checkpoint.py",
     ("POST", "/api/internal/backup"): "the operator's schedule (CRON_SECRET) reporting a backup "
@@ -191,6 +194,8 @@ FIELDS = {
     "there; in memberships mode it is the operator's (404)",
     "calls_today": "claims mode only: health's count of the deployment's remote calls today "
     "(an LLM's), which every organization's decisions move; the operator's in memberships mode",
+    "behind": "claims mode only: health's count of the events no signed head of the log covers "
+    "(ADR-0039), which every organization's decisions move; the operator's in memberships mode",
 }
 # The routes memberships mode adds; claims mode mounts none of them.
 MEMBERSHIPS_ONLY: set[Route] = {
@@ -423,6 +428,11 @@ DEPLOYMENT_READS = {
         "organization's own decisions (shown in claims mode only), never a record",
     ),
     "last_purge": ("claims memberships", "the last purge in health (its counts claims-only)"),
+    "log_lag": (
+        "claims memberships",
+        "how far the log is behind, in events and seconds: in health in claims mode, the "
+        "operator's System view in memberships mode",
+    ),
 }
 # What health reads of the store in one snapshot (`AuditStore.health_figures`,
 # `core/audit/_health.py`): each a function of the session, which the store's own method of the
@@ -435,6 +445,7 @@ SNAPSHOT_READS = {
     "_holds": "the holds in force for the organization (and the deployment's)",
     "_org_used": "what the organization used today",
     "_principal_used": "what the caller itself asked for today: a principal's own, no other's",
+    "_log_lag": "log_lag",
 }
 
 
@@ -1750,6 +1761,7 @@ def steady(text: str) -> str:
     Bundle's own time and id."""
     text = re.sub(r'"request_id":\s*"[^"]*"', "", text)
     text = re.sub(r'"calls_today":\s*\d+', "", text)  # FIELDS["calls_today"]
+    text = re.sub(r'"behind":\s*\d+,\s*"behind_s":\s*\d+', "", text)  # FIELDS["behind"]
     text = re.sub(r'"timestamp":\s*"[^"]*"', "", text)
     text = re.sub(r'"generated_at":\s*"[^"]*"', "", text)
     text = re.sub(r'"waited_minutes":\s*\d+', "", text)  # the service levels' backlog: its age

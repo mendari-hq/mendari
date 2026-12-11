@@ -57,6 +57,20 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   every event about that organization chained after it (a review, a purge) would be refused.
 - **Settings of the log:** `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`, `MENDARI_LOG_BATCH_MS`,
   `MENDARI_LOG_ORIGIN` (`docs/deploying-with-phi.md`).
+- **The log is signed as the server runs** (E5 phase 2b-2, ADR-0039 point 4): where
+  `MENDARI_LOG_KEY` is set, a thread of the server's (`core/log/runner.py`) integrates a batch
+  every `MENDARI_LOG_BATCH_MS`, tells the requests that wait for a receipt (`Prefer: wait`), signs a
+  heartbeat when no head was signed for an hour, and stops with the drain. It alerts `log.order`,
+  `log.untrusted`, `log.clock` and `log.lagging` (new setting `MENDARI_LOG_LAG_ALERT_S`, default 300
+  s) once an episode, as critical alerts with a security log line each. On the hosted service,
+  where no thread outlives a request, `GET /api/internal/log` (CRON_SECRET) integrates and signs,
+  daily at 10:30 UTC (`vercel.json`). `/api/health` shows the lag (`log`: events and seconds) and
+  the System view checks it ("Signed log").
+- **`mendari log rotate-key`** introduces `MENDARI_LOG_NEXT_KEY`, signed by both keys, at the next
+  batch, and **`mendari log reopen --new-log`** opens a new log of a new name on a database restored
+  from a backup (chaining `log.reopened`, a new kind of the unreleased `mendari-engine/5`);
+  `mendari-site restore` runs it. The one-machine install generates `MENDARI_LOG_KEY`, also for a
+  site installed before it.
 - **`mendari audit verify` checks the log too**: each leaf against its event and the event's hash,
   the tiles against the leaves, and the newest head's signature, root and keys (`reason: "log"`).
 - **An organization's id is at most 255 bytes of UTF-8, with no U+0000** (`core/tenancy.py`, by
