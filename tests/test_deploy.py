@@ -5,6 +5,7 @@ the on-prem template, Kubernetes, and the sandbox at the repository's root."""
 
 from __future__ import annotations
 
+import io
 import ipaddress
 import json
 import os
@@ -13,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -482,8 +484,10 @@ def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> 
     assert engine["env_file"] == ".env" and "MENDARI_DRAIN_S" not in engine["environment"]
     drain = int(settings.DEFAULT_DRAIN_S)
     assert engine["stop_grace_period"] == f"${{SITE_ENGINE_STOP_GRACE:-{drain + 10}s}}"
-    # A day's jobs that failed turn their container unhealthy until a run passes.
+    # A day's jobs that failed turn their container unhealthy until a run passes, and so does
+    # the log's export that failed, until one passes.
     assert ".jobs-status" in services["jobs"]["healthcheck"]["test"][1]
+    assert ".log-status" in services["jobs"]["healthcheck"]["test"][1]
 
 
 def test_only_the_front_is_published_and_the_database_keeps_its_data_in_a_volume() -> None:
@@ -624,12 +628,14 @@ CRON = "zq-jobs-secret-0123456789abcdef"
 # `wget`, as the jobs call it: writes down what it was asked (never the secret itself, only
 # whether it was the right one) and answers from the files the test wrote.
 WGET = """#!/bin/sh
-url= ; auth=none ; post=GET ; shown=no
+url= ; auth=none ; post=GET ; shown=no ; out=- ; sent=
 while [ $# -gt 0 ]; do
     case $1 in
     --header) [ "$2" = "Authorization: Bearer $EXPECTED_SECRET" ] && auth=ok || auth=wrong; shift ;;
     --post-data) post=POST; shift ;;
-    -T|-O) shift ;;
+    --post-file) post=POST; sent=$2; shift ;;
+    -O) out=$2; shift ;;
+    -T) shift ;;
     -S) shown=yes ;;
     http*) url=$1 ;;
     esac
@@ -638,7 +644,19 @@ done
 path=${url#http://engine.test}
 printf '%s %s %s\\n' "$post" "$path" "$auth" >>"$CALLS"
 name=$(printf '%s' "${path%%\\?*}" | tr '/' '_')
+# What was posted from a file, kept in turn: $name.sent.1, .2, ...
+if [ -n "$sent" ]; then
+    n=1
+    while [ -e "$ANSWERS/$name.sent.$n" ]; do n=$((n + 1)); done
+    cp "$sent" "$ANSWERS/$name.sent.$n"
+fi
+[ "$out" = - ] || exec >"$out"
 [ -f "$ANSWERS/$name.fail" ] && exit 8
+if [ -f "$ANSWERS/$name.notfound" ]; then  # an engine that has no such route
+    [ "$shown" = yes ] && printf '  HTTP/1.1 404 Not Found\\n' >&2
+    printf 'wget: server returned error: HTTP/1.1 404 Not Found\\n' >&2
+    exit 1
+fi
 # Busy this many times more (ADR-0029): busybox's wget, refused, shows the status line alone.
 if [ -s "$ANSWERS/$name.busy" ] && [ "$(cat "$ANSWERS/$name.busy")" -gt 0 ]; then
     echo $(($(cat "$ANSWERS/$name.busy") - 1)) >"$ANSWERS/$name.busy"
@@ -647,6 +665,13 @@ if [ -s "$ANSWERS/$name.busy" ] && [ "$(cat "$ANSWERS/$name.busy")" -gt 0 ]; the
     exit 1
 fi
 [ "$shown" = yes ] && printf '  HTTP/1.1 200 OK\\n  content-type: application/json\\n' >&2
+n=1  # answers in turn, a file each ($name.1, $name.2, ...), then the file's own
+while [ -e "$ANSWERS/$name.given.$n" ]; do n=$((n + 1)); done
+if [ -f "$ANSWERS/$name.$n" ]; then
+    : >"$ANSWERS/$name.given.$n"
+    cat "$ANSWERS/$name.$n"
+    exit 0
+fi
 if [ -s "$ANSWERS/$name.seq" ]; then  # answers in turn, one a line, then the file's own
     head -n 1 "$ANSWERS/$name.seq"
     tail -n +2 "$ANSWERS/$name.seq" >"$ANSWERS/$name.rest"
@@ -692,6 +717,18 @@ HELD = {
 }
 
 
+def log_answer(result: str, files: dict[str, bytes] | None = None) -> bytes:
+    """What the engine's export route answers (`server/scheduled_routes.py`): a tar of what to
+    write in backups/log, and the result's line."""
+    held = io.BytesIO()
+    with tarfile.open(fileobj=held, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in {**(files or {}), "result": f"{result}\n".encode()}.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return held.getvalue()
+
+
 def monitor_answer(left: int, monitored: int, not_delivered: int = 0, started: int = 1) -> str:
     """What the engine's monitor answers (`server/scheduled_routes.py`): the day's organizations
     `left` and `monitored`, the alerts it could not deliver, and how many organizations this
@@ -719,6 +756,7 @@ class Jobs:
             tool.chmod(0o755)
         for name, body in HELD.items():
             (self.answers / name).write_text(body)
+        (self.answers / LOG_ROUTE).write_bytes(log_answer("none"))
         self.calls = folder / "calls"
         self.slept = folder / "slept"
 
@@ -766,8 +804,10 @@ EVERY_JOB = [
     "GET /api/internal/retention ok",
     "GET /api/internal/checkpoint ok",
     "GET /api/internal/monitor ok",
+    "POST /api/internal/log/export?daily=1 ok",  # the log's export, the daily run's
     "POST /api/internal/backup?outcome=ok ok",
 ]
+MINUTE_LOG = "POST /api/internal/log/export?daily=0 ok"  # the log's export, every minute
 
 
 @posix
@@ -912,7 +952,7 @@ def test_a_daily_job_that_fails_is_said_and_never_stops_the_others(
     assert f"FAILED: {said}" in ran.stderr and "the daily jobs FAILED" in ran.stderr
     assert jobs.status() == "failed"  # the container is unhealthy until a run passes
     # Every other job still ran, and the backup was reported as it ended.
-    assert jobs.asked() == [*EVERY_JOB[:4], f"POST /api/internal/backup?outcome={reported} ok"]
+    assert jobs.asked() == [*EVERY_JOB[:5], f"POST /api/internal/backup?outcome={reported} ok"]
     assert len(jobs.dumps()) == (1 if reported == "ok" else 0)  # never a partial backup
     assert CRON not in ran.stdout + ran.stderr
     # The next run that passes clears it.
@@ -932,7 +972,7 @@ def test_the_monitor_is_called_until_none_is_left_and_says_how_many(tmp_path: Pa
     (jobs.answers / "_api_internal_monitor.seq").write_text("\n".join(turns) + "\n")
     ran = jobs.run("once")
     assert ran.returncode == 0, ran.stderr
-    assert jobs.asked() == [*EVERY_JOB[:3], *["GET /api/internal/monitor ok"] * 3, EVERY_JOB[4]]
+    assert jobs.asked() == [*EVERY_JOB[:3], *["GET /api/internal/monitor ok"] * 3, *EVERY_JOB[4:]]
     assert "monitor: the agents of 8 organization(s) were checked for drift today" in ran.stdout
     assert "every agent was checked" not in ran.stdout + ran.stderr
 
@@ -992,22 +1032,184 @@ def test_the_monitor_waits_for_organizations_another_run_holds(tmp_path: Path) -
 
 
 @posix
-def test_the_daily_loop_waits_out_the_day_after_a_restart(tmp_path: Path) -> None:
-    """A restart of the machine does not run everything again, nor send an alert twice: the
-    loop first waits for what is left of the day since the last run."""
+def test_the_jobs_loop_exports_the_log_every_minute_and_runs_the_day_when_it_is_due(
+    tmp_path: Path,
+) -> None:
+    """A restart of the machine does not run the day's jobs again, nor send an alert twice: they
+    wait for what is left of the day since the last run, and the log is exported every minute
+    meanwhile (ADR-0039, point 6)."""
     jobs = Jobs(tmp_path)
     assert jobs.run("once").returncode == 0
-    ran = jobs.run("daily", stop_after=2)  # the stand-in `sleep` stops the loop at its second
-    slept = jobs.sleeps()
-    assert len(slept) == 2 and 86300 < slept[0] <= 86400 and slept[1] == 86400
-    assert f"the next run is in {slept[0]} s" in ran.stdout
-    assert jobs.asked() == EVERY_JOB  # then the jobs, once
-    # With no run on record the jobs run at once, then a day apart.
+    ran = jobs.run("daily", stop_after=3)  # the stand-in `sleep` stops the loop at its third
+    assert jobs.sleeps() == [60, 60, 60]
+    told = re.search(r"the next run is in (\d+) s", ran.stdout)
+    assert told is not None and 86300 < int(told.group(1)) <= 86400
+    assert jobs.asked() == [MINUTE_LOG] * 3  # the log only: the day is not due
+    # With no run on record the day's jobs run at once, then the log each minute.
     (tmp_path / "fresh").mkdir()
     fresh = Jobs(tmp_path / "fresh")
-    fresh.run("daily", stop_after=2)
-    assert fresh.sleeps() == [86400, 86400]
-    assert fresh.asked() == EVERY_JOB * 2
+    fresh.run("daily", stop_after=3)
+    assert fresh.sleeps() == [60, 60, 60]
+    assert fresh.asked() == [*EVERY_JOB, MINUTE_LOG, MINUTE_LOG]
+
+
+LOG_ROUTE = "_api_internal_log_export"
+JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"
+
+
+def engine_answer(target: str, sent: bytes, daily: bool = False) -> bytes:
+    """The real engine's answer to what jobs.sh sent (its scheduled route, on `target`)."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("CRON_SECRET", JOBS_SECRET)
+        app = create_app(db_path=target)
+        with TestClient(app) as client:
+            answer = client.post(
+                f"/api/internal/log/export?daily={int(daily)}",
+                content=sent,
+                headers={"authorization": f"Bearer {JOBS_SECRET}"},
+            )
+    assert answer.status_code == 200, answer.text
+    return answer.content
+
+
+def logged(target: str, count: int) -> None:
+    """`count` events chained, and a head signed over every one."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.integrator import Integrator
+    from tests.test_log_integrator import chained
+
+    with AuditStore(target) as store:
+        chained(store, count)
+        integrator = Integrator(store, bytes(range(32)))
+        while integrator.turn().more:
+            pass
+
+
+@posix
+def test_the_log_is_written_to_backups_as_the_engine_answers_and_verifies(
+    tmp_path: Path,
+) -> None:
+    from mendari import log_format
+    from tests.support.log_tables import trusted
+
+    target = str(tmp_path / "engine.db")
+    logged(target, 300)
+    jobs = Jobs(tmp_path)
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(engine_answer(target, b""))
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.asked() == [MINUTE_LOG]
+    assert (jobs.answers / f"{LOG_ROUTE}.sent.1").read_bytes() == b""  # no export yet
+    folder = jobs.backups / "log"
+    assert re.search(r"log: appended \S+ 301 \S+ \d+", ran.stdout), ran.stdout  # the head line
+    assert (jobs.backups / ".log-status").read_text().strip() == "ok"
+    files = {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    assert "result" not in files and "append" not in files  # the answer's own, not the folder's
+    report = log_format.verify_log(files, trusted(target, bytes(range(32))))
+    assert (report.leaves, report.heads) == (301, 1)
+    # Then: what it sends is the last line exported and the keys, and the folder only grows.
+    before = (folder / "heads.jsonl").read_bytes()
+    logged(target, 300)
+    sent = before.splitlines(keepends=True)[-1] + (folder / "log-keys.json").read_bytes()
+    (jobs.answers / f"{LOG_ROUTE}.2").write_bytes(engine_answer(target, sent))
+    again = jobs.run("log")
+    assert again.returncode == 0, again.stderr
+    assert (jobs.answers / f"{LOG_ROUTE}.sent.2").read_bytes() == sent
+    assert (folder / "heads.jsonl").read_bytes().startswith(before)
+    files = {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    assert log_format.verify_log(files, trusted(target, bytes(range(32)))).heads == 2
+    # Nothing new: nothing said, nothing written.
+    (jobs.answers / f"{LOG_ROUTE}.3").write_bytes(
+        engine_answer(
+            target,
+            (folder / "heads.jsonl").read_bytes().splitlines(keepends=True)[-1]
+            + (folder / "log-keys.json").read_bytes(),
+        )
+    )
+    quiet = jobs.run("log")
+    assert quiet.returncode == 0 and "log:" not in quiet.stdout + quiet.stderr
+
+
+@posix
+def test_a_refused_export_is_said_and_marks_the_jobs_unhealthy(tmp_path: Path) -> None:
+    jobs = Jobs(tmp_path)
+    (jobs.answers / LOG_ROUTE).write_bytes(log_answer("refused fork 26"))
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "FAILED: log: THE LOG'S EXPORT WAS REFUSED (fork at 26)" in ran.stderr
+    assert "incident-runbook" in ran.stderr
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    assert not (jobs.backups / "log" / "checkpoint").exists()
+    # The next export that passes makes the container well again.
+    (jobs.answers / LOG_ROUTE).write_bytes(log_answer("none"))
+    assert jobs.run("log").returncode == 0
+    assert (jobs.backups / ".log-status").read_text().strip() == "ok"
+
+
+@posix
+def test_an_export_that_would_change_a_written_file_writes_nothing(tmp_path: Path) -> None:
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    (folder / "tile" / "0").mkdir(parents=True)
+    (folder / "tile" / "0" / "000.p").mkdir()
+    (folder / "tile" / "0" / "000.p" / "3").write_bytes(b"a" * 96)
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    (folder / "checkpoint").write_text("the one before")
+    answer = log_answer(
+        "appended engine.example/log 3 AAAA 1",
+        {
+            "tile/0/000.p/3": b"b" * 96,
+            "log-keys.json": b"{}",
+            "checkpoint": b"a new one",
+            "append": b'{"note":"a new one"}\n',
+        },
+    )
+    (jobs.answers / LOG_ROUTE).write_bytes(answer)
+    ran = jobs.run("log")
+    assert ran.returncode == 1 and "tile/0/000.p/3" in ran.stderr
+    assert (folder / "tile" / "0" / "000.p" / "3").read_bytes() == b"a" * 96
+    assert (folder / "heads.jsonl").read_text() == '{"note":"the one before"}\n'
+    assert (folder / "checkpoint").read_text() == "the one before"
+    assert not (folder / "log-keys.json").exists()
+
+
+@posix
+def test_a_folder_of_another_log_is_kept_apart_and_a_new_one_begun(tmp_path: Path) -> None:
+    """After `mendari log reopen` (a restore): the engine signs a log of another name, so the
+    export of the old one is kept as it is, beside, and the new one exported anew."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_text('{"note":"the old log"}\n')
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(log_answer("another-log"))
+    files = {"log-keys.json": b"{}", "checkpoint": b"new", "append": b'{"note":"new"}\n'}
+    (jobs.answers / f"{LOG_ROUTE}.2").write_bytes(log_answer("appended o 1 AAAA 1", files))
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    (kept,) = [p for p in jobs.backups.iterdir() if p.name.startswith("log-before-")]
+    assert (kept / "heads.jsonl").read_text() == '{"note":"the old log"}\n'
+    assert (folder / "heads.jsonl").read_text() == '{"note":"new"}\n'
+    assert (jobs.answers / f"{LOG_ROUTE}.sent.2").read_bytes() == b""  # asked anew
+    assert f"kept as backups/{kept.name}" in ran.stdout
+
+
+@posix
+def test_an_engine_that_exports_no_log_is_passed_over_quietly(tmp_path: Path) -> None:
+    """A rollback runs an engine before 0.5.0 under these jobs: it has no such route."""
+    jobs = Jobs(tmp_path)
+    (jobs.answers / f"{LOG_ROUTE}.notfound").write_text("")
+    ran = jobs.run("log")
+    assert ran.returncode == 0 and ran.stdout + ran.stderr == ""
+    assert not (jobs.backups / "log").exists() or not any((jobs.backups / "log").iterdir())
+    assert jobs.run("once").returncode == 0 and jobs.status() == "ok"
 
 
 @posix

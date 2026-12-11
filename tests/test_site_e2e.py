@@ -16,7 +16,8 @@ What it does, in order:
    started and healthy behind the TLS front.
 2. The front: https answers, plain http only redirects, another host name is not served, the
    scheduled jobs' routes are not reachable from outside, and no query string is logged.
-3. The daily jobs ran: retention, the checkpoint, the drift check and a backup.
+3. The daily jobs ran: retention, the checkpoint, the drift check, the log's export and a
+   backup.
 4. A real sign-in through the identity provider: someone else belongs nowhere; the
    administrator the install named becomes the operator, and the System checks answer.
 5. Installing again changes nothing: the settings file is the same, byte for byte.
@@ -26,6 +27,9 @@ What it does, in order:
    name, and never an address inside.
 6. A backup, more decisions, then a restore: the restored audit trail verifies with the head
    it had at the backup, all automation is held, and the hold is lifted from the command line.
+   Before the restore, the jobs' export of the log (`backups/log/`) verifies on a copy with no
+   database, by both verifiers; after it, the export of the old log is kept apart and the log
+   under its new name exported anew.
 7. Fail closed: with a secret missing from the settings, `start` refuses and what was serving
    still serves.
 8. An upgrade to a new build of the image, at the same mark: asked first whether the database
@@ -47,6 +51,7 @@ no decision was ever made on) starts nothing on it, and says what finishes it.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import random
@@ -408,6 +413,10 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     later = head(site.run("verify").stdout)
     assert later["events"] > at_backup["events"] and later["head"] != at_backup["head"]
     named_before = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
+    # The log's export (ADR-0039, point 6): the jobs write backups/log every minute; asked now,
+    # it holds a head over every decision, and verifies on a copy with no database.
+    exported = exported_log(site)
+    assert exported.leaves > later["events"] - at_backup["events"]
     restored = site.run("restore", f"backups/{newest.name}", "--yes")
     assert restored.returncode == 0, restored.stdout[-3000:] + restored.stderr[-3000:]
     # A new log of a new name, recorded in .env: the engines sign it, and only it (ADR-0039).
@@ -422,6 +431,12 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     assert json.loads(site.run("holds").stdout) == []
     kept = re.search(r"mendari_before_\d+", restored.stdout)
     assert kept is not None and site.run("forget", kept.group(0)).returncode == 0
+    # The restored database's log has a new name: the export of the old one is kept apart, as it
+    # was, and the new log exported anew.
+    exported_log(site)
+    (apart,) = sorted(site.folder.glob("backups/log-before-*"))
+    assert (apart / "checkpoint").read_text().startswith(named_before + "\n")
+    assert (site.folder / "backups" / "log" / "checkpoint").read_text().startswith(named_now + "\n")
     with httpx.Client(verify=False, timeout=30) as web:
         assert web.get(f"{site.base}/api/health").status_code == 200
     operator = site.sign_in(ADA)  # everyone signs in again
@@ -504,6 +519,55 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     with httpx.Client(verify=False, timeout=30) as web:
         assert web.get(f"{site.base}/api/health").status_code == 200
     assert head(site.run("verify").stdout)["ok"] is True  # the trail holds through it all
+
+
+def exported_log(site: Install) -> Any:
+    """`jobs.sh log` run now in the jobs' container, its folder copied off the machine and
+    checked there by both verifiers, with the trust entry the settings make (MENDARI_LOG_KEY,
+    MENDARI_LOG_ORIGIN): what an auditor given the folder and the entry does."""
+    from mendari import log_format
+    from mendari.core.log.heads import verifier_key
+
+    for _ in range(30):  # the engine's integrator signs within a batch; a minute at most here
+        ran = site.docker("exec", f"{site.project}-jobs-1", "sh", "/jobs.sh", "log")
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+        if (
+            "log: appended" in ran.stdout
+            or (site.folder / "backups" / "log" / "checkpoint").exists()
+        ):
+            break
+        time.sleep(2)
+    values = install.parse(site.settings())
+    seed = base64.b64decode(values["MENDARI_LOG_KEY"])
+    key = verifier_key(values["MENDARI_LOG_ORIGIN"], seed)
+    entry = log_format.trust_entry(key.name, log_format.ENGINE_LOG, 1, [log_format.key_text(key)])
+    copy = site.folder.parent / f"copied-{time.monotonic_ns()}" / "log"
+    shutil.copytree(site.folder / "backups" / "log", copy)
+    said = {"origin": entry.origin, "kind": entry.kind, "from": entry.start}
+    trust = copy.parent / "entry.json"
+    trust.write_text(json.dumps({**said, "keys": [log_format.key_text(k) for k in entry.keys]}))
+    verified = subprocess.run(
+        ["uv", "run", "mendari", "log", "verify", "--dir", str(copy), "--entry", str(trust)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        cwd=ROOT,
+        env={k: v for k, v in os.environ.items() if not k.startswith(("DATABASE_URL", "MENDARI_"))},
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    node, cli = shutil.which("node"), ROOT / "verifiers" / "log" / "dist" / "src" / "cli.js"
+    if node is not None and cli.exists():
+        second = subprocess.run(
+            [node, str(cli), "verify-dir", str(copy), "--entry", str(trust)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        assert second.returncode == 0, second.stdout + second.stderr
+    files = {str(p.relative_to(copy)): p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+    return log_format.verify_log(files, entry)
 
 
 def decide(operator: httpx.Client, count: int, what: str) -> None:
