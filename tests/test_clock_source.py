@@ -49,7 +49,7 @@ EXEMPT = {
     # The log's state file: how long another process's lock on it is waited for.
     ("client/_logs.py", "time.monotonic"): {"_monotonic": 1},
     ("client/_releases.py", "time.time"): {"_wall": 1},
-    ("agent_kit.py", "time.monotonic"): {"Deduplicated.once": 1},
+    ("agent_kit.py", "time.monotonic"): {"_monotonic": 1},
     # The watchdog cancels a stuck socket on the OS clock: a virtual one would cut live sockets.
     ("core/db.py", "time.monotonic"): {"_Watchdog.arm": 1, "_Watchdog._run": 1},
     # A bounded agent's patterns are metered in this thread's CPU time, which is not a clock.

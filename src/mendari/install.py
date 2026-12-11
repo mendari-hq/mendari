@@ -914,8 +914,10 @@ def reachable(issuer: str) -> bool:
     """Whether the identity provider's OpenID Connect configuration answers from here."""
     import httpx
 
-    try:
-        answer = httpx.get(
+    from mendari.retrying import get_within
+
+    try:  # its answer read within the timeout in all, not each read (`retrying.read_within`)
+        answer = get_within(
             f"{issuer.rstrip('/')}/.well-known/openid-configuration",
             timeout=8,
             follow_redirects=False,

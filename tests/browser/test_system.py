@@ -375,7 +375,7 @@ def test_a_test_alert_from_the_system_view(
     browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hook = Webhook(204, 500)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     webhook = "https://hooks.stmarys.example/services/zq-webhook-token"
     settings = {"MENDARI_ALERT_WEBHOOK": webhook, "MENDARI_ALERT_SECRET": "zq-alert-secret-" * 3}
     with deployment(browser, tmp_path / "mendari.db", monkeypatch, **settings) as site:

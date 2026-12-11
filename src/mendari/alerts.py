@@ -54,6 +54,7 @@ import httpx
 from mendari.core import clock, failpoints
 from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import MendariError
+from mendari.retrying import post_within
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -326,7 +327,8 @@ def _post(
     try:
         if failpoints.ENABLED:
             failpoints.hit("upstream.alert.before")
-        response = httpx.post(
+        # Its answer read within `timeout` in all, not each read (`retrying.read_within`).
+        response = post_within(
             settings.webhook, content=body, headers=headers, timeout=timeout, follow_redirects=False
         )
         if failpoints.ENABLED:

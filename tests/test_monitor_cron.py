@@ -102,7 +102,7 @@ class HungWebhook:
 
 def pending(store: AuditStore, count: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """`count` quota alerts that failed their one try, due again now."""
-    monkeypatch.setattr(alerts_module.httpx, "post", Webhook(*[503] * count))
+    monkeypatch.setattr(alerts_module, "post_within", Webhook(*[503] * count))
     alert = {"severity": "warning", "kind": "quota_reached", "message": "x"}
     for _ in range(count):
         deliver(AlertSettings(HOOK), event="quota.reached", org="clinic-a", alerts=[alert],
@@ -149,7 +149,7 @@ def test_the_cron_route_alerts_on_a_seeded_degradation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, no_waiting: None
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
@@ -206,7 +206,7 @@ def test_alerts_never_mix_organizations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, no_waiting: None
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
@@ -226,7 +226,7 @@ def test_the_status_organization_is_not_monitored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, no_waiting: None
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     monkeypatch.setenv("MENDARI_STATUS_ORG", "status")
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
@@ -242,7 +242,7 @@ def test_an_overrun_leaves_the_organizations_to_the_next_run(
     goes on with them (ADR-0028), and the day after says what a day left
     (`tests/test_monitor_days.py`)."""
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     monkeypatch.setattr(scheduled_routes, "MONITOR_SECONDS", -1.0)  # out of time from the start
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
@@ -258,7 +258,7 @@ def test_alerts_still_pending_are_sent_again_first(
 ) -> None:
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
-    monkeypatch.setattr(alerts_module.httpx, "post", Webhook(503))
+    monkeypatch.setattr(alerts_module, "post_within", Webhook(503))
     alert = {"severity": "warning", "kind": "quota_reached", "message": "x"}
     assert not deliver(
         AlertSettings(HOOK),
@@ -273,7 +273,7 @@ def test_alerts_still_pending_are_sent_again_first(
     with store._db.session(exclusive=True) as db:
         db.all("UPDATE alert_deliveries SET next_attempt_at = '2020-01-01T00:00:00+00:00'")
     up = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", up)
+    monkeypatch.setattr(alerts_module, "post_within", up)
     assert run(client)["retried"] == {"delivered": 1, "pending": 0, "failed": 0, "deferred": 0}
     assert up.sent[0]["body"]["event"] == "quota.reached"
 
@@ -282,7 +282,7 @@ def test_an_organization_s_alert_that_is_not_delivered_is_tried_three_times_and_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, no_waiting: None
 ) -> None:
     hook = Webhook(503, 503, 503)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
@@ -307,7 +307,7 @@ def test_a_hung_webhook_and_a_backlog_keep_the_run_inside_the_function_s_time(
         degraded(store, triage_agent, org)
     monkeypatch.setattr(clock_module, "today", lambda: date.fromordinal(5 * 1000))  # a first
     hung = HungWebhook(fake_clock)
-    monkeypatch.setattr(alerts_module.httpx, "post", hung)
+    monkeypatch.setattr(alerts_module, "post_within", hung)
     result = run(client)
     assert result["retried"] == {"delivered": 0, "pending": 6, "failed": 0, "deferred": 14}
     # 60 s of retries; four organizations of 40 s each (three tries of 10 s, 2 + 8 s of waits),
@@ -332,7 +332,7 @@ def test_each_day_starts_at_another_organization(
     for day in (800_000, 800_001):
         monkeypatch.setattr(clock_module, "today", lambda day=day: date.fromordinal(day))
         hung = HungWebhook(fake_clock)
-        monkeypatch.setattr(alerts_module.httpx, "post", hung)
+        monkeypatch.setattr(alerts_module, "post_within", hung)
         fake_clock.now = 0.0
         assert run(client)["not_reached"] == 1
         reached.append(hung.sent[0]["organization"])
@@ -346,7 +346,7 @@ def test_a_webhook_it_cannot_use_posts_nothing_and_the_route_still_answers(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", "http://hooks.example.org/plain")
     client = TestClient(create_app(db_path=tmp_path / "b.db"), base_url="https://mendari.test")
@@ -382,7 +382,7 @@ def test_mendari_monitor_each_org_posts_one_alert_per_organization(
     healthy(store, triage_agent, "clinic-b")
     monkeypatch.setenv("MENDARI_STATUS_ORG", "status")
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     args = ["monitor", "--db", str(db), "--agent", triage_agent.id, "--each-org", "--webhook", HOOK]
     assert main(args) == 0  # a scheduled job: every alert posted is the job done
     out = capsys.readouterr().out
@@ -390,7 +390,7 @@ def test_mendari_monitor_each_org_posts_one_alert_per_organization(
     assert f"clinic-b: {triage_agent.id}: ok" in out and "status:" not in out
     assert [sent["body"]["organization"] for sent in hook.sent] == ["clinic-a"]
     assert main(args[:-2]) == 1  # alerts with nowhere to post them
-    monkeypatch.setattr(alerts_module.httpx, "post", Webhook(*[httpx.ConnectError("down")] * 3))
+    monkeypatch.setattr(alerts_module, "post_within", Webhook(*[httpx.ConnectError("down")] * 3))
     assert main(args) == 3
     assert main(["monitor", "--db", str(db), "--org", "x", "--each-org"]) == 1  # one or the other
     assert "not allowed with argument" in capsys.readouterr().err
@@ -411,7 +411,7 @@ def test_a_lost_alert_or_a_failed_organization_never_hides_behind_another(
     degraded(store, triage_agent, "clinic-b")
     args = ["monitor", "--db", str(db), "--agent", triage_agent.id, "--each-org", "--webhook", HOOK]
     hook = Webhook(*[httpx.ConnectError("down")] * 3)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     assert main(args) == 3
     assert [sent["body"]["organization"] for sent in hook.sent] == ["clinic-a"] * 3 + ["clinic-b"]
     from mendari.evals import monitoring
@@ -425,12 +425,12 @@ def test_a_lost_alert_or_a_failed_organization_never_hides_behind_another(
 
     monkeypatch.setattr(monitoring, "monitor", failing)
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     capsys.readouterr()
     assert main(args) == 1
     assert "error: clinic-a: cannot read clinic-a's records" in capsys.readouterr().err
     assert [sent["body"]["organization"] for sent in hook.sent] == ["clinic-b"]
-    monkeypatch.setattr(alerts_module.httpx, "post", Webhook(*[httpx.ConnectError("down")] * 3))
+    monkeypatch.setattr(alerts_module, "post_within", Webhook(*[httpx.ConnectError("down")] * 3))
     assert main(args) == 3  # clinic-a failed and clinic-b's alert was lost: the lost alert shows
 
 

@@ -165,7 +165,7 @@ def test_nothing_secret_is_in_the_checks_or_in_any_action_s_answer(
     """Every secret this deployment holds carries a mark (`zq-`), and the keys are known: none
     of them, in any encoding a setting has, is in the checks, in an action's answer or in the
     security log's lines about them. Their public ids are."""
-    monkeypatch.setattr(alerts_module.httpx, "post", Webhook(204, 500))
+    monkeypatch.setattr(alerts_module, "post_within", Webhook(204, 500))
     monkeypatch.setattr(
         smart_check, "check", lambda base: [Finding("ok", "registration key", base)]
     )
@@ -343,7 +343,7 @@ def test_verifying_the_chain_records_when_and_a_broken_chain_raises_the_alert(
     site: Site, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     assert site.check("audit_chain")["state"] == "attention"  # never verified yet
     decide(site.store)
     before = site.store.verify()["events"]
@@ -381,7 +381,7 @@ def test_a_chain_rewritten_around_a_payload_verify_cannot_read_raises_the_alert(
     from tests.test_verify_complete import rehash
 
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     decide(site.store)
     with site.store._db.session(exclusive=False) as db:
         first = db.one("SELECT seq, payload FROM audit_events WHERE event = 'decision.created'")
@@ -405,7 +405,7 @@ def test_a_checkpoint_that_names_no_place_raises_the_alert(
     if site.store.backend != "sqlite":
         pytest.skip("only SQLite keeps text in a BIGINT column")
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     decide(site.store)
     assert site.store.record_checkpoint()["recorded"] is not None
     decide(site.store)
@@ -427,7 +427,7 @@ def test_a_test_alert_is_recorded_as_delivered_or_failed_and_never_sent_again(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hook = Webhook(204, httpx.ConnectError("down"), 500)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     assert site.check("alerts")["state"] == "attention"  # set, and nothing delivered yet
     sent = site.client.post("/api/system/alerts/test", headers=site.operator).json()
     assert sent["delivered"] is True and sent["status"] == 204 and sent["error"] is None
@@ -503,7 +503,7 @@ def test_a_checkpoint_that_finds_the_chain_broken_shows_in_the_checks(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     decide(site.store)
     tamper(site.store, BROKEN)
     assert site.job("checkpoint").json() == {"ok": False, "recorded": False, "signed": False}
@@ -523,7 +523,7 @@ def test_a_checkpoint_that_refuses_a_forged_statement_says_the_chain_held(
     The signed checkpoint they name is the newest one this key signed, the one published:
     never the forged one."""
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     decide(site.store)
     key = checkpoint.checkpoint_key()
     assert key is not None

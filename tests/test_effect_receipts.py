@@ -622,12 +622,16 @@ def test_a_start_and_its_receipt_are_exported_with_codes_and_ids_only(client: Te
 
 EFFECTS = ROOT / "docs" / "security" / "effects.md"
 PACKAGE = ROOT / "src" / "mendari"
-# What constructs an httpx client or sends a request, and `urlopen` (ADR-0037, section 5).
+# What constructs an httpx client or sends a request, and `urlopen` (ADR-0037, section 5); and
+# `retrying`'s `get_within` and `post_within`, httpx's `get` and `post` with a bound on reading
+# the answer, which make the call of the module that calls them.
 _MADE = frozenset({"Client", "AsyncClient", "request", "get", "post", "stream"})
+_MADE_WITHIN = frozenset({"get_within", "post_within"})
 
 
 def outbound() -> set[str]:
-    """The package's modules that construct an httpx client or request, or call `urlopen`."""
+    """The package's modules that construct an httpx client or request (themselves, or through
+    `retrying`'s `get_within` or `post_within`), or call `urlopen`."""
     found = set()
     for path in sorted(PACKAGE.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -640,7 +644,8 @@ def outbound() -> set[str]:
                 and called.value.id == "httpx"
                 and called.attr in _MADE
             ) or (
-                (isinstance(called, ast.Name) and called.id == "urlopen")
+                (isinstance(called, ast.Name) and called.id in _MADE_WITHIN)
+                or (isinstance(called, ast.Name) and called.id == "urlopen")
                 or (isinstance(called, ast.Attribute) and called.attr == "urlopen")
             ):
                 found.add(path.relative_to(PACKAGE).as_posix())

@@ -31,6 +31,11 @@ import futures`), are read from its imports (`_aliases`), never assumed: `t.slee
 take no constant of that kind);
 - `advisory lock`: a statement's text that takes a Postgres advisory lock and waits for it
   (`pg_advisory_lock(`, `pg_advisory_xact_lock(`; a `pg_try_` one never waits);
+- `client`: an HTTP client the package builds (`httpx.Client(...)`, `httpx.AsyncClient(...)`,
+  by those names or one bound to them), and a call of httpx's module functions
+  (`httpx.get(...)`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request`, `stream`),
+  which read an answer whole on a client of their own: httpx's timeout bounds each read of it,
+  never the whole;
 - `stream`: an answer read as it comes (`iter_bytes()`, `iter_raw()`, `iter_text()`,
   `iter_lines()` and their `aiter_` forms, httpx's): a client's timeout bounds each read, never
   the whole, so a host that sends a byte a little inside it holds the reader for as long as it
@@ -57,6 +62,10 @@ take no constant of that kind);
   `child.wait()`);
 - a **wait after a kill**: the statement before the wait kills or terminates the object waited
   on (a killed process is reaped at once);
+- for `client`: a client built with `event_hooks` that hold a call of `read_within`
+  (`mendari/retrying.py`), whose hook ends every answer's read once it has taken longer than
+  its bound in all; a module function of httpx never is (it takes no hooks: `retrying`'s
+  `get_within` and `post_within` are its bounded forms);
 - for `stream`: the read is the iterable of a `for` (or `async for`) loop whose body holds an
   `if` that compares a monotonic clock's reading (a call of `monotonic`, `_monotonic` or
   `perf_counter`, by any receiver: the engine's `clock.monotonic()`, a client's own) and
@@ -91,6 +100,7 @@ KINDS = (
     "sleep",
     "advisory lock",
     "stream",
+    "client",
 )
 # The one file a sleep may be in: the clock the simulator replaces.
 CLOCK = "core/clock.py"
@@ -101,12 +111,18 @@ _TIME_CALLS = frozenset({"min", "max", "float", "int", "abs", "round"})
 # what `core/db.py`'s `_connection_wait` gives for a bound of 0, the operator's off switch).
 _ENDLESS = frozenset({"inf", "infinity", "TIMEOUT_MAX", "maxsize"})
 # The modules whose calls wait, by the canonical name a module's imports resolve to.
-_WATCHED_MODULES = ("time", "subprocess", "concurrent", "asyncio")
+_WATCHED_MODULES = ("time", "subprocess", "concurrent", "asyncio", "httpx")
 _SLEEPS = frozenset({"time.sleep"})
 _SUBPROCESS = frozenset(
     f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output")
 )
 _FUTURES_WAITS = frozenset({"concurrent.futures.wait", "asyncio.wait"})
+# HTTP clients, and httpx's functions that read an answer whole on a client of their own.
+_HTTP_CLIENTS = frozenset({"httpx.Client", "httpx.AsyncClient"})
+_HTTP_CALLS = frozenset(
+    f"httpx.{name}"
+    for name in ("get", "post", "put", "patch", "delete", "head", "options", "request", "stream")
+)
 # An answer read as it comes (httpx's), and the calls that read a monotonic clock.
 _STREAM_READS = frozenset(
     prefix + name
@@ -215,7 +231,7 @@ def _aliases(tree: ast.Module) -> dict[str, str]:
         ):
             for alias in node.names:
                 found[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-    watched = _SLEEPS | _SUBPROCESS | _FUTURES_WAITS
+    watched = _SLEEPS | _SUBPROCESS | _FUTURES_WAITS | _HTTP_CLIENTS | _HTTP_CALLS
     for node in ast.walk(tree):
         value, targets = _assigned(node)
         if value is not None and _canonical(_dotted(value), found) in watched:
@@ -439,6 +455,12 @@ def _judge(
         return
     if canonical in _SUBPROCESS:
         yield "subprocess", text, timed(keywords.get("timeout"))
+        return
+    if canonical in _HTTP_CLIENTS:
+        yield "client", text, _reads_within(keywords.get("event_hooks"))
+        return
+    if canonical in _HTTP_CALLS:
+        yield "client", text, False
         return
     if canonical in _FUTURES_WAITS:  # (fs, timeout=None, ...): before any object's `wait`
         given = keywords.get("timeout") or (node.args[1] if len(node.args) > 1 else None)
@@ -675,6 +697,14 @@ def _after_a_kill(scope: _Scope, receiver: str) -> bool:
         and isinstance(before.value.func, ast.Attribute)
         and before.value.func.attr in _KILLS
         and ast.unparse(before.value.func.value) == receiver
+    )
+
+
+def _reads_within(hooks: ast.expr | None) -> bool:
+    """Whether a client's `event_hooks` hold a call of `read_within`."""
+    return hooks is not None and any(
+        isinstance(call, ast.Call) and _name_of(call.func) == "read_within"
+        for call in ast.walk(hooks)
     )
 
 

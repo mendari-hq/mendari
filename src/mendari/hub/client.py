@@ -78,7 +78,7 @@ from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
 from mendari.core.spec import is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import archive
-from mendari.retrying import Retrying
+from mendari.retrying import READ_WITHIN, Retrying, read_within
 
 TIMEOUT = 60.0
 # httpx's timeout bounds each read of an answer, never the whole: an archive's read is held to
@@ -336,6 +336,9 @@ class RegistryClient:
             timeout=timeout,
             follow_redirects=False,
             transport=Retrying(_Watched(transport), keys=_registry_write),
+            # Every answer read within the timeout in all, not each read (an archive within
+            # its own bound, `archive`).
+            event_hooks=read_within(timeout, clock.monotonic),
         )
 
     def __enter__(self) -> RegistryClient:
@@ -450,7 +453,7 @@ class RegistryClient:
         path = f"/v1/agents/{namespace}/{name}/{version}/archive"
         bound_s = self._timeout + archive.MAX_ARCHIVE_BYTES / ARCHIVE_FLOOR_BYTES_PER_S
         deadline = clock.monotonic() + bound_s
-        with self._http.stream("GET", path) as response:
+        with self._http.stream("GET", path, extensions={READ_WITHIN: bound_s}) as response:
             data = bytearray()  # a refusal's body too, within the same cap and time
             for chunk in response.iter_bytes():
                 data += chunk

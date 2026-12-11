@@ -965,7 +965,7 @@ def test_the_quota_alert_says_what_an_evaluation_quota_stops(
         posted.append(json.loads(kwargs["content"]))
         return httpx.Response(204, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     alert = quota_alert(AlertSettings("https://alerts.example.org/hook"), store)
     alert("north", "eval_llm", 3)
     alert("north", "decisions", 5)
@@ -1012,7 +1012,7 @@ def test_over_its_quota_a_decision_falls_back_to_human_review_with_one_alert(
         posted.append({"url": url, **kwargs, "json": json.loads(kwargs["content"])})
         return httpx.Response(204, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     db = str(tmp_path / "quota.db")
     client = TestClient(create_app(db_path=db, providers=CHECKED))
     # Evaluations never spend the decisions quota (only `eval_*`, unset here: no limit).
@@ -1054,7 +1054,7 @@ def test_a_quota_alert_that_fails_never_fails_the_decision(
     def down(url: str, **_: Any) -> httpx.Response:
         raise httpx.ConnectError("down")
 
-    monkeypatch.setattr(alerts_module.httpx, "post", down)
+    monkeypatch.setattr(alerts_module, "post_within", down)
     client = TestClient(create_app(db_path=tmp_path / "down.db", providers=SCREENED))
     with caplog.at_level(logging.WARNING, logger="mendari.alerts"):
         assert client.post(DECIDE, json=message(ROUTINE)).json()["outcome"] == "AUTO"

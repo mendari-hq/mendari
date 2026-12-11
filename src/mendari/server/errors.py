@@ -163,6 +163,7 @@ _ISSUE_TYPE = {
     403: "forbidden",
     404: "not-found",
     405: "not-supported",
+    408: "timeout",
     409: "conflict",
     413: "too-costly",
     422: "processing",

@@ -645,7 +645,7 @@ def test_the_cli_exits_1_on_alerts_and_posts_them(
         posted.append((url, json.loads(kwargs["content"])))
         return Response()
 
-    monkeypatch.setattr("httpx.post", post)
+    monkeypatch.setattr("mendari.alerts.post_within", post)
     args = ["monitor", "--db", str(db), "--agent", str(published_triage.root)]  # the published copy
     hook = ["--webhook", "https://alerts.example/hook"]
     assert main([*args, *hook]) == 0  # no server recorded what runs: nothing to compare

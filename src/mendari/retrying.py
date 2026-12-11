@@ -47,6 +47,15 @@ The key is the caller's, kept across every try (the request is sent again as it 
 gives a fresh one (`new_key`) to each mutating request a client sends without one, where the
 route takes one (`mendari.client` sends its own; the registry's client gives each of its writes
 one).
+
+**An answer is read within a time in all** (`read_within`, ADR-0029): httpx's timeout bounds
+each step of a request, a read of the answer among them, never the whole answer, so a host that
+sends a byte a little inside it holds the caller for as long as it likes. Each of Mendari's own
+clients that reads an answer whole is built with `read_within`'s hook, which ends the read
+(`httpx.ReadTimeout`) once the body has taken longer than its bound since its headers came; a
+request may carry a bound of its own (`READ_WITHIN`). `get_within` and `post_within` are
+`httpx.get` and `httpx.post` on such a client. `tests/test_bounded_waits.py` holds every client
+the package builds to it.
 """
 
 from __future__ import annotations
@@ -54,7 +63,8 @@ from __future__ import annotations
 import random
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from typing import Any, cast
 
 import httpx
 
@@ -72,6 +82,9 @@ HEADER = "Idempotency-Key"
 MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # What a keyed request is asked again after, with a `Retry-After` (ADR-0037, section 7).
 _KEYED_STATUSES = frozenset({409, 429, 503})
+# A request's own bound on reading its answer, in seconds (`read_within`), where the client's
+# would end a longer one too soon (a registry's archive, a Bulk file).
+READ_WITHIN = "mendari.read_within_s"
 
 
 def _pause(seconds: float) -> None:
@@ -188,3 +201,66 @@ class Retrying(httpx.BaseTransport):
 
     def close(self) -> None:
         self._transport.close()
+
+
+class _Within(httpx.SyncByteStream):
+    """An answer's body, ended once it has taken longer than `bound_s` since its headers came.
+    The clock is read as each part has been taken, so a caller that checks a deadline of its own
+    as each part arrives (`hub/client.py` `archive`) meets its own first."""
+
+    def __init__(
+        self,
+        stream: httpx.SyncByteStream,
+        request: httpx.Request,
+        bound_s: float,
+        now: Callable[[], float],
+    ) -> None:
+        self._stream, self._request, self._bound_s, self._now = stream, request, bound_s, now
+        self._deadline = now() + bound_s
+
+    def __iter__(self) -> Iterator[bytes]:
+        for part in self._stream:
+            yield part
+            if self._now() > self._deadline:
+                raise httpx.ReadTimeout(
+                    f"the answer took longer than {self._bound_s:g} s in all",
+                    request=self._request,
+                )
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def read_within(
+    bound_s: float, now: Callable[[], float] | None = None
+) -> dict[str, list[Callable[[httpx.Response], None]]]:
+    """The event hooks of a client whose every answer is read within `bound_s` in all (or the
+    request's own `READ_WITHIN`), on `now` (by default the operating system's monotonic clock;
+    the engine passes its own, `core.clock.monotonic`): `httpx.Client(event_hooks=...)`."""
+
+    def bounded(response: httpx.Response) -> None:
+        clock = now if now is not None else _now
+        given = response.request.extensions.get(READ_WITHIN, bound_s)
+        stream = cast(httpx.SyncByteStream, response.stream)
+        response.stream = _Within(stream, response.request, float(given), clock)
+
+    return {"response": [bounded]}
+
+
+def _whole(method: str, url: str, *, timeout: float, **kwargs: Any) -> httpx.Response:
+    """`httpx.request` on a client whose answer is read within `timeout` in all."""
+    follow = bool(kwargs.pop("follow_redirects", False))
+    with httpx.Client(
+        timeout=timeout, follow_redirects=follow, event_hooks=read_within(timeout)
+    ) as client:
+        return client.request(method, url, **kwargs)
+
+
+def get_within(url: str, *, timeout: float, **kwargs: Any) -> httpx.Response:
+    """`httpx.get`, its answer read within `timeout` in all (`read_within`)."""
+    return _whole("GET", url, timeout=timeout, **kwargs)
+
+
+def post_within(url: str, *, timeout: float, **kwargs: Any) -> httpx.Response:
+    """`httpx.post`, its answer read within `timeout` in all (`read_within`)."""
+    return _whole("POST", url, timeout=timeout, **kwargs)

@@ -36,6 +36,7 @@ import httpx
 from mendari.core import clock, failpoints
 from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import FhirError, MendariError, ReadReason
+from mendari.retrying import READ_WITHIN, read_within
 
 MAX_BYTES = 5 * 1024 * 1024
 TIMEOUT = 10.0
@@ -100,8 +101,9 @@ class GuardedHttp:
             timeout=TIMEOUT,
             follow_redirects=False,
             transport=transport,
-            # Each request carries the trace it is made in, where there is one (`traceparent`).
-            event_hooks={"request": [_traced]},
+            # Each request carries the trace it is made in, where there is one (`traceparent`),
+            # and each answer is read within `ANSWER_S` in all (a Bulk file within its own).
+            event_hooks={"request": [_traced], **read_within(ANSWER_S, clock.monotonic)},
         )
 
     def __enter__(self) -> GuardedHttp:
@@ -180,7 +182,8 @@ class GuardedHttp:
         try:
             if failpoints.ENABLED:
                 failpoints.hit("upstream.fhir.before")
-            with self._client.stream("GET", url, headers=headers) as response:
+            within = {READ_WITHIN: bound_s}
+            with self._client.stream("GET", url, headers=headers, extensions=within) as response:
                 if response.is_redirect or not response.is_success:
                     status = response.status_code
                     raise FhirError(

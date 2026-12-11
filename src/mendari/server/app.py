@@ -82,7 +82,7 @@ from mendari.server.errors import add_error_handlers, error_response
 from mendari.server.feedback_routes import _NOTE, add_feedback_routes
 from mendari.server.fhir_routes import MAX_SEARCH_FORM_BYTES, add_fhir_media_types, add_fhir_routes
 from mendari.server.governance_routes import add_governance_routes
-from mendari.server.guard import BodyCap, add_guard, give_slot_back
+from mendari.server.guard import BodyCap, add_guard, body_within_s, give_slot_back
 from mendari.server.headers import (
     HSTS,
     SECURITY_HEADERS,
@@ -341,6 +341,7 @@ def create_app(
         )
         cron_secret = ""
     body_limit = settings.max_body_bytes()  # likewise
+    body_s = body_within_s(body_limit)  # likewise: a malformed decision deadline stops it
     deadline_s = settings.decision_deadline_s()  # likewise
     rate_limits = limit_settings(sign_in=sign_in is not None)  # likewise
     org_limits = settings.org_daily_limits()  # likewise
@@ -907,7 +908,10 @@ def create_app(
     # would wrap the 413 it raises mid-body in an exception group, which FastAPI answers with a
     # 400. The engine's own middleware is plain ASGI (`server/asgi.py`); the registry's is not.
     app.add_middleware(
-        BodyCap, limit=body_limit, counted_within=(REGISTRY_PREFIX,) if registry_on else ()
+        BodyCap,
+        limit=body_limit,
+        within_s=body_s,
+        counted_within=(REGISTRY_PREFIX,) if registry_on else (),
     )
     add_fhir_media_types(app)  # inside the guard, so sign-in answers first
     add_guard(
@@ -968,7 +972,7 @@ def create_app(
         # The engine's body limit, innermost in the registry too (as above, and for the same
         # reason): the registry's own routes read through it directly. A declared length over
         # the limit never gets this far.
-        registry_app.user_middleware.append(Middleware(BodyCap, limit=body_limit))
+        registry_app.user_middleware.append(Middleware(BodyCap, limit=body_limit, within_s=body_s))
         app.mount(REGISTRY_PREFIX.rstrip("/"), registry_app, name="registry")
         app.state.registry_store = registry_store  # closed by whoever closes the app (tests)
         if auth.enabled:  # the people's routes need someone signed in

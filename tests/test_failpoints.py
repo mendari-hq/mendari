@@ -810,7 +810,7 @@ def test_an_alert_that_cannot_be_posted_is_a_delivery_that_failed(
         posted.append(url)
         return httpx.Response(204)
 
-    monkeypatch.setattr(alerts.httpx, "post", answered)
+    monkeypatch.setattr(alerts, "post_within", answered)
     settings = alerts.AlertSettings(webhook="https://hooks.test/synthetic")
 
     def send() -> alerts.Delivery:

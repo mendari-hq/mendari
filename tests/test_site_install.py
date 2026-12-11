@@ -1066,3 +1066,29 @@ def test_an_error_that_is_not_mendaris_own_is_one_line_without_the_librarys_text
     monkeypatch.setattr(install, "migrate", interrupted)
     assert install.main(["migrate"]) == 130
     assert capsys.readouterr().err.strip() == "interrupted"
+
+
+def test_an_identity_provider_that_trickles_its_answer_is_not_reachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check that the identity provider answers reads its answer within its timeout (8 s)
+    in all, not each read: one that sends a byte a second is unreachable at the 9th of 20, on a
+    clock moved by hand."""
+    from mendari import retrying
+
+    now = [0.0]
+    sent: list[int] = []
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+
+    def trickle() -> Any:
+        for _ in range(20):
+            now[0] += 1.0
+            sent.append(1)
+            yield b" "
+
+    def slow(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", slow)
+    assert install.reachable("https://idp.example.org") is False
+    assert len(sent) == 9

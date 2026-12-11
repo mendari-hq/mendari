@@ -3,8 +3,8 @@
 notes/plans/e3-completion.md, batch 8): every wait the package's source makes (a pool's
 connection, a queue's get, an event's or a condition's wait, a lock's acquire, a thread's join,
 a future's result, an advisory lock, a sleep outside `core/clock.py`, a subprocess's wait, an
-answer read as it comes) is bounded by its form, as `tests/support/waits.py` reads it, or listed
-here with why.
+answer read as it comes, an HTTP client that reads answers whole) is bounded by its form, as
+`tests/support/waits.py` reads it, or listed here with why.
 
 A site is named by its file, function, kind and call's text, never by its line: one that moves
 keeps its record, one whose call changes is found again. A listed site no longer found fails, so
@@ -121,6 +121,38 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "a request cancelled while its work runs on a thread: the work's end is waited for, "
         "and that work's every wait is bounded (this list); the thread cannot be stopped",
     ),
+    (
+        "providers/http.py",
+        "_shared_client",
+        "client",
+        "_ORIGINAL_CLIENT(follow_redirects=False, limits=httpx.Limits("
+        "max_connections=_POOLED_SIZE, max_keepalive_connections=32))",
+    ): (
+        1,
+        "the providers' pooled client: read only by `_post_once`'s stream, which checks the "
+        "attempt's end and the decision's deadline as each part arrives (a `stream` site, "
+        "bounded by its form), and every step of its connections through `Budgeted`",
+    ),
+    (
+        "providers/http.py",
+        "_posted",
+        "client",
+        "httpx.Client(timeout=timeout, follow_redirects=False)",
+    ): (
+        1,
+        "a provider's own client where the pooled one is replaced (tests): read only by "
+        "`_post_once`'s stream, as the pooled one",
+    ),
+    (
+        "providers/reach.py",
+        "public_client",
+        "client",
+        "httpx.Client(transport=transport, follow_redirects=False, trust_env=False)",
+    ): (
+        1,
+        "an agent's service reached on the public internet: read only by `_post_once`'s "
+        "stream, as the providers' pooled client",
+    ),
     ("standards/bulk.py", "_wait", "sleep", "sleep(pause)"): (
         1,
         "a Bulk Data export's poll, its pause the server's `Retry-After` or the backoff, "
@@ -150,7 +182,7 @@ def test_every_wait_in_the_package_is_bounded_or_listed_with_why() -> None:
     assert all(reason.strip() for _, reason in LISTED.values())
     # The walk finds what it should: the pool's connection, an advisory lock, the timer's waits.
     kinds = {site.kind for site in sites}
-    assert {"connection", "advisory lock", "wait", "acquire", "sleep", "stream"} <= kinds
+    assert {"connection", "advisory lock", "wait", "acquire", "sleep", "stream", "client"} <= kinds
     assert not [site for site in sites if site.kind == "sleep" and site.path == CLOCK]
 
 
@@ -657,3 +689,74 @@ def test_each_answer_read_as_it_comes_is_held_by_its_deadline(
     assert streams[function]
     without = read_source(source.replace(check, before), path)
     assert [site.bounded for site in without if site.function == function] == [False]
+
+
+CLIENTS = """
+import httpx
+import httpx as h
+from httpx import Client, post
+
+from mendari.retrying import read_within
+
+_Made = httpx.Client
+
+
+def unbounded(transport):
+    httpx.Client(timeout=5)
+    h.AsyncClient(timeout=5, transport=transport)
+    Client(event_hooks={"response": [print]})
+    _Made(timeout=5)
+    httpx.get("https://example.org", timeout=5)
+    post("https://example.org", timeout=5)
+    httpx.stream("GET", "https://example.org")
+
+
+def bounded(transport, hooks):
+    httpx.Client(timeout=5, event_hooks=read_within(5))
+    Client(event_hooks={"request": [print], **read_within(5, hooks)})
+    _Made(transport=transport, event_hooks=read_within(60))
+"""
+
+
+def test_a_client_reads_its_answers_within_a_bound_only_with_read_within_s_hook() -> None:
+    """httpx's timeout bounds each read of an answer, never the whole: a client the package
+    builds passes only with `read_within`'s hook, by any name it is built under (an alias, an
+    import of the class, a name bound to it); httpx's module functions, which take no hooks,
+    never pass."""
+    sites = [site for site in read_source(CLIENTS, "clients.py") if site.kind == "client"]
+    loose = [site.function for site in sites if not site.bounded]
+    assert loose == ["unbounded"] * 7
+    held = [site for site in sites if site.function == "bounded"]
+    assert len(held) == 3 and all(site.bounded for site in held), held
+
+
+@pytest.mark.parametrize(
+    ("path", "function"),
+    [
+        ("alerts.py", "_post"),
+        ("install.py", "reachable"),
+        ("hub/client.py", "RegistryClient.__init__"),
+        ("client/_client.py", "Client.__init__"),
+        ("standards/fhir_client.py", "GuardedHttp.__init__"),
+        ("server/recalls.py", "fetch_yanks"),
+    ],
+)
+def test_each_client_without_its_hook_is_found(path: str, function: str) -> None:
+    """Each of the package's clients (or its call of `retrying`'s bounded `get_within` or
+    `post_within`), with `read_within` taken out or httpx's own function put back, is found."""
+    source = (PACKAGE / path).read_text(encoding="utf-8")
+    loose = (
+        source.replace("post_within(", "httpx.post(").replace("get_within(", "httpx.get(")
+        if function in ("_post", "reachable")
+        else source.replace("read_within(", "dict(")
+    )
+    assert loose != source
+    judged = {
+        site.function: site.bounded for site in read_source(loose, path) if site.kind == "client"
+    }
+    assert judged[function] is False
+    assert all(
+        site.bounded
+        for site in read_source(source, path)
+        if site.kind == "client" and site.function == function
+    )

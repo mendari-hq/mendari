@@ -772,3 +772,31 @@ def test_the_client_imports_only_the_retry_policy_and_the_release_and_log_format
                 else:
                     root = name.split(".")[0]
                     assert root in sys.stdlib_module_names | {"__future__", "httpx"}, name
+
+
+def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpx's timeout bounds each read, never the whole answer: an engine (or what answers at
+    its address) that sends a byte a little inside it is cut off once the body has taken longer
+    than the client's timeout (60 s) in all. On the client's clock moved by hand, a byte every
+    5 s: the answer of 100 bytes would take 500 s; it ends at the 13th."""
+    now = [0.0]
+    sent: list[int] = []
+    monkeypatch.setattr(client_module, "_monotonic", lambda: now[0])
+
+    def trickle() -> Iterator[bytes]:
+        for byte in b"{}".ljust(100):
+            now[0] += 5.0
+            sent.append(1)
+            yield bytes([byte])
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    with (
+        Client(URL, transport=httpx.MockTransport(slow)) as client,
+        pytest.raises(httpx.ReadTimeout, match="took longer than 60 s"),
+    ):
+        client.lift("h-1")
+    assert len(sent) == 13

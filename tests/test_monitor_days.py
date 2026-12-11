@@ -137,7 +137,7 @@ def test_two_runs_at_once_never_monitor_the_same_organization(
     its end: it takes every organization but that one, and the first run, going on, finds the
     rest done. Every organization's alert is sent once."""
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     first = server(tmp_path, monkeypatch)
     second = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
@@ -171,7 +171,7 @@ def test_a_run_that_leaves_some_is_partial_and_the_next_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Any, no_waiting: None
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
@@ -194,7 +194,7 @@ def test_a_finished_day_does_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Any, no_waiting: None
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
@@ -211,7 +211,7 @@ def test_the_next_day_says_once_which_organizations_the_day_before_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Any, no_waiting: None
 ) -> None:
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     healthy(store, triage_agent, "clinic-a")
@@ -243,7 +243,7 @@ def test_the_next_day_says_what_is_known_of_a_day_a_held_claim_left(
     claim old enough to take again (here), or no run came. The alert says what is known: how
     many were not monitored that day, of how many, and which; never why."""
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     healthy(store, triage_agent, "clinic-a")

@@ -98,7 +98,10 @@ decision for a deployment, and no release turns it on.
   there only where the registry is on; a reserved or taken name is refused in words.
 - **A request body is the engine's limit at most** (`MENDARI_MAX_BODY_BYTES`, 4 MiB by default;
   a host may allow less): a larger archive is a `413` that says so. A registry of its own takes
-  100 MB. Larger archives under the engine wait for the agent store (LP-20).
+  100 MB. Larger archives under the engine wait for the agent store (LP-20). A body arrives
+  within the engine's bound (the decision deadline, 120 s by default), on a registry of its own
+  within 400 s (100 MiB at 256 KiB/s; longer if `MENDARI_DECISION_DEADLINE_S` is), or is a
+  `408`.
 - **Limits and logs.** The registry's own rate limits apply (`MENDARI_REGISTRY_RATE_LIMITS`,
   above), counted in the engine's database. Requests under `/registry/` get an access line in
   the engine's security log with the route's template (`/registry/v1/agents/{namespace}/{name}`),

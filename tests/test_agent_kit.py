@@ -891,3 +891,90 @@ def test_authorize_times_out_closed() -> None:
         listening.listen(1)  # accepts, and never answers
         url = f"http://127.0.0.1:{listening.getsockname()[1]}"
         assert authorize("a/b", "d-1", "look_up", url=url, timeout_s=0.3) == UNREACHABLE
+
+
+def _decide_scope() -> dict[str, Any]:
+    return {
+        "type": "http",
+        "method": "POST",
+        "path": "/decide",
+        "raw_path": b"/decide",
+        "query_string": b"",
+        "headers": [(b"authorization", AUTH.encode())],
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("test", 80),
+        "client": ("test", 1),
+        "root_path": "",
+    }
+
+
+def test_a_body_trickled_past_its_bound_is_a_408(
+    token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A body must arrive within `BODY_S` (120 s, the longest an engine waits for an agent's
+    answer: one still arriving after that is no engine's call). On a clock moved by hand, a
+    byte every 30 s: once the fourth has come (120 s), no further part is asked for."""
+    now = [0.0]
+    monkeypatch.setattr(agent_kit, "_monotonic", lambda: now[0])
+    calls: list[Case] = []
+    app = create_app(lambda case: calls.append(case) or answering(case))  # type: ignore[func-returns-value]
+    body = json.dumps(body_of()).encode()
+    received: list[int] = []
+    answered: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        now[0] += 30.0
+        received.append(1)
+        part = body[len(received) - 1 : len(received)]
+        return {"type": "http.request", "body": part, "more_body": len(received) < len(body)}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        answered.append(dict(message))
+
+    asyncio.run(app(_decide_scope(), receive, send))
+    assert answered[0]["status"] == 408
+    assert len(received) == 4 and calls == []
+
+
+def test_a_body_that_stops_arriving_is_a_408_at_its_bound(
+    token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client that sends part of a body and then nothing is answered once the bound has
+    passed, not waited for (here 0.2 s, the bound made short)."""
+    monkeypatch.setattr(agent_kit, "BODY_S", 0.2)
+    app = create_app(answering)
+    answered: list[dict[str, Any]] = []
+    sent_first = [False]
+
+    async def receive() -> dict[str, Any]:
+        if not sent_first[0]:
+            sent_first[0] = True
+            return {"type": "http.request", "body": b"{", "more_body": True}
+        await asyncio.Event().wait()  # never more
+        raise AssertionError
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        answered.append(dict(message))
+
+    async def run() -> None:
+        await asyncio.wait_for(app(_decide_scope(), receive, send), timeout=10)
+
+    asyncio.run(run())
+    assert answered[0]["status"] == 408
+
+
+def test_authorize_reads_its_answer_within_its_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer's body is read within `timeout_s` in all, not each read: a Mendari (or what
+    answers at its address) that sends a byte at a time is unreachable once the time is past.
+    On a clock moved by hand, a second each time it is read."""
+    now = [0.0]
+
+    def ticking() -> float:
+        now[0] += 1.0
+        return now[0]
+
+    monkeypatch.setattr(agent_kit, "_monotonic", ticking)
+    with _Answering(body=RELEASED) as mendari:
+        found = authorize("a/b", "d-1", "look_up", url=mendari.url, timeout_s=0.5)
+    assert found == UNREACHABLE

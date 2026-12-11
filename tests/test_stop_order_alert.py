@@ -43,7 +43,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         posted.append(json.loads(kwargs["content"]))
         return httpx.Response(204, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     return posted
 
 

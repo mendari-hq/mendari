@@ -919,7 +919,7 @@ def upstream(
         alerted.append(dict(headers))
         return httpx.Response(204)
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", "https://hooks.example.org/alerts")
     monkeypatch.setenv("MENDARI_ALERT_SECRET", "s" * 40)
     monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "decisions=1")  # reached at once: an alert
@@ -1007,7 +1007,7 @@ def test_a_quota_alert_posted_on_its_own_thread_carries_the_trace(
         sent.append(dict(headers))
         return httpx.Response(204)
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     settings = alerts_module.AlertSettings(
         webhook="https://hooks.example.org/alerts", secret="s" * 40
     )

@@ -97,7 +97,7 @@ def test_the_signature_verifies_with_the_documented_recipe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hook = Webhook(204)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     assert deliver(AlertSettings(HOOK, secret=SECRET), **one(), attempts=1, timeout=5)
     (sent,) = hook.sent
     headers, body = sent["headers"], sent["content"]
@@ -116,7 +116,7 @@ def test_without_a_secret_nothing_is_signed_and_the_server_warns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     hook = Webhook(204)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     deliver(AlertSettings(HOOK), **one(), attempts=1, timeout=5)
     assert "mendari-signature" not in hook.sent[0]["headers"]
     monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", HOOK)
@@ -185,7 +185,7 @@ def test_a_failed_delivery_is_retried_and_recorded(
     store: AuditStore, monkeypatch: pytest.MonkeyPatch, no_waiting: list[float]
 ) -> None:
     flaky = Webhook(503, httpx.ConnectError("down"), 204)
-    monkeypatch.setattr(alerts_module.httpx, "post", flaky)
+    monkeypatch.setattr(alerts_module, "post_within", flaky)
     assert deliver(AlertSettings(HOOK), **one(), attempts=3, timeout=5, store=store)
     assert no_waiting == [2.0, 8.0] and len(flaky.sent) == 3
     (sent,) = store.alert_deliveries()
@@ -198,7 +198,7 @@ def test_a_final_answer_is_not_retried(
     store: AuditStore, monkeypatch: pytest.MonkeyPatch, no_waiting: list[float]
 ) -> None:
     refused = Webhook(404)
-    monkeypatch.setattr(alerts_module.httpx, "post", refused)
+    monkeypatch.setattr(alerts_module, "post_within", refused)
     assert not deliver(AlertSettings(HOOK), **one(), attempts=3, timeout=5, store=store)
     assert len(refused.sent) == 1 and no_waiting == []
     (sent,) = store.alert_deliveries()
@@ -209,7 +209,7 @@ def test_a_pending_alert_is_sent_again_until_it_is_delivered_or_gives_up(
     store: AuditStore, monkeypatch: pytest.MonkeyPatch, no_waiting: list[float]
 ) -> None:
     down = Webhook(*[httpx.ConnectError("down")] * 10)
-    monkeypatch.setattr(alerts_module.httpx, "post", down)
+    monkeypatch.setattr(alerts_module, "post_within", down)
     settings = AlertSettings(HOOK, secret=SECRET)
     assert not deliver(settings, **one(), attempts=1, timeout=5, store=store)
 
@@ -245,7 +245,7 @@ def test_no_url_or_secret_reaches_a_record_or_the_log(
     def leaky(url: str, **kwargs: Any) -> httpx.Response:
         raise httpx.ConnectError(f"cannot reach {url} with {SECRET}")
 
-    monkeypatch.setattr(alerts_module.httpx, "post", leaky)
+    monkeypatch.setattr(alerts_module, "post_within", leaky)
     with caplog.at_level(logging.DEBUG):
         deliver(AlertSettings(HOOK, secret=SECRET), **one(), attempts=3, timeout=5, store=store)
     recorded = json.dumps(store.alert_deliveries())
@@ -267,7 +267,7 @@ def test_a_quota_alert_is_signed_recorded_and_tried_once_on_the_decision(
     monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", HOOK)
     monkeypatch.setenv("MENDARI_ALERT_SECRET", SECRET)
     slow = Webhook(httpx.ReadTimeout("slow"))
-    monkeypatch.setattr(alerts_module.httpx, "post", slow)
+    monkeypatch.setattr(alerts_module, "post_within", slow)
     client = TestClient(create_app(db_path=tmp_path / "a.db", providers=SCREENED))
     assert client.post(DECIDE, json=message(ROUTINE)).json()["outcome"] == "AUTO"
     (sent,) = slow.sent
@@ -298,12 +298,12 @@ def test_monitor_exit_codes_tell_alerts_from_a_failed_delivery(
         expected = {"question": "destination", "label": "billing"}
         store.record_feedback(decided.id, rating="down", expected=expected)
     down = Webhook(*[httpx.ConnectError("down")] * 3)
-    monkeypatch.setattr(alerts_module.httpx, "post", down)
+    monkeypatch.setattr(alerts_module, "post_within", down)
     assert main(args) == 3  # alerts found, and not delivered
     assert len(down.sent) == 3 and no_waiting == [2.0, 8.0]
     assert "the alerts could not be posted to the webhook" in capsys.readouterr().err
     up = Webhook(204)
-    monkeypatch.setattr(alerts_module.httpx, "post", up)
+    monkeypatch.setattr(alerts_module, "post_within", up)
     assert main(args) == 1  # alerts found and delivered
     body = json.loads(up.sent[0]["content"])
     assert body["event"] == "monitor.alerts"
@@ -343,7 +343,7 @@ def test_the_format_setting_reaches_what_is_posted(
         expected = {"question": "destination", "label": "billing"}
         store.record_feedback(decided.id, rating="down", expected=expected)
     hook = Webhook(204)
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     monkeypatch.setenv("MENDARI_ALERT_FORMAT", "slack")
     args = ["monitor", "--db", str(db), "--agent", triage_agent.id, "--webhook", HOOK]
     assert main(args) == 1
@@ -355,14 +355,14 @@ def test_a_pending_alert_sent_again_is_delivered_with_its_id_and_a_fresh_signatu
     store: AuditStore, monkeypatch: pytest.MonkeyPatch, no_waiting: list[float]
 ) -> None:
     settings = AlertSettings(HOOK, secret=SECRET)
-    monkeypatch.setattr(alerts_module.httpx, "post", Webhook(503))
+    monkeypatch.setattr(alerts_module, "post_within", Webhook(503))
     assert not deliver(settings, **one(), attempts=1, timeout=5, store=store)
     (pending,) = store.alert_deliveries()
     past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     with store._db.session(exclusive=True) as db:
         db.all("UPDATE alert_deliveries SET next_attempt_at = ?", (past,))
     up = Webhook(204)
-    monkeypatch.setattr(alerts_module.httpx, "post", up)
+    monkeypatch.setattr(alerts_module, "post_within", up)
     assert retry_due(store, settings) == {"delivered": 1, "pending": 0, "failed": 0, "deferred": 0}
     (sent,) = up.sent
     assert sent["headers"]["mendari-delivery"] == pending["id"]
@@ -453,7 +453,7 @@ def test_alerts_test_posts_in_the_format_set_and_says_when_it_is_not_signed(
     no_waiting: list[float],
 ) -> None:
     hook = Webhook(200)
-    operator_machine.setattr(alerts_module.httpx, "post", hook)
+    operator_machine.setattr(alerts_module, "post_within", hook)
     operator_machine.setenv("MENDARI_ALERT_WEBHOOK", HOOK)
     operator_machine.setenv("MENDARI_ALERT_FORMAT", "slack")
     assert main(["alerts", "test"]) == 0
@@ -475,13 +475,13 @@ def test_alerts_test_tries_once_and_says_why_it_failed_never_the_url(
     operator_machine.setenv("MENDARI_ALERT_WEBHOOK", HOOK)
     operator_machine.setenv("MENDARI_ALERT_SECRET", SECRET)
     busy = Webhook(503)
-    operator_machine.setattr(alerts_module.httpx, "post", busy)
+    operator_machine.setattr(alerts_module, "post_within", busy)
     assert main(["alerts", "test"]) == 1
     assert len(busy.sent) == 1 and no_waiting == []  # one try: it says what happens now
     first = capsys.readouterr().err
     assert first.startswith("error: the test alert was not delivered: the webhook answered 503")
     down = Webhook(httpx.ConnectError(f"cannot reach {HOOK} with {SECRET}"))
-    operator_machine.setattr(alerts_module.httpx, "post", down)
+    operator_machine.setattr(alerts_module, "post_within", down)
     assert main(["alerts", "test"]) == 1
     second = capsys.readouterr().err
     assert "the test alert was not delivered: no answer (ConnectError)" in second
@@ -494,7 +494,7 @@ def test_alerts_test_is_refused_in_ci_without_a_webhook_and_for_a_webhook_alerts
     operator_machine: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     hook = Webhook()
-    operator_machine.setattr(alerts_module.httpx, "post", hook)
+    operator_machine.setattr(alerts_module, "post_within", hook)
     assert main(["alerts", "test"]) == 1
     assert "error: MENDARI_ALERT_WEBHOOK is not set" in capsys.readouterr().err
     operator_machine.setenv("MENDARI_ALERT_WEBHOOK", HOOK)
@@ -510,3 +510,31 @@ def test_alerts_test_is_refused_in_ci_without_a_webhook_and_for_a_webhook_alerts
     assert main(["alerts", "test"]) == 1
     assert capsys.readouterr().err == "error: the alert webhook must use https\n"
     assert hook.sent == []
+
+
+def test_a_webhook_answer_trickled_a_byte_at_a_time_ends_at_the_post_s_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpx's timeout bounds each read: a webhook that answers a byte a little inside it is cut
+    off once its answer has taken longer than the post's timeout in all, a failed try
+    (`ReadTimeout`), never a delivery held for as long as the webhook likes. On a clock moved by
+    hand, a byte every second against a timeout of 5 s: it ends at the 6th of 20."""
+    from mendari import retrying
+
+    now = [0.0]
+    sent: list[int] = []
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+
+    def trickle() -> Iterator[bytes]:
+        for _ in range(20):
+            now[0] += 1.0
+            sent.append(1)
+            yield b" "
+
+    def slow(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", slow)
+    answer = alerts_module._post(AlertSettings(HOOK), "d-1", "decision", b"{}", 5.0)
+    assert answer == (None, "ReadTimeout")
+    assert len(sent) == 6

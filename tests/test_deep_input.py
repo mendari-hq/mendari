@@ -358,7 +358,7 @@ def test_an_app_is_handed_each_part_as_it_came_and_made_to_read_no_more() -> Non
         heard.extend([await receive(), await receive()])
 
     parts = [part(b'{"a": ', True), part(b"1, ", True), part(b'"b": 2}', False)]
-    assert through_asgi(guard.BodyCap(app, limit=1024), "/x", parts) == (None, b"", 2)
+    assert through_asgi(guard.BodyCap(app, limit=1024, within_s=60), "/x", parts) == (None, b"", 2)
     assert heard == parts[:2]
 
 
@@ -384,11 +384,15 @@ def test_asking_whether_the_client_left_takes_no_bound_off_the_body(
             heard["refused"] = (said.status_code, said.detail)
 
     deep = json.dumps(nested(MAX_DEPTH + 1)).encode()
-    capped = guard.BodyCap(app, limit=limit)
+    capped = guard.BodyCap(app, limit=limit, within_s=60)
     through_asgi(capped, "/x", [part(deep[:30], True), part(deep[30:], False)])
     assert heard == {"gone": False, "refused": refused}
     heard.clear()
-    through_asgi(guard.BodyCap(app, limit=4096), "/x", [part(b'{"a": ', True), part(b"1}", False)])
+    through_asgi(
+        guard.BodyCap(app, limit=4096, within_s=60),
+        "/x",
+        [part(b'{"a": ', True), part(b"1}", False)],
+    )
     assert heard == {"gone": False, "body": b'{"a": 1}'}
 
 

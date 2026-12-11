@@ -9,7 +9,7 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, MutableMapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -889,6 +889,41 @@ def test_an_archive_trickled_a_byte_at_a_time_is_cut_off_at_its_total_bound() ->
 
 
 @pytest.mark.parametrize(
+    ("call", "body"),
+    [
+        (lambda hub: hub.search(q="inbox"), b"[]"),
+        (lambda hub: hub.request_ticket({}), b"{}"),
+    ],
+    ids=["a read", "a write"],
+)
+def test_a_registry_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
+    call: Any, body: bytes
+) -> None:
+    """Every answer the registry's client reads whole, a read's and a write's, is read within
+    the client's timeout (60 s) in all, not each read: on a clock moved by hand, a byte every
+    5 s, an answer of 100 bytes (500 s) ends at the 13th."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def trickle() -> Iterator[bytes]:
+        for byte in body.ljust(100):
+            now[0] += 5.0
+            sent.append(1)
+            yield bytes([byte])
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    with (
+        clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0]),
+        RegistryClient("https://registry.example", transport=httpx.MockTransport(slow)) as hub,
+        pytest.raises(httpx.ReadTimeout, match="took longer than 60 s"),
+    ):
+        call(hub)
+    assert len(sent) == 13
+
+
+@pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
         (500, b'["not", "an", "object"]', "the registry answered HTTP 500"),
@@ -951,3 +986,58 @@ def test_a_write_refused_after_its_answer_was_lost_says_it_may_be_done(
         with pytest.raises(HubError) as plain:
             hub.add_key("site-a", b"a public key")
         assert "may already be done" not in str(plain.value)
+
+
+def test_a_registry_on_its_own_answers_a_body_that_stops_arriving_with_a_408(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry served on its own (`mendari registry serve`) reads a body within its bound
+    (`guard.body_within_s` of its largest body, an archive: 400 s at the defaults), as the
+    engine does: a publisher that sends part of an archive, then nothing, is answered `408`
+    once it has passed (here made 0.2 s), never waited for."""
+    import asyncio
+
+    from mendari.hub import registry as registry_module
+    from tests.conftest import run_async
+
+    monkeypatch.setattr(registry_module, "body_within_s", lambda limit: 0.2)
+    db = tmp_path / "registry.db"
+    with RegistryStore(db) as store:
+        store.create_namespace("site-a", "community", "")
+        token = store.mint_token(
+            "site-a", org="site-a", owner="operator", name="tests", days=90, by="operator"
+        )["token"]
+    app = create_registry_app(db)
+    path = "/v1/agents/site-a/inbox/1.0.0"
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "PUT",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1"), (b"authorization", f"Bearer {token}".encode())],
+        "server": ("127.0.0.1", 80),
+        "client": ("127.0.0.1", 50000),
+    }
+    answered: list[dict[str, Any]] = []
+    first = [True]
+
+    async def receive() -> dict[str, Any]:
+        if first[0]:
+            first[0] = False
+            return {"type": "http.request", "body": b"\0", "more_body": True}
+        await asyncio.Event().wait()  # never more
+        raise AssertionError
+
+    async def send(sent: MutableMapping[str, Any]) -> None:
+        answered.append(dict(sent))
+
+    async def run() -> None:
+        await asyncio.wait_for(app(scope, receive, send), timeout=10)
+
+    run_async(run())
+    assert answered[0]["status"] == 408

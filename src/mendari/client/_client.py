@@ -37,7 +37,7 @@ from mendari.client._logs import (
 )
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
-from mendari.retrying import DEADLINE_S, HEADER, Retrying, new_key
+from mendari.retrying import DEADLINE_S, HEADER, Retrying, new_key, read_within
 
 # Each keyed operation of the API, by its method and the route's template, and the call here
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
@@ -85,6 +85,11 @@ _AGENT = re.compile(r"\A[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*\Z")
 
 def _monotonic() -> float:
     return time.monotonic()
+
+
+def _monotonic_now() -> float:
+    """`_monotonic`, looked up as it is called (an answer's bound reads it: `read_within`)."""
+    return _monotonic()
 
 
 def _wall_ms() -> int:
@@ -188,6 +193,8 @@ class Client:
             timeout=timeout_s,
             follow_redirects=False,
             transport=Retrying(transport, deadline_s=deadline_s),
+            # Every answer read within the timeout in all, not each read (`read_within`).
+            event_hooks=read_within(timeout_s, _monotonic_now),
         )
         self._audience = audience
         self.releases = Releases(self._key_set, pinned=pinned)
@@ -579,7 +586,10 @@ class Client:
             return found
         base = where if where.endswith("/") else f"{where}/"
         with httpx.Client(
-            transport=self._export_transport, timeout=self._timeout_s, follow_redirects=False
+            transport=self._export_transport,
+            timeout=self._timeout_s,
+            follow_redirects=False,
+            event_hooks=read_within(self._timeout_s, _monotonic_now),
         ) as reader:
             read: list[bytes | None] = []
             for name in EXPORT_FILES:
