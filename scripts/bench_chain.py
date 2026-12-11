@@ -67,6 +67,11 @@ Two baselines are kept (`tests/baselines/README.md`): this machine's (`bench_cha
 a CI runner's (`bench_chain_ci.json`, merged from the CI job's own measurements), each with
 what it holds and lets pass written beside each figure (`tolerance`).
 
+`--log-batch-ms N` measures with the log's integrator running in every server (ADR-0039: a key
+of its own, `MENDARI_LOG_BATCH_MS` N), as a deployment with the log runs; without it, as one
+without a key, where no integrator runs. Either is held to the same baseline: the log is turned
+outside the chain's lock and must not take decisions a second below its tolerance.
+
 Synthetic data only: the demo agent's own example message. Needs Postgres (never another
 project's: `docker ps` first) and, for the pooler rows, PgBouncer; CLAUDE.md has both commands.
 """
@@ -151,6 +156,7 @@ CHECK_RUNS = 3
 SLOWER_PATH = 1.25
 # A rate nobody reaches: the limiter still takes from its bucket for every decision.
 RATE_LIMITS = "on,decide=6000000/min:100000"
+LOG_ORIGIN = "bench.example.org/mendari/log"  # the log's name, where `--log-batch-ms` runs it
 SETTINGS_CLEARED = ("MENDARI_", "DATABASE_", "POSTGRES_", "VERCEL", "AI_GATEWAY", "LLM_", "AGENT_")
 
 
@@ -621,12 +627,13 @@ def _machine() -> dict[str, Any]:
     }
 
 
-def server_settings() -> dict[str, str]:
+def server_settings(log_batch_ms: int | None = None) -> dict[str, str]:
     """What every server measured is given, beside its agent service: sign-in, PHI mode
     `encrypt` with keys of its own, and rate limits nobody reaches. Nothing of the work it runs
     at once (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS_PER_ORG`): those
-    stay the install's defaults, which `INSTALL_CALLERS` follows."""
-    return {
+    stay the install's defaults, which `INSTALL_CALLERS` follows. With `log_batch_ms`, the log's
+    key, its name and its batch: every server runs the integrator (ADR-0039)."""
+    settings = {
         "MENDARI_OIDC_ISSUER": "https://idp.example.org",
         "MENDARI_OIDC_CLIENT_ID": "mendari",
         "MENDARI_PHI_MODE": "encrypt",
@@ -634,6 +641,13 @@ def server_settings() -> dict[str, str]:
         "MENDARI_INPUT_HASH_KEY": base64.b64encode(os.urandom(32)).decode(),
         "MENDARI_RATE_LIMITS": RATE_LIMITS,
     }
+    if log_batch_ms is not None:
+        settings |= {
+            "MENDARI_LOG_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "MENDARI_LOG_ORIGIN": LOG_ORIGIN,
+            "MENDARI_LOG_BATCH_MS": str(log_batch_ms),
+        }
+    return settings
 
 
 def measure(args: argparse.Namespace) -> dict[str, Any]:
@@ -641,11 +655,13 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
     targets = {"direct": args.database_url}
     if args.pooler_url:
         targets["pooler"] = args.pooler_url
+    if args.log_batch_ms is not None:  # each database's log is named as it is made, here
+        os.environ["MENDARI_LOG_ORIGIN"] = LOG_ORIGIN
     runs: list[list[dict[str, Any]]] = []
     load: list[list[float]] = []  # the machine's one-minute load as each run began and ended
     with tempfile.TemporaryDirectory(prefix="mendari-bench-") as folder, ExitStack() as stack:
         logs = Path(folder)
-        env = {**server_settings(), **stack.enter_context(_agent_service(logs))}
+        env = {**server_settings(args.log_batch_ms), **stack.enter_context(_agent_service(logs))}
         for run in range(args.runs):
             if args.runs > 1:
                 print(f"-- run {run + 1} of {args.runs}")
@@ -666,6 +682,7 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
         "load": load,
         "runs": len(runs),
         "seconds": args.seconds,
+        "log_batch_ms": args.log_batch_ms,  # None: no integrator ran
         "tolerance": TOLERANCE,
         "rows": [_median(list(same)) for same in zip(*runs, strict=True)],
     }
@@ -970,6 +987,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--merge", type=Path, nargs="+", help="measure nothing: put these one-run files together"
     )
+    parser.add_argument(
+        "--log-batch-ms",
+        type=int,
+        help="run the log's integrator in every server, a batch every N ms (50 to 1,000)",
+    )
     parser.add_argument("--json", type=Path, help="write the measurement here")
     parser.add_argument("--check", type=Path, help="a baseline (a --json file) to hold it to")
     parser.add_argument("--tolerance", type=float, help="instead of the baseline's own")
@@ -981,6 +1003,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.database_url and not args.merge:
         parser.error("give --database-url (or MENDARI_TEST_DATABASE_URL)")
+    if args.log_batch_ms is not None and not 50 <= args.log_batch_ms <= 1_000:
+        parser.error("--log-batch-ms is 50 to 1,000, as MENDARI_LOG_BATCH_MS is")
     args.delays = [float(delay) for delay in args.delays.split(",")]
     if args.runs is None:  # a check measures as a baseline is taken: the median of a few runs
         args.runs = CHECK_RUNS if args.check else 1
