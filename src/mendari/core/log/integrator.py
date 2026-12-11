@@ -112,8 +112,10 @@ def _reads(held: str) -> tuple[Read, ...]:
         Read(NEWEST_HEAD.replace("FROM log_heads", f"FROM log_heads WHERE {held}")),
         Read(
             "WITH levels(level) AS (VALUES (0), (1), (2), (3), (4), (5), (6)), "
-            "sizes(size) AS (SELECT MAX(leaf) + 1 FROM log_leaves "
-            "UNION SELECT MAX(size) FROM log_heads) "
+            # Each MAX a select of its own: SQLite reads the whole index for one in an
+            # expression or a compound select.
+            "sizes(size) AS (SELECT (SELECT MAX(leaf) FROM log_leaves) + 1 "
+            "UNION SELECT (SELECT MAX(size) FROM log_heads)) "
             "SELECT t.level, t.idx, t.width, t.hashes FROM levels CROSS JOIN sizes "
             "JOIN log_tiles t ON t.level = levels.level "
             f"AND t.idx = sizes.size >> (8 * (levels.level + 1)) WHERE {held}"

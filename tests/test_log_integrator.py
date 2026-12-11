@@ -1434,3 +1434,41 @@ def test_a_signer_slower_than_the_idle_bound_loses_its_batch(
     every_event_is_a_leaf(target)
     assert len(notes(target)) == 1
     verified(target, KEY)
+
+
+def test_a_turn_reads_as_much_of_a_large_log_as_of_a_small_one(tmp_path: Path) -> None:
+    """A turn's reads cost the same at any size of the log. On SQLite, MAX over an expression or in
+    a compound select reads the whole index, so each MAX is a select of its own (measured
+    2026-12-11: 65 ms a turn at a million leaves before). The work is SQLite's own count of the
+    steps it took, read at two sizes of the log a tenfold apart."""
+    from mendari.core.log.integrator import _SQLITE_READS
+
+    def steps(target: str) -> list[int]:
+        counted = []
+        with direct(target) as db:
+            for read in _SQLITE_READS:
+                taken = [0]
+
+                def step(taken: list[int] = taken) -> int:
+                    taken[0] += 1
+                    return 0
+
+                db.connection.set_progress_handler(step, 1)
+                db.all(read.sql, read.params)
+                db.connection.set_progress_handler(None, 1)
+                counted.append(taken[0])
+        return counted
+
+    measured = []
+    for size in (300, 3_000):
+        target = str(tmp_path / f"{size}.db")
+        with AuditStore(target) as store:
+            chained(store, size)
+            integrator = Integrator(store, KEY)
+            while integrator.turn().signed:
+                pass
+            chained(store, 1)
+        measured.append(steps(target))
+    small, large = measured
+    for read, before, after in zip(_SQLITE_READS, small, large, strict=True):
+        assert after < before * 2 + 200, (read.sql, before, after)

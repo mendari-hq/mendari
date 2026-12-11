@@ -736,7 +736,7 @@ percent. All measured; what is computed or scaled says so.
   at 1 ms, 57.5 and 57.0 at 5 ms: within the runs' spread (up to 4%).
 - **Integrator per batch** at a million leaves (load 2.1 to 2.2), p50: Postgres 3.4, 7.0 and
   159 ms at 1, 100 and 4,096 events; SQLite 64.7, 70.3 and 135 ms, its write holding the write
-  lock 0.49, 2.1 and 12.8 ms. **A finding, not fixed here:** about 62 ms of each SQLite turn is
+  lock 0.49, 2.1 and 12.8 ms. **A finding, fixed after the measuring step:** about 62 ms of each SQLite turn is
   the tiles' read (`_reads` in `core/log/integrator.py`): `sizes(size) AS (SELECT MAX(leaf) + 1
   FROM log_leaves UNION SELECT MAX(size) FROM log_heads)` scans both tables' indexes in full on
   SQLite (a compound subquery gets no indexed `MAX`), so a turn grows with the log: 2.1 ms at
@@ -744,8 +744,11 @@ percent. All measured; what is computed or scaled says so.
   `log_heads` grows by a row a batch. Written as `SELECT (SELECT MAX(leaf) FROM log_leaves) + 1
   UNION SELECT (SELECT MAX(size) FROM log_heads)` it is two index probes (12.6 ms to 0.014 ms
   at 200,000 leaves, the same rows). It is outside the lock on both backends and Postgres's
-  planner already probes (3.4 ms a turn), so no decision waits for it; it does delay every
-  SQLite head by it.
+  planner already probes (3.4 ms a turn), so no decision waits for it; it did delay every
+  SQLite head by it. Fixed in that form: at a million leaves SQLite's turn is now 0.93, 3.3 and
+  70 ms p50 at 1, 100 and 4,096 events (load 4 to 5), and
+  `test_a_turn_reads_as_much_of_a_large_log_as_of_a_small_one` counts SQLite's steps for each
+  of a turn's reads at two sizes of the log a tenfold apart.
 - **The signer down 60 s** (load 2.4 to 5.7): 23,814 events on Postgres and 48,214 on SQLite
   under no head, the oldest 60.2 and 60.3 s old; caught up in 1.03 s (6 turns) and 0.88 s (12).
 - **Bytes**, a million leaves (load 2.0 to 2.9): `log_leaves` 122.4 B a leaf on SQLite and
