@@ -670,6 +670,7 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
   before phase 6, every hosted head), a clock that jumped, each with its check or its stated
   limit (`tests/test_threat_model.py`).
 - `scripts/bench_log.py` (new): the measurements below, with the machine's load beside each.
+  Built and run for phases 2 and 3 on 2026-12-11 ("As measured", at the end).
 - **A streaming §10.4** in `log_format.verify_log`: memory bounded by what a tile's path needs,
   not the whole tree (phase 3's re-check measured 0.57 GB at a million leaves, about linear; the
   TypeScript verifier 1.07 GB, reported to its author), with its numbers in the record.
@@ -709,3 +710,60 @@ estimates.
 | Verification | `mendari log verify --dir` and `verify-dir` at 10^6 events: time and peak memory | the record; E7's 10^7 run takes it on |
 | Receipt check | one receipt, both verifiers, in Node and Chromium | the record |
 | Signing | Ed25519 now; ML-DSA-65 (Mendari-named) | the record (34 µs and 411 µs at load 30 on 2026-12-08; Ed25519 27 µs at load 10) |
+
+### As measured (phases 2 and 3, 0.5.0), 2026-12-11
+
+`scripts/bench_log.py` (`head`, `store`, `lag`, `receipt`) and `scripts/bench_chain.py
+--log-batch-ms`, on the shared development machine, each run begun at a one-minute load under 3
+(the load as each began and ended beside each figure in the record: ADR-0039, "What it costs",
+"As built, measured"). The engine's code measured is this branch's after the re-check
+(`src/mendari/core` unchanged since `ee6c59f7`, the benchmarks' first commit); an earlier run of
+the same script there, at 07:00 to 07:50 the same day, gave the same figures within a few
+percent. All measured; what is computed or scaled says so.
+
+- **Commit to signed head** (8 callers, 60 s, one server, Postgres): p99 79, 232 and 1,043 ms at
+  batches of 50, 200 and 1,000 ms with the database 0 ms away; 71, 222, 1,035 at 1 ms; 82, 230,
+  1,035 at 5 ms (p50 about 40, 120 and 535 ms). None was left under no head (the longest,
+  1,127 ms at a batch of 1,000 ms). **`MENDARI_LOG_BATCH_MS` stays 200**: p99 under a quarter
+  second at no cost in decisions a second against 1,000 ms (192 against 194 a second at 0 ms,
+  172 against 173 at 1 ms, 58 at 5 ms); 50 ms takes 3 to 4% of them where the database is near
+  (184 and 166), in both runs, for 150 ms off p99. Load 1.6 rising to 7.2 (the run's own
+  servers and callers).
+- **Decisions a second and p50 with the integrator running**: `bench_chain.py --log-batch-ms 200
+  --check tests/baselines/bench_chain.json` holds (three runs, load 2.7 to 5.8), as does the
+  same without it (load 2.7 to 6.0); round trips 19 a decision, 1 under the lock, in both.
+  With and without, one process, 8 callers, direct: 190 and 194 a second at 0 ms, 174 and 178
+  at 1 ms, 57.5 and 57.0 at 5 ms: within the runs' spread (up to 4%).
+- **Integrator per batch** at a million leaves (load 2.1 to 2.2), p50: Postgres 3.4, 7.0 and
+  159 ms at 1, 100 and 4,096 events; SQLite 64.7, 70.3 and 135 ms, its write holding the write
+  lock 0.49, 2.1 and 12.8 ms. **A finding, not fixed here:** about 62 ms of each SQLite turn is
+  the tiles' read (`_reads` in `core/log/integrator.py`): `sizes(size) AS (SELECT MAX(leaf) + 1
+  FROM log_leaves UNION SELECT MAX(size) FROM log_heads)` scans both tables' indexes in full on
+  SQLite (a compound subquery gets no indexed `MAX`), so a turn grows with the log: 2.1 ms at
+  20,000 leaves, 14 at 200,000, 65 at a million, about 0.6 s at ten million (estimated), and
+  `log_heads` grows by a row a batch. Written as `SELECT (SELECT MAX(leaf) FROM log_leaves) + 1
+  UNION SELECT (SELECT MAX(size) FROM log_heads)` it is two index probes (12.6 ms to 0.014 ms
+  at 200,000 leaves, the same rows). It is outside the lock on both backends and Postgres's
+  planner already probes (3.4 ms a turn), so no decision waits for it; it does delay every
+  SQLite head by it.
+- **The signer down 60 s** (load 2.4 to 5.7): 23,814 events on Postgres and 48,214 on SQLite
+  under no head, the oldest 60.2 and 60.3 s old; caught up in 1.03 s (6 turns) and 0.88 s (12).
+- **Bytes**, a million leaves (load 2.0 to 2.9): `log_leaves` 122.4 B a leaf on SQLite and
+  201.3 B on Postgres with their indexes; tiles 34.3 B and 35.0 B (41.1 after `VACUUM FULL`); so
+  675 B and 1,018 B a decision at 4.31 events, against the 470 B and 841 B the design's tables
+  gave (the table as built has four indexes on SQLite: `leaf BIGINT PRIMARY KEY` is not the
+  rowid, and `(org, org_n)` has one too). At one event a batch, `log_tiles` 50.0 B a leaf on
+  SQLite and, on Postgres, 3,886 B a leaf as left (the replaced partial tiles, out of line, not
+  yet vacuumed) and 49.1 B after `VACUUM FULL`. Ten million leaves on Postgres (`store
+  --bytes-only`, 17.5 minutes, load 2.3 to 3.3): `log_leaves` 2.01 GB (201.1 B a leaf), tiles
+  344 MB (410 MB after `VACUUM FULL`), the same a leaf as at a million. SQLite at ten million
+  was not run (with the scan above, its fill and integration would take over 20 minutes more);
+  1.22 GB of `log_leaves` is scaled from a million (estimated). Answer: a pending receipt 350 B,
+  a full one 1,422 B at 22,116 leaves.
+- **Export**: 229.1 MB a million events (the organization `default`), 10.6 s from SQLite and
+  15.4 s from Postgres.
+- **Verification** of that export: `mendari log verify --dir` 7.6 to 7.8 s and 540 to 564 MB at
+  peak; the TypeScript `verify-dir` 22.9 to 23.2 s and 1,049 to 1,069 MB (load 2.2 to 2.3): the
+  re-check's 7.7 s, 0.57 GB, 25 s and 1.07 GB again.
+- **One receipt checked** (pending receipt and answer with it, load 2.8): 0.198 ms in Python,
+  0.408 ms in Node, 0.2 ms in Chromium 153 (its clock in steps of 0.1 ms), p50 of 200.

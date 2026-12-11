@@ -5,6 +5,7 @@ reported"), each figure with the machine's one-minute load beside it:
     uv run python scripts/bench_log.py head    [--seconds 60] [--delays 0,1,5]
                                                [--batches 50,200,1000] [--sample DIR]
     uv run python scripts/bench_log.py store   [--leaves 1000000] [--backends sqlite,postgres]
+                                               [--bytes-only]
     uv run python scripts/bench_log.py lag     [--seconds 60] [--backends postgres,sqlite]
     uv run python scripts/bench_log.py receipt --sample DIR
     ... [--json out.json]
@@ -28,14 +29,16 @@ reported"), each figure with the machine's one-minute load beside it:
   -l`; the TypeScript one only where `verifiers/log/dist` is built); then one turn of the
   integrator at 1, 100 and 4,096 new events on top (the time to read, build, sign and write, and
   on SQLite how long its write holds the database's write lock); then `log_tiles` at one event a
-  batch (`ONE_A_BATCH` turns of one event each, from an empty log).
+  batch (`ONE_A_BATCH` turns of one event each, from an empty log). With `--bytes-only`, the
+  fill, its integration and the bytes, nothing after (ten million leaves in minutes, not hours).
 - **lag**: the signer down: one server with the log's key signs a first head, then one without a
   key (no integrator runs: what a stopped signer leaves) takes 8 callers for `--seconds`; then the
   lag (the oldest event no head covers, its age) and a new integrator's catch-up, as a restarted
   engine's: from its walk's checkpoint to the head over every event, timed, and its turns.
 - **receipt**: one receipt checked, pending receipt and answer with it (spec 10.2, steps 1 to 8,
   and 9.3), by Mendari's verifier in Python, by the TypeScript one in Node and in Chromium
-  (Playwright's, where installed), each the median of many after a warm-up.
+  (Playwright's, where installed), each the median of many after a warm-up (a page's clock
+  counts in steps of 0.1 ms, so Chromium's figure is that coarse).
 
 Synthetic data only. Needs Postgres (Mendari's own test server, `MENDARI_TEST_DATABASE_URL`; never
 another project's: `docker ps` first); each run makes its databases and drops them after."""
@@ -518,6 +521,8 @@ def _store_backend(backend: str, args: argparse.Namespace, folder: Path) -> dict
             compact = _sized(backend, target, vacuum=True)
             found["bytes"]["vacuumed"] = compact
             found["bytes"]["a_leaf_vacuumed"] = _per_leaf(compact, leaves_wanted)
+        if args.bytes_only:
+            return found
         exported = folder / f"export-{backend}"
         began, started = load(), time.perf_counter()
         made = log_export.export(store, exported, origin=ORIGIN)
@@ -856,6 +861,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--leaves", type=int, default=1_000_000)
     parser.add_argument("--backends", default="sqlite,postgres")
     parser.add_argument("--scratch", default=tempfile.gettempdir(), help="store: where files go")
+    parser.add_argument(
+        "--bytes-only",
+        action="store_true",
+        help="store: the fill, its integration and the bytes only (for 10^7 leaves)",
+    )
     parser.add_argument("--sample", type=Path, help="head: keep a receipt here; receipt: check it")
     parser.add_argument("--json", type=Path, help="write the measurement here")
     args = parser.parse_args(argv)

@@ -240,7 +240,8 @@ All organizations of a deployment share one tree, as they share one chain.
     time than the heartbeat's at a larger size; with the head in the guard the second writer
     starts again and computes its time from the first's head. A batch is at most
     4,096 events, so a catch-up after the signer was down holds that lock only for its writes;
-    how long, at 1, 100 and 4,096 events, is measured by the plan's `bench_log.py`.
+    how long, at 1, 100 and 4,096 events, is measured by the plan's `bench_log.py`: 0.5, 2.1
+    and 12.8 ms (p50; measured at a million leaves, load about 2, 2026-12-11; "What it costs").
   - **Built from what it walked, never from what it reads back.** An integrator walks the log
     once from the bridge (leaf 0), at most 65,536 leaves a turn (`CHECKED_A_TURN`), recomputing
     each leaf, its event's hash and the tiles, and checking each tile it rebuilds against the
@@ -343,8 +344,12 @@ All organizations of a deployment share one tree, as they share one chain.
     the alert is what an operator needs (spec §12).
 - **When it runs.**
   - At a site and under `mendari serve`: a background thread every `MENDARI_LOG_BATCH_MS`
-    (proposed default 200; 50 to 1,000, settled by the plan's measurement of commit-to-head p50
-    and p99 at 50, 200 and 1,000 ms).
+    (default 200; 50 to 1,000). **Settled by measurement** (`scripts/bench_log.py head`,
+    2026-12-11, "What it costs"): at 200 ms a decision's commit is under a signed head in 116 to
+    122 ms (p50) and 222 to 232 ms (p99) with the database 0, 1 and 5 ms away, at no cost in
+    decisions a second against 1,000 ms; 50 ms brings p99 to 71 to 82 ms but takes 3 to 4% of
+    the decisions a second where the database is near (0 and 1 ms), and 1,000 ms makes p99 a
+    second for under 1% more. The default stays 200.
   - In the hosted service, which has no long-running process: a scheduled job, and a caller
     that sends `Prefer: wait` (point 5). Nothing else: no decision reads the log or waits for
     it, and no read is added to a decision's path. A receipt there can stay pending for up to
@@ -1033,12 +1038,33 @@ Each was settled for this revision; each names what it was chosen over.
 | The migration to `/5` | a read of the chain for organizations' ids past 255 bytes, in its transaction: 5.9 s a million events on Postgres (a pattern over each payload), 1.0 s on SQLite | measured 2026-12-10 (compact payloads; load 3 to 8) |
 | An idle turn | one read on a reader, no transaction id | `tests/test_log_integrator.py` |
 
+**As built, measured (0.5.0; `scripts/bench_log.py` and `scripts/bench_chain.py`, 2026-12-11).**
+Each figure is measured on the shared development machine (10 cores, Postgres 16 in its own
+container, SQLite 3.50.4), with the machine's one-minute load as the run began and ended; a
+run that loads the machine itself (eight callers and a server) raises it. Every run began
+under 3.
+
+| Item | Measured | Load |
+|---|---|---|
+| Commit to signed head, Postgres, 8 callers 60 s, one server (p50 / p99) | database 0 ms away: 42 / 79 ms at a batch of 50 ms, 121 / 232 ms at 200, 541 / 1,043 ms at 1,000; 1 ms: 38 / 71, 116 / 222, 538 / 1,035; 5 ms: 45 / 82, 122 / 230, 534 / 1,035. Every decision under a head; decisions a second 184, 192, 194 (0 ms), 166, 172, 173 (1 ms), 58 at each batch (5 ms) | 1.6 rising to 7.2 |
+| Decisions a second and p50, the integrator running (200 ms) in every server | `bench_chain.py --check tests/baselines/bench_chain.json`: holds, with it and without it; a decision's round trips 19, 1 under the lock, unchanged. One process, 8 callers, direct: 190 and 41.3 ms (0 ms), 174 and 45.0 ms (1 ms), 57.5 and 136 ms (5 ms), against 194 and 40.9, 178 and 44.2, 57.0 and 136 without it; two processes: 322, 215 and 70 a second, against 327, 216 and 70 | 2.7 to 5.8 (on), 2.7 to 6.0 (off) |
+| A turn of the integrator, a million leaves (p50 / p99) | Postgres: 3.4 / 9.3 ms for 1 event, 7.0 / 10.7 ms for 100, 159 / 193 ms for 4,096. SQLite: 64.7 / 70.2 ms, 70.3 / 83.4 ms, 135 / 141 ms, of which its write holds the database's write lock 0.49 / 5.0 ms, 2.1 / 15.3 ms and 12.8 / 13.1 ms. About 62 ms of every SQLite turn is its read of the tiles' sizes, which walks all of `log_leaves`' index (`MAX(leaf)` in a compound subquery is not SQLite's indexed `MAX`): it grows with the log (2.1 ms at 20,000 leaves, 14 ms at 200,000) and holds no lock | 2.1 to 2.2 |
+| A log of a million leaves made in full batches | 245 turns: 25.7 s on SQLite, 38.7 s on Postgres | 1.8 to 2.8 |
+| The signer down 60 s, 8 callers on | Postgres: 23,814 events (11,907 decisions) under no head, the oldest 60.2 s old; a new integrator covers them in 1.03 s, 6 turns. SQLite: 48,214 events, 60.3 s, 0.88 s, 12 turns | 2.4 to 5.7 |
+| Log rows, as built, a million leaves | SQLite: `log_leaves` 122.4 B a leaf with its four indexes (heap 48.8 at 200,000 leaves: `leaf BIGINT PRIMARY KEY` is not the rowid, so it has an index of its own, as `seq` and the two of `org`), tiles 34.3 B a leaf: 675 B a decision. Postgres: 201.3 B a leaf with its indexes (heap 93.1), tiles 35.0 B a leaf as the batches left them, 41.1 after `VACUUM FULL`: 1,018 B a decision. The design's tables above were smaller | 2.0 to 2.9 |
+| Log rows at ten million leaves, Postgres (`store --bytes-only`) | `log_leaves` 2.01 GB, 201.1 B a leaf (heap 0.93 GB); tiles 344 MB as the batches left them, 34.4 B a leaf, 410 MB after `VACUUM FULL`: the same a leaf as at a million. Made in 2,442 turns, 409 s (40.9 µs a leaf) | 2.3 to 3.3 |
+| `log_tiles` at one event a batch (5,000 turns of one event, from an empty log) | SQLite: 50.0 B a leaf (pages reused). Postgres: 3,886 B a leaf as left, the partial tile's replaced versions (8 KB, out of line) not yet vacuumed 25 s on; 49.1 B after `VACUUM FULL`. A site at one event a batch relies on autovacuum to reuse that space | 2.0 to 2.4 |
+| Answer | a pending receipt 350 B (compact JSON); a full receipt 1,422 B at 22,116 leaves (11 hashes of proof) | |
+| Export growth | 229.1 MB a million events with the organization `default` (7,834 files), in 10.6 s from SQLite and 15.4 s from Postgres | 2.2 to 2.6 |
+| Verifying an export of a million events | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
+| One receipt checked, pending receipt and answer with it | Python 0.198 ms (p99 0.213); TypeScript in Node 0.408 ms (p99 0.629); TypeScript in Chromium 153 0.2 ms (p99 0.6, the page's clock in steps of 0.1 ms); 200 runs each after 20 | 2.8 |
+
 **At ten million events:**
 
 | Item | Size | How known |
 |---|---|---|
-| Tiles in the database | 321 MB (SQLite); 341 MB (Postgres) | computed; measured per tile |
-| `log_leaves` | 0.77 GB (SQLite); 1.61 GB (Postgres), with its indexes | measured per row, scaled |
+| Tiles in the database | 321 MB (SQLite); 344 MB on Postgres as the batches left them, 410 MB after `VACUUM FULL` | computed (SQLite: 343 MB scaled from a million as built); measured on Postgres at ten million, 2026-12-11 |
+| `log_leaves` | 1.22 GB (SQLite); 2.01 GB (Postgres), with its indexes (the design's tables: 0.77 and 1.61 GB) | SQLite scaled from a million as built (estimated); Postgres measured at ten million, 2026-12-11 |
 | Tiles in the export | 321 MB | computed |
 | Entry bundles in the export | 2.24 GB with the organization `default`; 2.53 GB with 36-character organization ids | computed from the leaf sizes, 2 bytes of length each |
 | A site's `backups/log/` | about 2.56 GB, so a site sizes its disk for it | computed |
