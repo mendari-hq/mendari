@@ -15,9 +15,20 @@ its `log-keys.json` are given: the new head must verify by the log's keys, which
 exported list's first key and extend its introductions; it must be the exported one or extend it
 by a consistency proof from the snapshot's tiles; its tiles must give its root, and each entry
 written must hash to its level-0 hash. Otherwise `ExportRefused`, with the specification's code
-(`fork`, `tiles`, `rolled_back`, `time`, `keys`, ...), and nothing is written. A folder whose last
-head is another log's is `origin`: after a restore the log has a new name (`mendari log reopen`),
-and the old export is kept apart.
+(`fork`, `tiles`, `rolled_back`, `time`, `keys`, ...), and nothing is written.
+
+**The log's name is held to the one configured.** The trust root and the log's name are read from
+the database, so whoever can write only the database could name the log anew and sign its heads
+with a key of their own. The name the deployment is configured with (`MENDARI_LOG_ORIGIN`, outside
+the database) is what the database's must be (`origin` otherwise, refused and alerted). A folder
+whose last head is another log's, beside a database named as configured, is a restore
+(`mendari log reopen` gave the log a new name): `AnotherLog`, and the old export is kept apart.
+With no name configured nothing tells the two apart, and such a folder is refused (`origin`).
+
+**What a crash leaves is named.** A last line of `heads.jsonl` with no end (a crash or a full disk
+in the middle of its append) is `malformed`, said as torn; a file there that holds the start of what
+would be written (renamed in, then lost to a power cut) is `tiles`, said as cut short. Neither is
+repaired here: the incident runbook says how, after a copy is taken.
 
 **Appended, never rewritten.** Only what the last export did not hold is sent: each level's tiles
 from the one its last size ended in, and the bundles from the last one. A head is appended to
@@ -27,6 +38,9 @@ folder under the name of one to write must hold the same bytes (`tiles`, its pat
 tile and a partial of a given width never change. The folder is written in this order: the tiles
 and bundles, `log-keys.json` (which only grows), the line appended to `heads.jsonl`, `checkpoint`.
 A reader that takes `checkpoint` and then `log-keys.json` so has keys that cover it (spec 8.2).
+
+The folder reaches the disk in that order: it is synced after the tiles, bundles and keys, after
+the line, and after `checkpoint`.
 
 `export` writes a folder itself (`mendari log export --dir`); `archived` answers what the jobs'
 container writes (`jobs.sh log`, through `POST /api/internal/log/export`): the same files, as a tar,
@@ -41,7 +55,7 @@ import shutil
 import tarfile
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -74,12 +88,13 @@ _SETTINGS = "SELECT name, value FROM settings WHERE name IN (?, ?)"
 
 class ExportRefused(MendariError):
     """An export that would not extend the last one, or whose rows do not hold: `code` the
-    specification's, `at` a size or an index where it has one. Nothing was written."""
+    specification's, `at` a size or an index where it has one, `why` what is known beside it.
+    Nothing was written."""
 
     def __init__(self, code: str, at: int | None = None, why: str = ""):
         place = "" if at is None else f" at {at}"
         super().__init__(f"the log's export was refused: {code}{place}{why and f' ({why})'}")
-        self.code, self.at = code, at
+        self.code, self.at, self.why = code, at, why
 
 
 class AnotherLog(ExportRefused):
@@ -261,14 +276,35 @@ def _bundles(
 @dataclass(frozen=True)
 class _Asked:
     """What an export is asked: the last exported head and key document (None: none yet), whether
-    it is the daily run, where each tile and bundle goes, and who is told the last head once it
-    verifies."""
+    it is the daily run, where each tile and bundle goes, who is told the last head once it
+    verifies, and the log's name the deployment is configured with (None: none is)."""
 
     last: str | None
     keys: bytes | None
     daily: bool
     put: Callable[[str, bytes], None]
     told: Callable[[str], None] = lambda note: None
+    origin: str | None = None
+
+
+NOT_CONFIGURED = (
+    "the database's log is not the one MENDARI_LOG_ORIGIN names: a log renamed in the database"
+)
+NOT_TOLD_APART = (
+    "the folder holds another log's export, and no MENDARI_LOG_ORIGIN tells a restore from a log "
+    "renamed in the database"
+)
+
+
+def _named(origin: str, asked: _Asked) -> None:
+    """The database's log is the one the deployment is configured with, and a folder of another
+    log's is set apart only then (`AnotherLog`, a restore): `origin` otherwise."""
+    if asked.origin is not None and origin != asked.origin:
+        raise ExportRefused(log_format.ORIGIN, why=NOT_CONFIGURED)
+    if asked.last is not None and _origin_of(asked.last) != origin:
+        if asked.origin is None:
+            raise ExportRefused(log_format.ORIGIN, why=NOT_TOLD_APART)
+        raise AnotherLog()
 
 
 def _planned(db: Session, asked: _Asked) -> _Planned | None:
@@ -283,8 +319,7 @@ def _planned(db: Session, asked: _Asked) -> _Planned | None:
     origin = rows.get(LOG_ORIGIN)
     if origin is None or newest is None or LOG_ROOT not in rows:
         return None
-    if asked.last is not None and _origin_of(asked.last) != origin:
-        raise AnotherLog()
+    _named(origin, asked)
     try:
         return _read(db, origin, rows[LOG_ROOT], str(newest["note"]), int(newest["size"]), asked)
     except LogRefused as refused:
@@ -310,12 +345,22 @@ def _read(db: Session, origin: str, root: str, note: str, size: int, asked: _Ask
     return _Planned(exported, trusted.document(), line)
 
 
+TORN = (
+    "heads.jsonl ends in a torn line, a crash or a full disk in the middle of its append: see "
+    "docs/operations/incident-runbook.md (the log's export)"
+)
+
+
 def _read_folder(folder: Path) -> tuple[str | None, bytes | None]:
-    """The folder's last exported head (the last line of `heads.jsonl`) and its key document."""
+    """The folder's last exported head (the last line of `heads.jsonl`) and its key document. A
+    last line with no end is `malformed`, said as torn."""
     heads = folder / HEADS
     last = None
     if heads.is_file():
-        lines = heads.read_bytes().splitlines()
+        held = heads.read_bytes()
+        if held and not held.endswith(b"\n"):
+            raise ExportRefused(log_format.MALFORMED, why=TORN)
+        lines = held.splitlines()
         if lines:
             last = _note_of(lines[-1])
     keys = folder / KEYS
@@ -332,11 +377,30 @@ def _replaced(path: Path, data: bytes) -> None:
     os.replace(partial, path)
 
 
-def export(store: Any, folder: Path, *, daily: bool = False) -> Exported | None:
+def _synced() -> None:
+    """What was written so far on the disk, before what covers it is (where the system can)."""
+    sync = getattr(os, "sync", None)
+    if sync is not None:
+        sync()
+
+
+def _changed(path: str, there: bytes, written: bytes) -> ExportRefused:
+    """A file in the folder that holds other bytes than the export's: cut short where it holds
+    their start (a write a crash or a full disk lost), else changed."""
+    if len(there) < len(written) and written.startswith(there):
+        why = f"{path} is cut short, a write lost to a crash or a full disk: see the runbook"
+        return ExportRefused(log_format.TILES, why=why)
+    return ExportRefused(log_format.TILES, why=f"{path} would change")
+
+
+def export(
+    store: Any, folder: Path, *, daily: bool = False, origin: str | None = None
+) -> Exported | None:
     """The newest head exported to `folder` (made where it is not), checked against the last one
-    there first: None while the log has no signed head. `ExportRefused`, with nothing written,
-    where the head does not extend the last exported one, the rows do not hold, or a file there
-    would change."""
+    there first: None while the log has no signed head. `origin`: the log's name the deployment
+    is configured with. `ExportRefused`, with nothing written, where the head does not extend the
+    last exported one, the rows do not hold, a file there would change, or the log is not the
+    one configured."""
     folder.mkdir(parents=True, exist_ok=True)
     last, exported_keys = _read_folder(folder)
     stage = Path(tempfile.mkdtemp(prefix=".export-", dir=folder))
@@ -350,25 +414,30 @@ def export(store: Any, folder: Path, *, daily: bool = False) -> Exported | None:
             written.append(path)
 
         with store._db.snapshot(long=True) as db:
-            planned = _planned(db, _Asked(last, exported_keys, daily, put))
+            planned = _planned(db, _Asked(last, exported_keys, daily, put, origin=origin))
         if planned is None:
             return None
         for path in written:  # never rewritten: a file there already holds these bytes
             there = folder / path
-            if there.exists() and there.read_bytes() != (stage / path).read_bytes():
-                raise ExportRefused(log_format.TILES, why=f"{path} would change")
+            if there.exists():
+                held, sent = there.read_bytes(), (stage / path).read_bytes()
+                if held != sent:
+                    raise _changed(path, held, sent)
         for path in written:
             there = folder / path
             if not there.exists():
                 there.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(stage / path, there)
         _replaced(folder / KEYS, planned.keys)
+        _synced()
         if planned.append is not None:
             with (folder / HEADS).open("ab") as heads:
                 heads.write(planned.append)
                 heads.flush()
                 os.fsync(heads.fileno())
+            _synced()
         _replaced(folder / CHECKPOINT, planned.exported.note.encode())
+        _synced()
         return planned.exported
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -431,14 +500,20 @@ def _result_line(result: str) -> bytes:
 
 
 def archived(
-    store: Any, sent: bytes, *, daily: bool, told: Callable[[str], None] = lambda note: None
+    store: Any,
+    sent: bytes,
+    *,
+    daily: bool,
+    told: Callable[[str], None] = lambda note: None,
+    origin: str | None = None,
 ) -> Archived:
     """What the jobs' container writes in `backups/log/`, for what it sent (`last_exported`): the
     tiles and bundles the last export did not hold, `log-keys.json`, `checkpoint`, the line to
     append (`append`, where one is), and `result`: `appended <head line>`, `same <head line>`,
     `none` (no signed head yet), `another-log` (the folder holds another log's export), or
     `refused <code>[ <at>]`, with nothing else. `told` is given the last exported head once it
-    verifies by the log's keys (`_checked`)."""
+    verifies by the log's keys (`_checked`); `origin` is the log's name the deployment is
+    configured with (`_named`)."""
     spooled = tempfile.SpooledTemporaryFile(max_size=_SPOOLED)  # noqa: SIM115 (returned open)
     try:
         last, exported_keys = last_exported(sent)
@@ -448,7 +523,7 @@ def archived(
                 _member(archive, path, data)
 
             with store._db.snapshot(long=True) as db:
-                planned = _planned(db, _Asked(last, exported_keys, daily, put, told))
+                planned = _planned(db, _Asked(last, exported_keys, daily, put, told, origin))
             if planned is None:
                 result = NONE
             else:
@@ -510,19 +585,6 @@ class LastExported:
             return begins
 
 
-def files_of(folder: Path) -> Mapping[str, bytes]:
-    """An export directory's files by their path in it, as `log_format.verify_log` reads them:
-    regular files only, nothing it would follow out of the folder."""
-    found: dict[str, bytes] = {}
-    for path in sorted(folder.rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        name = path.relative_to(folder).as_posix()
-        if name.split("/", 1)[0] in (HEADS, CHECKPOINT, KEYS, "tile"):
-            found[name] = path.read_bytes()
-    return found
-
-
 __all__: Sequence[str] = (
     "AnotherLog",
     "ExportRefused",
@@ -530,7 +592,6 @@ __all__: Sequence[str] = (
     "LastExported",
     "archived",
     "export",
-    "files_of",
     "last_exported",
     "newest_note",
     "root_entry",

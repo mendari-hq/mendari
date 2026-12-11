@@ -411,8 +411,8 @@ mendari.log_receipt(answer.body["id"])   # None while pending; then checked, and
 
 | Setting | What it is |
 |---|---|
-| `log=LogTrust(entry, export=...)` | The log's root trust entry (`mendari log head --entry` prints it at the site; take it from whoever runs the deployment, never from its API), and where its export is published: a folder, or an `https://` address whose `checkpoint` and `log-keys.json` it reads, in that order. |
-| `log_state=` | The file the client keeps per log: the last head it accepted, the keys' introductions, the heads no export has covered yet, a fork's evidence, and each answer's pending receipt with its commitment (never the answer). Default `~/.config/mendari/log-heads.json`, its owner's alone. |
+| `log=LogTrust(entry, export=...)` | The log's root trust entry (`mendari log head --entry` prints it at the site; take it from whoever runs the deployment, never from its API), and where its export is published: a folder, or an `https://` address (no other scheme) whose `checkpoint` and `log-keys.json` it reads, in that order, each no further than its cap (`too_large`). |
+| `log_state=` | The file the client keeps per log: the last head it accepted, the keys' introductions, the heads no export has covered yet, a fork's evidence, and each answer's pending receipt with its commitment (never the answer). Default `~/.config/mendari/log-heads.json`, its owner's alone, shared by every client of the user: a log is kept under one trust entry, and a client configured with another for it is refused (`another_entry`) and changes nothing; give it a file of its own. |
 | `log_clock=` | The client's clock in milliseconds (default: the system's). |
 
 `SplitView` is two histories of one log, its `evidence` both notes (or both lists of keys):
@@ -420,7 +420,19 @@ keep it, it shows the signer signed both, and every check of that log refuses un
 removes the log's state from the file. `LogCheckFailed` carries the specification's code:
 `stale_export` names a head the engine served that no export covered for an hour.
 `check_answer(answer, receipt=...)` checks an answer's bytes (`Answer.content`) against its
-receipt's commitment.
+receipt's commitment. `log_receipt(id)` refuses a receipt whose leaf is not that decision's
+(`event_hash`), whether or not this client kept its pending one.
+
+`decide` keeps the answer's pending receipt after the engine recorded the decision, so nothing
+about the state file holds the answer back: where the receipt could not be kept (the file
+unreadable, read-only or held by another process for ten seconds: `state`; a receipt of another
+decision, `event_hash`, or of another log, `origin`), the answer is returned all the same, with
+`Answer.log_failure` saying why. A replayed answer's receipt (no salt) never replaces the
+commitment the first one kept. The file keeps the 1,000 newest pending receipts of a log, the
+oldest dropped and counted (`dropped`), and each `decide` rewrites it whole: about 7 ms for a
+file of 0.5 MB with 1,000 kept. Fetch receipts as you go (`log_receipt`), and a client that
+decides at volume keeps few.
+With no export configured, the heads that wait for one are cut to the first and the newest.
 
 ## An organization's agent store
 ## An organization's agent store

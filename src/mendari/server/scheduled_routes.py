@@ -378,11 +378,17 @@ def add_scheduled_routes(
     exported_to = last_exported or log_export.LastExported()
 
     def log_export_answered(sent: bytes, daily: bool) -> log_export.Archived:
-        """The export's answer (`log_export.archived`); a refusal is alerted once an episode."""
-        answer = log_export.archived(store, sent, daily=daily, told=exported_to.told)
+        """The export's answer (`log_export.archived`), the database's log held to the name this
+        deployment is configured with (`log_settings.origin`); a refusal is alerted once an
+        episode, and a folder of another log's (a restore) is said in the security log."""
+        answer = log_export.archived(
+            store, sent, daily=daily, told=exported_to.told, origin=log_settings.origin
+        )
         refused = answer.refused
         if refused is None:
             exported_to.refusing(None)
+            if answer.result == log_export.ANOTHER_LOG:
+                security_log.event("log.export", reason="another_log")
             return answer
         security_log.event("log.export", outcome="error", reason=refused.code)
         if exported_to.refusing(answer.result):

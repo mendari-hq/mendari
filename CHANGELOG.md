@@ -101,6 +101,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   until the full one is checked. Two histories raise `SplitView`; a head unexported for an hour,
   `stale_export`. `Answer.content` holds an answer's bytes as received. A hosted function still
   answers `Prefer: wait` with the pending receipt at once (ADR-0039 point 5, phase 3's note).
+  The export holds the database's log to the name the engine is configured with
+  (`MENDARI_LOG_ORIGIN`; `refused origin` otherwise), writes the folder to disk in the format's
+  order, and says a torn line or a file cut short by a crash as such (the incident runbook says
+  the repair). The client keeps a log under one trust entry per state file (`another_entry`),
+  refuses a receipt of another decision, bounds what it keeps and reads, and never loses an
+  answer the engine recorded (`Answer.log_failure`).
 - **`mendari audit verify` checks the log too**: each leaf against its event and the event's hash,
   the tiles against the leaves, and the newest head's signature, root and keys (`reason: "log"`).
 - **An organization's id is at most 255 bytes of UTF-8, with no U+0000** (`core/tenancy.py`, by

@@ -25,13 +25,15 @@ Every minute, and in the daily run, `jobs.sh log` sends the engine the last line
 engine reads its newest head, its keys, and the tiles and entries behind the head in one read of
 the database, and checks, before anything is written:
 
+- that the database's log is the one the engine is configured with (`MENDARI_LOG_ORIGIN`, which
+  is outside the database);
 - that the head verifies by the log's keys, and that those keys extend the ones exported;
 - that the head extends the last one exported, by a consistency proof from the tree;
 - that the tree gives the head's root, and every entry sent hashes to its place in the tree.
 
-It answers with what the folder lacks. The jobs write the tiles and entries, then
-`log-keys.json`, then the head's line, then `checkpoint`; a file that is there with other bytes is
-refused, and nothing is written. A head is appended when the log grew, and once a day when only
+It answers with what the folder lacks. The jobs write the tiles and entries and `log-keys.json`,
+then the head's line, then `checkpoint`, each part on the disk (`sync`) before the next; a file
+that is there with other bytes is refused, and nothing is written. A head is appended when the log grew, and once a day when only
 its time moved (a heartbeat). Each head appended is a line of the jobs' output:
 
 ```text
@@ -49,13 +51,21 @@ the jobs container: `mendari log export --dir <folder> --db <database>`.
 an episode, and the jobs container unhealthy until an export passes: the engine's newest head is
 not one history with the last head exported. `fork`: another history at a size the folder holds.
 `rolled_back`: the database is behind the folder. `tiles`: a row of the database, or a file of the
-folder, does not hold. Follow the [incident runbook](incident-runbook.md): keep the database and
-the folder as they are. From then on the engine signs nothing that does not extend the head the
-jobs sent (`log.untrusted`), restarted or not.
+folder, does not hold. `origin`: the database's log has another name than the one the engine is
+configured with (`MENDARI_LOG_ORIGIN`), which only a change of the database alone makes. Follow the
+[incident runbook](incident-runbook.md): keep the database and the folder as they are. From then
+on the engine signs nothing that does not extend the head the jobs sent (`log.untrusted`),
+restarted or not.
 
 After a restore from a backup the log has a new name (`mendari log reopen`, which
-`mendari-site restore` runs). The engine says the folder holds another log's export, and the jobs
-keep it beside, as `backups/log-before-<time>`, and begin a new one. Keep both.
+`mendari-site restore` runs, and which sets `MENDARI_LOG_ORIGIN` to it). The engine, configured
+with that name, says the folder holds another log's export, and the jobs keep it beside, as
+`backups/log-before-<time>`, begin a new one, and say so on their error output. Keep both.
+
+What a crash, a power cut or a full disk can leave is said as such, never as a refused export:
+`heads.jsonl ends in a torn line` (an append cut in its middle) and `... is cut short` (a file
+renamed in and lost before it reached the disk). The jobs repair neither: the
+[incident runbook](incident-runbook.md) says how, once a copy of the folder is taken.
 
 ## Checking it
 
@@ -70,7 +80,12 @@ mendari log verify --dir backups/log --entry entry.json
 
 `mendari log verify` reads the folder with `mendari.log_format` alone. The project's second
 verifier, written apart in TypeScript (`verifiers/log/`), checks the same folder:
-`node dist/src/cli.js verify-dir backups/log --entry entry.json`. A client of the API
+`node dist/src/cli.js verify-dir backups/log --entry entry.json`. Both hold the whole tree in
+memory while they check it, about linearly in its leaves: measured on folders of 300,001 and
+1,000,001 leaves, `mendari log verify` took 0.20 and 0.57 GB of memory (2 and 8 seconds), the second
+verifier 0.48 and 1.07 GB (8 and 25 seconds). Give the machine that checks a folder about 0.6 GB
+per million leaves for the first and 1.1 GB per million for the second: about 6 GB and 10 GB for
+a site of ten million events. A client of the API
 (`mendari.client`, [Using the API](../guides/api.md)) given the folder's address checks that the
 heads it was served are the ones exported.
 
@@ -85,17 +100,41 @@ deployment, and copy it off the machine.
 ## Copying it off the machine
 
 What is on the machine can be rewritten by whoever is root on it. A copy elsewhere holds against
-that: copy `backups/` (the database's backups and the log's folder) off the machine on a schedule,
-for example each night:
+that only if each copy keeps what the last one held: copy `backups/` (the database's backups and
+the log's folder) off the machine on a schedule, from the other machine, where the site's
+administrators cannot change the copy or the script. For the log's folder, each night:
 
 ```bash
-rsync -a --ignore-existing /srv/mendari/deploy/site/backups/log/ backup-host:mendari/log/
-rsync -a /srv/mendari/deploy/site/backups/log/heads.jsonl /srv/mendari/deploy/site/backups/log/checkpoint \
-  /srv/mendari/deploy/site/backups/log/log-keys.json backup-host:mendari/log/
+#!/bin/sh
+# On the backup host. SITE: the site's backups/log, as rsync reaches it; COPY: the copy here.
+set -eu
+SITE=mendari-host:/srv/mendari/deploy/site/backups/log
+COPY=/srv/mendari-copies/log
+mkdir -p "$COPY" "$COPY.incoming"
+# The files that never change: those not here yet are copied; one already here is left as it
+# is, whatever the site's now holds (rsync skips it, and says nothing).
+rsync -a --ignore-existing --exclude heads.jsonl --exclude checkpoint --exclude log-keys.json \
+    "$SITE/" "$COPY/"
+# heads.jsonl is only appended to: the site's must begin with the copy's, byte for byte.
+rsync -a "$SITE/heads.jsonl" "$SITE/checkpoint" "$SITE/log-keys.json" "$COPY.incoming/"
+if [ -f "$COPY/heads.jsonl" ] &&
+    ! head -c "$(($(wc -c <"$COPY/heads.jsonl")))" "$COPY.incoming/heads.jsonl" |
+    cmp -s - "$COPY/heads.jsonl"; then
+    echo "the site's heads.jsonl does not extend the copy's: the copy is kept as it was." \
+        "Follow the incident runbook (the log)" >&2
+    exit 1
+fi
+mv "$COPY.incoming/heads.jsonl" "$COPY.incoming/checkpoint" "$COPY.incoming/log-keys.json" \
+    "$COPY/"
+mendari log verify --dir "$COPY" --entry /srv/mendari-copies/entry.json
 ```
 
-The first line copies the files that never change and refuses to overwrite one; the second the
-three that grow. Keep the copies where the machine's administrators cannot change them.
+The first `rsync` copies the files that never change, and skips one already copied: it keeps the
+copy's, silently, so a tile changed on the site never reaches the copy. The check before the
+three files that grow refuses a `heads.jsonl` that is not the copy's with lines added (a rewrite
+on the site), and says so; the copy is not changed. `mendari log verify` (where Mendari is
+installed) then checks the copy whole: it refuses a tile, an entry or a key document that does
+not hold. Run it from the backup host's scheduler, and keep its output.
 
 ## Optionally: the head lines in the host's system log
 

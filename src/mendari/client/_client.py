@@ -20,6 +20,7 @@ from mendari import log_format
 from mendari.client._logs import (
     NO_EXPORT,
     NO_TRUST_ENTRY,
+    STATE,
     ExportChecked,
     LogCheckFailed,
     LogHeads,
@@ -55,7 +56,9 @@ LOG_KEYS_PATH = "/api/log/keys"
 LOG_PROOF_PATH = "/api/log/proof/consistency"
 LOG_RECEIPT_PATH = "/api/log/receipts/"
 EXPORT_FILES = ("checkpoint", "log-keys.json")
-MAX_EXPORT_FILE = log_format.MAX_KEYS_BYTES
+# Each file of an export is read no further than its cap: a checkpoint is a note, log-keys.json a
+# key document. Past it, `too_large`, before the rest is held.
+EXPORT_CAPS = {"checkpoint": log_format.MAX_NOTE_BYTES, "log-keys.json": log_format.MAX_KEYS_BYTES}
 _AGENT = re.compile(r"\A[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*\Z")
 
 
@@ -88,6 +91,9 @@ class Answer:
     arrived: float = 0.0
     claims: Mapping[str, Any] | None = None
     content: bytes = b""  # the body's bytes as received: what a receipt's commitment is of
+    # Why the answer's pending receipt was not kept (None: it was, or there was none to keep):
+    # the engine recorded the decision all the same, so the answer is given, never held back.
+    log_failure: LogCheckFailed | None = None
 
 
 class CallFailed(Exception):
@@ -228,8 +234,7 @@ class Client:
         not checked here: `run_action` asks for each again, which judges the stops now."""
         path = f"/api/agents/{self._agent(agent_id)}/decide"
         answer = self._ok("decide", self._send("POST", path, json=dict(case), key=key, keyed=True))
-        self._kept_pending(answer)
-        return answer
+        return self._kept_pending(answer)
 
     def ask_action(
         self,
@@ -463,19 +468,29 @@ class Client:
         kept = self.log_heads.state(trust.entry).head
         proof = self._proof(kept, served)
         outcome = self.log_heads.head(
-            trust.entry, note, self._log_clock(), proof=proof, log_keys=log_keys, newest=True
+            trust.entry,
+            note,
+            self._log_clock(),
+            proof=proof,
+            log_keys=log_keys,
+            newest=True,
+            exported=trust.export is not None,
         )
         raised(outcome)
         return log_format.verify_head(note, trust.entry, outcome.client.introductions)
 
     def _export_files(self, where: str) -> list[bytes | None]:
         """The export's `checkpoint`, then its `log-keys.json` (None: not there), from a folder
-        or an HTTP address."""
-        if not where.startswith(("https://", "http://")):
+        or an `https://` address, each read no further than its cap (`too_large` past it)."""
+        if where[:8].lower() != "https://":
             found: list[bytes | None] = []
             for name in EXPORT_FILES:
                 path = Path(where) / name
-                found.append(path.read_bytes() if path.is_file() else None)
+                if not path.is_file():
+                    found.append(None)
+                    continue
+                with path.open("rb") as held:
+                    found.append(_capped(held.read(EXPORT_CAPS[name] + 1), name))
             return found
         base = where if where.endswith("/") else f"{where}/"
         with httpx.Client(
@@ -483,13 +498,20 @@ class Client:
         ) as reader:
             read: list[bytes | None] = []
             for name in EXPORT_FILES:
-                response = reader.get(base + name)
-                if response.status_code == 404:
-                    read.append(None)
-                    continue
-                if response.status_code != 200:
-                    raise CallFailed("the log's export", Answer(response.status_code, None, None))
-                read.append(response.content)
+                with reader.stream("GET", base + name) as response:
+                    if response.status_code == 404:
+                        read.append(None)
+                        continue
+                    if response.status_code != 200:
+                        raise CallFailed(
+                            "the log's export", Answer(response.status_code, None, None)
+                        )
+                    taken = bytearray()
+                    for part in response.iter_bytes():
+                        taken += part
+                        if len(taken) > EXPORT_CAPS[name]:
+                            _capped(taken, name)  # refused: nothing more is read
+                    read.append(bytes(taken))
             return read
 
     def check_export(self) -> ExportChecked:
@@ -511,30 +533,62 @@ class Client:
         head = log_format.verify_head(note, trust.entry, outcome.client.introductions)
         return ExportChecked(not outcome.client.uncovered, head)
 
-    def _kept_pending(self, answer: Answer) -> None:
-        """A decision's pending receipt, kept with its answer's commitment until its full one is
-        checked; nothing where no log is configured or the answer holds none."""
+    def _kept_pending(self, answer: Answer) -> Answer:
+        """The answer, its decision's pending receipt kept with the answer's commitment until its
+        full one is checked; nothing kept where no log is configured or the answer holds none.
+        The engine recorded the decision before any of this: what goes wrong here is said on the
+        answer (`log_failure`), and the answer is given all the same."""
         if self.log is None or not isinstance(answer.body, dict):
-            return
+            return answer
         member = answer.body.get("receipt")
         if not isinstance(member, dict) or member.get("status") != "pending":
-            return
+            return answer
+        try:
+            self._keep_pending(self.log, answer, member)
+        except LogCheckFailed as failed:
+            return replace(answer, log_failure=failed)
+        except log_format.LogRefused as refused:
+            return replace(answer, log_failure=LogCheckFailed(refused.code, refused.at))
+        except (OSError, ValueError) as error:
+            unkept = LogCheckFailed(STATE, detail=f"not kept ({type(error).__name__})")
+            return replace(answer, log_failure=unkept)
+        return answer
+
+    def _keep_pending(self, trust: LogTrust, answer: Answer, member: dict[str, Any]) -> None:
+        """A pending receipt kept, once it is of the answer's decision (`event_hash` otherwise)
+        and of the log configured (`origin`)."""
         pending = json.dumps(member, separators=(",", ":")).encode()
-        subject = log_format.read_pending(pending).subject
+        read = log_format.read_pending(pending)
+        if member.get("origin") != trust.entry.origin:
+            raise LogCheckFailed(log_format.ORIGIN, detail="the pending receipt names another log")
+        if read.subject != answer.body.get("id"):
+            raise LogCheckFailed(
+                log_format.EVENT_HASH, detail="the pending receipt names another decision"
+            )
         commitment = commitment_of(log_format.ROUTES[0], answer.content, pending)
-        self.log_heads.keep(self.log.entry, subject, Pending(pending, commitment))
+        self.log_heads.keep(trust.entry, read.subject, Pending(pending, commitment))
 
     def _receipt_checked(
         self, data: bytes, subject: str, *, answer: log_format.Answer | None = None
     ) -> log_format.Proved:
         """A full receipt of the decision `subject`, checked against the pending one kept for it
-        (whatever decision the receipt names) and its answer, then no longer kept."""
+        and its answer, then no longer kept. A receipt whose leaf is not that decision's
+        (`decision.created` of `subject`) is refused (`event_hash`) before anything is kept,
+        whether a pending one is kept or not."""
         trust = self._trust()
         try:
             read = log_format.read_receipt(data)
             served = _size_of(read.note, trust.entry)
+            leaf = log_format.decoded(read.entry, trust.entry.kind)
         except log_format.LogRefused as refused:
-            raise LogCheckFailed(refused.code, refused.at) from None
+            code = log_format.LEAF if refused.code == log_format.MALFORMED else refused.code
+            raise LogCheckFailed(code, refused.at) from None
+        if (
+            not isinstance(leaf, log_format.EventLeaf)
+            or leaf.kind != log_format.DECISION_CREATED
+            or leaf.subject != subject
+        ):
+            raise LogCheckFailed(log_format.EVENT_HASH, read.index, "not the decision's receipt")
         log_keys = self._got("the log's keys", LOG_KEYS_PATH).content
         kept = self.log_heads.pending(trust.entry, subject)
         proof = self._proof(self.log_heads.state(trust.entry).head, served)
@@ -546,6 +600,7 @@ class Client:
             log_keys=log_keys,
             pending=None if kept is None else kept.receipt,
             answer=answer,
+            exported=trust.export is not None,
         )
         raised(outcome)
         assert proved is not None
@@ -601,6 +656,13 @@ class Client:
             return None
         found: Mapping[str, Any] = self._ok("release keys", answer).body
         return found
+
+
+def _capped(data: bytes | bytearray, name: str) -> bytes:
+    """A file of the export, refused (`too_large`) past its cap."""
+    if len(data) > EXPORT_CAPS[name]:
+        raise LogCheckFailed(log_format.TOO_LARGE, detail=f"the export's {name} is past its cap")
+    return bytes(data)
 
 
 def _size_of(note: str, entry: log_format.TrustEntry) -> int:

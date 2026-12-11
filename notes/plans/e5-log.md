@@ -484,9 +484,9 @@ Where the plan or the spec left a choice, the narrowest reading:
   in the route, as every scheduled route's: the site's end-to-end run found it missing there
   (`tests/test_system_routes.py` now asks it with sign-in on).
 - **Left as it is:** a line of `heads.jsonl` torn by a crash in the middle of its append (a
-  machine that lost power) is sent as it is and refused (`malformed`) until a person removes the
-  torn tail: the jobs never cut the file themselves. One export at a time writes the folder
-  (`backups/.log-lock`, taken from a killed run once ten minutes old).
+  machine that lost power) is never cut by the jobs: since the re-check below, the jobs say it
+  as torn and send nothing until a person removes the torn tail (the runbook says how). One
+  export at a time writes the folder (`backups/.log-lock`).
 - **Hosted `Prefer: wait` stays pending** (ADR-0039 point 5's phase 3 note, spec 9.2): a cold
   instance's walk, the `unchained` connections ADR-0038 gives no request, and no hosted export to
   hold an instance's head to before phase 6. Defaults settled, 4, says so.
@@ -496,6 +496,65 @@ Where the plan or the spec left a choice, the narrowest reading:
 - **Tests:** "10,000 decisions" is 10,000 chained events (two organizations' streams and the
   deployment's): what the export reads does not depend on the events' kinds. The growth figure
   is measured: 4.5 MB for 20,001 leaves, about 225 bytes a leaf, so 2.3 to 2.6 GB per ten million.
+
+### As built (3): the re-check, 2026-12-11
+
+Two reviews of phase 3 (the export, and the client); every finding fixed, each with a test that
+failed on the build's head first. The choices:
+
+- **The log's name is held to the configured one** (review 1, finding 1). `archived` and
+  `export` take the deployment's name (`origin`: the route `log_settings.origin`, the command
+  line `MENDARI_LOG_ORIGIN`): a database whose log has another is `refused origin` (alerted once
+  an episode, the folder untouched, the first export too); `another-log` only where the
+  database's name is the configured one and the folder's last line another's; with no name
+  configured, a folder of another log's is `refused origin` (nothing outside the database tells
+  a restore from a rename). The jobs say `another-log`'s setting apart on stderr, and the engine
+  writes `log.export` (`reason: another_log`) to the security log. The database's root key is
+  not held to the engine's own key: from the second export on, `_keys_extend` holds it to the
+  folder's `log-keys.json`, and a rename now cannot reset that.
+- **What a crash leaves** (finding 2). Option (b): `>>` kept (a copy of the whole file a minute
+  would grow without end), the tail checked before anything is sent (`tail -c 1 | wc -l`), and a
+  torn line said with the runbook's repair (copy aside, `sed -i '$ d'`); a file that holds the
+  start of what would be written and less is said `cut short`, never `would change`. `sync`
+  after the tiles and keys, after the line, after `checkpoint`, only when something was written
+  (`put` now skips a file that holds the same bytes, so a minute with nothing new syncs nothing).
+  `mendari log export` says the same (`os.sync`, `why` printed). A write that fails is now said
+  (`unwritten`), not only counted.
+- **The off-machine copy** (finding 3): the guide's script runs on the backup host, copies the
+  files that never change with `--ignore-existing` (said to skip, silently), refuses a
+  `heads.jsonl` the copy's bytes are not a prefix of (`head -c | cmp`, since macOS's `cmp -n`
+  says EOF on a file of exactly `n` bytes), then runs `mendari log verify` on the copy.
+  `tests/test_deploy.py` runs the guide's own text.
+- **Verifier memory** (finding 4), measured here (load about 2): 300,001 and 1,000,001 leaves,
+  `mendari log verify` 0.20 and 0.57 GB, 2.3 and 7.7 s; the TypeScript verifier 0.48 and 1.07 GB,
+  8 and 25 s. The guide states 0.6 and 1.1 GB per million. A streaming §10.4 (memory bounded by a
+  tile's path, not the tree) is phase 5's, beside its numbers; the second verifier's memory is
+  reported to its author, not changed here.
+- **Nits:** `_ExportFolder` refuses a path any part of which is a link, and lists only what it
+  would read; `export.files_of`, used nowhere, is gone; the lock is a directory with a `holder`
+  line (the container's name, the shell's pid and its start from `/proc`): a holder gone (its pid
+  absent, or another process's) is taken at once, which a restart of the container makes, and any
+  lock once `2 * PATIENCE + 1` minutes old (31), never a live slow export's.
+- **The client** (review 2). A state file keeps a log under one entry: another is refused
+  (`another_entry`) in every step, `state` and `pending`, and nothing is written (the reviewer's
+  second option, so the evidence of a fork cannot be split across entries either). A corrupt,
+  unreadable or unwritable file, or a lock held past `LOCK_WAIT_S` (10 s), is `state` (not the
+  specification's `malformed`, which names what a log served). `log_receipt` and `check_answer`
+  refuse, before the step and so before its head is kept, a receipt whose leaf is not
+  `decision.created` of the decision asked (`event_hash`); `decide` keeps a pending receipt only
+  when it names the answer's id (`event_hash`) and the configured origin (`origin`). `keep` keeps
+  a replay's first commitment and refuses another event hash or commitment for the same
+  decision. `decide` never raises after the engine answered: `Answer.log_failure` holds why the
+  receipt was not kept. At most `MAX_PENDING` (1,000) pending receipts per log, oldest dropped and
+  counted (`dropped`), about 7 ms a `decide` at the cap (0.5 MB); with no export configured `U` is
+  cut to its first and last entries (spec §10.3 now allows it, and says the cost: a report at the
+  first export check more than `T` after the last). The export is read through each file's cap
+  (`MAX_NOTE_BYTES`, `MAX_KEYS_BYTES`), streamed over HTTP and capped from a folder, and only
+  from a folder or `https://` (`LogTrust` refuses another scheme).
+- **Not a finding, seen while checking:** `tests/test_client_contract.py::
+  test_a_keyed_write_cut_at_its_commit_is_done_once[...decide-db.commit.after]` takes about two
+  minutes at times (a key's lease runs out while the client asks again with no pause), on the
+  build's head and on 9ccb910c alike.
 
 ## Phase 4: the registry
 
@@ -559,6 +618,9 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
   before phase 6, every hosted head), a clock that jumped, each with its check or its stated
   limit (`tests/test_threat_model.py`).
 - `scripts/bench_log.py` (new): the measurements below, with the machine's load beside each.
+- **A streaming §10.4** in `log_format.verify_log`: memory bounded by what a tile's path needs,
+  not the whole tree (phase 3's re-check measured 0.57 GB at a million leaves, about linear; the
+  TypeScript verifier 1.07 GB, reported to its author), with its numbers in the record.
 
 ## Phase 6: the hosted store
 

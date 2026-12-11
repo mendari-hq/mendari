@@ -105,12 +105,30 @@ in the security log. Count the lines by event and `reason` for the window:
   say `THE LOG'S EXPORT WAS REFUSED` and their container turns unhealthy): the engine's newest
   head does not extend the last one in `backups/log/` (`fork`: another history at a size the
   export holds; `rolled_back`: the database is behind the export; `tiles`: a row or a file does
-  not hold), and nothing was written. Treat it as the audit trail not verifying: hold
-  automation, keep the database and `backups/log/` as they are (copy both off the machine), run
-  `mendari audit verify` and `mendari log verify --dir backups/log --entry <the trust entry>`,
-  and compare the newest head of each ([The log's export](log-export.md)). A database put back
-  from a backup on purpose is a restore: open a new log (below), and the jobs keep the old
-  export beside the new one.
+  not hold; `origin`: the database's log has another name than `MENDARI_LOG_ORIGIN`, which only
+  a change of the database alone makes, since `mendari log reopen` sets both), and nothing was
+  written. Treat it as the audit trail not verifying: hold automation, keep the database and
+  `backups/log/` as they are (copy both off the machine), run `mendari audit verify` and
+  `mendari log verify --dir backups/log --entry <the trust entry>`, and compare the newest head of
+  each ([The log's export](log-export.md)). A database put back from a backup on purpose is a
+  restore: open a new log (below), and the jobs keep the old export beside the new one, and say
+  so (`holds the export of another log`, on their error output).
+- **The log's export, a torn line** (the jobs say `heads.jsonl ends in a torn line`, and their
+  container turns unhealthy; nothing is alerted, nothing was sent): a crash, a power cut or a full
+  disk stopped a head's line in the middle of its append. This is the machine, not the database.
+  Free the disk if it is full; copy `backups/log/` aside (`cp -a backups/log
+  backups/log-torn-$(date -u +%Y%m%dT%H%M%SZ)`); check that the file's last byte is not a newline
+  (`tail -c 1 backups/log/heads.jsonl | od -c`) and that every line before it is whole; then cut
+  the torn tail: `sed -i '$ d' backups/log/heads.jsonl` (it removes the last line, the torn one).
+  The next minute's export sends the line before it, and appends the newest head again.
+- **The log's export, cut short** (the jobs say `... in backups/log is cut short`; `mendari log
+  export --dir` says `refused: tiles (... is cut short ...)`): a file the export renamed in was
+  lost before it reached the disk (a power cut), and holds less than the start of what the
+  export sends now. Copy `backups/log/` aside as above, check that the file holds the start of
+  what it should (it is empty, or shorter), and delete it: the next export writes it again
+  whole. A file that holds other bytes than the export's start is `would change`, not this: treat
+  it as a refused export (above). `mendari log verify --dir` afterwards names any file an
+  earlier export wrote that is still short (`tiles`): take it from the copy off the machine.
 - `log.failed` (a critical alert, `log_failed`): the hosted log's scheduled integration raised
   (its error's type is named, nothing else). It is tried again at its next run; the System view's
   `log` job shows the failure. Read the function's log for the error and fix what it names.

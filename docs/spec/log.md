@@ -577,7 +577,16 @@ MAY also list introductions whose `from` is past the checkpoint's size (**pendin
 their key leaf not yet under a head); §10.4 step 6 does not require their key leaf.
 
 A site writes an export in this order: the tiles and bundles, `log-keys.json`, the line appended
-to `heads.jsonl`, `checkpoint` (each file whole, written beside its name and renamed). A file of
+to `heads.jsonl`, `checkpoint` (each file whole, written beside its name and renamed), each part on
+stable storage before the next (a `sync` between them), so that a crash leaves no line whose tiles
+or keys are lost. A last line of `heads.jsonl` with no `\n` is an append cut short, not a head: an
+exporter writes nothing after it (`malformed`) until a person removes it, and a file it would write
+that holds the start of what it would write and less was cut short the same way (`tiles`).
+An exporter holds the log's name to the one its deployment is configured with, outside the
+database (`origin` otherwise): the database names the log and holds its first key, so whoever can
+write only the database could otherwise name the log anew and sign its heads with a key of its
+own. Only where the database's name is the configured one does a directory whose last line is
+another log's mean a log opened anew (§7.1): that directory is kept apart, never extended. A file of
 the directory is never changed once written but `log-keys.json`, which only grows, and
 `checkpoint`, which is always the last line of `heads.jsonl` once an export is whole. A reader
 that cannot read the directory in one snapshot (a client over HTTP, §10.3 step 7) reads
@@ -795,7 +804,10 @@ A client keeps, for each origin:
   applied (§7.4), and never with an introduction it did not accept;
 - `U`: the heads it accepted that no export it checked covers yet, each as its size and its
   **receipt time** (the client's own clock when it accepted the head, never the head's
-  `time`), in the order accepted, so that sizes in `U` increase;
+  `time`), in the order accepted, so that sizes in `U` increase. A client that checks no export
+  MAY keep of `U` its first and its last entry only: once it checks one, the first entry goes
+  stale as before, and a head between them that no export covers is reported at the first export
+  check more than `T` after the last was accepted, never not at all;
 - the evidence of a fork, if any (below).
 
 **A client that holds evidence of a fork** answers `fork` to every head, receipt, export check and

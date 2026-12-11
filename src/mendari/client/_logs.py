@@ -5,14 +5,24 @@ ADR-0039, point 6): `LogHeads`, the state in `~/.config/mendari/log-heads.json`,
 before the step and written back after it; and the pending receipts of the answers this client
 was given, each kept until its full receipt is checked against it.
 
-The file holds, per origin: the trust entry the state was kept under (a state kept under another
-entry is not this one's: configured anew, it starts anew), the last head accepted (`K`, its note),
-the introductions accepted (`I`, their notes), the heads no export has covered yet (`U`, sizes and
-this client's clock then), the evidence of a fork, which refuses everything of the origin until a
-person clears it (removes the origin's state), whether a roll back was said since a head of this
-size was kept, and the pending receipts by decision: the receipt and the answer's commitment
-(`answer_sha256`), never the answer. It is its owner's alone (`0600`), written whole or not at all,
-and one process at a time changes it where the system has `fcntl`."""
+The file holds, per origin: the trust entry the state was kept under, the last head accepted (`K`,
+its note), the introductions accepted (`I`, their notes), the heads no export has covered yet (`U`,
+sizes and this client's clock then), the evidence of a fork, which refuses everything of the origin
+until a person clears it (removes the origin's state), whether a roll back was said since a head
+of this size was kept, and the pending receipts by decision: the receipt and the answer's
+commitment (`answer_sha256`), never the answer.
+
+**One entry per origin.** Every client of the machine's user shares the file. A state kept under
+another entry for the origin is refused (`another_entry`) and left as it is, the evidence of a fork
+with it: a second tool configured with a wrong or a later entry never clears the first's. A person
+who means to change the entry removes the origin's state.
+
+**Bounded.** At most `MAX_PENDING` pending receipts are kept per origin, the oldest dropped first
+and counted (`dropped`); with no export to check, the heads that wait for one are the first and the
+newest only (`exported=False`): the first still goes stale once an export is configured, and a fork
+past it is said within `T` of that. It is its owner's alone (`0600`), written whole or not at all,
+and one process at a time changes it where the system has `fcntl`, a lock waited for
+`LOCK_WAIT_S` at most. A file that cannot be read, written or locked is `state`."""
 
 from __future__ import annotations
 
@@ -20,9 +30,11 @@ import base64
 import contextlib
 import json
 import os
+import re
 import tempfile
+import time
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +50,11 @@ except ImportError:  # pragma: no cover - Windows
 STATE_FORMAT = "mendari.client-log-heads/1"
 NO_TRUST_ENTRY = "no_trust_entry"
 NO_EXPORT = "no_export"
+ANOTHER_ENTRY = "another_entry"  # the file keeps this origin under another trust entry
+STATE = "state"  # the file cannot be read, written or locked
+MAX_PENDING = 1_000  # pending receipts kept per origin, the oldest dropped past it
+LOCK_WAIT_S = 10.0  # how long another process's hold on the file is waited for
+_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 class LogCheckFailed(Exception):
@@ -67,6 +84,14 @@ class LogTrust:
 
     entry: TrustEntry
     export: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.export is not None and _SCHEME.match(self.export) and not _https(self.export):
+            raise ValueError("an export is read from a folder or an https:// address")
+
+
+def _https(where: str) -> bool:
+    return where[:8].lower() == "https://"
 
 
 @dataclass(frozen=True)
@@ -142,23 +167,43 @@ def _shown(state: State) -> dict[str, Any]:
     }
 
 
-def _state_of(entry: TrustEntry, kept: dict[str, Any]) -> State:
-    """The state kept for `entry`'s origin; a fresh one where it was kept under another entry."""
-    if kept.get("entry") != _entry_shown(entry):
-        return State(entry)
-    note = str(kept["note"])
-    head = None
-    if note:  # accepted when it was kept: read again, not verified again
-        head = log_format.read_head(log_format.read_note(note).text, entry.kind)
-    return State(
-        entry,
-        note,
-        head,
-        tuple(log_format.read_introduction(held) for held in kept["introductions"]),
-        tuple((int(size), int(clock)) for size, clock in kept["uncovered"]),
-        _evidence_of(kept["evidence"]),
-        bool(kept["rolled_back"]),
+def _unusable(detail: str) -> LogCheckFailed:
+    return LogCheckFailed(STATE, detail=f"the log's state file {detail}")
+
+
+def _another_entry() -> LogCheckFailed:
+    return LogCheckFailed(
+        ANOTHER_ENTRY,
+        detail="the state file keeps this log under another trust entry; nothing was changed. "
+        "Remove the log's state from the file to start anew, or give this client a file of its own",
     )
+
+
+def _state_of(entry: TrustEntry, kept: dict[str, Any]) -> State:
+    """The state kept for `entry`'s origin: `another_entry` where it was kept under another."""
+    if kept.get("entry") != _entry_shown(entry):
+        raise _another_entry()
+    try:
+        note = str(kept["note"])
+        head = None
+        if note:  # accepted when it was kept: read again, not verified again
+            head = log_format.read_head(log_format.read_note(note).text, entry.kind)
+        return State(
+            entry,
+            note,
+            head,
+            tuple(log_format.read_introduction(held) for held in kept["introductions"]),
+            tuple((int(size), int(clock)) for size, clock in kept["uncovered"]),
+            _evidence_of(kept["evidence"]),
+            bool(kept["rolled_back"]),
+        )
+    except (KeyError, TypeError, ValueError):  # LogRefused among them
+        raise _unusable("holds a state that is not in its form") from None
+
+
+def _ends(waiting: tuple[tuple[int, int], ...]) -> tuple[tuple[int, int], ...]:
+    """The heads that wait for an export, cut to the first and the newest."""
+    return waiting if len(waiting) <= 2 else (waiting[0], waiting[-1])
 
 
 class LogHeads:
@@ -172,29 +217,71 @@ class LogHeads:
     @contextlib.contextmanager
     def _held(self) -> Iterator[dict[str, Any]]:
         """The file's document, changed in the block and written back whole after it, one
-        process at a time."""
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        process at a time: nothing is written where the block raises."""
         lock = self.path.with_name(f".{self.path.name}.lock")
-        descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            if fcntl is not None:
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as error:
+            raise _unusable(f"could not be opened ({type(error).__name__})") from None
+        try:
+            self._locked(descriptor)
             document = self._read()
             before = json.dumps(document, sort_keys=True)
             yield document
             if json.dumps(document, sort_keys=True) != before:
-                self._write(document)
+                try:
+                    self._write(document)
+                except OSError as error:
+                    raise _unusable(f"could not be written ({type(error).__name__})") from None
         finally:
             os.close(descriptor)  # and its lock with it
+
+    @staticmethod
+    def _locked(descriptor: int) -> None:
+        """The file's lock, waited for `LOCK_WAIT_S` at most (where the system has `fcntl`)."""
+        if fcntl is None:  # pragma: no cover - Windows
+            return
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise _unusable(f"was held by another process for {LOCK_WAIT_S:g} s") from None
+                time.sleep(0.01)
+            except OSError as error:
+                raise _unusable(f"could not be locked ({type(error).__name__})") from None
 
     def _read(self) -> dict[str, Any]:
         try:
             document = json.loads(self.path.read_bytes())
         except FileNotFoundError:
             return {"format": STATE_FORMAT, "origins": {}}
-        if not isinstance(document, dict) or document.get("format") != STATE_FORMAT:
-            raise ValueError(f"{self.path} is not a client's log state ({STATE_FORMAT})")
+        except OSError as error:
+            raise _unusable(f"could not be read ({type(error).__name__})") from None
+        except (ValueError, RecursionError):
+            raise _unusable(f"is not a client's log state ({STATE_FORMAT})") from None
+        if (
+            not isinstance(document, dict)
+            or document.get("format") != STATE_FORMAT
+            or not isinstance(document.get("origins", {}), dict)
+        ):
+            raise _unusable(f"is not a client's log state ({STATE_FORMAT})")
         return document
+
+    def _kept(self, entry: TrustEntry) -> dict[str, Any] | None:
+        """What the file keeps of `entry`'s origin, read with no lock (None: nothing);
+        `another_entry` where it is kept under another entry."""
+        kept = self._read().get("origins", {}).get(entry.origin)
+        if kept is None:
+            return None
+        if not isinstance(kept, dict):
+            raise _unusable("holds a state that is not in its form")
+        if kept.get("entry") != _entry_shown(entry):
+            raise _another_entry()
+        return kept
 
     def _write(self, document: dict[str, Any]) -> None:
         descriptor, partial = tempfile.mkstemp(prefix=f".{self.path.name}.", dir=self.path.parent)
@@ -212,23 +299,36 @@ class LogHeads:
 
     @staticmethod
     def _origin(document: dict[str, Any], entry: TrustEntry) -> dict[str, Any]:
+        """The origin's state in the document, made where there is none: `another_entry` where
+        it is kept under another entry, and nothing is changed."""
         origins: dict[str, Any] = document.setdefault("origins", {})
         kept = origins.get(entry.origin)
-        if not isinstance(kept, dict) or kept.get("entry") != _entry_shown(entry):
+        if kept is None:
             kept = {**_shown(State(entry)), "pending": {}}
             origins[entry.origin] = kept
+        if not isinstance(kept, dict):
+            raise _unusable("holds a state that is not in its form")
+        if kept.get("entry") != _entry_shown(entry):
+            raise _another_entry()
         return kept
 
-    def _stepped(self, document: dict[str, Any], entry: TrustEntry, outcome: Outcome) -> None:
-        kept = self._origin(document, entry)
-        kept.update(_shown(outcome.client))
+    def _stepped(
+        self, document: dict[str, Any], entry: TrustEntry, outcome: Outcome, exported: bool
+    ) -> Outcome:
+        """The step's outcome kept, its waiting heads cut to two where no export is checked."""
+        if not exported:
+            outcome = replace(
+                outcome, client=replace(outcome.client, uncovered=_ends(outcome.client.uncovered))
+            )
+        self._origin(document, entry).update(_shown(outcome.client))
+        return outcome
 
     # -- the steps (section 10.3) ------------------------------------------------------------
 
     def state(self, entry: TrustEntry) -> State:
         """What is kept of `entry`'s origin."""
-        kept = self._read().get("origins", {}).get(entry.origin)
-        return State(entry) if not isinstance(kept, dict) else _state_of(entry, kept)
+        kept = self._kept(entry)
+        return State(entry) if kept is None else _state_of(entry, kept)
 
     def head(
         self,
@@ -239,15 +339,16 @@ class LogHeads:
         proof: Sequence[bytes] = (),
         log_keys: bytes | None = None,
         newest: bool = False,
+        exported: bool = True,
     ) -> Outcome:
-        """A head the engine served (`client_head`)."""
+        """A head the engine served (`client_head`). `exported`: whether an export is checked
+        (with none, the heads that wait for one are cut to the first and the newest)."""
         with self._held() as document:
             state = _state_of(entry, self._origin(document, entry))
             outcome = log_format.client_head(
                 state, note, clock, proof=proof, log_keys=log_keys, newest=newest
             )
-            self._stepped(document, entry, outcome)
-        return outcome
+            return self._stepped(document, entry, outcome, exported)
 
     def receipt(
         self,
@@ -259,6 +360,7 @@ class LogHeads:
         log_keys: bytes | None = None,
         pending: bytes | None = None,
         answer: log_format.Answer | None = None,
+        exported: bool = True,
     ) -> tuple[Outcome, Proved | None]:
         """A full receipt (`client_receipt`), with the pending one and the answer where given."""
         with self._held() as document:
@@ -266,8 +368,7 @@ class LogHeads:
             outcome, proved = log_format.client_receipt(
                 state, data, clock, proof=proof, log_keys=log_keys, pending=pending, answer=answer
             )
-            self._stepped(document, entry, outcome)
-        return outcome, proved
+            return self._stepped(document, entry, outcome, exported), proved
 
     def export(
         self,
@@ -282,33 +383,59 @@ class LogHeads:
         with self._held() as document:
             state = _state_of(entry, self._origin(document, entry))
             outcome = log_format.client_export(state, note, log_keys, clock, proof=proof)
-            self._stepped(document, entry, outcome)
-        return outcome
+            return self._stepped(document, entry, outcome, True)
 
     # -- pending receipts --------------------------------------------------------------------
 
     def keep(self, entry: TrustEntry, subject: str, pending: Pending) -> None:
-        """A pending receipt kept until its full one is checked against it."""
+        """A pending receipt kept until its full one is checked against it. One already kept for
+        `subject` (an answer replayed, whose receipt carries no salt) stays with its commitment;
+        one that names another event is refused (`event_hash`), another commitment (`answer`).
+        Past `MAX_PENDING`, the oldest is dropped, and counted (`dropped`)."""
+        named = log_format.read_pending(pending.receipt).event_hash
         with self._held() as document:
             kept = self._origin(document, entry)
-            kept.setdefault("pending", {})[subject] = {
+            held: dict[str, Any] = kept.setdefault("pending", {})
+            before = _pending_of(held.get(subject))
+            if before is not None:
+                if log_format.read_pending(before.receipt).event_hash != named:
+                    raise LogCheckFailed(
+                        log_format.EVENT_HASH, detail="another pending receipt is kept for it"
+                    )
+                if before.answer_sha256 is not None:
+                    if pending.answer_sha256 not in (None, before.answer_sha256):
+                        raise LogCheckFailed(log_format.ANSWER, detail="another answer was kept")
+                    return
+                del held[subject]
+            held[subject] = {
                 "receipt": pending.receipt.decode(),
                 "answer_sha256": pending.answer_sha256,
             }
+            while len(held) > MAX_PENDING:
+                del held[next(iter(held))]
+                kept["dropped"] = int(kept.get("dropped", 0)) + 1
 
     def pending(self, entry: TrustEntry, subject: str) -> Pending | None:
-        kept = self._read().get("origins", {}).get(entry.origin)
-        if not isinstance(kept, dict) or kept.get("entry") != _entry_shown(entry):
-            return None
-        held = kept.get("pending", {}).get(subject)
-        if not isinstance(held, dict):
-            return None
-        return Pending(str(held["receipt"]).encode(), held.get("answer_sha256"))
+        kept = self._kept(entry)
+        return None if kept is None else _pending_of(kept.get("pending", {}).get(subject))
 
     def checked(self, entry: TrustEntry, subject: str) -> None:
         """A pending receipt whose full one was checked against it: no longer kept."""
         with self._held() as document:
             self._origin(document, entry).get("pending", {}).pop(subject, None)
+
+
+def _pending_of(held: Any) -> Pending | None:
+    """A pending receipt as the file keeps it (None: none); `state` where it is not in its form."""
+    if held is None:
+        return None
+    try:
+        commitment = held.get("answer_sha256")
+        if commitment is not None and not isinstance(commitment, str):
+            raise TypeError
+        return Pending(str(held["receipt"]).encode(), commitment)
+    except (AttributeError, KeyError, TypeError):
+        raise _unusable("holds a pending receipt that is not in its form") from None
 
 
 def commitment_of(route: str, body: bytes, pending: bytes) -> str | None:
@@ -320,8 +447,12 @@ def commitment_of(route: str, body: bytes, pending: bytes) -> str | None:
 
 
 __all__ = [
+    "ANOTHER_ENTRY",
+    "LOCK_WAIT_S",
+    "MAX_PENDING",
     "NO_EXPORT",
     "NO_TRUST_ENTRY",
+    "STATE",
     "STATE_FORMAT",
     "ExportChecked",
     "LogCheckFailed",

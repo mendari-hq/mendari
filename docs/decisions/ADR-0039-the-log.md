@@ -637,6 +637,24 @@ All organizations of a deployment share one tree, as they share one chain.
     writes the same folder from a command line, `mendari log verify --dir` checks one with
     `mendari.log_format` alone, and `mendari log head` prints the newest head (or, `--entry`,
     the root trust entry both verifiers take).
+  - **After phase 3's two reviews (2026-12-11).** The log's name and its first key are read from
+    the database, so a database-only writer could rename the log and sign with a key of its own,
+    and the export would have set the folder aside as after a restore. The export now holds the
+    database's name to the one the engine is configured with (`MENDARI_LOG_ORIGIN`, outside the
+    database): another is `origin`, refused and alerted like any refusal; a folder of another
+    log's is set apart only beside a database named as configured (a restore, whose
+    `mendari log reopen` sets both), and said on the jobs' error output; with no name configured
+    it is refused. The folder reaches the disk in the format's order (`sync` after the tiles and
+    keys, after the line, after `checkpoint`), and what a crash or a full disk leaves (a torn last
+    line, a file cut short) is said as such, with the runbook's repair, never as a refused export,
+    and never cut by the jobs. The export's lock names its holder: one gone with its container is
+    taken at once, any other only past twice the export's patience. The off-machine copy the
+    guide shows refuses a `heads.jsonl` that does not extend the copy's. The client keeps a log
+    under one trust entry per state file (another is `another_entry`, and changes nothing),
+    refuses a receipt or a pending receipt of another decision or log, keeps a replay's first
+    commitment, bounds what it keeps (1,000 pending receipts; with no export, two waiting heads)
+    and what it reads of an export (each file's cap, `https://` only), and never loses an answer
+    the engine recorded: what goes wrong keeping its receipt is `Answer.log_failure`.
 - **In the hosted service:** the same tiles and heads, and each organization's entries apart
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
   years, versioning on, in an account apart from the deployment's. Every scheduled run exports

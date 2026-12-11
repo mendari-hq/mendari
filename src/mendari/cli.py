@@ -2448,9 +2448,12 @@ def cmd_log_export(args: argparse.Namespace) -> int:
 
     target = _given_target(args.db)
     _servers_database(target, used=False)  # never a database made by a typo
+    # The log's name this deployment is configured with, outside the database: the database's
+    # log must be it (a log renamed in the database alone is refused).
+    origin = os.environ.get("MENDARI_LOG_ORIGIN", "").strip() or None
     with AuditStore(target) as store:
         try:
-            exported = log_export.export(store, Path(args.dir), daily=args.daily)
+            exported = log_export.export(store, Path(args.dir), daily=args.daily, origin=origin)
         except log_export.AnotherLog:
             print(
                 f"refused: origin ({args.dir} holds another log's export: after a restore, move "
@@ -2460,8 +2463,9 @@ def cmd_log_export(args: argparse.Namespace) -> int:
             return 1
         except log_export.ExportRefused as refused:
             place = "" if refused.at is None else f" at {refused.at}"
+            why = f"{refused.why}; " if refused.why else ""
             print(
-                f"refused: {refused.code}{place} (nothing was written; "
+                f"refused: {refused.code}{place} ({why}nothing was written; "
                 "docs/operations/incident-runbook.md)",
                 file=sys.stderr,
             )
@@ -2477,7 +2481,8 @@ def cmd_log_export(args: argparse.Namespace) -> int:
 
 class _ExportFolder(Mapping[str, bytes]):
     """An export directory's files by their path in it, each read when it is asked for: a regular
-    file, under the folder, and nothing else (whoever made the folder may be who is checked)."""
+    file, under the folder, and nothing else (whoever made the folder may be who is checked): no
+    part of its path a link, which could lead out of the folder."""
 
     def __init__(self, folder: Path):
         self._folder = folder
@@ -2486,7 +2491,11 @@ class _ExportFolder(Mapping[str, bytes]):
         parts = name.split("/")
         if not name or any(part in ("", ".", "..") for part in parts):
             return None
-        path = self._folder.joinpath(*parts)
+        path = self._folder
+        for part in parts:
+            path = path / part
+            if path.is_symlink():
+                return None
         return path if path.is_file() else None
 
     def __getitem__(self, name: str) -> bytes:
@@ -2497,8 +2506,9 @@ class _ExportFolder(Mapping[str, bytes]):
 
     def __iter__(self) -> Iterator[str]:
         for path in sorted(self._folder.rglob("*")):
-            if path.is_file():
-                yield path.relative_to(self._folder).as_posix()
+            name = path.relative_to(self._folder).as_posix()
+            if self._path(name) is not None:
+                yield name
 
     def __len__(self) -> int:
         return sum(1 for _ in self)

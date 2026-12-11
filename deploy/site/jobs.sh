@@ -39,7 +39,10 @@
 # log, size, root and time) is said each time one is appended: the machine's log keeps it. A
 # refusal is the log's incident: said, and the container is unhealthy (.log-status) until an
 # export passes. After a restore the log has a new name: the old export is kept beside, as
-# log-before-<time>, and a new one begun.
+# log-before-<time>, and a new one begun, which is said on stderr. The folder reaches the disk in
+# the order the format needs (synced after the tiles and keys, after the line, after checkpoint).
+# What a crash or a full disk left (a last line with no end, a file cut short) is said as such,
+# and never repaired here: the incident runbook says how.
 #
 # The first three are the engine's own scheduled routes, called with the jobs' secret: the
 # engine records each run (the System view shows them), and it is the engine that tells the
@@ -68,6 +71,10 @@ DAY=86400
 MINUTE=60
 # How long one route may take: the monitor is given three minutes by the engine itself.
 PATIENCE=900
+# The export's lock is taken from a holder that is gone (killed with its container) at once, and
+# from any once this many minutes old: past the patience of the export's two requests, so never
+# from an export still waiting for the engine.
+LOG_LOCK_STALE=$((2 * PATIENCE / 60 + 1))
 # How many times the monitor's route is called in a run when each call starts organizations, at
 # most (each call starts no organization after three minutes, and leaves the rest to the next).
 MONITOR_CALLS=${MONITOR_CALLS:-6}
@@ -273,31 +280,76 @@ put() {
     mkdir -p "$(dirname "$2")" && cp "$1" "$2.partial" && mv -f "$2.partial" "$2"
 }
 
+# bytes FILE: FILE's size in bytes, as a number.
+bytes() {
+    echo $(($(wc -c <"$1")))
+}
+
+# cut_short THERE SENT: whether the file THERE holds the start of SENT and less (a write a crash or
+# a full disk lost), rather than other bytes.
+cut_short() {
+    [ "$(bytes "$1")" -lt "$(bytes "$2")" ] && head -c "$(bytes "$1")" "$2" | cmp -s - "$1"
+}
+
+# unwritten: a write to the log's folder failed.
+unwritten() {
+    problem "log: backups/log could not be written (is the disk full?): nothing more was written;" \
+        "the next export goes on from what is there"
+    return 1
+}
+
 # applied DIR: what the engine answered (unpacked in DIR) written to the log's folder, in this
-# order: the tiles and entries, log-keys.json, the head appended to heads.jsonl, checkpoint. A
-# file there already that would change is refused before anything is written.
+# order, each part on the disk before the next: the tiles and entries and log-keys.json, the head
+# appended to heads.jsonl, checkpoint. A file already there that would change is refused before
+# anything is written; one that holds the start of what would be written was cut short (by a
+# crash or a full disk), and is said as such. A file that holds what would be written is left.
 applied() {
     files=$(cd "$1" && find tile -type f 2>/dev/null | sort) || return 1
     for file in $files; do
         if [ -e "$LOG_DIR/$file" ] && ! cmp -s "$1/$file" "$LOG_DIR/$file"; then
-            problem "log: $file in backups/log would change: nothing was written. A file the" \
-                "export wrote never changes: keep the folder as it is, and follow" \
-                "docs/operations/incident-runbook.md (the log)"
+            if cut_short "$LOG_DIR/$file" "$1/$file"; then
+                problem "log: $file in backups/log is cut short, a write lost to a crash or a" \
+                    "full disk: nothing was written. Copy backups/log aside, then follow" \
+                    "docs/operations/incident-runbook.md (the log's export, cut short)"
+            else
+                problem "log: $file in backups/log would change: nothing was written. A file the" \
+                    "export wrote never changes: keep the folder as it is, and follow" \
+                    "docs/operations/incident-runbook.md (the log)"
+            fi
             return 1
         fi
     done
+    wrote=0
     for file in $files; do
-        [ -e "$LOG_DIR/$file" ] || put "$1/$file" "$LOG_DIR/$file" || return 1
+        [ ! -e "$LOG_DIR/$file" ] || continue
+        put "$1/$file" "$LOG_DIR/$file" || unwritten || return 1
+        wrote=1
     done
-    [ ! -f "$1/log-keys.json" ] || put "$1/log-keys.json" "$LOG_DIR/log-keys.json" || return 1
-    [ ! -f "$1/append" ] || cat "$1/append" >>"$LOG_DIR/heads.jsonl" || return 1
-    [ ! -f "$1/checkpoint" ] || put "$1/checkpoint" "$LOG_DIR/checkpoint"
+    if [ -f "$1/log-keys.json" ] && ! cmp -s "$1/log-keys.json" "$LOG_DIR/log-keys.json"; then
+        put "$1/log-keys.json" "$LOG_DIR/log-keys.json" || unwritten || return 1
+        wrote=1
+    fi
+    [ "$wrote" = 0 ] || sync || unwritten || return 1
+    if [ -f "$1/append" ]; then
+        cat "$1/append" >>"$LOG_DIR/heads.jsonl" && sync || unwritten || return 1
+    fi
+    if [ -f "$1/checkpoint" ] && ! cmp -s "$1/checkpoint" "$LOG_DIR/checkpoint"; then
+        put "$1/checkpoint" "$LOG_DIR/checkpoint" && sync || unwritten || return 1
+    fi
 }
 
 # exported DAILY ANEW: one export of the log (DAILY 1: the daily run's), asked again once with
 # nothing sent where the folder holds another log's (ANEW 1: this is that). 0: written, or
 # nothing to; 1: it failed, said.
 exported() {
+    # A last line with no end: a crash or a full disk in the middle of its append. Never cut here.
+    if [ -s "$LOG_DIR/heads.jsonl" ] &&
+        [ "$(($(tail -c 1 "$LOG_DIR/heads.jsonl" | wc -l)))" -ne 1 ]; then
+        problem "log: backups/log/heads.jsonl ends in a torn line, a crash or a full disk while a" \
+            "head was appended: nothing was sent. Copy backups/log aside, then follow" \
+            "docs/operations/incident-runbook.md (the log's export, a torn line)"
+        return 1
+    fi
     work=$(mktemp -d) || {
         problem "log: no room to receive the log's export"
         return 1
@@ -368,7 +420,7 @@ exported() {
             kept=log-before-$(date -u +%Y%m%dT%H%M%SZ)
             if mv "$LOG_DIR" "$BACKUPS/$kept"; then
                 say "log: backups/log holds the export of another log (a restore gave the log" \
-                    "a new name): kept as backups/$kept, and a new one begun"
+                    "a new name): kept as backups/$kept, and a new one begun" >&2
                 mkdir -p "$LOG_DIR"
                 anew=1
             else
@@ -399,19 +451,56 @@ exported() {
     return "$outcome"
 }
 
+# started PID: when the process PID started, as /proc says (-: where there is none).
+started() {
+    since=$(sed -n 's/^.*) //p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20)
+    printf '%s\n' "${since:--}"
+}
+
+# holder: who takes the lock: this machine's (the container's) name, this shell and its start.
+holder() {
+    printf '%s %s %s\n' "$(hostname 2>/dev/null || echo -)" "$$" "$(started "$$")"
+}
+
+# holder_gone: whether the lock names a holder on this machine that runs no more (a run killed
+# with its container, whose processes all went with it): its process is not there, or another
+# process has its number, or it is this shell, which holds no lock while it asks for one.
+holder_gone() {
+    [ -f "$LOG_LOCK/holder" ] || return 1
+    read -r host pid since <"$LOG_LOCK/holder" || return 1
+    [ "$host" = "$(hostname 2>/dev/null || echo -)" ] || return 1
+    case $pid in '' | *[!0-9]*) return 1 ;; esac
+    [ "$pid" != "$$" ] || return 0
+    if [ -d /proc/self ]; then
+        [ -d "/proc/$pid" ] || return 0
+    else
+        kill -0 "$pid" 2>/dev/null || return 0
+    fi
+    [ "$since" != - ] && [ "$(started "$pid")" != "$since" ]
+}
+
 # log_locked: the export's lock, one export at a time (the loop's, and one run by hand), a
-# directory made or not at once. One a killed run left is taken once ten minutes old.
+# directory made or not at once, which names its holder. One whose holder is gone is taken at
+# once; any once LOG_LOCK_STALE minutes old.
 log_locked() {
     tries=0
     until mkdir "$LOG_LOCK" 2>/dev/null; do
-        if [ -n "$(find "$LOG_LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-            rmdir "$LOG_LOCK" 2>/dev/null
-            continue
+        if holder_gone ||
+            [ -n "$(find "$LOG_LOCK" -maxdepth 0 -mmin +"$LOG_LOCK_STALE" 2>/dev/null)" ]; then
+            rm -f "$LOG_LOCK/holder"
+            rmdir "$LOG_LOCK" 2>/dev/null && continue
         fi
         tries=$((tries + 1))
         [ "$tries" -le 60 ] || return 1
         sleep 1
     done
+    holder >"$LOG_LOCK/holder" 2>/dev/null || true
+}
+
+# log_unlocked: the export's lock given back.
+log_unlocked() {
+    rm -f "$LOG_LOCK/holder"
+    rmdir "$LOG_LOCK"
 }
 
 # export_log DAILY: the log's export, and .log-status: the container is unhealthy while the
@@ -425,11 +514,11 @@ export_log() {
     fi
     mkdir -p "$LOG_DIR"
     if exported "$1" 0; then
-        rmdir "$LOG_LOCK"
+        log_unlocked
         printf 'ok\n' >"$LOG_STATUS"
         return 0
     fi
-    rmdir "$LOG_LOCK"
+    log_unlocked
     printf 'failed\n' >"$LOG_STATUS"
     return 1
 }
