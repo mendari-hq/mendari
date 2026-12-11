@@ -720,6 +720,21 @@ printf '%s\\n' "$1" >>"$SLEPT"
 [ -n "${STOP_AFTER:-}" ] && [ "$(wc -l <"$SLEPT")" -ge "$STOP_AFTER" ] && kill -TERM "$PPID"
 exit 0
 """
+# `hostname`, the jobs container's name as the lock records it.
+HOSTNAME = """#!/bin/sh
+echo jobs-host
+"""
+# `sync`, which writes down what of the log's folder is there when it is called.
+SYNC = """#!/bin/sh
+log=$BACKUPS/log
+tile=no ; keys=no ; checkpoint=no ; lines=0
+[ -n "$(find "$log/tile" -type f 2>/dev/null)" ] && tile=yes
+[ -f "$log/log-keys.json" ] && keys=yes
+[ -f "$log/checkpoint" ] && checkpoint=yes
+[ -f "$log/heads.jsonl" ] && lines=$(wc -l <"$log/heads.jsonl" | tr -d ' ')
+printf 'sync tile=%s keys=%s lines=%s checkpoint=%s\\n' "$tile" "$keys" "$lines" "$checkpoint" \\
+    >>"$SYNCED"
+"""
 HELD = {
     "_api_internal_retention": '{"inputs":0,"notes":0}',
     "_api_internal_checkpoint": '{"ok":true,"recorded":true,"signed":true}',
@@ -763,7 +778,7 @@ class Jobs:
         for made in (self.backups, self.answers, self.tools):
             made.mkdir()
         tools = {"wget": WGET, "pg_dump": PG_DUMP, "pg_restore": PG_RESTORE, "sleep": SLEEP}
-        tools["psql"] = PSQL
+        tools.update(psql=PSQL, hostname=HOSTNAME, sync=SYNC)
         for name, script in tools.items():
             tool = self.tools / name
             tool.write_text(script)
@@ -773,9 +788,11 @@ class Jobs:
         (self.answers / LOG_ROUTE).write_bytes(log_answer("none"))
         self.calls = folder / "calls"
         self.slept = folder / "slept"
+        self.synced_at = folder / "synced"
 
     def run(self, *command: str, stop_after: int | None = None) -> subprocess.CompletedProcess[str]:
         self.calls.write_text("")
+        self.synced_at.write_text("")
         environment = {
             "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
             "CRON_SECRET": CRON,
@@ -787,6 +804,7 @@ class Jobs:
             "CALLS": str(self.calls),
             "ANSWERS": str(self.answers),
             "SLEPT": str(self.slept),
+            "SYNCED": str(self.synced_at),
             **({} if stop_after is None else {"STOP_AFTER": str(stop_after)}),
         }
         return subprocess.run(
@@ -810,6 +828,10 @@ class Jobs:
         kept = sorted(p.name for p in self.backups.iterdir())
         own = (".jobs-", ".log-", "log")
         return [name for name in kept if not name.startswith(own) and name != ".upgrade"]
+
+    def synced(self) -> list[str]:
+        """What of the log's folder was there at each `sync`, this run."""
+        return self.synced_at.read_text().splitlines() if self.synced_at.exists() else []
 
     def sleeps(self) -> list[int]:
         return [int(line) for line in self.slept.read_text().split()] if self.slept.exists() else []
@@ -1214,14 +1236,14 @@ def test_a_folder_of_another_log_is_kept_apart_and_a_new_one_begun(tmp_path: Pat
     assert (kept / "heads.jsonl").read_text() == '{"note":"the old log"}\n'
     assert (folder / "heads.jsonl").read_text() == '{"note":"new"}\n'
     assert (jobs.answers / f"{LOG_ROUTE}.sent.2").read_bytes() == b""  # asked anew
-    assert f"kept as backups/{kept.name}" in ran.stdout
+    assert f"kept as backups/{kept.name}" in ran.stderr  # the operator's to know
 
 
 @posix
 def test_one_export_at_a_time_and_a_lock_a_killed_run_left_is_taken(tmp_path: Path) -> None:
     """The loop's export and one run by hand (`jobs.sh log`) never write the folder together:
-    the second waits a minute for the first, then fails; a lock ten minutes old was left by a run
-    that was killed, and is taken."""
+    the second waits a minute for the first, then fails; a lock that names no holder and is older
+    than twice the export's patience was left by a run that was killed, and is taken."""
     jobs = Jobs(tmp_path)
     lock = jobs.backups / ".log-lock"
     lock.mkdir()
@@ -1229,11 +1251,185 @@ def test_one_export_at_a_time_and_a_lock_a_killed_run_left_is_taken(tmp_path: Pa
     assert held.returncode == 1 and "another export held backups/log" in held.stderr
     assert jobs.sleeps() == [1] * 60 and jobs.asked() == []
     assert (jobs.backups / ".log-status").read_text().strip() == "failed"
-    left = lock.stat().st_mtime - 11 * 60
+    left = lock.stat().st_mtime - 32 * 60
     os.utime(lock, (left, left))
     taken = jobs.run("log")
     assert taken.returncode == 0, taken.stderr
     assert jobs.asked() == [MINUTE_LOG] and not lock.exists()
+
+
+@posix
+def test_a_folder_set_apart_after_a_restore_is_said_on_stderr(tmp_path: Path) -> None:
+    """Setting the old export apart is the operator's to know: said where failures are."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_text('{"note":"the old log"}\n')
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(log_answer("another-log"))
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert "holds the export of another log" in ran.stderr and "kept as backups/" in ran.stderr
+
+
+@posix
+def test_a_torn_last_line_is_said_as_such_and_nothing_is_asked(tmp_path: Path) -> None:
+    """A crash or a full disk in the middle of the line's append leaves it with no end: the jobs
+    say so, with the runbook's repair, and send nothing the engine would refuse as malformed."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_bytes(b'{"note":"whole"}\n{"note":"localhost/mendari/lo')
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "FAILED: log: backups/log/heads.jsonl ends in a torn line" in ran.stderr
+    assert "incident-runbook" in ran.stderr and "REFUSED" not in ran.stderr
+    assert jobs.asked() == []
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    assert (folder / "heads.jsonl").read_bytes().endswith(b"/lo")  # never cut by the jobs
+
+
+@posix
+def test_a_file_cut_short_is_said_as_such_and_nothing_is_written(tmp_path: Path) -> None:
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    (folder / "tile" / "0" / "000.p").mkdir(parents=True)
+    (folder / "tile" / "0" / "000.p" / "3").write_bytes(b"")  # renamed in, lost to a power cut
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    answer = log_answer(
+        "same engine.example/log 3 AAAA 1",
+        {"tile/0/000.p/3": b"b" * 96, "log-keys.json": b"{}", "checkpoint": b"the one before"},
+    )
+    (jobs.answers / LOG_ROUTE).write_bytes(answer)
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "tile/0/000.p/3 in backups/log is cut short" in ran.stderr
+    assert "would change" not in ran.stderr
+    assert (folder / "tile" / "0" / "000.p" / "3").read_bytes() == b""
+
+
+@posix
+def test_the_folder_reaches_the_disk_in_the_specs_order(tmp_path: Path) -> None:
+    """The tiles and the keys are synced before the line that covers them, the line before
+    `checkpoint`; and an export that changes nothing syncs nothing."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    files = {
+        "tile/0/000.p/3": b"b" * 96,
+        "log-keys.json": b"{}",
+        "checkpoint": b"a new one",
+        "append": b'{"note":"a new one"}\n',
+    }
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(
+        log_answer("appended engine.example/log 3 AAAA 1", files)
+    )
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.synced() == [
+        "sync tile=yes keys=yes lines=1 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=yes",
+    ]
+    files.pop("append")
+    (jobs.answers / f"{LOG_ROUTE}.2").write_bytes(
+        log_answer("same engine.example/log 3 AAAA 1", files)
+    )
+    again = jobs.run("log")
+    assert again.returncode == 0, again.stderr
+    assert jobs.synced() == []
+
+
+@posix
+def test_a_lock_whose_holder_is_gone_is_taken_at_once_and_a_live_ones_is_not(
+    tmp_path: Path,
+) -> None:
+    """The lock names its holder (this machine's name, its process): one left by a run killed
+    with its container (a restart) is taken at once; one whose holder lives is waited for, and
+    taken only past the export's own patience, never from a slow export."""
+    jobs = Jobs(tmp_path)
+    lock = jobs.backups / ".log-lock"
+    lock.mkdir()
+    gone = subprocess.run(["sh", "-c", "echo $$"], capture_output=True, text=True, check=True)
+    (lock / "holder").write_text(f"jobs-host {gone.stdout.strip()} -\n")
+    taken = jobs.run("log")
+    assert taken.returncode == 0, taken.stderr
+    assert jobs.sleeps() == [] and jobs.asked() == [MINUTE_LOG] and not lock.exists()
+    # A live holder, eleven minutes in (an export may wait PATIENCE, fifteen): waited for.
+    lock.mkdir()
+    (lock / "holder").write_text(f"jobs-host {os.getpid()} -\n")
+    left = lock.stat().st_mtime - 11 * 60
+    os.utime(lock, (left, left))
+    held = jobs.run("log")
+    assert held.returncode == 1 and "another export held backups/log" in held.stderr
+    assert jobs.asked() == [] and lock.exists()
+    # Past twice the patience it is taken, whoever holds it.
+    left = lock.stat().st_mtime - 32 * 60
+    os.utime(lock, (left, left))
+    assert jobs.run("log").returncode == 0 and not lock.exists()
+
+
+def copy_off_script() -> str:
+    """The nightly copy of the log's folder off the machine, as docs/operations/log-export.md
+    shows it."""
+    text = (ROOT / "docs" / "operations" / "log-export.md").read_text()
+    part = text.split("## Copying it off the machine", 1)[1]
+    found = re.search(r"```bash\n(#!/bin/sh\n.*?)```", part, re.S)
+    assert found is not None, "the copy's script is in the guide"
+    return found.group(1)
+
+
+@posix
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync is not installed here")
+def test_the_documented_copy_off_the_machine_never_takes_a_rewritten_head(tmp_path: Path) -> None:
+    """The guide's nightly copy keeps what the last one held: a heads.jsonl rewritten on the
+    machine is refused and said, a changed tile never replaces the copy's, and lines appended and
+    new files are taken."""
+    site, copy = tmp_path / "site", tmp_path / "copy" / "log"
+    (site / "tile" / "0").mkdir(parents=True)
+    (site / "tile" / "0" / "000").write_bytes(b"a" * 64)
+    (site / "heads.jsonl").write_text('{"note":"one"}\n')
+    (site / "checkpoint").write_text("one")
+    (site / "log-keys.json").write_text("{}")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "mendari").write_text('#!/bin/sh\necho "mendari $*" >>"$VERIFIED"\n')
+    (tools / "mendari").chmod(0o755)
+    script = copy_off_script()
+    script = script.replace(
+        "SITE=mendari-host:/srv/mendari/deploy/site/backups/log", f"SITE={site}"
+    )
+    script = script.replace("COPY=/srv/mendari-copies/log", f"COPY={copy}")
+    environment = {
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "VERIFIED": str(tmp_path / "verified"),
+    }
+
+    def nightly() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["sh", "-c", script], env=environment, capture_output=True, text=True, check=False
+        )
+
+    first = nightly()
+    assert first.returncode == 0, first.stderr
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n'
+    assert (copy / "tile" / "0" / "000").read_bytes() == b"a" * 64
+    # A night later: a line appended and a new tile, both taken.
+    with (site / "heads.jsonl").open("a") as heads_file:
+        heads_file.write('{"note":"two"}\n')
+    (site / "tile" / "0" / "001").write_bytes(b"c" * 64)
+    assert nightly().returncode == 0
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n{"note":"two"}\n'
+    assert (copy / "tile" / "0" / "001").exists()
+    # Root on the machine rewrites heads.jsonl and a tile: refused, said, the copy as it was.
+    (site / "heads.jsonl").write_text('{"note":"forged"}\n')
+    (site / "tile" / "0" / "000").write_bytes(b"b" * 64)
+    forged = nightly()
+    assert forged.returncode == 1
+    assert "does not extend the copy's" in forged.stderr
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n{"note":"two"}\n'
+    assert (copy / "tile" / "0" / "000").read_bytes() == b"a" * 64
+    assert (tmp_path / "verified").read_text().count("mendari log verify --dir") == 2
 
 
 @posix

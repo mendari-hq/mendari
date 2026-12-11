@@ -397,6 +397,9 @@ def test_the_scheduled_route_answers_what_to_write_and_checks_the_last_export(
     jobs = {"authorization": f"Bearer {CRON}"}
     folder = tmp_path / "log"
     folder.mkdir()
+    with AuditStore(target) as store:
+        pass  # the log opened, and named
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", direct_origin(target))
     app = create_app(db_path=target)
     with TestClient(app) as client:
         route = "/api/internal/log/export"
@@ -481,3 +484,198 @@ def test_the_engine_holds_its_log_to_the_last_export_jobs_sh_sent(
 def direct_origin(target: str) -> str:
     with direct(target) as db:
         return str(db.all("SELECT value FROM settings WHERE name = 'log.origin'")[0][0])
+
+
+# -- the re-check of phase 3 -----------------------------------------------------------------------
+
+EVIL = bytes(range(128, 160))
+EVIL_ORIGIN = "evil.example/mendari/log"
+
+
+def renamed_in_the_database(store: AuditStore) -> None:
+    """What whoever can write only the database can do: name the log anew and sign its heads
+    with a key of their own."""
+    store.reopen_log(EVIL_ORIGIN, by="someone", engines_stopped=True)
+    chained(store, 3)
+    integrator = Integrator(store, EVIL, origin=EVIL_ORIGIN)
+    while integrator.turn().more:
+        pass
+
+
+def test_a_log_renamed_in_the_database_alone_is_refused_and_alerted(
+    target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The log's name the engine is configured with (MENDARI_LOG_ORIGIN) is outside the
+    database: a database whose log has another name is refused (`origin`), alerted, and the
+    folder is not set aside. Only a database named as configured, beside a folder of another
+    log's, is a restore (`another-log`)."""
+    from mendari.server import scheduled_routes
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        scheduled_routes,
+        "log_alert_for",
+        lambda *args, **kwargs: lambda kind, why: sent.append((kind, why)),
+    )
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    with AuditStore(target) as store:
+        chained(store, 3)
+        integrated(store)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", direct_origin(target))
+    jobs = {"authorization": f"Bearer {CRON}"}
+    route = "/api/internal/log/export"
+    folder = tmp_path / "log"
+    folder.mkdir()
+    app = create_app(db_path=target)
+    with TestClient(app) as client:
+        app.state.log_runner.stop()
+        applied(folder, unpacked(client.post(route, content=sent_of(folder), headers=jobs).content))
+        with AuditStore(target) as store:
+            renamed_in_the_database(store)
+        held = files_of(folder)
+        for _ in range(2):
+            said = unpacked(client.post(route, content=sent_of(folder), headers=jobs).content)
+            assert said == {"result": b"refused origin\n"}
+        assert [kind for kind, _ in sent] == ["log.export"]  # once an episode
+        assert "origin" in sent[0][1]
+        assert files_of(folder) == held
+        # Nothing exported yet, the database's log not the one configured: refused too.
+        first = unpacked(client.post(route, content=b"", headers=jobs).content)
+        assert first == {"result": b"refused origin\n"}
+    # A restore: the engine configured with the log's new name, beside the old export.
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", EVIL_ORIGIN)
+    restored = create_app(db_path=target)
+    with TestClient(restored) as client:
+        restored.state.log_runner.stop()
+        moved = unpacked(client.post(route, content=sent_of(folder), headers=jobs).content)
+        assert moved == {"result": b"another-log\n"}
+
+
+def test_a_folder_of_another_log_with_no_name_configured_is_refused(
+    store: AuditStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With no log's name configured, nothing outside the database tells a restore from a log
+    renamed in it: a folder of another log's is refused, never set aside."""
+    monkeypatch.delenv("MENDARI_LOG_ORIGIN", raising=False)
+    folder = tmp_path / "log"
+    chained(store, 3)
+    integrated(store)
+    log_export.export(store, folder)
+    renamed_in_the_database(store)
+    held = files_of(folder)
+    with pytest.raises(log_export.ExportRefused) as refused:
+        log_export.export(store, folder)
+    assert refused.value.code == "origin" and not isinstance(refused.value, log_export.AnotherLog)
+    answer = log_export.archived(store, sent_of(folder), daily=False)
+    answer.archive.close()
+    assert answer.result == "refused origin" and answer.refused is not None
+    # Configured with the database's name, it is a restore: set apart by whoever writes.
+    with pytest.raises(log_export.AnotherLog):
+        log_export.export(store, folder, origin=EVIL_ORIGIN)
+    restore = log_export.archived(store, sent_of(folder), daily=False, origin=EVIL_ORIGIN)
+    restore.archive.close()
+    assert restore.result == "another-log"
+    # Configured with the old name, the renamed database is refused, folder or none.
+    with pytest.raises(log_export.ExportRefused) as named:
+        log_export.export(store, tmp_path / "empty", origin=direct_origin_of(held))
+    assert named.value.code == "origin"
+    assert not (tmp_path / "empty" / "checkpoint").exists()
+    assert files_of(folder) == held
+
+
+def direct_origin_of(files: Mapping[str, bytes]) -> str:
+    return str(json.loads(files["heads.jsonl"].splitlines()[-1])["note"]).split("\n", 1)[0]
+
+
+def test_the_command_line_holds_the_database_to_the_configured_name(
+    target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = tmp_path / "log"
+    with AuditStore(target) as store:
+        chained(store, 3)
+        integrated(store)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", direct_origin(target))
+    assert main(["log", "export", "--dir", str(folder), "--db", target]) == 0
+    capsys.readouterr()
+    with AuditStore(target) as store:
+        renamed_in_the_database(store)
+    held = files_of(folder)
+    assert main(["log", "export", "--dir", str(folder), "--db", target]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("refused: origin") and "MENDARI_LOG_ORIGIN" in said
+    assert files_of(folder) == held
+
+
+def test_a_torn_last_line_or_a_file_cut_short_is_said_as_such(
+    store: AuditStore, tmp_path: Path
+) -> None:
+    """What a crash or a full disk leaves (a line of heads.jsonl cut in its middle, a file renamed
+    in and lost) is not a fork: it is named, and nothing is written; the runbook says the repair."""
+    folder = tmp_path / "log"
+    chained(store, 3)
+    integrated(store)
+    log_export.export(store, folder)
+    newest = folder / log_format.tile_path(0, 0, 4)
+    kept = newest.read_bytes()
+    newest.write_bytes(b"")  # renamed in, then lost to a power cut
+    with pytest.raises(log_export.ExportRefused) as short:
+        log_export.export(store, folder)
+    assert short.value.code == "tiles" and "cut short" in str(short.value)
+    assert newest.read_bytes() == b""
+    newest.write_bytes(kept)
+    whole = (folder / "heads.jsonl").read_bytes()
+    (folder / "heads.jsonl").write_bytes(whole + b'{"note": "localhost/mendari/lo')
+    chained(store, 3)
+    integrated(store)
+    with pytest.raises(log_export.ExportRefused) as torn:
+        log_export.export(store, folder)
+    assert torn.value.code == "malformed" and "torn" in str(torn.value)
+    assert (folder / "heads.jsonl").read_bytes().endswith(b"/lo")
+
+
+def test_the_command_line_writes_the_folder_in_its_order_on_disk(
+    store: AuditStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tiles and the keys reach the disk before the line that covers them, and the line before
+    `checkpoint` (spec 8.2): the folder is synced between them."""
+    import os
+
+    folder = tmp_path / "log"
+    seen: list[tuple[bool, int, bool]] = []
+
+    def synced() -> None:
+        heads_file = folder / "heads.jsonl"
+        lines = len(heads_file.read_bytes().splitlines()) if heads_file.exists() else 0
+        seen.append(((folder / "log-keys.json").exists(), lines, (folder / "checkpoint").exists()))
+
+    monkeypatch.setattr(os, "sync", synced)
+    chained(store, 3)
+    integrated(store)
+    log_export.export(store, folder)
+    assert seen == [(True, 0, False), (True, 1, False), (True, 1, True)]
+
+
+def test_the_folder_read_by_verify_is_its_own_files_only(tmp_path: Path) -> None:
+    """`mendari log verify --dir` reads no file a link points to: whoever made the folder may be
+    who is checked."""
+    from mendari.cli import _ExportFolder
+
+    folder = tmp_path / "log"
+    (folder / "tile").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    (outside / "0").mkdir(parents=True)
+    (outside / "0" / "000").write_bytes(b"a tile from elsewhere")
+    (outside / "note").write_bytes(b"outside the folder")
+    (folder / "checkpoint").symlink_to(outside / "note")
+    (folder / "tile" / "0").symlink_to(outside / "0", target_is_directory=True)
+    (folder / "heads.jsonl").write_bytes(b"")
+    read = _ExportFolder(folder)
+    assert "checkpoint" not in read and "tile/0/000" not in read
+    assert sorted(read) == ["heads.jsonl"]
+    assert not hasattr(log_export, "files_of")  # one reading of a folder, the verifier's
