@@ -140,6 +140,47 @@ def test_a_scheduled_integration_that_raises_is_alerted_and_recorded(
     assert not [f for _, f in said if "synthetic" in str(f)]  # the type, never the message
 
 
+@pytest.mark.parametrize("run", ["raises", "says"])
+def test_an_alert_that_cannot_be_sent_never_hides_the_run_s_failure(
+    hosted: tuple[TestClient, str], monkeypatch: pytest.MonkeyPatch, run: str
+) -> None:
+    """The run is recorded failed before its alert is sent, and an alert that cannot leave (the
+    webhook down, its record refused) is logged by its error's type (`alert.unsent`): the run
+    stays recorded, and a run that raised raises its own error, never the alert's."""
+    client, target = hosted
+    said: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        scheduled_routes.security_log, "event", lambda kind, **f: said.append((kind, f))
+    )
+
+    def unsent(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("synthetic: the webhook is down")
+
+    monkeypatch.setattr(scheduled_routes, "_alert", unsent)
+    if run == "raises":
+
+        def broken(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("synthetic: nothing to see")
+
+        monkeypatch.setattr(runner_module, "run_scheduled", broken)
+        with pytest.raises(Exception, match="RuntimeError"):  # its own, not ConnectionError
+            client.get("/api/internal/log", headers=SECRET)
+        detail = "error"
+    else:
+
+        def untrusted(*args: Any, **kwargs: Any) -> Any:
+            return {"leaves": 0, "signed": False, "more": False, "alert": "log.untrusted"}, "x"
+
+        monkeypatch.setattr(runner_module, "run_scheduled", untrusted)
+        answered = client.get("/api/internal/log", headers=SECRET)
+        assert answered.status_code == 200, answered.text
+        detail = "log.untrusted"
+    with AuditStore(target) as store:
+        recorded = store.runs()["log"]
+    assert (recorded["outcome"], recorded["detail"]) == ("failed", detail)
+    assert ("alert.unsent", {"outcome": "error", "reason": "ConnectionError"}) in said
+
+
 def test_vercel_calls_the_scheduled_integration_daily() -> None:
     """At an hour of its own, as every other schedule there: the plan the hosted service runs
     takes a job once a day."""

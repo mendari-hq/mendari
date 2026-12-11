@@ -13,7 +13,7 @@ from mendari import log_format
 from mendari.core import clock
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import LOG_ALIVE, LOG_ORIGIN, LOG_ROOT
-from mendari.core.db import Insert, PostgresBackend, Session, _alone_keys
+from mendari.core.db import Insert, PostgresBackend, Read, Session, _alone_keys, db_now
 from mendari.errors import MendariError
 
 # The events a lag counts, at most: past it, it says "at least".
@@ -21,10 +21,11 @@ LAG_COUNTED = 10_000
 # The chain the reopening is chained under (`log.reopened`): no decision's.
 LOG_CHAIN = "log"
 # How far the log is behind, in one statement: the events past the last one a signed head covers
-# (else past the bridge's), counted to `LAG_COUNTED`, and the oldest's time. Leaves follow the
-# chain's order, so the newest event leaf under the newest head's size is the last covered.
+# (else past the bridge's), counted to `LAG_COUNTED`, the oldest's time, and the database's time
+# now (`{now}`, `db_now`: the clock the chain is stamped with). Leaves follow the chain's order, so
+# the newest event leaf under the newest head's size is the last covered.
 LAG = (
-    "SELECT COUNT(*) AS behind, MIN(created_at) AS oldest FROM ("
+    "SELECT COUNT(*) AS behind, MIN(created_at) AS oldest, {now} AS db_now FROM ("
     "SELECT e.created_at FROM audit_events e WHERE e.seq > COALESCE("
     "(SELECT l.seq FROM log_leaves l WHERE l.leaf < (SELECT MAX(h.size) FROM log_heads h) "
     "AND l.seq IS NOT NULL ORDER BY l.leaf DESC LIMIT 1), "
@@ -32,9 +33,9 @@ LAG = (
     f"ORDER BY e.seq LIMIT {LAG_COUNTED}) past"
 )
 # What a reopening reads first, under the chain's lock: the log's name, its leaves, its newest
-# head's size, and when an engine's integrator last said it ran.
+# head's size, when an engine's integrator last said it ran, and the database's time now.
 _OPENED = (
-    "SELECT (SELECT value FROM settings WHERE name = ?) AS origin, "
+    "SELECT {now} AS db_now, (SELECT value FROM settings WHERE name = ?) AS origin, "
     "(SELECT COUNT(*) FROM log_leaves) AS leaves, "
     "(SELECT COALESCE(MAX(size), 0) FROM log_heads) AS signed, "
     "(SELECT value FROM settings WHERE name = ?) AS alive"
@@ -46,19 +47,23 @@ ALIVE_S = 180
 
 def lag_of(row: Any) -> dict[str, int]:
     """What `LAG` read, as health shows it: the events no signed head covers (at most
-    `LAG_COUNTED`), and the seconds since the oldest of them was chained (0: none)."""
+    `LAG_COUNTED`), and the seconds since the oldest of them was chained (0: none), on the clock
+    the chain is stamped with (`clock.chain_now`: the database's), never an engine's against it.
+    An engine's clock away from the database's is the integrator's `log.clock`, where it
+    matters: a head's time."""
     behind = int(row["behind"]) if row is not None else 0
     oldest = None if row is None else row["oldest"]
     if not behind or oldest is None:
         return {"behind": 0, "behind_s": 0}
-    since = clock.utc_now() - datetime.fromisoformat(str(oldest))
+    now = datetime.fromisoformat(clock.chain_now(str(row["db_now"])))
+    since = now - datetime.fromisoformat(str(oldest))
     return {"behind": behind, "behind_s": max(0, int(since.total_seconds()))}
 
 
 def _log_lag(db: Session) -> dict[str, int]:
     """How far the log is behind the chain (`lag_of`), read in `db`: every organization's events,
     the deployment's figure."""
-    return lag_of(db.one(LAG))
+    return lag_of(db.one(LAG.format(now=db_now(db.kind))))
 
 
 class _Log(_Chain):
@@ -71,10 +76,12 @@ class _Log(_Chain):
         """That an engine's integrator runs, now (`log.alive`): written by its runner once a
         minute, outside the chain's lock, in a short transaction of its own. A reopening refuses
         while one is recent (`ALIVE_S`): an engine left running would go on serving the log it
-        holds."""
-        said = ((LOG_ALIVE, clock.utc_now().isoformat()),)
+        holds. Stamped on the database's clock (`clock.chain_now`), read in the transaction's
+        opening, as a reopening compares it: never two machines' clocks against each other."""
         upsert = "ON CONFLICT (name) DO UPDATE SET value = excluded.value"
-        with self._db.unchained() as db:
+        now = Read(f"SELECT {db_now(self._db.kind)} AS now")
+        with self._db.unchained([now]) as db:
+            said = ((LOG_ALIVE, clock.chain_now(str(db.found[0][0]["now"]))),)
             db.commit_with([Insert("settings", ("name", "value"), said, upsert)], "")
 
     def reopen_log(self, origin: str, *, by: str, engines_stopped: bool = False) -> dict[str, Any]:
@@ -109,8 +116,8 @@ class _Log(_Chain):
                         "an integrator is writing the log now: stop every engine of this "
                         "database (and its scheduled integration), then run this again"
                     )
-            found = db.one(_OPENED, (LOG_ORIGIN, LOG_ALIVE))
-            if found is not None and not engines_stopped and _recent(found["alive"]):
+            found = db.one(_OPENED.format(now=db_now(db.kind)), (LOG_ORIGIN, LOG_ALIVE))
+            if found is not None and not engines_stopped and _recent(found):
                 raise MendariError(
                     "an engine's integrator ran in the last few minutes: stop every engine of "
                     "this database (and its scheduled integration) and run this again, or say "
@@ -138,16 +145,17 @@ class _Log(_Chain):
         return said
 
 
-def _recent(alive: Any) -> bool:
-    """Whether an integrator's word that it runs is within `ALIVE_S` of now, either way (its clock
-    may be another machine's)."""
-    if alive is None:
+def _recent(found: Any) -> bool:
+    """Whether an integrator's word that it runs (`alive`) is within `ALIVE_S` of the database's
+    time now (`db_now`, read with it: the clock it was stamped with), either way."""
+    if found["alive"] is None:
         return False
     try:
-        said = datetime.fromisoformat(str(alive))
+        said = datetime.fromisoformat(str(found["alive"]))
     except ValueError:
         return False
-    return abs((clock.utc_now() - said).total_seconds()) < ALIVE_S
+    now = datetime.fromisoformat(clock.chain_now(str(found["db_now"])))
+    return abs((now - said).total_seconds()) < ALIVE_S
 
 
 def _replaced(db: Session, origin: str) -> None:

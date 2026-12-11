@@ -2533,16 +2533,22 @@ class Session(ABC):
 Chain = Literal["audit_events", "hub_events"]
 
 
+def db_now(kind: str) -> str:
+    """The database's time now, as an expression a statement selects: an ISO-8601 time in UTC
+    with its offset, as the chain's events are stamped (`clock.chain_timestamp`)."""
+    return (
+        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
+        if kind == "postgres"
+        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+    )
+
+
 def head_read(kind: str, table: Chain) -> tuple[str, str]:
     """What reads a chain's head and the database's time together, including for an empty
     chain, as a select list (`seq`, `hash`, `created_at`, `db_now`) and what it selects from:
     `chain_head`'s statement, and the head an exclusive session's opening read carries
     (ADR-0033)."""
-    now = (
-        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
-        if kind == "postgres"
-        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
-    )
+    now = db_now(kind)
     return (
         f"h.seq, h.hash, h.created_at, {now} AS db_now",
         f"FROM (SELECT 1) AS seed LEFT JOIN (SELECT seq, hash, created_at FROM {table} "

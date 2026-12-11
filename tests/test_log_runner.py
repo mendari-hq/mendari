@@ -15,6 +15,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import settings
-from mendari.core import failpoints
+from mendari.core import clock, failpoints
 from mendari.core.audit import LOG_ORIGIN, AuditStore
 from mendari.core.audit._log import ALIVE_S
 from mendari.core.log import runner as runner_module
@@ -269,6 +270,41 @@ def test_a_running_engine_says_so_and_a_reopening_beside_it_is_refused(
     hands.ahead(seconds=ALIVE_S + 1)
     said = store.reopen_log("restored.example/mendari/log", by="someone")
     assert said["origin"] == "restored.example/mendari/log"
+
+
+def skewed(seconds: float) -> Any:
+    """The engine's clock `seconds` from the database's, the chain still stamped by the
+    database's (no `chain_uses_clock`): two machines' clocks that disagree."""
+    return clock.override(
+        utc=lambda: datetime.now(UTC) + timedelta(seconds=seconds), monotonic=time.monotonic
+    )
+
+
+@pytest.mark.parametrize("ahead", [1000, -1000])
+def test_the_lag_is_read_on_the_clock_the_chain_is_stamped_with(
+    store: AuditStore, ahead: int
+) -> None:
+    """The chain's times are the database's: the lag is the database's time now less the oldest
+    event's, never an engine's clock against them (an engine whose clock is off by minutes would
+    say the log is minutes behind, or never behind)."""
+    chained(store, 2)
+    with skewed(ahead):
+        said = store.log_lag()
+    assert said["behind"] == 2
+    assert said["behind_s"] < 60
+
+
+@pytest.mark.parametrize(("writer", "reader"), [(1000, 0), (0, 1000), (-1000, 0)])
+def test_an_engine_s_word_that_it_runs_is_read_on_one_clock(
+    store: AuditStore, writer: int, reader: int
+) -> None:
+    """`log.alive` is stamped and compared on the database's clock: an engine whose clock is off
+    by minutes still refuses a reopening beside it, and one run on such a machine still
+    refuses."""
+    with skewed(writer):
+        store.log_alive()
+    with skewed(reader), pytest.raises(MendariError, match="--engines-stopped"):
+        store.reopen_log("restored.example/mendari/log", by="someone")
 
 
 # -- what goes wrong ------------------------------------------------------------------------------

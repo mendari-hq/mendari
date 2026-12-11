@@ -326,6 +326,15 @@ def add_scheduled_routes(
             scheduled_run(store, "monitor", ok=True)
         return answered
 
+    def sent_apart(kind: str, why: str) -> None:
+        """A scheduled integration's alert (`log_alert_for`), sent in the request: what sending
+        raises is logged by its type (`alert.unsent`, as `_posted` logs it), never the run's
+        answer, which its record already holds."""
+        try:
+            log_alert_for(alerts, store, apart=False)(kind, why)
+        except Exception as error:
+            security_log.event("alert.unsent", outcome="error", reason=type(error).__name__)
+
     @app.get("/api/internal/log", include_in_schema=False)
     def scheduled_log(request: Request) -> dict[str, Any]:
         """The log's integration where no thread of the server's runs (the hosted service,
@@ -340,18 +349,19 @@ def add_scheduled_routes(
             with repeatable():  # a turn sent again takes up where the last committed
                 ran, why = log_runner.run_scheduled(store, log_settings)
         except Exception as error:
-            # Nothing was signed this run, and the next is a day away: said now, as an alert
-            # a turn says is, by the error's type alone.
-            log_alert_for(alerts, store, apart=False)(
+            # Nothing was signed this run, and the next is a day away: recorded failed first,
+            # then said now, as an alert a turn says is, by the error's type alone; neither
+            # hides this error, which is raised on (`scheduled_run` never raises).
+            scheduled_run(store, "log", ok=False, detail="error")
+            sent_apart(
                 log_runner.FAILED,
                 f"the scheduled integration failed ({type(error).__name__}): no head was "
                 "signed this run",
             )
-            scheduled_run(store, "log", ok=False, detail="error")
             raise
         if ran["alert"] is not None:
-            log_alert_for(alerts, store, apart=False)(ran["alert"], why or ran["alert"])
             scheduled_run(store, "log", ok=False, detail=ran["alert"])
+            sent_apart(ran["alert"], why or ran["alert"])
         elif ran["more"]:
             scheduled_run(store, "log", ok=True, outcome="partial", detail="more")
         else:

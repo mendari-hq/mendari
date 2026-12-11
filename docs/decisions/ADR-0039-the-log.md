@@ -394,6 +394,18 @@ All organizations of a deployment share one tree, as they share one chain.
       recorded. Since that job runs once a day, the hosted default of `MENDARI_LOG_LAG_ALERT_S`
       is 90,000 s (25 hours), and the bound's maximum is 172,800 s (48 hours); a site's default
       stays 300 s.
+  - **As built, after phase 2b's re-check (2026-12-11): one clock.** The chain's events are
+    stamped by the database's clock, so the lag is that clock's time now (read in the statement
+    that reads the lag) less the oldest unsigned event's, and `log.alive` is stamped with it and
+    compared with it, read in the reopening's own first statement: an engine whose clock is off
+    by minutes neither reports the log minutes behind (or never behind) nor lets a reopening
+    through beside it. The comparison itself is made in Python on the two times the database
+    gave. An engine's own clock still matters where a client compares with it, a head's time,
+    and there `log.clock` holds a head that would be more than five minutes ahead of it, so a
+    database clock far ahead of the engine's shows as `log.clock`, not as lag.
+    - A scheduled integration that raises records its failed run first and then sends
+      `log.failed`; an alert that cannot be sent is logged (`alert.unsent`, its error's type)
+      and the run's own error is what the job raises.
 - **The signer down.** Decisions go on: the integrator is not on their path. Readiness stays
   ready; `/api/health` details and the System view say how far the log is behind (events and
   seconds), and an alert fires past `MENDARI_LOG_LAG_ALERT_S` (300 by default). When the

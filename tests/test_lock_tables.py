@@ -220,6 +220,10 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ("mendari.core.audit._decisions:_total", "a statement: sql"): (
         "nothing: the trail's count, a SELECT its caller composes"
     ),
+    (
+        "mendari.core.audit._log:_Log.reopen_log",
+        "a statement: _OPENED.format(now=db_now(db.kind))",
+    ): ("nothing: what a reopening reads first, a SELECT given the database's time now"),
     ("mendari.core.audit._schema:_refuse_unleafable", "a statement: _UNLEAFABLE[db.kind]"): (
         "nothing: the events the log could not hold, a SELECT of the database's kind, read by the "
         "migration to `mendari-engine/5`"

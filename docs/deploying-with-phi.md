@@ -1328,8 +1328,9 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
   setting made its administrator, once, with the membership's id) and `auth.first_admin.ignored`
   (its address signed in to a database that no longer takes it); `system.audit.verified`,
   `system.alert.tested` and `system.ehr.checked` (an operator's actions in the System view,
-  each with who acted and whether it passed) and `system.run.unrecorded` (a scheduled job's
-  run could not be recorded: the error's type).
+  each with who acted and whether it passed), `system.run.unrecorded` (a scheduled job's
+  run could not be recorded: the error's type) and `alert.unsent` (an alert of the log's that
+  could not be sent or recorded: the error's type).
 - **Never in a line:** a credential, a token, an assertion, a query value, a request body, a
   header, a name or an email, case text, or an exception's message (fields come from an
   allow-list). Under PHI mode `hash` or `encrypt`, an unhandled exception reaches the server
