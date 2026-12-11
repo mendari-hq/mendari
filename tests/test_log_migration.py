@@ -22,7 +22,7 @@ from mendari import AuditStore, Decision
 from mendari.cli import main
 from mendari.core import tenancy
 from mendari.core.agent import Agent
-from mendari.core.audit import ENGINE_SCHEMA, LOG_ORIGIN
+from mendari.core.audit import ENGINE_SCHEMA, LOG_ORIGIN, _schema
 from mendari.core.log.integrator import Integrator, Turn
 from mendari.errors import MendariError, NotMigrated
 from mendari.log_format import Bridge
@@ -196,24 +196,28 @@ def test_an_origin_is_kept_as_it_is_written(
     assert origin(db_target) == "o'brien.example/a;b--%s/?"
 
 
-# Past 255 bytes of UTF-8: one byte, two and four a character (the last a surrogate pair in JSON).
-TOO_LONG = [
+# No leaf can hold them (spec 5.1, `log_format.leaf_text`): past 255 bytes of UTF-8 (one byte, two
+# and four a character, the last a surrogate pair in JSON), holding U+0000, a lone surrogate.
+UNLEAFABLE = [
     "x" * 256,
     "\N{LATIN SMALL LETTER E WITH ACUTE}" * 128,
     "\N{MUSICAL SYMBOL G CLEF}" * 64,
+    "clinic\x00a",
+    "clinic\udc80",
 ]
+UNLEAFABLE_IDS = ["256 bytes", "128 two-byte", "64 four-byte", "U+0000", "lone surrogate"]
 
 
-@pytest.mark.parametrize("org", TOO_LONG)
+@pytest.mark.parametrize("org", UNLEAFABLE, ids=UNLEAFABLE_IDS)
 def test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated(
     db_target: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     org: str,
 ) -> None:
-    """Claims mode took an organization's id of any length before 0.5 (spec 5.1 holds 255 bytes):
-    the migration counts the events that name one, says how many and how long the first is, never
-    what it is, and changes nothing."""
+    """Claims mode took any organization's id before 0.5: the migration counts the events that
+    name one no leaf can hold, says how many and how long the first is, never what it is, and
+    changes nothing."""
     with AuditStore(db_target) as store:
         chained(store, 2)
         with monkeypatch.context() as earlier:  # as a release before the cap chained it
@@ -224,7 +228,8 @@ def test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated(
     with pytest.raises(MendariError) as refused:
         AuditStore(db_target, migrate=True)
     said = str(refused.value)
-    assert "2 events" in said and f"{len(org.encode())} bytes" in said, said
+    length = len(org.encode("utf-8", "surrogatepass"))
+    assert "2 events" in said and f"{length} bytes" in said, said
     assert "docs/operations/upgrades.md" in said
     assert org[:8] not in said
     assert main(["migrate", "--db", db_target]) == 1
@@ -234,8 +239,34 @@ def test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated(
     assert (catalog(db_target), contents(db_target)) == (schema, rows)
 
 
-def test_an_organization_of_255_bytes_is_migrated(db_target: str) -> None:
-    org = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 127 + "x"
+@pytest.mark.parametrize("org", UNLEAFABLE, ids=UNLEAFABLE_IDS)
+def test_what_the_refusal_keeps_from_happening(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, org: str
+) -> None:
+    """Why the migration refuses: the events chained before the log never become leaves, but none
+    about that organization could be chained after it (a review, a purge, a key's revocation),
+    and the log, opened, would sign on without them."""
+    with AuditStore(db_target) as store, monkeypatch.context() as earlier:
+        earlier.setattr(tenancy, "fits", lambda text: True)
+        chained(store, 2, (org,))
+    downgrade(db_target, "engine", to=4)
+    monkeypatch.setattr(_schema, "_refuse_unleafable", lambda db: None)
+    assert main(["migrate", "--db", db_target]) == 0
+    with AuditStore(db_target) as store:
+        assert Integrator(store, KEY).turn().signed  # the old events are behind the bridge
+        with pytest.raises(ValueError, match="no U\\+0000"):
+            chained(store, 1, (org,))
+
+
+@pytest.mark.parametrize(
+    "org",
+    [
+        "\N{LATIN SMALL LETTER E WITH ACUTE}" * 127 + "x",  # 255 bytes
+        "\N{MUSICAL SYMBOL G CLEF}" * 63 + "xyz",  # 255 bytes, each pair written \ud834\udd1e
+    ],
+    ids=["two-byte", "four-byte"],
+)
+def test_an_organization_of_255_bytes_is_migrated(db_target: str, org: str) -> None:
     with AuditStore(db_target) as store:
         chained(store, 3, (org,))
     downgrade(db_target, "engine", to=4)

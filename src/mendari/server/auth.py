@@ -1477,8 +1477,9 @@ def _signin_refused(reason: str, *, actor: str | None = None) -> None:
     """A sign-in that did not complete: `idp_configuration`, `idp_unavailable`, `idp_error`,
     `state_unknown`, `browser` (the callback reached a browser that did not start the sign-in),
     `token_exchange`, `id_token_invalid`, `no_subject`, `no_role`, `no_organization` (an
-    organization claim that is empty or not a string) or `organization_too_long` (one past
-    `tenancy.MAX_ORG_BYTES`); the last three with the person's opaque id)."""
+    organization claim that is empty or not a string) or `organization_unfit` (one no leaf of the
+    log can name: past `tenancy.MAX_ORG_BYTES` bytes, or holding U+0000); the last three with the
+    person's opaque id)."""
     security_log.event("auth.signin.refused", outcome="refused", reason=reason, actor=actor)
 
 
@@ -1620,10 +1621,10 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
             raise AuthError("your account's organization claim is empty; ask an administrator", 403)
         if claimed is not None and not tenancy.fits(claimed):
             # No event of it could be a leaf of the log, and none after it (ADR-0039, point 1).
-            _signin_refused("organization_too_long", actor=person)
+            _signin_refused("organization_unfit", actor=person)
             raise AuthError(
-                f"your account's organization claim is longer than {tenancy.MAX_ORG_BYTES} bytes; "
-                "ask an administrator",
+                f"your account's organization claim is longer than {tenancy.MAX_ORG_BYTES} bytes "
+                "or holds U+0000; ask an administrator",
                 403,
             )
         org = claimed or DEFAULT_ORG

@@ -117,12 +117,15 @@ def test_an_origin_is_the_public_hosts_by_default(
     assert len({settings.log_origin() for _ in range(20)}) == 20
 
 
-def test_a_default_origin_past_255_bytes_names_the_setting(
+def test_a_default_origin_past_255_bytes_names_the_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Drawn from MENDARI_PUBLIC_URL, nobody set MENDARI_LOG_ORIGIN: the refusal names both."""
     monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://" + "a" * 240 + ".example.org")
-    with pytest.raises(MendariError, match="MENDARI_LOG_ORIGIN must be the log's name"):
+    with pytest.raises(MendariError) as refused:
         settings.log_origin()
+    said = str(refused.value)
+    assert "MENDARI_PUBLIC_URL" in said and "set MENDARI_LOG_ORIGIN" in said, said
 
 
 def test_an_origin_given_is_taken_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:

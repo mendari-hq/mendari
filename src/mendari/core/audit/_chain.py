@@ -159,9 +159,9 @@ def _chainable(entries: Sequence[tuple[str, str, Any]]) -> None:
     refused before anything is: a kind or a subject that holds the chain's separator, an event
     of any kind but the deployment's that does not name its organization (`_bound`), so a new
     kind cannot leave it out, and one that no leaf of the log could hold (ADR-0039, point 1: a
-    subject, a kind or an organization past `MAX_ORG_BYTES` bytes of UTF-8), which would stop
-    the log for good at it. A decision's record asks before the chain's lock, as it makes its
-    events (`_Decisions._prepared`, ADR-0033)."""
+    subject, a kind or an organization past `MAX_ORG_BYTES` bytes of UTF-8 or holding U+0000,
+    `tenancy.fits`), which would stop the log for good at it. A decision's record asks before the
+    chain's lock, as it makes its events (`_Decisions._prepared`, ADR-0033)."""
     # A separator in either would let two different events hash alike (`_chain_hash`).
     if any(_SEPARATOR in event or _SEPARATOR in subject for subject, event, _ in entries):
         raise ValueError("an event's kind or subject never holds the chain's separator")
@@ -176,7 +176,8 @@ def _chainable(entries: Sequence[tuple[str, str, Any]]) -> None:
         ):
             raise ValueError(
                 "an event's subject, kind and organization are text of at most "
-                f"{tenancy.MAX_ORG_BYTES} bytes of UTF-8: a leaf of the log holds no more"
+                f"{tenancy.MAX_ORG_BYTES} bytes of UTF-8, with no U+0000: a leaf of the log holds "
+                "no other"
             )
 
 

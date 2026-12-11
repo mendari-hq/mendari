@@ -91,16 +91,19 @@ The order, wherever Mendari runs:
    seconds a million events on Postgres (1 on SQLite; measured with compact payloads, so longer
    with full decision records), during which chained writes wait, as for the steps above.
 
-   **An organization's id longer than 255 bytes stops the migration.** A leaf of the log holds an
-   organization's id of 255 bytes of UTF-8 at most. Claims mode took an id of any length from the
-   identity provider before this release; if the chain holds an event that names a longer one, the
-   migration changes nothing and says how many there are and how long the first is (never the id
-   itself): `This database's audit chain holds 3 events whose organization's id is longer than 255
-   bytes of UTF-8 (the first is 300 bytes) ...`. In practice none does: ids come from an identity
-   provider, which names organizations in a few dozen characters. If it happens, keep running the
-   release you have, and open an issue with the message: the chain cannot be rewritten, and no log
-   can be opened over it. This release also refuses such a claim at sign-in
-   (`organization_too_long`), so that organization's people could not sign in to it anyway.
+   **An organization's id the log cannot hold stops the migration.** A leaf of the log holds an
+   organization's id of 255 bytes of UTF-8 at most, with no U+0000. Claims mode took any id from
+   the identity provider before this release. The events already chained never become leaves, but
+   every event this release would chain about such an organization (a review's resolution, a
+   retention purge, a key's revocation) would be refused, so if the chain names one, the
+   migration changes nothing and says how many events there are and how long the first id is
+   (never the id itself): `This database's audit chain holds 3 events whose organization's id no
+   leaf of the signed log can hold: longer than 255 bytes of UTF-8, or holding U+0000 or a lone
+   surrogate (the first is 300 bytes) ...`. In practice none does: ids come from an identity
+   provider, which names organizations in a few dozen printable characters. If it happens, keep
+   running the release you have, and open an issue with the message: the chain cannot be
+   rewritten. This release also refuses such a claim at sign-in (`organization_unfit`), so that
+   organization's people could not sign in to it anyway.
 4. **Start the new release.**
 
 Only a named step migrates. A server started on an older database does not migrate it: it opens

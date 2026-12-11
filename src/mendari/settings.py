@@ -798,7 +798,8 @@ def log_origin() -> str:
     from mendari.core import ids
 
     given = os.environ.get(LOG_ORIGIN, "").strip()
-    if not given:
+    derived = not given
+    if derived:
         address = urlsplit(os.environ.get("MENDARI_PUBLIC_URL", "").strip())
         host = address.netloc.rpartition("@")[2].lower() or LOCAL_HOST
         given = (
@@ -809,6 +810,12 @@ def log_origin() -> str:
             log_format.head_text(log_format.Head(given, 1, bytes(32), 0)), log_format.ENGINE_LOG
         ).origin
     except log_format.LogRefused:
+        if derived:  # nobody set it: say which setting gave it
+            raise MendariError(
+                "the log's name drawn from MENDARI_PUBLIC_URL's host (<host>/mendari/log/<8 hex>) "
+                "is no log's name, such as one past 255 characters or one that is not printable "
+                f"ASCII: set {LOG_ORIGIN} to one, such as decide.example.org/mendari/log"
+            ) from None
         raise MendariError(
             f"{LOG_ORIGIN} must be the log's name, such as decide.example.org/mendari/log: 1 to "
             "255 printable ASCII characters with no space or +, not starting with mendari."

@@ -268,10 +268,14 @@ All organizations of a deployment share one tree, as they share one chain.
       cannot make or alter one (the MAC covers every byte, the origin among them). Deleting or
       altering it costs a walk from leaf 0. An older one of this log replayed is what an
       honest walk held at its size M, and is taken only where the stored tiles hold its right
-      edge at M: the stored tree's first M leaves are then those that walk checked (the hash
-      resisting collisions), so its streams, keys and last event are theirs, and the walk
-      from M checks every later leaf against its event, the leaf before it and the stored
-      tiles, as a walk from leaf 0 does, and ends with the same memory. It costs the leaves
+      edge at M: that edge is the walked tree's (the hash resisting collisions), so its streams,
+      keys and last event are that tree's, every head signed after it extends that tree, and
+      the walk from M checks every later leaf against its event, the leaf before it and the
+      stored tiles, as a walk from leaf 0 does, and ends with the same memory. What lies left
+      of the edge below M (the full tiles, the leaf rows) is not read again: an alteration
+      there after the walk is `mendari audit verify`'s to find, not the integrator's, and a
+      process that resumes signs on over it (its heads verify once it is undone), where a walk
+      from leaf 0 would have stopped (`log.untrusted`). It costs the leaves
       from M walked again, about 20 µs each, and nothing else. One from another database under
       the same key names another origin (each log has its own by default, point 12), or, with
       one origin set for both, a right edge the stored tiles do not hold (each leaf has a nonce
@@ -695,11 +699,17 @@ See the section of that name below.
     drawn at random by the migration (added on 2026-12-10): two databases migrated with the same
     settings, a staging made from a backup of production taken before the log and production,
     never share a log's name by default, nor so a head, a receipt or a checkpoint of the walk.
-  - **An organization's id past 255 bytes** (added on 2026-12-10). Claims mode took an
-    organization's id of any length before this release; an event that names one can be no
-    leaf (spec §5.1), and the integrator would stop at it for good. The migration counts them
-    and refuses, naming how many and how long the first id is, never the id, and changes
-    nothing (docs/operations/upgrades.md says what to do).
+    A copy restored from a backup taken after the log opened keeps the origin with the rest of
+    the database: it must never be given that log's key (incident runbook, Starting over).
+  - **An organization's id no leaf can hold** (added on 2026-12-10): past 255 bytes of UTF-8,
+    or holding U+0000 or a lone surrogate (spec §5.1, `log_format.leaf_text`, which
+    `tenancy.fits` applies where an id comes in). Claims mode took any id before this
+    release. The events chained before the migration never become leaves (they are behind the
+    bridge), but every event chained about such an organization after it (a review's
+    resolution, feedback, a retention purge, a key's revocation) would be refused by the chain,
+    which could then never record them. The migration counts the events that name one and
+    refuses, naming how many and how long the first id is, never the id, and changes nothing
+    (docs/operations/upgrades.md says what to do).
 - **Only additions.** Nothing chained is rewritten; every event before the bridge hashes as
   before; `audit verify` keeps its checks and adds one: each leaf against its event (`seq`,
   `time`, `subject`, `kind`, `prev_hash`, `hash`, and `org` against the stream key of its

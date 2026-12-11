@@ -16,7 +16,7 @@ from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
 from mendari.core.spec import Outcome
 from mendari.errors import MendariError
-from mendari.log_format import MAX_TEXT_BYTES
+from mendari.log_format import MAX_TEXT_BYTES, leaf_text
 from mendari.settings import log_origin
 
 Rating = Literal["up", "down"]
@@ -988,49 +988,56 @@ def _migrate(db: _Session, found: int) -> None:
         _refuse_unleafable(db)
 
 
-# The events that may name an organization past `MAX_TEXT_BYTES` bytes of UTF-8 (spec section 5.1),
-# by `seq`, each with its payload, which `_refuse_unleafable` reads. Canonical JSON writes each
-# character of a text in at least as many units (a character, or `\` and the one after it) as its
-# UTF-8 bytes (`\u00e9`, five units, for two bytes), so an `org` past the bound is a string of 256
-# units or more. On Postgres a pattern finds them, not a parse: its JSON refuses a text holding
-# `\u0000`, which a payload may, and it repeats a group 255 times at most (so 128, twice). On
-# SQLite, whose JSON takes it, the top-level `org`'s bytes.
+# The events that may name an organization no leaf of the log can hold (spec section 5.1: past
+# `MAX_TEXT_BYTES` bytes of UTF-8, or holding U+0000, or no UTF-8 at all), by `seq`, each with its
+# payload, which `_refuse_unleafable` reads and decides on. A payload is canonical JSON written
+# ASCII-only (`core/canonical.py`), so each character of a text takes at least as many units (a
+# character, or `\` and the one after it) as its UTF-8 bytes (`\u00e9`, six units, for two bytes):
+# an `org` past the bound is a string of 256 units or more. U+0000 is written `\u0000` and a
+# surrogate `\ud800` to `\udfff`, so a payload holding either text anywhere is read too (an emoji,
+# a surrogate pair, is read and passes). On Postgres a pattern finds them, not a parse: its JSON
+# refuses a text holding `\u0000`, and it repeats a group 255 times at most (so 128, twice). On
+# SQLite, whose JSON takes it, the top-level `org`'s bytes, and a pattern for the rest.
 _UNLEAFABLE = {
     "sqlite": (
-        "SELECT seq, payload FROM audit_events WHERE json_valid(payload) "
+        "SELECT seq, payload FROM audit_events WHERE (json_valid(payload) "
         "AND json_type(payload, '$.org') = 'text' "
-        f"AND length(CAST(json_extract(payload, '$.org') AS BLOB)) > {MAX_TEXT_BYTES} ORDER BY seq"
+        f"AND length(CAST(json_extract(payload, '$.org') AS BLOB)) > {MAX_TEXT_BYTES}) "
+        "OR payload GLOB '*\\u0000*' OR payload GLOB '*\\ud[89a-f]*' ORDER BY seq"
     ),
     "postgres": (
         "SELECT seq, payload FROM audit_events "
-        'WHERE payload ~ \'"org":"(?:(?:[^"\\\\]|\\\\.){128}){2}\' ORDER BY seq'
+        'WHERE payload ~ \'"org":"(?:(?:[^"\\\\]|\\\\.){128}){2}\' '
+        "OR payload ~ '\\\\u(0000|d[89a-f])' ORDER BY seq"
     ),
 }
 
 
 def _refuse_unleafable(db: _Session) -> None:
-    """Refuses (`MendariError`) a chain that names an organization no leaf of the log can hold:
-    claims mode took an id of any length before the log, and the integrator would stop for good at
-    the first event of one (ADR-0039, point 1). The operator is told how many there are and how
-    long the first one is, never what it is: an organization's id is no one else's to read."""
+    """Refuses (`MendariError`) a chain that names an organization no leaf of the log can hold
+    (`log_format.leaf_text`): claims mode took any id before the log. The events chained before
+    the log opens never become leaves (the bridge names the last of them), but every event this
+    release chains about such an organization later would be refused (`_chain._chainable`): a
+    review's resolution, feedback, a retention purge, a key's revocation, which the chain could
+    then never record. The operator is told how many there are and how long the first one is,
+    never what it is: an organization's id is no one else's to read."""
     lengths = []
     for row in db.all(_UNLEAFABLE[db.kind]):
         try:
             org = json.loads(row["payload"]).get("org")
         except (ValueError, AttributeError, RecursionError):  # never a leaf: `log.untrusted`
             continue
-        if isinstance(org, str):
-            length = len(org.encode("utf-8", "surrogatepass"))
-            if length > MAX_TEXT_BYTES:
-                lengths.append(length)
+        if isinstance(org, str) and not leaf_text(org):
+            lengths.append(len(org.encode("utf-8", "surrogatepass")))
     if not lengths:
         return
     raise MendariError(
-        f"This database's audit chain holds {len(lengths)} events whose organization's id is "
-        f"longer than {MAX_TEXT_BYTES} bytes of UTF-8 (the first is {lengths[0]} bytes): the "
-        "signed log this release opens over the chain cannot hold them, so nothing was migrated. "
-        "Keep running the release you have, and see docs/operations/upgrades.md (an "
-        "organization's id past the log's bound)."
+        f"This database's audit chain holds {len(lengths)} events whose organization's id no leaf "
+        f"of the signed log can hold: longer than {MAX_TEXT_BYTES} bytes of UTF-8, or holding "
+        f"U+0000 or a lone surrogate (the first is {lengths[0]} bytes). Every event this release "
+        "would chain about one of those organizations later (a review, a retention purge, a key's "
+        "revocation) would be refused, so nothing was migrated. Keep running the release you "
+        "have, and see docs/operations/upgrades.md (an organization's id the log cannot hold)."
     )
 
 

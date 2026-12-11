@@ -29,14 +29,17 @@ leaf can hold) is no question of time: `log.untrusted`, at once, with its leaf's
 
 **Nothing is signed over what was not checked** (`log.untrusted`): whoever can write the database
 and holds no key could alter it and have an honest signer sign their history. So the integrator
-walks the whole log from its leaf 0 once (`tiles.walked`: each leaf made again from its event, held
-to the one before it and to the stored tiles), at most `CHECKED_A_TURN` leaves a turn, before it
-makes any leaf, and keeps what it walked in memory (`tiles.Checked`): the last event, the last leaf
-of each stream, the keys' leaves and the tree's right edge. Each turn after that it walks only the
-leaves another integrator added, and builds every new leaf, tile and root from that memory, never
-from a row's word. The last head must verify by the key in force, the tiles must give its root and
-the root the memory holds, and the tree must extend the newest head known outside the database: the
-last one this integrator read or wrote there, and the export's (`exported`).
+walks the log once (`tiles.walked`: each leaf made again from its event, held to the one before it
+and to the stored tiles), at most `CHECKED_A_TURN` leaves a turn, before it makes any leaf: from the
+checkpoint an earlier walk left (`walked`, under a key derived from the log's, at most about
+`CHECKED_A_TURN` leaves behind the tip) where one holds, else from leaf 0 (no key, none kept, or one
+under the key before a rotation). It keeps what it walked in memory (`tiles.Checked`): the last
+event, the last leaf of each stream, the keys' leaves and the tree's right edge. Each turn after
+that it walks only the leaves another integrator added, and builds every new leaf, tile and root
+from that memory, never from a row's word. The last head must verify by the key in force, the tiles
+must give its root and the root the memory holds, and the tree must extend the newest head known
+outside the database: the last one this integrator read or wrote there, and the export's
+(`exported`).
 
 **A head's time** is the latest of this clock, its newest event's and the last head's. One more than
 five minutes past this clock would be refused by every client, so it is not signed (`log.clock`):
@@ -238,7 +241,9 @@ class Integrator:
     def turn(self, *, heartbeat: bool = False, introduce: bool = False) -> Turn:
         """One turn. `heartbeat`: a head even where there is no new leaf, if its time is later than
         the last one's. `introduce`: the next key's introduction as the last leaf, and the head over
-        it signed by that key; nothing more where that key is in force already."""
+        it signed by that key; nothing more where that key is in force already. A process that has
+        not yet walked to the tip introduces nothing that turn (`Turn(more=True)`, `introduced`
+        false): a rotation turns until `introduced`, never taking `more` for done."""
         if introduce and (self._key is None or self._next is None):
             raise MendariError(
                 "a rotation needs the log's key and the next one (MENDARI_LOG_KEY, "

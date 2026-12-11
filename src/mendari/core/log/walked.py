@@ -24,10 +24,13 @@ one (the MAC), nor alter one (the MAC covers every byte, the origin among them).
 - delete it, or alter it: the next process walks from leaf 0, as before the checkpoint was;
 - replay an older one of this log: its MAC holds, and it is what an honest walk held at its size M.
   It is taken only if the stored tiles hold its right edge at M, so (the hash being collision
-  resistant) the stored tree's first M leaves are the ones that walk checked, and its streams, keys
-  and last event are theirs. The walk from M then checks every leaf after it, each against its
-  event, the one before it and the stored tiles, as a walk from leaf 0 does, and ends with the same
-  memory. It costs the leaves from M walked again, about 20 µs each;
+  resistant) that edge is the walked tree's: its streams, keys and last event are that tree's, and
+  every head signed after it extends that tree. The walk from M then checks every leaf after it,
+  each against its event, the one before it and the stored tiles, as a walk from leaf 0 does, and
+  ends with the same memory. It costs the leaves from M walked again, about 20 µs each. What lies
+  left of the edge below M (full tiles, leaf rows) is not read again: an alteration there after
+  the walk is `audit verify`'s to find, and a resumed process signs on over it (its heads verify
+  once it is undone), where a walk from leaf 0 would raise `log.untrusted`;
 - bring one from another database under the same key: its origin is not this log's (each log's own
   by default, `settings.log_origin`), or, with one origin set for both, the stored tiles do not hold
   its right edge (another log's leaves, or this one's made again after a rollback, hash otherwise:
