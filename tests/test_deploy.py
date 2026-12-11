@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -734,6 +735,7 @@ tile=no ; keys=no ; checkpoint=no ; lines=0
 [ -f "$log/heads.jsonl" ] && lines=$(wc -l <"$log/heads.jsonl" | tr -d ' ')
 printf 'sync tile=%s keys=%s lines=%s checkpoint=%s\\n' "$tile" "$keys" "$lines" "$checkpoint" \\
     >>"$SYNCED"
+printf '%s\\n' "$*" >>"$SYNCED.args"
 """
 HELD = {
     "_api_internal_retention": '{"inputs":0,"notes":0}',
@@ -1341,6 +1343,58 @@ def test_the_folder_reaches_the_disk_in_the_specs_order(tmp_path: Path) -> None:
 
 
 @posix
+def test_the_line_is_appended_after_a_sync_even_when_this_run_wrote_no_tile(
+    tmp_path: Path,
+) -> None:
+    """Tiles an earlier run renamed in and was killed before it synced (`docker compose stop`)
+    are there with the bytes this run would write: the line that covers them is still appended
+    only after a sync, never carried down to the disk with them by the same one. Each sync is of
+    the folder's filesystem only."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    (folder / "tile" / "0" / "000.p").mkdir(parents=True)
+    (folder / "tile" / "0" / "000.p" / "3").write_bytes(b"b" * 96)
+    (folder / "log-keys.json").write_bytes(b"{}")
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    files = {
+        "tile/0/000.p/3": b"b" * 96,
+        "log-keys.json": b"{}",
+        "checkpoint": b"a new one",
+        "append": b'{"note":"a new one"}\n',
+    }
+    (jobs.answers / LOG_ROUTE).write_bytes(
+        log_answer("appended engine.example/log 3 AAAA 1", files)
+    )
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.synced() == [
+        "sync tile=yes keys=yes lines=1 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=yes",
+    ]
+    scoped = (tmp_path / "synced.args").read_text().splitlines()
+    assert scoped == [f"-f {folder}"] * 3
+
+
+@posix
+def test_the_jobs_loop_takes_at_once_a_lock_a_recreated_container_left(tmp_path: Path) -> None:
+    """The loop is the jobs container's first process, and the only one that exports but a run by
+    hand in the same container: a lock that names another container (the one `compose up`
+    recreated) was left by a container gone, and the loop takes it at once. A run by hand still
+    waits for it."""
+    jobs = Jobs(tmp_path)
+    assert jobs.run("once").returncode == 0  # the day is not due: the loop exports the log
+    lock = jobs.backups / ".log-lock"
+    lock.mkdir()
+    (lock / "holder").write_text("an-older-container 1 46349044\n")
+    held = jobs.run("log")
+    assert held.returncode == 1 and "another export held backups/log" in held.stderr
+    jobs.slept.unlink()
+    jobs.run("daily", stop_after=1)
+    assert jobs.sleeps() == [60] and jobs.asked() == [MINUTE_LOG] and not lock.exists()
+
+
+@posix
 def test_a_lock_whose_holder_is_gone_is_taken_at_once_and_a_live_ones_is_not(
     tmp_path: Path,
 ) -> None:
@@ -1379,6 +1433,102 @@ def copy_off_script() -> str:
     return found.group(1)
 
 
+def copy_off(
+    tmp_path: Path, site: Path, copy: Path
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """The guide's nightly copy from `site` to `copy`, with `mendari` a stand-in that writes
+    down the folder it verified and exits `verify` (0 by default)."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "mendari").write_text(
+        '#!/bin/sh\necho "mendari $*" >>"$VERIFIED"\nexit "${VERIFY_RC:-0}"\n'
+    )
+    (tools / "mendari").chmod(0o755)
+    script = copy_off_script()
+    script = script.replace(
+        "SITE=mendari-host:/srv/mendari/deploy/site/backups/log", f"SITE={site}"
+    )
+    script = script.replace("COPY=/srv/mendari-copies/log", f"COPY={copy}")
+
+    def nightly(verify: int = 0) -> subprocess.CompletedProcess[str]:
+        environment = {
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "VERIFIED": str(tmp_path / "verified"),
+            "VERIFY_RC": str(verify),
+        }
+        return subprocess.run(
+            ["sh", "-c", script], env=environment, capture_output=True, text=True, check=False
+        )
+
+    return nightly
+
+
+def folder_of(path: Path) -> dict[str, bytes]:
+    """Every file under `path`, by its path there."""
+    return {
+        found.relative_to(path).as_posix(): found.read_bytes()
+        for found in sorted(path.rglob("*"))
+        if found.is_file()
+    }
+
+
+@posix
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync is not installed here")
+def test_the_documented_copy_off_the_machine_installs_nothing_it_has_not_checked(
+    tmp_path: Path,
+) -> None:
+    """The nightly copy changes the copy only once the site's folder, staged beside it, extends
+    the copy's and verifies: a site with no export yet is passed over; a torn line (a power cut
+    on the site) is never installed, and once the runbook repaired it the copy goes on; a key
+    document cut on the site is refused; a restore's new log is refused, and none of its tiles
+    reaches the copy."""
+    site, copy = tmp_path / "site", tmp_path / "copy" / "log"
+    site.mkdir()
+    nightly = copy_off(tmp_path, site, copy)
+    empty = nightly()
+    assert empty.returncode == 0, empty.stderr
+    assert "no head exported yet" in empty.stdout
+    (site / "tile" / "0").mkdir(parents=True)
+    (site / "tile" / "0" / "000").write_bytes(b"OLD0")
+    (site / "heads.jsonl").write_text('{"note":"one"}\n')
+    (site / "checkpoint").write_text("one")
+    keys = {"format": "mendari.log-keys/1", "introductions": ["root", "rotated-in"]}
+    (site / "log-keys.json").write_text(json.dumps(keys))
+    assert nightly().returncode == 0
+    night_one = folder_of(copy)
+    # A torn line on the site: refused by the check of the staged folder, never installed.
+    with (site / "heads.jsonl").open("a") as heads_file:
+        heads_file.write('{"note":"o\\n2\\nBB')
+    torn = nightly(verify=1)
+    assert torn.returncode == 1 and "the copy is kept as it was" in torn.stderr
+    assert folder_of(copy) == night_one
+    # Repaired as the runbook says (the torn line cut), then a new head appended: taken.
+    whole = (site / "heads.jsonl").read_text().rsplit("\n", 1)[0] + "\n"
+    (site / "heads.jsonl").write_text(whole + '{"note":"two"}\n')
+    assert nightly().returncode == 0
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n{"note":"two"}\n'
+    night_three = folder_of(copy)
+    # A key document cut on the site: refused, the copy's kept.
+    (site / "log-keys.json").write_text(json.dumps({**keys, "introductions": ["root"]}))
+    cut = nightly()
+    assert cut.returncode == 1 and "log-keys.json" in cut.stderr
+    assert folder_of(copy) == night_three
+    (site / "log-keys.json").write_text(json.dumps(keys))
+    # A restore: the old log set aside on the site, a new one begun. Refused, and none of the
+    # new log's files mixed into the copy.
+    site.rename(tmp_path / "log-before-x")
+    (site / "tile" / "0").mkdir(parents=True)
+    (site / "tile" / "0" / "000").write_bytes(b"NEW0")
+    (site / "tile" / "0" / "001").write_bytes(b"NEW1")
+    (site / "heads.jsonl").write_text('{"note":"new"}\n')
+    (site / "checkpoint").write_text("new")
+    (site / "log-keys.json").write_text(json.dumps(keys))
+    restored = nightly()
+    assert restored.returncode == 1 and "does not extend the copy's" in restored.stderr
+    assert folder_of(copy) == night_three
+    assert not [p for p in copy.parent.iterdir() if p.name != "log"]  # nothing left staged
+
+
 @posix
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync is not installed here")
 def test_the_documented_copy_off_the_machine_never_takes_a_rewritten_head(tmp_path: Path) -> None:
@@ -1391,24 +1541,7 @@ def test_the_documented_copy_off_the_machine_never_takes_a_rewritten_head(tmp_pa
     (site / "heads.jsonl").write_text('{"note":"one"}\n')
     (site / "checkpoint").write_text("one")
     (site / "log-keys.json").write_text("{}")
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    (tools / "mendari").write_text('#!/bin/sh\necho "mendari $*" >>"$VERIFIED"\n')
-    (tools / "mendari").chmod(0o755)
-    script = copy_off_script()
-    script = script.replace(
-        "SITE=mendari-host:/srv/mendari/deploy/site/backups/log", f"SITE={site}"
-    )
-    script = script.replace("COPY=/srv/mendari-copies/log", f"COPY={copy}")
-    environment = {
-        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
-        "VERIFIED": str(tmp_path / "verified"),
-    }
-
-    def nightly() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["sh", "-c", script], env=environment, capture_output=True, text=True, check=False
-        )
+    nightly = copy_off(tmp_path, site, copy)
 
     first = nightly()
     assert first.returncode == 0, first.stderr

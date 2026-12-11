@@ -105,8 +105,11 @@ in the security log. Count the lines by event and `reason` for the window:
   say `THE LOG'S EXPORT WAS REFUSED` and their container turns unhealthy): the engine's newest
   head does not extend the last one in `backups/log/` (`fork`: another history at a size the
   export holds; `rolled_back`: the database is behind the export; `tiles`: a row or a file does
-  not hold; `origin`: the database's log has another name than `MENDARI_LOG_ORIGIN`, which only
-  a change of the database alone makes, since `mendari log reopen` sets both), and nothing was
+  not hold; `origin`: the database's log is not the one `MENDARI_LOG_ORIGIN` names: a reopen's
+  new name not yet set on every instance (`mendari log reopen` changes the database and only
+  prints the name to set; `mendari-site restore` records it in `.env` in a step of its own, which
+  can fail: compare `SELECT value FROM settings WHERE name = 'log.origin'` with the name the
+  reopen printed, and set it), or else a change of the database alone), and nothing was
   written. Treat it as the audit trail not verifying: hold automation, keep the database and
   `backups/log/` as they are (copy both off the machine), run `mendari audit verify` and
   `mendari log verify --dir backups/log --entry <the trust entry>`, and compare the newest head of

@@ -524,7 +524,8 @@ failed on the build's head first. The choices:
   files that never change with `--ignore-existing` (said to skip, silently), refuses a
   `heads.jsonl` the copy's bytes are not a prefix of (`head -c | cmp`, since macOS's `cmp -n`
   says EOF on a file of exactly `n` bytes), then runs `mendari log verify` on the copy.
-  `tests/test_deploy.py` runs the guide's own text.
+  `tests/test_deploy.py` runs the guide's own text. (Staged beside the copy since the focused
+  re-check below.)
 - **Verifier memory** (finding 4), measured here (load about 2): 300,001 and 1,000,001 leaves,
   `mendari log verify` 0.20 and 0.57 GB, 2.3 and 7.7 s; the TypeScript verifier 0.48 and 1.07 GB,
   8 and 25 s. The guide states 0.6 and 1.1 GB per million. A streaming §10.4 (memory bounded by a
@@ -551,6 +552,57 @@ failed on the build's head first. The choices:
   first export check more than `T` after the last). The export is read through each file's cap
   (`MAX_NOTE_BYTES`, `MAX_KEYS_BYTES`), streamed over HTTP and capped from a folder, and only
   from a folder or `https://` (`LogTrust` refuses another scheme).
+- **The one focused re-check of these fixes** (2026-12-11), every finding fixed, each with a
+  test that failed first:
+  - *A refused pending receipt.* `decide` keeps, for a decision whose answer's receipt it
+    refused for what the engine sent (`origin`, `event_hash`, `malformed`: none, not a receipt,
+    a status other than `pending` without being a full receipt; or a full receipt's check), the
+    code (`unchecked`, by decision, `MAX_PENDING` at most), unless a pending receipt of it is
+    kept; `log_receipt` and `check_answer` refuse that decision with it (after a fork's evidence,
+    before anything else). A refusal that may pass when asked again (`consistency`, `time`,
+    `state`, `no_head`, `too_slow`, `another_entry`) is not kept. A full receipt in an answer (a
+    replay, once a head covers the decision: spec 9.2 lets a replay carry it) is checked at once
+    against the pending receipt kept. The guide says which `log_failure`s are the engine's.
+  - *A wrong entry claims nothing.* A new origin is written only where the step kept something
+    (its state is not the empty one): a step that failed under a wrong entry writes nothing.
+    `keep` and `refuse` need the origin kept (`no_head` otherwise), and the first `decide` for a
+    log the file holds nothing of runs `log_head` first, so a wrong entry's `decide` claims
+    nothing either (its `log_failure` is the head's check). Narrowest reading of "never write
+    for a failed step": a failed step on an origin already kept still writes what the
+    specification keeps (introductions taken stay taken, section 10.3).
+  - *Dropped receipts.* The `decide` whose keep drops one names it (`Answer.log_dropped`), the
+    count is `LogHeads.dropped(entry)`, and the dropped decision is kept as unchecked
+    (`dropped`): its later checks refuse, nothing being left to check them against.
+  - *The engine's log routes* are streamed like the export, each no further than its cap (the
+    head `MAX_HEAD_LINE_BYTES` and 1 KiB of JSON, the keys `MAX_KEYS_BYTES`, a receipt
+    `MAX_RECEIPT_BYTES`, a proof 65 hashes' worth: past it no proof was read, `consistency`), and
+    every such read, the export's too, within the client's `timeout_s` in all (`too_slow`;
+    httpx's timeout bounds each read alone). The waits' walk (`tests/support/waits.py`) reads no
+    stream's body as a wait, so this one is held by a test (a host that sends a byte a second),
+    not by the list; the other streamed reads of the package (`hub/client.py`'s archive,
+    `standards/fhir_client.py`'s `request` and `download`) have their caps and no total bound:
+    the same family, outside the log, left for the waits' walk to take in.
+  - *Two clients on one file.* Each step names the head kept when its proof was fetched
+    (`against`); under the lock, another head kept by then is `Moved`, nothing written, and the
+    step is asked again with a fresh proof (`STEP_TRIES`, 5; then `state`). `log_head` reads the
+    newest head again at each try, so a head read before another client kept a newer one is
+    never said `rolled_back`.
+  - *A fork found by another process* is said on `decide`'s answers too (`log_failure` a
+    `SplitView` with the evidence), and nothing more is kept for that log.
+  - *The off-machine copy* stages the night's folder beside the copy (`rsync --link-dest` over
+    the copy, then what the site adds), checks `heads.jsonl` and `log-keys.json` extend the
+    copy's (the keys' introductions by a few lines of `python3`, which the host has with Mendari)
+    and runs `mendari log verify` on the staged folder, and only then moves it into place: a torn
+    line is never installed, a restore's new log mixes nothing in, a site with no export yet is
+    passed over. After a restore the guide says to set the copy aside and verify the site's
+    `log-before-<time>` once; the script does not copy it (one each, once, is a person's call).
+  - *The jobs.* The loop (`daily`, the container's first process) takes a lock that names
+    another container at once (a recreated container's is gone); a run by hand still waits. A
+    sync comes before every appended line, whether this run wrote a tile or not, and each is the
+    folder's filesystem's (`sync -f`, else `sync`).
+  - *Words.* `mendari log reopen` sets the database only and prints the name to set: the
+    runbook and the guide now say `origin` is either that name not yet set on every instance or
+    the database changed alone, and how to tell.
 - **Not a finding, seen while checking:** `tests/test_client_contract.py::
   test_a_keyed_write_cut_at_its_commit_is_done_once[...decide-db.commit.after]` takes about two
   minutes at times (a key's lease runs out while the client asks again with no pause), on the

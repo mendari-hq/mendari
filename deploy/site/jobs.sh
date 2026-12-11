@@ -65,6 +65,7 @@ LOG_STATUS=$BACKUPS/.log-status
 LAST_RUN=$BACKUPS/.jobs-last-run
 LOG_DIR=$BACKUPS/log
 LOG_LOCK=$BACKUPS/.log-lock
+LOOP=0 # 1 in the jobs loop (daily), the jobs container's first process
 DAY=86400
 # The log is exported this often, and the day's jobs run when a day has passed since the last
 # run: a restart of the machine does not run them again, and never sends an alert twice.
@@ -291,6 +292,12 @@ cut_short() {
     [ "$(bytes "$1")" -lt "$(bytes "$2")" ] && head -c "$(bytes "$1")" "$2" | cmp -s - "$1"
 }
 
+# synced: what was written to the log's folder on the disk: its filesystem's (busybox's sync -f),
+# else every one's.
+synced() {
+    sync -f "$LOG_DIR" 2>/dev/null || sync
+}
+
 # unwritten: a write to the log's folder failed.
 unwritten() {
     problem "log: backups/log could not be written (is the disk full?): nothing more was written;" \
@@ -329,12 +336,15 @@ applied() {
         put "$1/log-keys.json" "$LOG_DIR/log-keys.json" || unwritten || return 1
         wrote=1
     fi
-    [ "$wrote" = 0 ] || sync || unwritten || return 1
+    # Before a line, always: what it covers may be a killed run's, renamed in and never synced.
+    if [ "$wrote" = 1 ] || [ -f "$1/append" ]; then
+        synced || unwritten || return 1
+    fi
     if [ -f "$1/append" ]; then
-        cat "$1/append" >>"$LOG_DIR/heads.jsonl" && sync || unwritten || return 1
+        cat "$1/append" >>"$LOG_DIR/heads.jsonl" && synced || unwritten || return 1
     fi
     if [ -f "$1/checkpoint" ] && ! cmp -s "$1/checkpoint" "$LOG_DIR/checkpoint"; then
-        put "$1/checkpoint" "$LOG_DIR/checkpoint" && sync || unwritten || return 1
+        put "$1/checkpoint" "$LOG_DIR/checkpoint" && synced || unwritten || return 1
     fi
 }
 
@@ -462,13 +472,19 @@ holder() {
     printf '%s %s %s\n' "$(hostname 2>/dev/null || echo -)" "$$" "$(started "$$")"
 }
 
-# holder_gone: whether the lock names a holder on this machine that runs no more (a run killed
-# with its container, whose processes all went with it): its process is not there, or another
-# process has its number, or it is this shell, which holds no lock while it asks for one.
+# holder_gone: whether the lock names a holder that runs no more: on this machine (a run killed
+# with its container, whose processes all went with it), its process is not there, or another
+# process has its number, or it is this shell, which holds no lock while it asks for one; on
+# another, to the jobs loop (LOOP 1), which is the jobs container's first process: only a run in
+# that same container exports besides it, so a lock from another was left by a container
+# `compose up` recreated, now gone.
 holder_gone() {
     [ -f "$LOG_LOCK/holder" ] || return 1
     read -r host pid since <"$LOG_LOCK/holder" || return 1
-    [ "$host" = "$(hostname 2>/dev/null || echo -)" ] || return 1
+    if [ "$host" != "$(hostname 2>/dev/null || echo -)" ]; then
+        [ "$LOOP" = 1 ]
+        return
+    fi
     case $pid in '' | *[!0-9]*) return 1 ;; esac
     [ "$pid" != "$$" ] || return 0
     if [ -d /proc/self ]; then
@@ -604,6 +620,7 @@ database_name() {
 
 case ${1:-daily} in
 daily)
+    LOOP=1
     pause=$(until_next)
     if [ "$pause" -gt 0 ]; then
         say "the daily jobs ran $((DAY - pause)) s ago: the next run is in $pause s"

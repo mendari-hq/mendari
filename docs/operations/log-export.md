@@ -51,16 +51,20 @@ the jobs container: `mendari log export --dir <folder> --db <database>`.
 an episode, and the jobs container unhealthy until an export passes: the engine's newest head is
 not one history with the last head exported. `fork`: another history at a size the folder holds.
 `rolled_back`: the database is behind the folder. `tiles`: a row of the database, or a file of the
-folder, does not hold. `origin`: the database's log has another name than the one the engine is
-configured with (`MENDARI_LOG_ORIGIN`), which only a change of the database alone makes. Follow the
+folder, does not hold. `origin`: the database's log is not the one the engine is configured with
+(`MENDARI_LOG_ORIGIN`): a reopen's new name not yet set on every instance (`mendari log reopen`
+changes the database and prints the name to set, which `mendari-site restore` records in `.env`
+in a step of its own: compare `SELECT value FROM settings WHERE name = 'log.origin'` with the name
+the reopen printed), or else a change of the database alone. Follow the
 [incident runbook](incident-runbook.md): keep the database and the folder as they are. From then
 on the engine signs nothing that does not extend the head the jobs sent (`log.untrusted`),
 restarted or not.
 
 After a restore from a backup the log has a new name (`mendari log reopen`, which
-`mendari-site restore` runs, and which sets `MENDARI_LOG_ORIGIN` to it). The engine, configured
-with that name, says the folder holds another log's export, and the jobs keep it beside, as
-`backups/log-before-<time>`, begin a new one, and say so on their error output. Keep both.
+`mendari-site restore` runs, then records the name it printed as `MENDARI_LOG_ORIGIN`). The
+engine, configured with that name, says the folder holds another log's export, and the jobs keep
+it beside, as `backups/log-before-<time>`, begin a new one, and say so on their error output. Keep
+both.
 
 What a crash, a power cut or a full disk can leave is said as such, never as a refused export:
 `heads.jsonl ends in a torn line` (an append cut in its middle) and `... is cut short` (a file
@@ -110,31 +114,73 @@ administrators cannot change the copy or the script. For the log's folder, each 
 set -eu
 SITE=mendari-host:/srv/mendari/deploy/site/backups/log
 COPY=/srv/mendari-copies/log
-mkdir -p "$COPY" "$COPY.incoming"
-# The files that never change: those not here yet are copied; one already here is left as it
-# is, whatever the site's now holds (rsync skips it, and says nothing).
-rsync -a --ignore-existing --exclude heads.jsonl --exclude checkpoint --exclude log-keys.json \
-    "$SITE/" "$COPY/"
-# heads.jsonl is only appended to: the site's must begin with the copy's, byte for byte.
-rsync -a "$SITE/heads.jsonl" "$SITE/checkpoint" "$SITE/log-keys.json" "$COPY.incoming/"
-if [ -f "$COPY/heads.jsonl" ] &&
-    ! head -c "$(($(wc -c <"$COPY/heads.jsonl")))" "$COPY.incoming/heads.jsonl" |
-    cmp -s - "$COPY/heads.jsonl"; then
-    echo "the site's heads.jsonl does not extend the copy's: the copy is kept as it was." \
-        "Follow the incident runbook (the log)" >&2
+ENTRY=/srv/mendari-copies/entry.json
+NEXT=$COPY.next
+refused() {
+    echo "$*: the copy is kept as it was. Follow the incident runbook (the log)" >&2
+    rm -rf "$NEXT"
     exit 1
+}
+# A night stopped between the two moves at its end left the copy as $COPY.last: put it back.
+if [ ! -d "$COPY" ] && [ -d "$COPY.last" ]; then mv "$COPY.last" "$COPY"; fi
+rm -rf "$NEXT" "$COPY.last"
+mkdir -p "$COPY"
+# The night's folder is made beside the copy, never in it: the copy's files that never change,
+# linked (rsync writes a file anew and renames it in, so a linked file is never changed); then
+# those the site has and the copy has not (one the copy has is left as it is, whatever the
+# site's now holds: rsync skips it, and says nothing); then the three that grow, the site's.
+GROW="--exclude heads.jsonl --exclude checkpoint --exclude log-keys.json"
+rsync -a --link-dest="$COPY" $GROW "$COPY/" "$NEXT/"
+rsync -a --ignore-existing $GROW "$SITE/" "$NEXT/"
+rsync -a --include heads.jsonl --include checkpoint --include log-keys.json --exclude '*' \
+    "$SITE/" "$NEXT/"
+if [ ! -f "$NEXT/heads.jsonl" ]; then
+    [ ! -f "$COPY/heads.jsonl" ] || refused "the site's heads.jsonl is gone"
+    rm -rf "$NEXT"
+    echo "the site has no head exported yet: nothing to copy"
+    exit 0
 fi
-mv "$COPY.incoming/heads.jsonl" "$COPY.incoming/checkpoint" "$COPY.incoming/log-keys.json" \
-    "$COPY/"
-mendari log verify --dir "$COPY" --entry /srv/mendari-copies/entry.json
+# heads.jsonl is only appended to: the site's must begin with the copy's, byte for byte.
+if [ -f "$COPY/heads.jsonl" ] &&
+    ! head -c "$(($(wc -c <"$COPY/heads.jsonl")))" "$NEXT/heads.jsonl" |
+    cmp -s - "$COPY/heads.jsonl"; then
+    refused "the site's heads.jsonl does not extend the copy's"
+fi
+# log-keys.json only grows: the site's must be the copy's with introductions added, if any.
+if [ -f "$COPY/log-keys.json" ] &&
+    ! python3 - "$COPY/log-keys.json" "$NEXT/log-keys.json" <<'EOF'; then
+import json, sys
+kept, now = (json.load(open(path)) for path in sys.argv[1:])
+before, after = kept.pop("introductions", []), now.pop("introductions", [])
+sys.exit(0 if kept == now and after[: len(before)] == before else 1)
+EOF
+    refused "the site's log-keys.json does not extend the copy's"
+fi
+# The night's folder whole (where Mendari is installed): every head, tile, entry and key.
+mendari log verify --dir "$NEXT" --entry "$ENTRY" || refused "the site's folder does not verify"
+mv "$COPY" "$COPY.last"
+mv "$NEXT" "$COPY"
+rm -rf "$COPY.last"
 ```
 
-The first `rsync` copies the files that never change, and skips one already copied: it keeps the
-copy's, silently, so a tile changed on the site never reaches the copy. The check before the
-three files that grow refuses a `heads.jsonl` that is not the copy's with lines added (a rewrite
-on the site), and says so; the copy is not changed. `mendari log verify` (where Mendari is
-installed) then checks the copy whole: it refuses a tile, an entry or a key document that does
-not hold. Run it from the backup host's scheduler, and keep its output.
+Nothing reaches the copy before the night's folder, made beside it, has passed every check: a
+`heads.jsonl` that is the copy's with lines added (else a rewrite on the site), a `log-keys.json`
+that is the copy's with introductions added, and `mendari log verify` over the whole folder (it
+refuses a tile, an entry, a key document or a head line that does not hold: a line torn by a power
+cut on the site among them). A tile already copied is never taken again: a tile changed on the
+site never reaches the copy, and `mendari log verify` then names it in the site's folder, not the
+copy's. A refused night says why on its error output, exits 1 and leaves the copy as it was. Run it
+from the backup host's scheduler, and keep its output.
+
+- **A torn line on the site** (the jobs say `heads.jsonl ends in a torn line`) is refused until the
+  site follows the runbook's repair; the next night after it, the copy goes on.
+- **After a restore** the site's log has a new name, and the copy refuses it (`does not extend the
+  copy's`): the copy is the old log's. Move it aside, as the site did
+  (`mv /srv/mendari-copies/log /srv/mendari-copies/log-before-<time>`), and the next night begins
+  the new log's copy. The site's `backups/log-before-<time>` holds the old log to the restore:
+  copy it once into a folder of its own and run `mendari log verify` on it; its `heads.jsonl`
+  begins with the old copy's.
+- **Before the site's first export** there is nothing to copy, and the script says so.
 
 ## Optionally: the head lines in the host's system log
 
