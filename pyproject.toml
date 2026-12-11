@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.4.2"
+version = "0.5.0"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -124,7 +124,7 @@ markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about half a minute: manifest loading, decisions, policy (uv run pytest -m core -n 2; the list is CORE in tests/conftest.py)",
-    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0 and 0.4.1, from PyPI, against this tree (uv run pytest -m older)",
+    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",

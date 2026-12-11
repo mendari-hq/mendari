@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.5.0
 
 - **The log's format, its verifier and its test vectors** (E5 phase 0, ADR-0039;
   `docs/spec/log.md`, `mendari/log_format.py`): the normative page of `mendari.log/1` (leaves, a
@@ -42,11 +42,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   a leaf), from the checkpoint of the walk an earlier one stored under a MAC of a key derived from
   the log's key (`log_walked`; from leaf 0 where there is none it can take), and builds every later
   batch from what it walked, never from rows it reads back; a newer release's migration fences it
-  (`WriterFenced`). **Nothing runs it yet**: the
-  server's thread, receipts, routes, alerts and commands come in the next part, before any release.
+  (`WriterFenced`). The server's thread, receipts, routes, alerts and commands that run it are
+  below.
 - **The engine's mark rises to `mendari-engine/5`** (new tables `log_leaves`, `log_tiles`,
   `log_heads` and `log_walked`; nothing altered): stop every engine of an earlier release, back up,
-  and run `mendari migrate` (`docs/operations/upgrades.md`). The migration opens the log on the
+  and run `mendari migrate` (`docs/operations/upgrades.md`, "From 0.4.2 to 0.5.0"); 0.4.2 is
+  fenced by the mark (`WriterFenced`). The migration opens the log on the
   chain as it is and **fixes the log's name for its life**: `MENDARI_LOG_ORIGIN`, else
   `<host>/mendari/log/<8 random hex digits>` of `MENDARI_PUBLIC_URL`, so that two databases whose
   logs were opened apart never share a name by default (a copy restored from a backup taken after
@@ -72,7 +73,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   the System view checks it ("Signed log").
 - **`mendari log rotate-key`** introduces `MENDARI_LOG_NEXT_KEY`, signed by both keys, at the next
   batch, and **`mendari log reopen --new-log`** opens a new log of a new name on a database restored
-  from a backup (chaining `log.reopened`, a new kind of the unreleased `mendari-engine/5`);
+  from a backup (chaining `log.reopened`, a new kind of `mendari-engine/5`);
   `mendari-site restore` runs it. The one-machine install generates `MENDARI_LOG_KEY` and
   `MENDARI_LOG_ORIGIN`, also for a site installed before them (`mendari-site upgrade` adds both
   before the new version migrates). Where that upgrade's migration opens the log, the name is

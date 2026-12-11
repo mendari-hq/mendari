@@ -2,9 +2,9 @@
 
 Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). Two verifiers, in Python
 (`mendari/log_format.py`) and in TypeScript (`verifiers/log/`), and the test vectors (§13) are
-built, and the engine's log (`mendari-engine/5`) is built but not yet released: no release holds the
-format. This page is normative: a second
-implementer builds from it alone. Where it and the record disagree, this page is the one to fix.
+built, and the engine's log (`mendari-engine/5`) is built and released in 0.5.0. This page is
+normative: a second implementer builds from it alone. Where it and the record disagree, this page
+is the one to fix.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in the
 [agent manifest spec](agent-manifest.md).

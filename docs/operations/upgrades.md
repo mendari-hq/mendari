@@ -105,8 +105,8 @@ The order, wherever Mendari runs:
 
    **An organization's id the log cannot hold stops the migration.** A leaf of the log holds an
    organization's id of 255 bytes of UTF-8 at most, with no U+0000. Claims mode took any id from
-   the identity provider before this release. The events already chained never become leaves, but
-   every event this release would chain about such an organization (a review's resolution, a
+   the identity provider before 0.5.0. The events already chained never become leaves, but
+   every event 0.5.0 would chain about such an organization (a review's resolution, a
    retention purge, a key's revocation) would be refused, so if the chain names one, the
    migration changes nothing and says how many events there are and how long the first id is
    (never the id itself): `This database's audit chain holds 3 events whose organization's id no
@@ -114,7 +114,7 @@ The order, wherever Mendari runs:
    surrogate (the first is 300 bytes) ...`. In practice none does: ids come from an identity
    provider, which names organizations in a few dozen printable characters. If it happens, keep
    running the release you have, and open an issue with the message: the chain cannot be
-   rewritten. This release also refuses such a claim at sign-in (`organization_unfit`), so that
+   rewritten. 0.5.0 also refuses such a claim at sign-in (`organization_unfit`), so that
    organization's people could not sign in to it anyway.
 4. **Start the new release.**
 
@@ -166,6 +166,41 @@ gave up waiting for the chain's table (above) fails that request, and the next s
 again. Across a mark, promote the new release whole: a Rolling Release or a staged promotion
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
+
+### From 0.4.2 to 0.5.0
+
+0.5.0 raises the engine's mark from `mendari-engine/4` to `mendari-engine/5` (the tables of the
+signed log, [ADR-0039](../decisions/ADR-0039-the-log.md)); the registry's stays
+`mendari-registry/3`. It is an upgrade across a mark: no 0.4.x engine serves beside 0.5.0, and
+going back is a restore of the backup made before it.
+
+1. **Decide whether the log is signed, and set its settings first.** To sign it, set
+   `MENDARI_LOG_KEY` (32 random bytes in base64, `openssl rand -base64 32`) and
+   `MENDARI_LOG_ORIGIN` (the log's name, one no earlier log of the deployment had, such as
+   `decide.example.org/mendari/log`) together, on every instance of 0.5.0 and for the process
+   that migrates, before step 4: 0.5.0 with the key and without the name refuses to start, and
+   the migration names the log from `MENDARI_LOG_ORIGIN` for its life. Not signing it yet, set
+   neither: the migration still opens the log and draws its name (`<host>/mendari/log/<8 hex
+   digits>` of `MENDARI_PUBLIC_URL`), and no head is signed until a key is set, with
+   `MENDARI_LOG_ORIGIN` set then to the name the database holds (`SELECT value FROM settings
+   WHERE name = 'log.origin'`).
+2. **Stop every 0.4.2 engine**, its scheduled jobs too. Once the database is migrated, 0.4.2
+   is fenced: a running engine has every chained write refused (`WriterFenced`, readiness
+   `fenced`), and one started again refuses the database (`This database was made by a newer
+   Mendari`).
+3. **Back the database up.**
+4. **Migrate it with 0.5.0**, with the server's settings (above):
+   `mendari migrate --db "$DATABASE_URL" --check`, then `mendari migrate --db "$DATABASE_URL"`,
+   which says `mendari-engine: migrated from /4 to /5`. It alters no table, adds the log's,
+   writes the log's name and reads every event of the chain once; a chain that names an
+   organization's id the log cannot hold stops it (above).
+5. **Start 0.5.0.**
+
+`./mendari-site upgrade` does all of this on the one-machine install: it adds
+`MENDARI_LOG_KEY` to `.env` where it lacks one, and draws `MENDARI_LOG_ORIGIN` anew before the
+migration that opens the log. On the hosted deployment, set both for Production and Preview
+before the release is deployed (`MENDARI_MIGRATE=on` migrates at its start), and promote it
+whole.
 
 ### Across the release that adds the row locks (0.4.0), and the two after it
 

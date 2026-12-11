@@ -13,7 +13,7 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.4.2"
+__version__ = "0.5.0"
 
 # Each public name, and the module it is read from on first use (PEP 562): importing the package,
 # or any module of it (`mendari.cli`, `mendari.core.db`), loads none of them until one is asked

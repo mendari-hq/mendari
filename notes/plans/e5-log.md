@@ -51,8 +51,8 @@ of their fixes; accepted by the owner on 2026-12-09.
   fuzzer, derandomized, its found inputs kept as a corpus (`tests/test_fuzz_log_parsers.py`).
 - **Vocabulary and tree.** `tests/test_vocabulary.py` and `tests/test_public_tree.py` pass;
   `verifiers/` is added to the public tree's list.
-- **Older releases.** `tests/support/older.py`'s `RELEASES` holds 0.4.0 and 0.4.1, and gains 0.4.2
-  with the next release, so `-m older` runs each against `mendari-engine/5`.
+- **Older releases.** `tests/support/older.py`'s `RELEASES` holds 0.4.0 and 0.4.1, and gained 0.4.2
+  with 0.5.0's version bump, so `-m older` runs each against `mendari-engine/5`.
 
 ## Order
 
@@ -346,7 +346,8 @@ narrowest reading, here so a review can overturn it:
   `tests/test_terminology.py` fails until the release's version bump records its new content
   (`02a534ca518b8741`) under 0.5.0 in `PINNED`: the version is the release's, not this phase's.
   The pin of `mendari-engine/5` gained `log.reopened`'s keys by hand, as a whole run writes them,
-  since no whole run passes before that bump.
+  since no whole run passes before that bump. Recorded at 0.5.0's bump: `02a534ca518b8741` is
+  that content at 0.4.2's version; at 0.5.0's, `da40b1c3d657ea7f`.
 - `decide.prefer_wait`'s round trips are not recorded: the tests that drive a wait run with a
   thread whose batches race the counter (every thread is counted).
 

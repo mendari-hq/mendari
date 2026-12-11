@@ -4,7 +4,7 @@ bridge, the chain's head as the migration reads it in the transaction that raise
 
 A store this tree made, with its events, is taken back to an older mark (`downgrade`) and migrated;
 the bridge names the chain's last event; nothing chained before it changes; the chain verifies, and
-a log signed from there is held by the specification's verifier. That 0.4.0 and 0.4.1, and every
+a log signed from there is held by the specification's verifier. That 0.4.0 to 0.4.2, and every
 release before them, are refused once it has run is `tests/test_older_releases.py`'s (`-m older`).
 
 Every message is synthetic."""

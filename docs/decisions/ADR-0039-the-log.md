@@ -5,8 +5,8 @@ Accepted, 2026-12-09, by the owner. Proposed on 2026-12-08, revised the same day
 independent design reviews (one of cryptographic and protocol soundness, one of cost, yield and
 fit), and again after a focused re-check of those fixes. The format, its two verifiers and its
 vectors are built (point 9; spec §13), and the engine's log (`mendari-engine/5`: its tables, tiles,
-heads and integrator, and `audit verify`'s checks) is built in wave E5's phase 2a, not yet released;
-what building them settled is written into the points it changes (introductions, on 2026-12-10:
+heads and integrator, and `audit verify`'s checks) is built in wave E5's phase 2a and released in
+0.5.0; what building them settled is written into the points it changes (introductions, on 2026-12-10:
 point 4; the organization's size, point 1; the integrator's memory, its fence and its losers'
 reads, point 4, after phase 2a's two reviews; on 2026-12-10, in phase 2b, how the integrator runs,
 alerts and is rotated, point 4, and a new log on a restored database, point 12). Drafted for wave E5 of
@@ -960,7 +960,7 @@ See the section of that name below.
   registry's).
 - **Older engines** are fenced by the mark (`WriterFenced`), as for every raise. The
   fence is tested against each release the suite runs (`tests/support/older.py`, `RELEASES`),
-  0.4.0 and 0.4.1 among them, and 0.4.2 once it joins them with the next release. Going back past the raise is a restore of the backup the upgrade made, as
+  0.4.0, 0.4.1 and 0.4.2 among them (0.4.2 joined them with 0.5.0). Going back past the raise is a restore of the backup the upgrade made, as
   for every raise.
 - **Older verifiers.** A 0.4.x release refuses to open a `/5` database (a mark naming a newer
   schema, `core/db.py`), so its `audit verify` never reads one. What stays checkable with a
