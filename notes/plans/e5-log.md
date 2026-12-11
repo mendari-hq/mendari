@@ -263,6 +263,54 @@ own ML-DSA-65 takes its place once Node calls it stable.
   invariant "every committed event becomes exactly one leaf, in `seq` order" checked on every
   seed; seeds recorded again where the draw order moves (ADR-0031).
 
+**What a caller gets, as built (2b-1).** Where the plan or the specification left a choice, the
+narrowest reading, here so a review can overturn it:
+
+- Every `decision.created` holds `answer_sha256`, not only the three routes' (one payload shape
+  for the mark's pin and `_chainable`). A decision whose answer has no view (`POST /fhir/$decide`,
+  CDS Hooks, the command line, an evaluation) commits to `{"decision": D, "outputs": {}}` under a
+  salt drawn with it and served to nobody: no one can check it, and nothing is learned from it.
+- The view is made by `log_format.answer_view` itself, from the JSON text the route writes
+  (`json.dumps` as FastAPI's `JSONResponse` calls it), so the engine and a caller run one rule;
+  the route draws the salt (or reads `Mendari-Answer-Salt`) before anything else runs, and
+  `Decision.decide`'s `answering` carries it to every try and rebuild.
+- `_recorded_already` answers the committed event's hash where the record's digest matches the
+  try's, its one read joining the event; the commitment matches too, the salt being drawn once
+  per decision before its first try (`Decision._record`), so no payload is compared. A caller of
+  `AuditStore.record` itself that gives no `answer` gets a salt drawn per call, served to nobody.
+- `Prefer: wait=<n>`: an integer 1 to 5 (one digit) in one preference of the header
+  (comma-separated, its parameters after `;` ignored); any other value is no wait at all, not a
+  clamp (RFC 7240 lets a server ignore a preference). The request waits on `app.state.log_signal`
+  (`core/log/receipts.py` `Signal`), which the integrator's thread notifies after a turn that
+  signed (**the seam phase 2b-2's thread calls**: `Signal.notify`), reads the receipt again each
+  time, and once at the end; it integrates nothing. Until that thread exists a wait runs out and
+  the receipt is pending. The request keeps its model slot while it waits (ADR-0029, point 6):
+  the slots bound the threads that decide, and a wait is one of them; `decide.prefer_wait`'s round
+  trips are recorded with that thread (2b-2), whose batches decide how many reads a wait makes.
+- A full receipt is checked (its inclusion in the head it names) before it is served; a tile that
+  does not hold is `503` on a log route and a pending receipt in an answer (an answer is never
+  held back). `event` is left out of a receipt that would pass 32 KiB with it (in an answer, with
+  its salt).
+- An event chained before the log was opened (at or before the bridge's `seq`) is never a leaf
+  and has no receipt: `GET` is `404`, and a replay of such a decision carries none. The bridge's
+  own row, whose `seq` is that last event's, is never read as the event's leaf.
+- The routes: `/api/log/head` is `{"origin", "note"}`; `/api/log/keys` the keys document as
+  bytes; `/api/log/proof/consistency?from=&to=` `{"proof": [...]}`, `404` unless
+  `0 < from <= to <=` the newest head's size; `/api/log/stream` `{"org", "head", "leaves":
+  [{"index", "leaf", "payload", "proof"}]}`, `?from=` (an index) and `?limit=` (256, at most
+  1,024), its proofs in the newest head, a caller bound to an organization always its own
+  (`?org=` is open mode's, as every scoped route ignores another organization's name); the tiles
+  under `/api/log/tile/` in section 8.1's names, cut to the newest head and only at the width it
+  calls for. The whole tree's entry bundles (`tile/entries/...`) hold every organization's, so
+  they are served only to a caller bound to none (open mode); a caller's own entries are
+  `tile/org/<N>[.p/<W>]`, section 8.2's organization bundle without the opaque bundle id (which
+  belongs to the hosted store, phase 6: the route already knows the caller's organization).
+- A replay (`decision_replay`) carries the original decision's receipt without `answer`: pending,
+  named from the replay's own read of the decision's events (each joined to its leaf, so the
+  replay costs no round trip more), or, once the log holds the leaf, as `GET` gives it.
+- `log.receipt` (a reader's full receipt) is recorded in the round trips' baseline: 6, one read
+  session, nothing under the lock.
+
 **Acceptance:** the whole suite on SQLite and Postgres, the browser suite, `-m older`; the pin
 written; the lock ratchet and the decision round trips unchanged; the round trips' new
 scenarios recorded.

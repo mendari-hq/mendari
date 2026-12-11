@@ -31,8 +31,8 @@ class Site:
     def __init__(self, client: TestClient, target: str, keys: dict[str, dict[str, str]]):
         self.client, self.target, self.keys = client, target, keys
 
-    def get(self, path: str, org: str, **params: Any) -> Any:
-        return self.client.get(path, params=params, headers=self.keys[org])
+    def get(self, path: str, who: str, **params: Any) -> Any:
+        return self.client.get(path, params=params, headers=self.keys[who])
 
 
 @pytest.fixture
@@ -87,8 +87,9 @@ def test_an_organization_s_stream_is_its_own_leaves_and_payloads_complete(site: 
         assert len(leaves) >= 2 * 3  # two decisions, each with its actions
         other = ORGS[1 - ORGS.index(org)]
         assert other not in json.dumps(document)
-        # Another organization's stream is not served to it, by any name.
-        assert site.get("/api/log/stream", org, org=other).status_code == 404
+        # Another organization's stream is not served to it, by any name: its own is.
+        named = site.get("/api/log/stream", org, org=other)
+        assert named.status_code == 200 and named.json()["org"] == org
         # Paged: from a leaf on, as many as asked, and the rest after.
         first = document["leaves"][0]["index"]
         later = site.get("/api/log/stream", org, **{"from": first + 1, "limit": 2}).json()

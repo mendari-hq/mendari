@@ -45,7 +45,7 @@ import uvicorn
 import yaml
 from fastapi.testclient import TestClient
 
-from mendari import AuditStore
+from mendari import AuditStore, log_format
 from mendari.core import audit as audit_module
 from mendari.core import tenancy
 from mendari.core.agent import Agent, load_agent
@@ -56,6 +56,7 @@ from mendari.core.audit import (
     PERSON_KINDS,
 )
 from mendari.core.audit import _health as audit_health
+from mendari.core.log.integrator import Integrator
 from mendari.core.registry import resolve_agent
 from mendari.hub import archive
 from mendari.hub.client import RegistryClient
@@ -119,6 +120,7 @@ LISTED = "listed/portal-agent"
 # (ADR-0027): a text of that organization's, which the other never reads.
 WRITER = "mendari-test/written-mini"
 ORGS = ("clinic-zqalpha", "clinic-zqbravo")
+LOG_KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the test's own
 PEOPLE = ("admin", "reviewer", "governance", "viewer")
 ASKED = ("admin", "reviewer")  # the roles that may decide or review: asked to acknowledge
 Route = tuple[str, str]
@@ -1196,6 +1198,14 @@ def refusals(world: World, x: Org, o: Org) -> None:
             refused(
                 who, ("GET", "/api/audit/{decision_id}"), f"/api/audit/{decision}", decision, 404
             )
+            # Its receipt (ADR-0039) is whoever may read its audit record's: none here.
+            refused(
+                who,
+                ("GET", "/api/log/receipts/{decision_id}"),
+                f"/api/log/receipts/{decision}",
+                decision,
+                404,
+            )
             refused(
                 who,
                 ("GET", "/api/workflow-runs/{decision_id}"),
@@ -1748,12 +1758,46 @@ def steady(text: str) -> str:
     return re.sub(r'"resourceType":"Bundle","id":"[^"]*"', '"resourceType":"Bundle"', text)
 
 
+def logged(world: World, x: Org) -> None:
+    """The log's routes (ADR-0039), each organization's once the log is integrated and signed
+    over what both did: its receipts and its own stream, and the head, the keys, a proof and a
+    tile (hashes), which hold no organization's rows."""
+    integrator = Integrator(world.store, LOG_KEY)
+    while integrator.turn().more:
+        pass
+    viewer = x.people["viewer"]
+    for who in (viewer, x.keys["viewer"]):
+        for decision in x.ids["decision"]:
+            route = ("GET", "/api/log/receipts/{decision_id}")
+            world.call(x, who, route, f"/api/log/receipts/{decision}", expect=(200, 202))
+        world.call(x, who, ("GET", "/api/log/stream"), "/api/log/stream", expect=200)
+    head = world.call(x, viewer, ("GET", "/api/log/head"), "/api/log/head", expect=200)
+    size = log_format.read_head(log_format.read_note(head.json()["note"]).text, "engine").size
+    world.call(x, viewer, ("GET", "/api/log/keys"), "/api/log/keys", expect=200)
+    world.call(
+        x,
+        viewer,
+        ("GET", "/api/log/proof/consistency"),
+        "/api/log/proof/consistency",
+        expect=200,
+        params={"from": 1, "to": size},
+    )
+    width = size % log_format.TILE_WIDTH or log_format.TILE_WIDTH
+    tile = log_format.tile_path(0, (size - 1) // log_format.TILE_WIDTH, width)
+    route = ("GET", "/api/log/tile/{path:path}")
+    world.call(x, viewer, route, f"/api/log/{tile}", expect=200)
+    # The whole tree's entries hold both organizations': never served to one.
+    entries = log_format.entries_path((size - 1) // log_format.TILE_WIDTH, width)
+    world.call(x, viewer, route, f"/api/log/{entries}", expect=404)
+
+
 def served(world: World, x: Org) -> None:
     """Phase 2: `x`'s principals call with its own ids; reads first, then what changes things,
     on spare ids last."""
     admin, reviewer, viewer = x.people["admin"], x.people["reviewer"], x.people["viewer"]
     service, governance = x.keys["service"], x.people["governance"]
     reads(world, x)
+    logged(world, x)
     for decision in x.ids["decision"]:
         # Each principal phase 1 refuses is served its own, so no refusal there is one for all.
         for who in (reviewer, admin, viewer, x.keys["viewer"]):

@@ -126,14 +126,14 @@ def test_every_claim_holds_after_each_case(client: TestClient, db_target: str, c
     newest = heads(db_target)[-1]
     # C1, C3, C4: each decision's leaf is in the newest head, its payload is the one chained, and
     # the caller's answer, with its salt, the one committed to.
-    for decision_id, body, salt, document in held.answers:
+    for decision_id, served, salt, document in held.answers:
         full = client.get(f"/api/log/receipts/{decision_id}")
         assert full.status_code == 200, full.text
         proved = log_format.verify_receipt(
             full.content,
             entry,
             pending=receipt_bytes(document["receipt"]),
-            answer=log_format.Answer(DECIDE, body, salt),
+            answer=log_format.Answer(DECIDE, served, salt),
         )
         assert proved.head.size == newest.size and proved.payload is not None
     # C2: the head the organization saw before the case and the newest are one history.

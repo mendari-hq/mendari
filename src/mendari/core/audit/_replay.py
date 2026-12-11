@@ -23,8 +23,10 @@ from mendari.core.audit._base import _record
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import TEXT_HELD
 from mendari.core.db import Read, Write
-from mendari.core.idempotency import Claim, IdempotencyKeys, Replay, Why, claimed
+from mendari.core.idempotency import Claim, Created, IdempotencyKeys, Replay, Why, claimed
+from mendari.core.log.tiles import before_log
 from mendari.core.spec import Effect
+from mendari.log_format import DECISION_CREATED
 
 
 class _Replays(_Notes):
@@ -72,8 +74,12 @@ class _Replays(_Notes):
             events = [
                 {**event, "payload": json.loads(event["payload"])}
                 for event in db.all(
-                    "SELECT seq, event, payload FROM audit_events WHERE decision_id = ? "
-                    "ORDER BY seq",
+                    # Each with its leaf in the log, where it has one (ADR-0039): the replay's
+                    # receipt, pending or full, from this read (`created`).
+                    "SELECT e.seq, e.event, e.payload, e.hash, l.leaf, "
+                    "(SELECT b.seq FROM log_leaves b WHERE b.leaf = 0) AS opened "
+                    "FROM audit_events e LEFT JOIN log_leaves l ON l.seq = e.seq AND l.leaf > 0 "
+                    "WHERE e.decision_id = ? ORDER BY e.seq",
                     (decision_id,),
                 )
             ]
@@ -99,6 +105,12 @@ class _Replays(_Notes):
             )
         record: dict[str, Any] = _record(row["record"])
         replay = Replay(body={})
+        created = next((e for e in events if e["event"] == DECISION_CREATED), None)
+        # Not one chained before the log was opened: that has no receipt (`before_log`).
+        if created is not None and not before_log(
+            created["seq"], created["leaf"], created["opened"]
+        ):
+            replay.created = Created(str(created["hash"]), created["leaf"] is not None)
         if any(event["event"] == "input.erased" for event in events):
             replay.gone = True
             return replay

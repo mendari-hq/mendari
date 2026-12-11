@@ -48,6 +48,7 @@ from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
 from mendari.core.db import CLIENT_MARGIN_S, READ_BACK_S, WAIT_ROOM_S, time_left
 from mendari.core.decision import RECORD_FIRST_S, CallBudget, Decision, QuotaReached
+from mendari.core.log.receipts import Receipts, Signal
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.releases import Releases
@@ -96,6 +97,7 @@ from mendari.server.idempotency import (
     look_up_first,
 )
 from mendari.server.limits import DailyCap, Limiter, client_ip, limit_settings
+from mendari.server.log_routes import LogAnswers, add_log_routes
 from mendari.server.origin import OriginCheck, trusted_origins
 from mendari.server.pages import (
     DASHBOARD_DIR,
@@ -530,6 +532,12 @@ def create_app(
         **FASTAPI_ARGUMENTS,
     )
     app.state.provider_settings_not_taken = not_taken  # `mendari serve --provider`
+    # The log as callers read it (ADR-0039, `server/log_routes.py`), and the signal its
+    # integrator's thread tells when a turn signed a head (phase 2b-2's seam): an answer that
+    # waits for its receipt (`Prefer: wait`) waits for that, and integrates nothing itself.
+    receipts = Receipts(store)
+    app.state.log_signal = Signal()
+    log_answers = LogAnswers(receipts, app.state.log_signal)
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
@@ -628,7 +636,9 @@ def create_app(
         decision_for=decision_for,
         store=store,
         releases=releases,
+        log=log_answers,
     )
+    add_log_routes(app, receipts)
     add_action_routes(app, store, decision_for=decision_for, releases=releases)
     add_agent_report_routes(
         app,
@@ -820,7 +830,9 @@ def create_app(
         keys=keys,
         secret=key_secret,
         replays={
-            "decision": decision_replay(store, NOTICE, tokens=releases is not None),
+            "decision": decision_replay(
+                store, NOTICE, tokens=releases is not None, receipts=receipts
+            ),
             "action": action_replay(store, NOTICE, tokens=releases is not None),
             "hold": hold_replay(store, lifted=False),
             "lift": hold_replay(store, lifted=True),
@@ -1007,6 +1019,7 @@ def create_app(
         lifetime=session_lifetime,
         site_codes=site_maps,
         declarations=declarations,
+        log=log_answers,
     )
 
     # The System routes (`server/system_routes.py`): the deployment's readiness as checks, and

@@ -68,6 +68,9 @@ FUZZED: dict[str, str] = {
     "server/limits.py": SERVER_HUB,
     "server/security_log.py": SERVER_HUB,
     "server/audit_routes.py": SERVER_HUB,
+    # `Prefer: wait`, `Mendari-Answer-Salt` and a tile's name in a log route's path (ADR-0039).
+    "server/log_routes.py": SERVER_HUB,
+    "core/log/receipts.py": SERVER_HUB,
     "server/sessions.py": SERVER_HUB,
     "server/cors.py": SERVER_HUB,
     "server/recalls.py": SERVER_HUB,

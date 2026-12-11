@@ -46,9 +46,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari import Decision, alerts
+from mendari import Decision, alerts, log_format
 from mendari.core import checkpoint
 from mendari.core.agent import Agent, load_agent
+from mendari.core.audit import AuditStore
+from mendari.core.log.integrator import Integrator
 from mendari.core.registry import SearchPath
 from mendari.core.written import WrittenStore
 from mendari.evals import resolve_dataset, written
@@ -347,6 +349,24 @@ class World:
         made = self.decide(WRITER, LETTER, **({"shadow": "true"} if kind == "shadow" else {}))
         assert made["outcome"] == "HUMAN_REVIEW", made["outcome"]
         return made
+
+    def logged(self) -> tuple[str, int]:
+        """A decision, and the log integrated over it and signed (ADR-0039) by a turn of the
+        integrator, as the server's thread runs it: the decision's id, and the head's size."""
+
+        def made() -> tuple[str, int]:
+            decided = str(self.decision("automated")["id"])
+            opened = encrypted_store(self.db) if self.signed_in else AuditStore(self.db)
+            with opened as store:
+                integrator = Integrator(store, LOG_KEY)
+                while integrator.turn().more:
+                    pass
+            head = self.ask("viewer", "GET", "/api/log/head")
+            size = log_format.read_head(log_format.read_note(head["note"]).text, "engine").size
+            return decided, size
+
+        found: tuple[str, int] = self.once("logged", made)
+        return found
 
     def record(self, decision: dict[str, Any]) -> dict[str, Any]:
         found: dict[str, Any] = self.ask("reviewer", "GET", f"/api/audit/{decision['id']}")
@@ -711,6 +731,32 @@ def named(names: tuple[str, str]) -> dict[str, str]:
 @recipe("GET /api/audit/{decision_id}", "GET /api/audit/{decision_id}/fhir")
 def _record(world: World) -> dict[str, Any]:
     return {"path": {"decision_id": world.decision("pending")["id"]}}
+
+
+# -- the log (ADR-0039) ----------------------------------------------------------------------------
+
+LOG_KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the contract's own
+
+
+@recipe("GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
+def _logged(world: World) -> dict[str, Any]:
+    world.logged()
+    return {}
+
+
+@recipe("GET /api/log/receipts/{decision_id}")
+def _log_receipt(world: World) -> dict[str, Any]:
+    return {"path": {"decision_id": world.logged()[0]}}
+
+
+@recipe("GET /api/log/proof/consistency")
+def _consistency(world: World) -> dict[str, Any]:
+    return {"query": {"from": 1, "to": world.logged()[1]}}
+
+
+@recipe("GET /api/log/tile/{path}")
+def _tile(world: World) -> dict[str, Any]:
+    return {"path": {"path": f"0/000.p/{world.logged()[1]}"}}
 
 
 @recipe("GET /api/workflow-runs/{decision_id}")

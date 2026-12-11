@@ -30,6 +30,8 @@ its figures are the decision's other sessions and the usage's.
 
 `log.integrate` is no request: one turn of the log's integrator (ADR-0039) over a decision's
 events, as every turn with something to do is.
+`log.receipt` is a reader's request for a decision's full receipt, once a turn signed a head
+over it.
 
 A figure that rose fails with its name: a round trip was added. A figure that fell fails too,
 and says what to write in the baseline, so that a gain is kept. A later change that means to
@@ -416,7 +418,8 @@ SCENARIOS = [
 ]
 
 INTEGRATE = "log.integrate"
-NAMES = [*(scenario.name for scenario in SCENARIOS), INTEGRATE]
+LOG_RECEIPT = "log.receipt"
+NAMES = [*(scenario.name for scenario in SCENARIOS), INTEGRATE, LOG_RECEIPT]
 
 # Linked decisions compared with the unlinked decision of the same shape (ADR-0030).
 COMPARED = {
@@ -801,6 +804,30 @@ def test_a_turn_of_the_integrator_costs_what_the_baseline_says(
             assert integrator.turn() == Turn()
     assert idle.round_trips <= min(measured.round_trips for measured in taken)
     hold_to_the_baseline(INTEGRATE, taken, request)
+
+
+def test_a_readers_receipt_costs_what_the_baseline_says(
+    target: str,
+    trips: RoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A decision's full receipt as a reader fetches it (`GET /api/log/receipts/{decision_id}`,
+    ADR-0039): one read session: the decision's event with its leaf, the
+    newest head and the tiles on the proof's way; nothing under the chain's lock."""
+    taken = []
+    with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
+        decided = [server.decide(example(ROUTINE))["id"] for _ in range(WARM + TAKEN)]
+        integrator = Integrator(store, bytes(range(32)))
+        while integrator.turn().more:
+            pass
+        for n, decision_id in enumerate(decided):
+            with trips.measure() as measured:
+                answer = server.client.get(f"/api/log/receipts/{decision_id}")
+            assert answer.status_code == 200 and "status" not in answer.json(), answer.text
+            if n >= WARM:
+                taken.append(measured)
+    hold_to_the_baseline(LOG_RECEIPT, taken, request)
 
 
 def hold_to_the_baseline(name: str, taken: list[Measured], request: pytest.FixtureRequest) -> None:

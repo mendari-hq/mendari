@@ -11,7 +11,9 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from mendari import log_format
 from mendari.core import actions, clock, idempotency, tenancy
+from mendari.core import ids as engine_ids
 from mendari.core.audit._base import _canonical, _now, _record, _scope, _sha_of_canonical
 from mendari.core.audit._chain import _chainable, _hashed, _held
 from mendari.core.audit._replay import _Replays
@@ -28,6 +30,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.audit._usage import usage_rows
 from mendari.core.audit._write import (
+    Answering,
     Prepared,
     Stops,
     StopsMoved,
@@ -96,12 +99,17 @@ class _Decisions(_Replays):
         *,
         store_input: Literal["full", "hash"] = "full",
         stops: Stops | None = None,
-    ) -> None:
-        """Keep a decision and chain its digest. The input, and each answer's evidence (which can
-        quote it: a lab value and its date), stay in the record only under PHI mode `off` with an
-        agent that keeps inputs; under `encrypt` with such an agent both are sealed apart
-        (`decision_inputs`), so retention can delete them; otherwise neither is kept. The
-        caller's own answer (`/decide`) is unchanged. With sign-in on (and, in open mode, for a
+        answer: Answering | None = None,
+    ) -> str:
+        """Keep a decision and chain its digest, and return the hash its `decision.created` was
+        chained with: the event that committed, where this try met an earlier try's commit (read
+        back with it, `_recorded_already`), never this try's own.
+
+        The input, and each answer's evidence (which can quote it: a lab value and its date),
+        stay in the record only under PHI mode `off` with an agent that keeps inputs; under
+        `encrypt` with such an agent both are sealed apart (`decision_inputs`), so retention can
+        delete them; otherwise neither is kept. The caller's own answer (`/decide`) is
+        unchanged. With sign-in on (and, in open mode, for a
         CDS client's verified token), the chained event also names who asked (`requested_by`,
         the principal's chain name, `tenancy.requester`). The actions the agent proposed are
         chained after it, one `action.proposed` each, their arguments kept as the input is: as
@@ -124,8 +132,15 @@ class _Decisions(_Replays):
         reads again under the lock, each where it can change what is written (`Stops`): one
         found moved writes nothing and raises `StopsMoved`, for the decision to be rebuilt
         under it, unless this try meets its own earlier commit first (a cut `COMMIT` that
-        committed): then it is answered as recorded, as it was decided before the stop."""
-        prepared = self._prepared(result, inputs, store_input=store_input)
+        committed): then it is answered as recorded, as it was decided before the stop.
+
+        `answer` (ADR-0039, point 5) is what the answer is committed to: its salt and whether it
+        carries outputs. The `decision.created` payload holds `answer_sha256`, made from the
+        result's view (`answer_commitment`) before the lock. None: a salt is drawn here, served
+        to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3)."""
+        if answer is None:
+            answer = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
+        prepared = self._prepared(result, inputs, store_input=store_input, answer=answer)
         epoch = self._unremembered_epoch()
         marking = self._marking(epoch)
         reads = self._opening_read([prepared], epoch, stops)
@@ -133,17 +148,23 @@ class _Decisions(_Replays):
             with self._db.session(exclusive=True, reads=reads) as db:
                 written = self._write(db, [prepared], epoch=epoch, marking=marking, stops=stops)
         except StopsMoved:
-            if not self._recorded_already(prepared):
+            committed = self._recorded_already(prepared)
+            if not committed:
                 raise
             wrote()  # its own earlier commit, found first: it was recorded before the stop
-            return
+            return committed
         except Exception as error:
-            if not (unique_violation(error, "decisions") and self._recorded_already(prepared)):
+            if not unique_violation(error, "decisions"):
+                raise
+            committed = self._recorded_already(prepared)
+            if not committed:
                 raise
             wrote()  # an earlier try's commit, found: the request kept it
-            return
+            return committed
         if written.epoch is not None:  # committed: this process need not look again
             self._hash_epoch = written.epoch
+        assert written.created is not None  # a decision's write chains its `decision.created`
+        return written.created
 
     def _prepared(
         self,
@@ -151,6 +172,7 @@ class _Decisions(_Replays):
         inputs: Mapping[str, Any],
         *,
         store_input: Literal["full", "hash"],
+        answer: Answering,
     ) -> Prepared:
         """What a decision's record writes that does not depend on the chain's head, made
         before its lock, in the caller's thread and context (ADR-0033): its row, its record's
@@ -203,7 +225,10 @@ class _Decisions(_Replays):
             result.agent_digest,
             held_from,
         )
-        created: dict[str, Any] = {"record_sha256": digest}
+        created: dict[str, Any] = {
+            "record_sha256": digest,
+            "answer_sha256": answer_commitment(result, answer),
+        }
         requester = tenancy.requester()
         # Who asked: with sign-in on, and in open mode for a CDS client's verified token
         # (`cds <id>`, LP-23b); never anyone else in open mode.
@@ -357,24 +382,37 @@ class _Decisions(_Replays):
                 raise idempotency.ClaimFenced("this request's key was taken over")
             claim.committed = True
         keep_head(db, "audit_events", chained[-1][5], created_at)
-        return Written(inserts=written, epoch=epoch)
+        created = next(
+            (row[5] for row in chained if row[0] == prepared[0].id and row[1] == CREATED), None
+        )
+        return Written(inserts=written, epoch=epoch, created=created)
 
-    def _recorded_already(self, prepared: Prepared) -> bool:
-        """Whether the decision `prepared` is for is recorded, with the same record: a try that
-        met it (a unique key's refusal) was answered by an earlier try's commit. Read back as
-        work that was kept is (`read_back`); a store that cannot answer within that leaves it
-        not to be told, so the refusal stands (never `StoreBusy`, which a decision's record
-        takes for nothing kept: `core/decision.py`, `DecisionUnrecorded`)."""
+    def _recorded_already(self, prepared: Prepared) -> str | None:
+        """The hash of the committed `decision.created` of the decision `prepared` is for, where
+        it is recorded with the same record: a try that met it (a unique key's refusal) was
+        answered by an earlier try's commit, whose event names the decision, never this try's
+        (ADR-0039, point 5; its answer's commitment is the same, the decision's salt being drawn
+        once for every try, `Decision._record`). None: not so. Read back, the record with its
+        event, in the one read this always made, as work that was kept is (`read_back`); a store
+        that cannot answer within that leaves it not to be told, so the refusal stands (never
+        `StoreBusy`, which a decision's record takes for nothing kept: `core/decision.py`,
+        `DecisionUnrecorded`)."""
 
         def read() -> dict[str, Any] | None:
             with self._db.session(exclusive=False) as db:
-                return db.one("SELECT record FROM decisions WHERE id = ?", (prepared.id,))
+                return db.one(
+                    "SELECT d.record, e.hash FROM decisions d LEFT JOIN audit_events e "
+                    "ON e.decision_id = d.id AND e.event = ? WHERE d.id = ?",
+                    (CREATED, prepared.id),
+                )
 
         try:
             found = read_back(read)
         except Unavailable:
-            return False
-        return found is not None and _sha_of_canonical(str(found["record"])) == prepared.digest
+            return None
+        if found is None or _sha_of_canonical(str(found["record"])) != prepared.digest:
+            return None
+        return found["hash"] if isinstance(found["hash"], str) else None
 
     # -- reads ----------------------------------------------------------------------------
 
@@ -718,6 +756,27 @@ class _Decisions(_Replays):
         while page := self.events(**filters, after_seq=after, long=True):
             yield from page
             after = page[-1]["seq"]
+
+
+CREATED = log_format.DECISION_CREATED
+
+
+def answer_commitment(result: DecisionResult, answer: Answering) -> str:
+    """`answer_sha256` (docs/spec/log.md section 9.3) of the answer a route serves of `result`:
+    its view made by the format's own rule from the JSON text the route writes (FastAPI's, every
+    number as Python prints it), so the caller recomputes it from the bytes it received. A route
+    whose answer carries outputs (`answer.outputs`) holds the decision's drafts beside it; every
+    other answer's view holds the decision alone (its `release` tokens, signed after the record,
+    are never in a view)."""
+    if answer.outputs:
+        drafts = result.drafts()
+        body: dict[str, Any] = {**result.to_dict(), **({"outputs": drafts} if drafts else {})}
+        route = log_format.ROUTES[0]
+    else:
+        body, route = {"decision": result.to_dict()}, log_format.ROUTES[1]
+    text = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    view = log_format.answer_view(route, text.encode())
+    return log_format.answer_commitment(answer.salt, view)
 
 
 def _stops_moved(opened: Mapping[str, Any], stops: Stops, created_at: str) -> StopsMoved | None:

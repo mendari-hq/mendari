@@ -40,6 +40,13 @@ _TILE = "SELECT level, idx, width, hashes FROM log_tiles WHERE level = ? AND idx
 # -- leaves ---------------------------------------------------------------------------------------
 
 
+def before_log(seq: int, leaf: int | None, opened: int | None) -> bool:
+    """Whether an event was chained before the log was opened (at or before the bridge's `seq`,
+    `opened`): it is never a leaf, and has no receipt (`audit verify` proves its chain, and the
+    bridge's `head_hash` names its end)."""
+    return leaf is None and opened is not None and seq <= opened
+
+
 def stream_of(event: Mapping[str, Any]) -> str:
     """The stream an event is in (section 4): its payload's organization, empty for the
     deployment's own."""
@@ -79,10 +86,16 @@ def _none_of(row: Mapping[str, Any], names: Sequence[str]) -> bool:
 
 
 def entry_hash(origin: str, row: Mapping[str, Any]) -> bytes:
-    """The hash of the leaf a row and its event (`LEAVES`) say, or the code of what it lacks: leaf 0
-    the bridge, which names the chain's last event when the log was opened, still there, or none
-    (`seq` 0); a row with no `seq` a key's introduction; any other its event's. A bridge holds no
-    organization, walk, nonce or introduction, and a key's leaf no organization, walk or nonce."""
+    """The hash of the leaf a row and its event say (`entry_of`)."""
+    return log_format.leaf_hash(entry_of(origin, row))
+
+
+def entry_of(origin: str, row: Mapping[str, Any]) -> bytes:
+    """The entry of the leaf a row and its event (`LEAVES`) say, or the code of what it lacks:
+    leaf 0 the bridge, which names the chain's last event when the log was opened, still there,
+    or none (`seq` 0); a row with no `seq` a key's introduction; any other its event's. A bridge
+    holds no organization, walk, nonce or introduction, and a key's leaf no organization, walk or
+    nonce."""
     index, seq = row["leaf"], row["seq"]
     leaf: Bridge | EventLeaf | KeyLeaf
     if index == 0:
@@ -116,7 +129,7 @@ def entry_hash(origin: str, row: Mapping[str, Any]) -> bytes:
             nonce,
         )
     try:
-        return log_format.leaf_hash(log_format.encoded(leaf))
+        return log_format.encoded(leaf)
     except LogRefused as refused:
         raise LogRefused(refused.code, index) from None
 

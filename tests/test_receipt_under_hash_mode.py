@@ -30,7 +30,6 @@ from tests.support.log_http import (
     DECIDE,
     KEY,
     REFILL,
-    VISIT,
     WRITTEN,
     integrated,
     minis,
@@ -66,7 +65,7 @@ def node_verdict(folder: Path, receipt: bytes, pending: bytes, answer: bytes, sa
 
 @pytest.mark.parametrize(
     ("agent", "body", "tokens"),
-    [(ACTIONS, message(REFILL), True), (WRITTEN, {**message(VISIT), "draft": ABROAD}, False)],
+    [(ACTIONS, message(REFILL), True), (WRITTEN, message(ABROAD), False)],
     ids=["actions-released", "a-reply-held"],
 )
 def test_a_hash_mode_receipt_proves_the_answer_to_both_verifiers(

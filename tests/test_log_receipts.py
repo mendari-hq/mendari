@@ -26,7 +26,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari import log_format
+from mendari import Decision, log_format
+from mendari.cli import main
+from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.log.integrator import Integrator
 from mendari.server.app import create_app
@@ -46,6 +48,7 @@ from tests.support.log_http import (
 )
 from tests.support.log_tables import trusted
 from tests.support.platform import COMMUNICATION, PATIENT
+from tests.support.released import downgrade
 from tests.test_decide_op import TRIAGE, load, parameters
 from tests.test_effect_receipts import named, receipt, start
 
@@ -82,7 +85,7 @@ def test_the_routes_that_answer_a_decision_are_listed_and_three_carry_a_receipt(
     client: TestClient,
 ) -> None:
     mounted = {
-        (method, route.path)  # type: ignore[attr-defined]
+        (method, route.path)
         for route in client.app.router.routes  # type: ignore[attr-defined]
         for method in getattr(route, "methods", ())
     }
@@ -308,3 +311,29 @@ def test_a_receipt_is_its_organization_s_readers_and_no_one_else_s(
         assert client.get(url, headers=other).status_code == 404
         leaf = log_format.decoded(base64.b64decode(full.json()["leaf"]), log_format.ENGINE_LOG)
         assert isinstance(leaf, log_format.EventLeaf) and leaf.org == "north"
+
+
+# -- before the log -------------------------------------------------------------------------------
+
+
+def test_a_decision_chained_before_the_log_was_opened_has_no_receipt(
+    db_target: str, triage_agent: Agent
+) -> None:
+    """The events before the bridge are never leaves (the bridge names their end, and `audit
+    verify` their chain): no receipt is served for one, not even the last, whose `seq` the bridge
+    holds; a decision made since has its own."""
+    with AuditStore(db_target) as store:
+        before = Decision(triage_agent, store=store)(message(REFILL)).id
+    downgrade(db_target, "engine", to=4)
+    assert main(["migrate", "--db", db_target]) == 0
+    with AuditStore(db_target) as store:
+        since = Decision(triage_agent, store=store)(message(REFILL)).id
+    with TestClient(create_app(db_path=db_target)) as client:
+        assert client.get(f"/api/log/receipts/{before}").status_code == 404
+        assert client.get(f"/api/log/receipts/{since}").status_code == 202
+        integrated(db_target)
+        assert client.get(f"/api/log/receipts/{before}").status_code == 404
+        full = client.get(f"/api/log/receipts/{since}")
+        assert full.status_code == 200, full.text
+        proved = log_format.verify_receipt(full.content, trusted(db_target, KEY))
+        assert (proved.leaf.subject, proved.index) == (since, 1)

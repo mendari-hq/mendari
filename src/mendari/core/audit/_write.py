@@ -91,6 +91,18 @@ class Written:
 
     inserts: tuple[Write, ...]
     epoch: str | None
+    created: str | None = None  # the hash its decision's `decision.created` was chained with
+
+
+@dataclass(frozen=True)
+class Answering:
+    """What a decision's answer is committed to (ADR-0039, point 5; docs/spec/log.md section
+    9.3): the salt drawn once for the decision, or given by its caller, used for every try and
+    every rebuild of its record and kept nowhere; and whether the answer carries the texts held
+    for a person (`outputs`, the `/decide` route's), else the view's outputs are `{}`."""
+
+    salt: bytes
+    outputs: bool = False
 
 
 @dataclass(frozen=True)

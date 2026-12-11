@@ -917,6 +917,7 @@
    "revoked_by"
   ],
   "decision.created": [
+   "answer_sha256",
    "org",
    "record_sha256",
    "requested_by"

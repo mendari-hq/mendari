@@ -58,6 +58,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mendari.core import idempotency, telemetry, tenancy
 from mendari.core.idempotency import (
     Claim,
+    Created,
     IdempotencyKeys,
     KeyRefused,
     KeyRow,
@@ -65,7 +66,9 @@ from mendari.core.idempotency import (
     Replay,
     claiming,
 )
+from mendari.core.log.receipts import Receipts
 from mendari.errors import MendariError, StoreBusy, Unavailable
+from mendari.log_format import LogRefused
 from mendari.server.errors import error_response, identified, log_busy, unavailable_response
 from mendari.server.shared import principal_of
 
@@ -640,17 +643,41 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
     return row
 
 
-def decision_replay(store: Any, notice: Mapping[str, Any], *, tokens: bool = False) -> Replayer:
-    """A decision's replay (`/decide`): its record rebuilt, the notice beside it. `tokens`: the
+def decision_replay(
+    store: Any,
+    notice: Mapping[str, Any],
+    *,
+    tokens: bool = False,
+    receipts: Receipts | None = None,
+) -> Replayer:
+    """A decision's replay (`/decide`): its record rebuilt, the notice beside it, and the
+    original decision's receipt (`receipts`, ADR-0039) without a salt, which Mendari keeps nowhere
+    (docs/spec/log.md section 9.3): pending, from the replay's own read of its events, or, once
+    the log holds its leaf, full where a head covers it (a read of the log's own). `tokens`: the
     deployment signs release tokens, which a replay names as `not_replayed`."""
 
     def replay(row: KeyRow) -> Replay | None:
         found: Replay | None = store.replay_decision(row.ids[0], tokens=tokens) if row.ids else None
         if found is not None and not found.gone:
             found.body = {**found.body, **notice}
+            if receipts is not None and found.created is not None:
+                found.body["receipt"] = replayed_receipt(receipts, row.ids[0], found.created)
         return found
 
     return replay
+
+
+def replayed_receipt(receipts: Receipts, decision_id: str, created: Created) -> dict[str, Any]:
+    """A replayed decision's receipt: the full one where a head covers its leaf, else the
+    pending one (also where the log's rows do not hold: an answer is never held back for it)."""
+    if created.logged:
+        try:
+            found = receipts.find(decision_id)
+        except LogRefused:
+            found = None
+        if found is not None and found.full:
+            return found.document
+    return receipts.pending(decision_id, created.event_hash)
 
 
 def action_replay(store: Any, notice: Mapping[str, Any], *, tokens: bool = False) -> Replayer:

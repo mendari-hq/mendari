@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from mendari import log_format
 from mendari.core.audit import AuditStore
 from mendari.core.log.integrator import Integrator, Turn
-from tests.conftest import ROOT
+from tests.conftest import CHART_DIR, ROOT
 
 KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the test's own
 DECIDE, FHIR_DECIDE, SMART_DECIDE = log_format.ROUTES
@@ -34,10 +34,20 @@ ABROAD = "Könnten Sie mein Rezept für Lisinopril erneuern? 处方续药 \U0001
 
 
 def minis(tmp_path: Path) -> list[Path]:
-    """The two mini agents, copied: one that proposes actions, one that writes a reply."""
+    """The two mini agents, copied: one that proposes actions, one that writes a reply (to
+    `ABROAD`, a reply that is not ASCII); and the chart-summary fixture, which decides from a
+    FHIR record."""
     base = tmp_path / "agents"
     for name in ("actions-mini", "written-mini"):
         shutil.copytree(MINIS / name, base / name)
+    shutil.copytree(CHART_DIR, base / "chart-summary")
+    # The copy's agent drafts a reply that is not ASCII to a message that is not (`ABROAD`).
+    mock = base / "written-mini" / "fixtures" / "mock_agent.json"
+    canned = json.loads(mock.read_text())
+    answer = {"request": {"value": "refill", "confidence": 0.95}}
+    reply = {"match": "Rezept", "response": {"answers": answer, "outputs": {"reply_draft": ABROAD}}}
+    canned["cases"].insert(0, reply)
+    mock.write_text(json.dumps(canned))
     return [base]
 
 

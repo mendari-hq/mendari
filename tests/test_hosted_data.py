@@ -29,10 +29,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari import Agent, AuditStore, Decision, load_agent
+from mendari import Agent, AuditStore, Decision, load_agent, log_format
 from mendari import cli as cli_module
 from mendari.cli import main
 from mendari.core.agent_store import AgentStore
+from mendari.core.log.integrator import Integrator
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError, StoreBusy
 from mendari.server.app import create_app, mounted_routes
@@ -380,6 +381,7 @@ NOT_SWEPT = {
     "/api/internal/checkpoint": "the scheduled checkpoint: its own tests, with its secret",
     "/api/audit/checkpoint": "the signed checkpoint: a hash and a day (test_signed_checkpoint.py)",
 }
+TILE = log_format.TILE_WIDTH
 # Ids for the routes that read one fixed resource.
 FIXED_IDS = {
     "/fhir/CodeSystem/{resource_id}": "audit-event",
@@ -424,6 +426,19 @@ def test_no_route_shows_a_stored_case_but_to_a_reader_and_every_read_is_chained(
     sealed = Decision(triage_agent, store=store)(message(f"Crushing chest pain, {INPUT_MARK} now"))
     store.resolve_review(sealed.id, final_label="nurse", reviewer="rn-1", note=NOTE_MARK)
     decisions = [message_off.id, lab_off.id, sealed.id]
+    # The log (ADR-0039) integrated over them, so its routes answer: hashes and receipts only.
+    integrator = Integrator(store, bytes(range(32)))
+    while integrator.turn().more:
+        pass
+    with store._db.session(exclusive=False) as db:
+        row = db.one("SELECT MAX(size) AS n FROM log_heads")
+    size = int(row["n"]) if row else 0
+    assert size > 0
+    log_urls = {
+        "/api/log/tile/{path:path}": "/api/log/"
+        + log_format.tile_path(0, (size - 1) // TILE, size % TILE or TILE),
+        "/api/log/proof/consistency": f"/api/log/proof/consistency?from=1&to={size}",
+    }
 
     encrypt_mode(monkeypatch)
     sign_in_env(monkeypatch)
@@ -460,6 +475,8 @@ def test_no_route_shows_a_stored_case_but_to_a_reader_and_every_read_is_chained(
             if path.startswith(skip) or path in NOT_SWEPT:
                 continue
             filled = [path.replace("{resource_id}", FIXED_IDS.get(path, "{resource_id}"))]
+            if path in log_urls:
+                filled = [log_urls[path]]
             if path == "/api/monitoring":
                 filled = [f"{path}?agent_id={agent.id}" for agent in (triage_agent, chart)]
             if "{key_id}" in path:  # a key's history: one of the keys above

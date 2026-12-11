@@ -62,9 +62,9 @@ from mendari import Agent, AuditStore, Decision
 from mendari.core import clock, failpoints, ids, tenancy
 from mendari.core import db as db_module
 from mendari.core.actions import ActionResult
-from mendari.core.audit import _base, _chain, _decisions, _notes, _usage
+from mendari.core.audit import Answering, _base, _chain, _decisions, _notes, _usage
 from mendari.core.audit._base import SALT_BYTES, _canonical, _now, _sha_of_canonical
-from mendari.core.audit._decisions import _take_evidence
+from mendari.core.audit._decisions import _take_evidence, answer_commitment
 from mendari.core.audit._notes import _commitment
 from mendari.core.audit._schema import (
     _APPEND_BATCH,
@@ -275,16 +275,22 @@ def main_mark_hash_epoch(store: AuditStore, db: Session) -> str | None:
     return current
 
 
+# The answer's salt every record here is committed with (ADR-0039), so both paths chain alike.
+ANSWER = Answering(bytes(range(32)))
+
+
 def main_record(
     store: AuditStore,
     result: DecisionResult,
     inputs: Mapping[str, Any],
     *,
     store_input: str = "full",
+    answer: Answering = ANSWER,
 ) -> None:
     """Main's `_Decisions.record` (4c39222c), the reference the new write is held to: every row
     in a statement of its own under the lock, the head read again for each kind of event, on
-    main's own helpers (above)."""
+    main's own helpers (above); its `decision.created` holds the answer's commitment since
+    ADR-0039 (`answer`)."""
     inputs = kept_as_json(inputs)
     record = result.to_record()
     keep = store_input == "full" and store.phi.mode != "hash"
@@ -331,7 +337,10 @@ def main_record(
                 None if result.held_from is None else result.held_from.value,
             ),
         )
-        created: dict[str, Any] = {"record_sha256": _sha_of_canonical(kept_record)}
+        created: dict[str, Any] = {
+            "record_sha256": _sha_of_canonical(kept_record),
+            "answer_sha256": answer_commitment(result, answer),
+        }
         requester = tenancy.requester()
         if requester is not None:
             created["requested_by"] = requester
@@ -605,7 +614,9 @@ def written_alike(kind: str, shape: Shape, base: DecisionResult, folder: Path) -
                 for store in stores:
                     with pinned(shape.seed + n + 1):
                         store.record(
-                            shaped(base, replace(shape, linked=False), EARLIER + n), inputs
+                            shaped(base, replace(shape, linked=False), EARLIER + n),
+                            inputs,
+                            answer=ANSWER,
                         )
             if not shape.remembered:  # as a process that has not seen the key's epoch
                 reference._hash_epoch = built._hash_epoch = None
@@ -613,7 +624,7 @@ def written_alike(kind: str, shape: Shape, base: DecisionResult, folder: Path) -
             with pinned(shape.seed + 50):
                 main_record(reference, result, inputs, store_input=shape.store_input)
             with pinned(shape.seed + 50):
-                built.record(result, inputs, store_input=shape.store_input)  # type: ignore[arg-type]
+                built.record(result, inputs, store_input=shape.store_input, answer=ANSWER)  # type: ignore[arg-type]
         want, got = tables_of(reference), tables_of(built)
         problems = [
             f"{name}: main's path wrote {want.get(name)}, the new write {got.get(name)}"

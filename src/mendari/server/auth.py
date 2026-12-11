@@ -393,6 +393,10 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("PUT", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
         ("DELETE", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
         ("POST", r"^/api/connections/[^/]+/[^/]+/check\Z", "keys"),
+        # The log (ADR-0039, `server/log_routes.py`): a decision's receipt is whoever may read
+        # its audit record, an organization's stream its readers, each scoped as the audit
+        # routes are; the head, the keys and the tiles (hashes) carry no organization's rows.
+        ("GET", r"^/api/log/", "read"),
         ("GET", r"^/api/", "read"),
     ]
 ]

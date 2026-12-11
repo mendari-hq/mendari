@@ -23,7 +23,7 @@ import secrets
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 import pytest
@@ -91,7 +91,19 @@ def decision_of(route: str, document: Mapping[str, Any]) -> str:
     return str(document["id"] if route == DECIDE else document["decision"]["id"])
 
 
-def checked(client: TestClient, route: str, answered: httpx.Response, salt: bytes | None) -> str:
+class Served(Protocol):
+    """An answer as the test client gives it (its own httpx's `Response`)."""
+
+    @property
+    def status_code(self) -> int: ...
+    @property
+    def text(self) -> str: ...
+    @property
+    def content(self) -> bytes: ...
+    def json(self) -> Any: ...
+
+
+def checked(client: TestClient, route: str, answered: Served, salt: bytes | None) -> str:
     """The answer's receipt is pending, names the committed event, and its salt (or the caller's)
     recomputes the commitment from the bytes served. The decision's id."""
     assert answered.status_code == 200, answered.text
@@ -127,7 +139,7 @@ def test_the_bytes_each_route_serves_recompute_the_commitment(
             (DECIDE, f"/api/agents/{ACTIONS}/decide", message(REFILL)),
             (DECIDE, f"/api/agents/{ACTIONS}/decide", message(ABROAD)),
             # Held for a person: the drafts are served, one of them text that is not ASCII.
-            (DECIDE, f"/api/agents/{WRITTEN}/decide", {**message(VISIT), "draft": ABROAD}),
+            (DECIDE, f"/api/agents/{WRITTEN}/decide", message(ABROAD)),
             (FHIR_DECIDE, f"/api/agents/{CHART}/fhir/decide", us_core_chart()),
         ]
         served = []
@@ -139,7 +151,7 @@ def test_the_bytes_each_route_serves_recompute_the_commitment(
         assert b'"notice"' in refill.content and b'"notice"' in fhir.content
         assert b'"latency_ms":' in refill.content and b"." in refill.content  # floats served
         assert "outputs" not in refill.json() and "outputs" not in fhir.json()
-        assert drafted.json()["outputs"]["given_draft"] == ABROAD
+        assert drafted.json()["outputs"]["reply_draft"] == ABROAD
         assert ABROAD.encode() in drafted.content  # served as UTF-8, escaped when hashed
         released = [a for a in refill.json()["actions"] if "release" in a]
         assert bool(released) is tokens
@@ -290,17 +302,17 @@ def test_a_cut_commit_met_again_names_the_committed_event_and_its_salt(
         return rows
 
     monkeypatch.setattr(_decisions, "_hashed", kept_hashes)
-    armed: list[bool] = []
+    cut: list[bool] = []
 
     def lost(name: str, context: Mapping[str, Any]) -> None:
-        if name == "decision.record.before":
-            armed.append(True)
-        elif armed and len(armed) == 1:
-            armed.append(False)
+        # The record's own write, hashed under the chain's lock (`made`), its commit kept and its
+        # answer lost: on either backend, whatever read sessions committed before it.
+        if made and not cut:
+            cut.append(True)
             raise StoreBusy("statement", "the answer to the COMMIT was lost")
 
     with serving(tmp_path, db_target, monkeypatch) as client:
-        with failpoints.install({"decision.record.before": lost, "db.commit.after": lost}):
+        with failpoints.install({"db.commit.after": lost}):
             answered = client.post(f"/api/agents/{ACTIONS}/decide", json=message(REFILL))
         decision_id = checked(client, DECIDE, answered, None)
         tries = [
