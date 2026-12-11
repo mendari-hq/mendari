@@ -424,17 +424,36 @@ receipt's commitment. `log_receipt(id)` refuses a receipt whose leaf is not that
 (`event_hash`), whether or not this client kept its pending one.
 
 `decide` keeps the answer's pending receipt after the engine recorded the decision, so nothing
-about the state file holds the answer back: where the receipt could not be kept (the file
-unreadable, read-only or held by another process for ten seconds: `state`; a receipt of another
-decision, `event_hash`, or of another log, `origin`), the answer is returned all the same, with
-`Answer.log_failure` saying why. A replayed answer's receipt (no salt) never replaces the
-commitment the first one kept. The file keeps the 1,000 newest pending receipts of a log, the
-oldest dropped and counted (`dropped`), and each `decide` rewrites it whole: about 7 ms for a
-file of 0.5 MB with 1,000 kept. Fetch receipts as you go (`log_receipt`), and a client that
-decides at volume keeps few.
+about the state file holds the answer back: where the receipt could not be kept, the answer is
+returned all the same, with `Answer.log_failure` saying why. Act on every one:
+
+- **The engine's doing** (`origin`: a receipt of another log; `event_hash`: of another decision;
+  `malformed`: none, or not a receipt; or what a full receipt's check says): unless a pending
+  receipt of the decision is kept (its later checks use it), the refusal is kept for the
+  decision, and `log_receipt` and `check_answer` for it refuse with the same code from then on,
+  never pass without the pending receipt the engine should have given.
+- **The client's** (`state`: the file unreadable, read-only or held by another process for ten
+  seconds; `no_head`: no head of the log is kept under the entry yet, and the engine serves none;
+  `another_entry`; a head the first `decide` checks that fails): nothing was kept, and the
+  decision's receipt is checked later without its pending one.
+- **A `SplitView`**: the log's state holds the evidence of a fork, found by another check or
+  another process on the file; nothing more is kept for that log.
+
+The first `decide` for a log the file keeps nothing of checks the log's head first
+(`log_head`): nothing is kept under a trust entry before a head verifies by it, so a tool
+configured with a wrong entry claims nothing in a shared file. A replay that carries the full
+receipt (the decision was covered meanwhile) is checked at once against the pending receipt kept.
+A replayed answer's pending receipt (no salt) never replaces the commitment the first one kept.
+The file keeps the 1,000 newest pending receipts of a log: keeping one past that drops the
+oldest, names it on the answer (`Answer.log_dropped`) and counts it (`LogHeads.dropped(entry)`),
+and that decision's later checks refuse (`dropped`): nothing is left to check its receipt
+against. Each `decide` rewrites the file whole: about 7 ms for a file of 0.5 MB with 1,000 kept.
+Fetch receipts as you go (`log_receipt`), and a client that decides at volume keeps few.
+Every read of the log, the engine's routes and the export, stops at its cap (`too_large`) and at
+the client's `timeout_s` in all (`too_slow`). Clients that share the file never check a head
+against a proof fetched for another: a step whose kept head moved meanwhile is asked again.
 With no export configured, the heads that wait for one are cut to the first and the newest.
 
-## An organization's agent store
 ## An organization's agent store
 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds

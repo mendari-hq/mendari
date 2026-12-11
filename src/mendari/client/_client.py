@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import inspect
 import json
 import re
@@ -18,14 +19,19 @@ import httpx
 
 from mendari import log_format
 from mendari.client._logs import (
+    ANOTHER_ENTRY,
     NO_EXPORT,
+    NO_HEAD,
     NO_TRUST_ENTRY,
     STATE,
+    TOO_SLOW,
     ExportChecked,
     LogCheckFailed,
     LogHeads,
     LogTrust,
+    Moved,
     Pending,
+    SplitView,
     commitment_of,
     raised,
 )
@@ -59,6 +65,21 @@ EXPORT_FILES = ("checkpoint", "log-keys.json")
 # Each file of an export is read no further than its cap: a checkpoint is a note, log-keys.json a
 # key document. Past it, `too_large`, before the rest is held.
 EXPORT_CAPS = {"checkpoint": log_format.MAX_NOTE_BYTES, "log-keys.json": log_format.MAX_KEYS_BYTES}
+# The engine's log routes, read no further than theirs: the head's answer is its note in JSON (a
+# note each of whose bytes is escaped fits a line of heads.jsonl) and its origin; a receipt, full
+# or pending, is at most MAX_RECEIPT_BYTES (section 9.1); a consistency proof is 64 hashes at
+# most, each 32 bytes in base64 (past it, no proof was read: `consistency`).
+HEAD_CAP = log_format.MAX_HEAD_LINE_BYTES + 1024
+PROOF_CAP = (log_format.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
+# How many times a step is asked again when another client of the state file kept another head
+# between its proof and the step (`Moved`).
+STEP_TRIES = 5
+# A refusal of an answer's receipt that is never kept for its decision: it may pass when asked
+# again (another proof, a clock set right, the file usable, a head signed), or it is no word on
+# the receipt at all.
+_PASSING = frozenset(
+    {log_format.CONSISTENCY, log_format.TIME, STATE, NO_HEAD, TOO_SLOW, ANOTHER_ENTRY}
+)
 _AGENT = re.compile(r"\A[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*\Z")
 
 
@@ -91,9 +112,14 @@ class Answer:
     arrived: float = 0.0
     claims: Mapping[str, Any] | None = None
     content: bytes = b""  # the body's bytes as received: what a receipt's commitment is of
-    # Why the answer's pending receipt was not kept (None: it was, or there was none to keep):
-    # the engine recorded the decision all the same, so the answer is given, never held back.
+    # Why the answer's receipt was not kept nor checked (None: it was): the engine recorded the
+    # decision all the same, so the answer is given, never held back. Where the engine's answer
+    # is at fault (`origin`, `event_hash`, `malformed`, ...), the decision's later checks refuse
+    # with it; a `SplitView` is a fork of the log another check found.
     log_failure: LogCheckFailed | None = None
+    # The decisions whose pending receipts keeping this one dropped past `MAX_PENDING`: their
+    # later checks refuse (`dropped`), since nothing is left to check them against.
+    log_dropped: tuple[str, ...] = ()
 
 
 class CallFailed(Exception):
@@ -437,51 +463,110 @@ class Client:
             raise LogCheckFailed(NO_TRUST_ENTRY, detail="no trust entry is configured for the log")
         return self.log
 
-    def _got(self, what: str, path: str, **params: Any) -> httpx.Response:
-        response = self._http.get(path, params=params or None)
-        if response.status_code not in (200, 202):
-            raise CallFailed(what, Answer(response.status_code, None, None))
-        return response
+    def _read(
+        self, reader: httpx.Client, url: str, cap: int, what: str, **params: Any
+    ) -> tuple[int, bytes]:
+        """A `GET`'s status and body, the body read as it comes and no further than `cap`
+        (`too_large` past it) nor longer than the client's timeout in all (`too_slow`): a host
+        that sends without end, or a byte at a time, holds neither memory nor the caller. A body
+        that is not a `200` or `202` is not read."""
+        deadline = _monotonic() + self._timeout_s
+        with reader.stream("GET", url, params=params or None) as response:
+            if response.status_code not in (200, 202):
+                return response.status_code, b""
+            taken = bytearray()
+            for part in response.iter_bytes():
+                taken += part
+                if len(taken) > cap:
+                    raise LogCheckFailed(log_format.TOO_LARGE, detail=f"{what} is past its cap")
+                if _monotonic() > deadline:
+                    raise LogCheckFailed(
+                        TOO_SLOW, detail=f"{what} took more than {self._timeout_s:g} s"
+                    )
+            return response.status_code, bytes(taken)
+
+    def _got(self, what: str, path: str, cap: int) -> tuple[int, bytes]:
+        """One of the engine's log routes, read within its cap and the timeout."""
+        status, content = self._read(self._http, path, cap, what)
+        if status not in (200, 202):
+            raise CallFailed(what, Answer(status, None, None))
+        return status, content
 
     def _proof(self, kept: log_format.Head | None, size: int) -> list[bytes]:
         """The consistency proof between the head kept and one of `size`, as the engine serves
-        it: none where they are of one size, or where it serves none (the check then says why)."""
+        it: none where they are of one size, or where it serves none, or none read within its cap
+        and the timeout (the check then says why)."""
         if kept is None or kept.size == size:
             return []
         first, second = sorted((kept.size, size))
-        response = self._http.get(LOG_PROOF_PATH, params={"from": first, "to": second})
-        if response.status_code != 200:
+        try:
+            asked = {"from": first, "to": second}
+            status, content = self._read(
+                self._http, LOG_PROOF_PATH, PROOF_CAP, "a consistency proof", **asked
+            )
+        except LogCheckFailed:
+            return []
+        if status != 200:
             return []
         try:
-            return [base64.b64decode(held, validate=True) for held in response.json()["proof"]]
-        except (ValueError, KeyError, TypeError):
+            return [base64.b64decode(held, validate=True) for held in json.loads(content)["proof"]]
+        except (ValueError, KeyError, TypeError, RecursionError):
             return []
+
+    def _stepped(self, step: Callable[[log_format.Client], Any]) -> Any:
+        """`step` given the state kept, asked again (`STEP_TRIES` times at most) where another
+        client of the state file kept another head between its proof and the step (`Moved`):
+        each try fetches its proof for the head kept then."""
+        trust = self._trust()
+        for _ in range(STEP_TRIES):
+            try:
+                return step(self.log_heads.state(trust.entry))
+            except Moved:
+                continue
+        raise LogCheckFailed(
+            STATE, detail=f"other clients of the file kept other heads through {STEP_TRIES} tries"
+        )
 
     def log_head(self, *, keys: bool = True) -> log_format.Head:
         """The engine's newest head, checked and kept (steps 1 to 6): with its key document
         (`keys`) and the consistency proof from the head kept. `SplitView` where it shows two
         histories, `LogCheckFailed` for any other failure."""
         trust = self._trust()
-        note = str(self._got("the log's head", LOG_HEAD_PATH).json()["note"])
-        served = _size_of(note, trust.entry)
-        log_keys = self._got("the log's keys", LOG_KEYS_PATH).content if keys else None
-        kept = self.log_heads.state(trust.entry).head
-        proof = self._proof(kept, served)
-        outcome = self.log_heads.head(
-            trust.entry,
-            note,
-            self._log_clock(),
-            proof=proof,
-            log_keys=log_keys,
-            newest=True,
-            exported=trust.export is not None,
-        )
-        raised(outcome)
-        return log_format.verify_head(note, trust.entry, outcome.client.introductions)
+
+        def step(state: log_format.Client) -> log_format.Head:
+            # The newest head read anew at each try: one read before another client kept a
+            # newer head is no longer the newest the engine offers (`rolled_back`).
+            _, content = self._got("the log's head", LOG_HEAD_PATH, HEAD_CAP)
+            try:
+                note = str(json.loads(content)["note"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise LogCheckFailed(log_format.MALFORMED, detail="the log's head") from None
+            served = _size_of(note, trust.entry)
+            log_keys = (
+                self._got("the log's keys", LOG_KEYS_PATH, log_format.MAX_KEYS_BYTES)[1]
+                if keys
+                else None
+            )
+            outcome = self.log_heads.head(
+                trust.entry,
+                note,
+                self._log_clock(),
+                proof=self._proof(state.head, served),
+                log_keys=log_keys,
+                newest=True,
+                exported=trust.export is not None,
+                against=state.note,
+            )
+            raised(outcome)
+            return log_format.verify_head(note, trust.entry, outcome.client.introductions)
+
+        head: log_format.Head = self._stepped(step)
+        return head
 
     def _export_files(self, where: str) -> list[bytes | None]:
         """The export's `checkpoint`, then its `log-keys.json` (None: not there), from a folder
-        or an `https://` address, each read no further than its cap (`too_large` past it)."""
+        or an `https://` address, each read no further than its cap (`too_large` past it), and
+        over HTTPS within the client's timeout each (`too_slow`)."""
         if where[:8].lower() != "https://":
             found: list[bytes | None] = []
             for name in EXPORT_FILES:
@@ -498,20 +583,15 @@ class Client:
         ) as reader:
             read: list[bytes | None] = []
             for name in EXPORT_FILES:
-                with reader.stream("GET", base + name) as response:
-                    if response.status_code == 404:
-                        read.append(None)
-                        continue
-                    if response.status_code != 200:
-                        raise CallFailed(
-                            "the log's export", Answer(response.status_code, None, None)
-                        )
-                    taken = bytearray()
-                    for part in response.iter_bytes():
-                        taken += part
-                        if len(taken) > EXPORT_CAPS[name]:
-                            _capped(taken, name)  # refused: nothing more is read
-                    read.append(bytes(taken))
+                status, content = self._read(
+                    reader, base + name, EXPORT_CAPS[name], f"the export's {name}"
+                )
+                if status == 404:
+                    read.append(None)
+                    continue
+                if status != 200:
+                    raise CallFailed("the log's export", Answer(status, None, None))
+                read.append(content)
             return read
 
     def check_export(self) -> ExportChecked:
@@ -526,56 +606,114 @@ class Client:
         if checkpoint is None or log_keys is None:
             raise LogCheckFailed(NO_EXPORT, detail="the export holds no checkpoint yet")
         note = checkpoint.decode("utf-8", errors="replace")
-        kept = self.log_heads.state(trust.entry).head
-        proof = self._proof(kept, _size_of(note, trust.entry))
-        outcome = self.log_heads.export(trust.entry, note, log_keys, self._log_clock(), proof=proof)
-        raised(outcome)
-        head = log_format.verify_head(note, trust.entry, outcome.client.introductions)
-        return ExportChecked(not outcome.client.uncovered, head)
+        exported = _size_of(note, trust.entry)
+
+        def step(state: log_format.Client) -> ExportChecked:
+            outcome = self.log_heads.export(
+                trust.entry,
+                note,
+                log_keys,
+                self._log_clock(),
+                proof=self._proof(state.head, exported),
+                against=state.note,
+            )
+            raised(outcome)
+            head = log_format.verify_head(note, trust.entry, outcome.client.introductions)
+            return ExportChecked(not outcome.client.uncovered, head)
+
+        checked: ExportChecked = self._stepped(step)
+        return checked
 
     def _kept_pending(self, answer: Answer) -> Answer:
         """The answer, its decision's pending receipt kept with the answer's commitment until its
-        full one is checked; nothing kept where no log is configured or the answer holds none.
-        The engine recorded the decision before any of this: what goes wrong here is said on the
-        answer (`log_failure`), and the answer is given all the same."""
-        if self.log is None or not isinstance(answer.body, dict):
+        full one is checked (a full one, as a replay carries, checked at once); nothing where no
+        log is configured. The engine recorded the decision before any of this: what goes wrong
+        here is said on the answer (`log_failure`), and the answer is given all the same. A
+        receipt refused for what the engine sent is kept as the decision's (`refuse`), so its
+        later checks refuse with it, never pass without it."""
+        if self.log is None:
             return answer
-        member = answer.body.get("receipt")
-        if not isinstance(member, dict) or member.get("status") != "pending":
-            return answer
+        trust = self.log
+        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
         try:
-            self._keep_pending(self.log, answer, member)
+            if not isinstance(subject, str):
+                raise LogCheckFailed(log_format.MALFORMED, detail="the answer names no decision")
+            dropped = self._keep_pending(trust, answer, subject)
         except LogCheckFailed as failed:
+            if isinstance(subject, str) and not isinstance(failed, SplitView):
+                self._refused(trust, subject, failed)
             return replace(answer, log_failure=failed)
-        except log_format.LogRefused as refused:
-            return replace(answer, log_failure=LogCheckFailed(refused.code, refused.at))
         except Exception as error:  # the answer was recorded: given, with why, never lost
             unkept = LogCheckFailed(STATE, detail=f"not kept ({type(error).__name__})")
             return replace(answer, log_failure=unkept)
-        return answer
+        return replace(answer, log_dropped=dropped) if dropped else answer
 
-    def _keep_pending(self, trust: LogTrust, answer: Answer, member: dict[str, Any]) -> None:
-        """A pending receipt kept, once it is of the answer's decision (`event_hash` otherwise)
-        and of the log configured (`origin`)."""
-        pending = json.dumps(member, separators=(",", ":")).encode()
-        read = log_format.read_pending(pending)
+    def _refused(self, trust: LogTrust, subject: str, failed: LogCheckFailed) -> None:
+        """A refusal of what the engine sent for the decision kept as its (`LogHeads.refuse`),
+        where it is one: one that may pass when asked again is not. Where it cannot be kept (no
+        head kept yet, the file unusable), the answer's `log_failure` is all there is."""
+        if failed.code in _PASSING:
+            return
+        with contextlib.suppress(LogCheckFailed):
+            self.log_heads.refuse(trust.entry, subject, failed.code)
+
+    def _first_head(self) -> None:
+        """The log's head checked and kept, before anything is kept under the entry: an entry no
+        head verified by claims nothing (`no_head` where the engine serves none yet)."""
+        try:
+            self.log_head()
+        except CallFailed as failed:
+            raise LogCheckFailed(
+                NO_HEAD,
+                detail=f"the log's head could not be read (HTTP {failed.answer.status}): nothing "
+                "is kept under its entry until one verifies by it",
+            ) from None
+
+    def _keep_pending(self, trust: LogTrust, answer: Answer, subject: str) -> tuple[str, ...]:
+        """The answer's receipt: a pending one kept, once it is of the answer's decision
+        (`event_hash` otherwise) and of the log configured (`origin`); a full one checked against
+        the pending one kept; none, or neither, `malformed`. The decisions dropped past the cap
+        are returned."""
+        if not self.log_heads.holds(trust.entry):
+            self._first_head()
+        assert isinstance(answer.body, dict)
+        member = answer.body.get("receipt")
+        if not isinstance(member, dict):
+            raise LogCheckFailed(log_format.MALFORMED, detail="the answer carries no receipt")
+        data = json.dumps(member, separators=(",", ":")).encode()
+        if "status" not in member:  # a full receipt: a replay's, once a head covers the decision
+            self._receipt_checked(data, subject)
+            return ()
+        try:
+            read = log_format.read_pending(data)
+        except log_format.LogRefused as refused:
+            raise LogCheckFailed(refused.code, refused.at) from None
         if member.get("origin") != trust.entry.origin:
             raise LogCheckFailed(log_format.ORIGIN, detail="the pending receipt names another log")
-        if read.subject != answer.body.get("id"):
+        if read.subject != subject:
             raise LogCheckFailed(
                 log_format.EVENT_HASH, detail="the pending receipt names another decision"
             )
-        commitment = commitment_of(log_format.ROUTES[0], answer.content, pending)
-        self.log_heads.keep(trust.entry, read.subject, Pending(pending, commitment))
+        commitment = commitment_of(log_format.ROUTES[0], answer.content, data)
+        return self.log_heads.keep(trust.entry, subject, Pending(data, commitment))
 
     def _receipt_checked(
         self, data: bytes, subject: str, *, answer: log_format.Answer | None = None
     ) -> log_format.Proved:
         """A full receipt of the decision `subject`, checked against the pending one kept for it
-        and its answer, then no longer kept. A receipt whose leaf is not that decision's
+        and its answer, then no longer kept. A decision whose answer's receipt was refused, or
+        whose pending receipt was dropped, is refused with that (`LogHeads.unchecked`), after a
+        fork's evidence and before anything else. A receipt whose leaf is not that decision's
         (`decision.created` of `subject`) is refused (`event_hash`) before anything is kept,
         whether a pending one is kept or not."""
         trust = self._trust()
+        unchecked = self.log_heads.unchecked(trust.entry, subject)
+        if unchecked is not None:
+            raise LogCheckFailed(
+                unchecked,
+                detail="the decision's answer carried a receipt that was refused, or its pending "
+                "receipt was dropped: nothing is left to check its receipt against",
+            )
         try:
             read = log_format.read_receipt(data)
             served = _size_of(read.note, trust.entry)
@@ -589,21 +727,26 @@ class Client:
             or leaf.subject != subject
         ):
             raise LogCheckFailed(log_format.EVENT_HASH, read.index, "not the decision's receipt")
-        log_keys = self._got("the log's keys", LOG_KEYS_PATH).content
+        log_keys = self._got("the log's keys", LOG_KEYS_PATH, log_format.MAX_KEYS_BYTES)[1]
         kept = self.log_heads.pending(trust.entry, subject)
-        proof = self._proof(self.log_heads.state(trust.entry).head, served)
-        outcome, proved = self.log_heads.receipt(
-            trust.entry,
-            data,
-            self._log_clock(),
-            proof=proof,
-            log_keys=log_keys,
-            pending=None if kept is None else kept.receipt,
-            answer=answer,
-            exported=trust.export is not None,
-        )
-        raised(outcome)
-        assert proved is not None
+
+        def step(state: log_format.Client) -> log_format.Proved:
+            outcome, proved = self.log_heads.receipt(
+                trust.entry,
+                data,
+                self._log_clock(),
+                proof=self._proof(state.head, served),
+                log_keys=log_keys,
+                pending=None if kept is None else kept.receipt,
+                answer=answer,
+                exported=trust.export is not None,
+                against=state.note,
+            )
+            raised(outcome)
+            assert proved is not None
+            return proved
+
+        proved: log_format.Proved = self._stepped(step)
         if kept is not None and kept.answer_sha256 is not None and answer is None:
             said = None if proved.payload is None else proved.payload.get("answer_sha256")
             if said != kept.answer_sha256:
@@ -616,11 +759,12 @@ class Client:
         kept and its answer's commitment, which are then no longer kept; None while it is pending
         (`202`), which stays kept."""
         self._trust()
-        response = self._got("the decision's receipt", LOG_RECEIPT_PATH + quote(decision_id))
-        if response.status_code == 202:
+        path = LOG_RECEIPT_PATH + quote(decision_id)
+        status, content = self._got("the decision's receipt", path, log_format.MAX_RECEIPT_BYTES)
+        if status == 202:
             return None
-        self._receipt_checked(response.content, decision_id)
-        found: dict[str, Any] = response.json()
+        self._receipt_checked(content, decision_id)
+        found: dict[str, Any] = json.loads(content)
         return found
 
     def check_answer(

@@ -9,20 +9,28 @@ The file holds, per origin: the trust entry the state was kept under, the last h
 its note), the introductions accepted (`I`, their notes), the heads no export has covered yet (`U`,
 sizes and this client's clock then), the evidence of a fork, which refuses everything of the origin
 until a person clears it (removes the origin's state), whether a roll back was said since a head
-of this size was kept, and the pending receipts by decision: the receipt and the answer's
-commitment (`answer_sha256`), never the answer.
+of this size was kept, the pending receipts by decision: the receipt and the answer's
+commitment (`answer_sha256`), never the answer; and the decisions whose answers' receipts were
+refused or dropped (`unchecked`, by decision, why), whose later checks refuse with that.
+
+**Claimed by a step that learned something.** An origin's state is written once a step under the
+entry kept something (a head, an introduction): a step that fails under a wrong entry writes
+nothing, so it never claims the origin for that entry. Nothing is kept of answers before (`keep`
+and `refuse` say `no_head`).
 
 **One entry per origin.** Every client of the machine's user shares the file. A state kept under
 another entry for the origin is refused (`another_entry`) and left as it is, the evidence of a fork
 with it: a second tool configured with a wrong or a later entry never clears the first's. A person
 who means to change the entry removes the origin's state.
 
-**Bounded.** At most `MAX_PENDING` pending receipts are kept per origin, the oldest dropped first
-and counted (`dropped`); with no export to check, the heads that wait for one are the first and the
-newest only (`exported=False`): the first still goes stale once an export is configured, and a fork
-past it is said within `T` of that. It is its owner's alone (`0600`), written whole or not at all,
-and one process at a time changes it where the system has `fcntl`, a lock waited for
-`LOCK_WAIT_S` at most. A file that cannot be read, written or locked is `state`."""
+**Bounded.** At most `MAX_PENDING` pending receipts are kept per origin, the oldest dropped first,
+counted (`dropped`), named to the caller and kept as unchecked; at most `MAX_PENDING` decisions
+unchecked, the oldest forgotten first; with no export to check, the heads that wait for one are
+the first and the newest only (`exported=False`): the first still goes stale once an export is
+configured, and a fork past it is said within `T` of that. It is its owner's alone (`0600`),
+written whole or not at all, and one process at a time changes it where the system has `fcntl`,
+a lock waited for `LOCK_WAIT_S` at most. A file that cannot be read, written or locked is
+`state`."""
 
 from __future__ import annotations
 
@@ -52,6 +60,9 @@ NO_TRUST_ENTRY = "no_trust_entry"
 NO_EXPORT = "no_export"
 ANOTHER_ENTRY = "another_entry"  # the file keeps this origin under another trust entry
 STATE = "state"  # the file cannot be read, written or locked
+NO_HEAD = "no_head"  # no head verified under the entry yet: nothing of the log is kept
+DROPPED = "dropped"  # the decision's pending receipt was dropped past the cap, unchecked
+TOO_SLOW = "too_slow"  # a read of the log did not end within the client's timeout
 MAX_PENDING = 1_000  # pending receipts kept per origin, the oldest dropped past it
 LOCK_WAIT_S = 10.0  # how long another process's hold on the file is waited for
 _SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*://")
@@ -71,6 +82,14 @@ class LogCheckFailed(Exception):
         place = "" if at is None else f" at {at}"
         super().__init__(f"the log's check failed: {code}{place}{detail and f' ({detail})'}")
         self.code, self.at = code, at
+
+
+class Moved(LogCheckFailed):
+    """The head kept is no longer the one a step was asked against (another client of the file
+    kept another meanwhile): the step wrote nothing, and is asked again with a fresh proof."""
+
+    def __init__(self) -> None:
+        super().__init__(STATE, detail="another client of the state file kept another head")
 
 
 class SplitView(LogCheckFailed):
@@ -305,29 +324,57 @@ class LogHeads:
 
     @staticmethod
     def _origin(document: dict[str, Any], entry: TrustEntry) -> dict[str, Any]:
-        """The origin's state in the document, made where there is none: `another_entry` where
-        it is kept under another entry, and nothing is changed."""
-        origins: dict[str, Any] = document.setdefault("origins", {})
-        kept = origins.get(entry.origin)
+        """The origin's state in the document, a new one (not yet in it) where there is none:
+        `another_entry` where it is kept under another entry, and nothing is changed."""
+        kept = document.setdefault("origins", {}).get(entry.origin)
         if kept is None:
-            kept = {**_shown(State(entry)), "pending": {}}
-            origins[entry.origin] = kept
+            return {**_shown(State(entry)), "pending": {}}
         if not isinstance(kept, dict):
             raise _unusable("holds a state that is not in its form")
         if kept.get("entry") != _entry_shown(entry):
             raise _another_entry()
         return kept
 
+    def _claimed(self, document: dict[str, Any], entry: TrustEntry) -> dict[str, Any]:
+        """The origin's state, where a step under `entry` kept something; `no_head` where none
+        did (nothing is kept under an entry no head or introduction verified by), `fork` where it
+        holds the evidence of one."""
+        kept = self._origin(document, entry)
+        if entry.origin not in document["origins"]:
+            raise LogCheckFailed(NO_HEAD, detail="no head of the log is kept under its entry yet")
+        _no_fork(entry, kept)
+        return kept
+
     def _stepped(
-        self, document: dict[str, Any], entry: TrustEntry, outcome: Outcome, exported: bool
+        self,
+        document: dict[str, Any],
+        entry: TrustEntry,
+        kept: dict[str, Any],
+        outcome: Outcome,
+        exported: bool,
     ) -> Outcome:
-        """The step's outcome kept, its waiting heads cut to two where no export is checked."""
+        """The step's outcome kept, its waiting heads cut to two where no export is checked. A
+        new origin is written only where the step kept something under the entry: one that
+        learned nothing (a wrong entry's, whose every check failed) claims nothing."""
         if not exported:
             outcome = replace(
                 outcome, client=replace(outcome.client, uncovered=_ends(outcome.client.uncovered))
             )
-        self._origin(document, entry).update(_shown(outcome.client))
+        origins = document["origins"]
+        if entry.origin not in origins:
+            if outcome.client == State(entry):
+                return outcome
+            origins[entry.origin] = kept
+        kept.update(_shown(outcome.client))
         return outcome
+
+    def _asked(self, document: dict[str, Any], entry: TrustEntry, against: str | None) -> State:
+        """The origin's state for a step: `Moved` where its head is not the one the step's proof
+        was fetched against (`against`, the note of the head kept then; None: not compared)."""
+        state = _state_of(entry, self._origin(document, entry))
+        if against is not None and state.note != against:
+            raise Moved()
+        return state
 
     # -- the steps (section 10.3) ------------------------------------------------------------
 
@@ -346,15 +393,19 @@ class LogHeads:
         log_keys: bytes | None = None,
         newest: bool = False,
         exported: bool = True,
+        against: str | None = None,
     ) -> Outcome:
         """A head the engine served (`client_head`). `exported`: whether an export is checked
-        (with none, the heads that wait for one are cut to the first and the newest)."""
+        (with none, the heads that wait for one are cut to the first and the newest);
+        `against`: the note of the head kept when the proof was fetched (`Moved` where another
+        is kept now)."""
         with self._held() as document:
-            state = _state_of(entry, self._origin(document, entry))
+            state = self._asked(document, entry, against)
             outcome = log_format.client_head(
                 state, note, clock, proof=proof, log_keys=log_keys, newest=newest
             )
-            return self._stepped(document, entry, outcome, exported)
+            kept = self._origin(document, entry)
+            return self._stepped(document, entry, kept, outcome, exported)
 
     def receipt(
         self,
@@ -367,14 +418,16 @@ class LogHeads:
         pending: bytes | None = None,
         answer: log_format.Answer | None = None,
         exported: bool = True,
+        against: str | None = None,
     ) -> tuple[Outcome, Proved | None]:
         """A full receipt (`client_receipt`), with the pending one and the answer where given."""
         with self._held() as document:
-            state = _state_of(entry, self._origin(document, entry))
+            state = self._asked(document, entry, against)
             outcome, proved = log_format.client_receipt(
                 state, data, clock, proof=proof, log_keys=log_keys, pending=pending, answer=answer
             )
-            return self._stepped(document, entry, outcome, exported), proved
+            kept = self._origin(document, entry)
+            return self._stepped(document, entry, kept, outcome, exported), proved
 
     def export(
         self,
@@ -384,23 +437,27 @@ class LogHeads:
         clock: int,
         *,
         proof: Sequence[bytes] = (),
+        against: str | None = None,
     ) -> Outcome:
         """The export's newest head and key document, read as one snapshot (`client_export`)."""
         with self._held() as document:
-            state = _state_of(entry, self._origin(document, entry))
+            state = self._asked(document, entry, against)
             outcome = log_format.client_export(state, note, log_keys, clock, proof=proof)
-            return self._stepped(document, entry, outcome, True)
+            kept = self._origin(document, entry)
+            return self._stepped(document, entry, kept, outcome, True)
 
     # -- pending receipts --------------------------------------------------------------------
 
-    def keep(self, entry: TrustEntry, subject: str, pending: Pending) -> None:
+    def keep(self, entry: TrustEntry, subject: str, pending: Pending) -> tuple[str, ...]:
         """A pending receipt kept until its full one is checked against it. One already kept for
         `subject` (an answer replayed, whose receipt carries no salt) stays with its commitment;
         one that names another event is refused (`event_hash`), another commitment (`answer`).
-        Past `MAX_PENDING`, the oldest is dropped, and counted (`dropped`)."""
+        Past `MAX_PENDING`, the oldest is dropped, counted (`dropped`) and kept as unchecked:
+        the decisions dropped are returned. `no_head` where no step under the entry kept
+        anything yet, `fork` where the origin holds the evidence of one."""
         named = log_format.read_pending(pending.receipt).event_hash
         with self._held() as document:
-            kept = self._origin(document, entry)
+            kept = self._claimed(document, entry)
             held = _pendings(kept)
             before = _pending_of(held.get(subject))
             if before is not None:
@@ -411,16 +468,56 @@ class LogHeads:
                 if before.answer_sha256 is not None:
                     if pending.answer_sha256 not in (None, before.answer_sha256):
                         raise LogCheckFailed(log_format.ANSWER, detail="another answer was kept")
-                    return
+                    return ()
                 del held[subject]
             held[subject] = {
                 "receipt": pending.receipt.decode(),
                 "answer_sha256": pending.answer_sha256,
             }
+            dropped = []
             while len(held) > MAX_PENDING:
-                del held[next(iter(held))]
-                dropped = kept.get("dropped", 0)
-                kept["dropped"] = (dropped if isinstance(dropped, int) else 0) + 1
+                oldest = next(iter(held))
+                del held[oldest]
+                dropped.append(oldest)
+                _unchecked(kept)[oldest] = DROPPED
+                count = kept.get("dropped", 0)
+                kept["dropped"] = (count if isinstance(count, int) else 0) + 1
+            _bounded(_unchecked(kept))
+            return tuple(dropped)
+
+    def refuse(self, entry: TrustEntry, subject: str, code: str) -> None:
+        """The decision `subject`'s answer carried a receipt this client refused (`code`), and
+        none of it is kept: its later checks refuse with `code` (`unchecked`). Nothing changes
+        where a pending receipt is kept for it (that is what its full one is checked against)."""
+        with self._held() as document:
+            kept = self._claimed(document, entry)
+            if subject not in _pendings(kept):
+                _unchecked(kept)[subject] = code
+                _bounded(_unchecked(kept))
+
+    def unchecked(self, entry: TrustEntry, subject: str) -> str | None:
+        """Why the decision `subject` cannot be checked here (None: it can): its answer's receipt
+        refused, or its pending receipt dropped (`dropped`); `fork` where the origin holds the
+        evidence of one, before anything else."""
+        kept = self._kept(entry)
+        if kept is None:
+            return None
+        _no_fork(entry, kept)
+        code = _unchecked(kept).get(subject)
+        if code is not None and not isinstance(code, str):
+            raise _unusable("holds an unchecked decision that is not in its form")
+        return code
+
+    def dropped(self, entry: TrustEntry) -> int:
+        """How many pending receipts of the origin were dropped past `MAX_PENDING`."""
+        kept = self._kept(entry)
+        count = 0 if kept is None else kept.get("dropped", 0)
+        return count if isinstance(count, int) else 0
+
+    def holds(self, entry: TrustEntry) -> bool:
+        """Whether a step under `entry` kept something of its origin (`another_entry` where
+        another entry did)."""
+        return self._kept(entry) is not None
 
     def pending(self, entry: TrustEntry, subject: str) -> Pending | None:
         kept = self._kept(entry)
@@ -429,7 +526,9 @@ class LogHeads:
     def checked(self, entry: TrustEntry, subject: str) -> None:
         """A pending receipt whose full one was checked against it: no longer kept."""
         with self._held() as document:
-            _pendings(self._origin(document, entry)).pop(subject, None)
+            kept = self._origin(document, entry)
+            if entry.origin in document["origins"]:
+                _pendings(kept).pop(subject, None)
 
 
 def _pendings(kept: dict[str, Any]) -> dict[str, Any]:
@@ -438,6 +537,26 @@ def _pendings(kept: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(held, dict):
         raise _unusable("holds pending receipts that are not in their form")
     return held
+
+
+def _no_fork(entry: TrustEntry, kept: dict[str, Any]) -> None:
+    """`fork` where the origin's state holds the evidence of one (read only then)."""
+    if kept.get("evidence") is not None:
+        raise SplitView(_state_of(entry, kept).evidence)
+
+
+def _unchecked(kept: dict[str, Any]) -> dict[str, Any]:
+    """An origin's decisions whose checks refuse, by decision: why (made where none are)."""
+    held = kept.setdefault("unchecked", {})
+    if not isinstance(held, dict):
+        raise _unusable("holds unchecked decisions that are not in their form")
+    return held
+
+
+def _bounded(held: dict[str, Any]) -> None:
+    """At most `MAX_PENDING` kept, the oldest forgotten first."""
+    while len(held) > MAX_PENDING:
+        del held[next(iter(held))]
 
 
 def _pending_of(held: Any) -> Pending | None:
@@ -463,16 +582,20 @@ def commitment_of(route: str, body: bytes, pending: bytes) -> str | None:
 
 __all__ = [
     "ANOTHER_ENTRY",
+    "DROPPED",
     "LOCK_WAIT_S",
     "MAX_PENDING",
     "NO_EXPORT",
+    "NO_HEAD",
     "NO_TRUST_ENTRY",
     "STATE",
     "STATE_FORMAT",
+    "TOO_SLOW",
     "ExportChecked",
     "LogCheckFailed",
     "LogHeads",
     "LogTrust",
+    "Moved",
     "Pending",
     "SplitView",
     "commitment_of",

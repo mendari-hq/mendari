@@ -736,3 +736,364 @@ def test_an_export_is_read_no_further_than_its_caps(
     # An export is read from a folder or over HTTPS only.
     with pytest.raises(ValueError, match="https"):
         LogTrust(trusted(a.target, KEY), export="http://backups.example.org/log/")
+
+
+# -- the focused re-check of phase 3's fixes ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("how", "code"),
+    [
+        ("origin", "origin"),
+        ("subject", "event_hash"),
+        ("no_receipt", "malformed"),
+        ("not_pending", "malformed"),
+        ("not_a_receipt", "malformed"),
+    ],
+)
+def test_a_refused_pending_receipt_refuses_its_decisions_later_checks(
+    engines: dict[str, Engine],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    code: str,
+) -> None:
+    """An engine that mangles an answer's pending receipt (or leaves it out) does not have that
+    decision checked later without it: the refusal is said on the answer and kept, and
+    `log_receipt` and `check_answer` for the decision refuse with it."""
+    a = engines["a"]
+    client = client_of(a, tmp_path, Clock(), export=None)
+    entry = trusted(a.target, KEY)
+
+    def mangled(body: dict[str, Any]) -> dict[str, Any]:
+        if how == "origin":
+            body["receipt"]["origin"] = "elsewhere.example/log"
+        elif how == "subject":
+            body["receipt"]["subject"] = "not-this-one"
+        elif how == "no_receipt":
+            del body["receipt"]
+        elif how == "not_pending":
+            body["receipt"]["status"] = "included"
+        else:
+            body["receipt"] = "a receipt"
+        return body
+
+    swapped_answers(a, monkeypatch, mangled)
+    answer = client.decide(ACTIONS, message(REFILL))
+    monkeypatch.undo()
+    assert answer.status == 200 and isinstance(answer.body["id"], str)
+    assert answer.log_failure is not None and answer.log_failure.code == code
+    assert client.log_heads.pending(entry, answer.body["id"]) is None
+    a.events(0)
+    with pytest.raises(LogCheckFailed) as later:
+        client.log_receipt(answer.body["id"])
+    assert later.value.code == code
+    full = a.http.get(f"/api/log/receipts/{answer.body['id']}").json()
+    with pytest.raises(LogCheckFailed) as checked:
+        client.check_answer(answer, receipt=full)
+    assert checked.value.code == code
+
+
+def test_a_replay_that_carries_the_full_receipt_is_checked_against_the_pending_one(
+    engines: dict[str, Engine], tmp_path: Path
+) -> None:
+    """A replay answered once a head covers the decision carries its full receipt: checked at
+    once against the pending one kept (and its commitment), which is then no longer kept."""
+    a = engines["a"]
+    client = client_of(a, tmp_path, Clock(), export=None)
+    entry = trusted(a.target, KEY)
+    first = client.decide(ACTIONS, message(REFILL), key="probe-key-0002")
+    assert client.log_heads.pending(entry, first.body["id"]) is not None
+    a.events(0)
+    again = client.decide(ACTIONS, message(REFILL), key="probe-key-0002")
+    assert again.replayed and "status" not in again.body["receipt"]
+    assert again.log_failure is None
+    assert client.log_heads.pending(entry, first.body["id"]) is None
+
+
+def test_a_wrong_entry_first_claims_nothing_and_the_right_one_works(
+    engines: dict[str, Engine], tmp_path: Path
+) -> None:
+    """A tool configured with a wrong entry that runs first writes nothing for the log, neither
+    from a failed step nor from `decide`: the correctly configured client on the same file then
+    works."""
+    a = engines["a"]
+    state = tmp_path / "shared.json"
+    wrong = trusted(a.target, THIEF)
+    bad = Client(
+        "http://testserver",
+        transport=Served(a.http),
+        log=LogTrust(wrong),
+        log_state=state,
+        log_clock=Clock(),
+    )
+    with pytest.raises(LogCheckFailed):
+        bad.log_head()
+    answer = bad.decide(ACTIONS, message(REFILL))
+    assert answer.status == 200 and answer.log_failure is not None
+    assert answer.log_failure.code in ("keys", "missing_signature", "signature")
+    assert not state.exists() or wrong.origin not in json.loads(state.read_text())["origins"]
+    good = Client(
+        "http://testserver",
+        transport=Served(a.http),
+        log=LogTrust(trusted(a.target, KEY)),
+        log_state=state,
+        log_clock=Clock(),
+    )
+    good.log_head()
+    kept = good.decide(ACTIONS, message("Please refill my lisinopril again."))
+    assert kept.log_failure is None
+    assert good.log_heads.pending(trusted(a.target, KEY), kept.body["id"]) is not None
+
+
+def test_a_dropped_pending_receipt_is_said_and_its_decision_refused_later(
+    engines: dict[str, Engine], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.client import _logs
+
+    monkeypatch.setattr(_logs, "MAX_PENDING", 1)
+    a = engines["a"]
+    client = client_of(a, tmp_path, Clock(), export=None)
+    entry = trusted(a.target, KEY)
+    first = client.decide(ACTIONS, message(REFILL))
+    assert first.log_failure is None and first.log_dropped == ()
+    second = client.decide(ACTIONS, message("Please refill my lisinopril again."))
+    assert second.log_failure is None and second.log_dropped == (first.body["id"],)
+    assert client.log_heads.dropped(entry) == 1
+    a.events(0)
+    with pytest.raises(LogCheckFailed) as unchecked:
+        client.log_receipt(first.body["id"])
+    assert unchecked.value.code == "dropped"
+    assert client.log_receipt(second.body["id"]) is not None
+
+
+def test_a_decide_after_a_fork_is_told_of_it(engines: dict[str, Engine], tmp_path: Path) -> None:
+    """A process that only decides, on a file whose log holds the evidence of a fork another
+    process found, is told on every answer, and nothing more is kept for that log."""
+    a, b = engines["a"], engines["b"]
+    a.events(5)
+    b.events(5)
+    folder = tmp_path / "b-export"
+    b.export(folder)
+    client = client_of(a, tmp_path, Clock(), export=folder)
+    client.log_head()
+    with pytest.raises(SplitView):
+        client.check_export()
+    other = client_of(a, tmp_path, Clock(), export=None)  # the same file, another process
+    answer = other.decide(ACTIONS, message(REFILL))
+    assert answer.status == 200 and isinstance(answer.log_failure, SplitView)
+    assert answer.log_failure.evidence is not None
+    assert other.log_heads.pending(trusted(a.target, KEY), answer.body["id"]) is None
+
+
+class Trickle(httpx.SyncByteStream):
+    """A host that sends a byte at a time, each as the clock says another second has passed."""
+
+    def __init__(self, clock: list[float]) -> None:
+        self.clock = clock
+        self.sent = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        while self.sent < 64 * 1024:
+            self.clock[0] += 1.0
+            self.sent += 1
+            yield b" "
+
+
+@pytest.mark.parametrize("route", ["/api/log/head", "/api/log/keys", "export"])
+def test_a_log_read_byte_by_byte_is_cut_off_at_the_clients_timeout(
+    engines: dict[str, Engine], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from mendari.client import _client
+
+    clock = [0.0]
+    monkeypatch.setattr(_client, "_monotonic", lambda: clock[0])
+    a = engines["a"]
+    served = Served(a.http)
+    streams: list[Trickle] = []
+
+    def trickled(request: httpx.Request) -> httpx.Response:
+        if route == "export" or request.url.path == route:
+            streams.append(Trickle(clock))
+            return httpx.Response(200, stream=streams[-1])
+        return served.handle_request(request)
+
+    client = Client(
+        "http://testserver",
+        transport=httpx.MockTransport(trickled),
+        log=LogTrust(trusted(a.target, KEY), export="https://backups.example.org/log/"),
+        log_state=tmp_path / "slow.json",
+        log_clock=Clock(),
+        timeout_s=30,
+        export_transport=httpx.MockTransport(trickled),
+    )
+    with pytest.raises(LogCheckFailed) as slow:
+        client.check_export() if route == "export" else client.log_head()
+    assert slow.value.code == "too_slow"
+    assert len(streams) == 1 and streams[0].sent <= 32
+
+
+class Flood(httpx.SyncByteStream):
+    """A host that sends without end: what it sent is counted."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        while self.sent < 64 * 1024 * 1024:
+            self.sent += 64 * 1024
+            yield b" " * (64 * 1024)
+
+
+@pytest.mark.parametrize(
+    ("route", "cap"),
+    [
+        ("/api/log/head", log_format.MAX_HEAD_LINE_BYTES),
+        ("/api/log/keys", log_format.MAX_KEYS_BYTES),
+        ("/api/log/receipts/", log_format.MAX_RECEIPT_BYTES),
+        ("/api/log/proof/consistency", log_format.MAX_RECEIPT_BYTES),
+    ],
+)
+def test_the_engines_log_routes_are_read_no_further_than_their_caps(
+    engines: dict[str, Engine], tmp_path: Path, route: str, cap: int
+) -> None:
+    a = engines["a"]
+    served = Served(a.http)
+    streams: list[Flood] = []
+
+    def flooded(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith(route):
+            streams.append(Flood())
+            return httpx.Response(200, stream=streams[-1])
+        return served.handle_request(request)
+
+    client = Client(
+        "http://testserver",
+        transport=httpx.MockTransport(flooded),
+        log=LogTrust(trusted(a.target, KEY)),
+        log_state=tmp_path / "flood.json",
+        log_clock=Clock(),
+    )
+    if route == "/api/log/receipts/":
+        answer = client.decide(ACTIONS, message(REFILL))
+        a.events(0)
+        with pytest.raises(LogCheckFailed) as refused:
+            client.log_receipt(answer.body["id"])
+        assert refused.value.code == "too_large"
+    elif route == "/api/log/proof/consistency":
+        client.log_head()
+        a.events(3)
+        with pytest.raises(LogCheckFailed) as refused:  # no proof read: not shown consistent
+            client.log_head()
+        assert refused.value.code == "consistency"
+    else:
+        with pytest.raises(LogCheckFailed) as refused:
+            client.log_head()
+        assert refused.value.code == "too_large"
+    assert len(streams) == 1 and streams[0].sent <= cap + 64 * 1024
+
+
+@pytest.mark.parametrize("step", ["head", "export"])
+def test_two_clients_on_one_file_never_check_a_head_against_a_proof_for_another(
+    engines: dict[str, Engine], tmp_path: Path, step: str
+) -> None:
+    """Another client of the file keeps a newer head between this one's proof and its step: the
+    step sees the head it was asked against moved, and asks again, so an honest engine is never
+    refused `consistency` nor `rolled_back`."""
+    a = engines["a"]
+    folder = tmp_path / "export"
+    clock = Clock()
+    one = client_of(a, tmp_path, clock, export=folder, name="shared")
+    two = client_of(a, tmp_path, clock, export=folder, name="shared")
+    a.events(2)
+    one.log_head()
+    a.events(3)
+    a.export(folder)
+    original = two._proof
+    raced: list[int] = []
+
+    def racing(kept: Any, size: int) -> list[bytes]:
+        proof = original(kept, size)  # for the head `two` read before
+        if not raced:
+            a.events(2)
+            raced.append(one.log_head().size)  # the other client keeps a newer one meanwhile
+        return proof
+
+    two._proof = racing  # type: ignore[method-assign]
+    if step == "head":
+        assert two.log_head().size == raced[0]
+    else:
+        two.check_export()
+    assert raced
+
+
+def test_an_engine_that_serves_no_head_yet_has_nothing_kept_and_says_so(
+    engines: dict[str, Engine], tmp_path: Path
+) -> None:
+    """Before the log's first head (or where its head is no JSON of one), nothing is kept under
+    the entry: the answer says why (`no_head`, `malformed`), and the file holds nothing."""
+    a = engines["a"]
+    served = Served(a.http)
+    head: list[httpx.Response] = [httpx.Response(404, json={"detail": "no head is signed yet"})]
+
+    def headless(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/log/head":
+            return head[0]
+        return served.handle_request(request)
+
+    client = Client(
+        "http://testserver",
+        transport=httpx.MockTransport(headless),
+        log=LogTrust(trusted(a.target, KEY)),
+        log_state=tmp_path / "headless.json",
+        log_clock=Clock(),
+    )
+    answer = client.decide(ACTIONS, message(REFILL))
+    assert answer.status == 200 and answer.log_failure is not None
+    assert answer.log_failure.code == "no_head"
+    assert not (tmp_path / "headless.json").exists()
+    head[0] = httpx.Response(200, content=b"not json")
+    with pytest.raises(LogCheckFailed) as malformed:
+        client.log_head()
+    assert malformed.value.code == "malformed"
+
+
+def test_a_step_whose_head_moves_at_every_try_ends(
+    engines: dict[str, Engine], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.client import _logs
+
+    a = engines["a"]
+    client = client_of(a, tmp_path, Clock(), export=None)
+
+    def moved(*_: Any, **__: Any) -> Any:
+        raise _logs.Moved()
+
+    monkeypatch.setattr(client.log_heads, "head", moved)
+    with pytest.raises(LogCheckFailed) as tries:
+        client.log_head()
+    assert tries.value.code == "state" and "5 tries" in str(tries.value)
+
+
+def test_unchecked_decisions_not_in_their_form_are_state(
+    engines: dict[str, Engine], tmp_path: Path
+) -> None:
+    a = engines["a"]
+    client = client_of(a, tmp_path, Clock(), export=None)
+    entry = trusted(a.target, KEY)
+    answer = client.decide(ACTIONS, message(REFILL))
+    state = tmp_path / "c-log-heads.json"
+    held = json.loads(state.read_text())
+    held["origins"][entry.origin]["unchecked"] = {answer.body["id"]: 7}
+    held["origins"][entry.origin]["dropped"] = "many"
+    state.write_text(json.dumps(held))
+    assert client.log_heads.dropped(entry) == 0
+    a.events(0)
+    with pytest.raises(LogCheckFailed) as unusable:
+        client.log_receipt(answer.body["id"])
+    assert unusable.value.code == "state"
+    held["origins"][entry.origin]["unchecked"] = []
+    state.write_text(json.dumps(held))
+    with pytest.raises(LogCheckFailed) as unusable:
+        client.log_heads.refuse(entry, "another", "origin")
+    assert unusable.value.code == "state"
