@@ -46,7 +46,7 @@ from mendari.server.app import create_app
 from tests.conftest import message
 from tests.support import log_cases
 from tests.support.log_http import ACTIONS, REFILL, minis
-from tests.support.log_tables import direct, heads, put_back, taken, trusted
+from tests.support.log_tables import direct, heads, notes, put_back, taken, trusted
 from tests.test_log_integrator import chained
 
 KEY = bytes(range(32))
@@ -601,7 +601,7 @@ def test_a_replay_keeps_the_first_answers_commitment(
     assert client.log_heads.pending(entry, first.body["id"]) == kept
 
 
-@pytest.mark.parametrize("broken", ["corrupt", "read_only", "locked"])
+@pytest.mark.parametrize("broken", ["corrupt", "pending", "read_only", "locked"])
 def test_an_answer_the_engine_recorded_is_given_whatever_the_state_file(
     engines: dict[str, Engine], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
@@ -615,6 +615,11 @@ def test_an_answer_the_engine_recorded_is_given_whatever_the_state_file(
     locked = None
     if broken == "corrupt":
         state.write_text("{not json")
+    elif broken == "pending":  # a document in its form but for its pending receipts
+        LogHeads(state).head(entry, notes(a.target)[-1], Clock()(), newest=True)
+        held = json.loads(state.read_text())
+        held["origins"][entry.origin]["pending"] = []
+        state.write_text(json.dumps(held))
     elif broken == "read_only":
         state = tmp_path / "ro" / "sub" / "log-heads.json"
         (tmp_path / "ro").mkdir(mode=0o500)
@@ -637,8 +642,10 @@ def test_an_answer_the_engine_recorded_is_given_whatever_the_state_file(
         assert time.monotonic() - started < 30
         assert answer.status == 200 and isinstance(answer.body["id"], str)
         assert answer.log_failure is not None and answer.log_failure.code == "state"
+        if broken == "pending":
+            a.events(0)
         with pytest.raises(LogCheckFailed) as refused:
-            client.log_head()
+            client.log_receipt(answer.body["id"]) if broken == "pending" else client.log_head()
         assert refused.value.code == "state"
     finally:
         if locked is not None:

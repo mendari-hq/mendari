@@ -549,7 +549,7 @@ class Client:
             return replace(answer, log_failure=failed)
         except log_format.LogRefused as refused:
             return replace(answer, log_failure=LogCheckFailed(refused.code, refused.at))
-        except (OSError, ValueError) as error:
+        except Exception as error:  # the answer was recorded: given, with why, never lost
             unkept = LogCheckFailed(STATE, detail=f"not kept ({type(error).__name__})")
             return replace(answer, log_failure=unkept)
         return answer

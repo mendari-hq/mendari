@@ -395,7 +395,7 @@ class LogHeads:
         named = log_format.read_pending(pending.receipt).event_hash
         with self._held() as document:
             kept = self._origin(document, entry)
-            held: dict[str, Any] = kept.setdefault("pending", {})
+            held = _pendings(kept)
             before = _pending_of(held.get(subject))
             if before is not None:
                 if log_format.read_pending(before.receipt).event_hash != named:
@@ -413,16 +413,25 @@ class LogHeads:
             }
             while len(held) > MAX_PENDING:
                 del held[next(iter(held))]
-                kept["dropped"] = int(kept.get("dropped", 0)) + 1
+                dropped = kept.get("dropped", 0)
+                kept["dropped"] = (dropped if isinstance(dropped, int) else 0) + 1
 
     def pending(self, entry: TrustEntry, subject: str) -> Pending | None:
         kept = self._kept(entry)
-        return None if kept is None else _pending_of(kept.get("pending", {}).get(subject))
+        return None if kept is None else _pending_of(_pendings(kept).get(subject))
 
     def checked(self, entry: TrustEntry, subject: str) -> None:
         """A pending receipt whose full one was checked against it: no longer kept."""
         with self._held() as document:
-            self._origin(document, entry).get("pending", {}).pop(subject, None)
+            _pendings(self._origin(document, entry)).pop(subject, None)
+
+
+def _pendings(kept: dict[str, Any]) -> dict[str, Any]:
+    """An origin's pending receipts by decision, as the file keeps them (made where none are)."""
+    held = kept.setdefault("pending", {})
+    if not isinstance(held, dict):
+        raise _unusable("holds pending receipts that are not in their form")
+    return held
 
 
 def _pending_of(held: Any) -> Pending | None:
