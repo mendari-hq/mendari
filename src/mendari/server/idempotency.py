@@ -239,6 +239,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("GET", "/api/internal/log"): Route(
         "natural", "natural: a turn integrates what the last did not, each event once"
     ),
+    ("POST", "/api/internal/log/export"): Route(
+        "natural", "natural: it reads; asked again with the same last head, the same answer"
+    ),
     # Reads that record a first sight, found by measuring every GET
     # (tests/test_idempotency_routes.py): each writes once, keyed by what it records.
     ("GET", "/api/agents/{namespace}/{name}"): Route(

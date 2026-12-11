@@ -84,6 +84,7 @@ nav:
       - Agent store: operations/agent-store.md
       - Upgrades and going back: operations/upgrades.md
       - Incident runbook: operations/incident-runbook.md
+      - The log's export: operations/log-export.md
   - Reference:
       - Agent manifest: spec/agent-manifest.md
       - Evaluation reports and ledgers: spec/evaluation-reports.md

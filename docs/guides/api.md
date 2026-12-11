@@ -390,6 +390,38 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   token's lifetime: deduplicate it in your own system by `effect_key`. The client calls only
   your `effect`, in your process; Mendari's server runs no action.
 
+### Checking the engine's log
+
+Given the log's trust entry, from your configuration and never from the engine, the client
+checks what the engine signed ([ADR-0039](../decisions/ADR-0039-the-log.md), point 6;
+`docs/spec/log.md`, section 10.3):
+
+<!-- check: skip placeholder: the log's name, its key and the export's address are your deployment's -->
+```python
+from mendari import log_format
+from mendari.client import Client, LogTrust, SplitView
+
+entry = log_format.trust_entry(origin, log_format.ENGINE_LOG, 1, [key_text])  # your settings
+mendari = Client(url, token=api_key, log=LogTrust(entry, export="https://backups.example.org/log/"))
+head = mendari.log_head()            # the newest head, checked against the one kept
+mendari.check_export()               # at least once an hour: the published export
+answer = mendari.decide("acme/triage", case)
+mendari.log_receipt(answer.body["id"])   # None while pending; then checked, and dropped
+```
+
+| Setting | What it is |
+|---|---|
+| `log=LogTrust(entry, export=...)` | The log's root trust entry (`mendari log head --entry` prints it at the site; take it from whoever runs the deployment, never from its API), and where its export is published: a folder, or an `https://` address whose `checkpoint` and `log-keys.json` it reads, in that order. |
+| `log_state=` | The file the client keeps per log: the last head it accepted, the keys' introductions, the heads no export has covered yet, a fork's evidence, and each answer's pending receipt with its commitment (never the answer). Default `~/.config/mendari/log-heads.json`, its owner's alone. |
+| `log_clock=` | The client's clock in milliseconds (default: the system's). |
+
+`SplitView` is two histories of one log, its `evidence` both notes (or both lists of keys):
+keep it, it shows the signer signed both, and every check of that log refuses until a person
+removes the log's state from the file. `LogCheckFailed` carries the specification's code:
+`stale_export` names a head the engine served that no export covered for an hour.
+`check_answer(answer, receipt=...)` checks an answer's bytes (`Answer.content`) against its
+receipt's commitment.
+
 ## An organization's agent store
 ## An organization's agent store
 

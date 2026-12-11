@@ -12,7 +12,7 @@ import re
 import shutil
 import sys
 import textwrap
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -2436,6 +2436,126 @@ def cmd_log_reopen(args: argparse.Namespace) -> int:
         f"  MENDARI_LOG_ORIGIN={said['origin']}\n\nGive the new name and its first key to "
         "whoever verifies the log."
     )
+    return 0
+
+
+def cmd_log_export(args: argparse.Namespace) -> int:
+    """The log's newest head exported to a folder (docs/spec/log.md section 8.2), checked first to
+    extend the last head there: what `jobs.sh log` writes at a site, through the engine. It prints
+    the head's line (its log, size, root and time) when it was appended."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log import export as log_export
+
+    target = _given_target(args.db)
+    _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        try:
+            exported = log_export.export(store, Path(args.dir), daily=args.daily)
+        except log_export.AnotherLog:
+            print(
+                f"refused: origin ({args.dir} holds another log's export: after a restore, move "
+                "it aside and export to an empty folder)",
+                file=sys.stderr,
+            )
+            return 1
+        except log_export.ExportRefused as refused:
+            place = "" if refused.at is None else f" at {refused.at}"
+            print(
+                f"refused: {refused.code}{place} (nothing was written; "
+                "docs/operations/incident-runbook.md)",
+                file=sys.stderr,
+            )
+            return 1
+    if exported is None:
+        print("log: no signed head yet, nothing exported")
+    elif exported.appended:
+        print(f"log: appended {exported.line}")
+    else:
+        print(f"log: unchanged {exported.line}")
+    return 0
+
+
+class _ExportFolder(Mapping[str, bytes]):
+    """An export directory's files by their path in it, each read when it is asked for: a regular
+    file, under the folder, and nothing else (whoever made the folder may be who is checked)."""
+
+    def __init__(self, folder: Path):
+        self._folder = folder
+
+    def _path(self, name: str) -> Path | None:
+        parts = name.split("/")
+        if not name or any(part in ("", ".", "..") for part in parts):
+            return None
+        path = self._folder.joinpath(*parts)
+        return path if path.is_file() else None
+
+    def __getitem__(self, name: str) -> bytes:
+        path = self._path(name)
+        if path is None:
+            raise KeyError(name)
+        return path.read_bytes()
+
+    def __iter__(self) -> Iterator[str]:
+        for path in sorted(self._folder.rglob("*")):
+            if path.is_file():
+                yield path.relative_to(self._folder).as_posix()
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
+def _log_entry(path: str) -> Any:
+    """The log's root trust entry, from a file holding `{"origin", "kind", "from", "keys"}`."""
+    from mendari import log_format
+
+    try:
+        said = json.loads(Path(path).read_bytes())
+    except (OSError, ValueError):
+        raise MendariError(f"{path}: no trust entry there (JSON)") from None
+    if not isinstance(said, dict) or set(said) != {"origin", "kind", "from", "keys"}:
+        raise MendariError(f'{path}: a trust entry holds "origin", "kind", "from" and "keys"')
+    try:
+        return log_format.trust_entry(said["origin"], said["kind"], said["from"], said["keys"])
+    except (ValueError, TypeError):
+        raise MendariError(f"{path}: the trust entry is not in its form") from None
+
+
+def cmd_log_verify(args: argparse.Namespace) -> int:
+    """An export folder checked alone against the log's root trust entry (section 10.4), with
+    `mendari.log_format` only: no database, no server and no setting is read."""
+    from mendari import log_format
+
+    entry = _log_entry(args.entry)
+    folder = Path(args.dir)
+    if not folder.is_dir():
+        raise MendariError(f"{folder}: no export folder there")
+    try:
+        report = log_format.verify_log(_ExportFolder(folder), entry)
+    except log_format.LogRefused as refused:
+        place = "" if refused.at is None else f" at {refused.at}"
+        print(f"refused: {refused.code}{place}", file=sys.stderr)
+        return 1
+    print(
+        f"valid: {report.leaves:,} leaves, {report.heads} heads, "
+        f"{report.streams} organizations' streams"
+    )
+    return 0
+
+
+def cmd_log_head(args: argparse.Namespace) -> int:
+    """The newest committed head's note, as served; with `--entry`, the log's root trust entry
+    instead, as both verifiers take it (from the log's first key, which the database holds)."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log import export as log_export
+
+    target = _given_target(args.db)
+    _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        said = log_export.root_entry(store) if args.entry else log_export.newest_note(store)
+    if said is None:
+        print("no signed head yet", file=sys.stderr)
+        return 1
+    print(json.dumps(said) if args.entry else said, end="\n" if args.entry else "")
     return 0
 
 
@@ -5125,6 +5245,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="every engine of this database is stopped, though one ran in the last minutes",
     )
     reopen_log.set_defaults(handler=cmd_log_reopen)
+    export_log = log_cmd.add_parser(
+        "export",
+        help="export the log's newest head, its tiles and keys to a folder",
+        description="Export the newest committed head, the tiles and entry bundles behind it and "
+        "the log's keys to --dir (docs/spec/log.md section 8.2), checked first to extend the "
+        "last head there; a head is appended to heads.jsonl when the log grew, never rewritten. "
+        "Refused, with nothing written, where it does not.",
+    )
+    export_log.add_argument("--dir", required=True, help="the export folder (made if missing)")
+    export_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    export_log.add_argument(
+        "--daily",
+        action="store_true",
+        help="append a later head of the same size too (the site's daily run)",
+    )
+    export_log.set_defaults(handler=cmd_log_export)
+    verify_log = log_cmd.add_parser(
+        "verify",
+        help="check an export folder alone against the log's trust entry",
+        description="Check an export folder (heads.jsonl, checkpoint, log-keys.json, tile/) "
+        "against the log's root trust entry, with no database: every head, tile and entry "
+        "(docs/spec/log.md section 10.4). Exit 1 and the refusal's code where it does not hold.",
+    )
+    verify_log.add_argument("--dir", required=True, help="the export folder")
+    verify_log.add_argument(
+        "--entry",
+        required=True,
+        help='a file holding the trust entry: {"origin", "kind", "from", "keys"}',
+    )
+    verify_log.set_defaults(handler=cmd_log_verify)
+    head_log = log_cmd.add_parser(
+        "head",
+        help="print the log's newest signed head (or, with --entry, its trust entry)",
+        description="Print the newest committed head's note, as it is served; with --entry, the "
+        "log's root trust entry instead, as `mendari log verify --entry` takes it.",
+    )
+    head_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    head_log.add_argument(
+        "--entry", action="store_true", help="print the log's root trust entry instead"
+    )
+    head_log.set_defaults(handler=cmd_log_head)
     login_cmd = sub.add_parser("login", help="remember a registry (and a publisher token)")
     login_cmd.add_argument("--registry", required=True, help="registry URL")
     login_cmd.add_argument("--token", help="publisher token (omit for read-only)")

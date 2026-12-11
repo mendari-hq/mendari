@@ -875,13 +875,13 @@ def test_a_decision_that_waits_for_its_receipt_costs_what_the_baseline_says(
     monkeypatch.setattr(LogRunner, "_run", held_idle)
     taken = []
     with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
-        app = server.client.app
+        app: Any = server.client.app
         signal, integrator = app.state.log_signal, Integrator(store, LOG_KEY)
         assert app.state.log_runner.running
         for n in range(WARM + TAKEN):
-            answered: list[httpx.Response] = []
+            answered: list[Any] = []
 
-            def ask(answered: list[httpx.Response] = answered) -> None:
+            def ask(answered: list[Any] = answered) -> None:
                 waits = {"prefer": "wait=5"}
                 answered.append(server.client.post(DECIDE, json=example(ROUTINE), headers=waits))
 

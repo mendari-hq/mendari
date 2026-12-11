@@ -71,13 +71,14 @@ class LogRunner:
         alert: Alert,
         integrator: Turns | None = None,
         stopping: Callable[[], bool] = lambda: False,
+        exported: Callable[[], str | None] = lambda: None,
     ):
         self._store = store
         self._log = log
         self._signal = signal
         self._alert = alert
         self._integrator: Turns = integrator or Integrator(
-            store, log.key, log.next_key, origin=log.origin
+            store, log.key, log.next_key, origin=log.origin, exported=exported
         )
         self._stopping = stopping
         self._signed_at = clock.monotonic()  # a heartbeat is an hour after this at the earliest

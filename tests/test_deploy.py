@@ -791,9 +791,11 @@ class Jobs:
         return (self.backups / ".jobs-status").read_text().strip()
 
     def dumps(self) -> list[str]:
-        """Every file in backups/ but the jobs' own and an upgrade's note: a partial one too."""
+        """Every file in backups/ but the jobs' own, the log's export and an upgrade's note: a
+        partial one too."""
         kept = sorted(p.name for p in self.backups.iterdir())
-        return [name for name in kept if not name.startswith(".jobs-") and name != ".upgrade"]
+        own = (".jobs-", ".log-", "log")
+        return [name for name in kept if not name.startswith(own) and name != ".upgrade"]
 
     def sleeps(self) -> list[int]:
         return [int(line) for line in self.slept.read_text().split()] if self.slept.exists() else []
@@ -858,7 +860,7 @@ def test_the_daily_jobs_ask_a_busy_engine_again_then_say_it_failed(tmp_path: Pat
     assert stays.asked().count("GET /api/internal/retention ok") == 5
     assert stays.sleeps() == [3, 3, 3, 3]
     assert "retention: kept inputs past their retention were not deleted" in ran.stderr
-    assert stays.asked()[-3:] == EVERY_JOB[2:]  # the other jobs ran
+    assert stays.asked()[-4:] == EVERY_JOB[2:]  # the other jobs ran
     other = Jobs(tmp_path / "other")
     (other.answers / "_api_internal_monitor.fail").write_text("")  # not a 503
     ran = other.run("once")
@@ -1199,6 +1201,25 @@ def test_a_folder_of_another_log_is_kept_apart_and_a_new_one_begun(tmp_path: Pat
     assert (folder / "heads.jsonl").read_text() == '{"note":"new"}\n'
     assert (jobs.answers / f"{LOG_ROUTE}.sent.2").read_bytes() == b""  # asked anew
     assert f"kept as backups/{kept.name}" in ran.stdout
+
+
+@posix
+def test_one_export_at_a_time_and_a_lock_a_killed_run_left_is_taken(tmp_path: Path) -> None:
+    """The loop's export and one run by hand (`jobs.sh log`) never write the folder together:
+    the second waits a minute for the first, then fails; a lock ten minutes old was left by a run
+    that was killed, and is taken."""
+    jobs = Jobs(tmp_path)
+    lock = jobs.backups / ".log-lock"
+    lock.mkdir()
+    held = jobs.run("log")
+    assert held.returncode == 1 and "another export held backups/log" in held.stderr
+    assert jobs.sleeps() == [1] * 60 and jobs.asked() == []
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    left = lock.stat().st_mtime - 11 * 60
+    os.utime(lock, (left, left))
+    taken = jobs.run("log")
+    assert taken.returncode == 0, taken.stderr
+    assert jobs.asked() == [MINUTE_LOG] and not lock.exists()
 
 
 @posix

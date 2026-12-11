@@ -311,11 +311,11 @@ forbidden_modules = [
     "mendari.standards",
 ]
 
-# A runner's client (ADR-0037, section 7) stands on the retry policy and the release format
-# alone, which import nothing of Mendari themselves: a runner installs Mendari for it and reaches
-# no store, server or setting through it.
+# A runner's client (ADR-0037, section 7) stands on the retry policy, the release format and the
+# log's format (ADR-0039) alone, which import nothing of Mendari themselves: a runner installs
+# Mendari for it and reaches no store, server or setting through it.
 [[tool.importlinter.contracts]]
-name = "The client imports only the retry policy and the release format"
+name = "The client imports only the retry policy, the release format and the log's format"
 type = "forbidden"
 source_modules = ["mendari.client"]
 forbidden_modules = [

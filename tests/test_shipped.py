@@ -372,6 +372,10 @@ NOT_CHAINED: dict[Route, str] = {
         "a read of an EHR's public configuration and keys: nothing changes but when it was "
         "last checked (`system_runs`; security log: system.ehr.checked)"
     ),
+    (ENGINE, "POST", "/api/internal/log/export"): (
+        "the log's export the site's jobs write: it reads, and only a refusal's alert is "
+        "recorded (`alert_deliveries`, outside the chain; security log: log.export)"
+    ),
     (ENGINE, "POST", "/api/internal/backup"): (
         "a backup reported by the schedule that made it: when it ran and whether it worked "
         "(`system_runs`, outside the chain; security log: backup.reported)"

@@ -576,6 +576,18 @@ tables, so `log-keys.json` lists every introduction whose key leaf the checkpoin
 MAY also list introductions whose `from` is past the checkpoint's size (**pending**: made,
 their key leaf not yet under a head); §10.4 step 6 does not require their key leaf.
 
+A site writes an export in this order: the tiles and bundles, `log-keys.json`, the line appended
+to `heads.jsonl`, `checkpoint` (each file whole, written beside its name and renamed). A file of
+the directory is never changed once written but `log-keys.json`, which only grows, and
+`checkpoint`, which is always the last line of `heads.jsonl` once an export is whole. A reader
+that cannot read the directory in one snapshot (a client over HTTP, §10.3 step 7) reads
+`checkpoint` first and `log-keys.json` after it: the keys it reads then cover the checkpoint,
+which is what one snapshot gives. An exporter compares its newest head with the last line of
+`heads.jsonl`, never with `checkpoint` (which an export cut short leaves one head behind): it
+appends a head where the size grew, or once a day a later head of the same size; it writes
+nothing where the head does not extend that line's (`fork`, `rolled_back`, `tiles`), or where a
+file it would write is there with other bytes (`tiles`).
+
 Its tiles and bundles are those of **exactly the checkpoint's `size`** leaves: level `L` holds
 `size >> 8L` hashes, in full tiles and, where they do not fill the last, one partial of the width
 left, under that width's name. The tree may already be larger (a signer that holds builds it and
@@ -674,7 +686,7 @@ pending receipt until the full one is checked against it (§10.2, step 5).
 A caller that sends `Prefer: wait=<seconds>` (an integer, 1 to 5) gets the full receipt in the
 answer when a head covers the leaf within that time, else the pending one. Where the engine that
 answers signs no head (no key, a hosted function, the drain begun), it answers the pending one at
-once, without waiting; so does an answer whose read of the log fails, since the decision is
+once, without waiting (a hosted function integrates nothing for a request: ADR-0039 point 5); so does an answer whose read of the log fails, since the decision is
 recorded. No other read made after the record holds the answer back either: a released action
 whose release token could not be signed is answered with `release: null` (asked for again, the
 action gets a fresh one), and a `POST /fhir/$decide` whose Provenance could not be read back is

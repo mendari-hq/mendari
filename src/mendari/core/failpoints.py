@@ -57,6 +57,8 @@ there.
   events past it, and checked nothing yet. `log.sign`: it signed a head, which is in memory alone
   (`note`). `log.integrate.write`: what it built is about to be written, with its `COMMIT`
   (`nonces`: its leaves').
+- `log.export.read`: the export (`core/log/export.py`) has read the newest head in its snapshot,
+  and nothing of its keys or tiles yet.
 """
 
 from __future__ import annotations
@@ -94,6 +96,7 @@ POINTS = frozenset(
         "log.integrate.read",
         "log.sign",
         "log.integrate.write",
+        "log.export.read",
     }
 )
 

@@ -420,6 +420,76 @@ built, after phase 2b's reviews", say each decision):
 **Acceptance:** an export made on one machine verifies on another from the folder alone (the
 site end-to-end run); the client catches the fork, from its own heads and from the export.
 
+### As built (3), 2026-12-11
+
+Where the plan or the spec left a choice, the narrowest reading:
+
+- **The engine answers, the jobs write.** The engine runs as uid 10001 and cannot write
+  `backups/`, and the jobs container (the database's image, busybox) has no Python: `jobs.sh log`
+  posts the last line of `heads.jsonl` and `log-keys.json` to `POST /api/internal/log/export`
+  (`daily=0|1`, the jobs' secret), and the engine answers `200` with a USTAR tar: what the folder
+  lacks (each level's tiles from the one the last exported size ended in, the bundles from the
+  last one), `log-keys.json`, `checkpoint`, `append` (the line, only when appended) and `result`
+  (`none`, `appended <line>`, `same <line>`, `refused <code>[ <at>]`, `another-log`). The jobs
+  refuse a tile or bundle file that is there with other bytes, then write tiles, keys, the line,
+  `checkpoint`, and keep `.log-status`, which the container's health check reads beside
+  `.jobs-status`. A `404` (an older engine under a rollback) is passed over quietly. The
+  minute's export is recorded as no scheduled run (one a minute would crowd the System view):
+  its failure is the jobs' output, the health check and the engine's alert.
+- **What is checked, all before anything is written** (`core/log/export.py`, one snapshot,
+  `Backend.snapshot(long=True)`): the posted line's log (else `another-log`, and the jobs keep the
+  folder as `backups/log-before-<time>` and ask again with nothing); the posted keys a prefix of
+  the database's; the posted head verifying by the database's keys; the newest head verifying and
+  its tiles giving its root (`tiles`); not smaller than the posted (`rolled_back`), the posted
+  root the tree's at its size (`fork`), not earlier (`time`), and a consistency proof from the
+  tiles (`tiles` where it fails, since the roots already agreed); each entry sent hashing to its
+  level-0 hash (`tiles`). The exporter compares with the last line of `heads.jsonl`, never
+  `checkpoint` (spec 8.2, now said).
+- **Appended:** when the size grew, or on the daily run when the newest note is another head of
+  that size (a heartbeat); otherwise nothing is appended, and `checkpoint` stays the last line.
+- **The outside head reaches the integrator through the route:** the posted line, once it
+  verifies by the database's keys (whether the export is then refused or not), is what the
+  server's integrator holds the log to (`LastExported`, `Integrator(exported=...)`, read every
+  `EXPORT_READ_S`). So a restarted engine on a rolled-back database signs one head over it at
+  most before the next minute's export; from then on `log.untrusted`. A line signed by a key
+  the rolled-back database does not hold is not passed on (its introduction is past the
+  rollback): that restart signs until a person acts on the refused export. A refusal is the
+  critical alert `log.export`, once an episode.
+- **The jobs loop** wakes every minute: the day's jobs run when a day has passed since the last
+  run (no record, or a clock set back: at once), the log's export otherwise. Before, a run more
+  than 20 hours after the last ran at once (`SETTLED`); now a restart waits the day out.
+- **`mendari log verify --dir`** reads the folder through a mapping that reads each file when
+  `log_format.verify_log` asks (regular files under the folder only), with nothing of Mendari but
+  `log_format`; it prints the TypeScript verifier's line with thousands separators. `mendari log
+  head` prints the newest note exactly; `--entry` prints the root trust entry instead, the JSON
+  both verifiers take. `mendari log export` prints `log: appended <line>`, `log: unchanged
+  <line>` or `log: no signed head yet, nothing exported`.
+- **The client** (`mendari/client/_logs.py`): the state file is
+  `{"format": "mendari.client-log-heads/1", "origins": {...}}`, per origin the entry it was kept
+  under (another entry configured starts the origin anew), `K`'s note, `I`'s notes, `U`, the
+  evidence, `rolled_back`, and the pending receipts by decision id with the answer's commitment
+  under the pending receipt's salt (never the answer). Written whole (a temporary file renamed),
+  `0600`, under an `fcntl` lock where there is one. The export is read `checkpoint` first, then
+  `log-keys.json` (spec 8.2 now says why that is one snapshot's view); the consistency proofs come
+  from the engine (`/api/log/proof/consistency`). `log_receipt(decision_id)` is the log's receipt
+  (the client's `receipt` is the action's, ADR-0037), the pending one looked up by the decision
+  asked, not by what the served receipt names. `check_export()` answers `verified` when no head
+  kept waits for an export. The vectors run through `LogHeads` with the state read back from the
+  file before every step.
+- **Left as it is:** a line of `heads.jsonl` torn by a crash in the middle of its append (a
+  machine that lost power) is sent as it is and refused (`malformed`) until a person removes the
+  torn tail: the jobs never cut the file themselves. One export at a time writes the folder
+  (`backups/.log-lock`, taken from a killed run once ten minutes old).
+- **Hosted `Prefer: wait` stays pending** (ADR-0039 point 5's phase 3 note, spec 9.2): a cold
+  instance's walk, the `unchained` connections ADR-0038 gives no request, and no hosted export to
+  hold an instance's head to before phase 6. Defaults settled, 4, says so.
+- **`decide.prefer_wait`'s baseline**: the test stops the app's runner, posts with `Prefer: wait=5`
+  on a thread, waits until the request waits on the signal, turns the integrator and tells the
+  signal itself: 26 round trips, 6 sessions, 1 exclusive, the same each time, direct and pooled.
+- **Tests:** "10,000 decisions" is 10,000 chained events (two organizations' streams and the
+  deployment's): what the export reads does not depend on the events' kinds. The growth figure
+  is measured: 4.5 MB for 20,001 leaves, about 225 bytes a leaf, so 2.3 to 2.6 GB per ten million.
+
 ## Phase 4: the registry
 
 **Files:** `hub/registry.py` (`REGISTRY_SCHEMA` 4, tables, migration, the registry's

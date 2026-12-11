@@ -32,6 +32,7 @@
     "health/open/off": {"round_trips": 8, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
     "health/signed-in/encrypt": {"round_trips": 12, "sessions": 2, "exclusive_sessions": 0, "statements_under_lock": 0},
     "log.integrate": {"round_trips": 3, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
-    "log.receipt": {"round_trips": 6, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0}
+    "log.receipt": {"round_trips": 6, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
+    "decide.prefer_wait": {"round_trips": 26, "sessions": 6, "exclusive_sessions": 1, "statements_under_lock": 1}
   }
 }

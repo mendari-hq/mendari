@@ -101,6 +101,16 @@ in the security log. Count the lines by event and `reason` for the window:
   minutes behind an event's or the last head's time; fix the clock. `lagging`: the oldest event no
   signed head covers is older than `MENDARI_LOG_LAG_ALERT_S`; one of the three above, or an
   integrator that stopped (the server's log names the error's type).
+- `log.export` (a critical alert, `log_export`, once an episode; a one-machine install's jobs
+  say `THE LOG'S EXPORT WAS REFUSED` and their container turns unhealthy): the engine's newest
+  head does not extend the last one in `backups/log/` (`fork`: another history at a size the
+  export holds; `rolled_back`: the database is behind the export; `tiles`: a row or a file does
+  not hold), and nothing was written. Treat it as the audit trail not verifying: hold
+  automation, keep the database and `backups/log/` as they are (copy both off the machine), run
+  `mendari audit verify` and `mendari log verify --dir backups/log --entry <the trust entry>`,
+  and compare the newest head of each ([The log's export](log-export.md)). A database put back
+  from a backup on purpose is a restore: open a new log (below), and the jobs keep the old
+  export beside the new one.
 - `log.failed` (a critical alert, `log_failed`): the hosted log's scheduled integration raised
   (its error's type is named, nothing else). It is tried again at its next run; the System view's
   `log` job shows the failure. Read the function's log for the error and fix what it names.

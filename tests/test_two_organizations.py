@@ -177,6 +177,8 @@ DEPLOYMENT_WIDE: dict[Route, str] = {
     "tests/test_log_scheduled.py",
     ("GET", "/api/audit/checkpoint"): "the signed checkpoint, the deployment's: a hash and a "
     "day, no organization's data. Not called: tests/test_signed_checkpoint.py",
+    ("POST", "/api/internal/log/export"): "the site's jobs (CRON_SECRET): the log over the "
+    "whole chain, the deployment's; hashes and ids only. Not called: tests/test_log_export.py",
     ("POST", "/api/internal/backup"): "the operator's schedule (CRON_SECRET) reporting a backup "
     "of the whole database: when it ran and whether it worked. Not called: "
     "tests/test_system_routes.py",

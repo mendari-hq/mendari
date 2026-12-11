@@ -4,8 +4,10 @@
 # Mendari's scheduled jobs on one machine (docker-compose.yml, service `jobs`), in the
 # database's own image: a POSIX shell, pg_dump of the database's version, and busybox.
 #
-#   jobs.sh daily                  every job now, then once a day, for as long as it runs
+#   jobs.sh daily                  the log's export every minute, and every job once a day,
+#                                  for as long as it runs
 #   jobs.sh once                   every job once; exit 1 when one failed
+#   jobs.sh log                    the log's export now; exit 1 when it failed
 #   jobs.sh backup                 a backup now; exit 1 when it failed
 #   jobs.sh forks                  exit 1 when the audit trail holds a fork; read-only
 #   jobs.sh restore-into DB FILE   a new database DB holding the backup FILE (in /backups)
@@ -22,9 +24,22 @@
 #      does nothing, so the route is called until none is left: MONITOR_CALLS calls that start
 #      organizations at most, and while another run holds the ones left, a call a minute, five
 #      minutes in all at most (a claim a crashed run left is taken again once five minutes old).
-#   4. backup: pg_dump the database, read the file back, drop the backups past their days, but
+#   4. log: the log's export (below), with the daily run's head appended where the log did not
+#      grow since the last.
+#   5. backup: pg_dump the database, read the file back, drop the backups past their days, but
 #      the one the last upgrade that migrated the database made (named in .upgrade): going back
 #      across that migration is its restore.
+#
+# The log's export (ADR-0039, point 6; docs/spec/log.md section 8.2), every minute: the engine's
+# signed head, the tiles and entries behind it and the log's keys, in /backups/log, where whoever
+# can write only the database cannot rewrite them. The engine (which cannot write here) is sent
+# the last head exported and the keys, checks that its newest head extends them, and answers a tar
+# of what to write, or why not. A file already here is never changed (a tile that would is
+# refused, and nothing is written), heads.jsonl is only appended to, and the head's line (its
+# log, size, root and time) is said each time one is appended: the machine's log keeps it. A
+# refusal is the log's incident: said, and the container is unhealthy (.log-status) until an
+# export passes. After a restore the log has a new name: the old export is kept beside, as
+# log-before-<time>, and a new one begun.
 #
 # The first three are the engine's own scheduled routes, called with the jobs' secret: the
 # engine records each run (the System view shows them), and it is the engine that tells the
@@ -43,11 +58,14 @@ ENGINE_URL=${ENGINE_URL:-http://engine:8000}
 BACKUPS=${BACKUPS:-/backups}
 KEEP_DAYS=${BACKUP_KEEP_DAYS:-14}
 STATUS=$BACKUPS/.jobs-status
+LOG_STATUS=$BACKUPS/.log-status
 LAST_RUN=$BACKUPS/.jobs-last-run
+LOG_DIR=$BACKUPS/log
+LOG_LOCK=$BACKUPS/.log-lock
 DAY=86400
-# A run asked for less than this long after the last one waits for the day to pass: a restart
-# of the machine does not run everything again, and never sends an alert twice.
-SETTLED=72000
+# The log is exported this often, and the day's jobs run when a day has passed since the last
+# run: a restart of the machine does not run them again, and never sends an alert twice.
+MINUTE=60
 # How long one route may take: the monitor is given three minutes by the engine itself.
 PATIENCE=900
 # How many times the monitor's route is called in a run when each call starts organizations, at
@@ -206,6 +224,187 @@ monitor() {
     fi
 }
 
+# send PATH SENT OUT: a scheduled route asked with the file SENT as its body, the answer in the
+# file OUT. 0: it went well; 2: the engine has no such route (404: an older engine); 1 otherwise.
+# One too busy now (503) is asked again first.
+send() {
+    status=$(mktemp) || return 1
+    tries=1
+    while :; do
+        if wget -q -S -T "$PATIENCE" -O "$3" --post-file "$2" \
+            --header "Authorization: Bearer $CRON_SECRET" "$ENGINE_URL$1" 2>"$status"; then
+            rm -f "$status"
+            return 0
+        fi
+        if grep -q 'HTTP/[0-9.]* 404 ' "$status"; then
+            rm -f "$status"
+            return 2
+        fi
+        if [ "$tries" -ge "$BUSY_TRIES" ] || ! grep -q '^ *HTTP/[0-9.]* 503 ' "$status"; then
+            rm -f "$status"
+            return 1
+        fi
+        say "the engine was busy (HTTP 503) at $1: asking again in $BUSY_WAIT s" >&2
+        sleep "$BUSY_WAIT"
+        tries=$((tries + 1))
+    done
+}
+
+# put FROM TO: the file FROM as TO, whole or not at all (copied beside it, then renamed).
+put() {
+    mkdir -p "$(dirname "$2")" && cp "$1" "$2.partial" && mv -f "$2.partial" "$2"
+}
+
+# applied DIR: what the engine answered (unpacked in DIR) written to the log's folder, in this
+# order: the tiles and entries, log-keys.json, the head appended to heads.jsonl, checkpoint. A
+# file there already that would change is refused before anything is written.
+applied() {
+    files=$(cd "$1" && find tile -type f 2>/dev/null | sort) || return 1
+    for file in $files; do
+        if [ -e "$LOG_DIR/$file" ] && ! cmp -s "$1/$file" "$LOG_DIR/$file"; then
+            problem "log: $file in backups/log would change: nothing was written. A file the" \
+                "export wrote never changes: keep the folder as it is, and follow" \
+                "docs/operations/incident-runbook.md (the log)"
+            return 1
+        fi
+    done
+    for file in $files; do
+        [ -e "$LOG_DIR/$file" ] || put "$1/$file" "$LOG_DIR/$file" || return 1
+    done
+    [ ! -f "$1/log-keys.json" ] || put "$1/log-keys.json" "$LOG_DIR/log-keys.json" || return 1
+    [ ! -f "$1/append" ] || cat "$1/append" >>"$LOG_DIR/heads.jsonl" || return 1
+    [ ! -f "$1/checkpoint" ] || put "$1/checkpoint" "$LOG_DIR/checkpoint"
+}
+
+# exported DAILY ANEW: one export of the log (DAILY 1: the daily run's), asked again once with
+# nothing sent where the folder holds another log's (ANEW 1: this is that). 0: written, or
+# nothing to; 1: it failed, said.
+exported() {
+    work=$(mktemp -d) || {
+        problem "log: no room to receive the log's export"
+        return 1
+    }
+    mkdir "$work/answer"
+    : >"$work/sent"
+    # The last head exported and the log's keys: what the engine checks its head extends.
+    if [ -s "$LOG_DIR/heads.jsonl" ]; then
+        tail -n 1 "$LOG_DIR/heads.jsonl" >"$work/sent"
+        [ ! -f "$LOG_DIR/log-keys.json" ] || cat "$LOG_DIR/log-keys.json" >>"$work/sent"
+    fi
+    send "/api/internal/log/export?daily=$1" "$work/sent" "$work/tar"
+    case $? in
+    0) ;;
+    2)
+        rm -rf "$work"  # an engine before the log's export: nothing to write
+        return 0
+        ;;
+    *)
+        rm -rf "$work"
+        problem "log: the engine did not answer the log's export"
+        return 1
+        ;;
+    esac
+    # Only plain names under the folder: none that climbs out of it.
+    if ! names=$(tar -tf "$work/tar") || printf '%s\n' "$names" | grep -q -e '^/' -e '\.\.'; then
+        rm -rf "$work"
+        problem "log: the engine's answer to the log's export is not a tar of its files"
+        return 1
+    fi
+    tar -xf "$work/tar" -C "$work/answer" || {
+        rm -rf "$work"
+        problem "log: the engine's answer to the log's export could not be unpacked"
+        return 1
+    }
+    result=$(cat "$work/answer/result" 2>/dev/null)
+    rm -f "$work/answer/result"
+    outcome=0
+    anew=0
+    case $result in
+    none) ;;
+    "same "*)
+        applied "$work/answer" || outcome=1
+        ;;
+    "appended "*)
+        if applied "$work/answer"; then
+            say "log: appended ${result#appended }"
+        else
+            outcome=1
+        fi
+        ;;
+    another-log)
+        if [ "$2" = 1 ]; then
+            problem "log: the engine names another log twice"
+            outcome=1
+        else
+            kept=log-before-$(date -u +%Y%m%dT%H%M%SZ)
+            if mv "$LOG_DIR" "$BACKUPS/$kept"; then
+                say "log: backups/log holds the export of another log (a restore gave the log" \
+                    "a new name): kept as backups/$kept, and a new one begun"
+                mkdir -p "$LOG_DIR"
+                anew=1
+            else
+                problem "log: the export of another log could not be kept apart"
+                outcome=1
+            fi
+        fi
+        ;;
+    "refused "*)
+        why=${result#refused }
+        code=${why%% *}
+        [ "$code" = "$why" ] || code="$code at ${why#* }"
+        problem "log: THE LOG'S EXPORT WAS REFUSED ($code): the engine's newest head does not" \
+            "extend the last one exported, and nothing was written. Keep the database and" \
+            "backups/log as they are, and follow docs/operations/incident-runbook.md (the log)"
+        outcome=1
+        ;;
+    *)
+        problem "log: the engine's answer to the log's export is not understood"
+        outcome=1
+        ;;
+    esac
+    rm -rf "$work"
+    if [ "$anew" = 1 ]; then
+        exported "$1" 1
+        return
+    fi
+    return "$outcome"
+}
+
+# log_locked: the export's lock, one export at a time (the loop's, and one run by hand), a
+# directory made or not at once. One a killed run left is taken once ten minutes old.
+log_locked() {
+    tries=0
+    until mkdir "$LOG_LOCK" 2>/dev/null; do
+        if [ -n "$(find "$LOG_LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+            rmdir "$LOG_LOCK" 2>/dev/null
+            continue
+        fi
+        tries=$((tries + 1))
+        [ "$tries" -le 60 ] || return 1
+        sleep 1
+    done
+}
+
+# export_log DAILY: the log's export, and .log-status: the container is unhealthy while the
+# last one failed.
+export_log() {
+    umask 077
+    if ! log_locked; then
+        problem "log: another export held backups/log for a minute"
+        printf 'failed\n' >"$LOG_STATUS"
+        return 1
+    fi
+    mkdir -p "$LOG_DIR"
+    if exported "$1" 0; then
+        rmdir "$LOG_LOCK"
+        printf 'ok\n' >"$LOG_STATUS"
+        return 0
+    fi
+    rmdir "$LOG_LOCK"
+    printf 'failed\n' >"$LOG_STATUS"
+    return 1
+}
+
 # report OUTCOME: tell the engine how the backup ended, for the System view.
 report() {
     call POST "/api/internal/backup?outcome=$1" >/dev/null ||
@@ -248,6 +447,7 @@ run_all() {
         retention
         checkpoint
         monitor
+        export_log 1
     fi
     backup
     date +%s >"$LAST_RUN"
@@ -261,12 +461,13 @@ run_all() {
     return "$failed"
 }
 
-# How long until the next run: a day after the last one, at once when none is on record.
+# How long until the next run: a day after the last one, at once when none is on record (or
+# the clock went back past it).
 until_next() {
     last=$(cat "$LAST_RUN" 2>/dev/null || printf 0)
     case $last in '' | *[!0-9]*) last=0 ;; esac
     since=$(($(date +%s) - last))
-    if [ "$since" -ge 0 ] && [ "$since" -lt "$SETTLED" ]; then
+    if [ "$last" -gt 0 ] && [ "$since" -ge 0 ] && [ "$since" -lt "$DAY" ]; then
         printf '%s\n' "$((DAY - since))"
     else
         printf '0\n'
@@ -288,15 +489,22 @@ daily)
     pause=$(until_next)
     if [ "$pause" -gt 0 ]; then
         say "the daily jobs ran $((DAY - pause)) s ago: the next run is in $pause s"
-        sleep "$pause"
     fi
     while :; do
-        run_all || true
-        sleep "$DAY"
+        if [ "$(until_next)" -eq 0 ]; then
+            run_all || true
+        else
+            failed=0
+            export_log 0 || true
+        fi
+        sleep "$MINUTE"
     done
     ;;
 once)
     run_all
+    ;;
+log)
+    export_log 0
     ;;
 backup)
     backup
@@ -341,7 +549,7 @@ drop)
     psql -q -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$2\""
     ;;
 *)
-    say "usage: jobs.sh daily | once | backup | forks | restore-into DB FILE | swap DB KEPT | drop DB" >&2
+    say "usage: jobs.sh daily | once | log | backup | forks | restore-into DB FILE | swap DB KEPT | drop DB" >&2
     exit 2
     ;;
 esac

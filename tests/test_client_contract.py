@@ -752,10 +752,10 @@ def test_a_failed_call_is_an_error_naming_its_status_and_reason(
 # -- what the client stands on ---------------------------------------------------------------------
 
 
-def test_the_client_imports_only_the_retry_policy_and_the_release_format() -> None:
+def test_the_client_imports_only_the_retry_policy_and_the_release_and_log_formats() -> None:
     import sys
 
-    allowed = {"mendari.retrying", "mendari.release_format", "mendari.client"}
+    allowed = {"mendari.retrying", "mendari.release_format", "mendari.log_format", "mendari.client"}
     for path in sorted((ROOT / "src" / "mendari" / "client").glob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):

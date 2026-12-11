@@ -532,8 +532,8 @@ All organizations of a deployment share one tree, as they share one chain.
     (`Signal.changed`), after the request's model work slot is given back, so a waiting caller
     holds neither a slot nor a pool thread. The wait is waited only where this process signs:
     its runner is running and the drain has not begun. With no key, on Vercel, or in the drain
-    the answer carries the pending receipt at once; a hosted request integrates nothing (the
-    narrowest reading until the hosted service's own integration is built, phase 3). A read
+    the answer carries the pending receipt at once; a hosted request integrates nothing (see the
+    phase 3 note below). A read
     of the log that fails while waiting (`Unavailable`, `LogRefused`) answers the pending
     receipt, never an error, as does an `Idempotency-Key` replay whose read fails: the decision
     is recorded, and the answer says so.
@@ -555,6 +555,17 @@ All organizations of a deployment share one tree, as they share one chain.
     Hooks) read nothing after the record but the log. The log's name a pending receipt carries is read when
     the app is made, and refreshed by each read of the log, so no answer reads the database
     for it.
+  - **Phase 3 (2026-12-11): a hosted `Prefer: wait` stays pending.** A function of the hosted
+    service answers the pending receipt at once, and integrates nothing for a request, for three
+    reasons. A cold instance holds no walk of the log: before it signs it walks from the stored
+    walk, up to `CHECKED_A_TURN` (65,536) leaves behind the tip, which a five-second wait does not
+    cover. Each instance would take the log's lock and a turn's reads on the `unchained` pool,
+    two connections that ADR-0038's budget gives no request, so many waiting callers on many
+    instances would spend what the one scheduled integration is given. And the hosted service
+    has no export yet (phase 6): an instance that integrated for a request would sign with
+    nothing outside the database to hold it to (point 4's rollback window, unbounded there). The
+    scheduled run integrates (`GET /api/internal/log`) and a caller fetches the full receipt
+    from `url`; at a site, whose runner signs, the request waits as above.
 - **What a full receipt holds:** the leaf's entry and index, its inclusion proof, the head, and
   the `decision.created` payload, which under every PHI mode holds only digests and ids. 2,073
   bytes at ten million leaves (measured: an Ed25519 head, a 31-byte origin, the organization
@@ -607,6 +618,25 @@ All organizations of a deployment share one tree, as they share one chain.
   (spec §10.4). As an option, the guide shows how to send the jobs container's output, which
   prints each head line, to the host's system log (compose logging driver `journald` or
   `syslog`).
+  - **As built (phase 3, 2026-12-11).** The engine runs as another user than the jobs and
+    cannot write `backups/`, and the jobs container (the database's image) has no Python: so
+    `jobs.sh log` posts the folder's last line of `heads.jsonl` and its `log-keys.json` to the
+    engine (`POST /api/internal/log/export`, the jobs' secret), which reads its newest head,
+    keys, tiles and bundles in one snapshot, checks before anything that the head extends that
+    line's and that every entry it sends hashes to its tile (`core/log/export.py`), and answers
+    a tar of what the folder lacks (each level's tiles from the one the last size ended in,
+    the bundles from the last one) with a `result` line. The jobs write it in the spec's order
+    (§8.2), refusing a file that is there with other bytes, and say each appended head's line;
+    a refusal is said, alerted by the engine once an episode (`log.export`), and turns the jobs
+    container unhealthy (`.log-status`) until an export passes. The line the jobs sent, once
+    it verifies by the log's keys, is the head the server's integrator holds the log to
+    (point 4: `exported`), so an engine restarted on a database rolled back behind the export
+    signs nothing over it once the next minute's export has run. After a restore (point 12)
+    the folder holds another log's heads: the engine says so (`another-log`) and the jobs keep
+    it beside, as `backups/log-before-<time>`, and begin a new one. `mendari log export --dir`
+    writes the same folder from a command line, `mendari log verify --dir` checks one with
+    `mendari.log_format` alone, and `mendari log head` prints the newest head (or, `--entry`,
+    the root trust entry both verifiers take).
 - **In the hosted service:** the same tiles and heads, and each organization's entries apart
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
   years, versioning on, in an account apart from the deployment's. Every scheduled run exports
@@ -934,9 +964,9 @@ Each was settled for this revision; each names what it was chosen over.
 3. **Hosted heads go to a write-once object store** with a compliance-mode retention lock of 6
    years and versioning; the provider is open, and nothing in phases 0 to 3 depends on it
    (point 6). Over: a store chosen now, or retention left open.
-4. **The hosted integrator runs from a scheduled job and for `Prefer: wait` callers only**,
-   single-flight on a log-only `pg_try_advisory_xact_lock`; a receipt may stay pending up to
-   the job's interval; no read is added to a decision's path (point 4). Over: the request whose
+4. **The hosted integrator runs from a scheduled job**, single-flight on a log-only
+   `pg_try_advisory_xact_lock`; a `Prefer: wait` caller is answered the pending receipt at once
+   (phase 3: point 5's note), and a receipt may stay pending up to the job's interval; no read is added to a decision's path (point 4). Over: the request whose
    commit finds an old head integrating, which costs every decision a read and can make one
    wait.
 5. **Requiring a receipt before automating is out of E5** (point 13). Over: a policy hold while

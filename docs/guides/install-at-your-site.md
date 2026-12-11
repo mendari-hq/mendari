@@ -20,7 +20,7 @@ who runs that machine. It needs no Python and no knowledge of Mendari's internal
 | `engine` | Mendari: the console, the API, the audit trail. |
 | `postgres` | The database, never published on the machine's ports, its data in a Docker volume. |
 | `migrate` | Runs once at each start, before the engine: it brings the database up to date (the engine never does), and the engine does not start if it fails. |
-| `jobs` | Once a day: deletes kept inputs past their retention, verifies the audit trail and records its signed checkpoint, checks each organization's agents for drift (asking the engine again until none is left), and backs the database up. |
+| `jobs` | Every minute: writes the signed log's newest head and what is behind it to `backups/log/` ([the log's export](../operations/log-export.md)). Once a day: deletes kept inputs past their retention, verifies the audit trail and records its signed checkpoint, checks each organization's agents for drift (asking the engine again until none is left), and backs the database up. |
 
 Every service restarts with the machine, has a memory limit, and writes bounded logs that never
 hold a request's body, a query string or a database statement.
@@ -259,7 +259,9 @@ A backup is made every night into `backups/` and read back before it is kept. On
 ```
 
 Copy `backups/` and a copy of `.env` somewhere off the machine. Both are needed to recover:
-the backup holds the data, `.env` holds the keys that open it.
+the backup holds the data, `.env` holds the keys that open it. `backups/log/` is the signed
+log's export, which only grows: a copy of it off the machine is what shows, later, that the
+audit trail was not rewritten ([the log's export](../operations/log-export.md)).
 
 To put a backup back:
 

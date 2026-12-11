@@ -123,6 +123,7 @@ AFTER: dict[str, str] = {
     "server/idempotency.py": "core/idempotency.py",  # a caller's key and a keyed body
     "core/releases.py": "release_format.py",  # a release token's claims, once verified
     "client/_releases.py": "release_format.py",  # a deployment's key set and its tokens
+    "client/_logs.py": "log_format.py",  # an engine's heads, receipts and export, and its state
     "hub/sites.py": "hub/site_signing.py",  # a site's signed records
     "hub/site_evidence.py": "hub/site_reports.py",  # what is computed from its reports
     "hub/regression.py": "hub/evaluations.py",  # and from evaluation records
@@ -209,6 +210,7 @@ OWN: tuple[str, ...] = (
     # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
     # introductions `log_format.py` reads
     "core/log/__init__.py",
+    "core/log/export.py",  # the folder's last head and keys, which `log_format.py` reads
     "core/log/heads.py",
     "core/log/integrator.py",
     "core/log/runner.py",  # the integrator's batches: what a turn says, and the lag

@@ -43,6 +43,8 @@ EXEMPT = {
     # deadline, a token's age on the runner's monotonic and wall clocks, and how long a key is kept.
     ("retrying.py", "time.monotonic"): {"_now": 1},
     ("client/_client.py", "time.monotonic"): {"_monotonic": 1},
+    # The log's checks (docs/spec/log.md section 10.3) on the client's wall clock, in ms.
+    ("client/_client.py", "time.time"): {"_wall_ms": 1},
     ("client/_releases.py", "time.monotonic"): {"_monotonic": 1},
     ("client/_releases.py", "time.time"): {"_wall": 1},
     ("agent_kit.py", "time.monotonic"): {"Deduplicated.once": 1},

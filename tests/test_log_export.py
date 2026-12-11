@@ -118,7 +118,7 @@ def test_an_export_of_10000_events_verifies_on_a_copy_with_both_verifiers(
         Path(target).unlink()
     assert main(["log", "verify", "--dir", str(copy), "--entry", str(entry)]) == 0
     told = capsys.readouterr().out
-    assert "valid: 10,001 leaves, 1 heads, 3 organizations' streams" in told
+    assert "valid: 10,001 leaves, 1 heads, 2 organizations' streams" in told
     # The command line reads the folder with `log_format` alone: a folder altered is refused.
     tile = next(path for path in copy.rglob("*") if path.is_file() and "/tile/0/" in str(path))
     tile.write_bytes(bytes(32) + tile.read_bytes()[32:])
@@ -135,7 +135,7 @@ def test_an_export_of_10000_events_verifies_on_a_copy_with_both_verifiers(
         check=False,
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert "valid: 10001 leaves, 1 heads, 3 organizations' streams" in ran.stdout
+    assert "valid: 10001 leaves, 1 heads, 2 organizations' streams" in ran.stdout
 
 
 def test_the_command_line_exports_and_says_the_head(
@@ -204,13 +204,15 @@ def test_a_head_is_appended_per_change_and_once_a_day_and_never_rewritten(
 def test_an_export_that_would_change_a_written_tile_writes_nothing(
     store: AuditStore, tmp_path: Path
 ) -> None:
+    """The tiles the next export sends again (from the one the last size ended in, at each level)
+    are compared with the folder's: level 1's partial tile, the same at 301 and 305 leaves."""
     folder = tmp_path / "log"
     chained(store, 300)
     integrated(store)
     log_export.export(store, folder)
-    tile = folder / log_format.tile_path(0, 0, 256)
-    tile.write_bytes(bytes(32) + tile.read_bytes()[32:])  # someone altered the folder
-    chained(store, 300)
+    tile = folder / log_format.tile_path(1, 0, 1)
+    tile.write_bytes(bytes(32))  # someone altered the folder
+    chained(store, 4)
     integrated(store)
     held = files_of(folder)
     with pytest.raises(log_export.ExportRefused) as refused:
@@ -438,7 +440,7 @@ def test_the_engine_holds_its_log_to_the_last_export_jobs_sh_sent(
 ) -> None:
     """The export's head reaches the integrator through the route (ADR-0039, point 4: the newest
     head known outside the database): an engine that starts on a database rolled back behind it,
-    with nothing in its memory, signs nothing over it once jobs.sh has sent it."""
+    with nothing in its memory, signs nothing more once jobs.sh has sent the export it forks."""
     monkeypatch.setenv("CRON_SECRET", CRON)
     monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(KEY).decode())
     monkeypatch.setattr(integrator_module, "EXPORT_READ_S", 0.0)
@@ -464,8 +466,14 @@ def test_the_engine_holds_its_log_to_the_last_export_jobs_sh_sent(
     restarted = create_app(db_path=target)
     with TestClient(restarted) as client:
         restarted.state.log_runner.stop()
+        # Knowing nothing outside the database yet, it signs over the rolled-back rows: the
+        # chain's 304 events again, with other nonces (its thread may have, before the stop).
+        restarted.state.log_runner.step()
+        assert heads(target)[-1].size == 305
         said = unpacked(client.post(route, content=sent_of(folder), headers=jobs).content)
-        assert said["result"].startswith(b"refused rolled_back")
+        assert said["result"] == b"refused fork 304\n"
+        with AuditStore(target) as store:
+            chained(store, 1)
         turns = restarted.state.log_runner.step()
         assert turns and turns[0].alert == "log.untrusted" and not turns[0].signed
 

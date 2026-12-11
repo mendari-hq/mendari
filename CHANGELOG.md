@@ -79,6 +79,28 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   drawn anew even if `.env` holds one, and a restore that leaves a database with no log (a
   rollback across the migration) takes the name out of `.env`: no log is opened twice under one
   name and key.
+- **The log's export at a site, and a client that compares** (E5 phase 3, ADR-0039 point 6): the
+  one-machine install's jobs write the newest signed head, the tiles and entries behind it and the
+  log's keys to `backups/log/` every minute (`jobs.sh log`, through the engine's new
+  `POST /api/internal/log/export`, CRON_SECRET), checked first to extend the last head exported:
+  a head is appended to `heads.jsonl` when the log grew, and once a day, never rewritten; a file
+  written never changes; each head appended is said as a line (its log, size, root and time) in
+  the jobs' output. A refusal (`fork`, `rolled_back`, `tiles`) writes nothing, is a critical alert
+  (`log.export`) once an episode, and turns the jobs container unhealthy (`backups/.log-status`)
+  until an export passes; the server's integrator holds the log to the last head exported, so an
+  engine restarted on a database rolled back behind it signs nothing more. After a restore the old
+  export is kept beside (`backups/log-before-<time>`). The day's jobs now run when a day has
+  passed since the last run, from a loop that wakes every minute. New commands: **`mendari log
+  export --dir`**, **`mendari log verify --dir --entry`** (the folder alone, with
+  `mendari.log_format` only, as the TypeScript verifier's `verify-dir`) and **`mendari log head`**
+  (`--entry`: the log's root trust entry). **`mendari.client`** checks the log when given its trust
+  entry (`log=LogTrust(entry, export=...)`): `log_head`, `check_export` (a folder or an `https://`
+  address, `checkpoint` read before `log-keys.json`), `log_receipt` and `check_answer`; it keeps per
+  origin the last head, the introductions, the heads no export covers yet and a fork's evidence in
+  `~/.config/mendari/log-heads.json` (`0600`), and an answer's pending receipt with its commitment
+  until the full one is checked. Two histories raise `SplitView`; a head unexported for an hour,
+  `stale_export`. `Answer.content` holds an answer's bytes as received. A hosted function still
+  answers `Prefer: wait` with the pending receipt at once (ADR-0039 point 5, phase 3's note).
 - **`mendari audit verify` checks the log too**: each leaf against its event and the event's hash,
   the tiles against the leaves, and the newest head's signature, root and keys (`reason: "log"`).
 - **An organization's id is at most 255 bytes of UTF-8, with no U+0000** (`core/tenancy.py`, by

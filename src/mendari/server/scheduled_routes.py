@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The scheduled jobs' routes, under `/api/internal`: the daily checkpoint, the purge of kept
-inputs and notes, a backup's report, the monitor and the log's integration where no thread runs.
+inputs and notes, a backup's report, the monitor, the log's integration where no thread runs,
+and the log's export the one-machine install's jobs write (`jobs.sh log`).
 
 Each answers only `Authorization: Bearer $CRON_SECRET` (`require_cron`), before any database
 work: without `CRON_SECRET` it is not found. Its first read is then the store's mark: an
@@ -23,7 +24,9 @@ from datetime import timedelta
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from mendari.alerts import AlertSettings, check_webhook, deliver, retry_due
 from mendari.core import clock, tenancy
@@ -31,6 +34,7 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.db import repeatable
+from mendari.core.log import export as log_export
 from mendari.core.log import runner as log_runner
 from mendari.errors import MendariError, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
@@ -188,13 +192,16 @@ def add_scheduled_routes(
     health_providers: dict[str, dict[str, str]],
     running_models: dict[str, dict[str, str | None]],
     log_settings: LogSettings,
+    last_exported: log_export.LastExported | None = None,
 ) -> None:
     """Mount the scheduled jobs' routes. `cron_secret` is their credential (empty: they are
     not found). The checkpoint signs with `checkpoint_signer`, clears `published` (the newest
     signed statement this instance read, `server/audit_routes.py`) and calls `chain_broken`
     when the chain does not hold; the purge deletes what is older than `retention_days`; the
     monitor reports on each served agent (`agents`, with the variant and the model each slot
-    runs here) for every organization but `status_org`, and alerts through `alerts`."""
+    runs here) for every organization but `status_org`, and alerts through `alerts`. The log's
+    export tells `last_exported` the last head the jobs exported, once it verifies: the server's
+    integrator holds the log to it."""
 
     def require_cron(request: Request, job: str) -> None:
         """A scheduled job's route answers only `Authorization: Bearer $CRON_SECRET`, before any
@@ -368,6 +375,54 @@ def add_scheduled_routes(
             scheduled_run(store, "log", ok=True)
         return ran
 
+    exported_to = last_exported or log_export.LastExported()
+
+    def log_export_answered(sent: bytes, daily: bool) -> log_export.Archived:
+        """The export's answer (`log_export.archived`); a refusal is alerted once an episode."""
+        answer = log_export.archived(store, sent, daily=daily, told=exported_to.told)
+        refused = answer.refused
+        if refused is None:
+            exported_to.refusing(None)
+            return answer
+        security_log.event("log.export", outcome="error", reason=refused.code)
+        if exported_to.refusing(answer.result):
+            place = "" if refused.at is None else f" at {refused.at}"
+            sent_apart(
+                "log.export",
+                f"the export of the log was refused ({refused.code}{place}): the newest head "
+                "does not extend the last one exported, and nothing was written",
+            )
+        return answer
+
+    @app.post("/api/internal/log/export", include_in_schema=False)
+    async def scheduled_log_export(
+        request: Request, daily: int = Query(0, ge=0, le=1)
+    ) -> StreamingResponse:
+        """The log's export to the one-machine install's `backups/log/` (ADR-0039, point 6;
+        docs/spec/log.md section 8.2), which the jobs' container writes and the engine cannot:
+        the body is the last line of `heads.jsonl` and then `log-keys.json` (nothing before the
+        first export), and the answer a tar of what to write, with its `result`
+        (`log_export.archived`): what the last export did not hold, once the newest head is
+        checked to extend it. `daily=1`: the daily run's, which appends a later head of the same
+        size too. A refusal is answered `200` all the same, its `result` saying why, and sent to
+        the alert webhook once an episode (`log.export`). Not recorded as a run: it is every
+        minute, and `jobs.sh` says each on its own (`.log-status`). It only reads."""
+        await run_in_threadpool(require_cron, request, "log_export")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > log_export.MAX_SENT_BYTES:
+            raise HTTPException(413, "the last export's head and keys are past their caps")
+        sent = bytearray()
+        async for part in request.stream():
+            sent += part
+            if len(sent) > log_export.MAX_SENT_BYTES:
+                raise HTTPException(413, "the last export's head and keys are past their caps")
+        answer = await run_in_threadpool(log_export_answered, bytes(sent), daily == 1)
+        return StreamingResponse(
+            _chunks(answer.archive),
+            media_type="application/x-tar",
+            headers={"cache-control": "no-store"},
+        )
+
     def monitor_each_organization() -> dict[str, Any]:
         """What the scheduled monitor does (`scheduled_monitor`), and its answer."""
         started = clock.monotonic()
@@ -462,3 +517,12 @@ def add_scheduled_routes(
             timeout=10,
             store=store,
         )
+
+
+def _chunks(archive: Any, size: int = 64 * 1024) -> Any:
+    """An answer's tar, read in parts, and closed once sent (or the answer dropped)."""
+    try:
+        while part := archive.read(size):
+            yield part
+    finally:
+        archive.close()

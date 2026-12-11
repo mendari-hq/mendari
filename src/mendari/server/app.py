@@ -49,6 +49,7 @@ from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
 from mendari.core.db import CLIENT_MARGIN_S, READ_BACK_S, WAIT_ROOM_S, time_left
 from mendari.core.decision import RECORD_FIRST_S, CallBudget, Decision, QuotaReached
+from mendari.core.log.export import LastExported
 from mendari.core.log.receipts import Receipts, Signal
 from mendari.core.log.runner import LogRunner
 from mendari.core.phi import phi_policy, require_protection
@@ -531,9 +532,13 @@ def create_app(
     # when a turn signed a head is what an answer that waits for its receipt (`Prefer: wait`)
     # waits for: no request integrates anything itself.
     log_signal = Signal()
+    # The newest head the site's jobs exported (`backups/log/`), as the export's route last
+    # verified it: the integrator holds the log to it (ADR-0039, point 4).
+    last_exported = LastExported()
     log_runner = LogRunner(
         store,
         log_settings,
+        exported=last_exported,
         signal=log_signal,
         alert=log_alert_for(alerts, store),
         stopping=lambda: stop.stopping,
@@ -832,6 +837,7 @@ def create_app(
         health_providers=serving.health_providers,
         running_models=serving.running_models,
         log_settings=log_settings,
+        last_exported=last_exported,
     )
     add_feedback_routes(
         app,
