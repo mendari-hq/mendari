@@ -260,12 +260,24 @@ head the log signs from the restored database at a size one of them had is a sec
 head of the same log, and whoever holds the first can show both. So when the backup is older
 than the newest head anyone may hold (a receipt, an export, a witness), restore the deployment
 **without `MENDARI_LOG_KEY`** (and `MENDARI_LOG_NEXT_KEY`): the log keeps making leaves and signs
-none. Record the restored size and the newest head published before in the incident. Signing
-again means a log of a new name with a new key (a database made anew, whose log gets a name of
-its own by default, or another `MENDARI_LOG_ORIGIN`, as in [Starting over](#starting-over)); there
-is no command yet that opens a new log on a restored database. The checkpoint of the integrator's
-walk (`log_walked`) needs nothing: it is taken only where it holds for the log as restored, and
-otherwise the integrator walks the log from its start.
+none. Record the restored size and the newest head published before in the incident. Then,
+with every engine still stopped, open a log of a new name on the restored database:
+
+```bash
+mendari log reopen --new-log --db "$RESTORE_URL"
+```
+
+It replaces the log's rows (leaves, tiles, heads, the checkpoint of the integrator's walk) with a
+new log whose first leaf, the bridge, names the restored chain's last event, under a new name
+(`MENDARI_LOG_ORIGIN` where it is set, which must then differ from the old one, else one drawn
+anew), and chains `log.reopened`, which names the old log, its size and the new one: the new
+log's first event, so whoever holds it reads which log it replaced. Nothing chained is changed.
+It prints the new name: record it in the incident, beside the old. The key can stay (each head
+names its log, so nothing the new log signs verifies as the old one's); if it may have leaked,
+rotate it ([Rotating a key](#rotating-a-key)). Then start the engines with `MENDARI_LOG_KEY`: the
+first head covers the new log. An engine left running through it holds the old log in memory and
+signs nothing (`log.untrusted`) until it is restarted. Clients that held a head of the old log
+keep it; tell them the new name ([ADR-0039](../decisions/ADR-0039-the-log.md), point 12).
 
 Backups of a deployment in PHI mode `encrypt` hold its sealed inputs and notes (reviewers'
 notes, actions' arguments and the texts agents wrote that were held for review): keep them as
@@ -317,8 +329,9 @@ statements of the old chains, which nothing verifies against any more.
 
 ## Rotating a key
 
-Two keys are rotated by hand, and each has a step a retry can cross
-([ADR-0037](../decisions/ADR-0037-the-retry-contract.md)).
+Three keys are rotated by hand. The first two each have a step a retry can cross
+([ADR-0037](../decisions/ADR-0037-the-retry-contract.md)); the third, the log's, has a step that
+keeps the log signing.
 
 - **The input hash key** (`MENDARI_INPUT_HASH_KEY`). Idempotency keys are stored only as a hash
   under a key derived from it, and the engine keeps no previous one: after the rotation a key
@@ -340,6 +353,17 @@ Two keys are rotated by hand, and each has a step a retry can cross
   every token (`unknown_key`) and is pinned again by hand. A key that leaked: rotate the same
   way, without the ten minutes' wait, and look at the actions started in the leak's window
   (the System view's starts, `action.started` on the chain); a token lives 60 s at most.
+- **The log's key** (`MENDARI_LOG_KEY`, [ADR-0039](../decisions/ADR-0039-the-log.md), point 4).
+  Make a new one (`openssl rand -base64 32`) and set it as `MENDARI_LOG_NEXT_KEY` on every
+  instance beside the key in force, and restart them: each then signs with whichever key is in
+  force. Run `mendari log rotate-key --db "$DATABASE_URL"` with both settings in its environment:
+  it writes the new key's introduction, signed by both keys, as the last leaf of the next batch,
+  and says when it is in force. Then set `MENDARI_LOG_KEY` to the new key, remove
+  `MENDARI_LOG_NEXT_KEY`, and restart. An instance that holds only the old key once the new one
+  is in force signs nothing (`log.untrusted`), so do the first step everywhere first. A log takes
+  256 introductions in its life; the command refuses one more. A key that leaked: rotate at once,
+  and tell whoever holds heads (receipts, exports) that heads signed by the old key past the
+  introduction's size are not the log's.
 
 ## The firewall (the owner's)
 

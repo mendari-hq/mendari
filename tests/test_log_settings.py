@@ -20,6 +20,7 @@ NAMES = (
     "MENDARI_LOG_KEY",
     "MENDARI_LOG_NEXT_KEY",
     "MENDARI_LOG_BATCH_MS",
+    "MENDARI_LOG_LAG_ALERT_S",
     "MENDARI_LOG_ORIGIN",
     "MENDARI_PUBLIC_URL",
 )
@@ -34,6 +35,24 @@ def unset(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_unset_the_tree_is_built_and_nothing_signed_every_200_ms() -> None:
     said = settings.log_settings()
     assert (said.key, said.next_key, said.batch_ms) == (None, None, 200)
+    assert said.lag_alert_s == 300  # five minutes behind, and `log.lagging` is alerted
+
+
+@pytest.mark.parametrize(("value", "s"), [("60", 60), ("86400", 86_400), (" 900 ", 900)])
+def test_the_lags_bound_is_60_s_to_a_day(
+    monkeypatch: pytest.MonkeyPatch, value: str, s: int
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", value)
+    assert settings.log_settings().lag_alert_s == s
+
+
+@pytest.mark.parametrize("value", ["59", "86401", "0", "-1", "1.5", "soon"])
+def test_a_lags_bound_past_its_bounds_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", value)
+    with pytest.raises(MendariError, match="MENDARI_LOG_LAG_ALERT_S is a whole number, 60 to 86400"):
+        settings.log_settings()
 
 
 def test_each_key_is_an_ed25519_seed_and_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:

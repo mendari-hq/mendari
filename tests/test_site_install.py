@@ -91,6 +91,7 @@ def test_installing_twice_generates_each_secret_once_and_writes_the_same_setting
         "MENDARI_INPUT_HASH_KEY",
         "MENDARI_CHECKPOINT_KEY",
         "MENDARI_RELEASE_KEY",
+        "MENDARI_LOG_KEY",
     ):
         assert len(base64.b64decode(secrets[name], validate=True)) == 32, name
     assert len(secrets["POSTGRES_PASSWORD"]) == 48 and len(secrets["CRON_SECRET"]) >= 32
@@ -314,7 +315,31 @@ def test_a_run_cut_short_leaves_the_file_as_it_was(
     assert sorted(p.name for p in tmp_path.iterdir()) == [install.SETTINGS, "tls"]  # no stray file
 
 
-@pytest.mark.parametrize("lost", list(install.GENERATED))
+def test_the_logs_key_is_made_for_a_site_installed_before_it(tmp_path: Path) -> None:
+    """A site installed by a release before the log's key (ADR-0039) holds every other secret:
+    its next install makes the key, and nothing else, and the server signs its log from then on.
+    A key that was lost is made again the same way: the log's first key is in its database
+    (`log.root`), so a new one signs nothing (`log.untrusted`, alerted), and its line is put back
+    from the copy the site keeps."""
+    made = run(tmp_path)
+    path = tmp_path / install.SETTINGS
+    older = "".join(
+        line
+        for line in settings_file(tmp_path).splitlines(keepends=True)
+        if not line.startswith("MENDARI_LOG_KEY=")
+    )
+    path.write_text(older, encoding="utf-8")
+    again = run(tmp_path)
+    assert again.generated == ("MENDARI_LOG_KEY",)
+    assert len(base64.b64decode(again.values["MENDARI_LOG_KEY"], validate=True)) == 32
+    assert again.values["MENDARI_LOG_KEY"] != made.values["MENDARI_LOG_KEY"]
+    kept = set(install.GENERATED) - {"MENDARI_LOG_KEY"}
+    assert {name: again.values[name] for name in kept} == {
+        name: made.values[name] for name in kept
+    }
+
+
+@pytest.mark.parametrize("lost", sorted(set(install.GENERATED) - set(install.ADDED_LATER)))
 def test_a_secret_that_was_lost_is_never_made_again(tmp_path: Path, lost: str) -> None:
     """A new database password would not open the database, nor a new key what the old one
     sealed: a settings file that lost one of its secrets stops the install, as it is."""

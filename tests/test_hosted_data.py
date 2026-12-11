@@ -379,6 +379,7 @@ NOT_SWEPT = {
     "/api/internal/retention": "the scheduled purge: its own tests, with its secret",
     "/api/internal/monitor": "the scheduled monitor: its own tests (test_monitor_cron.py)",
     "/api/internal/checkpoint": "the scheduled checkpoint: its own tests, with its secret",
+    "/api/internal/log": "the scheduled integration: its own tests (test_log_scheduled.py)",
     "/api/audit/checkpoint": "the signed checkpoint: a hash and a day (test_signed_checkpoint.py)",
 }
 TILE = log_format.TILE_WIDTH
@@ -878,6 +879,7 @@ def test_vercel_schedules_the_purge_the_monitor_and_the_checkpoint_daily(
         {"path": "/api/internal/monitor", "schedule": "10 9 * * *"},
         {"path": "/api/internal/monitor", "schedule": "20 9 * * *"},
         {"path": "/api/internal/checkpoint", "schedule": "0 10 * * *"},
+        {"path": "/api/internal/log", "schedule": "30 10 * * *"},
     ]
     paths = {getattr(route, "path", "") for route in create_app(db_path=tmp_path / "b.db").routes}
     client = cron_client(tmp_path, monkeypatch)

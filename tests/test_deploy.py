@@ -1915,6 +1915,26 @@ def test_a_rollback_names_the_noted_backup_when_the_newer_version_was_built_agai
     assert "<the backup the upgrade made>" in other.stderr and KEPT not in other.stderr
 
 
+def test_the_logs_settings_are_in_both_settings_tables() -> None:
+    """The five settings of the engine's log (ADR-0039, point 4; read by `settings.log_settings`
+    and `settings.log_origin`) each have their row in the operations guide's settings table, and
+    the install guide's row for the key names the other four."""
+    names = (
+        settings.LOG_KEY,
+        settings.LOG_NEXT_KEY,
+        settings.LOG_BATCH_MS,
+        settings.LOG_LAG_ALERT_S,
+        settings.LOG_ORIGIN,
+    )
+    guide = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    rows = set(re.findall(r"(?m)^\| `(MENDARI_LOG_[A-Z_]+)` \|", guide))
+    assert rows == set(names)
+    install = (ROOT / "docs" / "guides" / "install-at-your-site.md").read_text()
+    first = f"| `{settings.LOG_KEY}`"
+    (row,) = [line for line in install.splitlines() if line.startswith(first)]
+    assert all(f"`{name}`" in row for name in names)
+
+
 def test_the_release_keys_settings_are_in_both_settings_tables() -> None:
     """The four settings of the release key (ADR-0037, section 4, point 5; read by
     `settings.release_settings`) each have their row in the operations guide's settings table,

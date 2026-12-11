@@ -8,7 +8,8 @@ vectors are built (point 9; spec §13), and the engine's log (`mendari-engine/5`
 heads and integrator, and `audit verify`'s checks) is built in wave E5's phase 2a, not yet released;
 what building them settled is written into the points it changes (introductions, on 2026-12-10:
 point 4; the organization's size, point 1; the integrator's memory, its fence and its losers'
-reads, point 4, after phase 2a's two reviews). Drafted for wave E5 of
+reads, point 4, after phase 2a's two reviews; on 2026-12-10, in phase 2b, how the integrator runs,
+alerts and is rotated, point 4, and a new log on a restored database, point 12). Drafted for wave E5 of
 the engineering program (`notes/engineering.md`, "E5. The log"; statement 6 of
 `docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`), and its round trips,
 marks and pools checked again at 0.4.2 (`9c3d441a`): unchanged. Its specification is
@@ -348,6 +349,32 @@ All organizations of a deployment share one tree, as they share one chain.
     that sends `Prefer: wait` (point 5). Nothing else: no decision reads the log or waits for
     it, and no read is added to a decision's path. A receipt there can stay pending for up to
     the job's interval, which the platform's plan sets (Not decided here).
+  - **As built (phase 2b, 2026-12-10).** The thread (`core/log/runner.py`, `LogRunner`) is the
+    app's: made by `create_app`, started by the app's lifespan (so by `mendari serve` and any
+    ASGI server that runs a lifespan), never on Vercel (`VERCEL` set), one a process. It starts a
+    turn `MENDARI_LOG_BATCH_MS` after the last one ended, so turns never overlap, and the next
+    at once while a turn says `more`; after a turn that signed it tells the app's `log_signal`,
+    which a `Prefer: wait` request waits on. It signs a heartbeat when it has signed no head for
+    an hour (`HEARTBEAT_S`), so while a server runs no head is more than an hour old, inside the
+    day the daily job promises. It stops when the stop signal begins the drain (no turn starts
+    after it; the one under way ends, its write committed whole or not at all) and at the
+    lifespan's end, waited for at most 5 s. A turn that raises (a database that does not answer,
+    a fence) is logged by its error's type and tried again at the next batch: nothing ends the
+    thread but the stop.
+  - **The hosted job** is `GET /api/internal/log` (`CRON_SECRET`, as the other scheduled routes,
+    and its first read the store's mark): turns until none says `more`, for at most 240 s of the
+    function's 300 (`LOG_RUN_S`), then a heartbeat; its run recorded for the System view (`log`),
+    and what a turn says alerted as at a site. `vercel.json` calls it daily at 10:30 UTC, the
+    cadence of every other schedule there (each once a day, as the plan the hosted service runs
+    takes a job): a hosted receipt can stay pending up to a day, short of a `Prefer: wait`
+    caller.
+  - **Alerts** (`MENDARI_ALERT_WEBHOOK`, critical, recorded and sent again as every alert, and
+    a security log line with the specification's code, never more): `log.order`,
+    `log.untrusted` and `log.clock` as a turn says them, and `log.lagging` when the oldest event
+    no signed head covers was chained more than `MENDARI_LOG_LAG_ALERT_S` ago (300 by default,
+    60 to 86,400; read once a minute, with the lag `/api/health` shows). Each once an episode:
+    sent when it begins, and not again until a turn that ran did not say it (for the lag, until
+    it fell under the bound), so a log that stays untrusted pages once, not five times a second.
 - **The signer down.** Decisions go on: the integrator is not on their path. Readiness stays
   ready; `/api/health` details and the System view say how far the log is behind (events and
   seconds), and an alert fires past `MENDARI_LOG_LAG_ALERT_S` (300 by default). When the
@@ -406,6 +433,17 @@ All organizations of a deployment share one tree, as they share one chain.
   the environment until E7 moves every key to a key manager. The engine holds it, so a
   compromised engine can sign anything; only heads exported out of its reach bind it (point
   6).
+- **A rotation** (`mendari log rotate-key`, phase 2b) in three steps, as the release key's: set
+  `MENDARI_LOG_NEXT_KEY` (a new seed) on every instance beside the key in force and restart them,
+  so each holds both and signs with whichever is in force; run the command, which reads both from
+  its environment as the server does and turns an integrator with the introduction asked for
+  until a turn says it introduced it, or that the next key is in force already (a turn that says
+  `more`, or lost its race, is not done: it turns again, for at most a minute); then set
+  `MENDARI_LOG_KEY` to the next key, remove `MENDARI_LOG_NEXT_KEY` and restart. The introduction
+  is the last leaf of the next batch and is signed by both keys; one the key document has no room
+  for (256 introductions, 4 MiB, spec §7.4) is refused and nothing is written. An instance that
+  holds only the old key once the new one is in force signs nothing (`log.untrusted`): the first
+  step is what keeps the log signing through the rotation.
 - **The daily checkpoint stays** (`mendari.checkpoint/1`), for the verifiers released before
   this record. The daily job also signs a head when no leaf came, so a head is never more than
   a day old.
@@ -688,8 +726,9 @@ See the section of that name below.
 - **The engine's mark rises to `mendari-engine/5`.** It changes tables (new: `log_leaves` with
   leaf, seq, org, org_prev and nonce; `log_tiles`; `log_heads`; `log_walked`, the checkpoint of
   the walk, point 4; a `settings` row `log.origin`) and a payload (`decision.created` gains
-  `answer_sha256`). The pin (`tests/pins/mendari-engine-5.json`) records both; no event kind
-  changes (a key leaf is the log's own, not a chained event).
+  `answer_sha256`). The pin (`tests/pins/mendari-engine-5.json`) records both. One event kind is
+  added, `log.reopened` (below, phase 2b, before any release held `/5`); a key leaf is the log's
+  own, not a chained event.
 - **The registry's mark rises to `mendari-registry/4`** (its own log tables and settings).
 - **The migration** (`mendari migrate`, a named step, ADR-0038's DDL exemption) creates the
   tables, fixes the origin, and writes the bridge from the chain's head as it reads it in the
@@ -710,6 +749,34 @@ See the section of that name below.
     which could then never record them. The migration counts the events that name one and
     refuses, naming how many and how long the first id is, never the id, and changes nothing
     (docs/operations/upgrades.md says what to do).
+- **A new log on a restored database** (`mendari log reopen`, added in phase 2b, 2026-12-10). A
+  database restored from a backup goes back with its log: the heads signed after the backup cover
+  events the restored chain no longer holds, so a head signed again at one of their sizes is a
+  second head of one log (the incident runbook). The command opens a log of a new name on it as
+  the migration opens one, on a database at `/5`:
+  - in one exclusive session under the chain's lock, and on Postgres the log's own lock as well,
+    waited for in the session's opening, so that a turn under way ends before (on SQLite the
+    turn's write finds the origin changed and drops what it built): every row of the log goes
+    (leaves, tiles, heads, the checkpoint of the walk, the first key written down), the new
+    origin is fixed, the bridge names the chain's last event, and `log.reopened` is chained
+    after it, the deployment's own event (the old origin, its leaves, the newest head's size, the
+    new origin, who), so it is the new log's first event leaf and the new log says which it
+    replaced;
+  - three statements under the lock (the leaves deleted, the bridge written, then the rest with
+    the event and its `COMMIT`), listed in `LOCK_EXEMPTIONS` as the migration's are: one list of
+    writes (ADR-0038, point 2) cannot delete a table's rows by a predicate and write a row of
+    that table again;
+  - refused without its confirmation (`--new-log`), for the origin in force (the new one is
+    `MENDARI_LOG_ORIGIN` where set, else a default drawn anew, as the migration draws one), and
+    on a database whose log is not open (an older mark: migrate it);
+  - nothing chained is rewritten: every event before the new bridge stays in the chain, and
+    `audit verify` checks it as before; the old log is then what was exported of it and the
+    event that names it;
+  - the key may stay: each head names its log, and a key's name is its log's origin, so nothing
+    the new log signs verifies as the old one's (a key that may have leaked is rotated apart);
+  - a running integrator holds the old log in memory and refuses the new one (`log.untrusted`,
+    `rolled_back`) until it restarts, so the command is run with the engines stopped, as a
+    restore leaves them.
 - **Only additions.** Nothing chained is rewritten; every event before the bridge hashes as
   before; `audit verify` keeps its checks and adds one: each leaf against its event (`seq`,
   `time`, `subject`, `kind`, `prev_hash`, `hash`, and `org` against the stream key of its

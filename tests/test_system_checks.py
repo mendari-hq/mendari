@@ -48,6 +48,7 @@ def health(**changes: Any) -> dict[str, Any]:
         "phi_keys": {"current": "a1b2c3d4", "read": []},
         "retention_days": 30,
         "checkpoint_key": "ed25519:0123456789abcdef",
+        "log": {"signing": True, "behind": 0, "behind_s": 0, "alert_s": 300},
         "last_purge": {"at": ago(hours=2), "retention_days": 30, "source": "schedule"},
         "input_hash": "hmac-sha256:e5f6a7b8",
         "rate_limits": {
@@ -115,6 +116,7 @@ KEYS = [
     "audit_chain",
     "checkpoint",
     "checkpoint_signing",
+    "log",
     "scheduled_jobs",
     "backup",
     "alerts",
