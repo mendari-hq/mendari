@@ -103,6 +103,8 @@ def _template(path: str) -> str:
         return "/api/auth/keys/{key_id}/rotate"
     if path.startswith("/api/auth/clients/") and len(parts) == 6:
         return "/api/auth/clients/{client_id}/keys"
+    if path.startswith("/api/auth/members/") and len(parts) == 6:
+        return "/api/auth/members/{membership_id}/roles"
     if path.startswith("/api/auth/") and len(parts) == 5:
         return "/".join(
             [
@@ -111,6 +113,7 @@ def _template(path: str) -> str:
                     "keys": "{key_id}",
                     "invitations": "{invitation_id}",
                     "members": "{membership_id}",
+                    "access-requests": "{request_id}",
                     "clients": "{client_id}",
                 }.get(parts[3], parts[4]),
             ]
