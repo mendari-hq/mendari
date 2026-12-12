@@ -434,6 +434,7 @@ class AgentProvider(Provider):
         if len(json.dumps(body)) > MAX_REQUEST_CHARS:
             raise ProviderError("invalid_input", "request exceeds the agent size limit")
 
+        deadline.refuse_if_past()
         self.charge()
         deadline.refuse_if_past()
         # Derived from the decision, the slot and the run (ADR-0037, section 3): the same call
@@ -449,7 +450,11 @@ class AgentProvider(Provider):
                 try:
                     token = sendable(live.token, TOKEN_ENV)
                 except ProviderError as unsendable:
-                    raise account_refused(unsendable, TOKEN_ENV) from None
+                    # Historically this refusal occurred inside sending().
+                    # Preserve its unpriced attempt and a measured run's
+                    # cut_counted marker, without starting a transport.
+                    with self.sending():
+                        raise account_refused(unsendable, TOKEN_ENV) from None
             headers["authorization"] = f"Bearer {token}"
 
         def send() -> Any:

@@ -223,8 +223,8 @@ class LlmProvider(Provider):
             raise ProviderError("not_configured", f"set {MODEL_ENV}; there is no default model")
         return self.model
 
-    def _token(self) -> str | None:
-        return bearer_token(self.base_url)
+    def _token(self, base_url: str) -> str | None:
+        return bearer_token(base_url)
 
     def batch_key(self) -> Hashable | None:
         if not self.settings.batch or self.settings.repeat is not None:
@@ -266,23 +266,25 @@ class LlmProvider(Provider):
         if len(batch) != len(providers):
             raise TypeError("an LLM batch holds only LLM providers")
         model = self.configured_model()  # a caller that skipped preflight never sends no model
-        require_secure(self.base_url, "LLM")
+        base_url = self.base_url
+        require_secure(base_url, "LLM")
         refuse_if_over_quota()  # over quota: no credential fetched, no call
         deadline.refuse_if_past()  # past the decision's deadline: likewise
         # The model is called on the deployment's own account (ADR-0029, point 4): a key it has
         # not, or one its endpoint refuses, its credit or its rate limit, is the deployment's.
-        account = key_setting(self.base_url)
+        account = key_setting(base_url)
         with deadline.ours():  # the deployment's own key, read: never the model's time in a run
             try:
-                token = self._token()
+                token = self._token(base_url)
             except ProviderError as missing:
                 raise account_refused(missing, account) from None
         deadline.refuse_if_past()  # a credential fetch can take the rest of it
         questions = {key: q for provider in batch for key, q in provider.questions.items()}
         state = batch_state(inputs, [provider.settings.state_fields for provider in batch])
-        body = self.request_body(questions, state)
+        body = self.request_body(questions, state, base_url=base_url)
         if len(json.dumps(body)) > MAX_REQUEST_CHARS:
             raise ProviderError("invalid_input", "request exceeds the size limit")
+        deadline.refuse_if_past()
         counted = self.charge()  # once it can be made: a call that cannot uses no budget
         deadline.refuse_if_past()  # the budget's count can take the rest of it
         headers = {"authorization": f"Bearer {token}"} if token else {}
@@ -291,7 +293,7 @@ class LlmProvider(Provider):
             with self.sending():
                 return post_json(
                     self._client,
-                    f"{self.base_url}/chat/completions",
+                    f"{base_url}/chat/completions",
                     body,
                     headers=headers,
                     timeout_s=self.settings.timeout_ms / 1000,
@@ -357,7 +359,11 @@ class LlmProvider(Provider):
         return outputs
 
     def request_body(
-        self, questions: Mapping[str, Question], state: Mapping[str, Any]
+        self,
+        questions: Mapping[str, Question],
+        state: Mapping[str, Any],
+        *,
+        base_url: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.configured_model(),
@@ -379,7 +385,7 @@ class LlmProvider(Provider):
         if self.settings.temperature is not None:
             body["temperature"] = self.settings.temperature
         if self.settings.reasoning_effort is not None:
-            host = (urlparse(_base_url()).hostname or "").lower()
+            host = (urlparse(base_url or _base_url()).hostname or "").lower()
             if host == "api.openai.com":
                 body["reasoning_effort"] = self.settings.reasoning_effort
             elif host in ("ai-gateway.vercel.sh", "openrouter.ai"):

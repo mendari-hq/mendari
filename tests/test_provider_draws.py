@@ -408,6 +408,7 @@ def test_ambiguous_submission_never_sends_twice_and_always_settles(
 def test_latest_deadline_blocks_a_queued_draw_after_admission(
     pool: Dispatcher, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from concurrent.futures import Future
     from datetime import UTC, datetime
 
     from mendari.core import clock
@@ -416,8 +417,9 @@ def test_latest_deadline_blocks_a_queued_draw_after_admission(
     now = [0.0]
     sends = []
 
-    def delay(fn: Callable[..., None], *args: Any) -> None:
+    def delay(fn: Callable[..., None], *args: Any) -> Future[None]:
         queued.append(lambda: fn(*args))
+        return Future()
 
     def ask(k: str) -> dict[str, Any]:
         sends.append(k)
@@ -751,8 +753,13 @@ def test_start_failure_cannot_leave_queued_payloads_or_allow_an_unbounded_retry_
 
     from mendari.providers import draws
 
-    calls = []
-    fake(monkeypatch, lambda k: calls.append(k) or answer())
+    calls: list[str] = []
+
+    def send(k: str) -> dict[str, Any]:
+        calls.append(k)
+        return answer()
+
+    fake(monkeypatch, send)
     engine = Decision(load_agent(subject(tmp_path, 2)), _draws=pool)
     created = []
     init = draws._Draw.__init__

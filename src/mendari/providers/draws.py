@@ -160,12 +160,26 @@ class Dispatcher:
             return refused, _single(index + 1, prepare, owner)
 
         done: Future[None] = Future()
+
+        def retired(work: Future[None]) -> None:
+            # A sibling submission may have retired the pool while this
+            # request was still queued. Wake its owner without a second send.
+            if work.cancelled() and done.set_running_or_notify_cancel():
+                first.error = ProviderError("unavailable", "the repeat worker did not start")
+                done.set_result(None)
+
         second = None
         try:
             try:
-                self._workers.submit(copy_context().run, _helper, done, first)
+                work = self._workers.submit(copy_context().run, _helper, done, first)
+                work.add_done_callback(retired)
             except BaseException:
+                # submit() can leave a task queued when the OS refuses a thread.
+                # Retire this pool, release queued contexts and keep future
+                # requests serial. Each owner still joins any running transport.
                 done.cancel()
+                self._closed.set()
+                self._workers.shutdown(wait=False, cancel_futures=True)
                 raise
             try:
                 second = _Draw(index + 1, prepare)
@@ -173,6 +187,13 @@ class Dispatcher:
                 right: ProviderOutput | BaseException = refused
             else:
                 second.send()
+                if second.error is not None and not isinstance(second.error, ProviderError):
+                    raise second.error
+        except BaseException:
+            # A cancelled coordinator must not start a charge while draining.
+            # An ordinary provider failure still contributes to consensus.
+            done.cancel()
+            raise
         finally:
             if not done.cancelled():
                 interrupted = _join(done, first)
