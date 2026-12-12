@@ -1127,3 +1127,56 @@ def test_a_body_is_read_whole_across_its_parts_and_given_once() -> None:
     first, second, third = asyncio.run(twice())
     assert first == {"type": "http.request", "body": b'{"a": 1}', "more_body": False}
     assert second == third == {"type": "http.disconnect"}
+
+
+@pytest.mark.parametrize("persistently", [False, True])
+def test_a_busy_lookup_never_turns_a_keyed_hold_into_an_unkeyed_hold(
+    served: tuple[TestClient, AuditStore], monkeypatch: pytest.MonkeyPatch, persistently: bool
+) -> None:
+    from mendari.errors import StoreBusy
+
+    client, store = served
+    key = {"Idempotency-Key": "same-hold-through-contention"}
+    body = {"reason": "synthetic"}
+    first = client.post("/api/holds", json=body, headers=key)
+    assert first.status_code == 201
+    lookup = IdempotencyKeys.look_up
+    remaining = 2
+
+    def busy(self: IdempotencyKeys, scope: KeyScope, hashed: str) -> KeyRow | None:
+        nonlocal remaining
+        if persistently or remaining:
+            remaining -= 1
+            raise StoreBusy("connection", "synthetic")
+        return lookup(self, scope, hashed)
+
+    monkeypatch.setattr(IdempotencyKeys, "look_up", busy)
+    replay = client.post("/api/holds", json=body, headers=key)
+    assert replay.status_code == 201 and replay.json()["id"] == first.json()["id"]
+    assert replay.headers["Idempotent-Replayed"] == "true"
+    assert len(store.holds(everyone=True)) == 1
+    assert client.post("/api/holds", json={"reason": "other"}, headers=key).status_code == 422
+    assert client.delete(f"/api/holds/{first.json()['id']}").status_code == 204
+    assert not store.holds(everyone=True)
+
+
+@pytest.mark.parametrize("method", ["release", "partial", "forget"])
+def test_a_recycled_generation_never_authorizes_an_old_claim(
+    keys: IdempotencyKeys, method: str
+) -> None:
+    original, _ = reserved(keys, "recycled")
+    stale = claim_of(keys, original)
+    assert keys.forget(stale)
+    fresh, ours = reserved(keys, "recycled")
+    assert ours and fresh.generation == original.generation and fresh.claim != original.claim
+    assert not getattr(keys, method)(stale)
+    kept = keys.look_up(SCOPE, fresh.key_hash)
+    assert kept and kept.state == "reserved" and kept.claim == fresh.claim
+
+
+def test_one_takeover_of_a_yielded_partial_has_exclusive_ownership(keys: IdempotencyKeys) -> None:
+    row, _ = reserved(keys, "one-owner")
+    assert keys.partial(claim_of(keys, row))
+    taken = keys.take_over(SCOPE, row.key_hash, lease_s=60)
+    assert taken and taken.live
+    assert keys.take_over(SCOPE, row.key_hash, lease_s=60) is None
