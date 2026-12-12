@@ -257,7 +257,7 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
                 }
             },
         }
-        if tests and status in (409, 429, 503):
+        if tests and status in (403, 404, 409, 429, 503):
             error["content"]["application/json"]["schema"]["properties"]["paid_again"] = {
                 "const": True,
                 "description": "A new attempt can incur charges again. No automatic retry.",

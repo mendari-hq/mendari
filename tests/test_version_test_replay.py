@@ -15,7 +15,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from mendari import Decision, retrying
-from mendari.client import OPERATIONS, Client
+from mendari.client import OPERATIONS, CallFailed, Client
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.idempotency import claimed
@@ -128,6 +128,7 @@ def test_one_run_spans_own_and_accepted_groups_and_keeps_no_cases(
     sample: Sample,
     calls: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     data = remote(sample)
     another = replace(data, dataset=_build(data.world, data.headers, data.version).json()["id"])
@@ -156,6 +157,7 @@ def test_one_run_spans_own_and_accepted_groups_and_keeps_no_cases(
         return decide(self, *a, **kw)
 
     monkeypatch.setattr(Decision, "decide", check)
+    caplog.clear()
     first = send(data)
     assert first.status_code == 200 and REPLAY not in first.headers, first.text
     answer = first.json()
@@ -169,6 +171,8 @@ def test_one_run_spans_own_and_accepted_groups_and_keeps_no_cases(
     assert key["state"] == "committed" and key["status"] == 200
     assert key["lease_until"] - key["created_at"] == 287000
     assert len(key["ids"]) < 512
+    diagnostics = json.dumps([vars(record) for record in caplog.records], default=str)
+    assert caplog.records
     for text in [
         PRIVATE,
         KEY,
@@ -182,7 +186,9 @@ def test_one_run_spans_own_and_accepted_groups_and_keeps_no_cases(
         "agent.test",
         data.headers["cookie"],
     ]:
-        assert text not in json.dumps(key)
+        assert text not in json.dumps(key) and text not in diagnostics
+    for hidden in (key["claim"], key["key_hash"], key["fingerprint"], *key["ids"].split()[:2]):
+        assert hidden not in diagnostics
     assert [r.headers[HEADER] for r in calls] == [
         upstream.derive(upstream.case_scope(run_id, i), slot, "answer", draw, 0)
         for i in range(4)
@@ -267,7 +273,6 @@ def test_fingerprint_scope_expiry_and_header_errors(sample: Sample) -> None:
 
 def test_lost_first_and_cut_replay_use_one_client_key_and_the_documented_shapes(
     sample: Sample,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     accept(sample, sample.cases[0])
     before = reads(sample)
@@ -278,6 +283,7 @@ def test_lost_first_and_cut_replay_use_one_client_key_and_the_documented_shapes(
         assert request.url.path == PATH.format(digest=sample.version)
         assert request.headers["cookie"] == sample.headers["cookie"]
         assert request.headers["x-mendari-org"] == ORG_A
+        assert request.extensions[retrying.KEYED_DEADLINE_S] == 600
         sent.append(request.headers[HEADER])
         if len(sent) == 1:
             raise httpx.ConnectError("before dispatch", request=request)
@@ -356,3 +362,24 @@ def test_changed_receipts_fail_closed_before_cases_are_loaded(
         assert send(sample).status_code == 410
         set_row(sample.world.db, f"{col} = ?", (key[col],))
     assert send(sample).headers[REPLAY] == "true"
+
+
+@pytest.mark.parametrize("status", [400, 409, 429, 503])
+def test_client_stops_at_an_unsupported_key_or_paid_refusal(status: int) -> None:
+    attempts: list[str] = []
+
+    def decline(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.headers[HEADER])
+        return httpx.Response(status, json={"detail": "stopped", "paid_again": status != 400})
+
+    with (
+        Client(
+            HTTPS,
+            session_cookie="__Host-mendari_session=" + "X" * 32,
+            organization=ORG_A,
+            transport=httpx.MockTransport(decline),
+        ) as client,
+        pytest.raises(CallFailed) as error,
+    ):
+        client.test_version("sha256:" + "1" * 64, key=KEY)
+    assert attempts == [KEY] and error.value.answer.status == status

@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import Decision
+from mendari.core import db as database
 from mendari.core import failpoints, store_admin, tenancy
 from mendari.core.agent_store import AgentStore, CheckedDataset
 from mendari.core.idempotency import Claim, IdempotencyKeys, KeyRow, KeyScope, claimed
@@ -268,3 +269,251 @@ def test_typed_receipt_and_transition_check_their_bound_data(sample: Sample) -> 
     )
     with pytest.raises(ValueError):
         inconsistent.bound_guard(key.ids, finished=True)
+
+
+@pytest.mark.parametrize("backend", ["postgres", "pool"])
+def test_lost_initial_reservation_reply_recovers_the_original_uuid_before_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    calls: list[httpx.Request],
+) -> None:
+    with disposable(backend, tmp_path, monkeypatch) as (url, source):
+        data = remote(source)
+        original = IdempotencyKeys.reserve
+        run_ids: list[str] = []
+        pids: list[int] = []
+
+        def reserve(self: IdempotencyKeys, *a: Any, **kw: Any) -> tuple[KeyRow, bool]:
+            run_ids.append(kw["ids"][0])
+            lost = cut(completed=True, url=url, pids=pids)
+            with failpoints.install({"db.commit.sent": lost}):
+                return original(self, *a, **kw)
+
+        monkeypatch.setattr(IdempotencyKeys, "reserve", reserve)
+        response = send(data)
+        assert response.status_code == 200 and len(pids) == 1, response.text
+        assert send(data).headers[REPLAY] == "true" and len(calls) == 4
+        [key] = rows(data.world.db)
+        assert run_ids == [key["ids"].split()[0]] and key["generation"] == 0
+        with data.world.db._db.snapshot() as db:
+            assert not db.all("SELECT * FROM idempotency_parts")
+        spent(data, calls)
+
+
+def test_an_unrelated_append_rechecks_sources_without_repeating_a_call_or_read(
+    sample: Sample,
+    calls: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = remote(sample)
+    accept(data, data.cases[0])
+    before = reads(data)
+    database = data.agents.store._db
+    opened = database.session
+    attempts: list[int] = []
+
+    def entering(*a: Any, **kw: Any) -> Any:
+        if kw.get("exclusive") and reads(data) > before:
+            attempts.append(len(calls))
+            if len(attempts) == 1:
+                role(data, ["agent_author", "reviewer", "viewer"])
+        return opened(*a, **kw)
+
+    monkeypatch.setattr(database, "session", entering)
+    result = send(data)
+    assert result.status_code == 200 and attempts == [8, 8], result.text
+    assert send(data).json() == receipt(result.json())
+    assert len(calls) == 8 and reads(data) == before + 1
+    spent(data, calls)
+
+
+def test_busy_lookup_after_a_paid_fence_is_terminal(
+    sample: Sample,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[httpx.Request],
+) -> None:
+    data = remote(sample)
+    original = Decision.decide
+    lookup = IdempotencyKeys.look_up
+    taken = False
+
+    def steal(*a: Any, **kw: Any) -> Any:
+        nonlocal taken
+        answer = original(*a, **kw)
+        set_row(data.world.db, "claim='other'")
+        taken = True
+        return answer
+
+    def read(self: IdempotencyKeys, scope: KeyScope, hashed: str) -> KeyRow | None:
+        if taken:
+            raise StoreBusy("connection")
+        return lookup(self, scope, hashed)
+
+    monkeypatch.setattr(Decision, "decide", steal)
+    monkeypatch.setattr(IdempotencyKeys, "look_up", read)
+    response = send(data)
+    assert response.status_code == 503 and response.json()["paid_again"], response.text
+    assert "retry-after" not in response.headers and len(calls) == 4
+    [held] = rows(data.world.db)
+    assert held["state"] == "reserved" and held["claim"] == "other"
+    spent(data, calls)
+
+
+def test_a_changed_endpoint_during_the_first_case_stops_remaining_draws(
+    sample: Sample,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[httpx.Request],
+) -> None:
+    from mendari.providers.agent import AgentProvider
+
+    data = remote(sample)
+    answer = AgentProvider.answer_once
+
+    def changed(*a: Any, **kw: Any) -> Any:
+        result = answer(*a, **kw)
+        monkeypatch.setenv("MENDARI_AGENT_URL", "https://new.example.test/agent")
+        return result
+
+    monkeypatch.setattr(AgentProvider, "answer_once", changed)
+    response = send(data)
+    assert response.status_code == 409 and response.json()["paid_again"], response.text
+    assert "retry-after" not in response.headers and len(calls) == 1
+    assert send(data).status_code == 409 and len(calls) == 1
+    spent(data, calls)
+
+
+def test_invalid_or_replaced_dataset_cannot_be_silently_dropped(
+    sample: Sample,
+    calls: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = remote(sample)
+    accept(data, data.cases[0])
+    before = reads(data)
+    original = AgentStore.checked_dataset
+    mode = "kind"
+
+    def replaced(self: AgentStore, org: str, ident: str) -> CheckedDataset:
+        current = original(self, org, ident)
+        if mode == "kind":
+            return replace(current, kind="upload")
+        if mode == "selection":
+            return replace(current, records=[])
+        if reads(data) > before:
+            return replace(current, raw=current.raw + b"\n")
+        return current
+
+    monkeypatch.setattr(AgentStore, "checked_dataset", replaced)
+    for mode in ("kind", "selection"):
+        assert send(data).status_code == 409 and not calls, mode
+    mode = "commitment"
+    refused = send(data)
+    assert refused.status_code == 409 and refused.json()["paid_again"]
+    assert len(calls) == 8 and reads(data) == before + 1
+    spent(data, calls)
+
+
+def test_resolution_errors_never_switch_build_and_a_withdrawn_build_cannot_resume(
+    sample: Sample,
+    calls: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = remote(sample)
+    selected = data.agents.load(ORG_A, data.version)
+
+    def broken(*a: Any, **kw: Any) -> Any:
+        if problem == "busy":
+            raise StoreBusy("lock")
+        if problem == "missing":
+            raise OSError("synthetic-private-path")
+        return replace(selected, digest="sha256:" + "0" * 64)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(data.agents, "load", broken)
+        for problem, code in (("busy", 503), ("missing", 422), ("different", 409)):
+            response = send(data)
+            assert response.status_code == code and "synthetic-private-path" not in response.text, (
+                problem
+            )
+    assert not calls
+    accept(data, data.cases[0])
+    before = reads(data)
+
+    def erased(*a: Any, **kw: Any) -> Any:
+        with database.keeping():  # an independent erasure, outside the run's own writes
+            data.erase()
+        raise StoreBusy("row")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AgentStore, "refresh_dataset", erased)
+        refused = send(data)
+    assert refused.status_code == 503 and refused.json().get("paid_again"), refused.text
+    assert len(calls) == 4 and reads(data) == before
+    assert send(data).status_code == 409
+    withdrawn = data.world.client.delete(
+        f"/api/store/versions/{data.version}", headers=data.headers
+    )
+    assert withdrawn.status_code == 200
+    assert send(data).status_code == 409 and len(calls) == 4
+    spent(data, calls)
+
+
+def test_slow_preparation_uses_up_the_deadline_before_binding_or_any_provider_call(
+    sample: Sample,
+    calls: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.providers import deadline
+
+    data = remote(sample)
+    now = [deadline.now()]
+    original = store_admin.test_selection
+
+    def delay(claim: Claim, digest: str) -> tuple[str, ...]:
+        now[0] += 241
+        return original(claim, digest)
+
+    monkeypatch.setattr(deadline, "_now", lambda: now[0])
+    monkeypatch.setattr(store_admin, "test_selection", delay)
+    response = send(data)
+    assert response.status_code == 503 and "time limit" in response.text, response.text
+    assert "paid_again" not in response.json() and not calls
+    [held] = rows(data.world.db)
+    assert held["state"] == "released" and len(held["ids"].split()) == 2
+
+
+def test_model_and_service_configuration_are_bound_even_before_the_first_send(
+    sample: Sample,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    from tests.conftest import TRIAGE_DIR
+
+    monkeypatch.setenv("LLM_MODEL", "synthetic-model")
+    manifest = yaml.safe_load((TRIAGE_DIR / "agent.yaml").read_text())
+    manifest["id"] = f"{ORG_A}/inbox-router"
+    manifest["providers"]["router"]["use"] = "llm"
+    change = sample.world.client.post(
+        f"/api/store/versions/{sample.version}/edits",
+        headers=sample.headers,
+        json={
+            "files": [{"path": "agent.yaml", "content": yaml.safe_dump(manifest, sort_keys=False)}]
+        },
+    )
+    assert change.status_code == 201, change.text
+    data = replace(sample, version=change.json()["digest"])
+    attempted: list[str] = []
+
+    def stop(*a: Any, **kw: Any) -> None:
+        attempted.append("stopped before submission")
+        raise StoreBusy("row")
+
+    monkeypatch.setattr(Decision, "decide", stop)
+    assert send(data).status_code == 503
+    for setting, value in (("LLM_MODEL", "other-model"), ("LLM_BASE_URL", "https://other.test")):
+        with monkeypatch.context() as patch:
+            patch.setenv(setting, value)
+            assert send(data).status_code == 409
+    assert len(attempted) == 1

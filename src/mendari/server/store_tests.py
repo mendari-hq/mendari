@@ -36,7 +36,7 @@ from mendari.evals import behaviour_tests
 from mendari.evals.behaviour_tests import CaseOutcome
 from mendari.evals.harness import REQUEST_PATIENCE_S, counted
 from mendari.providers import deadline, upstream
-from mendari.providers.agent import ENDPOINT_ENV
+from mendari.providers.agent import ENDPOINT_ENV, AgentProvider
 from mendari.providers.base import Meter, Run, measuring
 from mendari.providers.http import ALLOWED_ORIGINS_ENV
 from mendari.providers.llm import BASE_URL_ENV, LlmProvider
@@ -49,7 +49,18 @@ _CHANGED = (
     "Review earlier calls before starting a new measurement."
 )
 _DENIED = "The original author and input permissions are required to finish these tests."
-_PAID = "Review usage before starting over. Model calls may be paid for again."
+PAID_WARNING = "Review usage before starting over. Model calls may be paid for again."
+
+
+class TestReservationLost(MendariError):
+    """A losing attempt has no verified answer to return."""
+
+    def __init__(self, paid: bool) -> None:
+        self.paid_again = paid
+        super().__init__(
+            "The tests lost their reservation. "
+            + (PAID_WARNING if paid else "Check the earlier request before running them again.")
+        )
 
 
 def replay(store: AgentStore, key: KeyRow, principal: Principal, membership: str) -> Replay | None:
@@ -163,8 +174,20 @@ def _binding(
         agent.digest,
         agent.origin,
         canonical([asdict(info) for info in decision.provider_info.values()]),
-        canonical([asdict(leaf.info) for leaf in leaves]),
-        canonical([decision.deadline_s, selected, reader]),
+        canonical(
+            [
+                (
+                    asdict(leaf.info),
+                    leaf.settings.model_dump(mode="json")
+                    if isinstance(leaf, AgentProvider | LlmProvider)
+                    else leaf.config,
+                )
+                for leaf in leaves
+            ]
+        ),
+        canonical(
+            [decision.deadline_s, decision.origin_cap, decision.canned_cap, selected, reader]
+        ),
         canonical(cases),
         canonical([(g.dataset, g.content, g.created, g.name, g.cases) for g in groups]),
     )
@@ -457,8 +480,6 @@ def run(
                 deadline.work_deadline(until + SAVE_S),
                 within(partial(deadline.within_stop, until + SAVE_S), own=True),
             ):
-                _check(measuring_run)
-                head = _head(store, org, groups)
                 proposed = result["proposed"]
                 receipt = store_admin.TestReceipt(
                     digest,
@@ -467,8 +488,19 @@ def run(
                     None if proposed is None else (proposed["passed"], proposed["failed"]),
                 )
                 refs = receipt.references(store.store, claim.bound)
-                _check(measuring_run)
-                _write(store, claim, access, refs, finished=True, head=head)
+
+                # An unrelated append can move the head. Repeat only source
+                # validation, once, with the same deadline, counts and owner.
+                def publish() -> None:
+                    _check(measuring_run)
+                    head = _head(store, org, groups)
+                    _check(measuring_run)
+                    _write(store, claim, access, refs, finished=True, head=head)
+
+                try:
+                    publish()
+                except DatasetMoved:
+                    publish()
                 return result
         except (StoreBusy, Cut) as error:
             said = None
@@ -476,7 +508,7 @@ def run(
                 said = (
                     "The tests reached the time limit. No counts were published. "
                     + usage_said(unkept, "their")
-                    + (" " + _PAID if claim.evaluation_paid else "")
+                    + (" " + PAID_WARNING if claim.evaluation_paid else "")
                 )
             raise cut_refusal(
                 error,
@@ -484,5 +516,5 @@ def run(
                 calls_unkept=unkept,
                 said=said,
                 paid_again=claim.evaluation_paid,
-                kept=_PAID if claim.evaluation_paid else None,
+                kept=PAID_WARNING if claim.evaluation_paid else None,
             ) from None

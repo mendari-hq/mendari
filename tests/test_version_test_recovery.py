@@ -83,6 +83,15 @@ def test_a_resume_requires_the_original_settings_permission_and_selection_before
     with monkeypatch.context() as patch:
         patch.setattr(behaviour_tests, "every_case", moved)
         conflict()
+    build = AgentProvider.__init__
+
+    def different_default(self: AgentProvider, *a: Any, **kw: Any) -> None:
+        build(self, *a, **kw)
+        self.settings = self.settings.model_copy(update={"timeout_seconds": 9.0})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AgentProvider, "__init__", different_default)
+        conflict()
     role(data, ["agent_author"])
     conflict()
     role(data, ["agent_author", "reviewer"])
@@ -416,8 +425,10 @@ def test_unknown_guard_count_needs_the_exact_owner_and_answer(
         spent(data, calls)
 
 
-def test_a_concurrent_waiter_does_no_work_and_a_late_owner_gets_only_the_winners_receipt(
+@pytest.mark.parametrize("recycled", [False, True])
+def test_a_late_owner_gets_the_winners_receipt_only_for_the_same_run(
     sample: Sample,
+    recycled: bool,
     calls: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -446,17 +457,22 @@ def test_a_concurrent_waiter_does_no_work_and_a_late_owner_gets_only_the_winners
             waiting = send(data)
             assert waiting.status_code == 409 and 1 <= int(waiting.headers["retry-after"]) <= 30
             assert len(calls) == 4
-            set_row(data.world.db, "lease_until = 0")
+            set_row(data.world.db, "expires_at = 0" if recycled else "lease_until = 0")
             winner = send(data)
             assert winner.status_code == 200 and REPLAY not in winner.headers, winner.text
         finally:
             finish.set()
         stale = pending.result(timeout=20)
-    assert stale.status_code == 200 and stale.json() == receipt(winner.json())
-    assert stale.headers[REPLAY] == "true"
+    if recycled:
+        assert stale.status_code == 409 and stale.json()["paid_again"], stale.text
+        assert REPLAY not in stale.headers and "retry-after" not in stale.headers
+    else:
+        assert stale.status_code == 200 and stale.json() == receipt(winner.json())
+        assert stale.headers[REPLAY] == "true"
+    assert send(data).json() == receipt(winner.json())
     [last] = rows(data.world.db)
     assert last["generation"] == first["generation"] + 1 and last["claim"] != first["claim"]
-    assert last["ids"].split()[0] == first["ids"].split()[0]
+    assert (last["ids"].split()[0] != first["ids"].split()[0]) == recycled
     assert len(calls) == 12 and reads(data) == before + 1
     spent(data, calls)
 

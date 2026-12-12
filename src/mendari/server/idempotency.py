@@ -478,8 +478,6 @@ for _path in READS_THAT_CHAIN:
 class KeyConflict(MendariError):
     """Another request holds this key (`409`)."""
 
-    paid_again = False
-
 
 class KeyMismatch(MendariError):
     """This key was used for another request (`422`)."""
@@ -801,6 +799,10 @@ class Idempotency:
             # Its write found the key taken: answered from the row as it stands now (a replay,
             # a `409` with `Retry-After` while another holds it, a `422`).
             try:
+                if claim.result_kind == store_admin.TESTS:
+                    # A takeover keeps the UUID and any bound work. An expired
+                    # and recycled key can have the same wire fingerprint.
+                    keyed.test_work = claim.ids[:-1]
                 settled = await run_in_threadpool(keyed.settle, None, True)
                 if claim.result_kind == store_admin.TESTS and (
                     isinstance(settled, Claim)
@@ -808,10 +810,7 @@ class Idempotency:
                 ):
                     # A stale attempt can return the winner's receipt, never its own
                     # case details or permission to silently repeat a paid run.
-                    lost_tests = KeyConflict(
-                        "The tests lost their reservation. Check usage before running them again."
-                    )
-                    lost_tests.paid_again = claim.evaluation_paid
+                    lost_tests = store_tests.TestReservationLost(claim.evaluation_paid)
                     await _answer(path, 409, lost_tests)(scope, receive, send)
                     return
                 if isinstance(settled, Claim) and claim.result_kind == "evaluation":
@@ -833,6 +832,12 @@ class Idempotency:
                     # left part way): the request is settled once more, as a new one.
                     settled = await run_in_threadpool(keyed.settle, None)
             except StoreBusy as busy:
+                if claim.result_kind == store_admin.TESTS and claim.evaluation_paid:
+                    log_busy(busy)
+                    await _answer(path, 503, store_tests.TestReservationLost(True))(
+                        scope, receive, send
+                    )
+                    return
                 await self._busy(busy, scope, receive, send)
                 return
             except Unavailable as unavailable:
@@ -918,6 +923,7 @@ class _Keyed:
             else None
         )
         self.keys = owner.keys
+        self.test_work: tuple[str, ...] = ()
         self.request_replay: Replayer | None = None
         self.work_target: Callable[[], str] | None = None
 
@@ -993,6 +999,11 @@ class _Keyed:
                     result_kind=self.route.result_kind,
                     ids=reserved_ids,
                     lease_s=lease,
+                    # One test run, no child rows. The explicit ordinal
+                    # enables exact generation read-back on a cut reserve.
+                    part_ids=reserved_ids[:1]
+                    if self.route.result_kind == store_admin.TESTS
+                    else None,
                 )
                 if ours:
                     self._said("new")
@@ -1006,6 +1017,9 @@ class _Keyed:
                 return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
             if self.route.result_kind == "evaluation" and not self._valid_evaluation(row):
                 return self._missing_evaluation()
+            if self.test_work and row.ids[: len(self.test_work)] != self.test_work:
+                self._said("conflict")
+                return _answer(self.path, 409, store_tests.TestReservationLost(False))
             if self.fhir is not None and (
                 (row.org, row.principal, row.key_hash)
                 != (self.scope.org, self.scope.principal, self.hashed)

@@ -574,7 +574,13 @@ def add_store_routes(
             except StoreError as error:
                 if claim.evaluation_paid:
                     return JSONResponse(
-                        identified({"detail": str(error), "paid_again": True}), error.status
+                        identified(
+                            {
+                                "detail": f"{error} {store_tests.PAID_WARNING}",
+                                "paid_again": True,
+                            }
+                        ),
+                        error.status,
                     )
                 raise _refused(error) from None
         reader = acting.actor if acting.may("read_input") else None
