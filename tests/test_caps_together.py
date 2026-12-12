@@ -827,6 +827,55 @@ def test_a_repeated_member_must_agree_on_the_proposal_before_automatic_release(
         assert store.verify(notes=True)["ok"]
 
 
+@pytest.mark.parametrize("member", ["agent", "second"])
+@pytest.mark.parametrize("effect", ["read", "draft"])
+@pytest.mark.parametrize("prior", ["absent", "failed", "conflict"])
+def test_falling_back_during_a_repeat_cannot_restore_unanimity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, member: str, effect: str, prior: str
+) -> None:
+    from mendari.providers.agent import ENDPOINT_ENV
+
+    root = checking(tmp_path)
+    fixture = "fixtures/fallback.json"
+    (root / fixture).parent.mkdir(parents=True, exist_ok=True)
+    (root / fixture).write_text(json.dumps({"default": proposing(LOOK_UP)}))
+
+    def repeat(manifest: dict[str, Any]) -> None:
+        manifest["actions"]["look_up_medications"]["effect"] = effect
+        members = variant(manifest, "checked")["members"]
+        for item in members.values():
+            item["mock_file"] = fixture
+        members[member]["repeat"] = 2
+
+    edit_manifest(root, repeat)
+
+    def disconnect(request: dict[str, Any]) -> Any:
+        if member == "second" and request["service_id"] == "first-agent":
+            return proposing(LOOK_UP)
+        monkeypatch.delenv(ENDPOINT_ENV)
+        if prior == "failed":
+            return ProviderError("timeout")
+        if prior == "conflict":
+            return proposing({**LOOK_UP, "arguments": {"flag": True}})
+        return proposing()
+
+    seen = serve(monkeypatch, disconnect)
+    with AuditStore(":memory:") as store:
+        engine = Decision(load_agent(root), store=store, canned_cap=True)
+        result = engine(REFILL)
+        assert len(seen) == (2 if member == "second" else 1)
+        assert result.actions and result.outcome is Outcome.HUMAN_REVIEW
+        action = next(a for a in result.actions if not a.arguments)
+        assert (action.disposition, action.reason) == ("held", "awaiting_review")
+        answer, _ = engine.ask_action(result.id, LOOK_UP["name"], {})
+        assert answer["repeated"] and answer["id"] == action.id and answer["disposition"] == "held"
+        assert any(
+            step.kind == "repeat" and step.canned and step.proposals
+            for step in result.signals.checked
+        )
+        assert store.verify(notes=True)["ok"]
+
+
 def test_a_refused_or_disputed_match_cannot_supply_agreement(tmp_path: Path) -> None:
     from mendari.providers.base import ProviderOutput
     from mendari.providers.check import CheckProvider

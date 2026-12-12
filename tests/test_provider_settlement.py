@@ -8,6 +8,7 @@ decision. A caller that lost the answer to COMMIT cannot infer rollback from an 
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -271,6 +272,52 @@ def test_no_second_attempt_on_a_final_busy_record_and_a_busy_ledger(
         subject(REFILL)
     assert caught.value.calls_unkept == 1 and attempts == ["busy", "busy"]
     assert not ledger(store) and not store.query()
+
+
+def test_cancellation_after_a_paid_reply_settles_known_unrecorded_usage(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = standalone(store, monkeypatch)
+
+    def cancel(*args: Any) -> None:
+        raise asyncio.CancelledError()
+
+    with (
+        failpoints.install({"decision.record.before": cancel}),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        subject(REFILL)
+    assert attempts == [{"llm": PRICED}] and ledger(store) == attempts[0]
+    assert not store.query() and store.verify()["ok"]
+
+
+def test_a_confirmed_standalone_charge_is_never_reported_lost(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = standalone(store, monkeypatch)
+    original = store.add_usage
+
+    def busy(*args: Any, **kwargs: Any) -> None:
+        raise StoreBusy("lock")
+
+    def interrupted(*args: Any) -> None:
+        raise StoreBusy("statement")
+
+    def cut_after(purpose: str, usage: Mapping[str, Metered]) -> None:
+        with failpoints.install({"db.commit.after": interrupted}):
+            original(purpose, usage)
+
+    monkeypatch.setattr(store, "record", busy)
+    monkeypatch.setattr(store, "add_usage", cut_after)
+    monkeypatch.setattr("mendari.core.decision.retried", lambda work, **kwargs: work())
+    with pytest.raises(DecisionUnrecorded) as caught:
+        subject(REFILL)
+    assert attempts == [{"llm": PRICED}] and ledger(store) == attempts[0]
+    assert caught.value.calls_unkept == 0 and not store.query()
 
 
 def test_a_terminal_unrecorded_result_is_never_retried_as_a_busy_attempt(
