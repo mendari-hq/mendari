@@ -99,6 +99,7 @@
     "mendari.hub.sites:SiteStore.register_site": 1,
     "mendari.hub.sites:SiteStore.request_ticket": 1,
     "mendari.hub.sites:SiteStore.revoke_site_key": 1,
-    "mendari.hub.sites:SiteStore.withdraw_ticket": 1
+    "mendari.hub.sites:SiteStore.withdraw_ticket": 1,
+    "mendari.server.store_tests:_write": 1
   }
 }

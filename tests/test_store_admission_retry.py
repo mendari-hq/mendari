@@ -413,11 +413,25 @@ def test_a_missing_or_substituted_result_never_causes_a_new_admission(
     gone(call.send(world.client))
 
 
-def test_the_other_agent_store_operations_still_refuse_unimplemented_keys(world: Store) -> None:
-    who = {**operator(world), HEADER: KEY}
-    for path in ("uploads/missing/complete", "datasets", "jobs/missing/advance"):
-        assert world.client.post("/api/store/" + path, headers=who, json={}).status_code == 400
-    assert not business(world)["idempotency_keys"]
+def test_a_key_on_an_incomplete_store_request_commits_nothing(world: Store) -> None:
+    who = operator(world)
+    before = business(world)
+    for path, status in (("uploads/missing/complete", 404), ("datasets", 422)):
+        target = "/api/store/" + path
+        assert world.client.post(target, headers=who, json={}).status_code == status
+        for _ in range(2):
+            reply = world.client.post(target, headers={**who, HEADER: KEY + path[:3]}, json={})
+            assert reply.status_code == status
+            assert REPLAY not in reply.headers
+    # The last route without a replay still refuses a supplied key before dispatch.
+    pending = world.client.post(
+        "/api/store/jobs/missing/advance", headers={**who, HEADER: KEY}, json={}
+    )
+    assert pending.status_code == 400
+    after = business(world)
+    assert all(row["state"] == "released" for row in after.pop("idempotency_keys"))
+    assert before.pop("idempotency_keys") == []
+    assert after == before
 
 
 def test_copy_never_labels_replaced_disk_files_with_the_installed_digest(

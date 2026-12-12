@@ -59,6 +59,7 @@ from mendari.server import (
     auth,
     backend_services,
     cds_clients,
+    cds_replay,
     cors,
     fhir_replay,
     limits,
@@ -104,6 +105,14 @@ SIGNER = Ed25519PrivateKey.from_private_bytes(KEY)
 PUBLIC = SIGNER.public_key()
 
 # -- a request, before anything checked it --------------------------------------------------------
+
+
+@fuzz(st.uuids().map(str), examples=("00000000-0000-0000-0000-000000000000",))
+def test_hook_instance_spelling_for_retry(instance: str) -> None:
+    """Only the canonical, nonzero UUID form identifies the same retry across letter cases."""
+    expected = None if instance == "00000000-0000-0000-0000-000000000000" else instance
+    assert cds_replay._instance(instance) == cds_replay._instance(instance.upper()) == expected
+    assert cds_replay._instance(instance.replace("-", "")) is None
 
 
 @fuzz(json_bytes, examples=(*JSON_BYTES_FORMS, b"{}", b'{"agent_id":"example/name"}'))

@@ -66,6 +66,7 @@ FUZZED: dict[str, str] = {
     "server/auth.py": SERVER_HUB,
     "server/backend_services.py": SERVER_HUB,
     "server/cds_clients.py": SERVER_HUB,
+    "server/cds_replay.py": SERVER_HUB,
     "server/scopes.py": SERVER_HUB,
     "server/origin.py": SERVER_HUB,
     "server/limits.py": SERVER_HUB,
@@ -191,6 +192,7 @@ OWN: tuple[str, ...] = (
     "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
     "core/upload_lease.py",  # generated upload IDs and server-owned lease rows
     "server/evaluation_replay.py",  # stored key bindings and the chosen evaluation configuration
+    "server/cds_cards.py",  # reconstruct cards from stored decisions and ordered references
     "core/audit/__init__.py",
     "core/audit/_fhir_replay.py",  # scoped immutable rows and previously validated events
     "core/audit/_accounts.py",

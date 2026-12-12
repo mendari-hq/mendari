@@ -1448,7 +1448,7 @@ class AgentStore:
     def claim_upload(
         self, org: str, upload_id: str, claim: idempotency.Claim | None
     ) -> upload_lease.Lease:
-        lease = upload_lease.acquire(self.store, _org(org), upload_id, claim)
+        lease = upload_lease.reserve(self.store, _org(org), upload_id, claim)
         if lease is None:
             raise StoreError("no such upload under way in this organization", 404)
         return lease

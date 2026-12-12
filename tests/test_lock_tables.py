@@ -456,7 +456,7 @@ def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None
     # the chain and ordinary events within it. Verify the exact two upload sites.
     staged = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
     internal = {
-        "mendari.core.upload_lease:acquire",
+        "mendari.core.upload_lease:reserve",
         "mendari.core.upload_lease:Lease.reject",
         "mendari.core.upload_lease:Lease.release",
     }
