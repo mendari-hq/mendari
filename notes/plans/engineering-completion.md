@@ -6,7 +6,7 @@ lists the acceptance checks. A release proves only the work its checks cover.
 ## Released
 
 - E0, E1 and E2 instrumentation are on main. Production provider concurrency and
-  circuit breakers remain separate under the reserved ADR-0032.
+  circuit breakers remain separate under the proposed ADR-0032.
 - 0.4.0 (#444, `1edf103e`) brought the counter pool, the first E3 write batches,
   the four hold-race fixes, retry support for the first keyed routes, signed
   action releases, effect receipts and the Python client. The E4 pooler trial
@@ -20,6 +20,22 @@ lists the acceptance checks. A release proves only the work its checks cover.
   readiness and public registry all reported 0.5.0. The registry's published
   acceptance key matches the shipped key. The engine log needs sign-in, so its
   first signed head has not yet been independently checked here.
+
+## Local integration
+
+Production remains on 0.5.0. The candidate keeps engine `/5`, registry
+`/4` and layout zero. No hosted migration, archive account, new managed
+service or change of serving defaults is part of the local work. A production
+maintenance window and release require a separate decision.
+
+| Work | What has been exercised locally | Evidence still needed |
+|---|---|---|
+| E3 | All 30 prior organization trials missed isolation. The [routing experiment](e3-trials/routing-experiment.md) checks planned offers, all sparse statuses, observed worker placement and unrounded waits. | Matched service trials at useful throughput, including the single-worker shape. Keep the 1.20× limit. |
+| E4 | [The integrated routes](e4-replay-completion.md) cover 68 keyed operations, 15 natural operations and 22 exclusions. The client inventory agrees. A job claim protects possible paid work from the outset, including on an unkeyed call. | The full integrated retry matrix, compatibility and measured lock checks. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
+| E5 | [Signed registry](e5-log.md) migration, withdrawals, first-pull checks and [archive recovery](e5-hosted-archive.md) on synthetic data. Both verifiers accepted an offline million-event archive. | Independent deployed trust, scheduled heartbeat, external retention, access isolation and the measured gap to external coverage. |
+| E6 | [Reader and catalog bridge](e6-layout-bridge.md), [ordinary predecessor fixtures](e6-previous-suite.md), [explicit child observation](e6-fixture-observer.md) and [offline activation controller](e6-activation-authority.md). | A released bridge, predecessor-owned coverage on the expanded layout and independently enforced deployment fencing. The first incompatible write stays disabled. |
+| E7 | [Column and content inventory](e7-data-lifetime.md), source checks, [read-only survey](e7-rotation-survey.md), [disposable chain-head trial](e7-head-trial.md) and [four matching engine builds](e7-trials/engineering-100k.md). | Database-enforced ownership, valid row domains, managed keys, cleanup of retained copies, large-scale and sustained operation. |
+| Provider work | [Accounting](provider-accounting.md) and [paired repeat measurements](provider-concurrency-and-availability.md#repeat-only-rest-trial) used simulated calls. The default is serial. | Sustained measurement, timeout evidence and independent approval before any live trial. No speculative checks or circuit breaking are active. |
 
 ## Remaining acceptance work
 
@@ -36,7 +52,7 @@ lists the acceptance checks. A release proves only the work its checks cover.
   in a separate account with six-year compliance retention. Neon remains the
   application database. Keep live infrastructure evidence distinct from local tests.
 - [ ] E3 and E4 follow-up. Close the tenant latency gap, measure the outstanding
-  workload shapes and implement the remaining `pending` replay routes. The build
+  workload shapes and finish recovery and compatibility checks across the integrated routes. The build
   dependency pins and reproducibility check merged in #476 (`079ed81f`).
 - [ ] E6. Persist replay inputs and release corpora, check versioned contracts,
   drill upgrades and rollback, retain the recovery journal off the database and
