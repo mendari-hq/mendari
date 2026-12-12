@@ -639,6 +639,34 @@ kinds, files and lines, never the text.
 The dashboard's Agent store view (LP-20j) does all of this for a person who signs in: copy,
 upload, edit, test, run jobs, compare, and, for `governance` and `admin`, promote.
 
+### Recovering a lost draft reply
+
+Sign in as an author and send one `Idempotency-Key` per new draft. The dashboard
+does this for each submission. With `Client(url, session_cookie=cookie, organization=org)`,
+pass `key=` to reuse a UUID across calls. The client keeps the same key through
+automatic retries, including a connection loss while reading the response.
+
+| Python call | What to resend |
+|---|---|
+| `upload_archive(archive)` | The exact signed archive bytes in one request (`application/octet-stream`). Building another archive can change the bytes. |
+| `copy_agent(agent, name)` | The same served agent id and destination name. The first reservation also fixes the source version and digest. |
+| `edit_version(digest, files)` | The same parent digest and ordered list of `{path, content}` replacements, including repeated paths. |
+
+A committed retry returns `201`, `Idempotent-Replayed: true` and the original
+draft with `replay.complete` set to `true`. The file list contains paths, sizes
+and hashes. The creation time, checks, `copied_from` and `parent_digest` remain
+as first recorded, even after promotion, withdrawal or file cleanup. Read
+`GET /api/store/agents` for current state. An author must still have access
+under the same identity and organization.
+
+Retry a `409`, `429` or `503` only with `Retry-After`. A changed request under
+the same key returns `422`. A different key for an existing digest still gets
+`409`. If the source changed before a copy finished (`409` without a wait) or
+the server cannot verify the result (`410`), check the store before starting
+a new operation. Keys last 24 hours and changing the input hash key ends
+recovery. This contract covers direct uploads only. Archives sent in parts
+and registry pulls have separate workflows.
+
 ### Retrying a store administration request
 
 Use `Client(url, session_cookie=cookie, organization=org)` with the person's existing

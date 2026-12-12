@@ -127,6 +127,15 @@ automation either. Retiring a promotion stops serving it at once in the process 
 it, and within 5 seconds in every other instance. Agents read from disk
 are served as before; promotion is the rule for store versions only (owner decision 10).
 
+## Recovering a draft
+
+An author can [retry a direct upload, copy or edit](../guides/api.md#recovering-a-lost-draft-reply)
+with its original key. A committed retry recovers the creation record and leaves
+the upload quota unchanged. It does not restore withdrawn files, promote a version
+or attest to current author key trust. Check the version list before acting on it.
+If a copy was interrupted and a new deployment serves different files, check the
+original source digest and the destination before submitting a fresh copy.
+
 ## Recovering a lost administrative reply
 
 When registering or revoking an author key, promoting or retiring a version, or
