@@ -273,7 +273,11 @@ def add_scheduled_routes(
         require_cron(request, "retention")
         try:
             with repeatable():  # resumed in its batches when sent again (`scheduled_checkpoint`)
+                registry = getattr(app.state, "registry_store", None)
+                registry_keys = registry.purge_keys(timeout_s=MARK_READ_S) if registry else 0
                 summary = store.purge(retention_days, source="schedule")
+                if registry_keys:  # separate store, never part of the engine's chained event
+                    summary["registry_keys"] = registry_keys
         except Exception:
             scheduled_run(store, "retention", ok=False, detail="error")
             raise

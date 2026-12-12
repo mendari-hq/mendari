@@ -35,6 +35,7 @@ from mendari.client._logs import (
     commitment_of,
     raised,
 )
+from mendari.client._registry import REGISTRY_OPERATIONS, registry_path
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
 from mendari.retrying import (
@@ -51,6 +52,7 @@ from mendari.retrying import (
 # Each keyed operation of the API, by its method and the route's template, and the call here
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
 OPERATIONS: dict[tuple[str, str], str] = {
+    **REGISTRY_OPERATIONS,
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
@@ -332,6 +334,14 @@ class Client:
 
     # -- the calls ---------------------------------------------------------------------------
 
+    def _admin(
+        self, operation: str, key: str | None, body: dict[str, Any] | None = None, **params: str
+    ) -> Answer:
+        if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
+            raise ValueError("registry administration requires a session and its organization")
+        method, path = registry_path(operation, params)
+        return self._ok(operation, self._send(method, path, json=body, key=key, keyed=True))
+
     def _send(
         self,
         method: str,
@@ -354,7 +364,11 @@ class Client:
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        extensions = {READ_KEYED_BYTES: MAX_ANSWER_BYTES} if fhir_headers is not None else {}
+        extensions = (
+            {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
+            if keyed and (fhir_headers is not None or path.startswith("/api/registry/"))
+            else {}
+        )
         with self._http.stream(
             method,
             path,

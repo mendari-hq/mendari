@@ -164,6 +164,9 @@ def through(app: TestClient, **plan: list[str]) -> tuple[Client, Dropping]:
 def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from tests.test_registry_mount import served as registry_served
+    from tests.test_registry_mount import sign_in_on
+    from tests.test_registry_review import REVIEW_ORG, review_org
     from tests.test_written_routes import memberships
 
     keyed = {route for route, rule in ROUTES.items() if rule.policy in ("keyed", "in_write")}
@@ -178,6 +181,14 @@ def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
     with TestClient(create_app(db_path=tmp_path / "members.db")) as members:
         member_app: Any = members.app
         documented.update(member_app.openapi()["paths"])
+    with monkeypatch.context() as registry_env:
+        sign_in_on(registry_env)
+        registry_env.setenv("MENDARI_REGISTRY", "on")
+        registry_env.setenv("MENDARI_REGISTRY_REVIEW_ORG", REVIEW_ORG)
+        db = str(tmp_path / "registry.db")
+        review_org(db)
+        with registry_served(db, tmp_path) as registry:
+            documented.update(registry.app.openapi()["paths"])
     for method, template in keyed:
         assert method.lower() in documented[template], (method, template)
         op = documented[template][method.lower()]

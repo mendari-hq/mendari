@@ -428,6 +428,9 @@ def mounted(schema: dict[str, Any], registry: Mapping[str, Any], *, prefix: str)
     (LP-19d). Its schemas are renamed (`Registry…`: the two apps name some alike), its reads
     are marked as needing no credential and its writes a publisher token. Called after
     `document`, which knows only the engine's own rules and examples."""
+    from mendari.server import registry_contract
+
+    registry_contract.describe(schema)
     renamed = json.loads(json.dumps(registry).replace(_SCHEMA_REF, f"{_SCHEMA_REF}Registry"))
     for path, operations in renamed.get("paths", {}).items():
         for method, operation in operations.items():

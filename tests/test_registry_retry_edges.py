@@ -3,22 +3,26 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
+from time import perf_counter
 from typing import Any
 
 import pytest
 
-from mendari.core.db import Session
+from mendari.core.db import Session, timing_the_lock
 from mendari.core.idempotency import REGISTRY_TABLES, IdempotencyKeys, KeyScope
 from mendari.errors import StoreBusy
 from mendari.hub import admin_keys, archive, registry
 from mendari.hub.opening import Found, Opening
 from mendari.server import registry_routes
 from mendari.server.auth import person_id
-from tests.conftest import encrypted_store
+from tests.conftest import encrypted_store, postgres_target
+from tests.support import round_trips
 from tests.test_idempotency import pooled_database
 from tests.test_registry_mount import IDP, World, bearer, served, sign_in_on
 from tests.test_registry_retries import (
@@ -300,51 +304,124 @@ def test_revoke_during_publication_keeps_its_own_committed_key(
     verified(world)
 
 
-def test_registry_retry_through_transaction_pool(
+@pytest.mark.parametrize("backend", ["sqlite", "postgres", "transaction_pool"])
+@pytest.mark.parametrize("keyed", [False, True], ids=["plain", "keyed"])
+def test_registry_write_costs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    keyed: bool,
 ) -> None:
+    """Run the same sequence on all three backends. Only the registry's lock
+    is timed. Report timings without holding shared-machine latency to a budget."""
     sign_in_on(monkeypatch)
     monkeypatch.setenv("MENDARI_REGISTRY", "on")
     monkeypatch.setenv("MENDARI_REGISTRY_REVIEW_ORG", REVIEW_ORG)
     signing_key(monkeypatch)
-    with pooled_database() as url:
+    targets: dict[str, AbstractContextManager[str]] = {
+        "sqlite": nullcontext(str(tmp_path / "keys.db")),
+        "postgres": postgres_target(),
+        "transaction_pool": pooled_database(),
+    }
+    with ExitStack() as stack:
+        url = stack.enter_context(targets[backend])
         review_org(url)
-        with served(url, tmp_path) as app:
-            admin, review = app.person(), reviewer(app)
-            sent: list[tuple[Call, Any, str]] = []
+        app = stack.enter_context(served(url, tmp_path))
+        admin, review = app.person(), reviewer(app)
+        sent: list[tuple[Call, Any, str]] = []
+        trips = round_trips.install()
+        stack.callback(round_trips.uninstall)
+        holds: list[float] = []
+        store: Any = app.registry._db
+        timed = store._lock_timed
 
-            def perform(call: Call, status: int) -> dict[str, Any]:
-                key = str(len(sent))
-                first = call.send(app, key)
-                assert first.status_code == status, first.text
-                sent.append((call, first, key))
-                return first.json() if first.content else {}
+        def measure_hold(*args: Any, **kwargs: Any) -> None:
+            with timing_the_lock() as timing:
+                timed(*args, **kwargs)
+            holds.append(timing.held_ms)
 
-            perform(Call(NAMESPACES, {"name": "acme"}, admin), 201)
-            key = archive.generate_key()
-            perform(Call(f"{NAMESPACES}/acme/keys", {"public_pem": key[1].decode()}, admin), 201)
-            token = perform(Call(TOKENS, ISSUE, admin), 201)
-            published = app.publish(
-                app.agent(), archive.load_private_key(key[0]), bearer(token["token"])
+        monkeypatch.setattr(store, "times_lock", True)
+        monkeypatch.setattr(store, "_lock_timed", measure_hold)
+
+        def measure(call: Call, key: str, phase: str) -> Any:
+            start = perf_counter()
+            holds.clear()
+            with trips.measure() as seen:
+                answer = call.send(app, key if keyed else None)
+            elapsed = (perf_counter() - start) * 1000
+            sessions = [t for t in seen.exclusive if t.site.startswith("mendari.hub.")]
+            if phase == "replay":
+                assert not sessions and not holds
+            else:
+                assert len(holds) == 1
+                if backend != "sqlite":
+                    (session,) = sessions
+                    assert session.statements <= 1
+                    if keyed:
+                        assert session.statements == session.held_trips == 1
+                        assert any("hub_idempotency" in shape for shape in session.shapes)
+            print(
+                "registry-cost",
+                json.dumps(
+                    {
+                        "backend": backend,
+                        "phase": phase,
+                        "case": key,
+                        "held_ms": sum(holds),
+                        "ms": elapsed,
+                        "trips": seen.round_trips,
+                        "rows": sum(t.rows_under_lock for t in sessions),
+                        "bytes": sum(t.param_bytes for t in sessions),
+                        "params": sum(t.most_parameters for t in sessions),
+                    }
+                ),
             )
-            assert published.status_code == 201, published.text
-            perform(Call(TYPE, {"publisher_type": "community"}, review), 200)
-            perform(Call(VERSION, FIRST, review), 201)
-            perform(Call(DECIDE, APPROVE, review), 200)
-            perform(Call(VERSION + "/recall", RECALL, review), 201)
-            perform(Call(VERSION + "/delete", DELETE, review), 200)
-            perform(Call(f"{TOKENS}/{token['id']}", None, admin, "DELETE"), 204)
-            site = perform(Call(SITES, {"name": "Synthetic site"}, admin), 201)["id"]
-            keys = perform(Call(f"{SITES}/{site}/keys", site_key(app, site), admin), 201)["keys"]
-            perform(Call(f"{REVIEW}/sites/{site}", APPROVE, review), 200)
-            perform(Call(f"{SITES}/{site}/keys/{keys[0]['key_id']}", DELETE, admin, "DELETE"), 200)
+            return answer
+
+        def perform(case: str, call: Call, status: int) -> dict[str, Any]:
+            first = measure(call, case, "keyed" if keyed else "plain")
+            assert first.status_code == status, first.text
+            sent.append((call, first, case))
+            return first.json() if first.content else {}
+
+        perform("claim", Call(NAMESPACES, {"name": "acme"}, admin), 201)
+        key = archive.generate_key()
+        add = Call(f"{NAMESPACES}/acme/keys", {"public_pem": key[1].decode()}, admin)
+        perform("add_key", add, 201)
+        perform("existing_key", add, 201)
+        token = perform("mint_token", Call(TOKENS, ISSUE, admin), 201)
+        published = app.publish(
+            app.agent(), archive.load_private_key(key[0]), bearer(token["token"])
+        )
+        assert published.status_code == 201, published.text
+        change = Call(TYPE, {"publisher_type": "verified"}, review)
+        perform("set_publisher_type", change, 200)
+        perform("same_type", change, 200)
+        perform("review", Call(VERSION, FIRST, review), 201)
+        perform("decide_claim", Call(DECIDE, APPROVE, review), 200)
+        perform("recall", Call(VERSION + "/recall", RECALL, review), 201)
+        perform("delete", Call(VERSION + "/delete", DELETE, review), 200)
+        revoke = Call(f"{TOKENS}/{token['id']}", None, admin, "DELETE")
+        perform("revoke_token", revoke, 204)
+        perform("revoked_token", revoke, 204)
+        site = perform("register_site", Call(SITES, {"name": "Synthetic site"}, admin), 201)["id"]
+        keys = perform(
+            "add_site_key", Call(f"{SITES}/{site}/keys", site_key(app, site), admin), 201
+        )["keys"]
+        perform("decide_site", Call(f"{REVIEW}/sites/{site}", APPROVE, review), 200)
+        perform(
+            "revoke_site_key",
+            Call(f"{SITES}/{site}/keys/{keys[0]['key_id']}", DELETE, admin, "DELETE"),
+            200,
+        )
+        assert len(sent) == 16
+        if keyed:
             before = _business(app)
             for call, original, identity in sent:
-                same(original, call.send(app, identity), original.status_code)
-            assert len(sent) == len(rows(app)) == 13
+                same(original, measure(call, identity, "replay"), original.status_code)
             assert _business(app) == before
-            verified(app)
+        assert len(rows(app)) == (16 if keyed else 0)
+        verified(app)
 
 
 def test_approval_does_not_read_or_verify_archive_bytes_under_the_lock(
@@ -415,7 +492,8 @@ def test_delete_preserves_bytes_if_another_live_record_still_names_them(
         db.all(
             "INSERT INTO hub_versions (namespace, name, version, created_at, "
             "archive_sha256, metadata) "
-            "SELECT namespace, name, '9.9.9', created_at, archive_sha256, metadata FROM hub_versions"
+            "SELECT namespace, name, '9.9.9', created_at, archive_sha256, "
+            "metadata FROM hub_versions"
         )
     first = call.send(world)
     same(first, call.send(world), 200)
@@ -424,3 +502,162 @@ def test_delete_preserves_bytes_if_another_live_record_still_names_them(
         db.all("DELETE FROM hub_versions WHERE version = '9.9.9'")
     assert world.events()[-1]["archive_removed"] is False
     verified(world)
+
+
+def test_engine_and_registry_on_one_database_do_not_share_keys_after_restart(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sign_in_on(monkeypatch)
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    with served(db_target, tmp_path) as first:
+        admin = first.person()
+        site = Call(SITES, {"name": "Sample"}, admin)
+        hold = Call("/api/holds", {"reason": "separate scope"}, admin)
+        made = site.send(first)
+        held = hold.send(first)
+        assert made.status_code == held.status_code == 201
+        assert REPLAY not in made.headers and REPLAY not in held.headers
+    with served(db_target, tmp_path) as second:
+        same(made, site.send(second), 201)
+        assert hold.send(second).headers[REPLAY] == "true"
+        with second.registry._db.snapshot() as db:
+            assert len(db.all("SELECT * FROM hub_idempotency")) == 1
+            assert len(db.all("SELECT * FROM idempotency_keys")) == 1
+        verified(second)
+
+
+def test_approval_rechecks_new_candidate_and_leaves_key_unspent(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = prepare(world, "decide_namespace", monkeypatch)
+    original = registry.admin_approval.prepare
+    key = archive.generate_key()[1].decode()
+
+    def changed(*args: Any) -> Any:
+        result = original(*args)
+        with ThreadPoolExecutor(max_workers=1) as publisher:
+            publisher.submit(world.registry.add_key, "acme", key).result()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(registry.admin_approval, "prepare", changed)
+        busy = call.send(world)
+        assert busy.status_code == 503 and "Retry-After" in busy.headers
+        assert not rows(world)
+        assert world.registry.claims()[0]["status"] == "pending"
+        assert not any(e["event"] == "agent.published" for e in world.events())
+    first = call.send(world)
+    same(first, call.send(world), 200)
+    verified(world)
+
+
+def test_header_and_media_checks_precede_a_cached_result(world: World) -> None:
+    call = Call(SITES, {"name": "Sample"}, world.person())
+    first = call.send(world)
+    assert first.status_code == 201
+    sent = [*call.headers.items(), ("Idempotency-Key", "synthetic-resend-canary")]
+    for extra, status in (
+        ([("x-mendari-org", "acme"), ("x-mendari-org", "other")], 400),
+        ([("content-type", "text/plain")], 422),
+        ([("content-type", "application/json"), ("content-type", "text/plain")], 422),
+        ([("origin", "https://outside.example"), ("sec-fetch-site", "cross-site")], 403),
+    ):
+        rejected = call.send(world, headers=[*sent, *extra])
+        assert rejected.status_code == status and REPLAY not in rejected.headers
+        assert "Sample" not in rejected.text
+    same(first, call.send(world), 201)
+    assert len(world.registry.sites()) == 1
+
+
+def test_issuing_and_reviewing_are_pinned_to_the_caller_on_replay(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call = prepare(world, "review_version", monkeypatch)
+    first = call.send(world)
+    other = Call(VERSION, FIRST, reviewer(world, "someone-else"))
+    second = other.send(world)
+    assert first.status_code == second.status_code == 201
+    assert (
+        first.json()["checked"]["review"]["reviewer"]
+        != second.json()["checked"]["review"]["reviewer"]
+    )
+    same(first, call.send(world), 201)
+    same(second, other.send(world), 201)
+    before = rows(world)
+    assert len(before) == 2
+    by_actor = {r["principal"]: r for r in before}
+    with world.registry._db.session(exclusive=False, counter=True) as db:
+        db.all(
+            "UPDATE hub_idempotency SET ids = ? WHERE principal = ?",
+            (by_actor[person_id(IDP, "someone-else")]["ids"], person_id(IDP, "rita")),
+        )
+    wrong = call.send(world)
+    assert wrong.status_code == 410 and "Retry-After" not in wrong.headers
+    assert FIRST["note"] not in wrong.text
+    assert [e["event"] for e in world.events()].count("agent.reviewed") == 2
+
+
+def test_retries_do_not_add_public_statements_or_move_the_signed_head(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+
+    from mendari import log_format as fmt
+    from mendari.hub.log import RegistryLog
+
+    sign_in_on(monkeypatch)
+    signing_key(monkeypatch)
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    monkeypatch.setenv("MENDARI_REGISTRY_REVIEW_ORG", REVIEW_ORG)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "registry.example/mendari/registry-log")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(b"s" * 32).decode())
+    monkeypatch.setattr(RegistryLog, "start", lambda self: None)
+    review_org(db_target)
+    with served(db_target, tmp_path) as app:
+        app.published()
+        review = reviewer(app)
+        decision = Call(DECIDE, APPROVE, review)
+        recall = Call(VERSION + "/recall", RECALL, review)
+        delete = Call(VERSION + "/delete", DELETE, review)
+        approved = decision.send(app, "approve")
+        assert approved.status_code == 200
+        log = app.app.state.registry_log
+        writer = log.integrator()
+        assert writer.turn().alert is None
+        prefix = "/registry/v1/log"
+        signer = registry.yank.registry_key()
+        assert signer is not None
+        root = fmt.root_entry(
+            app.http.get(prefix + "/root").json()["note"], signer.public_key().public_bytes_raw()
+        )
+        head = fmt.verify_head(app.http.get(prefix + "/head").json()["note"], root)
+        name = "acme/inbox@" + VERSION.split("/")[-1]
+        receipt = app.http.get(
+            prefix + "/receipts", params={"version": name, "size": head.size, "time": head.time}
+        )
+        proved = fmt.verify_receipt(receipt.content, root)
+        assert proved.leaf.subject == name and proved.payload is not None
+        assert "by" not in proved.payload and "org" not in proved.payload
+        recalled = recall.send(app, "recall")
+        deleted = delete.send(app, "delete")
+        assert writer.turn().alert is None
+        note = app.http.get(prefix + "/head").json()["note"]
+        latest = fmt.verify_head(note, root)
+        recalls = fmt.read_recalls(
+            app.http.get(prefix + "/recalls", params={"size": latest.size}).content
+        )
+        assert [r.version for r in recalls.recalls] == [name]
+        assert fmt.recalls_hash(recalls.recalls) == latest.recalls
+        before = app.registry.head()
+        same(approved, decision.send(app, "approve"), 200)
+        same(recalled, recall.send(app, "recall"), 201)
+        same(deleted, delete.send(app, "delete"), 200)
+        assert before == app.registry.head()
+        assert app.http.get(prefix + "/head").json()["note"] == note
+        verified(app)

@@ -92,7 +92,15 @@ def test_registry_client_recovers_before_after_and_mid_body(
     if status == 204:
         assert answer.body is None and answer.content == b""
     else:
+        method, path = next(route for route, name in OPERATIONS.items() if name == operation)
+        responses = world.app.openapi()["paths"][path][method.lower()]["responses"]
+        schema = responses[str(status)]["content"]["application/json"]["schema"]
+        validator = Draft202012Validator(schema)
+        validator.validate(lost.first)
+        validator.validate(answer.body)
         if operation == "mint_publisher_token":
+            assert not validator.is_valid({**answer.body, "token": "forbidden"})
+            assert not validator.is_valid({**answer.body, "token_sha256": "forbidden"})
             assert lost.first.pop("token").startswith("ohr_")
             assert answer.unavailable == {"token": "shown_once"}
             assert b"ohr_" not in answer.content
@@ -146,17 +154,115 @@ def test_registry_inventory_and_schema_match(world: World) -> None:
 
 @pytest.mark.parametrize("status", [400, 401, 403, 409, 410, 422, 429, 503])
 def test_refusals_never_downgrade_to_unkeyed(status: int) -> None:
-    seen = []
+    seen: list[str] = []
 
     def refused(request: httpx.Request) -> httpx.Response:
         seen.append(request.headers[HEADER])
         return httpx.Response(status, json={"detail": "stop"})
 
-    with Client(
-        APP,
-        session_cookie="__Host-mendari_session=" + "X" * 32,
-        organization="acme",
-        transport=httpx.MockTransport(refused),
-    ) as client, pytest.raises(CallFailed) as error:
+    with (
+        Client(
+            APP,
+            session_cookie="__Host-mendari_session=" + "X" * 32,
+            organization="acme",
+            transport=httpx.MockTransport(refused),
+        ) as client,
+        pytest.raises(CallFailed) as error,
+    ):
         client.register_site("Synthetic", key=KEY)
     assert seen == [KEY] and error.value.answer.status == status
+
+
+def test_only_one_existing_session_with_a_pinned_organization_can_administer() -> None:
+    def unexpected(request: httpx.Request) -> httpx.Response:
+        pytest.fail("invalid authority reached the transport")
+
+    transport = httpx.MockTransport(unexpected)
+    cookie = "__Host-mendari_session=" + "x" * 32
+    for args in (
+        {"session_cookie": cookie},
+        {"organization": "acme"},
+        {"session_cookie": cookie, "organization": "acme", "token": "synthetic"},
+        {"session_cookie": cookie + "; unsafe=other", "organization": "acme"},
+    ):
+        with pytest.raises(ValueError):
+            Client(
+                APP,
+                transport=transport,
+                token=args.get("token"),
+                session_cookie=args.get("session_cookie"),
+                organization=args.get("organization"),
+            )
+    for token in ("ohk_synthetic", None):
+        with Client(APP, token=token, transport=transport) as client, pytest.raises(ValueError):
+            client.register_site("test")
+    with Client(APP, session_cookie=cookie, organization="acme", transport=transport) as client:
+        for ns in ("..", "a/b", r"a\b", "a\b", ""):
+            with pytest.raises(ValueError):
+                client.decide_namespace(ns, "approve")
+
+
+def test_registry_partial_reply_is_bounded_on_every_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.client import AnswerTooLarge
+    from mendari.client import _client as client_module
+
+    pieces: list[int] = []
+
+    def huge() -> Iterator[bytes]:
+        for i in range(100):
+            pieces.append(i)
+            yield b"1234"
+
+    monkeypatch.setattr(client_module, "MAX_ANSWER_BYTES", 7)
+    with (
+        Client(
+            APP,
+            session_cookie="__Host-mendari_session=" + "x" * 32,
+            organization="acme",
+            transport=httpx.MockTransport(lambda request: httpx.Response(201, content=huge())),
+        ) as client,
+        pytest.raises(AnswerTooLarge),
+    ):
+        client.register_site("test")
+    assert pieces == [0, 1]
+
+
+def test_registry_body_cut_cannot_reset_the_overall_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.client import _client as client_module
+
+    now = [0.0]
+    attempts: list[str] = []
+
+    def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    def never() -> Iterator[bytes]:
+        for _ in range(100):
+            now[0] += 1
+            yield b" "
+
+    def slowly(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.headers[HEADER])
+        return httpx.Response(201, content=never())
+
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+    monkeypatch.setattr(client_module, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(retrying, "_pause", pause)
+    with (
+        Client(
+            APP,
+            session_cookie="__Host-mendari_session=" + "x" * 32,
+            organization="acme",
+            transport=httpx.MockTransport(slowly),
+            timeout_s=2,
+            deadline_s=5,
+        ) as client,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        client.register_site("test", key=KEY)
+    assert attempts == [KEY, KEY]
+    assert now[0] <= 6

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from fastapi.responses import JSONResponse, Response
@@ -107,13 +108,24 @@ class Route:
     status: int = 200
     never_shed: bool = False
     fhir: bool = False
+    registry: bool = False
+
+    def key_store(self, request: Request, engine: IdempotencyKeys) -> IdempotencyKeys:
+        """Both admission and commit resolve the same store after the optional mount."""
+        if self.registry:
+            keys: IdempotencyKeys = request.app.state.registry_store.idempotency
+            return keys
+        return engine
+
+
+def _registry(operation: str, status: int, reason: str) -> Route:
+    return Route("in_write", reason, f"registry.{operation}", status, registry=True)
 
 
 _DECISION = "a decision, rebuilt from its record (ADR-0037, section 2, point 7)"
 _PENDING = "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused"
 _STORE_PENDING = _PENDING + " (agent store)"
 _JOINING = frozenset({"request_access", "accept_invitation"})
-_REGISTRY_PENDING = _PENDING + " (registry, `hub_idempotency`; a token `shown_once`)"
 _SIGNED = (
     "natural: a signed record carries its own key (its nonce or its id), and the same nonce is "
     "refused again"
@@ -269,27 +281,44 @@ ROUTES: dict[tuple[str, str], Route] = {
         "in_write", "the original client revocation", "revoke_client", status=204
     ),
     # The registry's people's routes.
-    ("POST", "/api/registry/namespaces"): Route("pending", _REGISTRY_PENDING),
-    ("POST", "/api/registry/namespaces/{namespace}/keys"): Route("pending", _REGISTRY_PENDING),
-    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}"): Route(
-        "pending", _REGISTRY_PENDING
+    # Only the registry's people routes, using the registry's own chain and key store.
+    ("POST", "/api/registry/namespaces"): _registry(
+        "claim_namespace", 201, "the original pending, unlisted claim"
     ),
-    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}/delete"): Route(
-        "pending", _REGISTRY_PENDING
+    ("POST", "/api/registry/namespaces/{namespace}/keys"): _registry(
+        "add_publisher_key", 201, "the publisher key id and its namespace"
     ),
-    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}/recall"): Route(
-        "pending", _REGISTRY_PENDING
+    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}"): _registry(
+        "review_version", 201, "the review of this digest, even after a later review"
     ),
-    ("POST", "/api/registry/review/namespaces/{namespace}"): Route("pending", _REGISTRY_PENDING),
-    ("POST", "/api/registry/review/namespaces/{namespace}/publisher-type"): Route(
-        "pending", _REGISTRY_PENDING
+    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}/delete"): _registry(
+        "delete_version", 200, "the deletion and its version metadata, never the archive"
     ),
-    ("POST", "/api/registry/review/sites/{site_id}"): Route("pending", _REGISTRY_PENDING),
-    ("POST", "/api/registry/sites"): Route("pending", _REGISTRY_PENDING),
-    ("POST", "/api/registry/sites/{site_id}/keys"): Route("pending", _REGISTRY_PENDING),
-    ("DELETE", "/api/registry/sites/{site_id}/keys/{key_id}"): Route("pending", _REGISTRY_PENDING),
-    ("POST", "/api/registry/tokens"): Route("pending", _REGISTRY_PENDING),
-    ("DELETE", "/api/registry/tokens/{token_id}"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}/recall"): _registry(
+        "recall_version", 201, "the original signed recall, without signing again"
+    ),
+    ("POST", "/api/registry/review/namespaces/{namespace}"): _registry(
+        "decide_namespace", 200, "the reviewer's original decision and note"
+    ),
+    ("POST", "/api/registry/review/namespaces/{namespace}/publisher-type"): _registry(
+        "set_publisher_type", 200, "the type this request set or confirmed"
+    ),
+    ("POST", "/api/registry/review/sites/{site_id}"): _registry(
+        "decide_site", 200, "the original site decision before any closure"
+    ),
+    ("POST", "/api/registry/sites"): _registry("register_site", 201, "the initial pending site"),
+    ("POST", "/api/registry/sites/{site_id}/keys"): _registry(
+        "add_site_key", 201, "the site and key ids at addition"
+    ),
+    ("DELETE", "/api/registry/sites/{site_id}/keys/{key_id}"): _registry(
+        "revoke_site_key", 200, "the site and key ids at revocation"
+    ),
+    ("POST", "/api/registry/tokens"): _registry(
+        "mint_publisher_token", 201, "issuance metadata only, the token is shown once"
+    ),
+    ("DELETE", "/api/registry/tokens/{token_id}"): _registry(
+        "revoke_publisher_token", 204, "the completed revocation, including a no-op"
+    ),
     # The registry's own API (standalone, or mounted under /registry).
     ("PUT", "/registry/v1/agents/{namespace}/{name}/{version}"): Route(
         "natural",
@@ -447,8 +476,9 @@ class Idempotency:
         if scope["type"] != "http" or scope["method"] not in MUTATING:
             await self.app(scope, receive, send)
             return
-        key_headers = Headers(scope=scope).getlist(HEADER)
-        if not key_headers:
+        headers = Headers(scope=scope)
+        raw = headers.get(HEADER)
+        if raw is None:
             await self.app(scope, receive, send)
             return
         found = _route_of(self.routes(), scope)
@@ -463,9 +493,11 @@ class Idempotency:
             )
             return
         try:
-            if len(key_headers) != 1:
-                raise KeyRefused("send exactly one Idempotency-Key header")
-            key = idempotency.parse_key(key_headers[0])
+            if len(headers.getlist(HEADER)) != 1:
+                raise KeyRefused("send a single Idempotency-Key header")
+            if route.registry and len(headers.getlist("x-mendari-org")) > 1:
+                raise KeyRefused("send a single organization pin")
+            key = idempotency.parse_key(raw)
         except KeyRefused as refused:
             await _answer(path, 400, refused)(scope, receive, send)
             return
@@ -486,6 +518,16 @@ class Idempotency:
             await capped(scope, receive, send)
             return
         request = Request(scope)
+        if route.registry and body and route.status != 204:
+            media = headers.get("content-type", "").partition(";")[0].strip().lower()
+            if len(headers.getlist("content-type")) > 1 or not (
+                media == "application/json"
+                or (media.startswith("application/") and media.endswith("+json"))
+            ):
+                await _answer(path, 422, KeyRefused("send a JSON request body"))(
+                    scope, receive, send
+                )
+                return
         key_scope = _identity(request, route)
         if key_scope is None:
             # No valid person session: let the route return its ordinary sign-in refusal.
@@ -502,9 +544,15 @@ class Idempotency:
                 await _answer(path, 400, refused)(scope, receive, send)
                 return
         else:
-            print_ = idempotency.fingerprint(
-                self.secret, method, template, params, semantic_query(request), body
-            )
+            try:
+                print_ = idempotency.fingerprint(
+                    self.secret, method, template, params, semantic_query(request), body
+                )
+            except (ValueError, RecursionError):
+                await _answer(path, 422, KeyRefused("the request cannot be fingerprinted"))(
+                    scope, receive, send
+                )
+                return
         state = scope.setdefault("state", {})
         # The guard's look-up, where it made one (`look_up_first`): its row, or none, is not read
         # again; the reservation's fresh read covers a row that came meanwhile.
@@ -522,6 +570,11 @@ class Idempotency:
             fhir=fhir,
             joining=body if route.result_kind in _JOINING else None,
         )
+        if route.registry:
+            keyed.keys = route.key_store(request, self.keys)
+            keyed.registry_replay = partial(
+                request.app.state.registry_replay, request, params, body
+            )
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -555,6 +608,21 @@ class Idempotency:
                 if fhir is None:
                     await run_in_threadpool(keyed.given_back, claim)
                 raise
+            # A refusal before the opening (e.g. a namespace was refused or the
+            # registry signer retired) may have raced a commit after the guard read.
+            if (
+                route.registry
+                and not (claim.committed or claim.raced)
+                and held
+                and held[0].get("status") in (404, 409, 429, 503)
+            ):
+                try:
+                    winner = await run_in_threadpool(keyed.settle, None, True)
+                except Unavailable as error:
+                    winner = unavailable_response(path, error)
+                if isinstance(winner, Response):
+                    await winner(scope, receive, send)
+                    return
             if not (claim.fenced or claim.raced):
                 if not claim.committed:
                     await run_in_threadpool(keyed.given_back, claim)
@@ -653,6 +721,8 @@ class _Keyed:
         self.state = state
         self.joining = joining
         self.fhir = fhir
+        self.keys = owner.keys
+        self.registry_replay: Replayer | None = None
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -661,7 +731,7 @@ class _Keyed:
 
     def _claim(self, row: KeyRow | None, *, in_write: bool = False) -> Claim:
         claim = Claim(
-            keys=self.owner.keys,
+            keys=self.keys,
             scope=self.scope,
             key_hash=self.hashed,
             fingerprint=self.fingerprint,
@@ -683,7 +753,7 @@ class _Keyed:
     ) -> Claim | Response:
         """What the request does with its key: a claim to work under, or its answer. `found`:
         its row as the guard found it, or none where it `looked` and found none."""
-        keys = self.owner.keys
+        keys = self.keys
         row = found if found is not None or looked else keys.look_up(self.scope, self.hashed)
         for _ in range(SETTLE_TRIES):
             if row is None:
@@ -722,6 +792,8 @@ class _Keyed:
                     response = self.fhir.replay(row)
                     self._said("erased" if response.status_code == 410 else "replayed")
                     return response
+                if self.route.registry:
+                    return self._registry_result(row)
                 return self._replay(row)
             if row.live:
                 self._said("conflict")
@@ -731,6 +803,9 @@ class _Keyed:
                     KeyConflict("another request with this key is under way"),
                     **{"Retry-After": str(row.remaining_s)},
                 )
+            if self.route.registry:
+                # Registry administration has no reservation or takeover phase.
+                raise StoreBusy("row", "the registry key has no settled result")
             if again:
                 return self._claim(row)
             taken = keys.take_over(
@@ -765,6 +840,30 @@ class _Keyed:
                 KeyConflict("this key is in use"),
                 **{"Retry-After": str(row.remaining_s)},
             )
+        return self._reply(row, replay)
+
+    def _registry_result(self, row: KeyRow) -> Response:
+        """Dispatch only by this request's matched route and authenticated context."""
+        replay = None
+        if (
+            self.registry_replay is not None
+            and row.route == self.name
+            and row.result_kind == self.route.result_kind
+            and row.status == self.route.status
+            and row.parts == 1
+            and row.org == self.scope.org
+            and row.principal == self.scope.principal
+            and row.key_hash == self.hashed
+        ):
+            try:
+                replay = self.registry_replay(row)
+            except StarletteHTTPException as error:
+                return JSONResponse(
+                    identified({"detail": error.detail}), error.status_code, error.headers
+                )
+        if replay is None:
+            self._said("erased")
+            return _answer(self.path, 410, KeyGone("the registry result cannot be verified"))
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:
@@ -854,8 +953,10 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
         return None
     hashed = idempotency.key_hash(secret, scope.org, scope.principal, key)
     try:
-        row = keys.look_up(scope, hashed)
+        row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
+        if route.registry:
+            raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row
     if row is None or not (row.state == "committed" or row.live):
