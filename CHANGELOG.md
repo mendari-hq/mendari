@@ -8,6 +8,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## 0.5.1
 
+- **Scoped retries.** The store checks the current organization when rebuilding
+  a decision, action, effect receipt or hold from its ID. A replay can use only
+  notes that belong to the requested decision.
 - **Signed registry history.** A registry can now sign its publications and withdrawals.
   A pull checks the version, build digest, archive bytes and withdrawal list against a
   fresh signed head. It also checks consistency with the last head it accepted. A signed

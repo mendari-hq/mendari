@@ -50,7 +50,11 @@ logger = logging.getLogger("mendari.registry.log")
 _NO_LOG = "this registry has no signed log"
 _PENDING = "the registry's signed log is catching up"
 _NO_ENTRY = "no such entry in the public log"
-_HEAD = "SELECT size, time, root, note FROM hub_log_heads"
+_HEAD = (
+    "SELECT size, time, root, note, (SELECT e.created_at FROM hub_log_leaves l "
+    "JOIN hub_events e ON e.seq = l.seq WHERE l.leaf > 0 AND l.leaf < h.size "
+    "AND l.seq IS NOT NULL ORDER BY l.leaf DESC LIMIT 1) AS event_time FROM hub_log_heads h"
+)
 _LATEST = " ORDER BY size DESC, time DESC LIMIT 1"
 _LAST_SEQ = (
     "SELECT seq FROM hub_log_leaves WHERE leaf < ? AND seq IS NOT NULL ORDER BY leaf DESC LIMIT 1"
@@ -119,7 +123,9 @@ def check_history(db: Session) -> None:
             raise fmt.LogRefused(fmt.FORK, head.size)
         if head.size > size or Tiles(head.size, tree.tile).root() != head.root:
             raise fmt.LogRefused(fmt.TILES, head.size)
-        if head.time < time:
+        if head.time < time or (
+            row["event_time"] is not None and head.time < fmt.ms(row["event_time"])
+        ):
             raise fmt.LogRefused(fmt.TIME, head.size)
         time = head.time
         covered = bisect.bisect_left(indices, head.size)
@@ -197,7 +203,7 @@ class Snapshot:
             raise fmt.LogRefused(fmt.TOO_LARGE)
         return receipt
 
-    def recalls(self) -> bytes:
+    def withdrawals(self) -> list[fmt.Recall]:
         # Order in Python so neither a database's collation nor the order of commits sets it.
         rows = self.db.all(
             "SELECT e.subject, l.leaf, e.hash FROM hub_log_leaves l "
@@ -211,22 +217,35 @@ class Snapshot:
         )
         if fmt.recalls_hash(items) != self.head.recalls:
             raise fmt.LogRefused(fmt.RECALLS, self.head.size)
+        return items
+
+    def recalls(self) -> bytes:
+        items = self.withdrawals()
         document = recall_document(self.head.origin, self.head.size, items)
         fmt.read_recalls(document)
         return document
 
-    def visible(self, row: Mapping[str, Any], namespace: str | None) -> bool:
-        """An entry itself can disclose a private namespace or an administrative subject."""
-        if not row["leaf"] or row["seq"] is None:
+    def visible(self, rows: list[dict[str, Any]], namespace: str | None) -> bool:
+        """Check the visibility of a whole bundle in one claim query at most."""
+        claims = set()
+        for row in rows:
+            if not row["leaf"] or row["seq"] is None:
+                continue
+            if not row["org"] or row["event"] in ("site.ticket_issued", "report.shared"):
+                return False
+            if row["org"] == namespace:
+                continue
+            if row["event"] not in _PUBLIC | _LABELS:
+                return False
+            claims.add(row["org"])
+        if not claims:
             return True
-        if row["org"] and row["org"] == namespace:
-            return True
-        if row["event"] not in _PUBLIC | _LABELS or not row["org"]:
-            return False
+        marks = ", ".join("?" for _ in claims)
         return (
             self.db.one(
-                "SELECT 1 AS hidden FROM hub_claims WHERE namespace = ? AND status <> 'approved'",
-                (row["org"],),
+                "SELECT 1 AS hidden FROM hub_claims WHERE status <> 'approved' "
+                f"AND namespace IN ({marks}) LIMIT 1",
+                tuple(sorted(claims)),
             )
             is None
         )
@@ -235,7 +254,7 @@ class Snapshot:
         row = self.db.one(
             REGISTRY.joined + "WHERE l.leaf = ? AND l.leaf < ?", (index, self.head.size)
         )
-        if row is None or not self.visible(row, namespace):
+        if row is None or not self.visible([row], namespace):
             raise HubError(_NO_ENTRY, 404)
         item = self.proved(row)
         if row["leaf"] and row["event"] in _PUBLIC:
@@ -251,6 +270,8 @@ class Snapshot:
             "ORDER BY l.leaf LIMIT ?",
             (namespace, start, self.head.size, limit),
         )
+        if not self.visible(rows, namespace):
+            raise fmt.LogRefused(fmt.ORG_WALK)
         return {
             "org": namespace,
             "head": self.note,
@@ -271,7 +292,7 @@ class Snapshot:
                 REGISTRY.joined + "WHERE l.leaf >= ? AND l.leaf < ? ORDER BY l.leaf",
                 (first, first + width),
             )
-            if len(rows) != width or any(not self.visible(row, namespace) for row in rows):
+            if len(rows) != width or not self.visible(rows, namespace):
                 raise HubError(_NO_ENTRY, 404)
             entries = []
             for row in rows:
@@ -438,10 +459,17 @@ class RegistryLog:
             head = trusted.head(row["note"])
             if (head.size, head.time, head.root) != (row["size"], row["time"], row["root"]):
                 raise fmt.LogRefused(fmt.FORK, head.size)
+            if row["event_time"] is not None and head.time < fmt.ms(row["event_time"]):
+                raise fmt.LogRefused(fmt.TIME, head.size)
             tree = tiles_at(db, head.size, layout=REGISTRY)
             if tree.root() != head.root:
                 raise fmt.LogRefused(fmt.TILES, head.size)
-            yield Snapshot(db, trusted, head, row["note"], tree, meta.get(ROOT_NOTE))
+            view = Snapshot(db, trusted, head, row["note"], tree, meta.get(ROOT_NOTE))
+            if size is None and not publications.withdrawals_match(
+                db, {recall.version for recall in view.withdrawals()}
+            ):
+                raise fmt.LogRefused(fmt.RECALLS, head.size)
+            yield view
 
 
 def add_log_routes(app: FastAPI, log: RegistryLog, viewer: Callable[[Request], Viewer]) -> None:

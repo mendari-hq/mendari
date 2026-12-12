@@ -895,7 +895,7 @@ class SiteStore:
                     "site": request.site,
                     "org": signer["org"],
                     "key_id": request.key_id,
-                    "agent": request.agent.id,
+                    "site_agent": request.agent.id,
                     "version": request.agent.version,
                     "digest": request.agent.digest,
                 },
