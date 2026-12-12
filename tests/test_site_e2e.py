@@ -420,8 +420,15 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     restored = site.run("restore", f"backups/{newest.name}", "--yes")
     assert restored.returncode == 0, restored.stdout[-3000:] + restored.stderr[-3000:]
     # A new log of a new name, recorded in .env: the engines sign it, and only it (ADR-0039).
-    named_now = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
+    # The following missing-key trial must restore the settings of the
+    # recovered database. Reusing the original file brings back a retired
+    # origin and the upgrade correctly refuses to change that binding.
+    settings = site.settings()
+    restored_values = install.parse(settings)
+    named_now = restored_values["MENDARI_LOG_ORIGIN"]
     assert named_now != named_before and f"MENDARI_LOG_ORIGIN={named_now}" in restored.stdout
+    assert restored_values == {**values, "MENDARI_LOG_ORIGIN": named_now}
+    values = restored_values
     assert head(restored.stdout) == at_backup  # the trail as it was at the backup, verified
     assert "kept as mendari_before_" in restored.stdout
     holds = json.loads(site.run("holds").stdout)
