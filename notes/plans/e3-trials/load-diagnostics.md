@@ -80,3 +80,54 @@ before ASGI entry and after response start through the full client read.
 These are wall times. They cannot identify a blocking tenant, separate scheduler
 delay from queueing, or isolate PgBouncer's backend wait from SQL and network
 time. Use the existing pooler samples as corroboration only.
+
+## Initial instrumented runs on 2026-12-12
+
+All ten instrumented trials missed the 1.20× limit. Leave the defaults
+unchanged. In eight of those ten trials the largest component of B's slow
+successful responses was the wait for a counters connection. The server's
+audit chain wait was a smaller component. This identifies an experiment,
+without establishing what caused the wait.
+
+The [twelve reports](results/latency-2026-12-12.jsonl) include every run at
+`31a5b0a9`, including refusals, missed sends and periods of unusually high
+machine load. The paths were removed. Each trial used an Apple M2 Pro,
+the normal single-process installation settings, Postgres 16.16 with
+durable commits and the existing offer rates. Trials alternated direct
+and transaction-pooled paths. Each ran four 15-second intervals. The
+two controls omit diagnostics and use the ordinary job's scoring.
+
+Load is the host average at start and finish. Times are milliseconds.
+The first two percentiles describe B alone and with A. A failed percentile
+represents a nonfinite score. Failures of individual B requests in the
+shared interval are counted under B refused. A/s is successful A calls
+per second there. Counters, readers and chain give mean wait in the
+same successful B tail. Flags count all checks that failed in the run.
+
+| Trial | Load | Alone p99 | Beside p99 | B refused | B first | A/s | Counters | Readers | Chain | Flags |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| control-direct | 25.9 / 29.1 | 338.1 | 581.4 | 0 | — | 52.1 | — | — | — | 1 |
+| control-pooled | 29.1 / 14.7 | 33.2 | 397.1 | 0 | — | 102.4 | — | — | — | 0 |
+| install-direct-1 | 7.4 / 9.9 | 50.5 | 440.8 | 0 | 90.5 | 91.9 | 204.5 | 63.4 | 4.5 | 2 |
+| install-direct-2 | 19.1 / 31.8 | 260.1 | 568.9 | 0 | 220.7 | 62.3 | 84.6 | 291.7 | 10.7 | 2 |
+| install-direct-3 | 31.8 / 23.7 | 93.8 | 552.0 | 0 | 330.8 | 62.5 | 258.5 | 87.8 | 2.6 | 2 |
+| install-direct-4 | 11.0 / 15.8 | 43.6 | 805.0 | 2 | 181.1 | 87.2 | 358.2 | 163.4 | 5.2 | 6 |
+| install-direct-5 | 15.8 / 31.1 | 300.9 | failed | 6 | 163.7 | 47.5 | 328.8 | 174.0 | 5.9 | 7 |
+| install-pooled-1 | 8.5 / 52.6 | 2527.0 | failed | 527 | 11743.2 | 1.9 | 0.1 | 3598.0 | 0.4 | 14 |
+| install-pooled-2 | 52.6 / 19.1 | 65.3 | 307.8 | 0 | 22.0 | 109.3 | 117.9 | 24.3 | 2.0 | 1 |
+| install-pooled-3 | 23.7 / 13.7 | 46.1 | 213.6 | 0 | 21.3 | 119.5 | 109.7 | 6.0 | 3.0 | 1 |
+| install-pooled-4 | 13.7 / 11.0 | 56.3 | 230.0 | 0 | 17.6 | 114.7 | 101.9 | 23.4 | 2.5 | 1 |
+| install-pooled-5 | 31.1 / 25.9 | 109.0 | 676.4 | 0 | 59.5 | 51.7 | 418.9 | 62.2 | 2.0 | 5 |
+
+The uninstrumented pooled control passed its ordinary score while still
+missing isolation. In pooled trials 2, 3 and 4 the only failed check was
+B's shared p99. Every run verified the chain and counted zero unrecorded
+decisions. These are development observations on a shared machine. The
+failure of pooled trial 1 coincided with a host load increase from 8.5 to
+52.6. A change in load also limits comparisons with the controls.
+
+Repeat on an idle host. Pair the current two counters connections with
+four, then compare a smaller per-organization share under the same offers.
+Keep total connection demand, A's successful throughput and every B
+refusal visible. Raising one pool's limit may simply move contention to
+another pool. Separately compare worker assignments at fixed settings.
