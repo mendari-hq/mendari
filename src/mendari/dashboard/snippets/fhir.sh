@@ -4,14 +4,17 @@
 # reference's own example (server/api_docs.py FHIR_EXAMPLE): synthetic.
 #
 # MENDARI is the server; with sign-in on, MENDARI_KEY is an API key (`ohk_…`, the `service`
-# role); open mode ignores it. Needs curl and jq. CI runs this file in open mode and with a
+# role); open mode ignores it. Needs curl, jq and Python 3. CI runs this file in open mode and with a
 # service key; a step only an administrator may run is skipped with the key.
 
 # step: metadata — What this FHIR base does (public)
 curl -sS --fail-with-body "$MENDARI/fhir/metadata" | jq '{fhirVersion, software}'
 
 # step: decide — Decide from a FHIR Bundle, and get the decision as FHIR
+# Keep this key and reuse it with the same Parameters if the answer is lost.
+decision_key=$(python3 -c 'import uuid; print(uuid.uuid4())')
 bundle=$(curl -sS --fail-with-body -X POST "$MENDARI/fhir/\$decide" \
+  -H "Idempotency-Key: $decision_key" \
   -H "Authorization: Bearer $MENDARI_KEY" -H 'content-type: application/fhir+json' \
   -d '{"resourceType": "Parameters", "parameter": [
     {"name": "agent", "valueString": "mendari/portal-message-agent"},

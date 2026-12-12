@@ -194,6 +194,38 @@ or `null` without one ([Connecting an EHR](connecting-an-ehr.md#site-codes)).
 **SMART on FHIR.** When a deployment sets `MENDARI_SMART_CLIENT_ID`, an EHR launches Mendari at
 `/smart/launch`, and the dashboard opens on that patient's work.
 
+### Retrying a FHIR decision
+
+Use one random UUID in `Idempotency-Key` per decision. On a lost answer, send the same key,
+organization, principal, route, input, workflow links and shadow setting. Keep the same
+`version` and `focus` when using Parameters. An unkeyed send can create a second decision.
+A key expires one day after reservation. Changing the caller or organization or rotating
+the input hash key can start new work. In open mode all callers share one identity, so keep
+the key private.
+
+| Python call | HTTP request | What a committed retry returns |
+| --- | --- | --- |
+| `client.decide_fhir(agent_id, data, key=key)` | `POST /api/agents/{namespace}/{name}/fhir/decide` | JSON with the original `decision`, proposed `task`, notice and pending or full receipt. Check `replay.unavailable` for omitted fields. |
+| `client.fhir_decide(agent_id, bundle, version=version, focus=focus, key=key)` | `POST /fhir/$decide` | A FHIR R4 collection Bundle with the original proposal and creation Provenance. Informational `OperationOutcome` issues identify unavailable fields. The Bundle has no body receipt. |
+
+Both calls accept `after=[...]` and `shadow=True`. The JSON call accepts `wait=1` through
+`wait=5` and `salt=` with 32 random bytes encoded as unpadded base64url. Keep that salt
+unchanged on retries. A replay returns no salt, drafts or release tokens. Its receipt
+commits to the nested decision. Check the original commitment against a replay only when
+`replay.complete` is true. Both calls set `Answer.replayed` from `Idempotent-Replayed: true`.
+
+A live reservation returns `409` with `Retry-After`. The same key with a different request
+returns `422`. A `410` means the original content was erased or its reference cannot be
+verified. A `409` without a retry time requires reconciliation. This includes changed
+configuration during recovery. If the original Task cannot be reconstructed safely,
+the JSON response omits it and the operation returns a terminal `409` OperationOutcome
+naming the committed decision. Older servers can refuse these keys with `400`. Never
+fall back to resending the write without its key.
+
+The proposed Task differs from the current review state at `GET /fhir/Task/{id}`. When
+sending a Task to another FHIR server, use conditional create by its decision identifier
+or reconcile an uncertain write there. The engine key covers only the decision.
+
 ## Authentication
 
 **Open mode** (the default, without `MENDARI_OIDC_ISSUER` and `MENDARI_OIDC_CLIENT_ID`): anyone
@@ -341,9 +373,10 @@ Do not send again:
   its `Retry-After` where its cause has one, and sent again pays for nothing twice;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Send it again with the same `Idempotency-Key` header (1 to 255
-  printable ASCII characters, kept for a day): a decision, action, receipt, outcome or hold that
-  was done is answered as it was first, with `Idempotent-Replayed: true` and a `replay` object
-  that names what could not be rebuilt and why; one still under way is a `409` with
+  printable ASCII characters, kept for a day). A completed keyed request returns
+  its original result with `Idempotent-Replayed: true`. JSON uses a `replay` object
+  for omissions. The [FHIR operation](#retrying-a-fhir-decision) uses an
+  OperationOutcome. A request still under way returns `409` with
   `Retry-After`; the same key with another request is a `422`. Without a key, a decision sent
   again can be a second decision. A route that does not take a key yet refuses one with a
   `400` (ADR-0037).
@@ -359,8 +392,9 @@ may read the `Retry-After`.
 
 The code that runs an agent's actions can use `mendari.client`, which ships with Mendari and
 holds the retry contract for you ([ADR-0037](../decisions/ADR-0037-the-retry-contract.md),
-section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, `receipt`,
-`outcome`, `hold`, `lift` and `run_action`.
+section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
+`fhir_decide`](#retrying-a-fhir-decision), `ask_action`, `start`, `receipt`, `outcome`, `hold`,
+`lift` and `run_action`.
 
 - A person already signed in can pass a single `session_cookie` and the current
   `organization` to `Client` instead of a machine token. Keep that cookie in the
