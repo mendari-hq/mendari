@@ -333,7 +333,9 @@ def test_driver_with_synthetic_interleaved_offers(
                     if decision:
                         ids.add(decision)
                     # Isolate the experiment gate from delivery checks and the ordinary job.
-                    took = 0.05 if org == B and due >= began[0] + job.WARM_S + 2 * phase else 0.04
+                    took = (
+                        0.050001 if org == B and due >= began[0] + job.WARM_S + 2 * phase else 0.04
+                    )
                     timing = (
                         json.dumps(
                             [
@@ -404,7 +406,8 @@ def test_driver_with_synthetic_interleaved_offers(
     assert info["phases"]["alone"][B]["offered_per_s"] == result["capacity"] / 10
     assert info["phases"]["stopped"][A]["completed_in_phase"] > 0
     assert info["isolation"]["limit_ms"] == 48.0
-    assert info["isolation"]["beside_p99_ms"] == 50.0
+    assert info["isolation"]["beside_p99_ms"] == pytest.approx(50.001)
+    assert result["b_p99_s"]["beside"] == 0.050001
     assert len(info["failures"]) == 2 and all("1.20" in f for f in info["failures"])
     assert len(result["failures"]) == (2 if scored else 0)
     assert result["delay_ms"] == job.SHAPES[shape].delay_ms
