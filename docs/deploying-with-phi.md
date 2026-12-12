@@ -888,6 +888,8 @@ and even at the default 120 s (about 12 s left at least) for a connection or sta
 decisions (a CDS Hooks order hook's draft orders) gives each its own deadline. On a CDS hook or a
 SMART launch, an agent's linked reads from the EHR (a note's Binary, a followed reference) use
 the same deadline first, and the remote calls get what they leave: set it with both in mind.
+A [keyed SMART decision](guides/api.md#retrying-a-smart-decision) starts that deadline
+at reservation, before the focus and prefetch reads. A committed retry makes no remote calls.
 
 **Every wait is bounded**
 ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)). Nothing waits on the database, or on a

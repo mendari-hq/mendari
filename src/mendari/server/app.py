@@ -986,7 +986,7 @@ def create_app(
         acknowledged=acknowledged,
         work=model_work,
         threads=threads,
-        keyed=partial(look_up_first, keys, key_secret),
+        keyed=partial(look_up_first, keys, key_secret, auth=auth),
     )
 
     # Outside the guard, so a registered origin's preflight is answered before it and its

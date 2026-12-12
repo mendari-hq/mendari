@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The two reserved FHIR decisions (ADR-0037 §2, ADR-0039 §5).
+"""The reserved FHIR and SMART decisions (ADR-0037 §2, ADR-0039 §5).
 
 The decision id is drawn at reservation. Before any provider runs, bind the mapped
 input and configuration to that reservation, plus the ranges of input findings.
-Only a digest, a binding to this key and two counts are needed. The record already
-holds the answers, the refusal flag and the full precision of Task.confidence.
+The SMART form also identifies the proven target shape and public notice version.
+The record holds the answers, refusal flag and full precision of Task.confidence.
 
 Reconstruct only from the scoped immutable decision and a matching request. The
 Task is a proposal from the original mapping, never today's Task from FHIR search.
@@ -25,7 +25,7 @@ from typing import Any, Literal
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from mendari import log_format
+from mendari import log_format, notices
 from mendari.core import idempotency
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore, StoreError
@@ -38,13 +38,14 @@ from mendari.core.log.receipts import Receipts
 from mendari.core.site_codes import SiteCodeMaps
 from mendari.core.spec import Outcome, Priority
 from mendari.core.text import well_formed
-from mendari.errors import AgentNotFoundError, AgentValidationError, FhirError
+from mendari.errors import AgentNotFoundError, AgentValidationError, FhirError, SmartError
 from mendari.providers import ENDPOINT_ENVS, Answer, ProviderInfo
 from mendari.providers.deadline import due
-from mendari.server.errors import operation_outcome
-from mendari.server.idempotency import REPLAYED_HEADER, replayed_receipt
+from mendari.server.errors import error_response, operation_outcome
+from mendari.server.idempotency import REPLAYED_HEADER, KeyGone, replayed_receipt
 from mendari.server.log_routes import SALT_HEADER
 from mendari.server.shared import NOTICE
+from mendari.server.smart_replay import SMART_DECIDE, session_of, smart_work
 from mendari.standards import audit_fhir, decide_op
 from mendari.standards.fhir import FhirAdapter, iter_entries
 
@@ -55,6 +56,9 @@ MEDIA = "application/fhir+json"
 # findings. Each list is capped at ten. These positions refer only to reasons
 # already in the decision record, including its redactions.
 _KIND = re.compile(r"fhir/1/([0-9]|10)/([0-9]|10)")
+_SMART_KIND = re.compile(
+    r"smart/1/([0-9]|10)/([0-9]|10)/(relative|absolute|omit)/[A-Za-z0-9._-]{1,64}"
+)
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CHANGED = (
     "The reserved decision's inputs or configuration changed. "
@@ -97,7 +101,7 @@ class FhirDecisions:
             raise KeyRefused("send exactly one Idempotency-Key")
         if len(request.headers.getlist("content-type")) > 1:
             raise KeyRefused("send only one Content-Type")
-        if template == JSON_ROUTE:
+        if template != OPERATION:
             salts = request.headers.getlist(SALT_HEADER)
             if salts:
                 try:
@@ -112,13 +116,19 @@ class FhirDecisions:
             raise KeyRefused("expected a JSON request") from None
         if not isinstance(parsed, dict):
             raise KeyRefused("expected a JSON object")
+        agent_id = None
+        if template == JSON_ROUTE:
+            agent_id = f"{params['namespace']}/{params['name']}"
+        elif template == SMART_DECIDE:
+            agent_id = parsed.get("agent_id")
         return FhirRequest(
             self,
             getattr(request.app.state, "agent_store", None),
             secret,
             "bundle" if template == OPERATION else "json",
-            None if template == OPERATION else f"{params['namespace']}/{params['name']}",
+            agent_id,
             parsed,
+            request if template == SMART_DECIDE else None,
         )
 
 
@@ -128,8 +138,18 @@ class FhirRequest:
     versions: AgentStore | None
     secret: bytes = field(repr=False)
     form: Literal["json", "bundle"]
-    agent_id: str | None
+    agent_id: str | None = field(repr=False)
     body: dict[str, Any] = field(repr=False)
+    smart: Request | None = field(repr=False)
+
+    def launch_refusal(self) -> Response | None:
+        """A lost launch outside the route still gets a normal SMART refusal."""
+        if self.smart is not None:
+            try:
+                session_of(self.smart, smart_work(self.smart).auth, fresh=True)
+            except SmartError as error:
+                return error_response(SMART_DECIDE, error.status, error)
+        return None
 
     def fingerprint(
         self,
@@ -149,7 +169,9 @@ class FhirRequest:
         ordered = dict(params)
         if after:
             ordered["after"] = canonical(after)
-        if self.form == "json" and "resourceType" not in self.body:
+        if self.smart is not None:
+            ordered["launch"] = smart_work(self.smart).context
+        elif self.form == "json" and "resourceType" not in self.body:
             # Let the normal structural check give its own OperationOutcome.
             with suppress(FhirError):
                 ordered["prefetch"] = canonical(list(iter_entries(self.body)))
@@ -189,16 +211,18 @@ class FhirRequest:
             return False
         elif row.result_kind == "decision":
             return len(row.ids) == 1
+        pattern = _SMART_KIND if self.smart is not None else _KIND
         return (
             len(row.ids) == 3
-            and _KIND.fullmatch(row.result_kind) is not None
+            and pattern.fullmatch(row.result_kind) is not None
             and _DIGEST.fullmatch(row.ids[1]) is not None
             and row.ids[2] == self._reference(row, row.result_kind, row.ids[1])
         )
 
     def prepare(self, claim: Claim, row: KeyRow) -> None:
         """The route still runs under the ordinary decision claim (including its guard)."""
-        claim.upstream = len(row.ids) > 1  # a previous owner might already have called
+        # A previous SMART owner may have reached the EHR before mapping the input.
+        claim.upstream = len(row.ids) > 1 or (self.smart is not None and row.generation > 0)
         claim.decision_deadline = due(self.routes.deadline_s)
         claim.before_decision = partial(self._bind, row)
 
@@ -218,6 +242,12 @@ class FhirRequest:
         if connections is not None and decision.agent_providers():
             connection, claim.connection_for = connections.for_decision(row.org, agent.id)
         kind = f"fhir/1/{standards}/{schema}"
+        extra: tuple[str, ...] = ()
+        if self.smart is not None:
+            launch = smart_work(self.smart)
+            session_of(self.smart, launch.auth, fresh=True)  # the EHR reads can outlive the launch
+            kind = f"smart/1/{standards}/{schema}/{launch.target}/{notices.VERSION}"
+            extra = (launch.declaration,)
         work = idempotency._keyed(
             self.secret,
             "fhir-work/1",
@@ -233,6 +263,7 @@ class FhirRequest:
             canonical([os.environ.get(name, "") for name in ENDPOINT_ENVS]),
             canonical(connection),
             canonical(kept_as_json(mapped)),
+            *extra,
         )
         if len(row.ids) > 1:
             if row.result_kind != kind or row.ids[1] != work:
@@ -276,6 +307,8 @@ class FhirRequest:
                 if answer is None
                 else "the request's content was erased, and its answer will not be rebuilt"
             )
+            if self.smart is not None:
+                return error_response(SMART_DECIDE, 410, KeyGone(message))
             return operation_outcome(410, [{"code": "deleted", "diagnostics": message}])
         return JSONResponse(answer.replayed(), headers={REPLAYED_HEADER: "true"})
 
@@ -290,7 +323,15 @@ class FhirRequest:
         if history.creation is None or history.created is None:
             return None
         record = history.body
-        _, _, start, length = row.result_kind.split("/")
+        _, _, start, length, *details = row.result_kind.split("/")
+        notice = NOTICE
+        target = "omit"
+        if self.smart is not None:
+            target, version = details
+            text = notices.NOTICE if version == notices.VERSION else notices.VERSIONS.get(version)
+            if text is None:
+                return None
+            notice = {"notice": {"version": version, "text": text}}
         end = int(start) + int(length)
         if bool(end) != history.refused or end > len(record["reasons"]):
             return None
@@ -321,11 +362,17 @@ class FhirRequest:
         if agent is not None and (site.stamp() if site else None) == record.get("site_codes"):
             try:
                 adapter = FhirAdapter.for_agent(agent)
-                indexed = adapter.index(
-                    well_formed(data),
-                    focus=well_formed(focus),
-                    site_codes=None if site is None else site.sets,
-                )
+                indexed: Mapping[str, Any]
+                if self.smart is not None:
+                    indexed = smart_work(self.smart).references(
+                        self.smart, adapter.mapping.focus, self.body["focus"], target
+                    )
+                else:
+                    indexed = adapter.index(
+                        well_formed(data),
+                        focus=well_formed(focus),
+                        site_codes=None if site is None else site.sets,
+                    )
                 result = _for_rendering(agent, history)
                 proposed = adapter.to_task(result, indexed)
                 if "for" in proposed or "focus" in proposed:
@@ -335,7 +382,7 @@ class FhirRequest:
                 pass
         if self.form == "json":
             receipt = replayed_receipt(self.routes.receipts, row.ids[0], history.created)
-            answer = Replay(body={"decision": record, **NOTICE, "receipt": receipt})
+            answer = Replay(body={"decision": record, **notice, "receipt": receipt})
             answer.unavailable = {f"decision.{k}": v for k, v in history.unavailable.items()}
             if task is None:
                 answer.unavailable["task"] = "not_kept"

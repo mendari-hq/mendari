@@ -41,7 +41,7 @@ action is the runner's effect, and Mendari records what it is told of it:
 | `sandbox/cds_client.py` | A synthetic CDS client, a test harness that calls this engine, never a patient's system |
 | `sandbox/fhir_workflow.py` | The sandbox worker claims each synthetic Communication with `If-Match`. It sends one key to the engine and uses a separate conditional create by decision identifier for the Task in HAPI FHIR. An uncertain Task write leaves the Communication claimed for reconciliation. |
 | `sandbox/pilot_check.py` | A pilot's checks against a deployment, run by an operator from the command line |
-| `sandbox/smart_launch.py` | A simulated EHR launch against the sandbox's own servers |
+| `sandbox/smart_launch.py` | A simulated launch against the sandbox's servers. Each decision uses one launch pin and one key across retries. The key goes only to the engine. A committed replay reads no EHR data and makes no provider call. |
 
 The fail points around each listed call (`upstream.provider.*`, `upstream.fhir.*`,
 `upstream.alert.*`, `upstream.registry.*`, `core/failpoints.py`) let a test cut it where the

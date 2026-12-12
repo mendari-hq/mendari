@@ -11,6 +11,7 @@ import json
 import re
 import time
 import urllib.parse
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -2493,6 +2494,75 @@ def test_a_launch_alone_opens_the_patient_view_only(page: Page) -> None:
     expect(page.locator(".patient-name")).to_have_text("Case 1 Synthetic")
     outside = {path for path in asked if not path.startswith("/api/smart/")}
     assert outside <= {"/api/health", "/api/auth/me"}, outside
+
+
+def test_a_lost_smart_reply_keeps_one_key_and_pin_until_the_next_click(page: Page) -> None:
+    launch_only(page, launched_as("L1"))
+    sent: list[tuple[str, str, str | None]] = []
+
+    def lose(route: Route) -> None:
+        request = route.request
+        headers = request.headers
+        sent.append(
+            (headers.get("idempotency-key", ""), headers["x-mendari-launch"], request.post_data)
+        )
+        if len(sent) == 1:
+            route.abort("connectionreset")
+        elif len(sent) == 2:
+            route.fulfill(status=409, headers={"Retry-After": "1"}, json={"error": "KeyConflict"})
+        elif len(sent) == 3:
+            route.fulfill(json={**DECIDED, "replay": {"complete": True, "unavailable": {}}})
+        elif len(sent) == 4:
+            route.fulfill(status=200, content_type="application/json", body='{"decision":')
+        else:
+            route.fulfill(json={"decision": {**DECIDED["decision"], "id": "d-2"}})
+
+    page.route("**/api/smart/decide", lose)
+    page.goto(f"/?agent={CHART}#patient/L1")
+    item = page.locator(".work-item")
+    for ident in ("d-1", "d-2"):
+        item.get_by_role("button", name="Decide").click()
+        expect(item.locator(".decided-id")).to_contain_text(ident)
+    assert len(sent) == 5 and sent[0] == sent[1] == sent[2] and sent[3] == sent[4]
+    assert sent[0][0] != sent[3][0]
+    assert all(uuid.UUID(key).version == 4 and pin == "L1" for key, pin, _ in sent)
+
+
+def test_the_patient_view_clears_when_a_launch_ends_during_decision_recovery(page: Page) -> None:
+    session = launched_as("L1")
+    launch_only(page, session)
+    attempts: list[str] = []
+
+    def ended(route: Route) -> None:
+        attempts.append(route.request.headers["idempotency-key"])
+        if len(attempts) == 1:
+            route.abort("connectionreset")
+        else:
+            session["active"] = False
+            route.fulfill(status=401, json={"detail": "session ended"})
+
+    page.route("**/api/smart/decide", ended)
+    page.goto(f"/?agent={CHART}#patient/L1")
+    page.locator(".work-item").get_by_role("button", name="Decide").click()
+    expect(page.locator("#launch-ended")).to_be_visible()
+    expect(page.locator(".patient-name")).to_have_count(0)
+    expect(page.locator(".work-item")).to_have_count(0)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+
+
+def test_a_terminal_smart_key_conflict_is_not_a_replaced_launch(page: Page) -> None:
+    launch_only(page, launched_as("L1"))
+    attempts: list[str] = []
+
+    def changed(route: Route) -> None:
+        attempts.append(route.request.headers.get("idempotency-key", ""))
+        route.fulfill(status=409, json={"detail": "Reconcile the earlier decision."})
+
+    page.route("**/api/smart/decide", changed)
+    page.goto(f"/?agent={CHART}#patient/L1")
+    page.locator(".work-item").get_by_role("button", name="Decide").click()
+    expect(page.get_by_text("Reconcile the earlier decision.", exact=True).first).to_be_visible()
+    assert len(attempts) == 1 and attempts[0]
 
 
 def test_a_signed_in_person_keeps_the_link_to_the_decision(page: Page) -> None:

@@ -192,7 +192,8 @@ the site code map the decision read its record with (`MENDARI_SITE_CODES`, its o
 or `null` without one ([Connecting an EHR](connecting-an-ehr.md#site-codes)).
 
 **SMART on FHIR.** When a deployment sets `MENDARI_SMART_CLIENT_ID`, an EHR launches Mendari at
-`/smart/launch`, and the dashboard opens on that patient's work.
+`/smart/launch`, and the dashboard opens on that patient's work. A lost response can be
+[recovered during that launch](#retrying-a-smart-decision).
 
 ### Retrying a FHIR decision
 
@@ -227,6 +228,53 @@ fall back to resending the write without its key.
 The proposed Task differs from the current review state at `GET /fhir/Task/{id}`. When
 sending a Task to another FHIR server, use conditional create by its decision identifier
 or reconcile an uncertain write there. The engine key covers only the decision.
+
+### Retrying a SMART decision
+
+Send `POST /api/smart/decide` with a JSON object such as
+`{"agent_id":"mendari/portal-message-agent","focus":"Communication/synthetic-1"}`.
+Use the engine's SMART session cookie and send `X-Mendari-Launch` with the `launch_id`
+from `GET /api/smart/session`. The dashboard pins each window to its launch and makes a
+new key for each press of **Decide**. It reuses that key if the reply is lost.
+
+A trusted process that already owns a launch can use the Python client. Keep the cookie
+in that process. The browser's cookie is HttpOnly. Never send an EHR access token here.
+
+```python
+from mendari.client import Client, new_key
+
+key = new_key()  # keep for this one decision
+with Client(engine_url) as client:
+    answer = client.smart_decide(
+        agent_id, focus, launch_cookie=cookie, launch_id=launch_id, key=key,
+    )
+decision_id = answer.body["decision"]["id"]
+task = answer.body.get("task")
+```
+
+Pass the one launch cookie as `name=value`. Use HTTPS except on loopback, with no
+bearer token or Mendari sign-in cookie. Only the decision request carries the launch
+credential. For the optional `salt` and `wait` arguments, use the same rules as for
+[JSON FHIR decisions](#retrying-a-fhir-decision). SMART accepts no workflow links
+or shadow mode.
+
+- Resend the same key, body and pin only while the original launch can still decide.
+  The key lasts up to one day from reservation. Expiry, a change of organization or
+  principal, or rotation of the input hash key can start new work. Older servers may
+  refuse the key with `400`. Never resend without it.
+- A committed retry returns `200` and `Idempotent-Replayed: true` with the original
+  nested `decision`, notice, and pending or full receipt without a salt. It makes no
+  EHR or provider call. Check `replay.unavailable` (Python's `answer.unavailable`).
+  If the original mapping or target cannot be proven, the response omits `task`.
+  A proposal gives no new permission to act.
+- Retry a `409`, `429` or `503` only with `Retry-After`. A takeover of unfinished work
+  may read the EHR again. Changed mapped input or configuration requires reconciliation
+  (`409` without a retry time). A stale window pin also gives a terminal `409`. Even
+  without a pin, a different launch or focus under the same caller's key gives `422`.
+- Stop on `401` (launch ended), `403` (permission or patient check failed), or `410`
+  (content gone or unverifiable). A decision may already have committed. Ask an
+  authorized reader to [check the trail](../operations/incident-runbook.md#a-fhir-decision-or-task-lost-its-response)
+  before making a new decision. A new launch cannot recover the prior launch's answer.
 
 ## Authentication
 

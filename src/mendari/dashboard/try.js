@@ -7,7 +7,7 @@ import { schemaForm, wireSchemaForm } from "./form.js";
 import { codesToggle, isMessageAgent, labelName, named, plainReasons, questionName, statusNotice, wireCodes } from "./manifest.js";
 import { refreshReviewCount, views, wire } from "./router.js";
 import { guardrailTrace } from "./trace.js";
-import { $, api, copyText, emptyState, esc, focusHeading, icon, may, agentPath, outcomeText, pct, PRIORITY_TEXT, state, storageGet, storageSet, toast, toastError, whileBusy } from "./ui.js";
+import { $, api, decisionKey, copyText, emptyState, esc, focusHeading, icon, may, agentPath, outcomeText, pct, PRIORITY_TEXT, state, storageGet, storageSet, toast, toastError, whileBusy } from "./ui.js";
 
 const SAMPLES = [
   { label: "Refill", subject: "Refill request", body: "Hi, I need a refill on my lisinopril. I have about three pills left. Thanks" },
@@ -72,17 +72,6 @@ const decidedText = (orig) => `${outcomeText(orig.outcome)}${orig.recommendation
 const shadowChecked = () => Boolean($("#try-shadow")?.checked);
 const shadowHeaders = (shadow) => (shadow ? { "content-type": "application/json", "x-mendari-shadow": "1" } : undefined);
 
-// A new press is a new decision. The busy and notice retries in api() keep
-// these same headers. getRandomValues also works outside a secure context.
-function fhirKey() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const text = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
-  return text.replace(/^(.{8})(.{4})(.{4})(.{4})(.*)$/, "$1-$2-$3-$4-$5");
-}
-
 function decideFhir(button) {
   let input;
   try {
@@ -101,7 +90,7 @@ function decideFhir(button) {
   const shadow = shadowChecked();
   return whileBusy(button, "Deciding…", async () => {
     try {
-      const headers = { ...shadowHeaders(shadow), "content-type": "application/fhir+json", "idempotency-key": fhirKey() };
+      const headers = { ...shadowHeaders(shadow), "content-type": "application/fhir+json", "idempotency-key": decisionKey() };
       const answer = await api(endpoint, { method: "POST", headers, body: JSON.stringify(input) });
       if (state.agentId !== targetAgent || !$("#result")) return;
       showResult(answer.decision, { task: answer.task, replay: answer.replay, request: { endpoint, body: input, shadow } });
