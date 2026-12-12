@@ -482,3 +482,43 @@ def test_keyed_promotion_still_checks_authorship_and_reports_before_any_claim(wo
     assert call.send(world.client, json={**call.body, "reports": ["absent"]}).status_code == 422
     assert not business(world)["idempotency_keys"]
     same(call.send(world.client), call.send(world.client), 201)
+
+
+@pytest.mark.parametrize("operation", ["promote_version", "retire_promotion"])
+def test_recovering_our_own_commit_refreshes_serving_once(
+    world: Store, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """The process that made a change must serve it even if the store's reply was lost."""
+    from mendari.server import serving
+
+    call = prepare(world, operation)
+    store = agents(world)
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 3600)
+    viewer = world.as_(ORG_A, "viewer")
+    agent_id = f"{ORG_A}/inbox-router"
+
+    def served() -> str | None:
+        listed = world.client.get("/api/agents", headers=viewer).json()
+        return next((a["digest"] for a in listed if a["id"] == agent_id), None)
+
+    assert served() is not None
+    lost: list[str] = []
+
+    def opened(name: str, info: Mapping[str, Any]) -> None:
+        if info["backend"] is store.store._db and info["lock"] and claimed() is not None:
+            lost.append(name)
+
+    def cut(name: str, info: Mapping[str, Any]) -> None:
+        if lost == ["db.session.open"]:
+            lost.append(name)
+            raise StoreBusy("statement")
+
+    with failpoints.install({"db.session.open": opened, "db.commit.after": cut}):
+        result = call.send(world.client)
+    assert lost == ["db.session.open", "db.commit.after"]
+    assert result.headers.get(REPLAY) == "true", result.text
+    current = result.json()["digest"] if operation == "promote_version" else None
+    assert served() == current
+    monkeypatch.setattr(store, "promoted", lambda *_: pytest.fail("replay evicted serving cache"))
+    assert call.send(world.client).json() == result.json()
+    assert served() == current
