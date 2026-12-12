@@ -2012,13 +2012,18 @@ if ARGS[0] == "compose":
             probe = runpy.run_path(str(SITE / "upgrade.py"))
             identities = " ".join(probe["commitments"](settings()))
             database, marks = state["database_id"], state["marks"]
+            history = state.get("history", "unsigned")
+            if "engine" not in state["running"]:
+                history = state.get("history_stopped", history)
             if rest[-1].startswith("mendari_restore_"):
                 database, marks = "123-43", state.get("copy_marks", state["restored"])
+                history = state.get("copy_history", "unsigned")
             writer = state["writers"][image].replace(".", " ")
             fresh = "fresh" if state["opens_log"] and not marks.startswith(writer[0]) else "keep"
             if image in state.get("logless", []):
                 fresh = "none"
-            done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} {identities}\n")
+            done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} "
+                 f"{identities} {history}\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
         if "log reopen --new-log" in asked:

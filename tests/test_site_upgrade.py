@@ -73,7 +73,7 @@ def test_a_probe_failure_is_never_permission_to_switch(
     elif reason == "malformed":
         rule.update(out="mendari-engine: /5, up to date\n")
     elif reason == "duplicate":
-        rule.update(out="site/2 123-42 5 0 5 3 keep -.- -\n" * 2)
+        rule.update(out="site/2 123-42 5 0 5 3 keep -.- - unsigned\n" * 2)
     elif reason == "ps":
         rule = {"when": "ps -a -q postgres", "status": 1}
     if operation == "upgrade":
@@ -372,7 +372,7 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
 
         before = snapshot(target)
         source = probe(release.python)
-        config = ["keep", "-.-", "-"]
+        config = ["keep", "-.-", "-", "unsigned"]
         assert source[:1] == ["site/2"] and source[2:] == ["5", "3", "5", "3", *config]
         assert probe(Path(sys.executable)) == [*source[:2], "5", "3", "5", "4", *config]
         assert snapshot(target) == before

@@ -199,7 +199,8 @@ due, the running version serves until the new one replaces it.
 If either mark must advance, the front, jobs and engine stop. The script takes a
 backup with writers stopped and records its exact name and SHA-256, both image
 references and local image IDs, the Postgres cluster and database IDs, and both
-pairs of marks in `backups/.upgrade`. In a pair such as `5.0`, zero means the registry
+pairs of marks, and commitments to both configured log origins and public keys in
+`backups/.upgrade`. In a pair such as `5.0`, zero means the registry
 is absent. The backup and record reach disk **before** the migration runs. The
 script checks both resulting marks and the database identity again before recording
 the new image in `.env`.
@@ -208,8 +209,9 @@ the new image in `.env`.
 or a lost reply can leave either step complete. Keep the services stopped. Once the
 original command and migration container have exited, run
 `./mendari-site upgrade --resume --check` and then `./mendari-site upgrade --resume`.
-The script checks the pending record, image identities, database, marks and original
-backup. It accepts only the original pair, the engine advanced first, or the final
+The script checks the pending record, image identities, database, marks, original
+backup and public log identities. An interrupted note publication can be completed
+from the pending record before migration. It accepts only the original pair, the engine advanced first, or the final
 pair. It migrates only what is left and keeps the first backup. It will refuse to start
 or switch releases while the upgrade is pending. See
 [Install at your site](../guides/install-at-your-site.md#upgrades) for recovery steps.
@@ -246,8 +248,9 @@ writers before migrating. On an engine without a registry there is no registry t
    the existing acceptance key. The [registry guide](registry.md#checking-a-version-against-the-signed-log)
    explains their roles. A copied preview database must never sign with the live key.
 3. Stop the old service and jobs, then back up the database. Keep the backup until the
-   upgrade and an independent pull have succeeded. A rollback across this mark requires
-   that backup. Run the new release's `mendari migrate` with the deployment's settings.
+   upgrade and an independent pull have succeeded. After the registry signs a
+   head, restoring this backup could fork the log. Keep the history and repair
+   forward. Run the new release's `mendari migrate` with the deployment's settings.
    If it reports a version with a name outside the log's
    grammar, the registry migration rolled back. Investigate the named version on
    the old release. Preserve the old archive and chain before deciding whether to
@@ -391,6 +394,10 @@ waits on), so it never writes into a log a newer release migrated. A turn under 
 migration starts finishes first; every later one is refused (`WriterFenced`).
 
 ## Going back
+
+For a registry that has signed a log head or whose signing history is unknown,
+keep the current database. The restore paths below cannot safely replace it.
+Follow the [incident runbook](incident-runbook.md#backup-and-restore).
 
 - **To a release with the same mark** (a patch that changed no table): run it. On the
   one-machine install, `./mendari-site rollback`.

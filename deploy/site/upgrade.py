@@ -156,6 +156,35 @@ def observed(db: Any, schema: Any) -> int:
     raise Refused(f"incomplete or invalid {schema.name} store")
 
 
+def registry_history(db: Any, mark: int) -> str:
+    """Only a positively unsigned history permits replacing a registry.
+
+    Inspect evidence even on a site that no longer configures a signer. Older
+    images can read these fixed columns without interpreting a newer log.
+    """
+    tables = ("hub_log_heads", "hub_log_leaves", "hub_log_tiles", "hub_log_walked")
+    if mark < 4:
+        if any(db.columns(table) for table in tables):
+            return "unknown"
+        if mark and db.one("SELECT 1 FROM hub_meta WHERE key LIKE ? LIMIT 1", ("log.%",)):
+            return "unknown"
+        return "unsigned"
+    if mark != 4 or not all(db.columns(table) for table in tables):
+        return "unknown"
+    if (
+        db.one("SELECT 1 FROM hub_log_heads LIMIT 1")
+        or db.one("SELECT 1 FROM hub_meta WHERE key IN ('log.root','log.root-introduction')")
+        or db.one("SELECT 1 FROM hub_log_leaves WHERE leaf > 0 AND seq IS NULL LIMIT 1")
+    ):
+        return "signed"
+    # log.expected is a pre-signing commitment, never proof of a signed head.
+    if not db.one("SELECT 1 FROM hub_meta WHERE key = 'log.origin' AND value <> ''") or not db.one(
+        "SELECT 1 FROM hub_log_leaves WHERE leaf = 0 AND seq >= 0"
+    ):
+        return "unknown"
+    return "unsigned"
+
+
 def probe(name: str = "") -> None:
     """Read the actual Compose target in one bounded, read-only snapshot.
 
@@ -202,6 +231,7 @@ def probe(name: str = "") -> None:
         if not engine:
             raise Refused("no engine store in the site's database")
         writes = (schemas[0].version, schemas[1].version)
+        history = registry_history(db, registry)
         compatible = engine <= writes[0] and registry <= writes[1]
         if compatible:
             for schema in schemas:
@@ -230,7 +260,7 @@ def probe(name: str = "") -> None:
     if writes[0] >= 5:
         log = "fresh" if engine < audit.LOG_OPENED_AT else "keep"
     # Fixed fields only. 0 denotes an absent optional registry, never a writer mark.
-    print("site/2", key, engine, registry, *writes, log, *commitments(os.environ))
+    print("site/2", key, engine, registry, *writes, log, *commitments(os.environ), history)
 
 
 def sync(path: Path) -> None:

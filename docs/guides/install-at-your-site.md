@@ -263,7 +263,14 @@ the backup holds the data, `.env` holds the keys that open it. `backups/log/` is
 log's export, which only grows: a copy of it off the machine is what shows, later, that the
 audit trail was not rewritten ([the log's export](../operations/log-export.md)).
 
-To put a backup back:
+Before restoring, check the original registry history. **If the registry has ever
+signed a log head, or you cannot establish whether it has, repair forward on the
+original database.** This applies to `rollback --restore` too. Even a pre-log
+registry `/3` backup can fork a signed `/4` history on the next upgrade. Keep
+the original trust evidence and follow the
+[incident runbook](../operations/incident-runbook.md#backup-and-restore).
+
+For a supported restore, run
 
 ```bash
 ./mendari-site restore backups/mendari-20261124T020000Z.dump
@@ -277,8 +284,9 @@ erased) must be done again, as the [incident runbook](../operations/incident-run
 describes. Lift the hold with `./mendari-site lift <id>` once you know why you restored, and
 drop the kept database with `./mendari-site forget <name>` when the incident is closed.
 
-To move to a new machine: install there with your copy of `.env` in place (the script keeps
-every secret in it), copy a backup into `backups/`, and restore it.
+The wrapper needs the original database to check the registry history. A fresh,
+empty installation cannot establish the history of a missing registry. Keep the
+original installation available when planning a move.
 
 ## Upgrades
 
@@ -306,7 +314,8 @@ yet has nothing to check or back up.
    backup runs. The new version then takes its place.
 3. If either mark must advance, the front, jobs and engine stop before the backup.
    The script writes `backups/.upgrade`, which identifies that dump, its checksum,
-   the database, the images and the marks. Only then does it migrate the stores.
+   the database, the images, the marks and the public identities of both logs.
+   Only then does it migrate the stores.
 4. The script checks the result against the database itself, records the image in
    `.env`, starts the services and waits for them to become healthy.
 
@@ -326,10 +335,15 @@ the cause of the interruption, then run these commands in order.
 ./mendari-site upgrade --resume
 ```
 
-Resume uses the recorded images and the first backup. It checks both stores, finishes
-any remaining migration and completes the image switch. If either record
-(`backups/.upgrade` or `backups/.upgrade-pending`), the dump or an image is missing
-or differs, recover the original files and images before retrying. Do not delete
+Resume uses `backups/.upgrade-pending`, the recorded images and the first backup.
+It checks both stores and the configured log origins, current and next public
+keys and registry acceptance key, even if both marks advanced. If writing
+`backups/.upgrade` was interrupted before migration, resume can publish it over
+the exact prior note or in its original empty location. The previous note is
+retained as `backups/.upgrade-prior-<digest>`. The check alone writes nothing.
+Resume then finishes any remaining migration and completes the image switch.
+If the records, images, log settings or dump cannot be verified, recover the
+originals before retrying. Do not delete
 the pending record, edit the marks or substitute a rebuild or another backup. If you
 cannot establish which database or files belong to the upgrade, keep the services
 stopped and follow the [incident runbook](../operations/incident-runbook.md#backup-and-restore).
@@ -348,7 +362,8 @@ same database and keeps subsequent work. If returning would advance a mark, the
 command follows the upgrade procedure. If either mark is newer than the previous
 image can read, the command stops before changing the settings or database.
 
-**Going back across a migration loses work since the backup.** Only the dump named
+**Going back across a migration loses work since the backup.** It is unavailable
+for a signed registry or uncertain signing history. Only the dump named
 by the upgrade, with its original checksum, can be used. Keep the exact two images.
 A missing record or an older record containing only a filename and image names
 cannot establish this match. Preserve the current database and consult the

@@ -264,9 +264,9 @@ opens_with() {
     esac
     number='[1-9][0-9]{0,8}'
     hash='(-|[0-9a-f]{64})'
-    printf '%s\n' "$answer" | grep -Eq "^site/2 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) $hash[.]$hash $hash$" ||
+    printf '%s\n' "$answer" | grep -Eq "^site/2 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) $hash[.]$hash $hash (unsigned|signed|unknown)$" ||
         die "the engine and registry check was incomplete. Nothing was switched."
-    read -r _ db_id engine registry write_engine write_registry origin engine_log registry_log <<EOF
+    read -r _ db_id engine registry write_engine write_registry origin engine_log registry_log history <<EOF
 $answer
 EOF
     observed=$engine.$registry
@@ -279,6 +279,11 @@ EOF
     else
         verdict=due
     fi
+}
+
+require_unsigned_registry() {
+    [ "$history" = unsigned ] ||
+        die "the registry log has signed or its history is uncertain. Replacing it could fork the log, even with a /3 backup. Preserve both histories and repair forward. See docs/operations/incident-runbook.md."
 }
 
 store_line() {
@@ -331,6 +336,7 @@ preflight() {
         before_marks=$supported
         seen=$observed
         source_state=$verdict
+        source_history=$history
         engine_identity=$engine_log
         registry_identity=$registry_log
         opens_with "$image"
@@ -847,13 +853,20 @@ upgrade_across() {
     fi
     unset MENDARI_IMAGE
     upgrade_step "Starting the new version"
+    return_path="To go back to $current instead: ./mendari-site rollback --restore backups/$backup_made (which drops work since that backup)."
+    if [ "$registry" -ge 4 ]; then
+        return_path="If the registry has signed or its history is uncertain, preserve this database and repair forward."
+    fi
     up_and_wait ||
-        die "the new version did not come up ('./mendari-site logs engine' says why). The database is migrated and .env names the new version: once what stopped it is put right, './mendari-site start' starts it, and nothing is lost. To go back to $current instead: ./mendari-site rollback --restore backups/$backup_made (which drops work since that backup)."
+        die "the new version did not come up ('./mendari-site logs engine' says why). The database is migrated and .env names the new version: once what stopped it is put right, './mendari-site start' starts it, and nothing is lost. $return_path"
     say ""
     say "Upgraded to $image. It migrated the database: $current cannot open it any more."
-    say "Going back is a restore of the backup made before the migration, which drops what is"
-    say "decided from now on: './mendari-site rollback' says so first, and changes nothing until"
-    say "told. The daily jobs never delete that backup; copy it off this machine as well:"
+    if [ "$registry" -ge 4 ]; then
+        say "A signed registry or uncertain signing history requires forward repair. Never restore over it."
+    else
+        say "Going back requires a restore of the original backup and drops subsequent work."
+    fi
+    say "The daily jobs keep the upgrade backup. Also copy it off this machine:"
     say "  backups/$backup_made"
 }
 
@@ -916,6 +929,9 @@ cmd_rollback() {
 
     # The previous image cannot open at least one store. A rollback may
     # restore only the quiescent copy made for these exact images and marks.
+    require_unsigned_registry
+    history=$source_history
+    require_unsigned_registry
     mismatch="engine /$engine, registry /$registry"
     [ "$registry" -ne 0 ] || mismatch="engine /$engine, no registry"
     if ! backup_made=$(upgrade_note backup) || [ "$(upgrade_note from)" != "$previous" ] ||
@@ -1069,6 +1085,18 @@ cmd_restore() {
         [ "$typed" = restore ] || die "not restored. Nothing was changed."
     fi
 
+    if [ -z "$rollback_from" ]; then
+        current=$(setting MENDARI_IMAGE)
+        has_database || die "the original database is missing. The registry history cannot be checked. Keep the backup and repair forward."
+        need_database
+        opens_with "$current"
+        [ "$verdict" = same ] || die "the current image cannot confirm both stores. Nothing was changed."
+        database=$db_id
+        before_marks=$observed
+        engine_identity=$engine_log
+        registry_identity=$registry_log
+    fi
+    require_unsigned_registry
     step "1 of 6. Stopping the engine, the jobs and the front (the database stays up)"
     compose stop proxy jobs engine || not_restored "the engine, the jobs and the front could not all be stopped"
     need_database
@@ -1088,6 +1116,9 @@ cmd_restore() {
     if ! restore_log=$(
         reader=${MENDARI_IMAGE:-$(setting MENDARI_IMAGE)}
         opens_with "$reader" "$restored"
+        require_unsigned_registry
+        [ "${before_marks#*.}" != 0 ] || [ "$registry" = 0 ] ||
+            die "the original registry history is unavailable. Preserve both copies and repair forward."
         if [ "$verdict" = newer ]; then
             die "$name was made by a newer Mendari than $reader. Restore a backup made before the upgrade to that newer version."
         fi
@@ -1111,9 +1142,12 @@ cmd_restore() {
     say "$verified"
 
     step "4 of 6. Putting it in place (the database as it was is kept as $before)"
+    expect_marks "$current" "$before_marks" "$before_marks" ||
+        die "the original database or log identities changed during the restore. Nothing was switched."
+    require_unsigned_registry
     if [ -n "$rollback_from" ]; then
         check_images
-        if ! record_back || ! expect_marks "$current" "$before_marks" "$before_marks"; then
+        if ! record_back; then
             die "the database, backup or upgrade record changed during the restore. Nothing was switched."
         fi
         in_image "$current" image --dir /site --back </dev/null ||
