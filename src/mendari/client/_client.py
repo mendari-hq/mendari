@@ -35,7 +35,7 @@ from mendari.client._logs import (
     commitment_of,
     raised,
 )
-from mendari.client._registry import REGISTRY_OPERATIONS, registry_path
+from mendari.client._registry import REGISTRY_OPERATIONS, RegistryClient, registry_path
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
 from mendari.retrying import (
@@ -244,7 +244,7 @@ def _links(after: Sequence[str], shadow: bool) -> list[tuple[str, str]]:
     return links
 
 
-class Client:
+class Client(RegistryClient):
     """Mendari's API for a runner: `url` the deployment's address, `token` an API key that may
     decide (a bearer token), `transport` the HTTP transport underneath (`Retrying` is put over
     it), `deadline_s` how long a keyed call is asked again. `audience` is the principal release

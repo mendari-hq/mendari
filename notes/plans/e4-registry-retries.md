@@ -297,3 +297,22 @@ fixtures can move the maxima again.
   upgrade and mixed-writer checks, independent review and authorized
   release steps as separate gates. Nothing here used a live registry,
   external credentials or a deployment.
+
+## Integrated checks, 2026-12-12
+
+The combined engine, FHIR and registry branch has 45 client methods for
+keyed operations and 21 routes pending. The registry uses the same bounded
+success reader as the two FHIR calls. Each retry keeps its first deadline.
+The dashboard pins the selected organization and signed-in person.
+
+The combined Postgres and SQLite selection passed 832 tests with one skip.
+The previously failing machine-pin cases now use the independent machine
+checkpoint. The lock trace confirmed all 18 new registry write shapes, 13
+parameter increases and 10 byte increases. The 15 fields in one key row
+account for the parameter increases. For claim approval the previous maximum
+came from a different case, so its limit moved from 50 to 53. The largest
+keyed token issuance measured 1,074 bytes. Confirming an existing key, an
+already revoked token or an unchanged publisher type writes the key alone.
+Deleting a version with shared archive bytes retains the archive. The measured
+limits change no statement or row ceilings. The separate registry protocol
+operations remain subject to their original nonce or digest checks.
