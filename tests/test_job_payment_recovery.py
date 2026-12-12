@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
+from contextvars import Context
 from typing import Any
 
 import httpx
@@ -10,16 +12,19 @@ import pytest
 
 from mendari import Decision, retrying
 from mendari.client import CallFailed, Client
-from mendari.errors import AccountRefused, MendariError, OutOfTime, StoreBusy
+from mendari.core import tenancy
+from mendari.errors import AccountRefused, EvaluationUnrecorded, MendariError, OutOfTime, StoreBusy
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
+from mendari.providers.rules import RulesProvider
+from mendari.server.security_log import InternalError
 from tests.support.registry import HTTPS
-from tests.test_improvement_accounting import meter, reads
+from tests.test_improvement_accounting import library, meter, reads
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_job_advance_recovery import interrupt_at, phase_of
 from tests.test_job_advance_replay import PAID, WAIT, advance, job, reports, stored, usage
-from tests.test_store_admin_retry import KEY
+from tests.test_store_admin_retry import KEY, REPLAY, agents
 from tests.test_store_uploads import ORG_A, Store
 from tests.test_store_uploads import world as world
 
@@ -372,8 +377,6 @@ def test_an_unkeyed_custom_charge_is_protected_even_if_no_later_marker_can_commi
 def test_a_local_busy_interruption_never_requires_repayment(
     world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None
 ) -> None:
-    from mendari.providers.rules import RulesProvider
-
     ident = job(world, 1)
     with monkeypatch.context() as patch:
         patch.setattr(RulesProvider, "answer", busy)
@@ -382,6 +385,147 @@ def test_a_local_busy_interruption_never_requires_repayment(
     assert stored(world, ident)["claim"] is None
     assert advance(world, ident, "retry").json()["state"] == "done"
     assert not usage(world) and reports(world) == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("lost_count", [False, True])
+def test_a_reviewed_confirmation_without_a_send_restores_even_a_legacy_claim(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, legacy: bool, lost_count: bool
+) -> None:
+    world = sample.world
+    ident = sample.create().json()["id"]
+    owner = ("" if legacy else "reviewed:step:") + "a" * 32
+    with world.db._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE store_jobs SET state='running', claim=?, claimed_until=? WHERE id=?",
+            (owner, "2020-01-01T00:00:00+00:00", ident),
+        )
+        session = type(db)
+    original = stored(world, ident)
+    observed = advance(world, ident, "observer", who=sample.headers)
+    assert observed.status_code == 503 and observed.json()["paid_again"]
+    commit = session.commit_with
+    missing: list[str] = []
+
+    def lost(self: Any, writes: Any, returning: str) -> Any:
+        value = commit(self, writes, returning)
+        if phase_of(writes) == "claim":
+            assert self.counts == [1] and self.committed
+            self.counts = None
+            missing.append("claim")
+        return value
+
+    with monkeypatch.context() as patch:
+        if lost_count:
+            patch.setattr(session, "commit_with", lost)
+        patch.setattr(RulesProvider, "answer", busy)
+        interrupted = advance(world, ident, None, pay=True, who=sample.headers)
+    assert missing == (["claim"] if lost_count else [])
+    assert interrupted.status_code == 503
+    assert stored(world, ident) == original
+    calls = meter(monkeypatch)
+    again = advance(world, ident, "poll", who=sample.headers)
+    assert again.status_code == 503 and again.json()["pause"] == observed.json()["pause"]
+    assert not calls and not usage(world) and not reports(world)
+
+
+def test_a_lost_local_claim_returns_its_own_settled_observation(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ident = job(world, 1)
+    owner = JobStore(
+        agents(world),
+        served=dict,
+        decision_for=lambda agent, variants: Decision(
+            agent, providers=dict(variants), origin_cap=False
+        ),
+    )
+    original = RulesProvider.answer
+
+    def successor() -> None:
+        with tenancy.acting_for(ORG_A), monkeypatch.context() as patch:
+            patch.setattr(RulesProvider, "answer", original)
+            assert owner.advance(ORG_A, ident, pay_again=True)["state"] == "done"
+
+    def interrupted(*a: Any, **kw: Any) -> None:
+        expire(world, ident)
+        Context().run(successor)
+        raise StoreBusy("row")
+
+    monkeypatch.setattr(RulesProvider, "answer", interrupted)
+    first = advance(world, ident)
+    before = stored(world, ident)
+    second = advance(world, ident)
+    assert first.status_code == second.status_code == 200
+    assert second.headers[REPLAY] == "true" and first.json()["state"] == "done"
+    assert first.json()["lost"] == second.json()["lost"] == 0
+    assert stored(world, ident) == before and reports(world) == 1 and not usage(world)
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_a_provider_exception_preserves_earlier_usage_and_attempted_reads(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    world = sample.world
+    ident = sample.create().json()["id"]
+    prior_reads = reads(sample)
+    calls = meter(monkeypatch)
+    decide = Decision.decide
+
+    def second(*a: Any, **kw: Any) -> Any:
+        if calls:
+            raise RuntimeError("synthetic custom provider interruption")
+        return decide(*a, **kw)
+
+    monkeypatch.setattr(Decision, "decide", second)
+    with pytest.raises(InternalError, match="RuntimeError"):
+        advance(world, ident, key, who=sample.headers)
+    assert reads(sample) - prior_reads == 2
+    assert usage(world) == len(calls) == 1 and not reports(world)
+    expire(world, ident)
+    again = advance(world, ident, "another", who=sample.headers)
+    assert again.status_code == 503 and again.json()["paid_again"]
+    assert usage(world) == len(calls) == 1 and world.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_partial_meter_survives_exceptional_exit_and_a_lost_ledger_is_reported(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, cancelled: bool, missing: bool
+) -> None:
+    from mendari.providers.base import RUN
+
+    site = sample.world
+    ident = sample.create().json()["id"]
+    before = reads(sample)
+    error = CancelledError if cancelled else RuntimeError
+
+    def stop(*a: Any, **kw: Any) -> None:
+        run = RUN.get()
+        assert run and run.measured
+        run.measured.call("agent")
+        run.measured.answered("agent", 5, 2, 0.01)
+        raise error("synthetic interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Decision, "decide", stop)
+        if missing:
+            patch.setattr(type(site.db), "add_usage", busy)
+        expected = EvaluationUnrecorded if missing and not cancelled else error
+        with pytest.raises(expected) as caught:
+            library(sample).advance(ORG_A, ident, reader="reader")
+    if missing and cancelled:
+        assert "could not be counted" in caught.value.__notes__[0]
+    if missing and not cancelled:
+        assert isinstance(caught.value, EvaluationUnrecorded)
+        assert caught.value.paid_again and caught.value.calls_unkept == 1
+    assert usage(site) == int(not missing) and reads(sample) - before == 1
+    expire(site, ident)
+    paused = advance(site, ident, "fresh", who=sample.headers)
+    assert paused.status_code == 503 and paused.json()["paid_again"]
+    assert (
+        usage(site) == int(not missing) and not reports(site) and site.db.verify(notes=True)["ok"]
+    )
 
 
 @pytest.mark.parametrize("key", [None, KEY])
