@@ -138,22 +138,96 @@ version-specific metadata. A user request never exchanges credentials. The
 scheduled writer projects each verified binding into an encrypted row for a
 single administrator's organization. Restoring this cache can only show the
 original binding and an older covered size. It has no role in assigning an ID.
-A missing, corrupt or incomplete archive blocks signing and rotation.
+Signing and rotation require the outside identity and the committed or prepared
+signing floor. The publisher checks the data behind the checkpoint.
 The operator procedure is in [Log export](../../docs/operations/log-export.md#hosted-archive-on-s3).
 
-A review reproduced an interruption after a receipt followed by loss of a
-referenced object. A cold resume now re-reads every completed page for the
-pending head and checks object digests, version IDs and both mapping directions
-before accepting its progress. It issues no storage requests inside a database
-transaction. The application tests interrupt each durable write and check that
-two exporting workers agree. They also cover the OIDC exchange and S3 transport
-with recorded synthetic HTTP responses, rejection of an older or unrelated
-identity and private recovery across signing-key rotation.
+### What publication checks
 
-The [raw trials](e5-trials/hosted-synthetic.json) include load and elapsed time.
-These are local computations. They cannot establish AWS latency, cost, permissions
-or the live interval to independent coverage. The database was closed before
-reconstruction. Every recovery passed both independent verifiers.
+The first restart check covered only the pending head. Losing a tile or an
+unchanged tenant's bundle below the checkpoint could leave the next head
+unrecoverable, even on a same-size heartbeat. Before exposing a successor, the
+publisher now walks the ordered notes and authenticated preparations from the
+root. It reads the progress records in order and derives required object names
+from their cursor intervals. It checks every full tile at every level, the
+exact partials of the previous checkpoint, every private stream including
+operator and deployment entries, and both directions of each tenant binding.
+An older partial that neither export needs can be absent.
+
+For the candidate it checks all acknowledged pages, including the last page
+just written. Each object has to match the receipt's SHA-256 and version ID.
+The previous export plus these additions cover the candidate. The completion,
+key document and public note must be readable at their confirmed versions and
+the note must be next in the listing before the conditional checkpoint write.
+The checks rely on immutable versions remaining available between reads and
+commit. Storage offers no atomic snapshot of all these names.
+
+A missing progress record does not erase later acknowledgements. The next
+receipt fixes the missing page's end. A completion also fixes the page count.
+Where those records or a committed cursor establish prior publication, the
+writer stages the signed page again, checks its existing bindings and exact
+stored bytes and can recreate only the receipt. It checks surviving pages
+before starting more work, even with a one-page budget. No storage call runs
+inside the database snapshot. A trailing page with no evidence of prior
+acknowledgement follows the usual create-only retry.
+
+A repair needs the corresponding signed database rows, page boundaries within
+the current limits and the objects needed to reproduce that page. This can
+include an older partial. If the missing receipt held the only copy of a
+version ID, the repair can attest only the currently protected version matching
+the restaged bytes. Every surviving version claim still binds. Retain progress
+records and bindings for as long as later checkpoints depend on them.
+
+The synthetic tests interrupt durable writes, race exporters, exercise receipt
+gaps with one-page and unlimited budgets, and interrupt reads and replies at
+the deadline. They cover recorded HTTP responses, rejection of an older or
+unrelated identity and private recovery across signing-key rotation. In a
+separate local sweep, loss, changed bytes and changed versions at each of nine
+required paths blocked both growth and a heartbeat in all 54 cases. After a
+receipt gap, both budgets recovered the same 768-leaf checkpoint and both
+offline verifiers accepted each copy with the database closed.
+
+A mock clock charged one unit per storage call for two growing heads and a
+heartbeat. Testing every cutoff from zero through one past the 125 operations
+gave 127 runs with no request after the cutoff or unconfirmed head in a result.
+An independent enumeration of required widths for 80 synthetic histories
+from 1 through 1,000,002 leaves found each live tile and bundle exactly once.
+
+### Work and limits
+
+Validation streams the history in listings of up to 100 heads. It holds the
+current cursors, a bounded page of object references and bounded concurrent
+reads. The data page still covers up to 4,096 leaves and 256 changed streams,
+with earlier tails materialized in groups of 16. A cursor still includes all
+streams. Private records have a 16 MiB ceiling, hash tiles 8 KiB, and bundles
+at most 256 records at the existing per-entry limits. Publication never builds
+a whole export in memory.
+
+For one checkpoint the number of object reads grows linearly with the signed
+history, progress pages and required objects. The bytes include repeated key
+documents and stream maps. Publishing many heads in one run repeats this work
+for each prefix, so total reads can grow quadratically with the number of
+heads. A healthy idle call validates the current prefix without attempting a
+write. A heartbeat needs the same prefix even though it adds no leaves.
+
+The page budget limits newly staged and repaired pages. It does not limit the
+reads needed to validate a checkpoint. One invocation must have time for the
+entire validation pass, publication records and final write within the shared
+monotonic deadline. A cutoff returns `more` with only confirmed progress.
+An operation in flight can finish late. A late reply can hide an accepted
+checkpoint, which the next run reads back. Recovery also refuses a late
+verifier result. Cold retries repeat validation, so a recurring timeout can
+prevent publication indefinitely. The job shares 240 seconds with integration.
+After bootstrap it allocates half the remaining time to starting integration
+turns. The last turn can run longer. Measure actual time left for publication
+and storage latency at the intended load before activation.
+
+### Local measurements
+
+The [earlier trials](e5-trials/hosted-synthetic.json) measured writes and
+retained bytes before the full validation pass. Their read counts and timings
+describe that earlier implementation. These local computations cannot establish
+AWS latency, cost, permissions or the live interval to independent coverage.
 
 | Synthetic events | Organizations | Heads | Writes | Bytes including old versions |
 |---:|---:|---:|---:|---:|
@@ -162,20 +236,39 @@ reconstruction. Every recovery passed both independent verifiers.
 | 1,000,000 | 8 | 246 | 9,577 | 241,925,196 |
 
 The initial cap of 24 changed streams per page caused 104,854 writes and
-2,691,744,996 retained bytes with 64 interleaved organizations. The updated
-page covers up to 256 streams while materializing earlier tails in groups of
-16. A greater number of interleaved streams can still require multiple retained
-partials per head. Size the workload and measure cold restarts at the intended
-network latency before activation. A cold invocation must have time to recheck
-the completed pages of one pending head and advance it. A job that repeatedly
-cannot do so must be reported as incomplete.
+2,691,744,996 retained bytes with 64 interleaved organizations. More than
+256 interleaved streams can still require multiple retained partials per head.
 
-For an isolated repeat, first build the independent verifier in `verifiers/log`.
-Then run from the repository root.
+The [new trials](e5-trials/hosted-recovery.json) count calls to the mock
+bucket, including misses, and bytes returned by GET, including repeats. The
+publication totals include bootstrap and every growing head through a cold
+heartbeat. The heartbeat column is part of that total. Each separate idle
+retry made zero writes. After the database closed, both offline verifiers
+accepted all three recovered exports.
+
+| Events | Publication GETs | Bytes read | Publish (s) | Heartbeat GETs | Heartbeat (s) | Idle GETs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 455 | 7,897,209 | 2.19 | 123 | 0.033 | 112 |
+| 100,000 | 25,324 | 413,565,246 | 16.09 | 1,070 | 0.505 | 1,059 |
+| 1,000,000 | 1,081,474 | 29,860,317,642 | 257.76 | 8,612 | 1.396 | 8,601 |
+
+At one million events the heartbeat alone read 239,971,934 bytes.
+Each heartbeat made four writes. Counts matched the preliminary pass, which
+took 484.03 seconds to publish all 246 heads.
+These runs had no scheduled cutoff. The full catch-up took longer than the
+entire 240-second job budget in both runs. This does not measure the
+time needed to publish one new head against live storage. The raw data
+includes machine load, listing calls and both verifier times. A mock GET
+omits transport, role exchange and provider overhead.
+
+For an offline repeat with the dependencies cached, run from the repository root.
 
 ```sh
-uv run python -m tests.support.archive_trial --events 100000 --organizations 64
-uv run python -m tests.support.archive_trial --events 1000000 --organizations 8
+uv sync --offline --frozen --no-python-downloads
+(cd verifiers/log && npm ci --offline --ignore-scripts --no-audit --no-fund && npm run build)
+.venv/bin/python -m tests.support.archive_trial --events 10000 --organizations 4
+.venv/bin/python -m tests.support.archive_trial --events 100000 --organizations 64
+.venv/bin/python -m tests.support.archive_trial --events 1000000 --organizations 8
 ```
 
 Open acceptance work includes an authorized disposable-prefix drill, independent
