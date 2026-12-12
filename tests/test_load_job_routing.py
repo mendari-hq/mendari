@@ -126,6 +126,21 @@ def test_inline_caller_keeps_port_client_and_verified_placement_with_meter_off_a
             assert a.mixed and a.timing == ("fake-timing" if meter else None)
 
 
+def test_a_long_uptime_cannot_change_the_measured_full_read_by_one_nanosecond(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = 87_654_321_012_345_678
+    instant = iter([start, start + 14_400_001])
+    monkeypatch.setattr(job.http.client, "HTTPConnection", FakeConnection)
+    monkeypatch.setattr(job, "time", SimpleNamespace(perf_counter_ns=lambda: next(instant)))
+    stream = job._Stream([10, 11], "", B, b"{}", trial=Trial("same-skew"), client=1)
+    stream._due.put((start / 1e9, 0))
+    stream._due.put(None)
+    stream._caller(0)
+    (a,) = stream.answers
+    assert a.sent == start / 1e9 and round(a.took * 1e9) == 14_400_001
+
+
 def test_fixture_echoes_what_the_process_saw_and_snapshots_real_share_only_on_prime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
