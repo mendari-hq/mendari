@@ -665,6 +665,9 @@ read its private namespace stream. An exact-version recall and a deletion each
 withdraw the version permanently. The public log commits to the withdrawal once
 even if the publisher recalls a version before the operator deletes it. A pending
 or refused namespace discloses no version or withdrawal through the public log.
+The registry keeps a reporting site's private ticket and organization details
+in its own stream, including when the report concerns a listed agent. A publisher
+can verify its entire namespace history without receiving that private evidence.
 
 To rotate a registry log key, add a fresh `MENDARI_REGISTRY_LOG_NEXT_KEY` alongside
 the current one on every instance, then run `mendari log rotate-key --registry --db

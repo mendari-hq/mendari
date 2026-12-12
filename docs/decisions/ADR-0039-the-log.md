@@ -820,6 +820,13 @@ head offered for a pull must cover the withdrawals visible when it is made. A re
 names the particular heartbeat as well as its size. No change to the leaf encoding,
 the proof algorithms, or either verifier's acceptance rules is needed.
 
+The reporting site's ticket and report identify the evaluated version by
+`site_agent` and `version` in new private event payloads. They name no publisher
+stream under §4. This keeps the site's organization and ticket evidence in the
+registry's own stream. A publisher still verifies its entire namespace walk,
+without a redaction that would break the event hash. Historical events behind
+the bridge retain their original bytes.
+
 - **The registry's chain gets its own log:** leaves `mendari.registry-log-leaf/1` whose stream
   is the namespace (a publisher proves its namespace's history is complete): the stream key
   spec §4 computes from the payload's `namespace` or `agent`, or a `namespace:` subject, never

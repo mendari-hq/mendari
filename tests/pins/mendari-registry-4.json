@@ -272,7 +272,6 @@
    "row.sha256"
   ],
   "report.shared": [
-   "agent",
    "body_sha256",
    "by",
    "key_id",
@@ -283,6 +282,7 @@
    "row.kind",
    "row.sha256",
    "site",
+   "site_agent",
    "ticket",
    "version"
   ],
@@ -349,7 +349,6 @@
    "site"
   ],
   "site.ticket_issued": [
-   "agent",
    "digest",
    "key_id",
    "org",
@@ -358,6 +357,7 @@
    "row.kind",
    "row.sha256",
    "site",
+   "site_agent",
    "ticket",
    "version"
   ],
