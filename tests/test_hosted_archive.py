@@ -359,6 +359,32 @@ def test_deadline_prevents_all_new_operations(store: AuditStore, db_target: str)
     assert result.more and result.heads == 0 and not bucket.checked
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_the_shared_deadline_stops_queued_work_and_drains_the_active_page(
+    store: AuditStore, db_target: str, workers: int
+) -> None:
+    root = _made(db_target, store)
+    archive = hosted.Archive(Bucket(), root, mapping_key=MAPPING_KEY, until=2, workers=workers)
+    started: list[int] = []
+    finished: list[int] = []
+    together = Barrier(workers)
+    now = [1.0]
+    utc = clock.utc_now()
+
+    def work(index: int) -> int:
+        started.append(index)
+        if index < workers:
+            together.wait(timeout=10)
+            now[0] = 2.0
+        finished.append(index)
+        return index
+
+    with clock.override(utc=lambda: utc, monotonic=lambda: now[0]):
+        with pytest.raises(hosted.ArchiveError, match="archive_deadline"):
+            archive._map(work, list(range(8)))
+    assert sorted(started) == sorted(finished) == list(range(workers))
+
+
 def test_a_missing_mapping_is_not_reassigned_on_the_next_export(
     store: AuditStore, db_target: str
 ) -> None:

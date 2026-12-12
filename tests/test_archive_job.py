@@ -17,9 +17,9 @@ from mendari import settings
 from mendari.cli import main
 from mendari.core import clock
 from mendari.core.audit import AuditStore
-from mendari.core.log import s3
+from mendari.core.log import archive_session, s3
 from mendari.core.log.heads import verifier_key
-from mendari.errors import MendariError
+from mendari.errors import MendariError, StoreBusy
 from mendari.server.app import create_app
 from tests.conftest import hosted, signed_in
 from tests.support.log_http import KEY, ORIGIN, minis, signing
@@ -147,6 +147,28 @@ def test_a_preview_never_activates_the_production_archive(
     with pytest.raises(MendariError, match="production"):
         create_app(db_path=db_target, agents_paths=minis(tmp_path))
     assert not configured[1]
+
+
+def test_a_busy_binding_read_is_retryable_without_contacting_storage(
+    db_target: str,
+    tmp_path: Path,
+    configured: tuple[Bucket, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari-org")
+
+    def busy(*args: Any) -> None:
+        raise StoreBusy("connection")
+
+    monkeypatch.setattr(archive_session, "binding", busy)
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        who = signed_in(store, role="admin", org="north", host="testserver")
+        response = client.get(BINDING, headers=who)
+        assert response.status_code == 503 and int(response.headers["Retry-After"]) > 0
+        assert "could not be verified" not in response.text
+        assert not configured[1]
 
 
 def test_only_the_current_administrator_can_read_their_binding(
