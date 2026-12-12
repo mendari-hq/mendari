@@ -36,6 +36,8 @@ class PolicyView:
     passes: list[list[tuple[str, str | int | None]]] = field(
         default_factory=list, repr=False, compare=False
     )
+    # At most one lowering per pass. All later restrictions are informational.
+    changed_at: list[int | None] = field(default_factory=list, repr=False, compare=False)
     causes: dict[tuple[str, str], tuple[str, int]] = field(
         default_factory=dict, repr=False, compare=False
     )
@@ -70,14 +72,25 @@ class CheckedView:
 def begin(manifest: AgentManifest | PolicyView) -> None:
     if isinstance(manifest, PolicyView):
         manifest.passes.append([])
+        manifest.changed_at.append(None)
 
 
-def observed(manifest: AgentManifest | PolicyView, code: str, ref: str | int | None = None) -> None:
+def observed(
+    manifest: AgentManifest | PolicyView,
+    code: str,
+    ref: str | int | None = None,
+    *,
+    lowers: bool = False,
+) -> None:
     if isinstance(manifest, PolicyView):
+        if lowers and manifest.changed_at[-1] is None:
+            manifest.changed_at[-1] = len(manifest.passes[-1])
         manifest.passes[-1].append((code, ref))
 
 
-def observed_caps(manifest: AgentManifest | PolicyView, code: str, entries: Sequence[str]) -> None:
+def observed_caps(
+    manifest: AgentManifest | PolicyView, code: str, entries: Sequence[str], *, lowers: bool = False
+) -> None:
     if isinstance(manifest, PolicyView):
         for entry in dict.fromkeys(entries):
             # A display position cannot identify the underlying proposal,
@@ -86,7 +99,7 @@ def observed_caps(manifest: AgentManifest | PolicyView, code: str, entries: Sequ
                 kind, ref = manifest.causes[code, entry]
             except KeyError:
                 raise ValueError("unbound restriction") from None
-            observed(manifest, kind, ref)
+            observed(manifest, kind, ref, lowers=lowers)
 
 
 def observed_inputs(
@@ -94,8 +107,10 @@ def observed_inputs(
     translated: Sequence[str],
     limits: Sequence[str],
     canned: str | None,
+    *,
+    lowers: bool = False,
 ) -> None:
-    observed_caps(manifest, "translated", translated)
-    observed_caps(manifest, "limit", limits)
+    observed_caps(manifest, "translated", translated, lowers=lowers)
+    observed_caps(manifest, "limit", limits, lowers=lowers)
     if canned is not None:
-        observed(manifest, "canned")
+        observed(manifest, "canned", lowers=lowers)

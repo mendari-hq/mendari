@@ -63,10 +63,16 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
         "absent": questions,
     }
     reasons = []
-    for code, ref in trace.passes[0]:
+    for index, (code, ref) in enumerate(trace.passes[0]):
         if isinstance(ref, str):
             ref = references[code].index(ref)
-        reasons.append({"code": code, "at": ref})
+        step: dict[str, Any] = {"code": code, "at": ref}
+        if trace.changed_at[0] == index:
+            step["changed"] = True
+        if code == "hold":
+            assert shadow
+            step["causes"] = ["shadow"]
+        reasons.append(step)
     selected = next((step["at"] for step in reasons if step["code"] == "rule"), None)
     assert (selected is not None) == (result.rule is not None)
     linked = []

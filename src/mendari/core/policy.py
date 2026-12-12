@@ -223,13 +223,13 @@ def apply_policy(
     if blocks_to_person and was_block:
         # An agent from a registry not approved here, or recalled (`core/decision.py`): its own
         # rule's BLOCK, final at once and seen by nobody, goes to a person too.
-        observed(manifest, "unapproved_block")
+        observed(manifest, "unapproved_block", lowers=True)
         reasons.append(f"{blocks_to_person}: a person decides instead of its rule's BLOCK")
         outcome = Outcome.HUMAN_REVIEW
     if translated and was_block:
         # A rule's BLOCK on an input read through a site's translation (LP-23i): a wrong
         # translation must reach a person, and a block is final at once and seen by nobody.
-        observed(manifest, "translated_block")
+        observed(manifest, "translated_block", lowers=True)
         reasons.append(
             f"site code translated ({', '.join(translated)}): a person decides instead of its "
             "rule's BLOCK"
@@ -237,18 +237,18 @@ def apply_policy(
         outcome = Outcome.HUMAN_REVIEW
     if limits and was_block:
         # A rule's BLOCK on a list the EHR could not give whole: a person decides, as above.
-        observed(manifest, "limited_block")
+        observed(manifest, "limited_block", lowers=True)
         reasons.extend(f"{limit}: a person decides instead of its rule's BLOCK" for limit in limits)
         outcome = Outcome.HUMAN_REVIEW
     if canned is not None and was_block:
         # A rule's BLOCK on canned answers: a block is final at once and seen by nobody, and
         # canned answers never decide alone on a server with sign-in.
-        observed(manifest, "canned_block")
+        observed(manifest, "canned_block", lowers=True)
         reasons.append(f"{canned}: a person decides instead of its rule's BLOCK")
         outcome = Outcome.HUMAN_REVIEW
     if outcome is Outcome.AUTO and recommendation is None:
         outcome = Outcome.ABSTAIN
-        observed(manifest, "recommendation")
+        observed(manifest, "recommendation", lowers=True)
         reasons.append("automation requires a recommendation")
     if outcome is Outcome.AUTO:
         outcome = _cap(
@@ -277,10 +277,10 @@ def apply_policy(
         reasons.append(canned_reason(canned))  # likewise, last as its step is (6)
     if outcome is Outcome.ABSTAIN:
         recommendation = None
-    observed_caps(manifest, "provider_cap", caps)
+    observed_caps(manifest, "provider_cap", caps, lowers=outcome is Outcome.AUTO)
     if outcome is not Outcome.BLOCK:
-        observed_caps(manifest, "action_cap", actions)
-    observed_caps(manifest, "workflow", workflow_run)
+        observed_caps(manifest, "action_cap", actions, lowers=outcome is Outcome.AUTO)
+    observed_caps(manifest, "workflow", workflow_run, lowers=outcome is Outcome.AUTO)
     decided = PolicyResult(outcome, recommendation, priority, tuple(reasons), rule_name)
     # Steps 7, 8 and 9, after every other cap and in this order: each only adds reasons, and
     # turns AUTO into HUMAN_REVIEW and no other outcome into anything.
@@ -637,7 +637,7 @@ def _cap(
     """AUTO, or HUMAN_REVIEW with why. The site code, not-offered and canned caps and a hold
     keep the reason the other caps would give too."""
     outcome = _caps(manifest, recommendation, failures, governance, variants, reasons)
-    observed_inputs(manifest, site_code, not_offered, canned)
+    observed_inputs(manifest, site_code, not_offered, canned, lowers=outcome is Outcome.AUTO)
     if site_code:
         reasons.append(f"site code translated ({', '.join(site_code)}): a person decides")
         outcome = Outcome.HUMAN_REVIEW
@@ -648,7 +648,7 @@ def _cap(
         reasons.append(canned_reason(canned))
         outcome = Outcome.HUMAN_REVIEW
     if hold is not None:
-        observed(manifest, "hold")
+        observed(manifest, "hold", lowers=outcome is Outcome.AUTO)
         reasons.append(f"automation is on hold: {hold}")
         return Outcome.HUMAN_REVIEW
     return outcome
@@ -664,11 +664,11 @@ def _caps(
 ) -> Outcome:
     label_policy = manifest.policy.labels.get(recommendation or "")
     if label_policy is not None and not label_policy.allow_auto:
-        observed(manifest, "label", recommendation)
+        observed(manifest, "label", recommendation, lowers=True)
         reasons.append(f"policy never automates {recommendation!r}")
         return Outcome.HUMAN_REVIEW
     if failures:
-        observed(manifest, "provider")
+        observed(manifest, "provider", lowers=True)
         reasons.append(
             f"provider failure ({', '.join(sorted(set(failures.values())))}); "
             "safety checks may be incomplete"
@@ -677,7 +677,7 @@ def _caps(
     for slot, allowed in manifest.policy.automation_requires.items():
         running = variants.get(slot)
         if running not in allowed:
-            observed(manifest, "variant", slot)
+            observed(manifest, "variant", slot, lowers=True)
             reasons.append(
                 f"automation requires {slot} = {' or '.join(allowed)} (running: {running})"
             )
@@ -692,6 +692,6 @@ def _caps(
             f"({governance.approved_by}, {governance.reference})"
         )
         return Outcome.AUTO
-    observed(manifest, "risk")
+    observed(manifest, "risk", lowers=True)
     reasons.append(f"risk level {int(level)} requires human review")
     return Outcome.HUMAN_REVIEW

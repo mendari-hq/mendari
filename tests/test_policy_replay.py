@@ -100,7 +100,7 @@ def member() -> dict[str, Any]:
             "fallback": False,
             "held_from": None,
             "review": "pending",
-            "reasons": [{"code": "rule", "at": 0}, {"code": "label", "at": 0}],
+            "reasons": [{"code": "rule", "at": 0}, {"code": "label", "at": 0, "changed": True}],
             "outputs": [{"output": 0, "state": "held"}],
             "actions": [
                 {

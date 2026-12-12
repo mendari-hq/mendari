@@ -12,7 +12,7 @@
         "mendari.core.policy._cap",
         "mendari.core.policy.apply_policy"
       ],
-      "hash": "eb62aae59457"
+      "hash": "5889cfab2d7e"
     },
     {
       "function": "mendari.core.policy._figures",
@@ -22,7 +22,7 @@
       "rests_on": [
         "mendari.core.policy.apply_policy"
       ],
-      "hash": "832523be15d8"
+      "hash": "6717de75882b"
     },
     {
       "function": "mendari.core.policy._figures",
@@ -32,7 +32,7 @@
       "rests_on": [
         "mendari.core.policy.apply_policy"
       ],
-      "hash": "832523be15d8"
+      "hash": "6717de75882b"
     },
     {
       "function": "mendari.core.policy.action_stops",
