@@ -63,6 +63,26 @@ def _draft(source: str) -> Schema:
 
 
 def _answer(kind: str) -> Schema:
+    if kind in ("store_dataset.created", "store_dataset.improvement"):
+        build = kind == "store_dataset.improvement"
+        schema = _object(
+            id=_TEXT,
+            name=_TEXT,
+            state={"const": "ready"},
+            created_at=_TEXT,
+            kind={"const": "improvement" if build else "upload"},
+            agent_id=_TEXT,
+            digest=_TEXT,
+            sha256=_TEXT,
+            cases=_COUNT,
+            sealed={"type": "boolean"},
+            report={"type": "object"},
+            created_by=_TEXT,
+        )
+        if build:
+            schema["properties"]["skipped"] = _COUNT
+            schema["required"].append("skipped")
+        return schema
     if kind == "store_job.created":
         job = _object(
             id=_TEXT,
@@ -122,7 +142,7 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
     operation["description"] += (
         f"\n\n**Needs** a signed-in person with the `{permission}` permission in this organization."
     )
-    if route.result_kind == "store_dataset.proposal":
+    if route.result_kind in ("store_dataset.proposal", "store_dataset.improvement"):
         operation["description"] += " Reading the result also requires `read_input`."
     if route.result_kind == "store_job.created":
         operation["description"] += (

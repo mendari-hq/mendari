@@ -988,6 +988,15 @@ def add_store_routes(
             raise EvaluationUnrecorded("statement", calls_unkept=unkept, work="tests")
         return results
 
+    def improvement_target(org: str, raw: bytes) -> str:
+        try:
+            body = ImprovementRequest.model_validate(json.loads(raw))
+            return store.improvement_selection(org, body.version, body.limit)[1]
+        except (ValueError, RecursionError, StoreError):
+            return _sha(["review-selection/1", "unavailable"])
+
+    app.state.improvement_target = improvement_target
+
     @app.post(
         "/api/store/agents/{namespace}/{name}/improvement",
         status_code=201,
@@ -1016,8 +1025,14 @@ def add_store_routes(
         if row["agent_id"] != agent_id:
             raise HTTPException(422, "that version is not one of this agent's")
         try:
-            sources = store.improvement_agent_ids(org, body.version)
             store.refuse_over_dataset_quota(org)
+            claim = idempotency.claimed(store_admin.IMPROVEMENT)
+            if claim is None:
+                sources = store.improvement_agent_ids(org, body.version)
+            else:
+                sources, stamp = store.improvement_selection(org, body.version, body.limit)
+                if len(claim.ids) != 3 or claim.ids[1] != stamp:
+                    raise StoreError("the selection changed since this request began", 409)
             records, skipped = corrections_dataset(
                 store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
             )
@@ -1028,7 +1043,7 @@ def add_store_routes(
         try:
             made = store.add_dataset(
                 org, jsonl(records), by=by, name="improvement", digest=body.version,
-                kind="improvement",
+                kind="improvement", selection_limit=body.limit, skipped=skipped,
             )  # fmt: skip
         except StoreError as error:
             raise _refused(error) from None
@@ -1099,6 +1114,8 @@ def add_store_routes(
         person(request)
         if key.result_kind == store_admin.PROPOSAL:
             case_reader(request, "deciding a proposed test")
+        if key.result_kind == store_admin.IMPROVEMENT:
+            case_reader(request, "building an improvement dataset")
         if key.result_kind == store_admin.JOB and key.ids[3:4] == ("reviewed",):
             case_reader(request, "a job on the improvement dataset")
         answer = store.replay_admin(key)

@@ -251,7 +251,13 @@ ROUTES: dict[tuple[str, str], Route] = {
         "keyed", "the original evaluation report, comparison and figures", "evaluation"
     ),
     # The agent store.
-    ("POST", "/api/store/agents/{namespace}/{name}/improvement"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/agents/{namespace}/{name}/improvement"): Route(
+        "keyed",
+        "the original improvement dataset metadata and skipped count",
+        store_admin.IMPROVEMENT,
+        201,
+        store_admin=True,
+    ),
     ("POST", "/api/store/copies"): _admission("copy"),
     ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs"): Route(
@@ -629,6 +635,11 @@ class Idempotency:
                 )
                 return
         principal = principal_of(request)
+        if route.result_kind == store_admin.IMPROVEMENT and not principal.may("read_input"):
+            await JSONResponse(
+                identified({"detail": "building an improvement dataset requires input access"}), 403
+            )(scope, receive, send)
+            return
         # A browser's session cookie can change in another window while a reply
         # is in flight. A resend must not become a fresh write for another user.
         if (
@@ -700,6 +711,10 @@ class Idempotency:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
             if route.result_kind == store_admin.JOB:
                 keyed.work_target = partial(request.app.state.store_job_target, key_scope.org, body)
+            elif route.result_kind == store_admin.IMPROVEMENT:
+                keyed.work_target = partial(
+                    request.app.state.improvement_target, key_scope.org, body
+                )
         elif route.result_kind == "card_feedback":
             keyed.request_replay = partial(
                 request.app.state.card_feedback_replay, params["service_id"], body

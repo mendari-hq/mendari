@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -31,6 +31,8 @@ BEGUN = "store_upload.begun"
 PART = "store_upload.part"
 PROPOSAL = "store_dataset.proposal"
 JOB = "store_job.created"
+IMPROVEMENT = "store_dataset.improvement"
+DATASET = "store_dataset.created"
 _CHOICES = {
     "store_dataset.proposal_accepted": "accepted",
     "store_dataset.proposal_dismissed": "dismissed",
@@ -235,6 +237,74 @@ def _job(store: AuditStore, key: KeyRow) -> Replay | None:
             return None
     except (ValueError, TypeError, RecursionError):
         return None
+    return Replay(answer)
+
+
+def commit_dataset(
+    db: Session,
+    claim: Claim | None,
+    event: Mapping[str, Any],
+    changes: Sequence[Write],
+    answer: dict[str, Any],
+    *,
+    skipped: int | None,
+) -> None:
+    """The sealed data, usage, creation event and caller receipt have one outcome."""
+    if claim is None:
+        db.commit_with(changes, "")
+        return
+    before, expected = event["prev_hash"], event["hash"]
+    proof = _binding(claim, expected, before, {"metadata": answer, "skipped": skipped})
+    refs = (answer["id"], before, expected, str(skipped) if skipped is not None else "-", proof)
+    commit_reserved(claim, db, changes, result_ids=refs)
+
+
+def dataset_receipt(
+    store: AuditStore,
+    key: KeyRow,
+    metadata: Callable[[str, str], dict[str, Any]],
+) -> Replay | None:
+    """Recover creation without opening any dataset or reading a single case."""
+    if tenancy.current() != key.org or len(key.ids) != 5 or not _UUID.fullmatch(key.ids[0]):
+        return None
+    ident, before, expected, number, proof = key.ids
+    reviewed = key.result_kind == IMPROVEMENT
+    if not all(_HASH.fullmatch(v) for v in (before, expected, proof)):
+        return None
+    if reviewed:
+        if not re.fullmatch(r"0|[1-9][0-9]{0,4}", number):
+            return None
+        skipped = int(number)
+    elif number == "-" and key.result_kind == DATASET:
+        skipped = None
+    else:
+        return None
+    event = store.replay_event(
+        (f"store_dataset:{ident}", before, expected), DATASET, key.org, administrative=True
+    )
+    if not event:
+        return None
+    try:
+        answer = metadata(key.org, ident)
+        if (
+            answer["kind"] != ("improvement" if reviewed else "upload")
+            or answer["created_by"] != key.principal
+            or event["payload"]
+            != {
+                "org": key.org,
+                "by": key.principal,
+                "dataset": ident,
+                "sha256": answer["sha256"],
+                "cases": answer["cases"],
+                "kind": answer["kind"],
+            }
+            or proof != _binding(key, expected, before, {"metadata": answer, "skipped": skipped})
+        ):
+            return None
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if skipped is not None:
+        answer["skipped"] = skipped
     return Replay(answer)
 
 

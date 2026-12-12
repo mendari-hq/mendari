@@ -73,7 +73,6 @@ from mendari.core.db import (
     Update,
     Write,
     _dataset_bytes,
-    read_back,
     repeatable,
 )
 from mendari.core.idempotency import KeyRow, Replay
@@ -834,6 +833,11 @@ class AgentStore:
 
     def replay_admin(self, key: KeyRow) -> Replay | None:
         """The original answer to one of the store's administrative writes."""
+        if key.result_kind in (store_admin.IMPROVEMENT, store_admin.DATASET):
+            try:
+                return store_admin.dataset_receipt(self.store, key, self.dataset)
+            except StoreError:
+                return None
         return store_admin.replay(self.store, key)
 
     def replay_version(self, key: KeyRow, source: str) -> dict[str, Any] | None:
@@ -1348,6 +1352,8 @@ class AgentStore:
         name: str,
         digest: str,
         kind: str = "upload",
+        selection_limit: int | None = None,
+        skipped: int | None = None,
     ) -> dict[str, Any]:
         """One of `org`'s datasets (JSON Lines), checked exactly as a version is: the PHI
         detector (`PhiRejected`) and the dataset checks against version `digest` (kept and
@@ -1406,7 +1412,12 @@ class AgentStore:
         report = dataset_checks.check(agent, data, training={})
         if not report.passed:
             raise StoreError("the dataset does not fit the agent: schema or label problems", 422)
-        dataset_id, now = str(uuid.uuid4()), _now()
+        claim = idempotency.claimed(
+            store_admin.IMPROVEMENT if kind == "improvement" else store_admin.DATASET
+        )
+        if claim is not None and (claim.scope.org != org or claim.scope.principal != by):
+            raise StoreError("the original dataset owner changed", 409)
+        dataset_id, now = claim.ids[0] if claim is not None else str(uuid.uuid4()), _now()
         state = "ready"
         text = raw.decode("utf-8")
         kept = (
@@ -1425,6 +1436,12 @@ class AgentStore:
             if size > _dataset_bytes():
                 raise StoreError("the improvement dataset is too large", 413)
             with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+                if claim is not None:
+                    if selection_limit is None or skipped is None or len(claim.ids) != 3:
+                        raise StoreError("missing improvement selection", 409)
+                    _, selection = _improvement.selection(db, org, digest, selection_limit)
+                    if selection != claim.ids[1]:
+                        raise StoreError("the selected reviews changed before publication", 409)
                 head = _improvement.sources(
                     db,
                     self.store.phi,
@@ -1447,7 +1464,9 @@ class AgentStore:
             payload = {"dataset": dataset_id, "sha256": data.sha256, "kind": kind,
                        "cases": len(data.records), "by": by}  # fmt: skip
             chained = self.store._bound(payload, org)
-            self.store._append(db, f"store_dataset:{dataset_id}", "store_dataset.created", chained)
+            (event,) = self.store._append_many(
+                db, "store_dataset.created", [(f"store_dataset:{dataset_id}", chained)]
+            )
             columns = (
                 "id",
                 "org",
@@ -1468,7 +1487,11 @@ class AgentStore:
             values = (dataset_id, org, name, agent.id, digest, data.sha256, len(data.records),
                       kept, int(self.store.phi.mode == "encrypt"), _canonical(report.data), by,
                       now, state, kind, size)  # fmt: skip
-            db.commit_with(
+            answer = _dataset_shown(dict(zip(columns, values, strict=True)))
+            store_admin.commit_dataset(
+                db,
+                claim,
+                event,
                 [
                     Insert("store_datasets", columns, (values,)),
                     Insert(
@@ -1480,9 +1503,10 @@ class AgentStore:
                         "bytes = store_usage.bytes + excluded.bytes",
                     ),
                 ],
-                "",
+                answer,
+                skipped=skipped,
             )
-        return read_back(lambda: self.dataset(org, dataset_id))
+        return answer
 
     def _dataset_row(self, org: str, dataset_id: str) -> Any:
         org = _dataset_org(org)
@@ -1510,6 +1534,11 @@ class AgentStore:
                 (org,),
             )
         return [_dataset_shown(row) for row in rows]
+
+    def improvement_selection(self, org: str, digest: str, limit: int) -> tuple[list[str], str]:
+        org = _dataset_org(org)
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            return _improvement.selection(db, org, digest, limit)
 
     def improvement_agent_ids(self, org: str, digest: str) -> list[str]:
         """The agent and any copied-from agent whose reviewed decisions may supply cases."""

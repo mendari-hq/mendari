@@ -291,6 +291,36 @@ _SOURCE = ", ".join(_SOURCE_TEXT) + (
 _JOIN = "FROM decisions d LEFT JOIN decision_inputs i ON i.decision_id = d.id WHERE d.org = ?"
 
 
+def selection(db: Session, org: str, digest: str, limit: int) -> tuple[list[str], str]:
+    """Commit to the ordered candidates of labelled() without opening a single input.
+
+    Include skipped and outcome-only rows because they can change where labelled()
+    cuts off. Input-read events do not change the selection. Source authentication
+    and the final head check are still required before publishing the dataset.
+    """
+    _require(1 <= limit <= MAX_CASES)
+    agents = agent_ids(db, org, digest)
+    stamp = hashlib.sha256(
+        audit._canonical(["review-selection/1", org, digest, limit, agents]).encode()
+    )
+    columns = ("id", "final_label", "human_override", "reviewer", "resolved_at", "agent_digest")
+    sizes = _bytes(db, *("d." + c for c in columns if c != "human_override"))
+    selected = ", ".join(f"CASE WHEN {sizes} <= 4096 THEN d.{c} END AS {c}" for c in columns)
+    for agent in agents:
+        rows = db.all(
+            f"SELECT {selected}, CASE WHEN i.decision_id IS NULL THEN 0 ELSE 1 END AS available "
+            "FROM decisions d LEFT JOIN decision_inputs i ON i.decision_id = d.id "
+            "WHERE d.org = ? AND d.agent_id = ? AND (d.final_label IS NOT NULL "
+            "OR d.observed_label IS NOT NULL) ORDER BY d.created_at DESC, d.id LIMIT ?",
+            (org, agent, limit),
+        )
+        stamp.update(audit._canonical([agent, len(rows)]).encode())
+        for row in rows:
+            _require(isinstance(row["id"], str) and bool(row["id"]))
+            stamp.update(audit._canonical([*(row[c] for c in columns), row["available"]]).encode())
+    return agents, stamp.hexdigest()
+
+
 def _parts(db: Session, org: str, ids: list[str]) -> Iterator[list[str]]:
     """Bound large columns before loading them. The sizes and the bodies read from the
     very same snapshot, with the owner's predicate on both statements."""

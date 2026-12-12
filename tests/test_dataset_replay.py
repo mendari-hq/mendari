@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from mendari.client import Client
-from mendari.core import failpoints
+from mendari.core import failpoints, store_admin
 from mendari.core.agent_store import AgentStore
 from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
@@ -130,25 +130,39 @@ def test_the_python_client_recovers_the_original_dataset_after_a_lost_response(
     assert build(sample).status_code == 410
 
 
-def test_a_late_commit_error_does_not_repeat_a_dataset_or_input_reads(sample: Sample) -> None:
+def test_a_late_commit_error_does_not_repeat_a_dataset_or_input_reads(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
     waiting: list[str] = []
-
-    def opened(name: str, info: Mapping[str, Any]) -> None:
-        if info["lock"] and claimed("store_dataset.improvement"):
-            waiting.append(name)
+    commit = store_admin.commit_dataset
 
     def late(name: str, info: Mapping[str, Any]) -> None:
-        if waiting and name not in waiting:
-            with sample.world.db._db.snapshot() as db:
-                if db.one("SELECT id FROM store_datasets WHERE id<>?", (sample.dataset,)):
-                    waiting.append(name)
-                    raise StoreBusy("statement")
+        assert claimed("store_dataset.improvement") is not None
+        waiting.append(name)
+        raise StoreBusy("statement")
+
+    def interrupted(*args: Any, **kw: Any) -> None:
+        # Input reads have their own commits. Cut only the final guarded
+        # save, without doing a second database read inside the failpoint.
+        with failpoints.install({"db.commit.after": late}):
+            commit(*args, **kw)
 
     initial = counts(sample.world)
-    with failpoints.install({"db.session.open": opened, "db.commit.after": late}):
-        reply = build(sample)
-    assert "db.commit.after" in waiting
+    monkeypatch.setattr(store_admin, "commit_dataset", interrupted)
+    reply = build(sample)
+    assert waiting == ["db.commit.after"], (waiting, reply.status_code)
     assert reply.status_code == 201 and reply.headers[REPLAY] == "true"
     assert build(sample).json() == reply.json()
     after = counts(sample.world)
     assert tuple(new - old for new, old in zip(after, initial, strict=True)) == (1, 1, 3)
+
+
+def test_creation_receipt_keeps_the_skipped_count_when_a_source_has_no_input(
+    sample: Sample,
+) -> None:
+    sample.erase()
+    made = build(sample)
+    assert made.status_code == 201 and made.json()["skipped"] == 1 and made.json()["cases"] == 2
+    before = counts(sample.world)
+    again = build(sample)
+    assert again.json() == {**made.json(), "replay": COMPLETE} and counts(sample.world) == before

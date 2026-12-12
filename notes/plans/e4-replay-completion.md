@@ -1271,6 +1271,17 @@ returning a terminal response.
 
 ### Job creation and proposed test decisions, 2026-12-12
 
+The review dataset reservation records the version and an opaque digest
+of the ordered candidate selection. The selector follows the same order,
+limit and eligible agent lineage as `labelled`, including skipped rows,
+and observes whether a protected input exists without opening it. An
+ordinary input read adds an event without changing this digest. Recheck
+the selection before opening inputs and in the snapshot used for source
+validation. The locked opening then compares that snapshot's head.
+A completed retry checks the indexed creation event, caller binding and
+metadata without opening the sealed body. It keeps the original skip
+count even after new reviews or erasure.
+
 Job creation reserves the id with the reference to the selected build,
 dataset and variants. The guarded write commits the quota, queued job and
 creation event. The original answer comes from the same immutable fields

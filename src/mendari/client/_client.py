@@ -52,6 +52,7 @@ from mendari.retrying import (
 )
 
 _STORE_CALLS = {
+    "build_improvement": ("POST", "/api/store/agents/{namespace}/{name}/improvement"),
     "create_job": ("POST", "/api/store/jobs"),
     "decide_proposed_test": (
         "POST",
@@ -872,6 +873,19 @@ class Client(RegistryClient):
         """Replace text files in order and recover the child of this exact parent."""
         edits = {"files": [dict(file) for file in files]}
         return self._store_write("edit_version", key, edits, digest=digest)
+
+    def build_improvement(
+        self, agent_id: str, version: str, *, limit: int = 1000, key: str | None = None
+    ) -> Answer:
+        """Build from a fixed review selection. A retry recovers only the original metadata."""
+        namespace, name = self._agent(agent_id).split("/")
+        return self._store_write(
+            "build_improvement",
+            key,
+            {"version": version, "limit": limit},
+            namespace=namespace,
+            name=name,
+        )
 
     def create_job(
         self,

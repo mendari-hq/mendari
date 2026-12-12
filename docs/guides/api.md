@@ -772,6 +772,21 @@ earlier part leaves later replacements alone. A receipt can outlive the
 temporary upload. Replaying it never recreates an upload or restores bytes.
 Check the original completion result before starting a new upload.
 
+### Retrying an improvement dataset
+
+Use `client.build_improvement(agent_id, version, limit=1000, key=build_key)`
+or supply `Idempotency-Key` on
+`POST /api/store/agents/{namespace}/{name}/improvement`. The request pins
+the selected version, its source agents and the ordered candidates. A change
+in those candidates during recovery gives `409`. Review the current selection
+and use a fresh key for an intentional new build.
+
+A completed retry returns the original dataset id, check summary and
+skipped count. It cannot supply case contents or make an erased source
+available for evaluation again. A new read before an interrupted build
+finishes is audited again. Looking up a committed receipt reads no cases.
+Both creation and replay require a signed-in author with input access.
+
 ### Retrying a job or proposed test decision
 
 Give each new job its own key. For example,

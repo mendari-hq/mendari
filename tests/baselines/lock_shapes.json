@@ -3,7 +3,7 @@
   "about": "For each site of lock_ratchet.json, the most statements of each shape (verb and tables, tests/support/round_trips.py) one of its sessions ran under the chain's lock, over the whole suite (tests/lock_ratchet.py). Written with lock_ratchet.json; kept, not held: a shape new or more is said.",
   "sites": {
     "mendari.core.agent_store:AgentStore._insert": {"WRITE idempotency_keys,store_versions,store_usage,audit_events": 1, "WRITE store_versions,store_usage,audit_events": 1},
-    "mendari.core.agent_store:AgentStore.add_dataset": {"WRITE store_datasets,store_usage,audit_events": 1},
+    "mendari.core.agent_store:AgentStore.add_dataset": {"WRITE idempotency_keys,store_datasets,store_usage,audit_events": 1, "WRITE store_datasets,store_usage,audit_events": 1},
     "mendari.core.agent_store:AgentStore.add_key": {"WRITE idempotency_keys,store_keys,audit_events": 1, "WRITE store_keys,audit_events": 1},
     "mendari.core.agent_store:AgentStore.decide_proposal": {"WRITE idempotency_keys,store_proposals,audit_events": 1, "WRITE store_proposals,audit_events": 1},
     "mendari.core.agent_store:AgentStore.promote": {"WRITE idempotency_keys,store_promotions,store_versions,audit_events": 1, "WRITE store_promotions,store_versions,audit_events": 1},
