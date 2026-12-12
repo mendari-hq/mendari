@@ -72,6 +72,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "card": (["no/such-agent"], {}),
     "schema": (["no/such-agent"], {}),
     "serve": (["--db", "{not_db}"], {}),
+    "audit replay": (["--record", "{missing}"], {}),
     "audit verify": (["--db", "{missing_db}"], {}),
     "audit checkpoint": (["--db", "{not_db}"], {}),
     "audit export": (["--db", "{missing_db}"], {}),

@@ -135,7 +135,7 @@ def test_ten_thousand_synthetic_traversals_agree_bit_for_bit_with_this_runtime()
             values[1] = -0.0
         scale = math.fsum(values)
         normalized = [v / scale for v in values]
-        assert math64.total(normalized, profile).hex() == sum(normalized).hex()
+        assert math64.total(normalized, profile).hex() == float(sum(normalized)).hex()
 
 
 @pytest.mark.parametrize(

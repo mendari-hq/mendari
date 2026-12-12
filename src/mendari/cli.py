@@ -1453,6 +1453,40 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit_replay(args: argparse.Namespace) -> int:
+    """Re-evaluate local policy facts without opening the database or invoking providers."""
+    from collections import Counter
+
+    from mendari.core import replay, replay_wire
+
+    name = args.record if args.record is not None else args.records
+    with contextlib.ExitStack() as opened:
+        stream = sys.stdin.buffer if name == "-" else opened.enter_context(Path(name).open("rb"))
+        if args.record is not None:
+            # Keep one delimiter outside the record's size limit.
+            raw = stream.read(replay_wire.MAX_RECORD + 2)
+            checked = replay.document(raw.removesuffix(b"\n"), candidate=args.candidate)
+            print(json.dumps(checked.public()))
+            return checked.exit_code
+        status = n = 0
+        counts: Counter[str] = Counter()
+        cap = replay_wire.MAX_BYTES + 2
+        while line := stream.readline(cap):
+            n += 1
+            if len(line) == cap:
+                # Discard the rest of only this row. A malformed row cannot hide the next.
+                while line and not line.endswith(b"\n"):
+                    line = stream.readline(cap)
+                checked = replay.Report("invalid")
+            else:
+                checked = replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
+            print(json.dumps({"row": n, **checked.public()}))
+            counts[checked.status] += 1
+            status = max(status, checked.exit_code)
+        print(json.dumps({"rows": n, "counts": dict(counts)}))
+        return status if n else 2
+
+
 def cmd_audit_verify(args: argparse.Namespace) -> int:
     from mendari.core.phi import phi_policy
 
@@ -4845,6 +4879,16 @@ def build_parser() -> argparse.ArgumentParser:
     audit = sub.add_parser("audit", help="audit trail tools").add_subparsers(
         dest="audit_command", required=True
     )
+    replay = audit.add_parser(
+        "replay", help="check offline policy facts without running a provider"
+    )
+    choice = replay.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--record", help="canonical stored record or replay member, or - for stdin")
+    choice.add_argument("--records", help="one replay member per line, or - for stdin")
+    replay.add_argument(
+        "--candidate", action="store_true", help="also compare the installed policy and runtime"
+    )
+    replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     checked = verify.add_mutually_exclusive_group()

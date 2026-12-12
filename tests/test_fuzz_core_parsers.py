@@ -35,7 +35,9 @@ from mendari.core import (
     origin,
     patterns,
     phi,
+    replay,
     replay_arithmetic,
+    replay_wire,
     session_seal,
     telemetry,
     templates,
@@ -656,3 +658,17 @@ def test_each_parser_on_the_inventory_is_called_by_a_target_of_its_file() -> Non
 def test_binary64_replay_operands(value: str) -> None:
     number = replay_arithmetic.real(value)
     assert replay_arithmetic.bits(number) == value
+
+
+@fuzz(json_bytes, examples=JSON_BYTES_FORMS)
+def test_detached_replay_documents(value: bytes) -> None:
+    report = replay.verify(value, candidate=True)
+    assert report.exit_code == 2
+    assert report.status in ("invalid", "unsupported", "legacy", "unavailable")
+    assert not report.authenticated
+
+
+@fuzz(json_bytes, ValueError, examples=JSON_BYTES_FORMS)
+def test_replay_wire(value: bytes) -> None:
+    member = replay_wire.read(value)
+    assert member.format == replay_wire.FORMAT

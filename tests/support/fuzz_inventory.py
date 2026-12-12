@@ -42,6 +42,8 @@ FUZZED: dict[str, str] = {
     # An `Idempotency-Key` header, and a keyed request's body as its fingerprint reads it.
     "core/idempotency.py": CORE,
     "core/replay_arithmetic.py": CORE,
+    "core/replay.py": CORE,
+    "core/replay_wire.py": CORE,
     "core/telemetry.py": CORE,  # a request's `traceparent` header, and its method
     # A release token a runner sends back, and the key set and introductions it is checked by.
     "release_format.py": CORE,
@@ -119,6 +121,7 @@ THROUGH: dict[str, str] = {
 # What it reads of untrusted input was checked by a fuzzed parser first, named beside it: it is
 # handed that parser's result, never the raw input.
 AFTER: dict[str, str] = {
+    "core/policy_view.py": "core/replay_wire.py",
     "core/card.py": "core/agent.py",  # an agent's files, through the agent's own readers
     "providers/judge.py": "providers/llm.py",  # a model judge's answer is a model's
     "server/guard.py": "server/auth.py",  # a caller's credentials and scopes
