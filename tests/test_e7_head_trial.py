@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
+from typing import Any
 
 import psycopg
 import pytest
@@ -52,9 +53,10 @@ def clients(db_target: str) -> Iterator[Clients]:
 def check(db: trial.Writer, store: str, history: History) -> list[int]:
     """Rebuild every link from the intended inputs, using only assigned ids and times."""
     events = db.execute(
-        f"SELECT seq, subject, kind, body, stamp, prev_hash, digest, writer, ticket "
+        "SELECT seq, subject, kind, body, stamp, prev_hash, digest, writer, ticket "
         f"FROM e7_{store} ORDER BY seq"
     ).fetchall()
+    assert len(events) == sum(len(batch) for _, batch in history)
     seqs: list[int] = []
     prev, last = "0" * 64, None
     for key, batch in history:
@@ -82,7 +84,6 @@ def check(db: trial.Writer, store: str, history: History) -> list[int]:
             )
             seqs.append(seq)
             prev, last = digest, stamp
-    assert len(events) == len(seqs)
     head = db.execute(
         "SELECT seq, digest, stamp, n FROM e7_heads WHERE store = ?", (store,)
     ).fetchone()
@@ -189,19 +190,23 @@ def test_invalid_batch_rolls_back_and_next_writer_continues(clients: Clients, st
     one, many = OTHER[store], BATCH[store]
     assert b.request(store, "one", one) == "accepted"
     original = check(observer, store, [("one", one)])
-    for index, field, value, why in [
+    # Some probes deliberately break the writer's type contract at the SQL boundary.
+    faults: list[tuple[int, str, Any, str]] = [
         (0, "prev_hash", "f" * 64, "trial link"),
         (1, "prev_hash", "e" * 64, "trial link"),
         (1, "stamp", "2000-01-01T00:00:00.000+00:00", "trial link"),
         (1, "stamp", "bad", "trial_time"),
         (1, "writer", MARK[store] - 1, "trial_writer"),
         (1, "writer", None, "trial_writer"),
-    ]:
+    ]
+    for index, field, value, why in faults:
         prev, _ = a.begin(store, "two")
         rows = trial.linked(store, many, prev, a.stamp)
         rows[index] = rows[index]._replace(**{field: value})
         with pytest.raises((sqlite3.IntegrityError, psycopg.IntegrityError), match=why):
             a.insert(store, "two", rows)
+        if not a.pg:  # ABORT reverses even the first row's trigger before explicit rollback.
+            assert check(a, store, [("one", one)]) == original
         a.execute("ROLLBACK")
         assert check(observer, store, [("one", one)]) == original
     prev, _ = a.begin(store, "two")
