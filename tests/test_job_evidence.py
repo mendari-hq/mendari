@@ -139,6 +139,7 @@ def test_bad_progress_stops_before_another_read_or_paid_call(
         "critical",
         "subgroup",
         "usage",
+        "probabilities",
         "case",
         "duplicate",
         "header",
@@ -180,6 +181,9 @@ def test_a_saved_prefix_must_be_a_ledger_of_the_actual_cases(
         case["a"]["unrecorded"] = BODIES[0]
     elif damage == "usage":
         case["u"][1] = True
+    elif damage == "probabilities":
+        entry = case["q"]["destination"]
+        entry[3] = [0.0] * len(entry[3])
     elif damage == "case":
         case["c"] = "0" * 32
     elif damage == "header":
@@ -328,3 +332,34 @@ def test_even_an_empty_or_complete_slice_requires_consistent_latency_evidence(
     assert jobs.advance(ORG_A, job, reader="reader")["state"] == "failed"
     assert not sent and not charged(sample) and not attempts(sample, start)
     assert not _reports(sample)
+
+
+def test_invalid_configuration_cannot_escape_the_refusal_response(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = sample.create().json()["id"]
+    _set(sample, job, "config", "{")
+    sent = meter(monkeypatch)
+    start = reads(sample)
+    reply = sample.run(job)
+    assert reply.status_code == 409
+    # The route reads the configuration to show the job before it can claim a slice.
+    assert _saved(sample, job)["state"] == "queued"
+    assert not sent and not charged(sample) and not attempts(sample, start)
+    assert not _reports(sample)
+
+
+def test_even_finite_individual_costs_must_make_a_representable_total(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = library(sample)
+    job = sample.create().json()["id"]
+    _wait_for_report(jobs, job, monkeypatch)
+    lines = json.loads(_saved(sample, job)["lines"])
+    for case in lines:
+        case["u"][0] = 1e308
+    _set(sample, job, "lines", audit._canonical(lines))
+    sent = meter(monkeypatch)
+    start = reads(sample)
+    assert jobs.advance(ORG_A, job, reader="reader")["state"] == "failed"
+    assert not sent and not attempts(sample, start) and not _reports(sample)
