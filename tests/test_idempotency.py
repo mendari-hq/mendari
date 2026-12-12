@@ -490,12 +490,27 @@ def test_a_released_or_lapsed_key_is_taken_over_and_decides_under_its_kept_id(
 def test_a_mutating_route_not_yet_keyed_refuses_a_key(
     served: tuple[TestClient, AuditStore],
 ) -> None:
-    client, _ = served
+    client, store = served
     refused = client.post(
-        f"/api/agents/{AGENT}/fhir/decide", json={}, headers={"Idempotency-Key": "synthetic-key-5"}
+        f"/api/agents/{AGENT}/evals", json={}, headers={"Idempotency-Key": "synthetic-key-5"}
     )
     assert refused.status_code == 400
-    assert refused.json()["resourceType"] == "OperationOutcome"
+    assert refused.json()["error"] == "KeyRefused"
+    assert not rows(store)
+
+
+def test_fhir_validation_still_refuses_the_same_input_with_or_without_a_key(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    path = f"/api/agents/{AGENT}/fhir/decide"
+    for data, status in (({}, 422), ({"resourceType": "Patient", "gender": 1}, 400)):
+        unkeyed = client.post(path, json=data)
+        keyed = client.post(path, json=data, headers={"Idempotency-Key": "synthetic-key-5"})
+        assert unkeyed.status_code == keyed.status_code == status
+        assert keyed.json()["resourceType"] == "OperationOutcome"
+        assert keyed.json() == unkeyed.json()
+        assert not rows(store) and decided(store) == 0
 
 
 def test_a_replay_is_not_charged_against_the_rate_limit(

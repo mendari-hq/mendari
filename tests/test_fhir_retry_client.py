@@ -205,3 +205,103 @@ def test_a_cut_resend_still_bounds_the_next_body(monkeypatch: pytest.MonkeyPatch
     with Client(URL, transport=httpx.MockTransport(serve)) as client, pytest.raises(AnswerTooLarge):
         client.decide_fhir(TRIAGE, load("triage.json"), key="bounded")
     assert sent == ["bounded", "bounded"]
+
+
+def test_the_client_exposes_fhir_omissions_as_data(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_replay_matrix import phi_env
+
+    phi_env(monkeypatch, "hash")
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as engine,
+        Client(URL, transport=Dropping(engine)) as client,
+    ):
+        first = client.fhir_decide(TRIAGE, load("triage.json"), key="not-kept")
+        replay = client.fhir_decide(TRIAGE, load("triage.json"), key="not-kept")
+        assert not first.replayed and replay.replayed
+        assert replay.unavailable == {"evidence": "not_kept"}
+        assert "replay" not in replay.body and "receipt" not in replay.body
+
+
+def test_a_retryable_success_is_read_within_the_total_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+    calls: list[str] = []
+    monkeypatch.setattr(retrying, "_pause", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+    monkeypatch.setattr(_client, "_monotonic", lambda: now[0])
+
+    def trickle() -> Iterator[bytes]:
+        for _ in range(10):
+            now[0] += 1
+            yield b"x"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request.headers["Idempotency-Key"])
+        return httpx.Response(200, content=trickle())
+
+    with (
+        Client(URL, transport=httpx.MockTransport(respond), deadline_s=5, timeout_s=3) as client,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        client.decide_fhir(TRIAGE, load("triage.json"), key="late")
+    # The final attempt gets just what remains of the five seconds.
+    assert calls == ["late", "late"] and now[0] < 6
+
+
+@pytest.mark.parametrize("lost_task", [False, True])
+def test_sandbox_keys_only_the_engine_and_reconciles_a_lost_task(
+    monkeypatch: pytest.MonkeyPatch, lost_task: bool
+) -> None:
+    from urllib.parse import parse_qs
+
+    from mendari.sandbox.fhir_workflow import _process_batch
+    from mendari.standards.fhir import DECISION_ID_SYSTEM
+    from tests.test_sandbox import DECIDE, StaleFhir
+    from tests.test_sandbox import FHIR as EHR
+
+    monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
+    ehr = StaleFhir()
+    keys = []
+    decision_id = "49158625-37d8-48bc-9895-c6d7ad217891"
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DECIDE:
+            keys.append(request.headers.get("idempotency-key"))
+            if len(keys) == 1:
+                raise httpx.ReadTimeout("lost after the engine committed")
+            decision = {
+                "id": decision_id,
+                "outcome": "AUTO",
+                "recommendation": "refill",
+                "priority": "routine",
+            }
+            task = {
+                "resourceType": "Task",
+                "identifier": [{"system": DECISION_ID_SYSTEM, "value": decision_id}],
+            }
+            return httpx.Response(
+                200,
+                headers={"Idempotent-Replayed": "true"},
+                json={"decision": decision, "task": task},
+            )
+        assert "idempotency-key" not in request.headers
+        response = ehr(request)
+        if request.url.path.endswith("/Task"):
+            criteria = parse_qs(request.headers["if-none-exist"])
+            assert criteria == {"identifier": [f"{DECISION_ID_SYSTEM}|{decision_id}"]}
+            if lost_task:
+                raise httpx.ReadTimeout("lost after the EHR accepted the Task")
+        return response
+
+    with httpx.Client(transport=retrying.Retrying(httpx.MockTransport(serve))) as permitted:
+        if lost_task:
+            with pytest.raises(httpx.ReadTimeout, match="the EHR"):
+                _process_batch(permitted, EHR, DECIDE)
+        else:
+            assert _process_batch(permitted, EHR, DECIDE) == 1
+        assert _process_batch(permitted, EHR, DECIDE) == 0
+    assert len(keys) == 2 and keys[0] and keys[0] == keys[1]
+    assert len(ehr.tasks) == 1 and ehr.communication["status"] == "completed"
