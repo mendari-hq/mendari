@@ -78,6 +78,7 @@ class LogRunner:
         integrator: Turns | None = None,
         stopping: Callable[[], bool] = lambda: False,
         exported: Callable[[], str | None] = lambda: None,
+        heartbeat_on_start: bool = False,
     ):
         self._store = store
         self._log = log
@@ -87,7 +88,8 @@ class LogRunner:
             store, log.key, log.next_key, origin=log.origin, exported=exported
         )
         self._stopping = stopping
-        self._signed_at = clock.monotonic()  # a heartbeat is an hour after this at the earliest
+        # Registry pull freshness must survive a restart of an otherwise idle server.
+        self._signed_at = clock.monotonic() - (HEARTBEAT_S if heartbeat_on_start else 0)
         self._lag_read_at: float | None = None
         self._alerting: set[str] = set()  # the kinds whose episode is under way
         self._told = 0  # the size of the newest head the signal was told of
@@ -234,19 +236,21 @@ def run_scheduled(
     integrator = integrator or Integrator(store, log.key, log.next_key, origin=log.origin)
     if budget_s is None:
         budget_s = LOG_RUN_S
-    started = clock.monotonic()
-    leaves, signed, more = 0, False, False
+    until = clock.monotonic() + budget_s
+    leaves, signed, more = 0, False, True
     alert: str | None = None
     why: str | None = None
-    while True:
+    while more and clock.monotonic() < until:
         turn = integrator.turn()
         leaves, signed, more = leaves + turn.leaves, signed or turn.signed, turn.more
         if turn.alert is not None:
             alert, why = turn.alert, turn.why
             break
-        if not more or clock.monotonic() - started >= budget_s:
-            break
     if not signed and not more and alert is None:
-        beat = integrator.turn(heartbeat=True)
-        signed, alert, why = beat.signed, beat.alert, beat.why
+        if clock.monotonic() >= until:
+            more = True
+        else:
+            beat = integrator.turn(heartbeat=True)
+            leaves += beat.leaves
+            signed, more, alert, why = beat.signed, beat.more, beat.alert, beat.why
     return {"leaves": leaves, "signed": signed, "more": more, "alert": alert}, why

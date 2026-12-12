@@ -12,7 +12,7 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
-# The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2, from PyPI (cached in
+# The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, from PyPI (cached in
 # var/older-releases), against this tree, as CI's older-releases job (ADR-0028): with
 # MENDARI_TEST_DATABASE_URL, on Postgres too.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
@@ -103,7 +103,7 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   (`package`, `packet`, `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
   keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
-  its migrations since (`core/db.py`: `mendari-engine/5`, `mendari-registry/3`, ADR-0028), and a
+  its migrations since (`core/db.py`: `mendari-engine/5`, `mendari-registry/4`, ADR-0028), and a
   database a pre-release made is refused, never read or migrated. Every other format the release
   writes is at `/1`.
 - **An older writer is refused by the database** (ADR-0028). Every chained insert names the

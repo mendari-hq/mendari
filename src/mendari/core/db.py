@@ -13,7 +13,7 @@ beside it), a REPEATABLE READ, READ ONLY transaction on Postgres.
 
 **The baseline** (`Baseline`). The first release's schema is each store's baseline: the
 transaction that makes a store's schema also marks it, a row `schema` naming `<store>/<version>`
-(`mendari-engine/5`, `mendari-registry/3` now). Every open, read-only included, reads the mark
+(`mendari-engine/5`, `mendari-registry/4` now). Every open, read-only included, reads the mark
 before anything else: a write open in the schema lock, a read-only one in one snapshot (it never
 waits for a writer), which holds a schema and its mark together since they commit together. A
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
@@ -25,8 +25,9 @@ its own anchor and mark.
 whoever opens it first. An older store is migrated only by an open told to (`migrate`: `mendari
 migrate`, the site's `migrate`, a server started with `MENDARI_MIGRATE=on`): in the schema lock,
 in one transaction, the store's migration (`Migration`, told the version it found), then its
-schema's new tables and indexes, then the fence and the mark at the current version. An open
-that was not told to runs no DDL at all and writes nothing: the backend refuses every write
+schema's new tables and indexes, the fence, any first rows and work under that fence
+(`AfterDDL`), then the mark at the current version. An open that was not told to runs no DDL
+at all and writes nothing: the backend refuses every write
 (`refusal`, `NotMigrated`) and reads what the older schema holds.
 
 **The fence** (ADR-0028). The anchor is each store's chain table, and every row a writer of
@@ -172,9 +173,19 @@ def stops_at() -> float | None:
     return _deadline().stops_at()
 
 
+@dataclass(frozen=True)
+class AfterDDL:
+    """A migration that needs the new tables and writer fence in place. Run `finish` once,
+    before marking the store, in the same locked transaction. Column additions can travel
+    ahead of the schema in its DDL script (one round trip on Postgres)."""
+
+    finish: Callable[[Session], None]
+    add_columns: tuple[str, ...] = ()
+
+
 # A store's migration: brings the schema of the version it found (the argument) up to the
 # current one's, in the schema lock, before the schema's new tables are made (`connect`).
-Migration = Callable[["Session", int], None]
+Migration = Callable[["Session", int], AfterDDL | None]
 # The rows a store's schema begins with: statements (each ended by its `;`) for the version an open
 # found (None: an empty database), run once its tables are there, with the fence, in the transaction
 # that makes or raises the mark (`connect`). One script on Postgres: no round trip of their own.
@@ -1502,17 +1513,29 @@ def _open_schema(
     transaction writing a row of it (a rate bucket's, a session's: a frozen instance holds one
     until the idle bound) and queued every later write of the table behind its own wait."""
     found = check_baseline(db, baseline, read)
+    after = None
     if found is not None and found < baseline.version:
         if not migrate:
             return found, NotMigrated(baseline.name, found, baseline.version)
         bound_waits()
-        migration(db, found)
+        after = migration(db, found)
     if found is not None:
         statements = _missing(db, statements, read)
-    if statements:
+    if after is not None:
+        run_ddl(
+            [
+                *(sql + ";" for sql in after.add_columns),
+                *statements,
+                *_fence_statements(kind, baseline),
+                *first_rows(found),
+            ]
+        )
+        after.finish(db)
+    elif statements:
         run_ddl(statements)
     if found is None or found < baseline.version:
-        run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
+        if after is None:
+            run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
         _mark(db, baseline, found)
     return found, None
 
@@ -2256,8 +2279,8 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
             4,
             None,
             "DDL, run only by a named step (ADR-0028) or a cold start of an empty database: the "
-            "migration's own statements (from /1, its ALTER TABLE), then the schema's script, "
-            "the fence's and the mark, one round trip each",
+            "schema and fence (including /1's ALTER TABLE), one read of the old chain and "
+            "its publication records, one insert of their public statements, and the mark",
         ),
         "mendari.core.audit._log:_Log.reopen_log": LockExemption(
             11,

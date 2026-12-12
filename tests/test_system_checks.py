@@ -435,7 +435,24 @@ CASES: list[Case] = [
         "attention",
         "The last run failed for: signing the log over the audit trail",
     ),
-    ("scheduled_jobs", {"log_job": True, "runs": {**healthy().runs, "log": run()}}, "ok", "ran"),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run(minutes=60)}},
+        "ok",
+        "log job ran",
+    ),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run(minutes=61)}},
+        "attention",
+        "log job has not run in the last hour",
+    ),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run("partial", "more", minutes=20)}},
+        "attention",
+        "log job has more work",
+    ),
     # Backups.
     ("backup", {}, "ok", "backed up and the backup file was read back"),
     ("backup", {"runs": {}}, "not_set", "No backup has been reported"),

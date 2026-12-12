@@ -84,12 +84,16 @@ mendari log verify --dir backups/log --entry entry.json
 
 `mendari log verify` reads the folder with `mendari.log_format` alone. The project's second
 verifier, written apart in TypeScript (`verifiers/log/`), checks the same folder:
-`node dist/src/cli.js verify-dir backups/log --entry entry.json`. Both hold the whole tree in
-memory while they check it, about linearly in its leaves: measured on folders of 300,001 and
-1,000,001 leaves, `mendari log verify` took 0.20 and 0.57 GB of memory (2 and 8 seconds), the second
-verifier 0.48 and 1.07 GB (8 and 25 seconds). Give the machine that checks a folder about 0.6 GB
-per million leaves for the first and 1.1 GB per million for the second: about 6 GB and 10 GB for
-a site of ten million events. A client of the API
+`node dist/src/cli.js verify-dir backups/log --entry entry.json`. Use a stable copy of the folder.
+The Python command streams entries and rereads heads and tiles to check that they have
+not changed. It keeps the unfinished tree path, stream positions and recalled versions.
+On one synthetic stream, peak memory was 57 MB for 300,001 leaves and 59 MB for
+1,000,001 leaves. Median times were 2.44 and 8.30 seconds on an Apple M2 Pro. Allow
+more memory for many distinct streams or recalls. The TypeScript verifier still loads
+the tree, using 0.48 and 1.07 GB in the earlier trial. Allow about 1.1 GB per million
+leaves for that verifier. See [the measurements](../decisions/ADR-0039-the-log.md).
+
+A client of the API
 (`mendari.client`, [Using the API](../guides/api.md)) given the folder's address checks that the
 heads it was served are the ones exported.
 

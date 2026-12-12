@@ -14,7 +14,7 @@ import sys
 import textwrap
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
+from typing import IO, TYPE_CHECKING, Any, NamedTuple, NoReturn
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from mendari import __version__
@@ -2491,8 +2491,8 @@ def cmd_log_export(args: argparse.Namespace) -> int:
     return 0
 
 
-class _ExportFolder(Mapping[str, bytes]):
-    """An export directory's files by their path in it, each read when it is asked for: a regular
+class _ExportFolder:
+    """An export directory's files by their path in it, each opened when asked for: a regular
     file, under the folder, and nothing else (whoever made the folder may be who is checked): no
     part of its path a link, which could lead out of the folder."""
 
@@ -2510,11 +2510,11 @@ class _ExportFolder(Mapping[str, bytes]):
                 return None
         return path if path.is_file() else None
 
-    def __getitem__(self, name: str) -> bytes:
+    def __call__(self, name: str) -> IO[bytes]:
         path = self._path(name)
         if path is None:
             raise KeyError(name)
-        return path.read_bytes()
+        return path.open("rb")
 
     def __iter__(self) -> Iterator[str]:
         for path in sorted(self._folder.rglob("*")):

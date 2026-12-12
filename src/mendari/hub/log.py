@@ -25,8 +25,9 @@ from fastapi.responses import JSONResponse
 
 from mendari import log_format as fmt
 from mendari import settings
+from mendari.core import clock
 from mendari.core.audit import LAG_COUNTED, LOG_ORIGIN, LOG_ROOT, lag_of
-from mendari.core.db import Session, db_now
+from mendari.core.db import Session, db_now, within
 from mendari.core.log import REGISTRY
 from mendari.core.log.heads import Trusted, verifier_key
 from mendari.core.log.integrator import ROOT_NOTE, Integrator
@@ -34,14 +35,13 @@ from mendari.core.log.receipts import (
     MOST_STREAM_PAGE,
     STREAM_PAGE,
     Signal,
-    checked_hash,
     tile_named,
     tiles_at,
 )
 from mendari.core.log.runner import LogRunner, run_scheduled
-from mendari.core.log.tiles import Tiles, entry_of, stored_tiles, stream_of, walked
+from mendari.core.log.tiles import Tiles, entry_of, recall_document, stored_tiles, stream_of, walked
 from mendari.errors import HubError, MendariError
-from mendari.hub import yank
+from mendari.hub import publications, yank
 
 if TYPE_CHECKING:
     from mendari.hub.registry import RegistryStore, Viewer
@@ -56,8 +56,6 @@ _LAST_SEQ = (
     "SELECT seq FROM hub_log_leaves WHERE leaf < ? AND seq IS NOT NULL ORDER BY leaf DESC LIMIT 1"
 )
 _PUBLIC = frozenset({fmt.AGENT_PUBLISHED, fmt.AGENT_YANKED})
-_PUBLISHED = frozenset({"agent", "version", "digest", "archive_sha256", "source_sha256"})
-_WITHDRAWN = frozenset({"agent", "version", "cause", "source_sha256"})
 _LABELS = frozenset(
     {
         "namespace.created",
@@ -138,26 +136,13 @@ def _public(row: Mapping[str, Any]) -> None:
     if kind not in _PUBLIC or not row["leaf"]:
         raise HubError(_NO_ENTRY, 404)
     payload = fmt.parsed(row["payload"].encode())
-    fields = _PUBLISHED if kind == fmt.AGENT_PUBLISHED else _WITHDRAWN
-    if (
-        not isinstance(payload, dict)
-        or payload.keys() != fields
-        or not all(isinstance(value, str) for value in payload.values())
-        or not fmt._VERSION.fullmatch(row["decision_id"])
-        or row["decision_id"] != f"{payload['agent']}@{payload['version']}"
-        or not checked_hash(payload["source_sha256"])
-    ):
-        raise fmt.LogRefused(fmt.ARTIFACT, row["leaf"])
-    if kind == fmt.AGENT_PUBLISHED:
-        digest = payload["digest"]
-        if not (
-            digest.startswith("sha256:")
-            and checked_hash(digest[7:])
-            and checked_hash(payload["archive_sha256"])
-        ):
-            raise fmt.LogRefused(fmt.ARTIFACT, row["leaf"])
-    elif payload["cause"] not in ("yank", "delete"):
-        raise fmt.LogRefused(fmt.RECALLS, row["leaf"])
+    if not isinstance(payload, dict):
+        raise fmt.LogRefused(fmt.MALFORMED, row["leaf"])
+    try:
+        publications.check_event(kind, row["decision_id"], payload, None)
+    except HubError:
+        code = fmt.ARTIFACT if kind == fmt.AGENT_PUBLISHED else fmt.RECALLS
+        raise fmt.LogRefused(code, row["leaf"]) from None
 
 
 @dataclass(frozen=True)
@@ -226,17 +211,7 @@ class Snapshot:
         )
         if fmt.recalls_hash(items) != self.head.recalls:
             raise fmt.LogRefused(fmt.RECALLS, self.head.size)
-        document = _document(
-            {
-                "format": fmt.RECALLS_FORMAT,
-                "origin": self.head.origin,
-                "size": self.head.size,
-                "recalls": [
-                    {"version": item.version, "index": item.index, "event_hash": item.event_hash}
-                    for item in items
-                ],
-            }
-        )
+        document = recall_document(self.head.origin, self.head.size, items)
         fmt.read_recalls(document)
         return document
 
@@ -330,7 +305,12 @@ class RegistryLog:
             raise MendariError(f"{settings.REGISTRY_LOG_KEY} requires {yank.KEY_ENV}")
         self._writer = self.integrator()
         self._runner = LogRunner(
-            self, self.config, integrator=self._writer, signal=Signal(), alert=self._alert
+            self,
+            self.config,
+            integrator=self._writer,
+            signal=Signal(),
+            alert=self._alert,
+            heartbeat_on_start=True,
         )
         self._turning = threading.Lock()
         self._hosted = bool(os.environ.get("VERCEL"))
@@ -399,7 +379,8 @@ class RegistryLog:
             return
         try:
             # Keep a checked prefix across calls to the same warm instance.
-            turn = self._writer.turn()
+            with within(clock.monotonic() + 2):
+                turn = self._writer.turn()
             if turn.alert is not None:
                 self._alert(turn.alert, turn.why or turn.alert)
         except Exception as error:
@@ -430,7 +411,8 @@ class RegistryLog:
             # Heartbeat proofs for an exact historical note stay addressable.
             if size is None and db.one(
                 f"SELECT 1 AS pending FROM hub_events WHERE seq > ({_LAST_SEQ}) "
-                "AND event = 'agent.yanked' LIMIT 1",
+                "AND event IN ('agent.yanked', 'agent.recalled', 'agent.deleted', "
+                "'namespace.approved') LIMIT 1",
                 (newest["size"],),
             ):
                 raise HubError(_PENDING, 503)

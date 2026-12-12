@@ -640,7 +640,15 @@ The standalone service signs on a background thread. The hosted deployment check
 for new entries after a publisher write and runs the authenticated log job every
 half hour, including a heartbeat on an idle registry. A configured registry with
 no signed head yet, or a withdrawal waiting for its signature, can answer 503.
-Retry when it has caught up. Check the registry log and the schedule if this persists.
+Retry when it has caught up. The System view flags a partial run or a log job
+that has not run for an hour. Check the registry log and the schedule if this persists.
+
+The complete withdrawal list for each signed head must fit in 16 MiB. Monitor the
+length of `GET /v1/log/recalls?size=<signed-size>` as the registry grows. Plan a
+format upgrade before reaching the limit. The signer refuses a head that would
+exceed it and raises `log.untrusted`. A withdrawal still takes effect and the
+registry withholds the current head while that withdrawal is unsigned. Never
+discard a withdrawal to make the list fit.
 
 On a registry with signing enabled, a client verifies the key history, head age,
 consistency with the last head it kept, the withdrawal list and the version's

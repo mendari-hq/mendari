@@ -33,8 +33,11 @@ CHAIN = {"engine": "audit_events", "registry": "hub_events"}
 ADDED_TABLES = {"engine": ("monitor_days",), "registry": ()}
 # ADR-0037's idempotency keys: the tables the engine's `/4` and the registry's `/3` added.
 KEY_TABLES = {"engine": ENGINE_TABLES, "registry": REGISTRY_TABLES}
-# ADR-0039's log: the tables the engine's `/5` added, and its rows of `settings`.
-LOG_TABLES = {"engine": ("log_heads", "log_tiles", "log_leaves", "log_walked"), "registry": ()}
+# ADR-0039's logs: engine /5 and registry /4, each with a distinct origin and bridge.
+LOG_TABLES = {
+    "engine": ("log_heads", "log_tiles", "log_leaves", "log_walked"),
+    "registry": ("hub_log_heads", "hub_log_tiles", "hub_log_leaves", "hub_log_walked"),
+}
 BASELINES = {"engine": ENGINE_SCHEMA, "registry": REGISTRY_SCHEMA}
 
 
@@ -96,18 +99,27 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
     0.2.2: the workflow-run index and four columns dropped), `to=3` the `/3` shape (0.3.0 to
     0.3.3: the idempotency keys' tables dropped, ADR-0037) and `to=4` the `/4` shape (0.4.0 to
     0.4.2: the log dropped, ADR-0039); for the registry, `to=2` is the `/2`
-    shape (its idempotency tables dropped). A mark below this release's has `writer` set back
-    to it, with its fence. Its chain verifies as it did (`writer` is no part of an event's
-    hash)."""
+    shape (its idempotency tables dropped) and `to=3` drops just the log. A mark below this
+    release's has `writer` set back to it, with its fence. Its chain verifies as it did
+    (`writer` is no part of an event's hash)."""
     _, table, key, mark = RELEASED_SCHEMAS[kind]
     chain = CHAIN[kind]
     rule = f"{chain}_writer"
     current = BASELINES[kind].version
-    # The log (engine /5), then the tables ADR-0037's keys added (engine /4, registry /3).
+    # The logs (engine /5, registry /4), then ADR-0037's tables (engine /4, registry /3).
     drop_log = [f"DROP TABLE {added}" for added in LOG_TABLES[kind]]
     if kind == "engine":
         drop_log.append("DELETE FROM settings WHERE name LIKE 'log.%'")
-    keyed = kind == "engine" and to == 4
+    else:
+        drop_log.extend(
+            (
+                "DELETE FROM hub_meta WHERE key LIKE 'log.%'",
+                "DROP INDEX hub_events_event_seq",
+                "DROP INDEX hub_events_subject",
+                "DROP INDEX hub_events_statement",
+            )
+        )
+    keyed = to == (4 if kind == "engine" else 3)
     kept = () if keyed else reversed(KEY_TABLES[kind])
     drop_keys = [*drop_log, *(f"DROP TABLE {added}" for added in kept)]
     drop_mark_3: list[str] = []
@@ -123,7 +135,7 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
             "ALTER TABLE decisions DROP COLUMN agent_digest",
             "ALTER TABLE decisions DROP COLUMN held_from",
         ]
-    elif to not in (1, 2):
+    elif to not in (1, 2, 3):
         raise ValueError(f"unsupported downgrade target {kind}/{to}")
     if to > 1:
         name = mark.rpartition("/")[0]

@@ -75,7 +75,7 @@
     "mendari.evals.store_jobs:JobStore._finish": {"WRITE eval_reports,store_jobs,audit_events": 1},
     "mendari.evals.store_jobs:JobStore.create": {"WRITE store_usage,store_jobs,audit_events": 1},
     "mendari.hub.evaluations:EvaluationStore.publish_evaluation": {"WRITE hub_evaluations,hub_events": 1},
-    "mendari.hub.registry:RegistryStore.__init__ [open: schema]": {"INSERT hub_meta": 1, "SCHEMA": 3, "UPDATE hub_meta": 1},
+    "mendari.hub.registry:RegistryStore.__init__ [open: schema]": {"INSERT hub_events": 1, "INSERT hub_meta": 1, "SCHEMA": 2, "SELECT hub_versions,hub_yanks,hub_deletions,hub_claims,hub_events": 1, "UPDATE hub_meta": 1},
     "mendari.hub.registry:RegistryStore.__init__ [open]": {},
     "mendari.hub.registry:RegistryStore.add_key": {"WRITE hub_keys,hub_events": 1},
     "mendari.hub.registry:RegistryStore.claim": {"WRITE hub_namespaces,hub_claims,hub_events": 1},

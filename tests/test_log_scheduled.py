@@ -16,9 +16,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.log import runner as runner_module
-from mendari.core.log.integrator import Integrator
+from mendari.core.log.integrator import Integrator, Turn
 from mendari.server import scheduled_routes, system
 from mendari.server.app import create_app
 from tests.conftest import ROOT
@@ -91,14 +92,51 @@ def test_the_scheduled_integration_is_bounded_in_time(
     client, target = hosted
     with AuditStore(target) as store:
         chained(store, 5_000)
-    monkeypatch.setattr(runner_module, "LOG_RUN_S", 0.0)
-    first = client.get("/api/internal/log", headers=SECRET).json()
+    with monkeypatch.context() as patch:
+        original = Integrator.turn
+        source = clock.monotonic
+        elapsed = 0.0
+
+        def expensive(self: Integrator, **options: bool) -> Turn:
+            nonlocal elapsed
+            turn = original(self, **options)
+            elapsed += runner_module.LOG_RUN_S
+            return turn
+
+        patch.setattr(Integrator, "turn", expensive)
+        patch.setattr(clock, "monotonic", lambda: source() + elapsed)
+        first = client.get("/api/internal/log", headers=SECRET).json()
     assert first["more"] is True and first["leaves"] == 4_096
-    monkeypatch.setattr(runner_module, "LOG_RUN_S", 240.0)
     second = client.get("/api/internal/log", headers=SECRET).json()
     assert (second["more"], second["leaves"]) == (False, 904)
     every_event_is_a_leaf(target)
     verified(target, KEY)
+
+
+@pytest.mark.parametrize("seconds", [0.0, 1.0])
+def test_spent_integration_budget_starts_no_turn_or_heartbeat(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, seconds: float
+) -> None:
+    from mendari import settings
+
+    now = 10.0
+    started: list[bool] = []
+
+    class Idle:
+        def turn(self, *, heartbeat: bool = False, introduce: bool = False) -> Turn:
+            nonlocal now
+            started.append(heartbeat)
+            now += 2.0
+            return Turn()
+
+    with AuditStore(db_target) as store:
+        monkeypatch.setattr(clock, "monotonic", lambda: now)
+        ran, why = runner_module.run_scheduled(
+            store, settings.log_settings(), integrator=Idle(), budget_s=seconds
+        )
+    assert started == ([] if seconds == 0 else [False])
+    assert ran == {"leaves": 0, "signed": False, "more": True, "alert": None}
+    assert why is None
 
 
 def test_the_scheduled_integration_says_what_a_turn_found(

@@ -48,6 +48,8 @@ STATES: tuple[State, ...] = ("ok", "attention", "not_set", "not_applicable")
 # A daily job is overdue once its last run is older than this: a day, and half a day's grace
 # for a schedule that drifts or a machine that was off overnight.
 OVERDUE = timedelta(hours=36)
+# The hosted log runs twice an hour. Allow for jitter and a missed invocation.
+LOG_OVERDUE = timedelta(hours=1)
 # How long the registry's answer is reused, and how long the first check of an instance waits
 # for it (later ones never wait: they get the last answer while a new one is read).
 REGISTRY_SECONDS = 300.0
@@ -814,7 +816,7 @@ def _monitored(d: Deployment) -> tuple[str, str | None]:
 
 
 def _scheduled_jobs(d: Deployment) -> SystemCheck:
-    label = "Daily jobs"
+    label = "Scheduled jobs" if d.log_job else "Daily jobs"
     ran = _job_runs(d)
     words = dict(JOBS)
     # A run that left part of its work (`partial`, the monitor's) is no failure: the next run
@@ -831,7 +833,7 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
     late = [
         name
         for name, run in ran.items()
-        if run["outcome"] != "failed" and _older(str(run["ran_at"]), d.now)
+        if name != "log" and run["outcome"] != "failed" and _older(str(run["ran_at"]), d.now)
     ]
     oldest = min((str(run["ran_at"]) for run in ran.values()), default=None)
     if failed:
@@ -867,8 +869,15 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
             "If this still shows in an hour, check that the scheduled jobs are running, and "
             "read their log.",
         )
-    if missing or late:
+    log_run = ran.get("log") if d.log_job else None
+    late_log = log_run and _older(str(log_run["ran_at"]), d.now, LOG_OVERDUE)
+    partial_log = log_run and log_run["outcome"] == "partial"
+    if missing or late or late_log or partial_log:
         said = []
+        if late_log:
+            said.append("The log job has not run in the last hour.")
+        if partial_log:
+            said.append("The log job has more work to finish on its next run.")
         if late:
             said.append(f"Not run in the last day and a half: {_listed(words[n] for n in late)}.")
         if missing:
@@ -908,7 +917,8 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
         label,
         "ok",
         "In the last day, kept inputs past their retention were deleted, the audit trail's "
-        f"checkpoint was recorded{drift}.",
+        f"checkpoint was recorded{drift}."
+        + (" The log job ran in the last hour." if log_run else ""),
         at=oldest,
     )
 

@@ -232,6 +232,7 @@ OWN: tuple[str, ...] = (
     "server/system.py",
     "server/vercel.py",
     "hub/client.py",  # a registry's answers: each archive and record through the parsers above
+    "hub/publications.py",  # a registry's own rows and their original chained projections
     "client/_client.py",  # the deployment a runner names: its answers; tokens as AFTER says
     # An evaluation the operator runs, on datasets the operator names.
     "evals/__init__.py",

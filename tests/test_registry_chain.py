@@ -70,6 +70,7 @@ def test_every_write_is_chained_and_the_chain_verifies(
         "namespace.created",  # the test fixtures' namespace, with its own
         "token.issued",
         "key.added",
+        "agent.submitted",
         "agent.published",
         "site.registered",
         "site.key_added",
@@ -81,7 +82,12 @@ def test_every_write_is_chained_and_the_chain_verifies(
         "agent.reviewed",
     ]
     published = json.loads(events[6]["payload"])
-    assert published.pop("row")["kind"] == "versions"  # the row it wrote, hashed
+    private_row = published.pop("row")
+    assert private_row["kind"] == "versions"
+    assert json.loads(events[7]["payload"]) == {
+        **{k: published[k] for k in ("agent", "version", "digest", "archive_sha256")},
+        "source_sha256": private_row["sha256"],
+    }
     token = registry.fixture_publisher()[0]
     assert published == {
         "agent": TRIAGE.id,
@@ -98,7 +104,7 @@ def test_every_write_is_chained_and_the_chain_verifies(
         "ok": True,
         "seq": None,
         "problem": None,
-        "events": 15,
+        "events": 16,
         "head": events[-1]["hash"],
     }
     with RegistryStore(db_target) as store:  # the count, asked for: no archive holds one
@@ -110,9 +116,9 @@ def test_the_command_line_verifies_read_only(
 ) -> None:
     assert registry.publish().status_code == 201
     head = registry.client.get("/v1/chain/head").json()
-    assert head["events"] == 7  # two namespaces, each with a token and a key, and the publish
+    assert head["events"] == 8  # two namespaces, tokens and keys, submission and publication
     assert main(["registry", "verify", "--db", db_target]) == 0
-    assert f"registry chain verified: 7 events, head {head['head']}" in capsys.readouterr().out
+    assert f"registry chain verified: 8 events, head {head['head']}" in capsys.readouterr().out
     _write(db_target, "UPDATE hub_events SET payload = ? WHERE event = ?", ("{}", "key.added"))
     assert main(["registry", "verify", "--db", db_target]) == 1
     assert "registry chain broken at event 3: an event was changed" in capsys.readouterr().err

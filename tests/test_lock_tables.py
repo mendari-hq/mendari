@@ -418,6 +418,12 @@ def test_a_d_table_is_written_outside_the_lock_only_with_its_commit(inventory: I
             assert not inventory.stated.get(table), (table, sorted(inventory.stated[table]))
 
 
+def test_the_registry_migrations_post_ddl_insert_is_under_the_lock(inventory: Inventory) -> None:
+    site = "mendari.hub.registry:_attest"
+    assert site in inventory.migrations
+    assert site in inventory.tables["hub_events"][LOCKED]
+
+
 def test_it_lists_create_round_s_usage_from_the_source(inventory: Inventory) -> None:
     """A branch is listed whether a run reaches it or not: `create_round` writes `usage_ledger`
     under the lock only when its judge made calls (a run reaches it since batch 5's scenario)."""

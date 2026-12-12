@@ -311,7 +311,7 @@ def test_approval_refusal_review_recall_and_deletion_are_chained_by_the_reviewer
             "namespace.refused",
             "namespace.publisher_type_set",
             "agent.reviewed",
-            "agent.yanked",
+            "agent.recalled",
             "agent.deleted",
         )
     ]
@@ -320,7 +320,7 @@ def test_approval_refusal_review_recall_and_deletion_are_chained_by_the_reviewer
         "namespace.refused",
         "namespace.publisher_type_set",
         "agent.reviewed",
-        "agent.yanked",
+        "agent.recalled",
         "agent.deleted",
     ]
     assert [e.get("by", e.get("reviewer")) for e in events] == [who] * 6
@@ -411,7 +411,7 @@ def test_the_recall_needs_the_signing_key_and_says_so(
     body = {"reason": "a fault", "severity": "critical"}
     unkeyed = world.http.post(f"{VERSION}/recall", json=body, headers=rita)
     assert unkeyed.status_code == 409 and yank.KEY_ENV in unkeyed.text
-    assert not [e for e in world.events() if e["event"] == "agent.yanked"]
+    assert not {"agent.yanked", "agent.recalled"} & {e["event"] for e in world.events()}
     signing_key(monkeypatch)
     recalled = world.http.post(f"{VERSION}/recall", json=body, headers=rita)
     assert recalled.status_code == 201, recalled.text
@@ -461,7 +461,7 @@ def test_the_operators_commands_set_a_type_review_recall_and_delete(
     assert [e["event"] for e in events] == [
         "namespace.publisher_type_set",
         "agent.reviewed",
-        "agent.yanked",
+        "agent.recalled",
         "agent.deleted",
     ]
     assert (
