@@ -458,3 +458,168 @@ def test_a_page_receipt_cannot_replace_the_objects_it_names(
     with pytest.raises(hosted.ArchiveRefused):
         _archive(bucket, root).publish(store)
     assert not bucket.list_heads() and "checkpoint" not in names
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("origin", fmt.ORIGIN),
+        ("root", fmt.KEYS),
+        ("late", fmt.TIME),
+        ("metadata", fmt.FORK),
+        ("tiles", fmt.TILES),
+        ("nonce", fmt.TILES),
+        ("first", fmt.LEAF),
+        ("last", fmt.LEAF),
+        ("bridge-count", fmt.ORG_WALK),
+        ("no-head", fmt.ROLLED_BACK),
+        ("size", fmt.MALFORMED),
+    ],
+)
+def test_no_archive_object_is_published_for_an_invalid_database(
+    store: AuditStore,
+    db_target: str,
+    change: str,
+    reason: str,
+) -> None:
+    chained(store, 3)
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    before = list(bucket.writes)
+    with store._db.session(exclusive=False) as db:
+        if change in ("origin", "root"):
+            db.all("UPDATE settings SET value = ? WHERE name = ?", ("another", "log." + change))
+        elif change == "late":
+            from mendari.core.log.heads import Trusted
+
+            row = db.one("SELECT note FROM log_heads")
+            assert row
+            h = fmt.verify_head(row["note"], root)
+            event = db.one("SELECT created_at FROM audit_events ORDER BY seq DESC LIMIT 1")
+            assert event
+            h = replace(h, time=fmt.ms(event["created_at"]) - 1)
+            note = Trusted.first(root.keys[0]).signed(h, [KEY])
+            db.all("UPDATE log_heads SET time = ?, note = ?", (h.time, note))
+        elif change == "metadata":
+            db.all("UPDATE log_heads SET time = time - 1")
+        elif change == "tiles":
+            db.all("UPDATE log_tiles SET hashes = ?", (bytes(128),))
+        elif change == "nonce":
+            db.all("UPDATE log_leaves SET nonce = ? WHERE leaf = 1", (bytes(fmt.NONCE_BYTES),))
+        elif change == "first":
+            db.all("DELETE FROM log_leaves WHERE leaf = 1")
+        elif change == "last":
+            db.all("DELETE FROM log_leaves WHERE leaf = 3")
+        elif change == "bridge-count":
+            db.all("UPDATE log_leaves SET org_n = 2 WHERE leaf = 0")
+        elif change == "size":
+            db.all("UPDATE log_heads SET size = 0")
+        else:
+            db.all("DELETE FROM log_heads")
+    with pytest.raises(hosted.ArchiveRefused) as caught:
+        writer.publish(store)
+    assert caught.value.code == reason and bucket.writes == before
+
+
+def test_an_empty_prefix_and_bootstrap_interruption_do_not_grant_an_identity(
+    store: AuditStore, db_target: str
+) -> None:
+    root = trusted(db_target, KEY)
+    bucket = Bucket(cut=1)
+    with pytest.raises(Cut):
+        _archive(bucket, root).bootstrap()
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.KEYS):
+        hosted.Archive(bucket, root, mapping_key=os.urandom(32)).bootstrap()
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.KEYS):
+        hosted.Archive(bucket, root, mapping_key=b"")
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.KEYS):
+        _archive(bucket, replace(root, start=2))
+    with pytest.raises(ValueError):
+        hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, workers=0)
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    assert archive.publish(store).heads == 0
+    with pytest.raises(hosted.ArchiveRefused, match="no_checkpoint"):
+        archive.reconstruct()
+
+
+def test_only_an_identical_winner_counts_as_a_successful_conditional_write() -> None:
+    from mendari.core.log import archive_store
+    from mendari.core.log.s3 import ArchiveError
+
+    bucket = Bucket()
+    bucket.check()
+    records = archive_store.Records(bucket, "local.example/test", MAPPING_KEY, lambda: None)
+    first = records.advance("checkpoint", b"first", None)
+    second = records.advance("checkpoint", b"second", first)
+    assert records.advance("checkpoint", b"second", first) == second
+    with pytest.raises(ArchiveError, match="archive_conflict"):
+        records.advance("checkpoint", b"other", first)
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
+        records.keep("checkpoint", b"other")
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.ORG_WALK):
+        archive_store.bundle_path("../public", 3, 3)
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.ORG_WALK):
+        archive_store.stream_tag(MAPPING_KEY, "local.example/test", "")
+    assert bucket.read("checkpoint") == b"second"
+
+
+def test_a_lost_earlier_head_or_changed_pending_head_stops_a_resume(
+    store: AuditStore,
+    db_target: str,
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    assert writer.publish(store, max_pages=1).heads == 1
+    bucket.cut = len(bucket.writes) + 1
+    with pytest.raises(Cut):
+        writer.publish(store)
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM log_heads WHERE size = 258")
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
+        writer.publish(store)
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM log_heads WHERE size > 255")
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.ROLLED_BACK):
+        writer.publish(store)
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM log_heads")
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.ROLLED_BACK):
+        writer.publish(store)
+    assert len(bucket.list_heads()) == 1
+
+
+def test_a_bundle_identifier_never_reuses_a_foreign_reservation(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    archive = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, workers=1)
+    archive.bootstrap()
+    monkeypatch.setattr(ids, "token_hex", lambda n: "c" * 32)
+    with pytest.raises(hosted.ArchiveRefused, match="binding_collision"):
+        archive.publish(store)
+    assert not bucket.list_heads()
+
+
+def test_interleaved_organizations_get_one_tail_per_head_not_per_reader_page(
+    store: AuditStore,
+    db_target: str,
+) -> None:
+    parties = tuple(f"org-{n}" for n in range(64))
+    chained(store, 1024, orgs=parties)
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    assert archive.publish(store).heads == 1
+    paths = [path for path in bucket.objects if path.startswith("org/")]
+    assert len(paths) == len(parties)
+    assert all(path.endswith("/000.p/16") for path in paths)
+    assert fmt.verify_log(archive.reconstruct(), root).streams == len(parties)
