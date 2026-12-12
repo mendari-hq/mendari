@@ -125,6 +125,89 @@ def test_a_restored_machine_pin_cannot_clear_a_later_verified_withdrawal(
             fetch(SUBJECT, client)
 
 
+@pytest.mark.parametrize("where", ["file", "sync"])
+@pytest.mark.parametrize("stage", range(1, 7))
+def test_local_log_pin_recovers_an_interrupted_commit_without_releasing_the_cached_agent(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch, where: str, stage: int
+) -> None:
+    """Head then withdrawal list, with three durable replacements for each."""
+    with alternate.client() as registry:
+        loaded = approved(pull(SUBJECT, registry))
+        assert loaded.vouched()
+        alternate.withdraw()
+        writes = synced = 0
+        save, sync = hub._write_private, hub._sync_directory
+
+        def after_write(path: Path, data: dict[str, Any]) -> None:
+            nonlocal writes
+            save(path, data)
+            writes += 1
+            if where == "file" and writes == stage:
+                raise OSError("simulated interruption")
+
+        def after_sync(fd: int) -> None:
+            nonlocal synced
+            sync(fd)
+            synced += 1
+            if where == "sync" and synced == stage:
+                raise OSError("simulated interruption")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", after_write)
+            patch.setattr(hub, "_sync_directory", after_sync)
+            with pytest.raises(HubError, match="cannot be locked or saved"):
+                fetch(SUBJECT, registry)
+        assert not loaded.vouched()
+        assert not approved(load_agent(cached(), origin="hub")).vouched()
+        if stage in (1, 4):
+            check_in_another_process(loaded.agent.digest, pending=True)
+        # An ordinary subsequent pull finishes a prepared update under the lock.
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, registry)
+        held(loaded)
+        assert SUBJECT in dict(pins()["@log"]["withdrawals"]["entries"])
+
+
+def test_losing_only_the_machine_companion_cannot_reset_trust(
+    alternate: Recording,
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        witness = hub._pin_checkpoint(hub._pins_path(), URL)
+        saved = witness.read_bytes()
+        witness.unlink()
+        assert not decision.vouched()
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert not alternate.calls and not witness.exists()
+        witness.write_bytes(saved)
+        assert decision.vouched()
+
+
+def test_a_legacy_build_holds_once_the_registry_root_is_observed_without_a_head(
+    alternate: Recording,
+) -> None:
+    with alternate.client() as client:
+        alternate.override = {KEYS: 404, HEAD: 404}
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        alternate.override = {HEAD: 503}
+        with pytest.raises(HubError, match="503"):
+            fetch(SUBJECT, client)
+        assert pins()["@log"]["root"] and not pins()["@log"]["note"]
+        assert not decision.vouched()
+        alternate.override.clear()
+        fetch(SUBJECT, client)
+        assert decision.vouched()
+
+
+def test_an_explicit_zero_port_names_the_same_registry_in_the_marker_and_pin() -> None:
+    address = "https://REGISTRY.example:0/path/"
+    assert hub._pin_url(hub._shown_url(address)) == hub._pin_url(address)
+
+
 @pytest.mark.usefixtures("manual_turns", "release_agents")
 def test_a_case_distinct_registry_version_never_replaces_withdraws_or_deletes_its_peer(
     registry: Registry, tmp_path: Path
@@ -170,7 +253,7 @@ def test_a_case_distinct_registry_version_never_replaces_withdraws_or_deletes_it
         assert fetch(upper.ref, client).verified.manifest["digest"] == upper.digest
 
 
-def check_in_another_process(digest: str) -> None:
+def check_in_another_process(digest: str, *, pending: bool = False) -> None:
     """A fresh interpreter with just the cache and pins, no registry or in-memory holds."""
     child = """
 import json, sys
@@ -178,12 +261,19 @@ from mendari import Decision
 from mendari.core.spec import Outcome
 decision = Decision.from_path(sys.argv[1], origin_approval=lambda a: a.digest == sys.argv[2])
 answer = decision.decide(json.loads(sys.argv[3]))
-assert answer.outcome is Outcome.HUMAN_REVIEW and any(
-    'recalled by its registry' in reason for reason in answer.reasons
-), answer.outcome
+assert answer.outcome is Outcome.HUMAN_REVIEW, answer.outcome
+assert any(sys.argv[4] in reason for reason in answer.reasons)
 """
     subprocess.run(
-        [sys.executable, "-c", child, str(cached()), digest, json.dumps(BILL)],
+        [
+            sys.executable,
+            "-c",
+            child,
+            str(cached()),
+            digest,
+            json.dumps(BILL),
+            "withdrawal state could not be verified" if pending else "recalled by its registry",
+        ],
         check=True,
         timeout=30,
     )
@@ -539,7 +629,7 @@ def test_an_interrupted_list_write_is_not_clearance(
         write = hub._write_private
 
         def before_list(path: Path, data: dict[str, Any]) -> None:
-            if "withdrawals" in data[URL]["@log"]:
+            if path == hub._pins_path() and "withdrawals" in data[URL]["@log"]:
                 raise OSError("full")
             write(path, data)
 
