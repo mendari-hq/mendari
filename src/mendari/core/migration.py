@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from mendari import settings
 from mendari.core.audit import ENGINE_SCHEMA, AuditStore
 from mendari.core.db import Baseline, found_version
 from mendari.errors import MendariError
@@ -81,6 +82,13 @@ def migrate_database(
     said of a database that holds no store."""
     stores = _stores()
     found = [(baseline, opener, found_version(target, baseline)) for baseline, opener in stores]
+    # Validate both halves before starting either migration. Opening a registry log
+    # permanently assigns its origin. A dry run must reject the same configuration.
+    if any(
+        baseline.name == "mendari-registry" and version is not None and version < 4
+        for baseline, _, version in found
+    ):
+        settings.registry_log_settings()
     held = any(version is not None for _, _, version in found)
     states = []
     for baseline, opener, version in found:

@@ -191,8 +191,13 @@ version, with the record, and its archive stays. `GET /v1/yanks` lists every rec
 
 A deletion is for a version that must not be served at all: its archive answers `410` with the
 reason, its bytes go once no version that is not deleted needs them, and its row and a
-tombstone stay, so the version is never published again. `mendari pull` refuses a deleted
-version and removes a cached copy.
+tombstone stay, so the version is never published again. `mendari pull` refuses a
+deleted version. An exact pull removes the matching local copy after the registry's
+signed withdrawal list confirms the deletion notice. A listing alone does not remove
+files. For a registry without a signed log, keep the version held and remove a legacy
+copy through your local cache procedure. On a case-insensitive volume, two versions
+that differ only in capitalization cannot share a cache directory. Fetching the second
+one leaves the first copy untouched.
 
 ### When an agent must stop
 
@@ -635,6 +640,8 @@ such as `registry.example.org/mendari/registry-log` before creating or migrating
 registry. If it already opened without a name, read `log.origin` from `hub_meta`
 and use that exact name. Keep these signing keys out of copied databases and
 preview deployments. The engine has a separate key and origin.
+Before moving an older registry to its first logged layout, `mendari migrate --check`
+validates the configured signing identities. Resolve any conflict before migration.
 
 The standalone service signs on a background thread. The hosted deployment checks
 for new entries after a publisher write and runs the authenticated log job every

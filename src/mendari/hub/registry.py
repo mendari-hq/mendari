@@ -2425,7 +2425,8 @@ def _first_rows(found: int | None) -> list[str]:
     """Open the registry's own log once. Its first signature will set `log.root`."""
     if found is not None and found >= 4:
         return []
-    origin = settings.registry_log_origin().replace("'", "''")
+    config = settings.registry_log_settings()
+    origin = (config.origin or settings.registry_log_origin()).replace("'", "''")
     return [
         f" INSERT INTO hub_meta (key, value) VALUES ('log.origin', '{origin}');",
         " INSERT INTO hub_log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM hub_events;",

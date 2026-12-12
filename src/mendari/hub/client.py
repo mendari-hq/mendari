@@ -222,6 +222,16 @@ def _cache_lock(target: Path) -> Iterator[None]:
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags, 0o600)
         with _locked(descriptor, "registry cache entry"):
+            # Versions are case-sensitive even on a volume where both spellings
+            # open the same directory and the same lock. Compare the stored name
+            # under that lock before a hit, replacement, withdrawal or removal.
+            if target.exists() or target.is_symlink():
+                with os.scandir(target.parent) as entries:
+                    exact = any(
+                        entry.name == target.name and not entry.is_symlink() for entry in entries
+                    )
+                if not exact:
+                    raise HubError("the cached directory belongs to another version")
             yield
     except OSError:
         raise HubError(

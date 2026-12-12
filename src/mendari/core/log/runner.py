@@ -249,11 +249,16 @@ def run_scheduled(
         if turn.alert is not None:
             alert, why = turn.alert, turn.why
             break
+        if not turn.ran:
+            # Another signer may hold the lock, but no result has confirmed
+            # that the pending work or this heartbeat is complete.
+            more = True
+            break
     if not signed and not more and alert is None and not heartbeat_on_turn:
         if clock.monotonic() >= until:
             more = True
         else:
             beat = integrator.turn(heartbeat=True)
             leaves += beat.leaves
-            signed, more, alert, why = beat.signed, beat.more, beat.alert, beat.why
+            signed, more, alert, why = beat.signed, beat.more or not beat.ran, beat.alert, beat.why
     return {"leaves": leaves, "signed": signed, "more": more, "alert": alert}, why
