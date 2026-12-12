@@ -198,9 +198,19 @@ def check_paths(reviewed: Paths) -> None:
         pin = parse((TESTS / "pins" / (mark.replace("/", "-") + ".json")).read_bytes())
         if pin["mark"] != mark:
             raise ValueError("wrong pin")
-        expected[EVENTS[store]] = pin["kinds"]
+        expected[EVENTS[store]] = {kind: list(keys) for kind, keys in pin["kinds"].items()}
         for field, keys in pin["documents"].items():
-            expected[field] = {"document": keys}
+            expected[field] = {"document": list(keys)}
+        # A compatible key is optional in an individual write but mandatory in the
+        # inventory of what this mark can write. Keep it local to its kind or document.
+        for entry in pin["compatible"]:
+            if ("kind" in entry) == ("document" in entry):
+                raise ValueError(f"ambiguous compatible entry in {mark}")
+            if "kind" in entry:
+                field, variant = EVENTS[store], entry["kind"]
+            else:
+                field, variant = entry["document"], "document"
+            expected.setdefault(field, {}).setdefault(variant, []).extend(entry.get("keys", ()))
     if reviewed.keys() != expected.keys():
         raise ValueError("unclassified document")
     for field, variants in expected.items():

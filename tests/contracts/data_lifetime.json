@@ -259,8 +259,8 @@
     },
     "grading": {
       "status": "covered",
-      "fields": ["written_items.body"],
-      "scope": "An encrypted grading item loses answer and context on close or zero-day purge"
+      "fields": ["written_items.body", "written_rounds.report"],
+      "scope": "Close and zero-day purge each clear two encrypted bodies. The closed two-grader report verifies and contains all five compatible interval paths"
     },
     "limiter": {
       "status": "covered",
@@ -2963,6 +2963,7 @@
         "report": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["grading"],
           "encoding": "JSON",
           "key": "Report commitment in closure event. No cell seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
