@@ -27,11 +27,12 @@ from __future__ import annotations
 import base64
 import bisect
 import hashlib
+import io
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import IO, Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -1205,18 +1206,21 @@ def entries_bundle(entries: Iterable[bytes]) -> bytes:
 def read_entries(data: bytes, first: int, hashes: Sequence[bytes]) -> list[bytes]:
     """The entries a bundle holds from leaf `first` on, each the one its leaf hash is of, or
     `tiles` at the first that is not; at `first` where bytes are left over after them all."""
-    entries: list[bytes] = []
-    at = 0
+    return list(_bundle(io.BytesIO(data), first, hashes))
+
+
+def _bundle(data: IO[bytes], first: int, hashes: Iterable[bytes]) -> Iterator[bytes]:
+    """Read only the entries a tile calls for. Even a bad length is bounded by the u16
+    framing, and a leaf's own cap is checked only after all bundles hold (10.4, step 6)."""
     for index, expected in enumerate(hashes, first):
-        start = at + 2
-        at = start + int.from_bytes(data[at:start])
-        entry = data[start:at]
-        if at > len(data) or leaf_hash(entry) != expected:
+        prefix = data.read(2)
+        size = int.from_bytes(prefix)
+        entry = data.read(size)
+        if len(prefix) != 2 or len(entry) != size or leaf_hash(entry) != expected:
             raise LogRefused(TILES, index)
-        entries.append(entry)
-    if at != len(data):
+        yield entry
+    if data.read(1):
         raise LogRefused(TILES, first)
-    return entries
 
 
 def org_bundle(records: Iterable[tuple[int, bytes]]) -> bytes:

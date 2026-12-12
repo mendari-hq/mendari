@@ -1654,6 +1654,16 @@ def test_a_log_is_refused_at_the_first_leaf_that_is_wrong() -> None:
         assert refusal(lf.verify_log, exported(entries, (len(entries), NOW)), ENTRY) == refused
 
 
+def test_a_bundle_uses_the_whole_u16_length_before_applying_a_leafs_cap() -> None:
+    entries = chain_of({}, {})
+    entries[1] = bytes(65_535)
+    files = exported(entries, (3, NOW))
+    assert refusal(lf.verify_log, files, ENTRY) == ("leaf", 1)
+    path = lf.entries_path(0, 3)
+    files[path] = files[path][:-1]
+    assert refusal(lf.verify_log, files, ENTRY) == ("tiles", 2)
+
+
 def test_a_head_is_held_to_the_time_of_its_very_last_leaf() -> None:
     entries, last = chain_of({}, {}, {}), lf.ms(second(3))
     assert lf.verify_log(exported(entries, (4, last)), ENTRY).heads == 1
