@@ -38,17 +38,10 @@ def _targets(
     A CDS read template also identifies its resource when the EHR supplied no
     prefetch. A search need not identify any one resource and is never guessed.
     """
-    sent = body.get("prefetch") or {}
-    with suppress(FhirError):
-        yield adapter.index(
-            well_formed(sent),
-            focus=well_formed(focus),
-            excused=adapter.mapping.resources,
-            site_codes=site_codes,
-        )
-    context = body.get("context") or {}
-    if not isinstance(context, Mapping):
-        return
+    # A matched order and patient usually prove the target on their own.
+    # Avoid indexing the entire refreshed chart for each of up to 50 orders.
+    given = body.get("context")
+    context = given if isinstance(given, Mapping) else {}
     patient = context.get("patientId")
     indexed: dict[str, Any] = {}
     if isinstance(patient, str) and patient:
@@ -63,6 +56,14 @@ def _targets(
             with suppress(FhirError):
                 resource = cds_hooks.fill_template(template, context).partition("/")[2]
                 yield {**indexed, adapter.mapping.focus: [{"id": resource}]}
+    if sent := body.get("prefetch"):
+        with suppress(FhirError):
+            yield adapter.index(
+                well_formed(sent),
+                focus=well_formed(focus),
+                excused=adapter.mapping.resources,
+                site_codes=site_codes,
+            )
 
 
 def _card(

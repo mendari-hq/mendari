@@ -55,7 +55,7 @@ import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
@@ -389,6 +389,12 @@ def invoke(
     for result, task in decided:
         if not shows_card(template, result):
             continue  # decided and audited, but nothing worth interrupting the user for
+        if claim_for is not None and result.rejected and result.input_issues:
+            # A profile finding can name a resource by its logical id. Use
+            # the same type and position as the immutable public projection
+            # in the first card too, including the proposed Task's notes.
+            result = replace(result, reasons=tuple(result.to_record()["reasons"]))
+            task = {**task, "note": [{"text": reason} for reason in result.reasons]}
         if claim_for is not None and not targeted(request, task, order=bool(orders)):
             cards.append(unavailable_card(result.id))
         else:
