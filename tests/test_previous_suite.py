@@ -58,6 +58,7 @@ def session(*, collect: bool = False, distributed: bool = False) -> Document:
             "exitstatus": 0,
             "controller_returncode": 0,
             "worker_returncodes": dict.fromkeys(workers, 0),
+            "worker_process_returncodes": dict.fromkeys(workers, 0),
         }
     )
 
@@ -92,6 +93,14 @@ def test_serial_and_rebalanced_workers_check_every_phase_and_keep_skips_separate
 def test_all_final_worker_statuses_must_confirm_the_session_witnesses(codes: Document) -> None:
     run = session(distributed=True)
     run["worker_returncodes"] = codes
+    with pytest.raises(ValueError):
+        compare(run, copy.deepcopy(run), workers=2)
+
+
+@pytest.mark.parametrize("code", [None, False, 17, -9])
+def test_a_successful_pytest_worker_still_needs_a_successful_process_exit(code: Any) -> None:
+    run = session(distributed=True)
+    run["worker_process_returncodes"]["gw0"] = code
     with pytest.raises(ValueError):
         compare(run, copy.deepcopy(run), workers=2)
 
@@ -516,13 +525,19 @@ def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     controller.pytest_testnodedown(remote.config, None)
     controller.pytest_sessionfinish(local)
     run = controller.report()
-    run.update(controller_returncode=0, worker_returncodes={"gw0": 0})
+    run.update(
+        controller_returncode=0,
+        worker_returncodes={"gw0": 0},
+        worker_process_returncodes={"gw0": 0},
+    )
     assert compare(run, copy.deepcopy(run), workers=1)["passed"] == 1
     with pytest.raises(ValueError):
         controller.pytest_testnodedown(remote.config, None)
 
 
-@pytest.mark.parametrize("late", ["worker", "controller", "neither"])
+@pytest.mark.parametrize(
+    "late", ["worker", "controller", "neither", "command", "exception", "shutdown"]
+)
 def test_final_command_status_includes_late_session_finish_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: str
 ) -> None:
@@ -540,6 +555,17 @@ def test_final_command_status_includes_late_session_finish_failures(
         "    yield\n"
         "    role = 'worker' if hasattr(session.config, 'workerinput') else 'controller'\n"
         f"    if role == {late!r}: session.exitstatus = pytest.ExitCode.TESTS_FAILED\n"
+        "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
+        "def pytest_cmdline_main(config):\n"
+        "    code = yield\n"
+        "    if hasattr(config, 'workerinput'):\n"
+        f"        late = {late!r}\n"
+        "        if late == 'command': return pytest.ExitCode.TESTS_FAILED\n"
+        "        if late == 'exception': raise RuntimeError('late worker error')\n"
+        "        if late == 'shutdown':\n"
+        "            import atexit, os\n"
+        "            atexit.register(os._exit, 17)\n"
+        "    return code\n"
     )
     run = subprocess.run
 
@@ -555,8 +581,12 @@ def test_final_command_status_includes_late_session_finish_failures(
             suite._run(root, output, 1, postgres=False)
     observed = json.loads(output.read_bytes())
     assert observed["exitstatus"] == observed["workers"]["gw0"]["exitstatus"] == 0
-    assert observed["worker_returncodes"] == {"gw0": int(late == "worker")}
+    if late == "exception":
+        assert observed["worker_returncodes"].get("gw0") is None
+        return
+    assert observed["worker_returncodes"] == {"gw0": int(late in ("worker", "command"))}
     assert observed["controller_returncode"] == int(late == "controller")
+    assert observed["worker_process_returncodes"] == {"gw0": 17 if late == "shutdown" else 0}
 
 
 def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
