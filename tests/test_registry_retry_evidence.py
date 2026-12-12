@@ -142,3 +142,219 @@ def test_missing_site_key_and_token_references(world: World) -> None:
         assert call.send(world, key).headers[REPLAY] == "true"
     assert world.registry.head() == before
     verified(world)
+
+
+def test_preconditions_and_malformed_json_never_bind_a_retry_key(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.core.idempotency import IdempotencyKeys
+    from mendari.errors import StoreBusy
+    from tests.test_registry_retries import HEADER
+    from tests.test_registry_review import REVIEW, reviewer
+
+    admin = world.person()
+    for path in (TOKENS + "/invalid", TOKENS + "/0123456789abcdef"):
+        assert Call(path, None, admin, "DELETE").send(world).status_code == 404
+    review = reviewer(world)
+    assert Call(f"{REVIEW}/sites/missing", APPROVE, review).send(world).status_code == 404
+    assert Call(f"{REVIEW}/namespaces/missing", APPROVE, review).send(world).status_code == 404
+    malformed = world.http.post(
+        SITES,
+        content=b'{"name":"bad\\ud800"}',
+        headers={**admin, HEADER: KEY, "content-type": "application/json"},
+    )
+    assert malformed.status_code == 422 and "bad" not in malformed.text
+
+    def busy(*args: Any) -> None:
+        raise StoreBusy("connection")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IdempotencyKeys, "look_up", busy)
+        blocked = Call(SITES, {"name": "later"}, admin).send(world)
+        assert blocked.status_code == 503 and "Retry-After" in blocked.headers
+    assert not rows(world)
+    call = Call(SITES, {"name": "later"}, admin)
+    first = call.send(world)
+    same(first, call.send(world), 201)
+
+
+def test_an_unknown_key_state_is_never_taken_over_and_expiry_reuses_the_slot(
+    world: World,
+) -> None:
+    call = Call(SITES, {"name": "one"}, world.person())
+    assert call.send(world).status_code == 201
+    with world.registry._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE hub_idempotency SET state = 'reserved', lease_until = expires_at")
+    busy = call.send(world)
+    assert busy.status_code == 409 and busy.headers["Retry-After"] == "30"
+    with world.registry._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE hub_idempotency SET state = 'released'")
+    unsettled = call.send(world)
+    assert unsettled.status_code == 503 and "Retry-After" in unsettled.headers
+    assert len(world.registry.sites()) == 1
+    with world.registry._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE hub_idempotency SET state = 'committed', expires_at = 0")
+    again = Call(SITES, {"name": "new write"}, call.headers)
+    first = again.send(world)
+    same(first, again.send(world), 201)
+    (held,) = rows(world)
+    assert held["generation"] == 1 and len(world.registry.sites()) == 2
+    verified(world)
+
+
+def test_guard_refuses_a_foreign_store_or_a_second_condition(
+    world: World,
+) -> None:
+    from dataclasses import replace
+
+    from mendari.core.db import GUARD, Read
+    from mendari.core.idempotency import Claim, KeyScope, claiming
+    from mendari.hub import admin_keys
+    from mendari.hub.opening import Opening
+    from mendari.hub.registry import RegistryStore
+
+    key = Claim(
+        keys=world.registry.idempotency,
+        scope=KeyScope("acme", "person"),
+        key_hash="1" * 64,
+        fingerprint="2" * 64,
+        route="POST /api/registry/sites",
+        result_kind="registry.register_site",
+        in_write=True,
+        status=201,
+    )
+    with claiming(key):
+        with pytest.raises(RuntimeError, match="one caller"):
+            world.registry.register_site(org="different", name="not allowed", by="person")
+        locked = Opening().read("one", "SELECT id FROM hub_sites LIMIT 1")
+        locked.reads[0] = Read(locked.reads[0].sql, lock=True)
+        with pytest.raises(ValueError, match="row lock"):
+            admin_keys.prepare(locked, "register_site", "person", "acme", join="one")
+        opening = Opening().read("one", "SELECT 1 AS one")
+        pending = admin_keys.prepare(opening, "register_site", "person", "acme", join="one")
+        assert pending is not None
+        with pytest.raises(RuntimeError, match="opening"):
+            pending.reservation(("id",))
+        with (
+            RegistryStore(world.db) as other,
+            pytest.raises(RuntimeError, match="own database"),
+        ):
+            other.register_site(org="acme", name="wrong store", by="person", most=2)
+        with world.registry._db.session(exclusive=True, reads=opening.reads) as db:
+            admin_keys.opened(db, opening, pending)
+            insert = Insert("hub_sites", ("id",), (("id",),))
+            with pytest.raises(ValueError, match="unconditional"):
+                admin_keys.commit(db, pending, ("id",), [replace(insert, when=GUARD)])
+    assert not rows(world) and not world.registry.sites()
+
+
+def test_a_late_namespace_refusal_blocks_mint_before_any_token_is_drawn(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mendari.hub import admin_keys
+
+    call = prepare(world, "mint_publisher_token", monkeypatch)
+    original = admin_keys.prepare
+
+    def refused(*args: Any, **kwargs: Any) -> Any:
+        pending = original(*args, **kwargs)
+        if pending is not None:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(world.registry.decide_claim, "acme", approve=False, by="other").result()
+        return pending
+
+    monkeypatch.setattr(admin_keys, "prepare", refused)
+    refusal = call.send(world)
+    assert refusal.status_code == 409
+    assert not rows(world) and not world.registry.tokens()
+    verified(world)
+
+
+def test_approval_and_refusal_commit_as_one_order(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from tests.test_registry_review import reviewer
+
+    approve = prepare(world, "decide_namespace", monkeypatch)
+    refuse = Call(
+        DECIDE, {"decision": "refuse", "note": "second reviewer"}, reviewer(world, "other")
+    )
+    barrier = Barrier(2)
+
+    def compete(call: Call) -> tuple[Call, Any]:
+        barrier.wait(timeout=20)
+        return call, call.send(world)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [f.result() for f in [pool.submit(compete, call) for call in (approve, refuse)]]
+    assert sorted(answer.status_code for _, answer in results) == [200, 409]
+    winner, first = next((call, answer) for call, answer in results if answer.status_code == 200)
+    before = world.registry.head()
+    same(first, winner.send(world), 200)
+    assert world.registry.head() == before and len(rows(world)) == 1
+    events = [r["event"] for r in world.events()]
+    assert (
+        events.count("agent.accepted") == events.count("agent.published") == int(winner is approve)
+    )
+    assert events.count("namespace.approved") + events.count("namespace.refused") == 1
+    verified(world)
+
+
+def test_a_deletion_without_a_recall_withdraws_exactly_once(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ready = prepare(world, "recall_version", monkeypatch)
+    delete = Call(VERSION + "/delete", DELETE, ready.headers)
+    first = delete.send(world)
+    same(first, delete.send(world), 200)
+    assert first.json()["yank"] is None and first.json()["deleted"]["reason"] == DELETE["reason"]
+    withdrawals = [event for event in world.events() if event["event"] == "agent.yanked"]
+    assert len(withdrawals) == 1 and withdrawals[0]["cause"] == "delete"
+    assert ready.send(world, "later").status_code == 409
+    verified(world)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "add_publisher_key",
+        "mint_publisher_token",
+        "review_version",
+        "recall_version",
+        "delete_version",
+    ],
+)
+def test_a_keyed_writer_never_loads_the_whole_live_view_before_the_lock(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    """Do not enumerate all pending namespaces, current reviews or publisher keys
+    to operate on a single immutable target and its own authorization."""
+    call = prepare(world, operation, monkeypatch)
+    reads: list[str] = []
+    namespace, version = world.registry.namespace, world.registry.version
+
+    def read_namespace(*args: Any, **kwargs: Any) -> Any:
+        reads.append("namespace")
+        return namespace(*args, **kwargs)
+
+    def read_version(*args: Any, **kwargs: Any) -> Any:
+        reads.append("version")
+        return version(*args, **kwargs)
+
+    monkeypatch.setattr(world.registry, "namespace", read_namespace)
+    monkeypatch.setattr(world.registry, "version", read_version)
+    first = call.send(world)
+    assert first.status_code == (200 if operation == "delete_version" else 201)
+    same(first, call.send(world), first.status_code)
+    assert reads == []
