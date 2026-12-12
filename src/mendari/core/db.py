@@ -1107,7 +1107,7 @@ def _pipelined(
 # A pipeline cannot select from a table which may not yet exist. Only read ordinary
 # metadata tables with the two text columns in the current schema. Return bounded hex
 # so even a value that XML cannot represent is refused like a direct read. When the
-# shared table is absent, check for a peer mark before allowing first creation.
+# requested store does not exist, also read its peer before allowing first creation.
 _SCHEMA_MARK = """
 SELECT c.relname, CASE WHEN c.relkind = 'r' AND NOT c.relrowsecurity AND
     (SELECT count(*) FROM pg_catalog.pg_attribute a
@@ -1120,11 +1120,12 @@ SELECT c.relname, CASE WHEN c.relkind = 'r' AND NOT c.relrowsecurity AND
                'FROM ONLY %2$I.%3$I WHERE %1$I IN (''schema'', ''layout'') LIMIT 3',
                CASE WHEN c.relname = 'settings' THEN 'name' ELSE 'key' END,
                current_schema(), c.relname), false, false, '')::text END AS marked
-FROM pg_catalog.pg_class c WHERE c.relnamespace = quote_ident(current_schema())::regnamespace
+FROM pg_catalog.pg_class c CROSS JOIN (SELECT ?::text[] AS tables) AS requested
+WHERE c.relnamespace = quote_ident(current_schema())::regnamespace
     AND c.relname IN ('settings', 'hub_meta')
-    AND (c.relname = ANY(?::text[]) OR NOT EXISTS (
+    AND (c.relname = ANY(requested.tables) OR NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class s WHERE s.relnamespace = c.relnamespace
-        AND s.relname = 'rate_limits' AND s.relkind = 'r'))
+        AND s.relname = ANY(requested.tables) AND s.relkind = 'r'))
 """
 
 
@@ -1391,7 +1392,7 @@ def _read_schema(db: Session, baselines: Sequence[Baseline]) -> SchemaRead:
     objects = census(db.kind, db.all(SQLITE_CATALOG))
     metadata: dict[str, dict[str, str]] = {}
     for table, key in (("settings", "name"), ("hub_meta", "key")):
-        if table not in tables and "table rate_limits" in objects:
+        if table not in tables and any(f"table {own}" in objects for own in tables):
             continue
         if f"table {table}" not in objects or not {key, "value"} <= db.columns(table):
             continue
@@ -1416,10 +1417,20 @@ def _checked_layout(backend: str, baseline: Baseline, read: SchemaRead) -> layou
             )
         if f"table {baseline.anchor}" in read.objects:
             raise MendariError(PRE_RELEASE)
-        peer = any(
-            SCHEMA_ROW in rows for table, rows in read.metadata.items() if table != baseline.table
+        table, store = (
+            ("hub_meta", "mendari-registry")
+            if baseline.table == "settings"
+            else ("settings", "mendari-engine")
         )
-        layout.check_absent(backend, baseline.mark, read.objects, peer_marked=peer)
+        peer = read.metadata.get(table, {})
+        stamp = peer.get(SCHEMA_ROW)
+        layout.check_absent(backend, baseline.mark, read.objects, peer_marked=stamp is not None)
+        if stamp is not None:
+            # No objects of the requested store are present. All remaining
+            # objects must therefore belong to this exact installed peer.
+            if stamp.partition("/")[0] != store or (backend, stamp, 0) not in layout.manifests():
+                raise layout.LayoutError(f"{store} layout has an unrecognized peer mark.")
+            layout.recognize(backend, stamp, peer.get("layout"), read.objects)
         return None
     name, _, version = marked.partition("/")
     if name != baseline.name or not _VERSION.fullmatch(version):

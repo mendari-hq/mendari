@@ -166,6 +166,19 @@ def _observed(db: sqlite3.Connection) -> Observed:
         raise ActivationError("Restore destination changed.")
     if state.backup is not None and (backup is None or hashlib.sha256(backup).digest() != digest):
         raise ActivationError("Missing or changed quiescent copy.")
+    if state.backup is not None:
+        # A matching checksum establishes the bytes alone. The two receipts
+        # before backup bind them to the authority's actual freeze and drain,
+        # including the immutable plan digest, run id and fenced lease.
+        saved = _STATE.validate_json(backup, strict=True)
+        if (
+            saved.transition_id != state.transition_id
+            or saved.evidence != state.evidence
+            or saved.candidate != state.candidate
+            or tuple(p.step for p in saved.receipts) != (Step.FREEZE, Step.DRAIN)
+            or saved.receipts != state.receipts[:2]
+        ):
+            raise ActivationError("Backup belongs to another activation run.")
     consumed = db.execute("SELECT step, token, nonce FROM effects ORDER BY rowid").fetchall()
     if consumed != [(p.step.value, p.lease.token, p.nonce) for p in state.receipts]:
         raise ActivationError("Indeterminate receiver result.")

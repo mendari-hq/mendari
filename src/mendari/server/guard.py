@@ -440,6 +440,9 @@ def add_guard(
             if names_a_credential(request.query_params):
                 raise credential_in_url_or_form()
             writes_refused = store.writes_refused
+            peer = getattr(app.state, "registry_store", None)
+            if writes_refused is None and peer is not None:
+                writes_refused = peer.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
                 return unavailable_response(request.url.path, writes_refused)
             # Work that calls a model, sent with an API key this process has seen sign in,

@@ -1444,6 +1444,20 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     earlier one migrated); `--check` says what it would do and writes nothing."""
     from mendari.core.migration import migrate_database, refuse_empty
 
+    if args.json or args.expect_stores or args.check_direct or args.expected_plan is not None:
+        if not (args.check and args.json):
+            raise MendariError("the preflight options require migrate --check --json")
+        from mendari.core.preflight import command
+
+        report = command(
+            args.db,
+            expected=args.expect_stores,
+            direct=args.check_direct,
+            expected_plan=args.expected_plan,
+        )
+        _print_json(report)
+        return 0 if report["ok"] else 1
+
     states = migrate_database(
         args.db, check=args.check, each=lambda state: print(state.said(check=args.check))
     )
@@ -4898,6 +4912,20 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument(
         "--check", action="store_true", help="say what it would do, and write nothing"
     )
+    migrate.add_argument(
+        "--json", action="store_true", help="print a read-only catalog report with --check"
+    )
+    migrate.add_argument(
+        "--expect-stores",
+        choices=("engine", "registry", "both"),
+        help="require exactly the declared stores in the JSON check",
+    )
+    migrate.add_argument(
+        "--check-direct",
+        action="store_true",
+        help="verify DATABASE_URL_UNPOOLED against --db in the JSON check",
+    )
+    migrate.add_argument("--expected-plan", help="reject drift from a previous JSON check digest")
     migrate.set_defaults(handler=cmd_migrate)
 
     audit = sub.add_parser("audit", help="audit trail tools").add_subparsers(

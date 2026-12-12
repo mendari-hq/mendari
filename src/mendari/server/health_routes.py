@@ -310,8 +310,10 @@ def add_health_routes(
         no agent is served). `503` when unready. Fixed codes only: no error text, no agent ids,
         no counts.
 
-        An instance reads the database at most once every 5 s, whoever asks, and waits for the
-        read about 3.5 s at most; a caller that comes while a check runs gets the last answer,
+        When the registry is mounted, `checks.registry` reports its own writer mark.
+        A refusal on either store makes this instance unready. A skipped probe reads
+        `unchecked`. An instance reads each store at most once every 5 s. The two
+        reads share a 3.5 s bound. A caller that comes during a check gets the last answer,
         so readiness holds one request thread at most, through any outage. Liveness is
         `/api/health/live`, which takes no thread and does no database work.
         """

@@ -132,6 +132,8 @@ def check_absent(
     shared = {k: v for k, v in catalog.items() if _shared(k)}
     if shared and "table audit_events" not in catalog and "table hub_events" not in catalog:
         raise LayoutError(f"{current} layout is incomplete: shared objects without either store.")
+    if catalog and not peer_marked:
+        raise LayoutError(f"{current} layout has unexpected objects and no verified peer.")
     if shared or peer_marked:
         _compare(current, {k: v for k, v in expected.items() if _shared(k)}, shared)
 

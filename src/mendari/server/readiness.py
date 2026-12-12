@@ -119,11 +119,26 @@ class Readiness:
         self._last: tuple[float, Answer] | None = None
         self._reading: threading.Thread | None = None  # a read that outlived its wait
         self._failing = False
+        self._registry: Callable[[float], None] | None = None
+        self._registry_refused: Callable[[], WritesRefused | None] = lambda: None
+
+    def mount_registry(
+        self, ping: Callable[[float], None], refused: Callable[[], WritesRefused | None]
+    ) -> None:
+        """Attach the peer before serving. Both probes share one worker, budget and cache."""
+        if self._registry is not None or self._last is not None:
+            raise RuntimeError("the registry must be attached once before the first probe")
+        self._registry, self._registry_refused = ping, refused
 
     def answer(self) -> Answer:
-        refusal = self._refused()
-        if refusal is not None:  # known without a read, and never lifted while this runs
-            return self._answer(refusal.code)
+        refusal, peer = self._refused(), self._registry_refused()
+        if refusal is not None or peer is not None:
+            # Known refusals survive for this process's lifetime and supersede
+            # even a recent positive probe. Never infer that an untested peer is ready.
+            return self._answer(
+                refusal.code if refusal is not None else "unchecked",
+                peer.code if peer is not None else "unchecked",
+            )
         last = self._last
         if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
             return last[1]
@@ -131,27 +146,35 @@ class Readiness:
             if not self._lock.acquire(blocking=False):
                 return last[1]  # a check is running: its answer is due within the bound
         elif not self._lock.acquire(timeout=READY_TIMEOUT_S + 2 * _MARGIN_S):
-            return self._answer("unreachable")  # the first check outlived its own bound
+            return self._answer("unreachable", "unchecked")  # first check outlived its bound
         try:
             last = self._last
             if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
                 return last[1]  # checked while this caller waited
-            answer = self._answer(self._database())
+            answer = self._answer(*self._database())
             self._last = (clock.monotonic(), answer)
             return answer
         finally:
             self._lock.release()
 
-    def _database(self) -> str:
-        """`ok` or `unreachable`, waiting at most READY_TIMEOUT_S plus a margin."""
+    def _database(self) -> tuple[str, str]:
+        """Check both marks within READY_TIMEOUT_S plus the single existing margin."""
         if self._reading is not None and self._reading.is_alive():
-            return self._failed("TimeoutError")  # the last read has not returned yet
+            return self._failed("TimeoutError"), "unchecked"
         failure: list[BaseException] = []
+        engine_ready = threading.Event()
 
         def read() -> None:
             try:
+                end = clock.monotonic() + READY_TIMEOUT_S
                 self._ping(READY_TIMEOUT_S)
-            except Exception as error:  # an outage is the answer, never an error of the route
+                engine_ready.set()
+                if self._registry is not None:
+                    left = end - clock.monotonic()
+                    if left <= 0:
+                        raise TimeoutError
+                    self._registry(left)
+            except BaseException as error:  # a lost worker cannot affirm readiness
                 failure.append(error)
 
         thread = threading.Thread(target=read, name="mendari-ready", daemon=True)
@@ -159,15 +182,22 @@ class Readiness:
         thread.join(READY_TIMEOUT_S + _MARGIN_S)
         if thread.is_alive():
             self._reading = thread
-            return self._failed("TimeoutError")
-        if failure and isinstance(failure[0], WritesRefused):
-            return failure[0].code  # the database answers: this instance may not write to it
-        if failure:
-            return self._failed(type(failure[0]).__name__)
-        if self._failing:
-            ready_logger.warning("readiness: the database answers again")
-        self._failing = False
-        return "ok"
+            problem = self._failed("TimeoutError")
+        elif failure:
+            error = failure[0]
+            problem = (
+                error.code
+                if isinstance(error, WritesRefused)
+                else self._failed(type(error).__name__)
+            )
+        else:
+            if self._failing:
+                ready_logger.warning("readiness: the database answers again")
+            self._failing = False
+            return "ok", "ok"
+        if self._registry is not None and engine_ready.is_set():
+            return "ok", problem
+        return problem, "unchecked"
 
     def _failed(self, kind: str) -> str:
         # The type only: a driver's message can name the host, the user or the database.
@@ -175,9 +205,15 @@ class Readiness:
         self._failing = True
         return "unreachable"
 
-    def _answer(self, database: str) -> Answer:
-        unready = database != "ok" or self._agents == "none"
+    def _answer(self, database: str, registry: str) -> Answer:
+        unready = (
+            database != "ok"
+            or self._agents == "none"
+            or (self._registry is not None and registry != "ok")
+        )
         status = "unready" if unready else "degraded" if self._agents == "degraded" else "ready"
         checks = {"database": database, "agents": self._agents}
+        if self._registry is not None:
+            checks["registry"] = registry
         body = {"status": status, "version": __version__, "checks": checks}
         return Answer(503 if unready else 200, body)

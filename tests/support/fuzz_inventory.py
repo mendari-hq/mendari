@@ -223,6 +223,7 @@ OWN: tuple[str, ...] = (
     "core/log/heads.py",
     "core/log/integrator.py",
     "core/log/runner.py",  # the integrator's batches: what a turn says, and the lag
+    "core/preflight.py",  # typed catalog census, already checked log evidence and local settings
     "core/log/tiles.py",
     "core/log/walked.py",
     "core/migration.py",

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -17,9 +19,10 @@ from mendari.core.activation import PairedPreflight
 from mendari.core.migration import migrate_database
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
-from tests.conftest import postgres_target
+from tests.conftest import POSTGRES_URL, postgres_target
 from tests.support.released import catalog, contents, downgrade, execute, postgres
 from tests.test_layout_bridge import _make
+from tests.test_round_trips import target as target
 
 ENGINE = "mendari-engine"
 REGISTRY = "mendari-registry"
@@ -203,3 +206,85 @@ def test_a_controller_plan_requires_explicit_deployment_and_integrity_evidence(
         inspect_database(target).paired(**images)
     with pytest.raises(MendariError):
         inspect_database(target, expected=(ENGINE,)).paired(**images)
+
+
+@pytest.mark.parametrize("target", ["pooler"], indirect=True)
+def test_a_pooler_and_direct_connection_can_prove_the_same_live_target(
+    target: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = urlsplit(target).path.lstrip("/")
+    assert re.fullmatch("round_trips_[a-f0-9]{12}", name)
+    direct = re.sub(r"/[^/?]+(\?|$)", f"/{name}\\1", POSTGRES_URL, count=1)
+    _make(direct, "engine", 5)
+    _make(direct, "registry", 3)
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", direct)
+    result = run(capsys, target, "--expect-stores", "both", "--check-direct")
+    assert result["direct"] == "verified" and result["drain_required"]
+    assert result["database_id"] == run(capsys, direct)["database_id"]
+    migrate_database(target, migrate_url=direct)
+    assert run(capsys, target, "--expect-stores", "both", "--check-direct")["ready"]
+
+
+def test_empty_and_incomplete_deployments_have_no_activatable_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.preflight import inspect_database
+
+    path = tmp_path / "private_marker.db"
+    path.touch()
+    result = run(capsys, str(path), code=1)
+    assert "no_store" in result["blockers"] and not path.read_bytes()
+    with pytest.raises(MendariError):
+        inspect_database(str(path), expected=(REGISTRY, ENGINE))
+    monkeypatch.delenv("DATABASE_URL_UNPOOLED", raising=False)
+    assert run(capsys, str(path), "--check-direct", code=1)["blockers"] == ["different_target"]
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", "private_marker")
+    assert run(capsys, str(path), "--check-direct", code=1)["blockers"] == ["different_target"]
+    execute(
+        str(path),
+        "CREATE TABLE settings (name TEXT, value TEXT)",
+        "INSERT INTO settings VALUES ('schema', 'private_marker')",
+    )
+    report = run(capsys, str(path), "--expect-stores", "engine", code=1)
+    assert report["stores"][0]["action"] == "blocked"
+
+
+def test_the_dry_run_commits_to_both_signing_identities_without_echoing_them(
+    db_target: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.log.integrator import Integrator
+    from mendari.hub.log import RegistryLog
+
+    engine, signer, accept = (bytes([n]) * 32 for n in (11, 12, 13))
+
+    def set_key(name: str, key: bytes) -> None:
+        monkeypatch.setenv(name, base64.b64encode(key).decode())
+
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "private_marker.example/engine")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "private_marker.example/registry")
+    set_key("MENDARI_LOG_KEY", engine)
+    set_key("MENDARI_REGISTRY_LOG_KEY", signer)
+    set_key("MENDARI_REGISTRY_SIGNING_KEY", accept)
+    with AuditStore(db_target) as audit, RegistryStore(db_target) as hub:
+        committed = run(capsys, db_target, "--expect-stores", "both")
+        set_key("MENDARI_REGISTRY_LOG_KEY", b"X" * 32)
+        mismatch = run(capsys, db_target, "--expect-stores", "both", code=1)
+        assert "identity:mendari-registry" in mismatch["blockers"]
+        set_key("MENDARI_REGISTRY_LOG_KEY", signer)
+        assert Integrator(audit, engine).turn().signed
+        assert RegistryLog(hub).integrator().turn().signed
+    checked = run(capsys, db_target, "--expect-stores", "both")
+    assert checked["plan_sha256"] != committed["plan_sha256"]
+    assert all(
+        base64.b64encode(k).decode() not in json.dumps(checked) for k in (engine, signer, accept)
+    )
+    for key in ("MENDARI_LOG_KEY", "MENDARI_REGISTRY_SIGNING_KEY"):
+        with monkeypatch.context() as patch:
+            patch.setenv(key, base64.b64encode(b"Z" * 32).decode())
+            assert not run(capsys, db_target, "--expect-stores", "both", code=1)["ready"]
+    with monkeypatch.context() as patch:
+        patch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "private_marker.example/changed")
+        assert not run(capsys, db_target, "--expect-stores", "both", code=1)["ready"]
+    execute(db_target, "DELETE FROM hub_meta WHERE key='log.root'")
+    refused = run(capsys, db_target, "--expect-stores", "both", code=1)
+    assert "identity:mendari-registry" in refused["blockers"]

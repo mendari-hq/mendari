@@ -48,7 +48,46 @@ The check does not rebuild objects as a side effect. Use `mendari migrate
 --check` with both stores in scope and compare the reported discrepancy
 with the last verified backup before intervening. Keep unrelated tables and
 views in a different schema. Never change a mark by hand to force an open.
-An empty database can still be initialized normally.
+An empty database can still be initialized normally. When adding a store to
+an existing installation, the existing store must match its entire catalog.
+When the registry is mounted and startup migration is enabled, the engine
+and registry are checked together before either store changes.
+
+### Check the intended deployment
+
+For a shared engine and registry, run the following against the serving database.
+
+```sh
+mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both
+```
+
+Use `engine` or `registry` instead of `both` for a single-store deployment.
+Without an expected set the report is an inventory. It cannot show that
+every required store exists. The check writes no rows or schema objects.
+On Postgres, add `--check-direct` to compare the serving target with
+`DATABASE_URL_UNPOOLED`. The direct transaction must observe a randomly
+chosen transaction lock in the same database and the same schema as the
+serving transaction. Both transactions roll back after the check.
+
+The `mendari.migration-check/1` report gives each store's observed and target
+catalog, required steps, drain and rollback conditions. A missing or unexpected
+store, a damaged catalog, inconsistent signing evidence or a failed probe
+blocks the plan. Unexpected object names and driver errors stay out of the
+report. A successful dry run can still require migration. In that case the
+command returns zero with `ok` true and `ready` false. Use the same options
+with `--expected-plan` and the prior `plan_sha256` to detect drift before
+proceeding. Refresh the plan after the planned migration.
+
+The database and role digests identify an observation. They do not prove
+independent deployment ownership, revoked credentials, a recoverable backup
+or permission to activate a writer. The rehearsal controller remains offline.
+This release grants no activation through `migrate`.
+
+For a mounted registry, check both `checks.database` and `checks.registry`
+at `/api/health/ready`. A known refusal overrides a cached success. The
+probes share one timeout and a skipped probe says `unchecked`. Liveness
+remains independent. The health endpoint checks marks, while the dry run
+and the opening check inspect the full catalog.
 
 ## Upgrading
 
