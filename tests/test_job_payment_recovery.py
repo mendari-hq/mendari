@@ -100,7 +100,7 @@ def test_a_lost_paid_pause_and_usage_record_does_not_claim_the_call_was_counted(
     ident = job(world, 1)
     monkeypatch.setattr(JobStore, "_slice", dropped)
     interrupted = interrupt_at(monkeypatch, world, "release", "before")
-    monkeypatch.setattr(world.db, "add_usage", busy)
+    monkeypatch.setattr(type(world.db), "add_usage", busy)
     response = advance(world, ident)
     assert interrupted and response.status_code == 503 and "retry-after" not in response.headers
     assert "could not be counted" in response.json()["detail"]
@@ -116,12 +116,15 @@ def test_the_sdk_cannot_retry_consent_without_the_pause_it_was_given() -> None:
         calls.append(request)
         return httpx.Response(200, json={})
 
-    with Client(
-        HTTPS,
-        session_cookie="__Host-mendari_session=" + "X" * 32,
-        organization=ORG_A,
-        transport=httpx.MockTransport(transport),
-    ) as client, pytest.raises(ValueError, match="pause"):
+    with (
+        Client(
+            HTTPS,
+            session_cookie="__Host-mendari_session=" + "X" * 32,
+            organization=ORG_A,
+            transport=httpx.MockTransport(transport),
+        ) as client,
+        pytest.raises(ValueError, match="pause"),
+    ):
         client.advance_job("job", pay_again=True, key=KEY)
     assert not calls
 
@@ -142,14 +145,55 @@ def test_a_job_client_can_distinguish_a_new_step_from_a_pending_key(
         return httpx.Response(status, headers=headings, json={"detail": "synthetic"})
 
     monkeypatch.setattr(retrying, "_pause", lambda _: pytest.fail("unexpected retry"))
-    with Client(
-        HTTPS,
-        session_cookie="__Host-mendari_session=" + "X" * 32,
-        organization=ORG_A,
-        transport=httpx.MockTransport(transport),
-        deadline_s=0.1,
-    ) as client, pytest.raises(CallFailed) as refusal:
+    with (
+        Client(
+            HTTPS,
+            session_cookie="__Host-mendari_session=" + "X" * 32,
+            organization=ORG_A,
+            transport=httpx.MockTransport(transport),
+            deadline_s=0.1,
+        ) as client,
+        pytest.raises(CallFailed) as refusal,
+    ):
         client.advance_job("job", key=KEY)
     result = refusal.value.answer
     assert result.job_step_settled is settled
     assert result.retry_after_s == (int(wait) if wait is not None else None)
+
+
+@pytest.mark.parametrize("missing_ledger", [False, True])
+def test_unavailable_mid_case_retains_the_partial_meter_and_attempted_input_receipts(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, missing_ledger: bool
+) -> None:
+    from mendari.providers.base import RUN
+
+    site = sample.world
+    ident = sample.create().json()["id"]
+    original_reads = reads(sample)
+    calls = meter(monkeypatch)
+    first = Decision.decide
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        if not calls:
+            return first(*args, **kwargs)
+        live = RUN.get()
+        assert live and live.measured
+        live.measured.call("llm")
+        live.measured.answered("llm", 7, 3, 0.001)
+        raise StoreBusy("statement")
+
+    monkeypatch.setattr(Decision, "decide", interrupted)
+    if missing_ledger:
+        monkeypatch.setattr(type(site.db), "add_usage", busy)
+    reply = advance(site, ident, who=sample.headers)
+    assert reply.status_code == 503 and "retry-after" not in reply.headers
+    assert reads(sample) - original_reads == 2
+    assert usage(site) == (0 if missing_ledger else 2)
+    if missing_ledger:
+        assert "could not be counted" in reply.json()["detail"] and reply.json()["paid_again"]
+    else:
+        assert reply.json()["error"] == "PartlyDone"
+    assert advance(site, ident, who=sample.headers).status_code == 409
+    assert (
+        stored(site, ident)["done"] == 0 and reports(site) == 0 and site.db.verify(notes=True)["ok"]
+    )
