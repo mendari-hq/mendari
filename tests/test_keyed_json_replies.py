@@ -59,9 +59,11 @@ def test_a_missing_json_suffix_exhausts_the_callers_deadline() -> None:
     def missing(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=iter([b'{"a":']))
 
-    with Client(BASE, transport=httpx.MockTransport(missing), deadline_s=0.001) as client:
-        with pytest.raises(httpx.RemoteProtocolError):
-            client.set_connection(AGENT, "https://agent.example", key=KEY)
+    with (
+        Client(BASE, transport=httpx.MockTransport(missing), deadline_s=0.001) as client,
+        pytest.raises(httpx.RemoteProtocolError),
+    ):
+        client.set_connection(AGENT, "https://agent.example", key=KEY)
 
 
 def test_an_empty_204_is_a_complete_success() -> None:
