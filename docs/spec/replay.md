@@ -22,7 +22,10 @@ Use `-` for standard input. The first form accepts a canonical stored record
 or a detached member, optionally followed by one LF. The plural form accepts
 one member per line and numbers lines from one. It reports a malformed or
 oversized line and continues at the next line. The final summary gives the
-row count and counts by status. Empty input never succeeds.
+row count and counts by status. With `--candidate`, it includes `candidates`
+(including `not_run` for rows that did not qualify), `policy_changes` and
+`runtime_changes`. A row can contribute to both change counts. Empty input
+and unreadable files exit 2 without printing a file path.
 
 Protect files as decision metadata. A member omits free text, names and
 arguments, but its exact scores and the sequence of applied restrictions
@@ -94,6 +97,16 @@ failure may accompany an answer. The checked proposal states whether the
 original validation refused it or a second signal disputed it. No action
 argument is required for replay.
 
+For a full policy record, `bindings` connects ordinals to names that already
+appear in the surrounding record. Its questions follow the sorted union of
+the primary question, answered questions and failed questions. For each
+one, sort the distinct displayed label, probability keys and any primary
+recommendation. The binding lists those labels' ordinals in that order.
+The output positions follow sorted written-output names. A detached member
+can omit these bindings. The reader checks displayed values at six decimal
+places and uses the original binary64 values for the judgment. It checks
+the predecessor sequence, states, versions and direct links as well.
+
 The engine applies the same rule selection, caps, workflow and action gates
 as a live decision. A shadow replay also evaluates without the shadow hold,
 keeping all other restrictions. The comparator checks `observed` separately.
@@ -109,11 +122,18 @@ ordered action judgments. It never substitutes a later reviewer decision.
 | `recommendation` | No recommendation was available for automation |
 | `label`, `provider`, `variant`, `governance`, `risk` | The label restriction, failure, first unmet requirement or risk judgment |
 | `hold`, `translated`, `limit`, `canned` | Stops and input restrictions |
-| `provider_cap`, `action_cap`, `workflow` | Ordered groups of further restrictions |
+| `calibration_cap`, `repeat_cap`, `check_cap` | Provider restrictions in the order the engine applies them |
+| `action_invalid`, `action_undeclared`, `action_composite` | A proposal that failed validation |
+| `action_disabled`, `action_effect`, `action_free_text` | An action that requires a person |
+| `workflow_waits`, `workflow_blocked`, `workflow_other` | A waiting, blocked or different-version predecessor |
+| `workflow_waits_more`, `workflow_blocked_more`, `workflow_other_more` | The number of further predecessors in each group |
 
-`at` identifies the relevant position or group where one applies. These
-codes preserve structure. The live rendering of a reason can contain names
-or prose and is checked separately on synthetic fixtures.
+`at` identifies the relevant position or group where one applies. A rule's
+position distinguishes rules even when they have the same name. When the
+live evaluator renders the same reason twice and keeps the first, replay
+uses the first cause. In particular, `prefix` points to the first predecessor
+with the same eight-character display prefix. The live rendering can contain
+names or prose and is checked separately on synthetic fixtures.
 
 ### Arithmetic
 
@@ -139,7 +159,7 @@ renormalizes a distribution.
 |---|---|
 | One member | 1 MiB, depth 16, 100,000 values and 256 UTF-8 bytes per decoded string, including keys |
 | Full stored record | 32 MiB, depth 65 and 1,000,000 values |
-| Questions and labels | 256 questions, 255 labels each, 16,384 label positions in total |
+| Questions and labels | 256 questions, 2 to 255 labels each, 16,384 label positions in total |
 | Rules and requirements | 512 rules, 8,192 label references, 256 slots and 4,096 allowed variant references |
-| Decisions | 512 proposals, 8 output positions, 16 direct predecessors, 199 upstream decisions |
-| Restrictions and observations | 2,048 cap entries and 4,096 reason entries |
+| Decisions | 16 declared actions, 512 proposals, 8 output positions, 16 direct predecessors, 199 upstream decisions |
+| Restrictions and observations | 2,048 translations, limitations and provider restrictions combined, and 4,096 reason entries |

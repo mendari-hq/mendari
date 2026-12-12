@@ -7,6 +7,7 @@ import copy
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 from mendari import Decision, load_agent
 from mendari.core import replay
 from mendari.core import replay_wire as grammar
+from mendari.core.spec import AgentManifest, Condition
 from mendari.evals.harness import load_dataset
 from tests.conftest import DEMO_AGENT_DIR, ROOT
 from tests.support.replay_demo import projection
@@ -32,6 +34,29 @@ def record() -> dict[str, Any]:
         "record_format": grammar.RECORD,
         "policy_replay": json.loads(projection(agent, decision)),
     }
+
+
+def test_repeated_rule_names_preserve_the_ordinal_of_the_matching_rule() -> None:
+    agent = load_agent(DEMO_AGENT_DIR)
+    inputs = load_dataset(agent.path("data/test.jsonl"), name="test").records[0]["input"]
+    first = Decision(agent, origin_cap=False).decide(inputs)
+    policy = agent.manifest.policy
+    label = first.answers[policy.primary].label
+    other = next(key for key in agent.manifest.questions[policy.primary].labels if key != label)
+    manifest = agent.manifest.model_dump()
+    manifest["policy"]["rules"] = [
+        {
+            **policy.rules[0].model_dump(),
+            "when": Condition(question=policy.primary, labels=[choice]).model_dump(),
+        }
+        for choice in (other, label)
+    ]
+    changed = replace(agent, manifest=AgentManifest.model_validate(manifest))
+    decision = Decision(changed, origin_cap=False).decide(inputs)
+    assert decision.rule == policy.rules[0].name
+    data = projection(changed, decision)
+    assert json.loads(data)["observed"]["rule"] == 1
+    assert replay.verify(data, candidate=True).status == "same"
 
 
 def test_a_valid_full_record_uses_the_member_without_claiming_authentication(

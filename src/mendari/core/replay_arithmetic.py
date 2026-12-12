@@ -69,12 +69,11 @@ def total(terms: Sequence[float], profile: str) -> float:
         raise ValueError("unknown arithmetic revision")
     for x in terms:
         combined = hi + x
-        if abs(hi) >= abs(x):
-            lo += (hi - combined) + x
-        else:
-            lo += (x - combined) + hi
+        # Both operands are nonnegative probabilities or their partial sum.
+        # Subtract from the larger one first to retain the rounding residual.
+        lo += (max(hi, x) - combined) + min(hi, x)
         hi = combined
-    return hi + lo if lo else hi
+    return hi + lo
 
 
 def mass(
@@ -84,11 +83,14 @@ def mass(
     profile: str,
 ) -> float:
     """Use a permutation of the distinct labels, including terms absent from the answer."""
+    if len(labels) > 8192:
+        raise ValueError("condition label count")
+    if len(order) > 255:
+        raise ValueError("traversal length")
+    if len(vector) > 255:
+        raise ValueError("probability count")
     if (
-        len(labels) > 8192
-        or len(order) > 255
-        or len(vector) > 255
-        or any(type(i) is not int or not 0 <= i < 255 for i in (*labels, *order, *vector))
+        any(type(i) is not int or not 0 <= i < 255 for i in (*labels, *order, *vector))
         or len(order) != len(set(order))
         or set(labels) != set(order)
     ):
