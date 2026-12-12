@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import sys
@@ -58,6 +59,97 @@ def test_a_valid_full_record_uses_the_member_without_claiming_authentication(
         report = replay.document(wire({**record, name: changed}))
         assert report.status == "invalid", name
         assert "private" not in repr(report)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no-answers",
+        "no-binding",
+        "primary",
+        "selected",
+        "probability",
+        "score",
+        "answer-extra",
+        "confidence",
+        "primary-confidence",
+        "workflow",
+        "recommendation",
+        "missing-output",
+        "failure",
+        "binding-alias",
+        "reported-model-type",
+    ],
+)
+def test_a_projection_cannot_explain_a_contradictory_stored_record(
+    record: dict[str, Any], change: str
+) -> None:
+    value = copy.deepcopy(record)
+    current = value["answers"][value["primary"]]
+    assert current["label"] == value["recommendation"] and current["confidence"]
+    alternate = next(name for name in current["probabilities"] if name != current["label"])
+    if change == "no-answers":
+        value["answers"] = {}
+    elif change == "no-binding":
+        value["policy_replay"].pop("bindings", None)
+    elif change == "primary":
+        value["primary"] = "unrelated"
+    elif change == "selected":
+        current["label"] = alternate
+    elif change == "probability":
+        current["probabilities"][alternate] = 1.0
+    elif change == "score":
+        current["value"] = -100.0
+    elif change == "answer-extra":
+        current["extra"] = 0
+    elif change == "confidence":
+        current["confidence"] = 0.0
+    elif change == "primary-confidence":
+        value["confidence"] = 0.0
+    elif change == "workflow":
+        value["workflow_run"] = {
+            "id": "1",
+            "after": ["previous"],
+            "upstream": [{"id": "previous", "state": "blocked", "version": "same"}],
+        }
+    elif change == "recommendation":
+        value["recommendation"] = alternate
+    elif change == "missing-output":
+        value.pop("written")
+    elif change == "failure":
+        value["errors"] = {value["primary"]: "timeout"}
+    elif change == "binding-alias":
+        value["policy_replay"]["bindings"] = {"questions": [1, 1], "labels": [], "outputs": []}
+    else:
+        current["provider"]["model"] = False
+    assert replay.document(wire(value)).status == "invalid"
+
+
+def test_a_workflow_binding_preserves_prefix_equality_and_actual_predecessors(
+    record: dict[str, Any],
+) -> None:
+    value = copy.deepcopy(record)
+    ids = ["12345678-0000-4000-8000-00000000000" + str(i) for i in range(2)]
+    rows = [{"state": "settled", "version": "same", "id": ident} for ident in ids]
+    value["workflow_run"] = {
+        "id": "91234567-0000-4000-8000-000000000000",
+        "after": ids[:1],
+        "upstream": rows,
+    }
+    facts = value["policy_replay"]["facts"]
+    facts["upstream"] = [
+        {"position": n, "prefix": 0, "state": "settled", "version": "same"} for n in range(2)
+    ]
+    facts["after"] = [0]
+    assert replay.document(wire(value)).status == "same"
+    rows[0]["state"] = "waits"
+    assert replay.document(wire(value)).status == "invalid"
+    rows[0]["state"] = "settled"
+    value["workflow_run"]["after"] = ids[1:]
+    assert replay.document(wire(value)).status == "invalid"
+    value["workflow_run"]["after"] = ids[:1]
+    rows[1]["id"] = "87654321" + ids[1][8:]
+    assert replay.document(wire(value)).status == "invalid"
 
 
 @pytest.mark.parametrize("code", ["no_basis", "bounds"])
