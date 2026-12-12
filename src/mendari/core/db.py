@@ -1016,6 +1016,11 @@ def _alone_keys(lock_key: int, name: str) -> tuple[int, int]:
     )
 
 
+# The two logs have separate locks. Only the choice of permanent identity,
+# first signature and key introductions need exclusion across both stores.
+LOG_IDENTITY_LOCK = _alone_keys(0, "mendari.log.identities")
+
+
 def _opening_statements(
     begin: str, head: str, reads: Sequence[Read]
 ) -> list[tuple[str, str, tuple[Any, ...]]]:
@@ -1144,6 +1149,8 @@ def _schema_opening(
     waits: float,
     reads_s: float,
     stage: list[str],
+    *,
+    migrate: bool,
 ) -> SchemaRead:
     """An open's opening on Postgres: `opening`'s statements one by one (`Bounds.opening`:
     `BEGIN`, the schema's lock and the bounds), then its reads, the catalog's (`_SCHEMA_CATALOG`,
@@ -1173,6 +1180,12 @@ def _schema_opening(
     mark_sql = _SCHEMA_MARK
     mark_params: tuple[Any, ...] = (baseline.table, baseline.table, baseline.key, SCHEMA_ROW)
     if baseline.initial_reads:
+        # Take this before the metadata statement's READ COMMITTED snapshot.
+        # Never wait for it. A current or unmigrated store can always open.
+        parts[locked] = (
+            parts[locked][0] + ", pg_try_advisory_xact_lock(%s::int, %s::int) AS identity_held",
+            LOG_IDENTITY_LOCK,
+        )
         # A current store needs none of its first-open evidence. When the
         # store is new or old, the other tables may not exist. Resolve them
         # at execution just as we do for the mark. No database value becomes
@@ -1182,10 +1195,11 @@ def _schema_opening(
             "SELECT marked, ARRAY(SELECT CASE WHEN to_regclass(relation) IS NOT NULL "
             "THEN query_to_xml(statement, false, false, '')::text END "
             "FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS extra(relation, statement, n) "
-            "WHERE strpos(COALESCE(marked, ''), %s::text) = 0 ORDER BY n) AS initial FROM prior"
+            "WHERE strpos(COALESCE(marked, ''), '<value>') = 0 OR "
+            "(%s::boolean AND strpos(marked, %s::text) = 0) ORDER BY n) AS initial FROM prior"
         )
         tables, queries = zip(*baseline.initial_reads, strict=True)
-        mark_params += (list(tables), list(queries), f"<value>{baseline.mark}</value>")
+        mark_params += (list(tables), list(queries), migrate, f"<value>{baseline.mark}</value>")
     reads: Statements = [(_SCHEMA_CATALOG, (asked,)), (mark_sql, mark_params)]
     trips: list[tuple[Statements, float | None]] = (
         [(parts + reads, _client_s(waits + reads_s))]
@@ -1220,6 +1234,8 @@ def _schema_opening(
         stage[0] = "schema"
     found = cursors[-2].fetchall()
     metadata = cursors[-1].fetchone()
+    if metadata.get("initial") and not cursors[locked].fetchone()["identity_held"]:
+        raise StoreBusy("lock", "another process is establishing a log identity")
     return SchemaRead(
         columned=frozenset(str(row["relname"]) for row in found if row["columned"]),
         relations=frozenset(str(row["relname"]) for row in found if row["relation"]),
@@ -3822,6 +3838,7 @@ class PostgresBackend(Backend):
                         waits,
                         reads_s,
                         stage,
+                        migrate=migrate,
                     )
                     client_s = _client_s(reads_s)
                     try:

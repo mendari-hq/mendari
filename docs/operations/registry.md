@@ -648,6 +648,19 @@ acceptance key. If the client already ships a root for that key, the first signe
 must match it. The migration repeats these checks before committing the registry
 origin. Resolve any conflict before migration.
 
+With signing configured at opening, the registry records the public log and
+acceptance keys together in `hub_meta` under `log.expected`. Keep this row
+in backups. It identifies the keys the first signature must use. The first
+signed head establishes `log.root`. Subsequent key changes must follow the
+rotation procedure below. Changing either setting before the first signature
+does not replace the original choice.
+
+In a shared database the same separation applies when the registry is created
+first. Both signers check the other log before first signing and before key
+rotation. Migration and signing roles need access to that public log metadata.
+An ordinary open of a current store, or an older store opened without migration,
+does not require the other store's tables.
+
 The 0.5.1 client binds Mendari's existing acceptance key
 (`ed25519:85f132e2be678b2c`) to the initial registry log entry for
 `openhealth-hub-gray.vercel.app/mendari/registry-log`. Its SHA-256 trust entry hash is

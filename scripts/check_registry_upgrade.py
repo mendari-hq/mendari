@@ -132,7 +132,8 @@ def verify(
     checked_version = pulled.meta.get("checked")
     record = checked_version.get("accepted") if isinstance(checked_version, dict) else None
     if (
-        acceptance.problem(record, authority.key, statement["key_id"])
+        not isinstance(record, dict)
+        or acceptance.problem(record, authority.key, statement["key_id"])
         or f"{pulled.agent_id}@{pulled.version}" != ref
         or acceptance.names_problem(
             record,

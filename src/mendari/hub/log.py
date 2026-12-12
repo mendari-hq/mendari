@@ -28,7 +28,7 @@ from mendari import settings
 from mendari.core import clock
 from mendari.core.audit import LAG_COUNTED, LOG_ORIGIN, LOG_ROOT, lag_of
 from mendari.core.db import Session, db_now, within
-from mendari.core.log import REGISTRY
+from mendari.core.log import REGISTRY, identity
 from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
 from mendari.core.log.integrator import ROOT_NOTE, Integrator
 from mendari.core.log.receipts import (
@@ -41,7 +41,7 @@ from mendari.core.log.receipts import (
 from mendari.core.log.runner import LogRunner, run_scheduled
 from mendari.core.log.tiles import Tiles, entry_of, recall_document, stored_tiles, stream_of, walked
 from mendari.errors import HubError, MendariError
-from mendari.hub import publications, yank
+from mendari.hub import acceptance, publications, yank
 
 if TYPE_CHECKING:
     from mendari.hub.registry import RegistryStore, Viewer
@@ -89,7 +89,8 @@ def check_history(db: Session) -> None:
     meta = {
         row["key"]: row["value"]
         for row in db.all(
-            "SELECT key, value FROM hub_meta WHERE key IN (?, ?)", (LOG_ORIGIN, LOG_ROOT)
+            "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?)",
+            (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED),
         )
     }
     last = db.one("SELECT MAX(leaf) AS leaf FROM hub_log_leaves")
@@ -97,6 +98,12 @@ def check_history(db: Session) -> None:
         raise fmt.LogRefused(fmt.BRIDGE, 0)
     size = last["leaf"] + 1
     origin = meta[LOG_ORIGIN]
+    if identity.EXPECTED in meta:
+        initial, signer = identity.registered(meta[identity.EXPECTED])
+        if initial.name != origin or (LOG_ROOT in meta and fmt.key_text(initial) != meta[LOG_ROOT]):
+            raise fmt.LogRefused(fmt.KEYS)
+        if ROOT_NOTE in meta and fmt.root_entry(meta[ROOT_NOTE], signer).keys != (initial,):
+            raise fmt.LogRefused(fmt.KEYS)
     heads = db.all(REGISTRY_HEAD + " ORDER BY size, time")
     if bool(heads) != (LOG_ROOT in meta):
         raise fmt.LogRefused(fmt.KEYS)
@@ -338,6 +345,11 @@ class RegistryLog:
             self.config.next_key,
             origin=self.config.origin,
             introduce_root=self._signed_root,
+            acceptance_key=(
+                None
+                if self._acceptance is None
+                else self._acceptance.public_key().public_bytes_raw()
+            ),
         )
 
     def _signed_root(self, key: fmt.VerifierKey, time: int) -> str:
@@ -347,6 +359,7 @@ class RegistryLog:
             or self._acceptance is None
             or self.config.origin != key.name
             or verifier_key(key.name, seed) != key
+            or not acceptance.permits_root(self._acceptance.public_key(), key)
         ):
             raise fmt.LogRefused(fmt.KEYS)
         return fmt.signed(fmt.root_text(key.name, key, time), key.name, [self._acceptance])
@@ -420,8 +433,8 @@ class RegistryLog:
             meta = {
                 row["key"]: row["value"]
                 for row in db.all(
-                    "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?)",
-                    (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE),
+                    "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?)",
+                    (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED),
                 )
             }
             if meta.get(LOG_ORIGIN) != self.config.origin:
@@ -455,6 +468,14 @@ class RegistryLog:
             if len(leaves) > fmt.MAX_INTRODUCTIONS:
                 raise fmt.LogRefused(fmt.TOO_LARGE)
             trusted = Trusted.read(meta[LOG_ORIGIN], meta[LOG_ROOT], leaves, kind=REGISTRY.kind)
+            if identity.EXPECTED in meta:
+                first, signer = identity.registered(meta[identity.EXPECTED])
+                if (
+                    trusted.root.keys != (first,)
+                    or self._acceptance is None
+                    or self._acceptance.public_key().public_bytes_raw() != signer
+                ):
+                    raise fmt.LogRefused(fmt.KEYS)
             seeds = [key for key in (self.config.key, self.config.next_key) if key is not None]
             trusted.signers(seeds)
             head = trusted.head(row["note"])
