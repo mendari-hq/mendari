@@ -94,6 +94,8 @@ def test_spare_alone_counts_equal_pending_reservations_and_only_shared_slots() -
         + (Offer(1, "D", 100, kind="cds"),) * 5
     )
     trial = replay(offers, Policy(spare=True))
+    assert trial.costs[0].provisional_peak == 27
+    assert trial.costs[0].history_peak == 0
     assert [(r.stage, r.reason) for r in trial.results[28:32]] == [
         ("reserve", "org_spare"),
         ("reserve", "org_spare"),
@@ -178,13 +180,15 @@ def test_kept_hooks_never_set_peer_history_but_overflow_is_shared() -> None:
 )
 def test_ineligible_modes_preserve_every_outcome(limits: Limits) -> None:
     offers = mixed().offers
-    assert replay(offers, Policy(spare=True, burst=1), limits) == replay(offers, Policy(), limits)
+    control = replay(offers, Policy(), limits)
+    assert replay(offers, Policy(spare=True, burst=1), limits) == control
+    assert replay(offers, Policy(spare=True, burst=2, pressure="denials"), limits) == control
 
 
 @pytest.mark.parametrize("threshold", [1, 2])
 def test_pressure_check_removes_false_positives_but_does_not_rescue_c(threshold: int) -> None:
     for spare in (False, True):
-        policy = Policy(spare=spare, burst=threshold, pressure=True)
+        policy = Policy(spare=spare, burst=threshold, pressure="occupancy")
         assert all(r.reason == "served" for r in replay(alternating().offers, policy).results)
         slow = replay(third().offers, policy)
         assert [r.reason for r in slow.results if r.offer.org == "C"] == ["slots"] * 10
@@ -199,7 +203,7 @@ def test_pressure_check_removes_false_positives_but_does_not_rescue_c(threshold:
 
 
 def test_pressure_must_be_continuous_confirmed_shared_work_on_this_worker() -> None:
-    policy = Policy(burst=1, pressure=True)
+    policy = Policy(burst=1, pressure="occupancy")
     b = Offer(0, "B", 300 * MS, credential="b")
     a = Offer(50 * MS, "A", 100 * MS)
     group = (a,) * 3
@@ -234,7 +238,7 @@ def test_peer_expiry_does_not_relax_the_sticky_hard_share() -> None:
 
 def test_keying_neither_seeds_a_hint_nor_changes_an_admission_decision() -> None:
     incoming = mixed().offers
-    for policy in (Policy(), Policy(spare=True, burst=1), Policy(burst=2, pressure=True)):
+    for policy in (Policy(), Policy(spare=True, burst=1), Policy(burst=2, pressure="occupancy")):
         control = replay(incoming, policy)
         for keyed in (True, False):
             fixed = tuple(replace(o, keyed=keyed) for o in incoming)
@@ -257,3 +261,39 @@ def test_an_unconfirmed_peer_cannot_suppress_work_and_a_replay_can_meet_early_sh
     blocked = replace(a, keyed=True, lookup=300 * MS, outcome="replay")
     replayed = replay((b, a, a, a, blocked), Policy(burst=1)).results[-1]
     assert (replayed.reason, replayed.stage, replayed.ended) == ("org_burst", "reserve", a.at)
+
+
+def test_repeated_hard_refusals_must_span_the_window_for_the_same_caller() -> None:
+    # B keeps this worker busy. Only A meets the hard share, then its work ends.
+    # A new group must fit unless A really met the limit for an entire window.
+    policy = Policy(burst=1, pressure="denials")
+    a = Offer(0, "A", 150 * MS, credential="a")
+    occupied = (Offer(0, "B", 500 * MS),) * 8 + (a,) * 8
+    for times, when, org, expected in [
+        ((1, 50, 101), 160, "A", "org_burst"),
+        ((1, 50, 101), 160, "C", "served"),
+        ((1, 50, 100), 160, "A", "served"),  # only 99 ms of refusals
+        ((1, 101), 160, "A", "served"),  # the first refusal expired
+        ((1, 50, 101), 201, "A", "served"),  # no refusal in the last 100 ms
+    ]:
+        denied = tuple(replace(a, at=t * MS) for t in times)
+        trial = replay(
+            occupied + denied + (Offer(when * MS, org, 100 * MS),) * 4,
+            policy,
+            Limits(per_org=8, several=True),
+        )
+        assert all(r.reason == "org_share" for r in trial.results[16:-4])
+        assert trial.results[-1].reason == expected
+
+
+def test_a_burst_refusal_cannot_extend_its_own_pressure_evidence() -> None:
+    b = Offer(0, "B", 500 * MS)
+    a = Offer(0, "A", 150 * MS)
+    denied = tuple(replace(a, at=t * MS) for t in (1, 50, 101))
+    group = (replace(a, at=160 * MS),) * 4 + (replace(a, at=201 * MS),)
+    trial = replay(
+        (b,) * 8 + (a,) * 8 + denied + group,
+        Policy(burst=1, pressure="denials"),
+        Limits(per_org=8, several=True),
+    )
+    assert [r.reason for r in trial.results[-2:]] == ["org_burst", "served"]

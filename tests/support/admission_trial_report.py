@@ -17,20 +17,35 @@ from dataclasses import asdict, replace
 from typing import Any
 
 from tests.support import load_job
-from tests.support.admission_trial import CONTROL, PEER, SECOND, Policy, Result, Run, replay
+from tests.support.admission_trial import (
+    CONTROL,
+    PEER,
+    PRESSURE_CALLS,
+    PRESSURE_US,
+    RECENT,
+    SECOND,
+    Policy,
+    Pressure,
+    Result,
+    Run,
+    replay,
+)
 from tests.support.admission_trial_cases import BUSY, CAPACITY, SPARSE, Case, Phase, cases
 
+_BURST_RULES: tuple[tuple[str, bool, Pressure | None], ...] = (
+    ("burst", False, None),
+    ("both", True, None),
+    ("pressure", False, "occupancy"),
+    ("spare-pressure", True, "occupancy"),
+    ("blocked", False, "denials"),
+    ("spare-blocked", True, "denials"),
+)
 POLICIES = {
     "control": CONTROL,
     "spare": Policy(spare=True),
     **{
         f"{name}-{h}": Policy(spare, h, pressure)
-        for name, spare, pressure in (
-            ("burst", False, False),
-            ("both", True, False),
-            ("pressure", False, True),
-            ("spare-pressure", True, True),
-        )
+        for name, spare, pressure in _BURST_RULES
         for h in (1, 2)
     },
 }
@@ -222,7 +237,7 @@ def compare(case: Case, policies: tuple[str, ...] = tuple(POLICIES)) -> dict[str
             else:
                 run = replay(case.offers, CONTROL, replace(case.limits, per_org=share))
                 summary = score(case, run, control)
-            if share in (2, 4, 8):
+            if share in (2, 4, 8, 13, 14):
                 runs[f"cap-{share}"] = summary
             cap_totals[share] = _totals(summary)
             if not summary["failures"]:
@@ -285,6 +300,8 @@ def main(argv: list[str] | None = None) -> None:
         report = compare(case, policies)
         report["synthetic"] = True
         report["reference_per_s"] = {"capacity": CAPACITY, "busy": BUSY, "sparse": SPARSE}
+        report["windows_us"] = {"recent": RECENT, "peer": PEER, "pressure": PRESSURE_US}
+        report["pressure_calls"] = PRESSURE_CALLS
         report["policies"] = {p: asdict(POLICIES[p]) for p in policies}
         if args.cpu:
             report["cpu_ns_per_offer"] = _cpu_cost(case, policies)

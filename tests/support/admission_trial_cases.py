@@ -73,14 +73,14 @@ def third(shift_ms: int = 0) -> Case:
         _stream("B", range(MS, end, 51 * MS), 700),
         _stream("C", range((665 + shift_ms) * MS, end, 1020 * MS), 40),
     )
-    return Case(
-        "third" if not shift_ms else "shifted", offers, (Phase("mixed", 0, end, ("C",)),), match="A"
-    )
+    phase = Phase("mixed", 0, end, ("C",), expected=("A", "B"))
+    return Case("third" if not shift_ms else "shifted", offers, (phase,), match="A")
 
 
 def mixed() -> Case:
     offers = _merge(_rate("B", SPARSE, 40), _rate("A", BUSY, 150))
-    return Case("mixed", offers, (Phase("mixed", 0, 6 * SECOND, ("B",)),), match="A")
+    phase = Phase("mixed", 0, 6 * SECOND, ("B",), expected=("A",))
+    return Case("mixed", offers, (phase,), match="A")
 
 
 def _clients(
@@ -149,29 +149,23 @@ def _routed(case: Case, name: str, *, segregate: bool = False) -> Case:
 
 def _many(rotate: bool) -> Case:
     # More simultaneous callers than slots, and more organizations than fit in history.
-    offers = tuple(
-        Offer(
-            round_ * 200 * MS,
-            f"tenant-{(i + offset) % 64:02d}",
-            100 * MS,
-            keyed=round_ % load_job.KEYED_EVERY == 0,
-        )
-        for round_ in range(8)
-        for offset in (round_ * 9 if rotate else 0,)
-        for i in range(64)
-    )
-    return Case("many" if rotate else "simultaneous", offers, (Phase("mixed", 0, 1600 * MS),))
+    tenants = tuple(f"tenant-{i:02d}" for i in range(64))
+    offers = []
+    for turn in range(8):
+        shift = turn * 9 if rotate else 0
+        for org in tenants[shift:] + tenants[:shift]:
+            offers.append(
+                Offer(turn * 200 * MS, org, 100 * MS, keyed=turn % load_job.KEYED_EVERY == 0)
+            )
+    phase = Phase("mixed", 0, 1600 * MS, expected=tenants)
+    return Case("many" if rotate else "simultaneous", tuple(offers), (phase,))
 
 
 @cache
 def cases() -> Mapping[str, Case]:
     """The same immutable trace goes to every policy and share in a comparison."""
     base = mixed()
-    reversed_offers = tuple(
-        replace(o, org=other, credential=other)
-        for o in base.offers
-        for other in ("A" if o.org == "B" else "B",)
-    )
+    reversed_offers = _merge(_rate("A", SPARSE, 40), _rate("B", BUSY, 150))
     recovery = Case(
         "recovery",
         _merge(_rate("A", BUSY, 150, 60), _rate("B", SPARSE, 40, 40, 20)),
@@ -187,8 +181,13 @@ def cases() -> Mapping[str, Case]:
         third(),
         third(36),
         base,
-        Case("reversed", reversed_offers, (Phase("mixed", 0, 6 * SECOND, ("A",)),), match="B"),
-        Case("arrival", arrival, (Phase("mixed", 0, SECOND, ("B",)),)),
+        Case(
+            "reversed",
+            reversed_offers,
+            (Phase("mixed", 0, 6 * SECOND, ("A",), expected=("B",)),),
+            match="B",
+        ),
+        Case("arrival", arrival, (Phase("mixed", 0, SECOND, ("B",), expected=("A",)),)),
         replace(base, name="slow", offers=_merge(_rate("B", SPARSE, 700), _rate("A", BUSY, 150))),
         Case(
             "balanced",
@@ -199,7 +198,7 @@ def cases() -> Mapping[str, Case]:
         Case(
             "balanced-slow",
             _merge(_rate("A", BUSY, 150), _rate("B", BUSY, 150)),
-            (Phase("mixed", 0, 6 * SECOND),),
+            (Phase("mixed", 0, 6 * SECOND, expected=("A", "B")),),
             match="A",
         ),
         _routed(base, "split"),

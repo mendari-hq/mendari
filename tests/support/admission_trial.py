@@ -25,6 +25,7 @@ PEER = 500 * MS
 PRESSURE_CALLS = 8
 PRESSURE_US = 100 * MS
 Outcome = Literal["work", "auth", "limit", "replay", "cancel"]
+Pressure = Literal["occupancy", "denials"]
 
 
 @dataclass(frozen=True)
@@ -37,9 +38,11 @@ class Limits:
 
 @dataclass(frozen=True)
 class Policy:
+    """A pressure condition can restrict an enabled burst rule. It never sheds by itself."""
+
     spare: bool = False
     burst: int = 0  # H, 0 disables the burst rule
-    pressure: bool = False
+    pressure: Pressure | None = None
 
 
 DEFAULTS = Limits()
@@ -78,6 +81,7 @@ class Cost:
     provisional_peak: int = 0
     pressure_episodes: int = 0
     shortest_pressure_us: int | None = None  # at an actual burst refusal
+    shortest_denials_us: int | None = None
 
 
 @dataclass
@@ -97,8 +101,19 @@ class _Rule:
         self.active = 0
         self.since: int | None = None
         self.provisional: dict[str, dict[int, int]] = {}
+        self.pending_count = 0
         # In confirmation order, storing the last pass and the three latest *grant* times.
         self.history: OrderedDict[str, tuple[int, tuple[int, ...]]] = OrderedDict()
+        self.denials: dict[str, tuple[int, int]] = {}  # subset of history, first and latest
+
+    def denied(self, org: str, now: int) -> None:
+        """Only an ordinary slot/share refusal can extend evidence of unmet demand."""
+        if self.policy.pressure != "denials" or self.since is None or org not in self.history:
+            return
+        first, last = self.denials.get(org, (now, now))
+        if first < self.since or now - last >= PRESSURE_US:
+            first = now
+        self.denials[org] = first, now
 
     def check(self, org: str, now: int) -> str | None:
         self.cost.checks += 1
@@ -119,6 +134,18 @@ class _Rule:
         recent += sum(now - t < RECENT for t in islice(reversed(pending.values()), 3))
         if recent < 3:
             return None
+        if self.policy.pressure == "denials":
+            first, last = self.denials.get(org, (now, now))
+            span = last - first
+            if (
+                self.since is None
+                or first < self.since
+                or span < PRESSURE_US
+                or now - last >= PRESSURE_US
+            ):
+                return None
+            previous = self.cost.shortest_denials_us
+            self.cost.shortest_denials_us = span if previous is None else min(span, previous)
         if self.since is not None:
             age = now - self.since
             shortest = self.cost.shortest_pressure_us
@@ -128,6 +155,7 @@ class _Rule:
     def forget(self, org: str, i: int) -> None:
         pending = self.provisional[org]
         del pending[i]
+        self.pending_count -= 1
         if not pending:
             del self.provisional[org]
 
@@ -142,7 +170,8 @@ class _Rule:
             return
         _, previous = self.history.pop(org, (0, ()))
         if len(self.history) == self.shared * 2:
-            self.history.popitem(last=False)
+            evicted, _ = self.history.popitem(last=False)
+            self.denials.pop(evicted, None)
             self.cost.evictions += 1
         self.history[org] = now, tuple(sorted((*previous, granted))[-3:])
         self.cost.history_peak = max(self.cost.history_peak, len(self.history))
@@ -174,6 +203,8 @@ class _Worker:
             before = self.work._shared
             reserved = self.work.reserve(o.kind, likely)
             if not isinstance(reserved, Reserved):
+                if self.rule and o.kind == "work":
+                    self.rule.denied(likely, o.at)
                 return Result(i, o, reserved, "reserve", before, o.at)
             # Make the ordinary decision first. Undo a denied grant in this same
             # event, before any other event can observe it or sign-in can start.
@@ -185,9 +216,9 @@ class _Worker:
                     rule.cost.rollbacks += 1
                     return Result(i, o, reason, "reserve", before, o.at)
                 rule.provisional.setdefault(likely, {})[i] = o.at
+                rule.pending_count += 1
+                rule.cost.provisional_peak = max(rule.cost.provisional_peak, rule.pending_count)
             self.pending[i] = reserved
-            if rule:
-                rule.cost.provisional_peak = max(rule.cost.provisional_peak, len(self.pending))
         return None
 
     def authenticate(self, i: int, o: Offer) -> Result:
@@ -206,6 +237,8 @@ class _Worker:
         stage = "claim" if reserved else "take"
         slot = self.work.claim(reserved, o.org) if reserved else self.work.take(o.org, kind=o.kind)
         if not isinstance(slot, Slot):
+            if rule and o.kind == "work":
+                rule.denied(o.org, now)
             return Result(i, o, slot, stage, before, now)
         if rule and not slot.kept and (not reserved or reserved.likely != o.org):
             reason = rule.check(o.org, now)
@@ -233,7 +266,10 @@ class _Worker:
         assert self.work.held() == self.work._shared == self.work._hooks == 0
         if self.rule:
             assert not self.rule.provisional and not self.rule.held
+            assert self.rule.pending_count == 0
+            assert self.rule.cost.provisional_peak <= self.rule.shared
             assert self.rule.active == 0 and self.rule.since is None
+            assert self.rule.denials.keys() <= self.rule.history.keys()
 
 
 def replay(offers: tuple[Offer, ...], policy: Policy = CONTROL, limits: Limits = DEFAULTS) -> Run:

@@ -68,7 +68,7 @@ def test_a_replay_cannot_drop_duplicate_reorder_or_rekey_an_offer() -> None:
 def test_progress_first_arrival_refusal_streak_and_no_hidden_retries() -> None:
     case = third()
     control = replay(case.offers)
-    report = score(case, replay(case.offers, Policy(burst=1, pressure=True)), control)
+    report = score(case, replay(case.offers, Policy(burst=1, pressure="occupancy")), control)
     mixed_phase = report["phases"]["mixed"]
     assert mixed_phase["progress"] == 2 and mixed_phase["useful"] == 400
     c = mixed_phase["tenants"]["C"]
@@ -139,13 +139,16 @@ def test_compare_against_smaller_shares_and_the_nearest_useful_throughput() -> N
     assert pressure["phases"]["mixed"]["tenants"]["B"]["gained"] == 0
     assert pressure["costs"][0]["rollbacks"] == 413
     assert pressure["costs"][0]["shortest_pressure_us"] >= 100 * MS
+    blocked = result["runs"]["blocked-1"]
+    assert blocked["nearest_cap"] == {"share": 14, "useful": {"A": 560, "B": 118}, "delta": 4}
+    assert blocked["phases"]["mixed"]["tenants"]["A"]["longest_refusal_run"] == 20
 
 
 def test_reversal_routing_and_recovery_are_measured_per_worker() -> None:
     matrix = cases()
     for name in ("balanced", "balanced-slow", "slow", "many", "simultaneous", "shifted"):
         assert matrix[name].offers
-    policy = Policy(burst=1, pressure=True)
+    policy = Policy(burst=1, pressure="occupancy")
     assert [r.reason for r in replay(matrix["reversed"].offers, policy).results] == [
         r.reason for r in replay(mixed().offers, policy).results
     ]
@@ -197,7 +200,7 @@ def test_identical_total_can_hide_many_starved_tenants() -> None:
 
 def test_simpler_caps_trade_off_the_third_caller_against_a_slow_peer() -> None:
     matrix = cases()
-    slow = compare(matrix["slow"], ("pressure-1",))
+    slow = compare(matrix["slow"], ("pressure-1", "blocked-1"))
     pressure = slow["runs"]["pressure-1"]
     assert pressure["phases"]["mixed"]["tenants"]["B"]["gained"] == 16
     assert pressure["phases"]["mixed"]["tenants"]["A"]["useful"] == 187
@@ -205,6 +208,10 @@ def test_simpler_caps_trade_off_the_third_caller_against_a_slow_peer() -> None:
     assert slow["most_useful_passing_cap"] == 14
     assert slow["cap_totals"][14] == {"A": 560, "B": 118}
     assert slow["cap_totals"][13]["B"] == 110
+    blocked = slow["runs"]["blocked-1"]
+    assert blocked["phases"]["mixed"]["tenants"]["B"]["retryable"] == 15
+    assert blocked["phases"]["mixed"]["tenants"]["A"]["useful"] == 550
+    assert "mixed B refused" in blocked["failures"]
     third_caller = compare(matrix["third"], ("pressure-1",))
     assert third_caller["most_useful_passing_cap"] == 13
     assert third_caller["cap_totals"][13] == {"A": 186, "B": 186, "C": 10}
@@ -218,6 +225,18 @@ def test_sustained_occupancy_alone_can_still_shed_balanced_offers() -> None:
     assert pressure["phases"]["mixed"]["useful"] == 2254
     assert pressure["new_failures"] == ["mixed A refused", "mixed B refused"]
     assert pressure["phases"]["mixed"]["useful_delta"] == -430
+
+
+def test_require_actual_ordinary_refusals_to_protect_balanced_work() -> None:
+    matrix = cases()
+    for name in ("alternating", "balanced"):
+        case = matrix[name]
+        for h in (1, 2):
+            trial = replay(case.offers, Policy(burst=h, pressure="denials"))
+            assert all(r.reason == "served" for r in trial.results)
+    found = compare(mixed(), ("blocked-1",))["runs"]["blocked-1"]
+    assert found["costs"][0]["rollbacks"] > 0
+    assert found["costs"][0]["shortest_denials_us"] >= 100 * MS
 
 
 @pytest.mark.parametrize(("delay", "fails"), [(290_000, False), (290_001, True)])
@@ -240,9 +259,10 @@ def test_stopped_traffic_keeps_the_additive_floor_and_requires_progress_in_the_i
     assert "stopped A no completion during interval" in report["failures"]
 
 
-def test_empty_expected_stream_is_a_harness_error() -> None:
+@pytest.mark.parametrize("org", ["A", "B"])
+def test_empty_expected_stream_is_a_harness_error(org: str) -> None:
     case = mixed()
-    empty = replace(case, offers=tuple(o for o in case.offers if o.org == "A"))
+    empty = replace(case, offers=tuple(o for o in case.offers if o.org != org))
     with pytest.raises(ValueError, match="empty expected"):
         compare(empty)
 
