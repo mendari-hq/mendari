@@ -159,8 +159,27 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
 
 
 def _check_session(session: Document) -> None:
-    if type(session.get("exitstatus")) is not int or session["exitstatus"] != 0:
+    if any(
+        type(session.get(key)) is not int or session[key] != 0
+        for key in ("exitstatus", "controller_returncode")
+    ):
         raise ValueError("failed or unfinished predecessor session")
+    returns = session.get("worker_returncodes")
+    workers = session.get("workers")
+    if (
+        not isinstance(returns, dict)
+        or not isinstance(workers, dict)
+        or returns.keys() != workers.keys()
+        or any(
+            type(code) is not int
+            or code != 0
+            or not isinstance(workers[name], dict)
+            or type(workers[name].get("exitstatus")) is not int
+            or workers[name]["exitstatus"] != code
+            for name, code in returns.items()
+        )
+    ):
+        raise ValueError("missing, inconsistent or failed predecessor worker return")
     warnings = session.get("warnings")
     if not isinstance(warnings, list) or any(
         not isinstance(item, list)
@@ -261,6 +280,8 @@ def compare(reference: Document, runs: list[Document], *, workers: int) -> Docum
         "postgres_configured": reference["source"]["postgres_configured"],
         "workers": workers,
         "repetitions": len(runs),
+        "controller_returncodes": [run["controller_returncode"] for run in runs],
+        "worker_returncodes": [run["worker_returncodes"] for run in runs],
         "selected": len(first),
         "deselected": len(inventory["deselected"]),
         "passed": passed,
@@ -296,9 +317,17 @@ def _run(root: Path, out: Path, workers: int, *, postgres: bool, collect: bool =
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 << 20:
             raise ValueError("missing or oversized pytest observation")
         data: Document = json.loads(path.read_bytes())
+        data["controller_returncode"] = done.returncode
+        returns = {}
+        for result in folder.glob("return-*.json"):
+            if result.is_symlink() or not result.is_file() or result.stat().st_size > 32:
+                raise ValueError("invalid worker return record")
+            returns[result.stem.removeprefix("return-")] = json.loads(result.read_bytes())
+        data["worker_returncodes"] = returns
         _write(out, data)
-        if done.returncode or data.get("exitstatus") != 0:
-            raise ValueError("predecessor pytest failed, inspect the recorded node phases")
+        _check_session(data)
+        if set(returns) != {f"gw{i}" for i in range(workers)}:
+            raise ValueError("unexpected final predecessor worker set")
         return data
 
 

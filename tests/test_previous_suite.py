@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import sys
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
+from scripts import contract_snapshot
 from scripts import previous_suite as suite
 
 from tests.support import previous_suite as observe
@@ -385,7 +388,7 @@ def test_checkout_checks_real_git_bytes_even_when_the_index_hides_a_change(
         ("TAG_OBJECT", "tag_object", "refs/tags/v0.5.0"),
     ):
         pinned[key] = git("rev-parse", rev)
-        monkeypatch.setattr(suite.contract_snapshot, name, pinned[key])
+        monkeypatch.setattr(contract_snapshot, name, pinned[key])
     pinned["lock_sha256"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     monkeypatch.setattr(suite, "release", lambda: pinned)
     monkeypatch.setattr(suite, "version_problems", lambda tag, root: [])
@@ -435,7 +438,7 @@ def test_driver_invokes_only_the_tagged_python_and_never_confirms_partial_output
             report.write_text(json.dumps(result))
         return SimpleNamespace(returncode=int(change == "failed" and not collect))
 
-    monkeypatch.setattr(suite.subprocess, "run", simulate)
+    monkeypatch.setattr(subprocess, "run", simulate)
     if change in {"complete", "postgres"}:
         summary = suite.capture(root, out, 2, postgres=postgres)
         assert len(set(calls)) == 3
@@ -538,12 +541,12 @@ def test_final_command_status_includes_late_session_finish_failures(
         "    role = 'worker' if hasattr(session.config, 'workerinput') else 'controller'\n"
         f"    if role == {late!r}: session.exitstatus = pytest.ExitCode.TESTS_FAILED\n"
     )
-    run = suite.subprocess.run
+    run = subprocess.run
 
     def local(command: list[str], **options: Any) -> Any:
         return run([sys.executable, *command[1:]], **options)
 
-    monkeypatch.setattr(suite.subprocess, "run", local)
+    monkeypatch.setattr(subprocess, "run", local)
     output = tmp_path / "test-results.json"
     if late == "neither":
         suite._run(root, output, 1, postgres=False)
@@ -586,6 +589,6 @@ def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
     observed = observe.source(config)
     assert observed["module"] == "src/mendari/__init__.py"
     assert observed["writers"] == writer_pin.marks()
-    monkeypatch.setattr(observe.metadata, "version", lambda name: "0.0.0")
+    monkeypatch.setattr(metadata, "version", lambda name: "0.0.0")
     with pytest.raises(ValueError, match="lock"):
         observe.source(config)
