@@ -7,8 +7,8 @@ is killed by a test or recorded as equivalent, and every function with no mutant
         [--summary FILE]
 
 mutmut (`[tool.mutmut]` in pyproject.toml) makes one small change at a time to the gate code,
-`core/policy.py`, `core/spec.py`, `core/workflow_runs.py` and the log's verifier,
-`log_format.py`: a mutant (`>=` for `>`, `or` for `and`, a constant or a string changed, an
+including the policy, its replay views and arithmetic, the manifest and workflow
+gates and the log verifier. Each such change is a mutant (`>=` for `>`, `or` for `and`, a constant or a string changed, an
 argument dropped). For each it runs the tests that reach the function it changed. A mutant
 they fail on is killed; one they pass survives, and is a change to the gate code that no test
 would notice.
@@ -1705,12 +1705,12 @@ def summary(
     """The report, as Markdown: the score, what failed, and with `--base` each record added
     since a merge base, for its reviewer, and each merge base against which the records added
     were not held to their code (`uncompared`: another mutmut there), with why."""
+    targets = ", ".join(f"`{path.removeprefix('src/mendari/')}`" for path in mutated_files())
     out = [
         "## Mutation score of the gate code",
         "",
         f"**{verdict.score:.2f}%** (floor {baseline.floor:.2f}%): {verdict.killed} of the "
-        f"{verdict.mutants - verdict.equivalent} mutants of `core/policy.py`, `core/spec.py`, "
-        "`core/workflow_runs.py` and `log_format.py` "
+        f"{verdict.mutants - verdict.equivalent} mutants of {targets} "
         f"not recorded as equivalent are killed; {verdict.equivalent} are recorded as "
         f"equivalent, of {verdict.mutants} in all.",
         "",
