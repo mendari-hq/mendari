@@ -14,7 +14,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **Signed registry history.** A registry can now sign its publications and withdrawals.
   A pull checks the version, build digest, archive bytes and withdrawal list against a
   fresh signed head. It also checks consistency with the last head it accepted. A signed
-  withdrawal holds a cached copy for offline decisions. Simultaneous pulls of the same
+  withdrawal holds a cached copy for offline decisions, including when a pull finds
+  that every version has been recalled. Simultaneous pulls of the same
   version serialize the final cache update. A registry that has never served a log gives
   a warning until the client accepts its first signed head.
 - **Registry migration required.** The registry moves to `mendari-registry/4` and keeps
