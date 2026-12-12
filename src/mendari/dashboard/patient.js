@@ -130,7 +130,7 @@ async function smartDecision(pinned, agentId, focus) {
       if (response.ok) return await decisionBody(response);
       const after = (response.headers.get("retry-after") ?? "").trim();
       if (![409, 429, 503].includes(response.status) || !/^[0-9]+$/.test(after)) {
-        refusal(path, response, await response.json().catch(() => null));
+        refusal(path, response, await decisionBody(response).catch(() => null));
       }
       await response.body?.cancel();
       wait = Math.min(Number(after), 30) * 1000;
@@ -176,8 +176,11 @@ async function decide(button, pinned) {
       if (!result.isConnected) return;
       result.innerHTML = decided(decision);
     } catch (error) {
-      if (error.launchReplaced) render(); // replaced since the check above: the view says so
-      else toastError(error.message);
+      if (!result.isConnected) return;
+      if (error.launchEnded || error.launchReplaced) {
+        if (error.launchEnded) state.smart = null;
+        render(); // clear the old patient's banner and work items
+      } else toastError(error.message);
     }
   });
 }

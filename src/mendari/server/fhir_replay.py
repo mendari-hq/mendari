@@ -3,8 +3,8 @@
 
 The decision id is drawn at reservation. Before any provider runs, bind the mapped
 input and configuration to that reservation, plus the ranges of input findings.
-Only a digest, a binding to this key and two counts are needed. The record already
-holds the answers, the refusal flag and the full precision of Task.confidence.
+The SMART form also identifies the proven target shape and public notice version.
+The record holds the answers, refusal flag and full precision of Task.confidence.
 
 Reconstruct only from the scoped immutable decision and a matching request. The
 Task is a proposal from the original mapping, never today's Task from FHIR search.
@@ -25,7 +25,7 @@ from typing import Any, Literal
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from mendari import log_format
+from mendari import log_format, notices
 from mendari.core import idempotency
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore, StoreError
@@ -56,7 +56,9 @@ MEDIA = "application/fhir+json"
 # findings. Each list is capped at ten. These positions refer only to reasons
 # already in the decision record, including its redactions.
 _KIND = re.compile(r"fhir/1/([0-9]|10)/([0-9]|10)")
-_SMART_KIND = re.compile(r"smart/1/([0-9]|10)/([0-9]|10)/(relative|absolute|omit)")
+_SMART_KIND = re.compile(
+    r"smart/1/([0-9]|10)/([0-9]|10)/(relative|absolute|omit)/[A-Za-z0-9._-]{1,64}"
+)
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CHANGED = (
     "The reserved decision's inputs or configuration changed. "
@@ -244,7 +246,7 @@ class FhirRequest:
         if self.smart is not None:
             launch = smart_work(self.smart)
             session_of(self.smart, launch.auth, fresh=True)  # the EHR reads can outlive the launch
-            kind = f"smart/1/{standards}/{schema}/{launch.target}"
+            kind = f"smart/1/{standards}/{schema}/{launch.target}/{notices.VERSION}"
             extra = (launch.declaration,)
         work = idempotency._keyed(
             self.secret,
@@ -321,7 +323,15 @@ class FhirRequest:
         if history.creation is None or history.created is None:
             return None
         record = history.body
-        _, _, start, length, *target = row.result_kind.split("/")
+        _, _, start, length, *details = row.result_kind.split("/")
+        notice = NOTICE
+        target = "omit"
+        if self.smart is not None:
+            target, version = details
+            text = notices.NOTICE if version == notices.VERSION else notices.VERSIONS.get(version)
+            if text is None:
+                return None
+            notice = {"notice": {"version": version, "text": text}}
         end = int(start) + int(length)
         if bool(end) != history.refused or end > len(record["reasons"]):
             return None
@@ -355,7 +365,7 @@ class FhirRequest:
                 indexed: Mapping[str, Any]
                 if self.smart is not None:
                     indexed = smart_work(self.smart).references(
-                        self.smart, adapter.mapping.focus, self.body["focus"], target[0]
+                        self.smart, adapter.mapping.focus, self.body["focus"], target
                     )
                 else:
                     indexed = adapter.index(
@@ -372,7 +382,7 @@ class FhirRequest:
                 pass
         if self.form == "json":
             receipt = replayed_receipt(self.routes.receipts, row.ids[0], history.created)
-            answer = Replay(body={"decision": record, **NOTICE, "receipt": receipt})
+            answer = Replay(body={"decision": record, **notice, "receipt": receipt})
             answer.unavailable = {f"decision.{k}": v for k, v in history.unavailable.items()}
             if task is None:
                 answer.unavailable["task"] = "not_kept"
