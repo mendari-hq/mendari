@@ -121,11 +121,19 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
         "commits it in its guard (`Claim.guard`), as does a request to join. Outside the "
         "lock, `acknowledge` settles masked requests with the same guard. It and `reserve`, "
+        "`bind_part`, "
         "`take_over`, `release`, `partial`, `forget` (on a counter's session) and the retention "
         "job's `purge` (on the unchained pool) each send their one write, its parts' with it, "
         "with its COMMIT in one round trip (`commit_with`, as D3 does for `add_usage`), so no "
         "client holds a key's row: a write under the lock waits at most for the server's "
         "statements in flight on it",
+    ),
+    "idempotency_parts": (
+        "d",
+        "4",
+        "each CDS decision advances its reserved child under the key guard in the record's "
+        "one statement. Reserve, forget and purge send the children with COMMIT outside the "
+        "lock. Binding an input only updates the parent on the counters pool",
     ),
     "store_jobs": (
         "b",
@@ -300,7 +308,11 @@ SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
 CARRIED: dict[str, tuple[tuple[str, ...], str, str]] = {
     # a decision's key, set `committed` by the record's own list (`Claim.guard`, ADR-0037)
-    RECORD: (("idempotency_keys",), "core/audit/_decisions.py", "claim.guard()"),
+    RECORD: (
+        ("idempotency_keys", "idempotency_parts"),
+        "core/audit/_decisions.py",
+        "claim.guard()",
+    ),
 }
 
 
@@ -351,7 +363,13 @@ SETTINGS_BOTH: dict[str, tuple[str, ...]] = {LOG_ROOT: (_REOPEN,)}
 
 @pytest.fixture(scope="module")
 def inventory() -> Inventory:
-    return read_package(PACKAGE, spelled=SPELLED)
+    found = read_package(PACKAGE, spelled=SPELLED)
+    # These guards reach the writer via a context variable. Count their
+    # actual tables for the both-ways inventory as well as the shape check.
+    for site, (tables, _, _) in CARRIED.items():
+        for table in tables:
+            found.add(table, LOCKED, site)
+    return found
 
 
 def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
@@ -362,7 +380,7 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
     assert SPELLED.keys() <= BUILT_AT_RUN_TIME.keys()
     for _tables, path, call in CARRIED.values():
         assert call in (PACKAGE / path).read_text(encoding="utf-8"), (path, call)
-    assert "idempotency_keys" in CARRIED[RECORD][0]
+    assert set(CARRIED[RECORD][0]) == {"idempotency_keys", "idempotency_parts"}
     registry = {
         "RegistryStore": (
             "claim",

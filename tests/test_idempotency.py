@@ -1286,11 +1286,12 @@ def test_a_premature_last_part_a_repeated_part_or_a_changed_id_is_fenced(
     )
     claim = claim_of(keys, row)
 
-    def write(ordinal: int, last: bool) -> bool:
+    def write(ordinal: int | None, last: bool) -> bool:
         with keys._db.session(exclusive=True, reads=[]) as db:
             db.commit_with(claim.guard(part=ordinal, last=last), "")
             return not db.fenced
 
+    assert not write(None, True)
     assert not write(2, True)
     assert not write(0, True)
     assert write(0, False) and not write(0, False)
@@ -1373,3 +1374,49 @@ def test_multipart_cleanup_bounds_each_child_delete_and_preserves_live_work(
     with keys._db.snapshot() as db:
         assert db.one("SELECT COUNT(*) AS n FROM idempotency_parts") == {"n": 50}
         assert db.one("SELECT COUNT(*) AS n FROM idempotency_keys") == {"n": 1}
+
+
+def test_a_purge_does_not_switch_parents_when_the_first_expired_key_is_reused(
+    keys: IdempotencyKeys,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After deleting children, only this batch's still-expired parents may be deleted."""
+    from mendari.core.db import PostgresSession, SqliteSession
+
+    def reserve(name: str, ttl: float, children: tuple[str, ...]) -> KeyRow:
+        row, ours = keys.reserve(
+            SCOPE,
+            hashed(name),
+            fingerprint="d" * 64,
+            route="POST /cds-services/{service_id}",
+            result_kind="decisions",
+            ids=children,
+            part_ids=children,
+            lease_s=60,
+            ttl_s=ttl,
+        )
+        assert ours
+        return row
+
+    first = reserve("renewed", -100, ("a", "b"))
+    second = reserve("next", -1, ("c",))
+    session = PostgresSession if keys._db.kind == "postgres" else SqliteSession
+    write = session.commit_with
+    renewed: list[bool] = []
+
+    def interleave(self: Any, writes: Any, returning: str) -> Any:
+        result = write(self, writes, returning)
+        if writes[0].table == "idempotency_parts" and not renewed:
+            renewed.append(True)
+            reserve("renewed", 60, ("d", "e"))
+        return result
+
+    monkeypatch.setattr(session, "commit_with", interleave)
+    assert keys.purge(batch=1) == 0
+    active = keys.look_up(SCOPE, first.key_hash)
+    assert active and active.uncommitted_parts() == {0: "d", 1: "e"}
+    with keys._db.snapshot() as db:
+        assert db.one(
+            "SELECT ids FROM idempotency_keys WHERE key_hash = ?", (second.key_hash,)
+        ) == {"ids": "c"}
+    assert keys.purge(batch=1) == 1
