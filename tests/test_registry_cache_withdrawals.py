@@ -68,6 +68,27 @@ def held(decision: Decision) -> None:
     assert not decision.vouched() and decision.automation_stopped()
 
 
+def test_scoped_fetch_never_names_or_writes_a_machine_cache_entry(
+    alternate: Recording, store: AuditStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> Path:
+        pytest.fail("server-side fetch accessed the local machine's agent cache")
+
+    # The agent loader compares the scratch folder to the trusted cache root
+    # to establish its origin. No entry inside that root may be looked up.
+    cache = tmp_path / "machine-cache"
+    monkeypatch.setattr(hub, "agents_cache", lambda: cache)
+    monkeypatch.setattr(hub, "_cached_at", unexpected)
+    monkeypatch.setattr(hub, "_cache_lock", unexpected)
+    monkeypatch.setattr(hub, "_publish", unexpected)
+    with alternate.client() as client, pinned_in(OrgPins(store, "north", "author")):
+        assert fetch(SUBJECT, client).agent_id == TRIAGE.id
+        alternate.withdraw()
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+    assert not cache.exists()
+
+
 def check_in_another_process(digest: str) -> None:
     """A fresh interpreter with just the cache and pins, no registry or in-memory holds."""
     child = """

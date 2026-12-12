@@ -67,7 +67,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -805,7 +805,12 @@ def pull(
     `fetch`: its trust and withdrawals must never change the shared machine cache."""
     if _PINS.get() is not None:
         raise HubError("use fetch with scoped registry pins, outside the machine cache")
-    result = _download(ref, client, accept_new_key, registry_keys, cache=True)
+    agent_id, wanted = _coordinate(ref)
+
+    def cache_for(version: str) -> Path:
+        return _cached_at(agents_cache(), agent_id, version)
+
+    result = _download(agent_id, wanted, client, accept_new_key, registry_keys, cache_for)
     assert isinstance(result, Agent)
     return result
 
@@ -834,7 +839,8 @@ def fetch(
 ) -> Fetched:
     """Verify as for `pull`, without using the machine's cache. Logged withdrawals refuse
     the fetch itself. For a legacy registry the caller still checks the recall in `meta`."""
-    result = _download(ref, client, accept_new_key, registry_keys, cache=False)
+    agent_id, wanted = _coordinate(ref)
+    result = _download(agent_id, wanted, client, accept_new_key, registry_keys, None)
     assert isinstance(result, Fetched)
     return result
 
@@ -866,21 +872,26 @@ def _registry_agent(agent_id: str) -> bool:
     )
 
 
-def _download(
-    ref: str,
-    client: RegistryClient,
-    accept_new_key: bool,
-    registry_keys: Path | None,
-    *,
-    cache: bool,
-) -> Agent | Fetched:
-    """Check all caller inputs before a sticky fork, and a sticky fork before any request.
-    A concurrent change calls for a new head *and* a fresh proof against the new pins."""
+def _coordinate(ref: str) -> tuple[str, str]:
     if not isinstance(ref, str) or len(ref) > 127 + 1 + MAX_VERSION_CHARS:
         raise HubError("a registry reference is namespace/name[@version]")
     agent_id, at, wanted = ref.partition("@")
     if not _registry_agent(agent_id) or (at and not _registry_version(wanted)):
         raise HubError(f"{ref!r} is not namespace/name[@version]")
+    return agent_id, wanted
+
+
+def _download(
+    agent_id: str,
+    wanted: str,
+    client: RegistryClient,
+    accept_new_key: bool,
+    registry_keys: Path | None,
+    cache_for: Callable[[str], Path] | None,
+) -> Agent | Fetched:
+    """Check all caller inputs before a sticky fork, and a sticky fork before any request.
+    A concurrent change calls for a new head *and* a fresh proof against the new pins.
+    Only a local pull supplies a cache. A server fetch gives no filesystem destination."""
     max_age = pull_log.max_age_ms()
     mode = countersignature_mode()
     authorities = acceptance.authorities(registry_keys)
@@ -892,7 +903,7 @@ def _download(
             if pending is not None:
                 log.resume(pending)
             return _attempt(
-                client, agent_id, wanted, log, authorities, mode, accept_new_key, cache=cache
+                client, agent_id, wanted, log, authorities, mode, accept_new_key, cache_for
             )
         except pull_log.Moved as moved:
             pending = moved.with_traceback(None)
@@ -907,8 +918,7 @@ def _attempt(
     authorities: Mapping[str, acceptance.Authority],
     mode: str,
     accept_new_key: bool,
-    *,
-    cache: bool,
+    cache_for: Callable[[str], Path] | None,
 ) -> Agent | Fetched:
     namespace, name = agent_id.split("/")
     try:
@@ -929,7 +939,7 @@ def _attempt(
     subject = f"{agent_id}@{version}"
     if not all(isinstance(meta.get(field), str) and meta[field] for field in _RECORDED):
         raise HubError(f"the registry's record of {subject} is incomplete")
-    target = _cached_at(agents_cache(), agent_id, version) if cache else None
+    target = None if cache_for is None else cache_for(version)
     authority = _authority(client, subject, mode, authorities)
     deleted = meta.get("deleted")
     try:
