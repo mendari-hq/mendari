@@ -1,0 +1,263 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Engineering controls on tiny synthetic jobs. No scale cut, Docker or download."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.support import bench_data as bench
+from tests.support.child_env import measured
+
+
+@pytest.fixture
+def clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in list(os.environ):
+        if key.startswith(bench.SETTINGS):
+            monkeypatch.delenv(key)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
+def test_engineering_is_separate_from_both_development_cuts() -> None:
+    from tests.support.bench_scale_limits import Limits
+
+    for profile in bench.PROFILES:
+        for size in (100_000, 1_000_000, 10_000_000):
+            scale = bench.ScaleRecipe(profile, size, 41)
+            assert scale.engineering and scale.jobs == bench.Recipe(profile, 200, 41).jobs
+            with pytest.raises(ValueError):
+                bench.Recipe(profile, size, 41)
+            with pytest.raises(ValueError):
+                bench.run(scale, "sqlite")  # no explicit resource budget
+        for size in (0, 200, 10_000, 99_999, 100_001, 10_000_001):
+            with pytest.raises(ValueError):
+                bench.ScaleRecipe(profile, size, 41)
+    limits = Limits(rss_mib=1024, scratch_mib=512, reserve_mib=128, worker_seconds=7200)
+    for key in asdict(limits):
+        for invalid in (0, -1, True, 0.5):
+            with pytest.raises(ValueError):
+                Limits(**{**asdict(limits), key: invalid})
+    with pytest.raises(ValueError):
+        bench.run(bench.Recipe("engine", 200, 41), "sqlite", limits=limits)
+    with pytest.raises(ValueError):
+        bench.run(bench.ScaleRecipe("engine", 100_000, 41), "sqlite", limits=limits)
+
+
+def test_scale_cli_refuses_inheritance_targets_and_missing_or_invalid_limits(
+    clean: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.support import bench_scale
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("started a trial")
+
+    monkeypatch.setattr(bench, "run", unexpected)
+    args = ["--profile", "engine", "--events", "100000", "--backend", "sqlite"]
+    limits = [
+        "--rss-mib",
+        "512",
+        "--scratch-mib",
+        "512",
+        "--reserve-mib",
+        "128",
+        "--worker-seconds",
+        "7200",
+    ]
+    existing = clean / "DO-NOT-REPEAT.db"
+    existing.write_bytes(b"untouched")
+    for extra in (
+        [],
+        limits[:-2],
+        [*limits, "--db", str(existing)],
+        [*limits, "--target", str(existing)],
+        [*limits, "--scratch", str(existing)],
+        [*limits, "--reserve-mib", "0"],
+        [*limits, "--events", "10000"],
+        [*limits, "--events", "123456"],
+        [*limits, "--profile", "registry", "--typescript"],
+    ):
+        with pytest.raises(SystemExit) as stop:
+            bench_scale.main([*args, *extra])
+        assert stop.value.code == 2
+    for setting in ("MENDARI_DATABASE_URL", "PGSERVICE", "OPENAI_API_KEY", "DOCKER_HOST"):
+        monkeypatch.setenv(setting, "DO-NOT-REPEAT")
+        with pytest.raises(SystemExit) as stop:
+            bench_scale.main([*args, *limits])
+        assert stop.value.code == 2
+        monkeypatch.delenv(setting)
+    output = capsys.readouterr()
+    assert not output.out and "DO-NOT-REPEAT" not in output.err
+    assert list(clean.iterdir()) == [existing] and existing.read_bytes() == b"untouched"
+
+
+def test_scale_entry_point_has_no_implicit_large_run(clean: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, "scripts/bench_scale.py", "--profile", "engine"],
+        cwd=bench.ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=measured({"TMPDIR": str(clean)}),
+    )
+    assert result.returncode == 2 and "usage:" in result.stderr
+    assert not result.stdout and not list(clean.iterdir())
+
+
+def test_storage_reserve_fails_before_the_first_worker(
+    clean: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.support import bench_scale
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("started a worker")
+
+    monkeypatch.setattr(bench, "_child", unexpected)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: type("Space", (), {"free": 1024}))
+    status = bench_scale.main(
+        [
+            "--profile",
+            "registry",
+            "--backend",
+            "sqlite",
+            "--events",
+            "100000",
+            "--rss-mib",
+            "512",
+            "--scratch-mib",
+            "512",
+            "--reserve-mib",
+            "128",
+            "--worker-seconds",
+            "7200",
+        ]
+    )
+    output = capsys.readouterr()
+    failure = json.loads(output.out)
+    assert status == 1 and failure["qualifying"] is False
+    assert failure["scope"] == "engineering" and failure["failed"] == ["preflight"]
+    assert failure["reason"] == "disk-reserve" and not failure["completed"]
+    assert "Traceback" not in output.err and str(clean) not in output.out + output.err
+    assert not list(clean.iterdir())
+
+
+def test_quiescent_source_and_eager_clone_reclamation(clean: Path) -> None:
+    with bench._databases(clean, "sqlite") as targets:
+        seed = Path(targets("seed"))
+        seed.write_bytes(b"closed")
+        for ending in ("-wal", "-journal", "-shm"):
+            sidecar = Path(f"{seed}{ending}")
+            sidecar.touch()
+            with pytest.raises(ValueError):
+                targets("verify")
+            assert not (clean / "verify.db").exists()
+            sidecar.unlink()
+        for job in ("rebuild", "verify", "purge", "resume"):
+            clone = Path(targets(job))
+            assert clone.read_bytes() == (b"" if job == "rebuild" else b"closed")
+            wal = Path(f"{clone}-wal")
+            wal.touch()
+            targets.release(job)
+            assert not clone.exists() and not wal.exists() and seed.read_bytes() == b"closed"
+
+
+def test_engineering_reserves_the_live_key_after_long_simulated_traffic(
+    clean: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.bench_data_fixture import START, Scenario, _seed
+
+    class LongGap(Scenario):
+        def step(self, **delta: int) -> None:
+            super().step(**delta)
+            if delta == {"seconds": 1} and (self.now - START).days == 31:
+                super().step(seconds=400_000)
+
+    monkeypatch.setattr(bench.ScaleRecipe, "sizes", (200,))
+    scenario = LongGap(bench.ScaleRecipe("engine", 200, 41))
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", scenario.origin)
+    run = _seed(scenario, str(clean / "tiny.db"), clean)
+    fixture = run["fixture"]
+    assert (scenario.now - START).days > 35
+    assert fixture["controls"]["parts"] == 9
+    assert fixture["expired"]["idempotency_keys"] == 2
+    assert fixture["expired"]["inputs"] == 20 and run["notes"]["checked"] == 60
+
+
+def test_failure_keeps_only_completed_cold_evidence_and_reclaims_every_copy(
+    clean: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.support.bench_scale_limits import Limits
+
+    # Override the allow-list in this test and in its isolated child only. The installed
+    # command and worker never accept a development size in engineering mode.
+    monkeypatch.setattr(bench.ScaleRecipe, "sizes", (200,))
+    monkeypatch.setattr(
+        bench,
+        "WORKER",
+        "from tests.support.bench_data import ScaleRecipe; ScaleRecipe.sizes=(200,); "
+        + bench.WORKER,
+    )
+    original = bench._child
+    seen: list[str] = []
+
+    def measured_job(
+        recipe: bench.Recipe, job: str, target: str, folder: Path, fixture: bench.JSON, **kw: Any
+    ) -> bench.JSON:
+        seen.append(job)
+        assert (folder.parent / "seed.db").is_file()
+        assert set(folder.parent.glob("*.db")) == {Path(target), folder.parent / "seed.db"}
+        if job == "purge":
+            raise RuntimeError("DO-NOT-REPEAT " + target)
+        return original(recipe, job, target, folder, fixture, **kw)
+
+    monkeypatch.setattr(bench, "_child", measured_job)
+    limits = Limits(rss_mib=1024, scratch_mib=512, reserve_mib=128, worker_seconds=7200)
+    report = bench.run(bench.ScaleRecipe("registry", 200, 41), "sqlite", limits=limits)
+    captured = capsys.readouterr()
+    progress = [json.loads(line) for line in captured.err.splitlines()]
+    assert [p["stage"] for p in progress if p["state"] == "started"] == seen
+    assert [p["stage"] for p in progress if p["state"] == "completed"] == seen[:-1]
+    assert seen == ["seed", "rebuild", "verify", "purge"]
+    assert report["failed"] == ["purge"] and report["qualifying"] is False
+    assert report["limits"]["worker_seconds"] == 7200
+    assert list(report["completed"]) == seen[:-1]
+    for data in report["completed"].values():
+        assert data["verified_events"] == 200 and data["wall_ms"] > 0
+    whole = captured.out + captured.err + json.dumps(report)
+    for private in ("Traceback", "DO-NOT-REPEAT", str(clean), "postgresql://"):
+        assert private not in whole
+    assert not list(clean.iterdir()) and len(bench.encoded(report)) < bench.MAX_BYTES
+    with pytest.raises(ValueError):
+        bench.validate_report(report)
+
+
+@pytest.mark.parametrize("reason", ["worker-timeout", "rss-limit", "scratch-limit"])
+def test_monitor_stops_a_private_worker_without_a_large_allocation(
+    reason: str, clean: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support import bench_scale_limits as resources
+
+    limits = resources.Limits(rss_mib=512, scratch_mib=1, reserve_mib=1, worker_seconds=1)
+    guard = resources.Guard(clean, limits)
+    guard.preflight()
+    if reason == "rss-limit":
+        monkeypatch.setattr(resources, "group_rss_bytes", lambda pid: 513 * 1024**2)
+    if reason == "scratch-limit":
+        with (clean / "sparse").open("xb") as output:
+            output.truncate(1024**2 + 1)
+    with pytest.raises(resources.Stopped, match=reason):
+        guard.run(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            cwd=clean,
+            env=measured({}),
+            request=b"{}",
+        )
