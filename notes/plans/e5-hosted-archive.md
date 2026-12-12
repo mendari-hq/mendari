@@ -272,14 +272,46 @@ time needed to publish one new head against live storage. The raw data
 includes machine load, listing calls and both verifier times. A mock GET
 omits transport, role exchange and provider overhead.
 
+### Publication with a deadline
+
+The publisher now reuses one bounded pool of four workers for a call.
+The scheduled job gives outstanding signed heads priority before signing
+more. Once caught up, it gives integration half of the remaining time,
+reserving the rest for publication. A later invocation starts with the
+last confirmed checkpoint and checks the saved progress again.
+
+The [bounded trials](e5-trials/hosted-bounded.json) used the same synthetic
+histories. Each time limit below covers bootstrap and growing heads on one
+fresh publisher. The total includes a separate untimed cold heartbeat.
+The idle retry made no writes. Python and TypeScript verified all four
+recovered directories after the application database closed.
+
+| Events | Limit per call (s) | Growth calls | Total (s) | GETs including heartbeat |
+|---:|---:|---:|---:|---:|
+| 10,000 | 7 | 1 | 0.24 | 455 |
+| 100,000 | 15 | 1 | 4.71 | 25,324 |
+| 1,000,000 | 120 | 1 | 76.58 | 1,081,474 |
+| 1,000,000 | 20 | 4 | 80.28 | 1,088,859 |
+
+With 20 seconds per call, confirmed sizes were 430,082, 659,458, 839,682
+and 1,000,002 leaves. The first three calls requested continuation.
+The longest elapsed call was 20.001 seconds including cleanup. Both
+million-event runs retained 9,577 object versions totaling 241,925,196
+bytes. Restarting required 7,385 more GETs and 203,890,427 extra bytes read.
+The cold heartbeat still read 239,971,934 bytes. A limit too short to
+check the predecessor and acknowledge progress can still stall publication.
+These shared-host measurements use memory-backed storage. Actual time
+with S3, the sustainable publication rate and external lag remain open.
+
 For an offline repeat with the dependencies cached, run from the repository root.
 
 ```sh
 uv sync --offline --frozen --no-python-downloads
 (cd verifiers/log && npm ci --offline --ignore-scripts --no-audit --no-fund && npm run build)
-.venv/bin/python -m tests.support.archive_trial --events 10000 --organizations 4
-.venv/bin/python -m tests.support.archive_trial --events 100000 --organizations 64
-.venv/bin/python -m tests.support.archive_trial --events 1000000 --organizations 8
+.venv/bin/python -m tests.support.archive_trial --events 10000 --organizations 4 --invocation-seconds 7
+.venv/bin/python -m tests.support.archive_trial --events 100000 --organizations 64 --invocation-seconds 15
+.venv/bin/python -m tests.support.archive_trial --events 1000000 --organizations 8 --invocation-seconds 120
+.venv/bin/python -m tests.support.archive_trial --events 1000000 --organizations 8 --invocation-seconds 20
 ```
 
 Open acceptance work includes an authorized disposable-prefix drill, independent
