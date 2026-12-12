@@ -137,6 +137,8 @@ class _Governance(_Replays):
         earlier = [] if hold_id is None else [Read(_HOLD_BY_ID, (hold_id,))]
         try:
             with self._db.session(exclusive=True, reads=[*earlier, *self.key_reads(claim)]) as db:
+                if claim is not None:
+                    claim.check_opening(db.found[-1][0])
                 if earlier and db.found[0]:
                     before = _made_before(dict(db.found[0][0]), hold)
                     wrote()  # an earlier try's commit, found: the request made this hold
@@ -181,6 +183,8 @@ class _Governance(_Replays):
         )
         claim, answered = self.keyed("lift"), (hold_id,)
         with self._db.session(exclusive=True, reads=[active, *self.key_reads(claim)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if not db.found[0]:
                 return False
             row = db.found[0][0]

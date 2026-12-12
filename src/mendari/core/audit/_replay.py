@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, get_args
 
 from mendari.core import actions
 from mendari.core.audit._base import _record, _scope
@@ -44,7 +44,7 @@ class _Replays(_Notes):
 
     def key_reads(self, claim: Claim | None) -> list[Read]:
         """The read a keyed converted site's opening ends with: the database's time."""
-        return [] if claim is None else [self.idempotency.now_read()]
+        return [] if claim is None else [self.idempotency.now_read(claim)]
 
     def key_written(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> list[Write]:
         """The reservation a keyed converted site's list starts with (its guard), stamped with
@@ -263,6 +263,15 @@ class _Replays(_Notes):
             for key in ("lifted_at", "lifted_by"):
                 hold.pop(key, None)
         return Replay(body=hold)
+
+
+def action_kind(answer: Mapping[str, Any]) -> str:
+    """The finite result of this ask. No arguments or display text in a key row."""
+    disposition, reason = answer["disposition"], answer["reason"]
+    if disposition not in get_args(actions.Disposition) or reason not in get_args(actions.Reason):
+        raise ValueError("unrecognized action judgment")
+    check = _checked(answer).get("check", "none")
+    return f"action/1/{disposition}/{reason}/{check}"
 
 
 def _action(payload: Mapping[str, Any]) -> dict[str, Any]:

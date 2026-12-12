@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -55,7 +55,7 @@ from starlette.requests import Request
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from mendari.core import idempotency, telemetry, tenancy
+from mendari.core import actions, idempotency, telemetry, tenancy
 from mendari.core.idempotency import (
     Claim,
     Created,
@@ -88,7 +88,7 @@ SETTLE_TRIES = 4
 class Route:
     """One route's policy (`ROUTES`): `policy`, why (`reason`: what a replay carries, or why it
     is excluded), what its key's ids name (`result_kind`), the status its answer has, and
-    whether it is never shed for its key (a hold: a busy look-up is then no key)."""
+    whether it is never shed for its key (a hold checks a busy key in the writer opening)."""
 
     policy: Policy
     reason: str
@@ -116,7 +116,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/cds-services/{service_id}"): Route("pending", _PENDING),
     ("POST", "/api/agents/{namespace}/{name}/actions"): Route(
         "in_write",
-        "the first answer's action id, disposition and reason, from its `action.proposed`",
+        "the proposal and the judgment committed for this particular ask",
         "action",
     ),
     ("POST", "/api/actions/{action_id}/start"): Route(
@@ -398,9 +398,14 @@ class Idempotency:
         keyed = _Keyed(self, route, key_scope, hashed, print_, f"{method} {template}", path, state)
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
-        except StoreBusy as busy:  # a hold is never refused for its key: it runs unkeyed
-            await self._busy(route, busy, scope, body, receive, send)
-            return
+        except StoreBusy as busy:
+            if not route.never_shed:
+                await self._busy(busy, scope, receive, send)
+                return
+            # The hold writer can both check the key and read back a prior
+            # hold in its opening, without waiting for another reader.
+            settled = keyed._claim(None, in_write=True)
+            settled.busy_hold = True
         except Unavailable as unavailable:
             await unavailable_response(path, unavailable)(scope, receive, send)
             return
@@ -427,6 +432,10 @@ class Idempotency:
                 for message in held:
                     await send(message)
                 return
+            if claim.previous_hold is not None:
+                response = keyed.prior_hold(*claim.previous_hold)
+                await response(scope, receive, send)
+                return
             # Its write found the key taken: answered from the row as it stands now (a replay,
             # a `409` with `Retry-After` while another holds it, a `422`).
             try:
@@ -436,7 +445,7 @@ class Idempotency:
                     # left part way): the request is settled once more, as a new one.
                     settled = await run_in_threadpool(keyed.settle, None)
             except StoreBusy as busy:
-                await self._busy(route, busy, scope, body, receive, send)
+                await self._busy(busy, scope, receive, send)
                 return
             except Unavailable as unavailable:
                 await unavailable_response(path, unavailable)(scope, receive, send)
@@ -446,16 +455,10 @@ class Idempotency:
                 return
         # Taken twice from under it: a busy key, never a `409` without a time to wait.
         changed = StoreBusy("row", "the key's row changed while the request ran")
-        await self._busy(route, changed, scope, body, receive, send)
+        await self._busy(changed, scope, receive, send)
 
-    async def _busy(
-        self, route: Route, busy: StoreBusy, scope: Scope, body: bytes, receive: Receive, send: Send
-    ) -> None:
-        """A key the store was too busy to settle: `503` with `Retry-After`, but a hold, which
-        is never refused for its key, runs unkeyed."""
-        if route.never_shed:
-            await self.app(scope, _replayed(body), send)
-            return
+    async def _busy(self, busy: StoreBusy, scope: Scope, receive: Receive, send: Send) -> None:
+        """An unsettled key never falls through to a second unkeyed effect."""
         log_busy(busy)
         await unavailable_response(scope["path"], busy)(scope, receive, send)
 
@@ -531,6 +534,7 @@ class _Keyed:
             route=self.name,
             result_kind=self.route.result_kind,
             generation=0 if row is None else row.generation,
+            owner="" if row is None else row.claim,
             ids=self.owner.ids(self.route.result_kind) if row is None else row.ids,
             parts={} if row is None else row.uncommitted_parts(),
             in_write=in_write,
@@ -579,16 +583,45 @@ class _Keyed:
                 )
             if again:
                 return self._claim(row)
-            taken = keys.take_over(self.scope, self.hashed, lease_s=self.owner.lease_s(self.name))
+            taken = keys.take_over(
+                self.scope, self.hashed, lease_s=self.owner.lease_s(self.name), observed=row
+            )
             if taken is not None:
                 self._said("takeover")
                 return self._claim(taken)
             row = keys.look_up(self.scope, self.hashed)
         raise StoreBusy("row", "the key's row did not settle")
 
+    def prior_hold(self, row: KeyRow, replay: Replay | None) -> Response:
+        """A hold the writer recovered while the reader pool was unavailable."""
+        if row.fingerprint != self.fingerprint or row.route != self.name:
+            self._said("mismatch")
+            return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
+        if row.state != "committed" or row.result_kind != "hold":
+            self._said("conflict")
+            return _answer(
+                self.path,
+                409,
+                KeyConflict("this key is in use"),
+                **{"Retry-After": str(row.remaining_s)},
+            )
+        return self._reply(row, replay)
+
     def _replay(self, row: KeyRow) -> Response:
-        replayer = self.owner.replays.get(row.result_kind)
+        kind = "action" if row.result_kind.startswith("action/1/") else row.result_kind
+        replayer = self.owner.replays.get(kind)
         replay = None if replayer is None else replayer(row)
+        if kind == row.result_kind == "action" and replay is not None:
+            # Older keys did not retain the judgment of a repeated ask.
+            self._said("conflict")
+            return _answer(
+                self.path,
+                409,
+                KeyConflict("the old key has no recorded judgment. Ask again with a new key"),
+            )
+        return self._reply(row, replay)
+
+    def _reply(self, row: KeyRow, replay: Replay | None) -> Response:
         if replay is None or replay.gone:
             self._said("erased")
             return _answer(
@@ -696,8 +729,23 @@ def action_replay(store: Any, notice: Mapping[str, Any], *, tokens: bool = False
     def replay(row: KeyRow) -> Replay | None:
         if len(row.ids) != 2:
             return None
-        found: Replay | None = store.replay_action(row.ids[1], row.ids[0], tokens=tokens)
+        found: Replay | None = store.replay_action(row.ids[1], row.ids[0], tokens=False)
         if found is not None:
+            if row.result_kind != "action":
+                fields = row.result_kind.split("/")
+                if len(fields) != 5 or fields[:2] != ["action", "1"]:
+                    return None
+                disposition, reason, check = fields[2:]
+                if (
+                    disposition not in get_args(actions.Disposition)
+                    or reason not in get_args(actions.Reason)
+                    or check not in ("online", "offline", "none")
+                    or check != found.body.get("check", "none")
+                ):
+                    return None
+                found.body.update(disposition=disposition, reason=reason)
+                if tokens and disposition == "released" and check != "none":
+                    found.unavailable["release"] = "not_replayed"
             found.body = {**found.body, "repeated": True, **notice}
         return found
 

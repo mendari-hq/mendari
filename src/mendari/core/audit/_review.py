@@ -27,7 +27,7 @@ from mendari.core.audit._decisions import (
     _with_outputs,
 )
 from mendari.core.audit._order import _legacy
-from mendari.core.audit._replay import effect_answer
+from mendari.core.audit._replay import action_kind, effect_answer
 from mendari.core.audit._schema import SYSTEM_ID, TEXT_HELD, TEXT_RESOLVED, VERDICTS, QuestionLabels
 from mendari.core.audit._write import Stops
 from mendari.core.db import GUARD, Read, Update, When, Write
@@ -230,6 +230,8 @@ class _Review(_Decisions):
         # in the opening; the action's event, its note, the mark and its key (ADR-0037) in one
         # write sent with its COMMIT (ADR-0038). A repeat writes its key alone.
         with self._db.session(exclusive=True, reads=reads) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             item = _decision_found(db, db.found[0], stops=stops)
             if item is None or item["agent_id"] != agent_id:
                 raise AgentNotFoundError(f"no such decision of {agent_id}")
@@ -248,6 +250,7 @@ class _Review(_Decisions):
                     # names the action it answered.
                     answered = (str(action["id"]), decision_id)
                     if claim is not None:
+                        claim.committed_kind = action_kind(answer)
                         db.commit_with(self.key_written(db, claim, answered), "")
                         self.key_settled(db, claim, answered)
                     if answer["disposition"] == "released":
@@ -282,6 +285,8 @@ class _Review(_Decisions):
             )
             when = None if claim is None else GUARD
             others = [_guarded(write, when) for write in (*mark, *note)]
+            if claim is not None:
+                claim.committed_kind = action_kind(payload)
             db.commit_with([*self.key_written(db, claim, answered), *others], "")
             self.key_settled(db, claim, answered)
         if epoch is not None:  # committed: this process need not look again
@@ -350,6 +355,8 @@ class _Review(_Decisions):
         # The decision with its stops and its events in the opening; the start's event and its
         # key (ADR-0037) in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             item = _decision_found(db, db.found[0], stops=stops)
             if item is None or item["agent_id"] != agent_id:
                 raise AgentNotFoundError(f"no such action of {agent_id}")
@@ -413,6 +420,8 @@ class _Review(_Decisions):
         # The decision's organization and its starts and receipts in the opening; the receipt's
         # event and its key (ADR-0037) in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if not db.found[0]:
                 raise AgentNotFoundError("no such start")
             row = db.found[0][0]
@@ -452,6 +461,10 @@ class _Review(_Decisions):
                 answer = effect_answer(
                     decision_id, actions.EFFECTED, same["payload"], same["created_at"]
                 )
+                if claim is not None:
+                    answered = (str(answer["receipt_id"]), decision_id)
+                    db.commit_with(self.key_written(db, claim, answered), "")
+                    self.key_settled(db, claim, answered)
                 return {**answer, "repeated": True}
             answered = (receipt_id, decision_id)  # its key, if sent
             payload: dict[str, Any] = {

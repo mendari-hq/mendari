@@ -116,6 +116,7 @@ def claim_of(keys: IdempotencyKeys, row: KeyRow) -> Claim:
         route=row.route,
         result_kind=row.result_kind,
         generation=row.generation,
+        owner=row.claim,
         ids=row.ids,
     )
 
@@ -225,7 +226,7 @@ def test_a_lapsed_released_or_partial_row_is_taken_over_with_its_ids(
     partial, _ = reserved(keys, "partial")
     assert keys.partial(claim_of(keys, partial))
     left = keys.take_over(SCOPE, partial.key_hash, lease_s=60.0)
-    assert left is not None and left.state == "partial"
+    assert left is not None and left.state == "reserved" and left.live
 
 
 def test_only_the_claimant_s_generation_gives_a_row_back(keys: IdempotencyKeys) -> None:
@@ -1180,3 +1181,123 @@ def test_one_takeover_of_a_yielded_partial_has_exclusive_ownership(keys: Idempot
     taken = keys.take_over(SCOPE, row.key_hash, lease_s=60)
     assert taken and taken.live
     assert keys.take_over(SCOPE, row.key_hash, lease_s=60) is None
+
+
+@pytest.mark.parametrize(
+    "prior_kind",
+    [
+        "action",
+        "action/1/released",
+        "action/1/released/other/online",
+        "action/1/no/confirmed/online",
+        "action/1/released/confirmed/bad",
+    ],
+)
+def test_an_unprovable_historical_action_never_invents_release_authority(
+    served: tuple[TestClient, AuditStore], prior_kind: str
+) -> None:
+    client, store = served
+    decided = client.post(DECIDE, json=message(LETTER)).json()
+    path = f"/api/agents/{AGENT}/actions"
+    body = {
+        "decision_id": decided["id"],
+        "name": "assign_queue",
+        "arguments": {"queue": "front_desk"},
+    }
+    headers = {"Idempotency-Key": "historical"}
+    assert client.post(path, json=body, headers=headers).status_code == 200
+    with store._db.session(exclusive=False) as db:
+        db.all("UPDATE idempotency_keys SET result_kind = ?", (prior_kind,))
+    replay = client.post(path, json=body, headers=headers)
+    assert replay.status_code == (409 if prior_kind == "action" else 410)
+    assert "retry-after" not in replay.headers and "release" not in replay.json()
+
+
+def test_a_recycled_generation_fences_the_commit_and_preserves_the_new_owner(
+    db_target: str,
+) -> None:
+    instance = opened(db_target, PhiPolicy(mode="off"), "reused-generation")
+    with instance.store as store:
+        keys = store.idempotency
+
+        def reserve() -> Claim:
+            row, ours = keys.reserve(
+                SCOPE,
+                hashed("same"),
+                fingerprint="c" * 64,
+                route="POST /api/test",
+                result_kind="decision",
+                ids=(str(uuid.uuid4()),),
+                lease_s=60,
+            )
+            assert ours
+            return claim_of(keys, row)
+
+        stale = reserve()
+        assert keys.forget(stale)
+        current = reserve()
+        assert current.generation == stale.generation and stale.owner != current.owner
+        with claiming(stale), pytest.raises(idempotency.ClaimFenced):
+            instance.decide(LETTER)
+        assert store.get(stale.ids[0]) is None
+        with claiming(current):
+            instance.decide(LETTER)
+        assert store.get(current.ids[0]) is not None and store.verify()["ok"]
+
+
+def test_a_takeover_losing_its_observed_owner_cannot_claim_a_reinserted_request(
+    keys: IdempotencyKeys,
+) -> None:
+    old, _ = reserved(keys, "previous", lease_s=-1)
+    assert keys.forget(claim_of(keys, old))
+    current, _ = reserved(keys, "previous", lease_s=-1)
+    assert keys.take_over(SCOPE, old.key_hash, lease_s=60, observed=old) is None
+    assert keys.take_over(SCOPE, current.key_hash, lease_s=60, observed=current) is not None
+
+
+def test_a_committed_part_is_preserved_during_takeover_and_cannot_be_written_twice(
+    keys: IdempotencyKeys,
+) -> None:
+    row, _ = keys.reserve(
+        SCOPE,
+        hashed("parts"),
+        fingerprint="b" * 64,
+        route="POST /api/test",
+        result_kind="decisions",
+        ids=("first",),
+        lease_s=60,
+        part_ids=("a", "b"),
+    )
+
+    def commit(held: Claim, number: int) -> bool:
+        with keys._db.session(exclusive=True, reads=[]) as db:
+            db.commit_with(held.guard(part=number, last=number == 1), "")
+            return not db.fenced
+
+    old = claim_of(keys, row)
+    assert commit(old, 0) and keys.partial(old)
+    current = keys.take_over(SCOPE, row.key_hash, lease_s=60)
+    assert current and current.live and current.uncommitted_parts() == {1: "b"}
+    assert not commit(old, 1)
+    assert commit(claim_of(keys, current), 1)
+    assert not commit(claim_of(keys, current), 1)
+    final = keys.look_up(SCOPE, row.key_hash)
+    assert final and final.state == "committed" and not final.uncommitted_parts()
+
+
+def test_a_key_whose_lifetime_ended_cannot_be_claimed_while_awaiting_purge(
+    keys: IdempotencyKeys,
+) -> None:
+    old, _ = keys.reserve(
+        SCOPE,
+        hashed("expired"),
+        fingerprint="f" * 64,
+        route="POST /api/test",
+        result_kind="decision",
+        ids=("id",),
+        lease_s=-5,
+        ttl_s=-1,
+    )
+    claim = claim_of(keys, old)
+    assert keys.take_over(SCOPE, old.key_hash, lease_s=60) is None
+    assert not keys.release(claim) and not keys.forget(claim) and not keys.partial(claim)
