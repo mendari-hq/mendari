@@ -1,6 +1,6 @@
 # E7 trial B · maintaining a shared chain head
 
-**Feasible on the small SQLite fixture. Direct PostgreSQL remains unmeasured.**
+**Both small fixtures passed on SQLite and direct PostgreSQL.**
 The [tests](../../tests/test_e7_head_trial.py) and [trial](../../tests/support/e7_head_trial.py)
 start from integration commit `8c539d927e128008be2eef680a34bdf8aad9eeac`.
 They exercise the head portion of [trial B](e7-organization-data-and-scale.md#trial-b-head-and-impossible-rows)
@@ -51,21 +51,23 @@ gaps. Recounting history on every write would change the cost under the lock.
 
 From the checkout with the project's development environment active, run SQLite
 with the database URLs unset. Run the second command only with the existing
-direct, disposable `MENDARI_TEST_DATABASE_URL` fixture configured by the parent.
+direct, disposable `MENDARI_TEST_DATABASE_URL` fixture configured.
 
 ```sh
 env -u MENDARI_TEST_DATABASE_URL -u MENDARI_TEST_POOLER_URL PYTHONPATH=src:. python -m pytest -n0 -p no:cacheprovider tests/test_e7_head_trial.py -k sqlite
 PYTHONPATH=src:. python -m pytest -n0 -p no:cacheprovider tests/test_e7_head_trial.py -k postgres
 ```
 
-Require eight PostgreSQL passes with no skips. The direct test expects two
-psycopg pipelines per measured request. The first carries BEGIN, a per-table
+At integration commit `e382bb8b`, all eight PostgreSQL cases and all eight
+SQLite cases passed without skips. Direct PostgreSQL took two psycopg
+pipeline trips per measured request. The first carries BEGIN, a per-table
 transaction advisory lock and a subsequent READ COMMITTED opening read. The
 second carries the ordered write and COMMIT. The repository's trip counter
 excludes setup and inspection. A statement trigger folds the transition
 table by generated sequence, locks the head and updates it once per nonempty
-batch. A separate rollback probe checks that update count in
-`pg_stat_xact_user_tables`. These are expectations until measured.
+batch. On each store, a separate rollback probe observed exactly one
+head update in `pg_stat_xact_user_tables` for the entire batch. The
+independent connection saw the previous prefix throughout the rollback.
 
 The fixture models a single global hold, a single metered call and a unique
 first-row ticket for retries of identical inputs. It drops an acknowledgement
