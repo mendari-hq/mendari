@@ -273,8 +273,9 @@ def test_no_second_attempt_on_a_final_busy_record_and_a_busy_ledger(
     assert not ledger(store) and not store.query()
 
 
+@pytest.mark.parametrize("lost", [False, True])
 def test_a_fenced_claim_already_wrote_its_usage_with_its_guard(
-    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, lost: bool
 ) -> None:
     gateway(monkeypatch, reply)
     subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
@@ -292,7 +293,12 @@ def test_a_fenced_claim_already_wrote_its_usage_with_its_guard(
     stale = claim_of(keys, row)
     taken = keys.take_over(SCOPE, row.key_hash, lease_s=60.0)
     assert taken is not None
-    with idempotency.claiming(stale), pytest.raises(idempotency.ClaimFenced):
+    points = at_record_commit("db.commit.after", StoreBusy("statement")) if lost else {}
+    with (
+        idempotency.claiming(stale),
+        failpoints.install(points),
+        pytest.raises(idempotency.ClaimFenced),
+    ):
         subject(REFILL)
     assert stale.fenced and not store.query() and ledger(store) == {"llm": PRICED}
     with idempotency.claiming(claim_of(keys, taken)):
@@ -300,6 +306,32 @@ def test_a_fenced_claim_already_wrote_its_usage_with_its_guard(
     assert current.id == stale.ids[0] and len(store.query()) == 1
     assert ledger(store) == {"llm": Metered(2, 2, 20, 10, 0.002)}
     assert not attempts and store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_busy_error_while_commit_is_in_flight_is_not_proof_of_rollback(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    gateway(monkeypatch, reply)
+    monkeypatch.setattr("mendari.core.decision.retried", lambda work, **kwargs: work())
+    if not known:
+        monkeypatch.setattr(PostgresBackend, "outcome", lambda *_: None)
+    with postgres_target() as url, AuditStore(url) as store:
+        subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+        attempts = standalone(store, monkeypatch)
+
+        def interrupted(name: str, context: Mapping[str, Any]) -> None:
+            cut(completed=True, url=url)(name, context)
+            raise StoreBusy("statement")
+
+        with failpoints.install({"db.commit.sent": once(interrupted)}):
+            if known:
+                assert subject(REFILL).event_hash is not None
+            else:
+                with pytest.raises(RuntimeError, match="unknown"):
+                    subject(REFILL)
+        assert not attempts and ledger(store) == {"llm": PRICED}
+        assert len(store.query()) == 1 and store.verify(notes=True)["ok"]
 
 
 def test_an_unknown_commit_never_writes_usage_again(
