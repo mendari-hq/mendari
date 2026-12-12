@@ -169,6 +169,8 @@ def test_a_cache_lock_timeout_cannot_leave_the_withdrawn_version_usable(
             check_in_another_process(loaded.agent.digest)
             held(loaded)
     held(approved(load_agent(cached(), origin="hub")))
+    monkeypatch.setenv("MENDARI_CONFIG_DIR", str(hub.config_dir() / "another"))
+    held(loaded)  # the pin source was bound at load, too
 
 
 def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
@@ -180,6 +182,10 @@ def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
         for org in ("north", "south"):
             with pinned_in(OrgPins(store, org, "author")):
                 agents.admit_pulled(org, fetch(SUBJECT, client), by="author")
+        alternate.override = {KEYS: 404, HEAD: 404}
+        with pinned_in(OrgPins(store, "west", "author")):
+            agents.admit_pulled("west", fetch(SUBJECT, client), by="author")
+        alternate.override.clear()
         digest = machine.agent.digest
         north = approved(agents.load("north", digest))
         south = approved(agents.load("south", digest))
@@ -207,9 +213,17 @@ def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
         assert pulled_record(cached())["yank"] is None
         held(machine)
         assert south.vouched() and approved(restarted.load("south", digest)).vouched()
+        assert approved(agents.load("west", digest)).vouched()  # no log in this scope
         with store._db.session(exclusive=True) as db:
             db.all("UPDATE store_pins SET value = 'null' WHERE org = 'north' AND name = '@log'")
         assert not north.vouched() and south.vouched()
+        if store._db.kind == "sqlite":  # SQLite can also hold bytes in a TEXT field.
+            with store._db.session(exclusive=True) as db:
+                db.all(
+                    "UPDATE store_pins SET value = ? WHERE org = 'north' AND name = '@log'",
+                    (b"{}",),
+                )
+            assert not north.vouched() and south.vouched()
 
 
 @pytest.mark.parametrize("existing", [True, False])
@@ -298,8 +312,9 @@ def test_an_interrupted_list_write_is_not_clearance(
         held(decision)
 
 
-def test_a_pin_cannot_forget_a_withdrawal_on_rotation_or_a_later_signed_omission(
-    alternate: Recording,
+@pytest.mark.parametrize("change", ["omitted", "changed hash"])
+def test_a_pin_cannot_forget_a_withdrawal_on_rotation_or_a_later_signed_change(
+    alternate: Recording, change: str
 ) -> None:
     with alternate.client() as client:
         decision = approved(pull(SUBJECT, client))
@@ -313,7 +328,10 @@ def test_a_pin_cannot_forget_a_withdrawal_on_rotation_or_a_later_signed_omission
         # A larger, consistent tree with a dishonest new commitment. Neither
         # omission nor changing the event bound to an existing name is an extension.
         alternate.add("agent.accepted", {"agent": TRIAGE.id})
-        alternate.listed.clear()
+        if change == "omitted":
+            alternate.listed.clear()
+        else:
+            alternate.listed = [fmt.Recall(SUBJECT, 3, ZERO)]
         alternate.record()
         with pytest.raises(HubError, match="recalls at"):
             pull(SUBJECT, client)
@@ -355,7 +373,7 @@ def test_a_later_pull_resolves_an_interrupted_head_before_replacing_it(
 
 
 @pytest.mark.parametrize(
-    "damage", ["event", "shape", "signature", "lost", "another root", "limit", "null"]
+    "damage", ["event", "shape", "signature", "lost", "another root", "limit", "null", "directory"]
 )
 def test_unreadable_or_replaced_pins_never_clear_a_logged_copy(
     alternate: Recording, recorded: Recording, monkeypatch: pytest.MonkeyPatch, damage: str
@@ -372,6 +390,9 @@ def test_unreadable_or_replaced_pins_never_clear_a_logged_copy(
     proof = saved["@log"]["withdrawals"]
     if damage == "lost":
         path.unlink()
+    elif damage == "directory":
+        path.parent.rename(path.parent.with_name("former-config"))
+        path.parent.write_text("not a directory")
     elif damage == "limit":
         monkeypatch.setattr(hub, "_OFFLINE_PIN_BYTES", 1)
         path.write_bytes(path.read_bytes() + b" ")
@@ -439,12 +460,12 @@ def test_an_unsigned_list_cannot_hold_an_approved_copy(alternate: Recording) -> 
     assert approved(agent).decide(BILL).outcome is Outcome.AUTO
 
 
-@pytest.mark.parametrize("larger", [False, True], ids=["heartbeat", "larger tree"])
-def test_another_head_cannot_discard_a_list_served_only_once(
-    alternate: Recording, larger: bool
+@pytest.mark.parametrize("winner", ["heartbeat", "larger tree", "list already saved"])
+def test_another_head_cannot_discard_a_verified_list_before_the_retry(
+    alternate: Recording, winner: str
 ) -> None:
     """The first client has pinned a head. Another advances the pin while its list
-    is arriving, and then the registry goes offline. Only the first saw the list."""
+    is arriving, and then the registry goes offline. Either client may see the last list."""
     with alternate.client() as client:
         decision = approved(pull(SUBJECT, client))
         assert decision.vouched()
@@ -452,11 +473,15 @@ def test_another_head_cannot_discard_a_list_served_only_once(
         first = alternate.served[RECALLS]
 
         def once() -> httpx.Response:
-            if larger:
+            if winner == "larger tree":
                 alternate.add("agent.accepted", {"agent": TRIAGE.id})
             alternate.record(when=NOW + 1)
-            alternate.override[RECALLS] = 503
-            with alternate.client() as other, pytest.raises(HubError, match="503"):
+            saved = winner == "list already saved"
+            alternate.override[RECALLS] = first if saved else 503
+            with (
+                alternate.client() as other,
+                pytest.raises(HubError, match="recalled" if saved else "503"),
+            ):
                 fetch(SUBJECT, other)
             alternate.override[KEYS] = 503  # no more material, even on a retry
             return httpx.Response(200, json=first)
