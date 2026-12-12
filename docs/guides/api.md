@@ -704,7 +704,7 @@ administer the store.
 | `POST /api/store/copies` | `agent` (the id of an agent served here) and `name`: a draft copy of that agent, renamed `<organization>/<name>` |
 | `POST /api/store/pulls` | Add a verified registry version as a draft. Send `{"ref":"namespace/name@version"}` or omit `@version` for the newest available version. Requires a configured registry. |
 | `POST /api/store/versions/{digest}/edits` | `{files: [{path, content}]}`: a new draft with those text files replaced |
-| `POST /api/store/versions/{digest}/tests` | Run the version's behaviour tests |
+| `POST /api/store/versions/{digest}/tests` | Run the version's behaviour tests. [Recover the counts](#retrying-a-versions-tests) by key. |
 | `DELETE /api/store/versions/{digest}` | Withdraw a draft |
 | `GET`, `POST /api/store/keys`, `DELETE /api/store/keys/{key_id}` | Authors' keys (administrators) |
 | `GET`, `POST /api/store/datasets`, `GET …/{dataset_id}` | Your labelled datasets, checked as a version is |
@@ -736,6 +736,50 @@ calls. Send `{"pay_again": true}` only when you accept that cost.
 
 The dashboard's Agent store view (LP-20j) does all of this for a person who signs in: copy,
 upload, edit, test, run jobs, compare, and, for `governance` and `admin`, promote.
+
+### Retrying a version's tests
+
+Sign in as an author. Send one `Idempotency-Key` for each measurement to
+`POST /api/store/versions/{digest}/tests`. No body is required. In Python,
+call `client.test_version(digest, key=run_key)` with the person's existing
+session cookie and organization. The client generates a UUID when you omit
+`key`. The dashboard uses a new key each time you click **Run the tests**.
+Without the HTTP header, every submission runs the tests again.
+
+If the first response is lost, resend the same path, body and key as the same
+person in the same organization. A completed retry returns `200` and
+`Idempotent-Replayed: true` with the original counts. For example, an author
+who could read reviewed inputs then and still can might receive
+
+```json
+{
+  "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "passed": 8,
+  "failed": 1,
+  "proposed": {"passed": 2, "failed": 0},
+  "replay": {
+    "complete": false,
+    "unavailable": {"cases": "not_kept", "proposed.cases": "not_kept"}
+  }
+}
+```
+
+Otherwise `proposed` is null and only `cases` appears in `replay.unavailable`.
+The first answer includes case details. A replay never reads inputs, calls a
+provider or reruns a case, even if the source has since been erased or the
+accepted proposals have changed. Choose a fresh key to measure again.
+
+The four-minute work budget covers the version's own tests, probe cases,
+accepted corrections and waits together. The lease allows up to 287 seconds
+including publication and recovery. The Python client retries for up to ten
+minutes by default. A live reservation returns `409` with `Retry-After`.
+An interrupted attempt can restart from the first case only with the same
+build, provider configuration, input permission and selection. It reuses the
+service keys for each case and draw. Charges can recur if a provider runs
+those calls again. Review usage before retrying a `paid_again` refusal or
+a conflict without `Retry-After`. A changed request gets `422`, and an
+unverifiable receipt gets `410`. After 24 hours or a change of input hash
+key a retry can start new work. Drain older servers before relying on recovery.
 
 ### Recovering a lost draft reply
 
