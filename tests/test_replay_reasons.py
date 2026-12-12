@@ -109,15 +109,74 @@ def test_provider_workflow_and_scope_reasons_remain_in_order() -> None:
         ("canned_block", None),
         ("translated", 0),
         ("translated", 1),
-        ("limit", 0),
         ("limit", 1),
+        ("limit", 0),
         ("canned", None),
-        ("provider_cap", 0),
-        ("provider_cap", 1),
-        ("provider_cap", 2),
-        ("workflow", 0),
-        ("workflow", 1),
-        ("workflow", 2),
+        ("calibration_cap", 0),
+        ("repeat_cap", 1),
+        ("check_cap", 2),
+        ("workflow_waits", 0),
+        ("workflow_blocked", 1),
+        ("workflow_other", 0),
+    ]
+
+
+@pytest.mark.parametrize("change", ["action", "provider", "workflow"])
+def test_identical_outcomes_with_different_stop_causes_disagree(change: str) -> None:
+    case = independent()
+    f = case["facts"]
+    p = f["evaluation"]
+    if change == "action":
+        f["declares_actions"] = True
+        p["proposals"] = member()["facts"]["evaluation"]["proposals"]
+        p["proposals"][0]["allow_auto"] = False
+    elif change == "provider":
+        p["caps"] = [{"kind": "calibration", "group": 0}]
+    else:
+        f["upstream"] = [{"position": 0, "state": "waits", "version": "same"}]
+        f["after"] = [0]
+    case["observed"] = replay.evaluate(grammar.Facts.model_validate(f), case["arithmetic"])
+    assert case["observed"]["outcome"] == "HUMAN_REVIEW"
+    assert replay.verify(wire(case)).status == "same"
+    if change == "action":
+        p["proposals"][0].update(allow_auto=True, free_text=True)
+    elif change == "provider":
+        p["caps"][0]["kind"] = "check"
+    else:
+        f["upstream"][0]["state"] = "blocked"
+    result = replay.verify(wire(case))
+    assert result.differences == ("reasons",)
+
+
+def test_the_hold_is_observed_after_input_limits_and_canned_reasons() -> None:
+    case = independent()
+    case["facts"]["limits"] = [4]
+    case["facts"]["evaluation"].update(translated=[1], canned=True, holds=["operator"])
+    assert steps(case) == [
+        ("rule", 0),
+        ("translated", 1),
+        ("limit", 4),
+        ("canned", None),
+        ("hold", None),
+    ]
+
+
+def test_workflow_prefixes_deduplicate_the_same_displayed_reason_only() -> None:
+    case = independent()
+    case["facts"].update(
+        after=[0, 1],
+        upstream=[
+            {"position": 0, "prefix": 0, "state": "waits", "version": "same"},
+            {"position": 1, "prefix": 0, "state": "waits", "version": "other"},
+        ],
+    )
+    assert steps(case) == [("rule", 0), ("workflow_waits", 0), ("workflow_other", 1)]
+    case["facts"]["upstream"][1]["prefix"] = 1
+    assert steps(case) == [
+        ("rule", 0),
+        ("workflow_waits", 0),
+        ("workflow_waits", 1),
+        ("workflow_other", 1),
     ]
 
 
