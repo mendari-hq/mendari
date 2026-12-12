@@ -2464,6 +2464,9 @@ class Session(ABC):
     # Whether the session committed of itself (`commit_with`): no statement runs on it after,
     # and the end of its block commits nothing more.
     committed: bool = False
+    # The point from which a failed commit_with may have sent COMMIT. On Postgres the write
+    # and COMMIT leave together. SQLite first executes the writes in its open transaction.
+    commit_started: bool = False
     # What its `commit_with` wrote (ADR-0038, point 2): each write's count, in the list's order
     # (None before), and whether the list was fenced (its guard short, the writes the guard
     # conditions at 0, a converted session's laid out chain among them, the others kept:
@@ -2485,6 +2488,11 @@ class Session(ABC):
     def _fresh(self) -> None:
         self.heads, self.found, self.head_rows, self.staged = {}, [], {}, {}
         self.reads = ()
+
+    def failed_before_commit(self, error: Exception) -> bool:
+        """An application error before submission. A driver's refusal of SQLite's statements
+        stays a failure of the whole write, as on Postgres. Never split off part of it."""
+        return not self.commit_started and not isinstance(error, sqlite3.Error)
 
     def stage(
         self,
@@ -2914,11 +2922,17 @@ def _immediate(
         raise
 
 
-def _commit(connection: sqlite3.Connection, timed: frozenset[str]) -> None:
+def _commit(
+    connection: sqlite3.Connection, timed: frozenset[str], session: Session | None = None
+) -> None:
     """Commit a SQLite transaction, between the fail points of a commit."""
     if failpoints.ENABLED:
         failpoints.hit("db.commit.before")
+    if session is not None:
+        session.commit_started = True
     _sqlite(connection, "COMMIT", timed)
+    if session is not None:
+        session.committed = True
     if failpoints.ENABLED:
         failpoints.hit("db.commit.after")
 
@@ -2987,9 +3001,9 @@ class SqliteSession(Session):
         writes, returning = self._sent(inserts, returning)
         items = writes.writes
         if not items:
-            _commit(self.connection, self.timed)
+            _commit(self.connection, self.timed, self)
             self.released = clock.perf_counter()
-            self.committed, self.counts = True, []
+            self.counts = []
             return []
         last = len(items) - 1
         main = items[last].sql() + (f" RETURNING {returning}" if returning else "")
@@ -3034,9 +3048,8 @@ class SqliteSession(Session):
             raise _ran_out(refused, self.timed) from None
         self.counts = counts
         self.fenced = _judged(writes, counts)  # raised: the session's block rolls it back
-        _commit(self.connection, self.timed)
+        _commit(self.connection, self.timed, self)
         self.released = clock.perf_counter()
-        self.committed = True
         return self._filled(rows)
 
     def columns(self, table: str) -> set[str]:
@@ -3657,6 +3670,7 @@ class PostgresSession(Session):
         if not writes.writes:
             if failpoints.ENABLED:
                 failpoints.hit("db.commit.before")
+            self.commit_started = True
             with _watched(self.connection, self.client_s):
                 self.connection.commit()
             self.committed, self.counts = True, []
@@ -3679,6 +3693,7 @@ class PostgresSession(Session):
         armed = None if both is None else _WATCHDOG.arm(self.connection, both)
         rows: list[dict[str, Any]] = []
         try:
+            self.commit_started = True
             with self.connection.pipeline():
                 cursor = self.connection.execute(_pg_sql(sql, bool(bound)), bound)
                 self.connection.execute("COMMIT")
@@ -3689,10 +3704,13 @@ class PostgresSession(Session):
                 if failpoints.ENABLED:
                     failpoints.hit("db.commit.sent", session=self)
             rows = list(cursor.fetchall()) if cursor.description else []
-        except psycopg.Error as error:
+        except (psycopg.Error, StoreBusy) as error:
             cut = armed is not None and _WATCHDOG.disarm(armed)
             armed = None
-            if not (cut or _unanswered(error)):
+            # A wait that interrupts the pipeline itself is not the server's refusal.
+            # COMMIT can already have left, so it needs the same lookup as a lost socket.
+            interrupted = isinstance(error, StoreBusy)
+            if not (interrupted or cut or _unanswered(error)):
                 # The counts' own check (`_checked_sql`): raised before COMMIT, which the
                 # pipeline skipped; the session's block rolls the transaction back.
                 checked = _write_refused(error)
@@ -3708,6 +3726,10 @@ class PostgresSession(Session):
             outcome = self._outcome()
             if outcome == "aborted":
                 raise StoreBusy("statement") from None  # nothing was kept: tried again
+            if interrupted and (outcome is None or writes.guard is not None):
+                # StoreBusy promises rollback. Without a reply the lookup cannot say
+                # whether a committed guard wrote the effect or only its unfenced usage.
+                raise RuntimeError("the outcome of the interrupted write is unknown") from error
             if outcome != "committed":
                 raise  # not to be told: whether it committed is unknown, as for a cut COMMIT
         finally:

@@ -284,10 +284,11 @@ class LlmProvider(Provider):
                 counted=counted,
             )
         distributions, usage, problems = parse_response(raw, questions)
-        self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
         failed = {p for p in batch if any(key in problems for key in p.questions)}
-        # The call's usage and cost are reported once, by the first provider that answered.
+        # Keep the price in the first valid member's group, even if nobody reads its share.
+        # With no valid share the sender owns it. A cache hit never meters the call again.
         lead = next((p for p in batch if p not in failed), None)
+        self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"], group=lead)
         # The model the endpoint says answered (a dated snapshot behind an alias, say), recorded
         # on each answer (LP-10): only a well-formed id, never remote free text; with
         # none, or a malformed one, the answer keeps the configured model and the call stands.

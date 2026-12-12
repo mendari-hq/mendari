@@ -28,6 +28,7 @@ FUZZED: dict[str, str] = {
     # An agent's files, a decision's input and how deep JSON from outside nests, patterns and
     # templates, a workflow run's ids, sealed values, a signed checkpoint, a proposed action.
     "core/agent.py": CORE,
+    "core/_improvement.py": CORE,
     "core/nesting.py": CORE,
     "core/origin.py": CORE,
     "core/patterns.py": CORE,

@@ -27,8 +27,10 @@ from hypothesis import strategies as st
 
 from mendari import release_format
 from mendari.core import (
+    _improvement,
     actions,
     agent,
+    agent_store,
     checkpoint,
     idempotency,
     nesting,
@@ -77,6 +79,32 @@ SIGNER = Ed25519PrivateKey.from_private_bytes(KEY)
 PUBLIC = SIGNER.public_key()
 
 # -- an agent's files -----------------------------------------------------------------------------
+
+
+@fuzz(
+    json_bytes | st.tuples(json_bytes, json_bytes).map(lambda parts: b"\n".join(parts)),
+    agent_store.StoreError,
+    examples=(
+        *JSON_BYTES_FORMS,
+        b'{"id":"review","input":{}}',
+        b'{"input":{}}',
+        b'{"input":{},"id":"one","id":"two"}',
+        b'{"id":"same","input":{}}\n{"id":"same","input":{}}',
+        b'{"input":{},"provenance":{"primary":{"decision":"review"}}}',
+    ),
+)
+def test_improvement_document(raw: bytes) -> None:
+    for kind in ("improvement", "upload"):
+        try:
+            with agent_store._dataset_evidence():
+                _improvement.check_document(raw, kind)
+                cases = list(_improvement.cases(raw, kind))
+        except agent_store.StoreError as error:
+            assert error.status == 409 and str(error) == agent_store._DATASET_UNAVAILABLE
+            continue
+        assert cases and all(isinstance(case["input"], dict) for case in cases)
+        if kind == "improvement":
+            assert len({case["id"] for case in cases}) == len(cases) <= _improvement.MAX_CASES
 
 
 @fuzz(json_bytes, AgentValidationError, examples=JSON_BYTES_FORMS)

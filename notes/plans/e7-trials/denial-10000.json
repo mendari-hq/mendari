@@ -1,0 +1,382 @@
+[
+  {
+    "backend": "postgres",
+    "cover": 4371,
+    "engine_sha256": "d25f73671a0c3ed274931dae21ae53ff18b30b4f9a6442d279e6cb4f9733ebec",
+    "events": 10000,
+    "harness_sha256": "349044329c253586501132c600271c348e8f6b3618294ee53c9795333bbdad80",
+    "measurements": {
+      "export": {
+        "elapsed_ms": 88.607958,
+        "load_1m": [
+          8.06591796875,
+          8.62109375
+        ],
+        "peak_rss_bytes": 114212864,
+        "starting_events": 10000,
+        "typescript": {
+          "elapsed_ms": 526.097292,
+          "peak_rss_bytes": 116375552,
+          "verified_leaves": 10002
+        },
+        "verified_leaves": 10002
+      },
+      "purge": {
+        "application_readable": 0,
+        "elapsed_ms": 155.330291,
+        "interrupted_after_inputs": 0,
+        "load_1m": [
+          8.1591796875,
+          8.06591796875
+        ],
+        "peak_rss_bytes": 182779904,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "resume": {
+        "application_readable": 0,
+        "elapsed_ms": 284.054917,
+        "interrupted_after_inputs": 500,
+        "load_1m": [
+          17.669921875,
+          17.1357421875
+        ],
+        "peak_rss_bytes": 183894016,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "tail": {
+        "elapsed_ms": 453.666792,
+        "load_1m": [
+          8.06591796875,
+          8.06591796875
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 141950976,
+        "starting_events": 10000,
+        "verified_events": 5629
+      },
+      "verify": {
+        "elapsed_ms": 629.951833,
+        "load_1m": [
+          8.1591796875,
+          8.1591796875
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 178356224,
+        "starting_events": 10000,
+        "verified_events": 10000
+      }
+    },
+    "qualifying": false,
+    "rebuild_sha256": "b5db8ba8743e45521bae69b4b0022d9c1b6a072d304e62c85557ccf13709d8e5",
+    "recipe": {
+      "events": 10000,
+      "profile": "engine",
+      "seed": 41
+    },
+    "scope": "development",
+    "taken_utc": "2026-12-12T17:08:41+00:00"
+  },
+  {
+    "backend": "postgres",
+    "cover": 4371,
+    "engine_sha256": "d25f73671a0c3ed274931dae21ae53ff18b30b4f9a6442d279e6cb4f9733ebec",
+    "events": 10000,
+    "harness_sha256": "349044329c253586501132c600271c348e8f6b3618294ee53c9795333bbdad80",
+    "measurements": {
+      "export": {
+        "elapsed_ms": 122.828833,
+        "load_1m": [
+          28.6240234375,
+          35.30029296875
+        ],
+        "peak_rss_bytes": 111050752,
+        "starting_events": 10000,
+        "typescript": {
+          "elapsed_ms": 681.588791,
+          "peak_rss_bytes": 94126080,
+          "verified_leaves": 10002
+        },
+        "verified_leaves": 10002
+      },
+      "purge": {
+        "application_readable": 0,
+        "elapsed_ms": 246.907833,
+        "interrupted_after_inputs": 0,
+        "load_1m": [
+          29.984375,
+          28.6240234375
+        ],
+        "peak_rss_bytes": 165789696,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "resume": {
+        "application_readable": 0,
+        "elapsed_ms": 835.126,
+        "interrupted_after_inputs": 500,
+        "load_1m": [
+          29.818359375,
+          28.87158203125
+        ],
+        "peak_rss_bytes": 180109312,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "tail": {
+        "elapsed_ms": 701.837333,
+        "load_1m": [
+          28.6240234375,
+          28.6240234375
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 138280960,
+        "starting_events": 10000,
+        "verified_events": 5629
+      },
+      "verify": {
+        "elapsed_ms": 1424.070959,
+        "load_1m": [
+          31.462890625,
+          29.984375
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 173146112,
+        "starting_events": 10000,
+        "verified_events": 10000
+      }
+    },
+    "qualifying": false,
+    "rebuild_sha256": "81f4cd4c81fa93a5e3b451ca521a654429ff87f35af1afce445881e0f52fd59b",
+    "recipe": {
+      "events": 10000,
+      "profile": "engine",
+      "seed": 4101
+    },
+    "scope": "development",
+    "taken_utc": "2026-12-12T17:10:41+00:00"
+  },
+  {
+    "backend": "sqlite",
+    "cover": 4371,
+    "engine_sha256": "d25f73671a0c3ed274931dae21ae53ff18b30b4f9a6442d279e6cb4f9733ebec",
+    "events": 10000,
+    "harness_sha256": "349044329c253586501132c600271c348e8f6b3618294ee53c9795333bbdad80",
+    "measurements": {
+      "export": {
+        "elapsed_ms": 152.8605,
+        "load_1m": [
+          42.8818359375,
+          41.44970703125
+        ],
+        "peak_rss_bytes": 101695488,
+        "starting_events": 10000,
+        "typescript": {
+          "elapsed_ms": 1717.614958,
+          "peak_rss_bytes": 92160000,
+          "verified_leaves": 10002
+        },
+        "verified_leaves": 10002
+      },
+      "purge": {
+        "application_readable": 0,
+        "elapsed_ms": 187.002125,
+        "interrupted_after_inputs": 0,
+        "load_1m": [
+          44.9609375,
+          42.8818359375
+        ],
+        "peak_rss_bytes": 160595968,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "resume": {
+        "application_readable": 0,
+        "elapsed_ms": 195.499792,
+        "interrupted_after_inputs": 500,
+        "load_1m": [
+          40.07958984375,
+          40.07958984375
+        ],
+        "peak_rss_bytes": 164757504,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "tail": {
+        "elapsed_ms": 541.595084,
+        "load_1m": [
+          42.8818359375,
+          42.8818359375
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 133398528,
+        "starting_events": 10000,
+        "verified_events": 5629
+      },
+      "verify": {
+        "elapsed_ms": 1054.489834,
+        "load_1m": [
+          44.9609375,
+          44.9609375
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 159842304,
+        "starting_events": 10000,
+        "verified_events": 10000
+      }
+    },
+    "qualifying": false,
+    "rebuild_sha256": "b5db8ba8743e45521bae69b4b0022d9c1b6a072d304e62c85557ccf13709d8e5",
+    "recipe": {
+      "events": 10000,
+      "profile": "engine",
+      "seed": 41
+    },
+    "scope": "development",
+    "taken_utc": "2026-12-12T13:00:59+00:00"
+  },
+  {
+    "backend": "sqlite",
+    "cover": 4371,
+    "engine_sha256": "d25f73671a0c3ed274931dae21ae53ff18b30b4f9a6442d279e6cb4f9733ebec",
+    "events": 10000,
+    "harness_sha256": "349044329c253586501132c600271c348e8f6b3618294ee53c9795333bbdad80",
+    "measurements": {
+      "export": {
+        "elapsed_ms": 186.610667,
+        "load_1m": [
+          29.21875,
+          28.80078125
+        ],
+        "peak_rss_bytes": 95502336,
+        "starting_events": 10000,
+        "typescript": {
+          "elapsed_ms": 1349.923709,
+          "peak_rss_bytes": 107692032,
+          "verified_leaves": 10002
+        },
+        "verified_leaves": 10002
+      },
+      "purge": {
+        "application_readable": 0,
+        "elapsed_ms": 245.992875,
+        "interrupted_after_inputs": 0,
+        "load_1m": [
+          29.9345703125,
+          29.21875
+        ],
+        "peak_rss_bytes": 156712960,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "resume": {
+        "application_readable": 0,
+        "elapsed_ms": 239.740625,
+        "interrupted_after_inputs": 500,
+        "load_1m": [
+          31.17529296875,
+          31.7216796875
+        ],
+        "peak_rss_bytes": 161169408,
+        "remaining_copies": 2,
+        "removed": {
+          "idempotency_keys": 2,
+          "inputs": 1000,
+          "notes": 520,
+          "written": 4
+        },
+        "starting_events": 10000,
+        "verified_events": 11523
+      },
+      "tail": {
+        "elapsed_ms": 696.43875,
+        "load_1m": [
+          29.21875,
+          29.21875
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 115277824,
+        "starting_events": 10000,
+        "verified_events": 5629
+      },
+      "verify": {
+        "elapsed_ms": 904.740458,
+        "load_1m": [
+          29.9345703125,
+          29.9345703125
+        ],
+        "ok": true,
+        "order_findings": 0,
+        "peak_rss_bytes": 161677312,
+        "starting_events": 10000,
+        "verified_events": 10000
+      }
+    },
+    "qualifying": false,
+    "rebuild_sha256": "81f4cd4c81fa93a5e3b451ca521a654429ff87f35af1afce445881e0f52fd59b",
+    "recipe": {
+      "events": 10000,
+      "profile": "engine",
+      "seed": 4101
+    },
+    "scope": "development",
+    "taken_utc": "2026-12-12T13:02:14+00:00"
+  }
+]

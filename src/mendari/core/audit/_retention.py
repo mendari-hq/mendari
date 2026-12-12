@@ -6,7 +6,7 @@ period, each erasure chained."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from mendari.core import clock, idempotency
@@ -18,6 +18,21 @@ from mendari.core.db import Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
 from mendari.errors import NoteError
+
+
+def _before(days: int, at: datetime | None) -> str:
+    """The exclusive UTC bound for all stored millisecond timestamps in a purge.
+
+    Text comparison of '.123+00:00' and '.123000+00:00' would delete equality.
+    Keep the writer's precision at a tick. Between ticks a stored value at the
+    preceding millisecond really is older. Zero days includes the current tick.
+    """
+    instant = (at if at is not None else clock.utc_now()) - timedelta(days=days)
+    if days == 0:
+        instant += timedelta(milliseconds=1)
+    if days and instant.microsecond % 1000:
+        return instant.isoformat(timespec="microseconds")
+    return instant.isoformat(timespec="milliseconds")
 
 
 def _last_purge(db: _Session) -> dict[str, Any] | None:
@@ -66,10 +81,10 @@ class _Retention(_Chain):
             db.commit_with([erased], "")
         return {**payload, "decision_id": row["decision_id"], "erased_at": erased_at}
 
-    def purge_notes(self, older_than_days: int) -> int:
+    def purge_notes(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention, with inputs (`purge`): erase notes older than N days, in batches of
         `PURGE_BATCH`, each chained with its `note.erased` events."""
-        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
+        cutoff = _before(older_than_days, _at)
         retention = {"reason": "retention", "retention_days": older_than_days}
         total = 0
         while True:
@@ -172,8 +187,10 @@ class _Retention(_Chain):
         """Retention (`mendari phi purge`, the scheduled purge): delete kept inputs and erase
         notes older than N days (0: all of them), each deletion chained, then chain a summary
         (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back."""
-        inputs, notes = self.purge_inputs(older_than_days), self.purge_notes(older_than_days)
-        written = self.purge_written(older_than_days)
+        at = clock.utc_now()
+        inputs = self.purge_inputs(older_than_days, _at=at)
+        notes = self.purge_notes(older_than_days, _at=at)
+        written = self.purge_written(older_than_days, _at=at)
         keys = self.purge_keys()
         summary = {
             "retention_days": older_than_days,
@@ -205,14 +222,14 @@ class _Retention(_Chain):
         with self._db.session(exclusive=False) as db:
             return _last_purge(db)
 
-    def purge_written(self, older_than_days: int) -> int:
+    def purge_written(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention, with inputs and notes (`purge`): erase the written outputs a grading round
         still keeps (`written_items.body`: a text and its context) that are older than N days
         (0: all of them), a round at a time, each round's erasure chained (`written.erased`: the
         round, how many, never an item's text). Closing a round erases its texts at once
         (`core/written.py`); this is the backstop for a round left open. An item whose text is
         gone is no longer shown to its grader."""
-        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
+        cutoff = _before(older_than_days, _at)
         total = 0
         while True:
             read = Read(
@@ -252,11 +269,11 @@ class _Retention(_Chain):
                 db.commit_with([gone], "")
             total += len(doomed)
 
-    def purge_inputs(self, older_than_days: int) -> int:
+    def purge_inputs(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention: delete kept (encrypted) inputs older than N days (0: all of them), in
         batches of `PURGE_BATCH`, each chained with its `input.purged` events; the chain is
         untouched. Notes have their own purge (`purge_notes`); `purge` runs both."""
-        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
+        cutoff = _before(older_than_days, _at)
         purged = {"retention_days": older_than_days}
         total = 0
         while True:
