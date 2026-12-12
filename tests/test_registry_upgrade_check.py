@@ -32,6 +32,11 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
     registry: Registry, db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert registry.publish().status_code == 201
+    record = registry.client.get("/v1/agents/" + SUBJECT.replace("@", "/")).json()["checked"][
+        "accepted"
+    ]
+    accepted = tmp_path / "accepted.json"
+    accepted.write_text(json.dumps(record))
     as_released(registry.operator, db_target)
     statement = registry.operator.checkpoint()
     data = tmp_path / "checkpoint.json"
@@ -52,7 +57,11 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
             TestClient(create_registry_app(store=store)) as app,
             _client(replace(registry, client=app, operator=store)) as client,
         ):
-            result = check.verify(client, ref=SUBJECT, checkpoint=data)
+            result = check.verify(client, ref=SUBJECT, checkpoint=data, accepted=accepted)
+            assert result["compared_archive"] and result["progress"] == "initial"
+            accepted.write_text(json.dumps({**record, "archive_sha256": "0" * 64}))
+            with pytest.raises(check.CheckFailed, match="earlier acceptance"):
+                check.verify(client, ref=SUBJECT, checkpoint=data, accepted=accepted)
             assert result["bridge"] == statement["head"]
             assert result["root"] == fmt.entry_hash(acceptance.log_root(root)).hex()
             assert result["ref"] == SUBJECT
@@ -63,15 +72,19 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
             with pytest.raises(HubError, match="newer"):
                 check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
             assert log.integrator().turn(heartbeat=True).signed
-            idle = check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
+            idle = check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous, idle=True)
+            assert idle["progress"] == "heartbeat"
             assert idle["log_size"] == result["log_size"]
             assert idle["signed_ms"] > result["signed_ms"]
             previous.write_text(json.dumps(idle))
             store.create_namespace("newer", "community", "Another")
             assert log.integrator().turn().alert is None
             again = check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
+            assert again["progress"] == "extension"
             assert again["log_size"] > result["log_size"]
             assert again["signed_ms"] > result["signed_ms"]
+            with pytest.raises(check.CheckFailed, match="idle heartbeat"):
+                check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous, idle=True)
             changes: tuple[dict[str, object], ...] = (
                 {"proof": []},
                 {"index": False},

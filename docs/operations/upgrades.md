@@ -206,24 +206,30 @@ checkpoint creation.
 After migration, use the matching release's `scripts/check_registry_upgrade.py`
 and install its wheel on the checking machine. Use a version listed before the
 upgrade. Set `REGISTRY` to the registry base URL and `REF` to its exact
-`namespace/name@version`. No operator token, database URL or signing key is needed.
+`namespace/name@version`. Save the pre-upgrade version's public `checked.accepted`
+object as `accepted.json`. No operator token, database URL or signing key is needed.
 
 ```bash
 python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
-  --checkpoint final.json > first.json
+  --checkpoint final.json --accepted accepted.json > first.json
 # After the next scheduled signing turn, check the next signed head.
 python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
-  --checkpoint final.json --previous first.json > next.json
+  --checkpoint final.json --accepted accepted.json --previous first.json > next.json
 ```
 
 Both commands must exit zero. The first checks the public key introduction,
 the bridge's inclusion in the same signed tree as the pull, and the exact
-pre-upgrade chain hash. It downloads and verifies the archive in memory without
-installing it or using existing pins. The second also checks for a later
+pre-upgrade chain hash. It checks the downloaded version's counter-signature
+against the checkpoint's exact public key, extracts the archive to a temporary
+directory and removes it afterward. It leaves installed agents and existing
+pins untouched. The second also checks for a later
 signature over the same tree or a consistent extension. Compare the signed times
 with the authenticated job history. The signatures alone cannot establish what
 triggered a signing turn. If a head changes during a check, rerun that command.
-Keep both reports with the independent checkpoint.
+Keep both reports with the independent checkpoint. A newer head over a larger
+tree proves an extension. To demonstrate an idle heartbeat, pass `--idle` with
+`--previous` during a quiet interval. This requires a newer signature over the
+same tree and withdrawal commitment.
 
 ### From 0.4.2 to 0.5.0
 
