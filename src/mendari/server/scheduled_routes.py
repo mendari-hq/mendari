@@ -36,7 +36,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.db import repeatable, within
 from mendari.core.log import export as log_export
 from mendari.core.log import runner as log_runner
-from mendari.errors import MendariError, Unavailable
+from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
 from mendari.evals.monitoring import organizations as monitored_organizations
 from mendari.server import security_log
@@ -218,10 +218,19 @@ def add_scheduled_routes(
         if not hmac.compare_digest(given.encode(), f"Bearer {cron_secret}".encode()):
             security_log.event(f"{job}.refused", outcome="refused", reason="secret")
             raise HTTPException(401, "this route is for a scheduled job")
-        refused = store.writes_refused
+        registry = getattr(app.state, "registry_store", None)
+        refused = store.writes_refused or (
+            registry.writes_refused if registry is not None else None
+        )
         if refused is not None:
             raise refused
+        end = clock.monotonic() + MARK_READ_S
         store.ping(MARK_READ_S)  # raises the refusal it finds: answered 503 (server/errors.py)
+        if registry is not None:
+            left = end - clock.monotonic()
+            if left <= 0:
+                raise StoreBusy("statement")
+            registry.ping(left)
 
     @app.get("/api/internal/checkpoint", include_in_schema=False)
     def scheduled_checkpoint(request: Request) -> dict[str, Any]:
@@ -273,7 +282,11 @@ def add_scheduled_routes(
         require_cron(request, "retention")
         try:
             with repeatable():  # resumed in its batches when sent again (`scheduled_checkpoint`)
+                registry = getattr(app.state, "registry_store", None)
+                registry_keys = registry.purge_keys(timeout_s=MARK_READ_S) if registry else 0
                 summary = store.purge(retention_days, source="schedule")
+                if registry_keys:  # separate store, never part of the engine's chained event
+                    summary["registry_keys"] = registry_keys
         except Exception:
             scheduled_run(store, "retention", ok=False, detail="error")
             raise
@@ -367,12 +380,17 @@ def add_scheduled_routes(
                 registry_why = f"registry integration failed ({type(error).__name__})"
         try:
             with repeatable():  # a turn sent again takes up where the last committed
-                if registry_run is None:
+                if log_settings.archive is not None:
+                    from mendari.server import archive_job
+
+                    ran, why = archive_job.run(request, store, log_settings, started)
+                elif registry_run is None:
                     ran, why = log_runner.run_scheduled(store, log_settings)
                 else:
                     remaining = max(0.0, started + log_runner.LOG_RUN_S - clock.monotonic())
                     with within(started + log_runner.LOG_RUN_S + 10):
                         ran, why = log_runner.run_scheduled(store, log_settings, budget_s=remaining)
+                if registry_run is not None:
                     ran["registry"] = registry_run
                     if registry_run["alert"] and not ran["alert"]:
                         ran["alert"], why = registry_run["alert"], registry_why

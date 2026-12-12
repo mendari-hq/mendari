@@ -420,6 +420,7 @@ def _launch_setup(monkeypatch: pytest.MonkeyPatch, *, smart: bool = True) -> Non
 
 def _launch_links(client: TestClient, fhir_server: str | None, **headers: str) -> list[Any]:
     body = hook(SHOWCASE)
+    body["hookInstance"] = str(uuid.uuid4())  # a new invocation for each launch base
     if fhir_server is not None:
         body["fhirServer"] = fhir_server
     answer = client.post(CHART, json=body, headers=headers)
@@ -473,7 +474,11 @@ def test_a_fhir_server_that_is_not_a_url_is_registered_for_nothing(
     _launch_setup(monkeypatch)
     client = served(tmp_path)
     for server, links in ((EHR_A, ["smart"]), ("http://[", [])):
-        (card,) = cards_of(client, TRIAGE, message_hook() | {"fhirServer": server})
+        (card,) = cards_of(
+            client,
+            TRIAGE,
+            message_hook() | {"fhirServer": server, "hookInstance": str(uuid.uuid4())},
+        )
         assert [link["type"] for link in card["links"] if link["type"] == "smart"] == links
     refused = client.post(CHART, json=hook(SHOWCASE, fhir_server="http://["))
     assert refused.status_code == 422 and "allow-list" in refused.text

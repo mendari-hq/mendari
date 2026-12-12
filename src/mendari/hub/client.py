@@ -86,7 +86,7 @@ from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
 from mendari.core.spec import MAX_VERSION_CHARS, is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import acceptance, archive, pull_log
-from mendari.retrying import READ_WITHIN, Retrying, read_within
+from mendari.retrying import READ_WITHIN, TRIES, Retrying, read_within
 
 TIMEOUT = 60.0
 # A version listing (including its cards) and a namespace are read before any archive.
@@ -585,6 +585,17 @@ class _NoLatest(HubError):
     """An existing agent has no available version. Its signed list can still advance."""
 
 
+class PublisherKeyChanged(HubError):
+    """A locally detected change. Remote error text can never request key acceptance."""
+
+    def __init__(self, namespace: str, key_id: str) -> None:
+        self.key_id = key_id
+        super().__init__(
+            f"{namespace} is signed by {key_id}, which this machine has not seen before; "
+            "if the publisher rotated their key, pull again with --accept-new-key"
+        )
+
+
 class RegistryClient:
     def __init__(
         self,
@@ -593,9 +604,11 @@ class RegistryClient:
         transport: httpx.BaseTransport | None = None,
         *,
         timeout: float = TIMEOUT,
+        pull_deadline: float | None = None,
     ):
         self.url = url.rstrip("/")
         self._timeout = timeout
+        self._pull_deadline = pull_deadline
         if not is_https_or_local(self.url):
             # Before any request: a token is never sent in clear, nor to an address that
             # carries credentials of its own.
@@ -613,13 +626,17 @@ class RegistryClient:
         # write may already be done (`_json`).
         # Every answer read within the timeout in all, not each read (an archive within its own
         # bound, `archive`).
+        # All reads of a reserved pull share one budget. A transport sleep and
+        # a fresh read timeout could outlast the lease, so leave recovery of
+        # a refused read to a new attempt of the same keyed operation.
+        tries = TRIES if pull_deadline is None else 1
         self._http = read_within(
             httpx.Client(
                 base_url=self.url,
                 headers=headers,
                 timeout=timeout,
                 follow_redirects=False,
-                transport=Retrying(_Watched(transport), keys=_registry_write),
+                transport=Retrying(_Watched(transport), keys=_registry_write, tries=tries),
             ),
             timeout,
             clock.monotonic,
@@ -653,7 +670,12 @@ class RegistryClient:
         encoding so no decompressor can allocate an unbounded chunk before the cap is tested.
         An error from a log route is identified by its status alone, its body never read."""
         limit = self._timeout if bound_s is None else bound_s
-        deadline = clock.monotonic() + limit
+        now = clock.monotonic()
+        if self._pull_deadline is not None:
+            limit = min(limit, self._pull_deadline - now)
+            if limit <= 0:
+                raise httpx.ReadTimeout("the registry pull timed out")
+        deadline = now + limit
         with self._http.stream(
             "GET",
             path,
@@ -927,17 +949,27 @@ class Fetched:
     origin: dict[str, Any]
 
 
+class FetchSelection(Protocol):
+    """A store pull fixes its selected version before any dependent pin changes."""
+
+    @property
+    def version(self) -> str | None: ...
+
+    def bind(self, metadata: Mapping[str, Any]) -> None: ...
+
+
 def fetch(
     ref: str,
     client: RegistryClient,
     *,
     accept_new_key: bool = False,
     registry_keys: Path | None = None,
+    selection: FetchSelection | None = None,
 ) -> Fetched:
     """Verify as for `pull`, without using the machine's cache. Logged withdrawals refuse
     the fetch itself. For a legacy registry the caller still checks the recall in `meta`."""
     agent_id, wanted = _coordinate(ref)
-    result = _download(agent_id, wanted, client, accept_new_key, registry_keys, None)
+    result = _download(agent_id, wanted, client, accept_new_key, registry_keys, None, selection)
     assert isinstance(result, Fetched)
     return result
 
@@ -985,6 +1017,7 @@ def _download(
     accept_new_key: bool,
     registry_keys: Path | None,
     cache_for: Callable[[str], Path] | None,
+    selection: FetchSelection | None = None,
 ) -> Agent | Fetched:
     """Check all caller inputs before a sticky fork, and a sticky fork before any request.
     A concurrent change calls for a new head *and* a fresh proof against the new pins.
@@ -1000,7 +1033,15 @@ def _download(
             if pending is not None:
                 log.resume(pending)
             return _attempt(
-                client, agent_id, wanted, log, authorities, mode, accept_new_key, cache_for
+                client,
+                agent_id,
+                wanted,
+                log,
+                authorities,
+                mode,
+                accept_new_key,
+                cache_for,
+                selection,
             )
         except pull_log.Moved as moved:
             pending = moved.with_traceback(None)
@@ -1016,10 +1057,14 @@ def _attempt(
     mode: str,
     accept_new_key: bool,
     cache_for: Callable[[str], Path] | None,
+    selection: FetchSelection | None = None,
 ) -> Agent | Fetched:
     namespace, name = agent_id.split("/")
+    # A pin comparison can restart this loop inside a single request.
+    # That retry, too, must ask for the version already selected.
+    selected = selection.version if selection is not None else None
     try:
-        meta = client.version(namespace, name, wanted or None)
+        meta = client.version(namespace, name, selected or wanted or None)
     except _NoLatest:
         # An unsigned empty listing cannot withdraw a build. Verify the actual list
         # before returning the original 404, even though there is no archive to pull.
@@ -1030,12 +1075,14 @@ def _attempt(
     if (
         not isinstance(version, str)
         or not _registry_version(version)
-        or (wanted and version != wanted)
+        or (selected is None and wanted and version != wanted)
     ):
         raise HubError(f"the registry answered a version that is not one of {agent_id}")
     subject = f"{agent_id}@{version}"
     if not all(isinstance(meta.get(field), str) and meta[field] for field in _RECORDED):
         raise HubError(f"the registry's record of {subject} is incomplete")
+    if selection is not None:
+        selection.bind(meta)
     target = None if cache_for is None else cache_for(version)
     authority = _authority(client, subject, mode, authorities)
     deleted = meta.get("deleted")
@@ -1075,7 +1122,16 @@ def _attempt(
                     updated = _write_origin(target, client, namespace, meta, accepted)
                     return replace(agent, origin_record=updated)
 
-    verified, data = _verified(client, agent_id, version, meta, accepted, accept_new_key, log)
+    verified, data = _verified(
+        client,
+        agent_id,
+        version,
+        meta,
+        accepted,
+        accept_new_key,
+        log,
+        pin_signer_only=selection is not None,
+    )
     marked = {**meta, "archive_sha256": verified.sha256}
     if target is not None:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1124,6 +1180,8 @@ def _verified(
     accepted: bool | None,
     accept_new_key: bool,
     log: pull_log.PullLog,
+    *,
+    pin_signer_only: bool = False,
 ) -> tuple[archive.Verified, bytes]:
     """A version's archive, downloaded and checked: its SHA-256 is the one the registry
     recorded, every file matches the signed manifest, the signature is by a key of its
@@ -1138,6 +1196,7 @@ def _verified(
         meta["key_id"],
         signed_at=meta.get("published_at"),
         accept_new_key=accept_new_key,
+        pin_signer_only=pin_signer_only,
     )
     data = client.archive(namespace, name, version)
     downloaded = hashlib.sha256(data).hexdigest()
@@ -1494,6 +1553,7 @@ def _trusted_keys(
     signed_at: str | None,
     accept_new_key: bool,
     pin_on_first_use: bool = True,
+    pin_signer_only: bool = False,
 ) -> dict[str, Ed25519PublicKey]:
     """The namespace's keys this machine trusts for what was signed at `signed_at`, pinning
     them the first time it sees them, except for an optional withdrawal detail lookup.
@@ -1540,14 +1600,15 @@ def _trusted_keys(
     if not isinstance(held, list) or not all(isinstance(item, str) for item in held):
         raise HubError("the publisher's pinned keys cannot be read")
     pinned = set(held)
+    if pin_signer_only and signer not in found:
+        raise HubError("the publisher did not list the selected signing key")
     if (not pinned and pin_on_first_use) or accept_new_key:
-        pinned |= set(found)
+        # First use still pins the publisher's set. Approving a rotation on a
+        # keyed fetch must not also approve other keys added during retries.
+        pinned |= {signer} if pin_signer_only and pinned else set(found)
         _pin(client.url, namespace, mine.get(namespace), sorted(pinned))
     elif signer not in pinned:
-        raise HubError(
-            f"{namespace} is signed by {signer}, which this machine has not seen before; "
-            "if the publisher rotated their key, pull again with --accept-new-key"
-        )
+        raise PublisherKeyChanged(namespace, signer)
     return {
         key_id: key for key_id, key in found.items() if key_id in pinned and key_id not in untrusted
     }

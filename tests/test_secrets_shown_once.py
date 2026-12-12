@@ -85,6 +85,8 @@ MADE: dict[tuple[str, str], str] = {
     ("core/audit/_notes.py", "_made_note"): "a note's salt",
     ("core/written.py", "record_grades"): "a salt",
     ("core/log/integrator.py", "_built"): "a nonce",
+    ("core/log/archive_session.py", "project"): "a nonce",
+    ("core/log/archive_store.py", "mapping"): "an id",
     # an answer's salt (ADR-0039, point 5): drawn once for a decision, served only in its
     # answer's receipt, kept nowhere; the commitment it salts holds no secret of the deployment
     ("server/log_routes.py", "answering_of"): "a salt",
@@ -101,6 +103,9 @@ MADE: dict[tuple[str, str], str] = {
     ("core/ids.py", "token_bytes"): "the engine's own draw, for the places below that take it",
     # ADR-0037: no secret, and never seeded, so a simulation's records keep their draws.
     ("core/idempotency.py", "ids_claim"): "an idempotency key's claim: a reservation's own id",
+    ("core/migration.py", "checked_targets"): (
+        "a transaction-scoped advisory lock coordinate used to match two database connections"
+    ),
     ("server/connection_routes.py", "check_id"): (
         "a connection check's id: its upstream keys' scope, never stored or shown"
     ),

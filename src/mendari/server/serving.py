@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from mendari import settings
-from mendari.core import clock, tenancy
+from mendari.core import clock, idempotency, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -45,7 +45,7 @@ from mendari.errors import (
 )
 from mendari.evals import declared_dataset, load_dataset
 from mendari.evals.harness import Dataset
-from mendari.providers import slots_without_model
+from mendari.providers import draws, slots_without_model
 from mendari.providers.agent import AgentProvider, Connection
 from mendari.server.auth import AuthSettings
 from mendari.server.cds_clients import CdsRegistry
@@ -91,6 +91,7 @@ class Serving:
     """What `start_serving` found and built, as `create_app` hands it to the routes."""
 
     agents: dict[str, Agent]  # the newest version of every served agent, read from disk
+    installed_by_digest: dict[str, Agent]  # historical FHIR rendering only, no new providers
     site_maps: SiteCodeMaps | None
     declarations: EhrDeclarations | None
     terms: Terminology
@@ -217,6 +218,9 @@ def kept_connections(
         if not connections_on:
             return None
         org = tenancy.current() or tenancy.DEFAULT_ORG
+        claim = idempotency.claimed("decision")
+        if claim is not None and claim.connection_for is not None:
+            return claim.connection_for(org, agent_id)
         key = (org, agent_id)
         now = clock.monotonic()
         cached = connection_cache.get(key)
@@ -249,6 +253,7 @@ def start_serving(
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
     recall_background: bool = True,
+    draw_pool: draws.Dispatcher | None = None,
 ) -> Serving:
     """Find the agents and build each one's Decision, once, at start-up. `agents_paths`,
     `providers`, `default_providers` and `datasets_dir` are `create_app`'s own; the rest is
@@ -445,6 +450,7 @@ def start_serving(
                 site_codes=site_maps,
                 canned_cap=sign_in is not None,  # canned answers never automate with sign-in
                 connection_source=connection_for,
+                _draws=draw_pool,
             )
         except MendariError:
             raise
@@ -497,6 +503,7 @@ def start_serving(
                             promotion=promotion,
                             canned_cap=sign_in is not None,
                             connection_source=connection_for,
+                            _draws=draw_pool,
                         )
                     except MendariError:
                         raise
@@ -657,6 +664,7 @@ def start_serving(
 
     return Serving(
         agents=agents,
+        installed_by_digest={a.digest: a for a in found.agents if a.id in agents},
         site_maps=site_maps,
         declarations=declarations,
         terms=terms,

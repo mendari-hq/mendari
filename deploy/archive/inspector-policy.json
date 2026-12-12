@@ -1,0 +1,26 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyOtherActions",
+      "Effect": "Deny",
+      "NotAction": ["s3:GetBucketVersioning", "s3:GetBucketObjectLockConfiguration"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyOtherBuckets",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "NotResource": "arn:aws:s3:::<BUCKET>"
+    },
+    {
+      "Sid": "InspectOwnerConfiguration",
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketVersioning", "s3:GetBucketObjectLockConfiguration"],
+      "Resource": "arn:aws:s3:::<BUCKET>",
+      "Condition": {
+        "StringEquals": {"s3:ResourceAccount": "<ARCHIVE_ACCOUNT>", "aws:RequestedRegion": "<REGION>"}
+      }
+    }
+  ]
+}

@@ -39,14 +39,22 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from mendari.core import clock, idempotency, store_admin
 from mendari.core.agent import Agent
-from mendari.core.agent_store import HUB, AgentStore, OrgPins, PhiRejected, StoreError
+from mendari.core.agent_store import (
+    AgentStore,
+    OrgPins,
+    PhiRejected,
+    PullReservation,
+    StoreError,
+)
 from mendari.core.spec import is_agent_id, is_version
-from mendari.errors import HubError, MendariError, Unavailable
-from mendari.hub.client import RegistryClient, fetch, pinned_in, pinned_keys
+from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
+from mendari.hub.client import PublisherKeyChanged, RegistryClient, fetch, pinned_in, pinned_keys
 from mendari.hub.pull_log import Withdrawn
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
+from mendari.server.errors import identified
 from mendari.server.store_routes import _detail
 
 TAG = "Agents"
@@ -67,7 +75,8 @@ NOT_A_REGISTRY = (
 NOT_LISTED = "the registry lists no such agent, or no such version of it"
 SEVERITIES = ("low", "medium", "high", "critical")
 _SEGMENT = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-_KEY_CHANGED = re.compile(r"is signed by (ed25519:[0-9a-f]{16}), which this machine has not seen")
+# Leave room in a draft's 60 second lease for local checks and the guarded write.
+PULL_FETCH_S = 45.0
 T = TypeVar("T")
 
 
@@ -378,6 +387,7 @@ def add_hub_routes(
     if store is None:
         return
     kept = store
+    app.state.store_pull_registry = store_admin.pull_registry(address)
 
     @app.post(
         "/api/store/pulls",
@@ -398,7 +408,12 @@ def add_hub_routes(
         verify (`422`), the publisher's signing key is one your organization has not seen
         (`409` with `key_changed`: check it with the publisher, then send `accept_new_key`), your
         organization holds that version already (`409`), or a check, limit or quota of the
-        store refuses it. Answers the new version (`201`). Chained `store_version.created`."""
+        store refuses it. Answers the new version (`201`). Chained `store_version.created`.
+
+        With an Idempotency-Key the first listing fixes the registry build, including when
+        no version was named. A retry of a completed pull returns the original draft and
+        origin without contacting the registry. Read the store for current status and check
+        current withdrawals before use."""
         principal = auth.acting(request)
         if principal.kind != "user":  # the guard lets people only through: fail closed
             raise HTTPException(403, "only a person who signed in may do this")
@@ -407,6 +422,19 @@ def add_hub_routes(
         if not is_agent_id(agent_id) or (at and not is_version(wanted)):
             raise HTTPException(422, "name the agent as namespace/name or namespace/name@version")
         namespace = agent_id.partition("/")[0]
+        claim = idempotency.claimed(store_admin.CREATED)
+        pull = None
+        if "idempotency-key" in request.headers:
+            if claim is None or claim.route != "POST /api/store/pulls":
+                raise StoreBusy("row")
+            membership = getattr(request.state, "member_session", {}).get("membership")
+            if not membership or (claim.scope.org, claim.scope.principal) != (org, by):
+                raise HTTPException(403, "The original person and organization are required.")
+            if claim.ids[1] != app.state.store_pull_registry:
+                raise HTTPException(
+                    409, "The registry changed. Check the listing and make a new request."
+                )
+            pull = PullReservation(claim, membership, agent_id, _shown(address))
         if agent_id in served():
             raise HTTPException(
                 409,
@@ -418,7 +446,7 @@ def add_hub_routes(
             kept.refuse_before_adding(org)
         except StoreError as error:
             raise HTTPException(error.status, str(error)) from None
-        pins = OrgPins(kept.store, org, by)
+        pins = OrgPins(kept.store, org, by, pull=pull)
 
         def refused(reason: str) -> None:
             security_log.event(
@@ -426,40 +454,58 @@ def add_hub_routes(
             )
 
         try:
-            with RegistryClient(address) as client, pinned_in(pins):
-                fetched = fetch(body.ref, client, accept_new_key=body.accept_new_key)
+            until = clock.monotonic() + PULL_FETCH_S if pull is not None else None
+            with RegistryClient(address, pull_deadline=until) as client, pinned_in(pins):
+                fetched = fetch(
+                    body.ref, client, accept_new_key=body.accept_new_key, selection=pull
+                )
         except Withdrawn:
             refused("verification")
             raise HTTPException(409, "this version was recalled by its registry") from None
-        except HubError as error:
-            if error.status in (404, 410):
-                refused("not_listed")
-                raise HTTPException(404, NOT_LISTED) from None
-            changed = _KEY_CHANGED.search(str(error))
-            if changed is not None:
-                refused("key_changed")
-                return JSONResponse(
+        except PublisherKeyChanged as error:
+            refused("key_changed")
+            return JSONResponse(
+                identified(
                     {
                         "detail": "this publisher signed the version with a key your "
                         "organization has not seen before. Check the new key with the "
                         "publisher before you accept it",
                         "key_changed": {
                             "namespace": namespace,
-                            "key_id": changed[1],
+                            "key_id": error.key_id,
                             "pinned": pinned_keys(pins, address, namespace),
                         },
-                    },
-                    status_code=409,
-                )
+                    }
+                ),
+                status_code=409,
+            )
+        except HubError as error:
+            if error.status in (404, 410):
+                refused("not_listed")
+                raise HTTPException(404, NOT_LISTED) from None
+            if error.status >= 500 or _REGISTRY_SAID.match(str(error)):
+                refused("registry_answer")
+                raise HTTPException(502, "the registry refused the request") from None
             refused("verification")
             # Mendari's own words for what it checked (`hub/client.py`, `hub/archive.py`): the
             # archive, the signature, the counter-signature, a revoked key.
             raise HTTPException(422, f"not added: {_own_words(error)}") from None
         except httpx.HTTPError:
             refused("unreachable")
-            raise HTTPException(502, NO_ANSWER) from None
-        except Unavailable:
+            detail = (
+                NO_ANSWER
+                if pull is None
+                else (
+                    "The registry did not answer. No draft was added. Retry with the same key "
+                    "once the registry is reachable."
+                )
+            )
+            raise HTTPException(502, detail) from None
+        except (Unavailable, idempotency.ClaimFenced):
             raise
+        except StoreError as error:
+            refused("checks")
+            raise HTTPException(error.status, str(error)) from None
         except MendariError:
             refused("verification")
             raise HTTPException(422, "not added: the agent does not load here") from None
@@ -467,16 +513,18 @@ def add_hub_routes(
             refused("registry_answer")
             raise HTTPException(502, NOT_A_REGISTRY) from None
         try:
-            made = kept.admit_pulled(org, fetched, by=by, served_ids=served())
+            made = kept.admit_pulled(org, fetched, by=by, served_ids=served(), pull=pull)
         except PhiRejected as error:
             refused("phi")
-            return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
+            return JSONResponse(
+                identified({"detail": str(error), "phi": error.report}), status_code=422
+            )
         except StoreError as error:
             refused("checks")
             raise HTTPException(error.status, str(error)) from None
         security_log.event("store.pull.added", actor=by, org=org, ids=[made.digest])
         # The version as its transaction wrote it: no read after the commit (ADR-0029).
-        return JSONResponse({**_detail(made.row), "source": HUB}, status_code=201)
+        return JSONResponse(_detail(made.row), status_code=201)
 
 
 def _shown(url: str) -> str:

@@ -48,10 +48,18 @@ class LabellingCounts(BaseModel):
     remaining: int = Field(description="your items waiting, in all")
 
 
+class GradeReplay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    complete: Literal[True]
+    unavailable: dict[str, str] = Field(max_length=0)
+
+
 class LabelRecorded(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     remaining: int = Field(description="your items still waiting")
+    replay: GradeReplay | None = None
 
 
 class WrittenText(BaseModel):
@@ -169,6 +177,7 @@ def add_written_routes(app: FastAPI, auth: Auth, rounds: WrittenStore) -> None:
         "/api/written/labelling/{assignment_id}",
         tags=["Written output"],
         summary="Grade your text",
+        response_model_exclude_unset=True,
     )
     def written_grade(request: Request, assignment_id: str, body: LabelRequest) -> LabelRecorded:
         """Your grades of the text `GET /api/written/labelling/next` gave you (its

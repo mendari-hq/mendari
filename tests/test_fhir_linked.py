@@ -19,6 +19,7 @@ import copy
 import functools
 import json
 import os
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -264,7 +265,7 @@ def hook(*notes: dict[str, Any], server: str | None = EHR, **record: Any) -> dic
     so only linked data is read."""
     request: dict[str, Any] = {
         "hook": "patient-view",
-        "hookInstance": "6b1d7c35-49f2-4c3e-9d1e-3a4c1f0b2d11",
+        "hookInstance": str(uuid.uuid4()),  # a new request may see a new linked record
         "context": {"userId": "Practitioner/1", "patientId": "p1"},
         "prefetch": {
             "patient": PATIENT,

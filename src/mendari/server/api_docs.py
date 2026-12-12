@@ -17,7 +17,7 @@ from typing import Any
 from mendari import notices
 from mendari.core.agent import Agent
 from mendari.evals.behaviour_tests import load_cases
-from mendari.server import scopes
+from mendari.server import fhir_contract, scopes, store_contract
 
 TAGS = [
     {"name": "Decisions", "description": "Run an agent on an input and get its decision."},
@@ -188,9 +188,10 @@ next step): send it again after those seconds, a few times. A `503` without one 
 load, or its request changed something before the database became busy, or before it was cut
 short (`PartlyDone`): look before you send it again. A request whose answer
 never came may have been done: send it again with the same `Idempotency-Key` header (1 to 255
-printable ASCII characters, kept for a day). A decision, an action asked for, an online action's
-start or receipt, or a hold that was done is answered as it was first (`Idempotent-Replayed:
-true`, and a `replay` object naming what it does not carry, such as a release token:
+printable ASCII characters, kept for a day). A keyed operation returns its original result
+on retry, including the original erasure or grading count. Look for `Idempotent-Replayed:
+true`. CDS hooks keep their cards envelope and signal omissions on warning cards.
+On the JSON API a `replay` object names what it does not carry (a release token is
 `not_replayed`); one still under way is a `409` with `Retry-After`; the same key with another
 request is a `422`; a route that takes no key yet refuses one (`400`). Without a key, a decision
 sent again can be a second one. A released action carries `release`, a `mendari.release/1` token
@@ -207,7 +208,16 @@ a FHIR Bundle (a `GuidanceResponse` first; act on its `outcome`, not its `status
 bare Bundle, one resource or CDS Hooks prefetch and get Mendari's JSON back, use
 `POST /api/agents/{{namespace}}/{{name}}/fhir/decide`. FHIR input first passes a structural R4
 check (a `400` otherwise), then R4 and US Core 6.1.0 rules; an error on a FHIR route is an
-`OperationOutcome`.
+`OperationOutcome`. Both operations take an optional `Idempotency-Key`. A retry returns the
+original proposal with `Idempotent-Replayed: true`. The JSON replay lists unavailable fields
+and omits a Task it cannot safely reconstruct. The collection Bundle uses informational
+`OperationOutcome` issues. A Bundle replay without a safe Task returns a terminal `409`
+OperationOutcome identifying the decision.
+
+For `POST /api/smart/decide`, resend the same JSON, key and `X-Mendari-Launch` pin
+while the original launch can still decide. The server checks the session even without
+the pin. A committed retry reads no EHR data and runs no provider. Both success and
+errors use ordinary JSON. Check `replay.unavailable` before using a recovered proposal.
 
 Decisions are also read and searched as FHIR, your organization's only: each is a read-only
 `Task` (`GET /fhir/Task/{{id}}`; `/_history/{{n}}` for a version; `GET /fhir/Task?status=requested`
@@ -288,11 +298,16 @@ def document(
     class of an operation or None), the `429` a limited operation can answer. `session_cookie`
     is the session cookie's name at the public URL (server/sessions.py), `launch_cookie` an EHR
     launch's."""
+    from mendari.server.idempotency import ROUTES
+
     ordered = sorted(agents, key=lambda agent_id: (agent_id != default_agent, agent_id))
     inputs = {agent_id: _example_input(agents[agent_id]) for agent_id in ordered}
     for path, operations in schema.get("paths", {}).items():
         fitting = [agent_id for agent_id in ordered if _fits(agents[agent_id], path)]
         for method, operation in operations.items():
+            route = ROUTES.get((method.upper(), path))
+            if route is not None and route.policy in ("in_write", "keyed", "derived"):
+                _retry_fields(operation, route.status)
             for parameter in operation.get("parameters", []):
                 if parameter.get("in") == "path" and parameter["name"] in ("namespace", "name"):
                     part = 0 if parameter["name"] == "namespace" else 1
@@ -304,9 +319,29 @@ def document(
                 body["examples"] = examples
             if permission_for is not None:
                 permission = permission_for(method.upper(), path)
+                if route is not None and route.store_write:
+                    store_contract.describe(operation, route, permission)
+                    continue
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)
             if limit_for is not None and limit_for(method.upper(), path) is not None:
                 operation.setdefault("responses", {})["429"] = TOO_MANY
+            if route is not None and route.result_kind == "evaluation":
+                _evaluation_responses(operation)
+            if route is not None and route.result_kind in (
+                "set_connection",
+                "clear_connection",
+                "card_feedback",
+            ):
+                _recorded_responses(operation, route.result_kind)
+            if method == "post" and path == "/cds-services/{service_id}":
+                _hook_contract(operation)
+            if method == "post" and path in (
+                "/api/agents/{namespace}/{name}/fhir/decide",
+                "/fhir/$decide",
+            ):
+                fhir_contract.describe(operation, bundle=path == "/fhir/$decide")
+            if method == "post" and path == "/api/smart/decide":
+                fhir_contract.describe_smart(operation)
     if permission_for is not None:
         schemes: dict[str, Any] = {
             "apiKey": {
@@ -389,11 +424,214 @@ PUBLISHER_TOKEN = {
 _SCHEMA_REF = '"#/components/schemas/'
 
 
+def _retry_fields(operation: dict[str, Any], status: int) -> None:
+    """Describe the same finite set of operations the middleware accepts."""
+    fields = operation.setdefault("parameters", [])
+    if not any(field.get("name", "").lower() == "idempotency-key" for field in fields):
+        fields.append(
+            {
+                "in": "header",
+                "name": "Idempotency-Key",
+                "required": False,
+                "description": "Reuse this key for the same request for one day.",
+                "schema": {"type": "string", "minLength": 1, "maxLength": 255},
+            }
+        )
+    response = operation["responses"][str(status)]
+    response.setdefault("headers", {})["Idempotent-Replayed"] = {
+        "description": "True for a replay of an earlier commit.",
+        "schema": {"type": "string", "enum": ["true"]},
+    }
+
+
+def _recorded_responses(operation: dict[str, Any], kind: str) -> None:
+    """Document the original and historical answers and their refusal statuses."""
+    responses = operation["responses"]
+    if kind == "card_feedback":
+        responses["200"]["content"]["application/json"]["schema"] = {
+            "type": "object",
+            "required": ["recorded"],
+            "properties": {"recorded": {"type": "integer", "minimum": 1, "maximum": 50}},
+            "additionalProperties": False,
+        }
+    if kind == "set_connection":
+        fields: dict[str, dict[str, Any]] = {
+            name: {"type": ["string", "null"]}
+            for name in ("origin_allowed_at", "origin_allowed_by", "token_set_at", "token_set_by")
+        }
+        fields.update(
+            {name: {"type": "string"} for name in ("set_at", "set_by", "origin", "endpoint")}
+        )
+        fields["token"] = {"type": "string", "enum": ["set", "none"]}
+        responses["200"]["content"]["application/json"]["schema"] = {
+            "type": "object",
+            "required": ["agent_id", "connection"],
+            "properties": {
+                "agent_id": {"type": "string"},
+                "connection": {
+                    "type": "object",
+                    "required": [
+                        "set_by",
+                        "set_at",
+                        "token",
+                        "token_set_at",
+                        "origin",
+                        "origin_allowed_at",
+                    ],
+                    "properties": fields,
+                    "description": (
+                        "The recorded revision. A later change can make its exact path "
+                        "and prior actors unavailable."
+                    ),
+                    "additionalProperties": False,
+                },
+                "replay": {
+                    "type": "object",
+                    "required": ["complete", "unavailable"],
+                    "properties": {
+                        "complete": {"type": "boolean"},
+                        "unavailable": {
+                            "type": "object",
+                            "additionalProperties": {"const": "not_kept"},
+                        },
+                    },
+                },
+            },
+            "additionalProperties": False,
+        }
+    for code, description in {
+        "400": "Invalid request key.",
+        "404": "The requested resource is unavailable to the caller.",
+        "409": "Conflicting feedback codes or a connection change that cannot be applied.",
+        "410": "The original result cannot be verified. No new change was made.",
+        "422": "Invalid request or a different request with this key.",
+        "503": "Temporarily unavailable. Retry the same request only with Retry-After.",
+    }.items():
+        responses.setdefault(code, {"description": description})
+    responses["503"].setdefault("headers", {})["Retry-After"] = {
+        "description": "Seconds until another attempt.",
+        "schema": {"type": "integer", "minimum": 1},
+    }
+
+
+def _evaluation_responses(operation: dict[str, Any]) -> None:
+    """The original report has no replay member. A successful resend is complete."""
+    responses = operation["responses"]
+    success = responses["200"]["content"]["application/json"]["schema"]
+    success.update(
+        required=["run", "agent", "dataset", "ledger", "result_sha256", "figures"],
+        properties={
+            "run": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {"id": {"type": "string", "format": "uuid"}},
+            },
+            "comparison": {"type": "object", "description": "As saved with this run."},
+            "replay": {
+                "type": "object",
+                "required": ["complete", "unavailable"],
+                "properties": {
+                    "complete": {"const": True},
+                    "unavailable": {"type": "object", "maxProperties": 0},
+                },
+                "additionalProperties": False,
+            },
+        },
+    )
+    errors = {
+        "400": "Malformed or duplicate key, or invalid evaluation.",
+        "404": "Unknown agent or dataset.",
+        "409": "In progress with Retry-After. Otherwise reconcile changed inputs or caller.",
+        "410": "The original evaluation cannot be verified. No new run was started.",
+        "413": "The request exceeds the deployment body limit.",
+        "422": "Invalid request or the key belongs to a different request.",
+        "429": "Rate, budget or quota reached.",
+        "503": "Evaluation unavailable, cut short, or save not confirmed.",
+    }
+    if operation.get("security"):
+        errors["401"] = "Sign in before asking for an evaluation."
+        errors["403"] = "The caller lacks permission to run or replay this evaluation."
+    for status, description in errors.items():
+        fields: dict[str, Any] = {
+            "error": {"type": "string"},
+            "detail": {"type": ["string", "array"]},
+            "request_id": {"type": "string"},
+        }
+        response: dict[str, Any] = {"description": description}
+        if status in ("409", "429", "503"):
+            fields["paid_again"] = {
+                "const": True,
+                "description": "Another run may charge again. Never retry automatically.",
+            }
+            response["headers"] = {
+                "Retry-After": {
+                    "description": "Seconds to wait. Retry automatically only when present.",
+                    "schema": {"type": "integer", "minimum": 1},
+                }
+            }
+        response["content"] = {
+            "application/json": {
+                "schema": {"type": "object", "required": ["detail"], "properties": fields}
+            }
+        }
+        responses[status] = response
+
+
+def _hook_contract(operation: dict[str, Any]) -> None:
+    """CDS keeps its cards envelope, including on replay and partial progress."""
+    responses = operation["responses"]
+    success = responses["200"]
+    success["description"] = "Ordered cards, possibly empty or ending in a partial warning."
+    success["content"]["application/json"]["schema"] = {
+        "type": "object",
+        "required": ["cards"],
+        "properties": {
+            "cards": {
+                "type": "array",
+                "items": {"type": "object", "required": ["summary", "source", "indicator"]},
+            }
+        },
+    }
+    schema = {
+        "type": "object",
+        "required": ["detail"],
+        "properties": {
+            "error": {"type": "string"},
+            "detail": {"oneOf": [{"type": "string"}, {"type": "array", "items": {}}]},
+            "request_id": {"type": "string"},
+        },
+    }
+    errors = {
+        "400": "Invalid key, too many orders or a malformed FHIR resource.",
+        "401": "Supply a valid credential or a new signed CDS assertion.",
+        "403": "The client, scope, origin or FHIR base is not authorized.",
+        "404": "The service is not available here.",
+        "409": "Retry a live reservation after Retry-After. Otherwise reconcile changed work.",
+        "410": "An original decision is erased or its references cannot be verified.",
+        "412": "Required prefetch was omitted without a FHIR server.",
+        "422": "The key belongs to another request or the hook input is invalid.",
+        "503": "Retry with the same key only when Retry-After is present.",
+    }
+    if "429" in responses:
+        errors["429"] = "The caller's rate or daily decision limit was reached."
+    for status, description in errors.items():
+        response: dict[str, Any] = {
+            "description": description,
+            "content": {"application/json": {"schema": schema}},
+        }
+        if status in ("409", "429", "503"):
+            response["headers"] = TOO_MANY["headers"]
+        responses[status] = response
+
+
 def mounted(schema: dict[str, Any], registry: Mapping[str, Any], *, prefix: str) -> None:
     """Add the mounted registry's operations to this deployment's document, under `prefix`
     (LP-19d). Its schemas are renamed (`Registry…`: the two apps name some alike), its reads
     are marked as needing no credential and its writes a publisher token. Called after
     `document`, which knows only the engine's own rules and examples."""
+    from mendari.server import registry_contract
+
+    registry_contract.describe(schema)
     renamed = json.loads(json.dumps(registry).replace(_SCHEMA_REF, f"{_SCHEMA_REF}Registry"))
     for path, operations in renamed.get("paths", {}).items():
         for method, operation in operations.items():
@@ -536,6 +774,11 @@ def _secure(
             "deployment (`operate`: the one `MENDARI_OPERATOR_ORG` names; in claims mode without "
             "it, any administrator; never a key, a token or another organization's administrator)"
         )
+        operation["description"] = f"{operation.get('description', '')}\n\n**Needs** {needed}."
+        return
+    if permission == "evaluate":  # neither of the two machine roles can evaluate
+        operation["security"] = [{"session": []}]
+        needed = "an administrator with the `evaluate` permission, including on retries"
         operation["description"] = f"{operation.get('description', '')}\n\n**Needs** {needed}."
         return
     if permission == "keys":  # people only (server/auth.py PEOPLE_ONLY)

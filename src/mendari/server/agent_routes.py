@@ -25,25 +25,27 @@ from pydantic import BaseModel, Field
 
 from mendari import notices
 from mendari.alerts import AlertSettings
-from mendari.core import packet, validation_brief
+from mendari.core import idempotency, packet, validation_brief
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.card import benchmark, card_of
 from mendari.core.checkpoint import key_id
+from mendari.core.connections import ConnectionStore
 from mendari.core.decision import CallBudget, Decision
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import gate_of, gate_words
+from mendari.errors import EvaluationDeadline
 from mendari.evals import compare, figures, leaderboard
 from mendari.evals.behaviour_tests import load_cases
 from mendari.evals.compare import FROM_REGISTRY, not_compared
-from mendari.evals.harness import REQUEST_PATIENCE_S, Dataset, evaluation, keep
+from mendari.evals.harness import REQUEST_PATIENCE_S, Dataset, evaluation, evaluation_attempt, keep
 from mendari.evals.monitoring import MAX_DAYS as MONITOR_MAX_DAYS
 from mendari.evals.monitoring import MIN_DAYS as MONITOR_MIN_DAYS
 from mendari.evals.monitoring import monitor
-from mendari.providers import slots_without_model
+from mendari.providers import deadline, slots_without_model
 from mendari.providers.agent import ENDPOINT_ENV as AGENT_ENDPOINT_ENV
 from mendari.providers.agent import Connection
-from mendari.server import sessions
+from mendari.server import evaluation_replay, sessions
 from mendari.server.auth import Auth, AuthSettings, org_of
 from mendari.server.capacity import EVAL_WORKERS
 from mendari.server.recalls import RecallWatch
@@ -67,6 +69,12 @@ def _with_figures(report: dict[str, Any]) -> dict[str, Any]:
     """A report as served: with its figures (`mendari.evals.figures`), worked out on every read
     and never stored; null figures for a stored report they cannot be read from."""
     return {**report, "figures": figures.guarded(lambda: figures.report(report))}
+
+
+def evaluation_answer(store: AuditStore, key: idempotency.KeyRow) -> idempotency.Replay | None:
+    """A resend only reads history. Its comparison is the one saved on the first run."""
+    report = store.replay_evaluation(key)
+    return None if report is None else idempotency.Replay(_with_figures(report))
 
 
 def declared_actions(agent: Agent, *, vouched: bool) -> dict[str, Any]:
@@ -252,10 +260,17 @@ def add_agent_routes(
         record, and nothing is asked."""
         principal = principal_of(request)
         if principal.kind != "user":
+            if idempotency.claimed("notice") is not None:
+                store.acknowledge_notice(None, version=notices.VERSION, actor=principal.actor)
             return {**notices.notice(), "acknowledged": False, "required": False}
         key = notices.chain_id(principal.id)
-        if key not in acknowledged and store.acknowledge_notice(
-            key, version=notices.VERSION, actor=principal.actor
+        if (
+            key not in acknowledged or idempotency.claimed("notice") is not None
+        ) and store.acknowledge_notice(
+            key,
+            version=notices.VERSION,
+            actor=principal.actor,
+            required=acknowledgement == "required",
         ):
             log_event(request, "notice.acknowledged", reason=f"version {notices.VERSION}")
         acknowledged.add(key)
@@ -513,12 +528,12 @@ def add_eval_routes(
     app: FastAPI,
     store: AuditStore,
     *,
-    agent_or_404: Callable[[str], Agent],
     decision_for: Callable[[str], Decision],
     dataset_for: Callable[[Agent, str], Dataset],
     budget: CallBudget | None,
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
+    connections: ConnectionStore | None,
     jobs_served: bool = False,
 ) -> None:
     """Mount the evaluation routes. An evaluation runs under the deployment's `budget` (None:
@@ -528,7 +543,7 @@ def add_eval_routes(
     at a model account's pace."""
 
     @app.post(
-        "/api/agents/{namespace}/{name}/evals",
+        evaluation_replay.PATH,
         tags=["Evaluation and monitoring"],
         summary="Run an evaluation",
     )
@@ -543,56 +558,72 @@ def add_eval_routes(
         away at its rate limit, the run waits the account's own time out and goes on, for about
         two minutes of waiting in all: past that it is a `429` with the provider's own time,
         nothing saved, what the calls used counted, and the words say how many calls the account
-        answered, so that fewer cases can be asked for (`limit`)."""
-        agent_id = f"{namespace}/{name}"
-        agent = agent_or_404(agent_id)
-        # A store-less Decision: evaluation traffic must not pollute the operational audit log.
-        active = decision_for(agent_id)
-        chosen = {slot: info.variant for slot, info in active.provider_info.items()}
-        asked = request.providers or {}
-        # Provider calls count against the daily budgets and the organization's evaluation
-        # quota (`eval_llm`), never its decisions' quotas.
-        decision = Decision(
-            agent,
-            providers={**chosen, **asked},
-            budget=None if budget is None else budget.for_evaluation(),
-            deadline_s=deadline_s,  # each of its decisions has the deployment's deadline
-            # An evaluation measures the agent's own policy, as `mendari eval` does: an agent from
-            # a registry is capped only where it is served (LP-18d).
-            origin_cap=False,
-            connection_source=connection_for,  # the service that answers here (ADR-0021)
-        )
-        dataset = dataset_for(agent, request.dataset)
-        if decision.is_remote:
-            dataset = dataset.head(min(request.limit or REMOTE_EVAL_LIMIT, REMOTE_EVAL_LIMIT))
-        elif request.limit:
-            dataset = dataset.head(request.limit)
-        workers = EVAL_WORKERS if decision.is_remote else 1  # what the outbound pools count
-        log_event(http, "eval.run", ids=[agent.id], count=len(dataset.records))
-        run = evaluation(
-            decision,
-            dataset,
-            workers=workers,
-            store=store,
-            # Its caller holds a request open, which a platform may end: it waits for its model
-            # account about two windows in all, then says what the account answered.
-            patience_s=REQUEST_PATIENCE_S,
-            # A store version lives in the database: no command reads it from there.
-            road=_road(workers, job=jobs_served, command=agent.origin != "store"),
-        )
-        report = run.report
-        baseline = benchmark(agent)
-        if baseline is not None and request.dataset != agent.manifest.evaluation.benchmark_dataset:
-            # An agent from a registry carries its publisher's benchmark, never a reference here
-            # (ADR-0012): the answer says so instead of comparing with it.
-            report["comparison"] = (
-                not_compared(FROM_REGISTRY)
-                if agent.origin == "hub"
-                else compare(report, baseline, agent.manifest.evaluation.degradation_tolerance)
+        answered, so that fewer cases can be asked for (`limit`).
+
+        Send a fresh `Idempotency-Key` for each measurement. Within one day the same
+        caller can recover the saved report and its original comparison without new calls.
+        Keyed work is limited to four minutes across cases. An interrupted evaluation
+        can start over and incur charges again. A refusal with `paid_again: true` carries
+        no `Retry-After` and requires a deliberate retry."""
+        claim = idempotency.claimed("evaluation")
+        with evaluation_replay.resolving(claim):
+            # Bind providers, agent and promotion from the same resolution.
+            active = decision_for(f"{namespace}/{name}")
+            agent = active.agent
+            chosen = {slot: info.variant for slot, info in active.provider_info.items()}
+            # Evaluation traffic measures the agent's policy and spends evaluation
+            # quota. It never creates operational decisions or applies the origin cap.
+            decision = Decision(
+                agent,
+                providers={**chosen, **(request.providers or {})},
+                budget=None if budget is None else budget.for_evaluation(),
+                deadline_s=deadline_s,
+                origin_cap=False,
+                connection_source=connection_for,
             )
-        # Its calls are paid for: a save that meets a busy store is tried again until the
-        # deadline, and what they used is counted either way (ADR-0029).
-        keep(store, run, deadline_s=deadline_s)
+            dataset = dataset_for(agent, request.dataset)
+            if decision.is_remote:
+                dataset = dataset.head(min(request.limit or REMOTE_EVAL_LIMIT, REMOTE_EVAL_LIMIT))
+            elif request.limit:
+                dataset = dataset.head(request.limit)
+            baseline = benchmark(agent) if claim is not None else None
+        if claim is not None:
+            evaluation_replay.bind(
+                claim, store, decision, active.promotion, dataset, baseline, connections
+            )
+        workers = EVAL_WORKERS if decision.is_remote else 1
+        log_event(http, "eval.run", ids=[agent.id], count=len(dataset.records))
+        road = _road(workers, job=jobs_served, command=agent.origin != "store")
+        with evaluation_attempt(store, claim, road=road) as reserved:
+            run = evaluation(
+                decision,
+                dataset,
+                workers=workers,
+                store=store,
+                patience_s=REQUEST_PATIENCE_S,
+                road=road,
+                reserved=reserved,
+            )
+            report = run.report
+            if claim is None:
+                baseline = benchmark(agent)
+            if (
+                baseline is not None
+                and request.dataset != agent.manifest.evaluation.benchmark_dataset
+            ):
+                # A registry benchmark is its publisher's upload, never a reference (ADR-0012).
+                report["comparison"] = (
+                    not_compared(FROM_REGISTRY)
+                    if agent.origin == "hub"
+                    else compare(report, baseline, agent.manifest.evaluation.degradation_tolerance)
+                )
+            save_s = deadline_s
+            if reserved is not None:
+                left = reserved.until - deadline.now()
+                if left <= 0:
+                    raise EvaluationDeadline()
+                save_s = min(save_s, left + evaluation_replay.SAVE_S)
+            keep(store, run, deadline_s=save_s, reserved=reserved)
         return _with_figures(report)
 
     @app.get(

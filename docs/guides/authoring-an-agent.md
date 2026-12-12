@@ -175,8 +175,9 @@ and 43 characters) is derived from the decision, the slot, the run of a repeated
 ask, so a retry of the call, of the decision's record or of the request that made it sends the
 same key: a service that does its work once a key may answer a retry from what it did
 (ADR-0037, section 3). A stored evaluation job's case keeps its key when the job decides the case
-again; a run of `mendari eval` cut short is started over, with new keys, and each connection
-check is a new check.
+again. A [keyed synchronous evaluation](api.md#retrying-an-evaluation) restarts from the first
+case with the original per-case keys, including distinct keys for repeats and checks.
+A run of `mendari eval` cut short is started over with new keys. Each connection check is new.
 
 **Do the work once a key.** Mendari keeps its own promise of one decision per request, but only
 your service can keep "one model call per decision": a decision taken over from an instance that
@@ -461,6 +462,11 @@ slipped into the message) and reports the answers that change. With `--write` it
 failure as a test in `tests/probe.yaml`, which `mendari test` runs after yours:
 [Finding failures](finding-failures.md).
 
+In the agent store, **Run the tests** also runs accepted corrections if you can
+read inputs. A [recovered reply](api.md#retrying-a-versions-tests) shows the
+original pass and fail counts. Only the first reply includes case details.
+Clicking again starts another measurement and can incur provider charges.
+
 ## 11. Measure it
 
 `data/examples.jsonl` has one labelled case per line: an `id`, the `input`, and the right
@@ -691,6 +697,25 @@ and every text a card can give must be under 140 characters. Selecting codings b
 fallback paths, following a reference and code sets are in the spec
 ([the FHIR mapping](../spec/agent-manifest.md#91-the-fhir-mapping)). How an EHR connects is in
 [Connecting an EHR](connecting-an-ehr.md).
+
+For [keyed FHIR decisions](api.md#retrying-a-fhir-decision), retain the exact original
+agent digest and mapping while keys are live. A retry can rebuild a retired version's
+proposal from that version and the input the caller resends. A changed mapping cannot
+supply an older decision's Task. Once the decision commits, a retry makes no new
+call to your service.
+
+A [SMART retry](api.md#retrying-a-smart-decision) can recover the original focus and
+patient references only through the same live launch. Return the requested resource
+type and id. Use a relative `Patient/<id>` reference or that same reference under the
+launch's FHIR base. Another spelling can leave the replay without a Task. An unfinished
+decision may ask your service again with the same upstream key, so deduplicate that call.
+
+A [CDS hook](api.md#retrying-a-cds-hook) can record several decisions even when
+your card template suppresses some of them. Keep the original card templates
+and mapping available during the same retry window. A resumed request skips
+finished decisions. If a call reached your service before an interruption,
+the retry uses the same upstream key for that decision. Deduplicate that key
+at your service.
 
 ## 14. Publish the card
 

@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A lost JSON suffix can look like a normal EOF to the transport."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from mendari import retrying
+from mendari.client import Client
+from mendari.server.sessions import cookie_name
+
+BASE = "https://engine.example"
+AGENT = "mendari-test/triage"
+KEY = "synthetic-operation"
+
+
+@pytest.mark.parametrize("operation", ["smart", "evaluation", "store", "connection"])
+@pytest.mark.parametrize("suffix", [b'{"a":', b"", b"null", b"[]"])
+def test_a_keyed_json_call_does_not_accept_an_incomplete_or_non_object_success(
+    monkeypatch: pytest.MonkeyPatch, operation: str, suffix: bytes
+) -> None:
+    seen: list[tuple[str, bytes]] = []
+    monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append((request.headers["idempotency-key"], request.content))
+        if len(seen) == 1:
+            reply = httpx.Response(200, content=iter([suffix]))
+            assert "content-length" not in reply.headers
+            return reply
+        return httpx.Response(200, json={"ok": True}, headers={"Idempotent-Replayed": "true"})
+
+    with Client(
+        BASE,
+        transport=httpx.MockTransport(answer),
+        session_cookie="__Host-mendari_session=" + "x" * 32 if operation == "store" else None,
+        organization="synthetic" if operation == "store" else None,
+    ) as client:
+        if operation == "smart":
+            result = client.smart_decide(
+                AGENT,
+                "Communication/1",
+                launch_cookie="__Host-mendari_smart=" + "x" * 32,
+                launch_id="1" * 16,
+                key=KEY,
+            )
+        elif operation == "evaluation":
+            result = client.evaluate(AGENT, "small", key=KEY)
+        elif operation == "store":
+            result = client.add_store_key("synthetic", key=KEY)
+        else:
+            result = client.set_connection(AGENT, "https://agent.example", key=KEY)
+    assert len(seen) == 2 and seen[0] == seen[1] and seen[0][0] == KEY
+    assert result.replayed and result.body == {"ok": True}
+
+
+def test_a_missing_json_suffix_exhausts_the_callers_deadline() -> None:
+    def missing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=iter([b'{"a":']))
+
+    with (
+        Client(BASE, transport=httpx.MockTransport(missing), deadline_s=0.001) as client,
+        pytest.raises(httpx.RemoteProtocolError),
+    ):
+        client.set_connection(AGENT, "https://agent.example", key=KEY)
+
+
+def test_an_empty_204_is_a_complete_success() -> None:
+    transport = retrying.Retrying(httpx.MockTransport(lambda r: httpx.Response(204)))
+    with httpx.Client(transport=transport) as client:
+        result = client.request(
+            "DELETE",
+            BASE,
+            headers={"Idempotency-Key": KEY},
+            extensions={retrying.READ_KEYED_BYTES: 1024},
+        )
+        assert result.status_code == 204 and result.content == b""
+
+
+@pytest.mark.parametrize("host", ["mendari", "clinic.localhost", "example.org", "[::1]"])
+def test_https_cookie_names_match_the_host_rule_for_sessions_and_launches(host: str) -> None:
+    url = "https://" + host
+    seen: list[str] = []
+
+    def synthetic(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["cookie"])
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(synthetic)
+
+    def issued(kind: str) -> str:
+        return cookie_name("mendari_" + kind, httpx.URL(url).host) + "=" + "x" * 32
+
+    with Client(
+        url, session_cookie=issued("session"), organization="test", transport=transport
+    ) as client:
+        client.add_store_key("sample", key=KEY)
+    with Client(url, transport=transport) as client:
+        client.smart_decide(
+            AGENT, "Communication/1", launch_cookie=issued("smart"), launch_id="0" * 16, key=KEY
+        )
+    assert seen == [issued("session"), issued("smart")]
+
+
+@pytest.mark.parametrize("host", ["mendari", "clinic.localhost"])
+def test_plain_cookie_names_do_not_permit_http_on_additional_hosts(host: str) -> None:
+    with pytest.raises(ValueError):
+        Client("http://" + host, session_cookie="mendari_session=" + "x" * 32, organization="test")

@@ -109,8 +109,8 @@ def test_a_valid_token_reads_discovery_and_calls_the_hook(
     listed = served.http.get(DISCOVERY, headers=bearer(token()))
     assert listed.status_code == 200, listed.text
     assert SERVICE in {s["id"] for s in listed.json()["services"]}  # the triage fixture's
-    for signer in (RSA_EHR, EC_EHR):
-        called = served.http.post(HOOK, json=message_hook(), headers=bearer(token(signer, HOOK)))
+    for n, signer in enumerate((RSA_EHR, EC_EHR), start=1):
+        called = served.http.post(HOOK, json=message_hook(n), headers=bearer(token(signer, HOOK)))
         assert called.status_code == 200, called.text
         assert len(called.json()["cards"]) == 1
     assert callers(capsys.readouterr().out) == ["cds:epic"] * 3

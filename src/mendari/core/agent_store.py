@@ -47,16 +47,26 @@ import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
-from mendari.core import accounts, clock
+from mendari.core import (
+    _improvement,
+    accounts,
+    clock,
+    idempotency,
+    store_admin,
+    tenancy,
+    upload_lease,
+)
 from mendari.core.agent import (
     MANIFEST,
     Agent,
+    agent_digest,
     digest_covers,
     framing_1,
     load_agent,
@@ -64,17 +74,19 @@ from mendari.core.agent import (
 )
 from mendari.core.audit import _canonical, _now, store_version_sha256
 from mendari.core.db import (
+    GUARD,
     Delete,
     Insert,
     Read,
     Session,
     Update,
     Write,
-    read_back,
+    _dataset_bytes,
     repeatable,
 )
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.origin import Origin
-from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
+from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -112,6 +124,149 @@ class StoreError(MendariError):
     def __init__(self, message: str, status: int = 422):
         self.status = status
         super().__init__(message)
+
+
+class StorageFull(StoreError):
+    """Current organization storage usage refuses an otherwise retryable upload."""
+
+
+class DatasetMoved(StoreError):
+    """The chain changed between source validation and the guarded write."""
+
+
+@dataclass(frozen=True)
+class CheckedDataset:
+    """One ready dataset in a single snapshot. Keep bodies out of repr and out of responses.
+    Only an improvement depends on a live source and carries a head for a committing writer."""
+
+    raw: bytes = field(repr=False)
+    name: str
+    kind: str
+    records: list[dict[str, Any]] = field(repr=False)
+    head: str | None
+    org: str = field(repr=False)
+    dataset_id: str = field(repr=False)
+    created_seq: int = field(repr=False)
+
+
+_DATASET_UNAVAILABLE = "the dataset or its source evidence is unavailable"
+_DATASET_METADATA = (
+    "id, name, state, created_at, kind, agent_id, digest, sha256, cases, sealed, report, created_by"
+)
+
+
+def _dataset_org(org: str) -> str:
+    org = _org(org)
+    if tenancy.current() not in (None, org):
+        raise StoreError("no such dataset in this organization's store", 404)
+    return org
+
+
+@contextmanager
+def _dataset_evidence() -> Iterator[None]:
+    """No source details in a refusal. Preserve transient database errors and known statuses."""
+    try:
+        yield
+    except (Unavailable, StoreError):
+        raise
+    except (MendariError, ValueError, LookupError, TypeError, RecursionError, OverflowError):
+        raise StoreError(_DATASET_UNAVAILABLE, 409) from None
+
+
+@dataclass
+class PullReservation:
+    """A signed-in author's live claim on one registry version.
+
+    The registry is fixed before network access. Its first complete listing fixes
+    the version before even the registry's own first-use pin. A verified log
+    update can survive a failed admission. Only the live owner can write one.
+    """
+
+    claim: idempotency.Claim
+    membership: str
+    agent_id: str
+    registry: str
+    log: tuple[str, str | None] | None = field(default=None, init=False)
+
+    @property
+    def version(self) -> str | None:
+        return self.claim.ids[2] if len(self.claim.ids) == 5 else None
+
+    def bind(self, metadata: Mapping[str, Any]) -> None:
+        if any(
+            metadata.get(field) is not None and not isinstance(metadata[field], Mapping)
+            for field in ("deleted", "yank")
+        ):
+            raise StoreError("not added: the registry's withdrawal status is invalid")
+        work = store_admin.pull_selection(self.claim, self.agent_id, metadata)
+        if self.version is not None:
+            if work != self.claim.ids:
+                raise StoreError(
+                    "The selected registry build changed. Check the listing and use a new key.",
+                    409,
+                )
+            return
+        if work is None:
+            raise StoreError("not added: the registry's build identifiers are invalid")
+        with (
+            repeatable(),
+            self.claim.keys._db.session(exclusive=False, counter=True, reads=[]) as db,
+        ):
+            self._stage(db, self.claim.bound_guard(work, finished=False), [])
+        self.claim.ids = work
+
+    def author(self) -> Read:
+        scope = self.claim.scope
+        return Read(
+            "SELECT roles FROM memberships WHERE id = ? AND org = ? AND user_id = ? "
+            "AND removed_at IS NULL",
+            (self.membership, scope.org, scope.principal),
+        )
+
+    def check_author(self, rows: Sequence[Mapping[str, Any]]) -> str:
+        if not rows or "agent_author" not in json.loads(rows[0]["roles"]):
+            raise StoreError("The original membership with the agent author role is required.", 403)
+        if self.log is not None and "log_hash" in rows[0] and rows[0]["log_hash"] != self.log[1]:
+            # A withdrawal, fork or other new head while the loader was running.
+            # Resume verification of this same subject outside the lock.
+            raise StoreBusy("row", "the registry log changed during admission")
+        return str(rows[0]["roles"])
+
+    def admission(self) -> Read:
+        """Read only the companion hash of the log last verified by this fetch.
+        Even on a registry without a log, a concurrent first log must be noticed."""
+        if self.log is None:
+            raise StoreError("not added: the registry check was not completed")
+        member = self.author()
+        return Read(
+            "SELECT roles, (SELECT value FROM settings WHERE name = ?) AS log_hash "
+            f"FROM ({member.sql}) AS author",
+            (self.log[0], *member.params),
+        )
+
+    def pin(self, db: Session, writes: Sequence[Write]) -> None:
+        """The pin comparison used the organization's lock. Check the same
+        membership again in the write, without holding it across a round trip."""
+        roles = self.check_author(db.found[-1])
+        guard = self.claim.bound_guard(self.claim.ids, finished=False)
+        member = self.author()
+        guard = replace(
+            guard,
+            where=f"{guard.where} AND EXISTS ({member.sql} AND roles = ?)",
+            where_params=(*guard.where_params, *member.params, roles),
+        )
+        self._stage(db, guard, writes)
+
+    def _stage(self, db: Session, guard: Update, writes: Sequence[Write]) -> None:
+        db.commit_with([guard, *(replace(write, when=GUARD) for write in writes)], "")
+        if db.counts is None:
+            # COMMIT alone cannot prove the guard won. A new attempt can inspect
+            # the selection and all durable pins after the lease.
+            self.claim.unconfirmed = True
+            raise StoreBusy("row")
+        if db.fenced:
+            self.claim.fenced = True
+            raise idempotency.ClaimFenced("this pull's reservation changed")
 
 
 @dataclass(frozen=True)
@@ -213,6 +368,11 @@ def _row(found: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _draft(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The transaction's own answer, including after a later state change."""
+    return _row({**row, "state": DRAFT, "state_at": row["created_at"]})
+
+
 def _check_source(source: str, parent: str | None, pulled: Mapping[str, Any] | None = None) -> None:
     if source not in SOURCES:
         raise ValueError(f"source is one of {', '.join(SOURCES)}")
@@ -235,7 +395,12 @@ class Prepared:
     datasets: list[dict[str, Any]]
 
 
-def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
+def _prepare(
+    files: Mapping[str, bytes],
+    origin: Origin = "store",
+    *,
+    original: tuple[bytes, str] | None = None,
+) -> Prepared:
     """Refused (a `StoreError`, before anything is loaded) for a path that is not one inside an
     agent, no file the digest covers, or too many or too large files; then loaded (which refuses
     a covered file that holds a NUL byte, naming it: ADR-0034), validated and listed."""
@@ -249,9 +414,25 @@ def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
     large = sorted(path for path, data in kept.items() if len(data) > MAX_FILE_BYTES)
     if large:
         raise StoreError(f"{large[0]}: larger than {MAX_FILE_BYTES} bytes", 413)
+    with _dataset_evidence():
+        for data in kept.values():
+            _improvement.check_agent_file(data)
     with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
         root = Path(scratch) / "agent"
-        _write(kept, root)
+        if original is None:
+            _write(kept, root)
+        else:
+            # Check the actual bytes captured from disk, including missing files,
+            # before replacing the manifest. A second read of the source can race.
+            manifest, expected = original
+            _write({**kept, MANIFEST: manifest}, root)
+            try:
+                unchanged = agent_digest(root) == expected
+            except AgentValidationError:
+                unchanged = False
+            if not unchanged:
+                raise StoreError("The served files changed. Check the source before copying.", 409)
+            _write({MANIFEST: kept[MANIFEST]}, root)
         agent = _load(root, origin)
         from mendari.evals.validation import problems
 
@@ -292,24 +473,6 @@ def _reserved(namespace: str) -> bool:
 # counts, as a refusal names it.
 _DAILY = {"store_uploads": ("uploads", "versions"), "store_datasets": ("datasets", "datasets")}
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-
-
-def _promotion_shown(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "id": row["id"],
-        "agent_id": row["agent_id"],
-        "digest": row["digest"],
-        "version": row["version"],
-        "authors": json.loads(row["authors"]),
-        "approver": row["approver"],
-        "reports": json.loads(row["reports"]),
-        "reference": row["reference"],
-        "note": row["note"],
-        "automate": bool(int(row["automate"])),
-        "created_at": row["created_at"],
-        "retired_at": row["retired_at"],
-        "retired_by": row["retired_by"],
-    }
 
 
 def _dataset_shown(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -404,9 +567,13 @@ class AgentStore:
         expect_digest: str | None = None,
         expect_version: tuple[str, str] | None = None,
         pulled: Mapping[str, Any] | None = None,
+        author_key: str | None = None,
+        original_manifest: bytes | None = None,
+        pull: PullReservation | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> Stored:
         """A new version of `org` that passed every check an upload, a copy or an edit passes,
-        in this order, before any row is written (LP-20f): no file reads as a person's details
+        in this order, before staging files (LP-20f): no file reads as a person's details
         (`core/phi_detect.py`; `PhiRejected`, with the report: kinds, files and lines, never a
         value); the agent loads on the bounded engine; its namespace is `org`'s
         (`claimed(org, namespace)` may allow one more, an approved registry claim) and never a
@@ -416,19 +583,29 @@ class AgentStore:
         A version from a registry (`source` `hub`, with `pulled`: where it came from, which
         `admit_pulled` gives) passes the same checks with two differences: it loads as an agent
         from a registry, and it keeps its publisher's id, whatever the organization is called.
-        `expect_version` is the id and version it must have (the ones its signed manifest and
-        its registry name)."""
+        `expect_version` checks the fetched or renamed id and version. A copy also
+        supplies the original manifest to check the source digest before renaming."""
         from mendari.core import phi_detect
 
         org, by = _org(org), _actor(by)
         _check_source(source, parent, pulled)
+        claim = idempotency.claimed(store_admin.CREATED)
+        if claim is not None and (claim.scope.org, claim.scope.principal) != (org, by):
+            raise StoreError("The original person and organization are required.", 403)
+        if source == HUB and claim is not None and (pull is None or pull.claim is not claim):
+            raise StoreError("The original registry reservation is required.", 409)
         self._refuse_over_quota(org, "store_uploads")
         for path in files:
             _check_path(path)
         found = phi_detect.detect_files({p: d for p, d in files.items() if digest_covers(p)})
         if phi_detect.rejects(found):
             raise PhiRejected(found.to_json())
-        ready = _prepare(files, HUB if source == HUB else "store")
+        original = (
+            (original_manifest, copied_from["digest"])
+            if original_manifest is not None and copied_from is not None
+            else None
+        )
+        ready = _prepare(files, HUB if source == HUB else "store", original=original)
         agent = ready.agent
         namespace = agent.id.partition("/")[0]
         if source != HUB and (
@@ -459,6 +636,10 @@ class AgentStore:
             copied_from=copied_from,
             checks=checks,
             pulled=pulled,
+            author_key=author_key,
+            claim=claim,
+            pull=pull,
+            lease=lease,
         )
 
     def admit_pulled(
@@ -468,6 +649,7 @@ class AgentStore:
         *,
         by: str,
         served_ids: Iterable[str] = (),
+        pull: PullReservation | None = None,
     ) -> Stored:
         """A version `hub/client.py` `fetch` verified (its archive's SHA-256 against the
         registry's record, its signature by a key of its namespace, the registry's
@@ -497,6 +679,20 @@ class AgentStore:
         signed = fetched.verified.manifest.get("digest")
         if not isinstance(signed, str) or signed != fetched.meta.get("digest"):
             raise StoreError("the archive is not the build the registry recorded")
+        if pull is not None and (
+            (fetched.agent_id, fetched.version) != (pull.agent_id, pull.version)
+            or fetched.origin.get("registry") != pull.registry
+            or fetched.origin.get("namespace") != fetched.agent_id.partition("/")[0]
+            or any(
+                fetched.origin.get(field) != fetched.meta.get(field)
+                for field in ("digest", "key_id", "archive_sha256")
+            )
+            or fetched.verified.sha256 != fetched.meta.get("archive_sha256")
+            or fetched.verified.key_id != fetched.meta.get("key_id")
+            or store_admin.pull_selection(pull.claim, fetched.agent_id, fetched.meta)
+            != pull.claim.ids
+        ):
+            raise StoreError("not added: the archive is not the selected registry build")
         if fetched.agent_id in set(served_ids):
             raise StoreError(
                 f"this deployment serves {fetched.agent_id} from its own files: a version from "
@@ -515,6 +711,7 @@ class AgentStore:
             expect_digest=signed,
             expect_version=(fetched.agent_id, fetched.version),
             pulled=fetched.origin,
+            pull=pull,
         )
 
     def refuse_before_adding(self, org: str) -> None:
@@ -567,7 +764,7 @@ class AgentStore:
             (org,),
         )
         if files + int(datasets["n"] if datasets else 0) + adding > allowed:
-            raise StoreError(
+            raise StorageFull(
                 f"this organization's store would hold more than {allowed} bytes of files and "
                 "datasets (MENDARI_STORE_ORG_BYTES)",
                 413,
@@ -587,6 +784,10 @@ class AgentStore:
         copied_from: Mapping[str, str] | None,
         checks: Mapping[str, Any] | None = None,
         pulled: Mapping[str, Any] | None = None,
+        author_key: str | None = None,
+        claim: idempotency.Claim | None = None,
+        pull: PullReservation | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> Stored:
         by_sha = {item["sha256"]: kept[item["path"]] for item in listed}
         # Every check that can refuse it, on a reader, before any byte is written: a request
@@ -604,6 +805,7 @@ class AgentStore:
         # one part only, so one purge can take the version's files between several of its
         # sessions but each file once: the session is tried again while each try finds missing
         # only files no earlier try did (`lost`), and a file lost twice is `StoreBusy`.
+        version_id = claim.ids[0] if claim is not None else str(uuid.uuid4())
         self._keep_files({sha: data for sha, data in by_sha.items() if sha not in present})
         # The version's row and its event, under the chain's lock: the checks that can change
         # meanwhile made again (its digest, its parent, the day's upload quota: each keyed), and
@@ -621,18 +823,42 @@ class AgentStore:
                     *([] if quota is None else [quota]),
                     _present_read(by_sha),
                 ]
+                if author_key is not None:
+                    reads.append(
+                        Read(
+                            "SELECT id FROM store_keys WHERE org = ? AND key_id = ? "
+                            "AND revoked_at IS NULL",
+                            (org, author_key),
+                        )
+                    )
+                if pull is not None:
+                    reads.append(pull.admission())
+                if lease is not None:
+                    if lease.org != org or source != "upload" or pull is not None:
+                        raise StoreError("the upload does not match this request", 409)
+                    reads.append(lease.read())
                 # Its digest, its parent, the day's upload quota and its files, each keyed, in
                 # the opening; the version, the day's usage and its event in one write sent with
                 # its COMMIT (ADR-0038).
                 with self.store._db.session(exclusive=True, reads=reads) as db:
                     found = db.found
+                    if lease is not None:
+                        lease.check(found[-1])
+                        found = found[:-1]
+                    if pull is not None:
+                        pull.check_author(found[-1])
+                        found = found[:-1]
+                    if author_key is not None:
+                        if not found[-1]:
+                            raise StoreError("the archive's author key is no longer trusted")
+                        found = found[:-1]
                     _refused_existing(found, agent.digest, parent)
                     if quota is not None:
                         _refused_quota(found[-2], "store_uploads")
                     gone = set(by_sha) - {str(row["sha256"]) for row in found[-1]}
                     if gone:
                         raise _FilesGone(gone)
-                    now, version_id = _now(), str(uuid.uuid4())
+                    now = _now()
                     row = {
                         "id": version_id,
                         "org": org,
@@ -679,10 +905,13 @@ class AgentStore:
                             )
                         }
                     chained = self.store._bound(payload, org)
-                    self.store._append(
-                        db, f"store_version:{version_id}", "store_version.created", chained
+                    (event,) = self.store._append_many(
+                        db, "store_version.created", [(f"store_version:{version_id}", chained)]
                     )
-                    db.commit_with(
+                    store_admin.commit_version(
+                        db,
+                        claim,
+                        event,
                         [
                             Insert(
                                 "store_versions",
@@ -698,9 +927,8 @@ class AgentStore:
                                 "bytes = store_usage.bytes + excluded.bytes",
                             ),
                         ],
-                        "",
+                        lease=lease,
                     )
-                kept = _row({**row, "state": state, "state_at": now})
                 return Stored(
                     version_id,
                     org,
@@ -709,7 +937,7 @@ class AgentStore:
                     agent.version,
                     state,
                     not validation,
-                    kept,
+                    _draft(row),
                 )
             except _FilesGone as gone:
                 if gone.shas & lost:
@@ -753,6 +981,20 @@ class AgentStore:
             held.update(item["sha256"] for item in json.loads(row["files"]))
         return held
 
+    def replay_admin(self, key: KeyRow) -> Replay | None:
+        """The original answer to one of the store's administrative writes."""
+        if key.result_kind in (store_admin.IMPROVEMENT, store_admin.DATASET):
+            try:
+                return store_admin.dataset_receipt(self.store, key, self.dataset)
+            except StoreError:
+                return None
+        return store_admin.replay(self.store, key)
+
+    def replay_version(self, key: KeyRow, source: str) -> dict[str, Any] | None:
+        """The initial draft for this exact admission, even if its files were purged."""
+        row = store_admin.created_version(self.store, key, source)
+        return _draft(row) if row is not None else None
+
     def withdraw(
         self, org: str, digest: str, *, by: str, reason: str | None = None
     ) -> dict[str, Any]:
@@ -763,29 +1005,37 @@ class AgentStore:
             reason = " ".join(reason.split())
             if not reason or len(reason) > MAX_REASON_CHARS:
                 raise StoreError(f"a reason is one line of 1 to {MAX_REASON_CHARS} characters")
+        claim = self.store.keyed("store_version.withdrawn")
         version = Read(
-            "SELECT id, state FROM store_versions WHERE org = ? AND digest = ?", (org, digest)
+            "SELECT id, state AS version_state FROM store_versions WHERE org = ? AND digest = ?",
+            (org, digest),
         )
         # The version in the opening; its state and its event in one write sent with its
         # COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[version]) as db:
+        with self.store._db.session(
+            exclusive=True, reads=[self.store.key_lookup(claim, version)]
+        ) as db:
             (rows,) = db.found
-            if not rows:
+            if claim is not None:
+                claim.check_opening(rows[0])
+            if not rows or rows[0]["id"] is None:
                 raise StoreError("no such version in this organization's store", 404)
             found = rows[0]
-            if found["state"] != DRAFT:
-                raise StoreError(f"version {digest} is {found['state']}", 409)
+            if found["version_state"] != DRAFT:
+                raise StoreError(f"version {digest} is {found['version_state']}", 409)
             now = _now()
             payload: dict[str, Any] = {"digest": digest, "by": by}
             if reason is not None:
                 payload["reason"] = reason
             chained = self.store._bound(payload, org)
-            self.store._append(
-                db, f"store_version:{found['id']}", "store_version.withdrawn", chained
+            (event,) = self.store._append_many(
+                db, "store_version.withdrawn", [(f"store_version:{found['id']}", chained)]
             )
-            db.commit_with([_states(((found["id"], WITHDRAWN, now),))], "")
+            moved = _states(((found["id"], WITHDRAWN, now),))
+            answer = {"org": org, "digest": digest, "state": WITHDRAWN, "state_at": now}
+            store_admin.commit(self.store, db, claim, event, [moved], answer)
         self._forget(digest)
-        return {"org": org, "digest": digest, "state": WITHDRAWN, "state_at": now}
+        return answer
 
     def purge(self, *, now: datetime | None = None, orphans: bool = False) -> int:
         """Remove each kept file that no version holds but one withdrawn more than
@@ -885,6 +1135,8 @@ class AgentStore:
         for item in listed:
             if hashlib.sha256(blobs[item["path"]]).hexdigest() != item["sha256"]:
                 raise StoreError(f"version {digest}: a stored file does not match its hash", 500)
+            with _dataset_evidence():
+                _improvement.check_agent_file(blobs[item["path"]])
         return blobs
 
     def load(self, org: str, digest: str) -> Agent:
@@ -986,49 +1238,63 @@ class AgentStore:
             raise StoreError("not an Ed25519 public key in PEM") from None
         key_id = archive.key_id(key)
         pem = archive.public_pem(key).decode()
+        claim = self.store.keyed("store_key.added")
+        count = Read(
+            "SELECT COUNT(*) AS n FROM store_keys WHERE org = ? AND revoked_at IS NULL", (org,)
+        )
         reads = [
             Read("SELECT id FROM store_keys WHERE org = ? AND key_id = ?", (org, key_id)),
-            Read(
-                "SELECT COUNT(*) AS n FROM store_keys WHERE org = ? AND revoked_at IS NULL",
-                (org,),
-            ),
+            self.store.key_lookup(claim, count),
         ]
         # The key and the organization's count of keys in force in the opening; the key and its
         # event in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
             held, live = db.found
+            if claim is not None:
+                claim.check_opening(live[0])
             if held:
                 raise StoreError(f"key {key_id} is registered already", 409)
             if int(live[0]["n"]) >= MAX_KEYS:
                 raise StoreError(f"an organization's store has {MAX_KEYS} keys at most", 409)
             row_id, now = str(uuid.uuid4()), _now()
             chained = self.store._bound({"key_id": key_id, "by": by}, org)
-            self.store._append(db, f"store_key:{row_id}", "store_key.added", chained)
+            (event,) = self.store._append_many(
+                db, "store_key.added", [(f"store_key:{row_id}", chained)]
+            )
             columns = ("id", "org", "key_id", "public_pem", "added_by", "added_at")
             added = Insert("store_keys", columns, ((row_id, org, key_id, pem, by, now),))
-            db.commit_with([added], "")
-        return {"key_id": key_id, "added_by": by, "added_at": now, "revoked_at": None}
+            answer = {"key_id": key_id, "added_by": by, "added_at": now, "revoked_at": None}
+            store_admin.commit(self.store, db, claim, event, [added], answer)
+        return answer
 
     def revoke_key(self, org: str, key_id: str, *, by: str) -> dict[str, Any]:
         """Revoke one of `org`'s author keys: no upload signed by it is taken from now on (the
         versions it signed stay). Chained `store_key.revoked`."""
         org, by = _org(org), _actor(by)
+        claim = self.store.keyed("store_key.revoked")
         key = Read(
             "SELECT id, revoked_at FROM store_keys WHERE org = ? AND key_id = ?", (org, key_id)
         )
-        with self.store._db.session(exclusive=True, reads=[key]) as db:
+        with self.store._db.session(
+            exclusive=True, reads=[self.store.key_lookup(claim, key)]
+        ) as db:
             (rows,) = db.found
-            if not rows:
+            if claim is not None:
+                claim.check_opening(rows[0])
+            if not rows or rows[0]["id"] is None:
                 raise StoreError("no such key in this organization's store", 404)
             found = rows[0]
             if found["revoked_at"] is not None:
                 raise StoreError(f"key {key_id} is revoked already", 409)
             now = _now()
             chained = self.store._bound({"key_id": key_id, "by": by}, org)
-            self.store._append(db, f"store_key:{found['id']}", "store_key.revoked", chained)
+            (event,) = self.store._append_many(
+                db, "store_key.revoked", [(f"store_key:{found['id']}", chained)]
+            )
             revoked = Update("store_keys", ("id",), ("revoked_at",), ((found["id"], now),))
-            db.commit_with([revoked], "")
-        return {"key_id": key_id, "revoked_at": now}
+            answer = {"key_id": key_id, "revoked_at": now}
+            store_admin.commit(self.store, db, claim, event, [revoked], answer)
+        return answer
 
     def keys(self, org: str) -> list[dict[str, Any]]:
         """`org`'s author keys, oldest first: id, who added it and when, and when revoked."""
@@ -1072,7 +1338,7 @@ class AgentStore:
             )
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
-        stale = (clock.utc_now() - timedelta(days=1)).isoformat()
+        claim = self.store.keyed(store_admin.BEGUN)
         # An unchained transaction (ADR-0038, point 5, release N+2: notes/plans/e3-completion.md,
         # batch 3c), alone with the organization's uploads (`alone`: their count is over rows no
         # row lock holds, so two begun at once would both find room), its name's lock waited
@@ -1083,30 +1349,26 @@ class AgentStore:
         # organization, its uploads, their parts), a lock it may wait for (`after`); its writes
         # its last step, sent with COMMIT.
         reads = [
-            Read(
-                "SELECT id FROM store_uploads WHERE created_at < ? "
-                f"ORDER BY id LIMIT {STALE_BATCH}",
-                (stale,),
-                lock=True,
-                # Passed over when held: a client still sending parts to its own stale upload
-                # holds that row, and must not keep every organization's new upload waiting.
-                skip=True,
-            ),
-            Read(
-                "SELECT COUNT(*) AS n FROM store_uploads WHERE org = ? AND created_at >= ?",
-                (org, stale),
-            ),
+            upload_lease.sweep(self.store, STALE_BATCH),
+            upload_lease.pending(self.store, org),
+            *self.store.key_reads(claim),
         ]
         with self.store._db.unchained(reads, alone=f"store_uploads:{org}", after=1) as db:
-            dropped, pending = db.found
+            dropped, pending = db.found[:2]
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
                 raise StoreError(
                     f"this organization has {MAX_PENDING_UPLOADS} uploads under way: finish one",
                     429,
                 )
             parts = _parts_of(db, dropped)
-            upload_id, now = str(uuid.uuid4()), _now()
-            db.commit_with(
+            upload_id, now = upload_lease.new_id(), pending[0]["stamp"]
+            result = {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
+            store_admin.commit_upload(
+                self.store,
+                db,
+                claim,
                 [
                     *_dropped(dropped, parts),
                     Insert(
@@ -1115,9 +1377,9 @@ class AgentStore:
                         ((upload_id, org, by, size, sha256, now),),
                     ),
                 ],
-                "",
+                result,
             )
-        return {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
+        return result
 
     def _upload(self, db: Any, org: str, upload_id: str) -> Any:
         found = db.one(
@@ -1135,6 +1397,7 @@ class AgentStore:
             raise StoreError(f"a part's number is 0 to {MAX_PARTS - 1}")
         if not data:
             raise StoreError("a part holds at least one byte")
+        claim = self.store.keyed(store_admin.PART)
         # An unchained transaction (ADR-0038, point 5, release N+1): the upload's row locked
         # first (the parent, then its parts: one order), so the parts' size read after it is
         # the size its write adds to: no other part of it is written meanwhile. Release N took
@@ -1142,7 +1405,8 @@ class AgentStore:
         # at most, and holds no lock of the chain's.
         reads = [
             Read(
-                "SELECT id, size, sha256 FROM store_uploads WHERE id = ? AND org = ?",
+                "SELECT u.id,u.size,u.sha256 FROM store_uploads u "
+                f"WHERE u.id=? AND u.org=? AND {upload_lease.lifetime(self.store)}",
                 (upload_id, org),
                 lock=True,
             ),
@@ -1151,16 +1415,28 @@ class AgentStore:
                 "WHERE upload_id = ? AND n <> ?",
                 (upload_id, n),
             ),
+            upload_lease.observe(self.store, org, upload_id),
+            *self.store.key_reads(claim),
         ]
         with self.store._db.unchained(reads) as db:
-            found, others = db.found
-            if not found:
+            found, others = db.found[:2]
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if (
+                not found
+                or not upload_lease.issued(upload_id)
+                or not upload_lease.available(db.found[2][0])
+            ):
                 raise StoreError("no such upload under way in this organization", 404)
             received = int(others[0]["n"]) + len(data)
             if received > int(found[0]["size"]):
                 raise StoreError("the parts are larger than the archive's declared size", 413)
             # A part sent again replaces it: one upsert of its key.
-            db.commit_with(
+            result = {"upload": upload_id, "part": n, "received": received}
+            store_admin.commit_upload(
+                self.store,
+                db,
+                claim,
                 [
                     Insert(
                         "store_upload_parts",
@@ -1169,9 +1445,17 @@ class AgentStore:
                         "ON CONFLICT (upload_id, n) DO UPDATE SET data = excluded.data",
                     )
                 ],
-                "",
+                result,
             )
-        return {"upload": upload_id, "part": n, "received": received}
+        return result
+
+    def claim_upload(
+        self, org: str, upload_id: str, claim: idempotency.Claim | None
+    ) -> upload_lease.Lease:
+        lease = upload_lease.reserve(self.store, _org(org), upload_id, claim)
+        if lease is None:
+            raise StoreError("no such upload under way in this organization", 404)
+        return lease
 
     def uploaded(self, org: str, upload_id: str) -> bytes:
         """The archive an upload's parts make, joined in order and checked against its declared
@@ -1203,12 +1487,14 @@ class AgentStore:
                 (upload_id, org),
                 lock=True,
             ),
+            upload_lease.observe(self.store, org, upload_id),
         ]
         # An unchained transaction (ADR-0038, point 5, release N+1): the upload, then its
         # parts, locked in the opening, and removed by key with its COMMIT.
         with self.store._db.unchained(reads) as db:
-            found, parts = db.found
+            found, parts, observed = db.found
             if found:
+                upload_lease.available(observed[0])  # a live lease blocks cleanup
                 db.commit_with(_dropped(found, parts), "")
 
     # -- datasets (LP-20g) ------------------------------------------------------------------
@@ -1222,6 +1508,9 @@ class AgentStore:
         name: str,
         digest: str,
         kind: str = "upload",
+        selection_limit: int | None = None,
+        skipped: int | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> dict[str, Any]:
         """One of `org`'s datasets (JSON Lines), checked exactly as a version is: the PHI
         detector (`PhiRejected`) and the dataset checks against version `digest` (kept and
@@ -1234,11 +1523,20 @@ class AgentStore:
         from mendari.evals import dataset_checks
         from mendari.evals.harness import load_dataset
 
-        org, by = _org(org), _actor(by)
+        org, by = _dataset_org(org), _actor(by)
         if not NAME_RE.fullmatch(name):
             raise StoreError("a dataset's name is lower-case letters, digits and hyphens")
         if kind not in ("upload", "improvement"):
             raise ValueError("a dataset is an upload or an improvement dataset")
+        if kind == "upload" and len(raw) > _dataset_bytes():
+            raise StoreError("the dataset exceeds the write limit", 413)
+        if lease is not None and (
+            lease.org != org
+            or kind != "upload"
+            or len(raw) != lease.size
+            or hashlib.sha256(raw).hexdigest() != lease.digest
+        ):
+            raise StoreError("the upload does not match this dataset", 409)
         self.refuse_over_dataset_quota(org, len(raw))  # before the detector, load and checks
         # An improvement dataset (LP-20i) is the organization's own reviewed decisions: patients'
         # inputs by construction, so the PHI detector is not for it; it is always sealed where
@@ -1255,20 +1553,37 @@ class AgentStore:
             )
         if self.store.phi.mode == "off":
             self.store.refuse_plaintext()
-        row = self.version(org, digest)
-        if row["state"] == WITHDRAWN:
-            raise StoreError(f"version {digest} is {row['state']}", 409)
-        agent = self.load(org, digest)
+        if kind == "improvement" and len(raw) > _dataset_bytes():
+            raise StoreError("the improvement dataset is too large", 413)
+        with _dataset_evidence():
+            if kind == "improvement":
+                # Check explicit ids and ambiguous members before the general loader can
+                # normalize them or assign defaults. Stop at the route's case limit.
+                _improvement.check_document(raw, kind)
+            row = self.version(org, digest)
+            if row["state"] == WITHDRAWN:
+                raise StoreError(f"version {digest} is {row['state']}", 409)
+            agent = self.load(org, digest)
         try:
             data = load_dataset(f"{name}.jsonl", name=name, raw=raw, label=f"{name}.jsonl")
         except Unavailable:
             raise
         except MendariError as error:
+            if kind == "improvement":
+                raise StoreError(_DATASET_UNAVAILABLE, 409) from None
             raise StoreError(str(error)) from None
+        if kind == "upload":
+            with _dataset_evidence():
+                _improvement.check_document(raw, kind)
         report = dataset_checks.check(agent, data, training={})
         if not report.passed:
             raise StoreError("the dataset does not fit the agent: schema or label problems", 422)
-        dataset_id, now = str(uuid.uuid4()), _now()
+        claim = idempotency.claimed(
+            store_admin.IMPROVEMENT if kind == "improvement" else store_admin.DATASET
+        )
+        if claim is not None and (claim.scope.org != org or claim.scope.principal != by):
+            raise StoreError("the original dataset owner changed", 409)
+        dataset_id, now = claim.ids[0] if claim is not None else str(uuid.uuid4()), _now()
         state = "ready"
         text = raw.decode("utf-8")
         kept = (
@@ -1277,24 +1592,51 @@ class AgentStore:
             else text
         )
         size = len(kept.encode("utf-8"))
+        if size > _dataset_bytes():
+            raise StoreError("the sealed dataset exceeds the write limit", 413)
         # The byte quota with the size as kept, on a reader before the lock: its read scans the
         # organization's versions and every file (section 2.6), exact up to the organization's
         # own uploads and datasets in flight at once (docs/operations/agent-store.md).
         with self.store._db.session(exclusive=False) as db:
             self._refuse_over_bytes(db, org, size, self._org_shas(db, org))
+        head = None
+        if kind == "improvement":
+            with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+                if claim is not None:
+                    if selection_limit is None or skipped is None or len(claim.ids) != 3:
+                        raise StoreError("missing improvement selection", 409)
+                    _, selection = _improvement.selection(db, org, digest, selection_limit)
+                    if selection != claim.ids[1]:
+                        raise StoreError("the selected reviews changed before publication", 409)
+                head = _improvement.sources(
+                    db,
+                    self.store.phi,
+                    org,
+                    digest,
+                    agent.id,
+                    data.records,
+                    sealed=self.store.phi.mode == "encrypt",
+                )
         quota = _quota_read(org, "store_datasets")
         reads = [*self.store._note_reads(), *([] if quota is None else [quota])]
+        if lease is not None:
+            reads.append(lease.read())
         # What the store may keep (a protected database under `off`, a retired key under
         # `encrypt`) and the day's dataset quota, keyed, in the opening; the dataset, the day's
         # usage and its event in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
+            if lease is not None:
+                lease.check(db.found[-1])
             self.store._sealing_refused(db.found[:2])
             if quota is not None:
                 _refused_quota(db.found[2], "store_datasets")
+            self.check_dataset_head(db, head)
             payload = {"dataset": dataset_id, "sha256": data.sha256, "kind": kind,
                        "cases": len(data.records), "by": by}  # fmt: skip
             chained = self.store._bound(payload, org)
-            self.store._append(db, f"store_dataset:{dataset_id}", "store_dataset.created", chained)
+            (event,) = self.store._append_many(
+                db, "store_dataset.created", [(f"store_dataset:{dataset_id}", chained)]
+            )
             columns = (
                 "id",
                 "org",
@@ -1315,7 +1657,16 @@ class AgentStore:
             values = (dataset_id, org, name, agent.id, digest, data.sha256, len(data.records),
                       kept, int(self.store.phi.mode == "encrypt"), _canonical(report.data), by,
                       now, state, kind, size)  # fmt: skip
-            db.commit_with(
+            answer = _dataset_shown(dict(zip(columns, values, strict=True)))
+
+            def size_check(writes: Sequence[Write]) -> None:
+                if db.planned_bytes(writes) > _dataset_bytes():
+                    raise StoreError("the dataset and its receipt exceed the write limit", 413)
+
+            store_admin.commit_dataset(
+                db,
+                claim,
+                event,
                 [
                     Insert("store_datasets", columns, (values,)),
                     Insert(
@@ -1327,19 +1678,29 @@ class AgentStore:
                         "bytes = store_usage.bytes + excluded.bytes",
                     ),
                 ],
-                "",
+                answer,
+                skipped=skipped,
+                lease=lease,
+                check=size_check,
             )
-        return read_back(lambda: self.dataset(org, dataset_id))
+        return answer
 
-    def _dataset_row(self, org: str, dataset_id: str) -> Any:
-        org = _org(org)
+    def _dataset_row(self, org: str, dataset_id: str, *, kind_only: bool = False) -> Any:
+        org = _dataset_org(org)
+        columns = "kind" if kind_only else _DATASET_METADATA
         with self.store._db.session(exclusive=False) as db:
             found = db.one(
-                "SELECT * FROM store_datasets WHERE id = ? AND org = ?", (dataset_id, org)
+                f"SELECT {columns} FROM store_datasets WHERE id = ? AND org = ?",
+                (dataset_id, org),
             )
         if found is None:
             raise StoreError("no such dataset in this organization's store", 404)
         return found
+
+    def dataset_kind(self, org: str, dataset_id: str) -> str:
+        """Choose the required permission without loading a possibly damaged check report.
+        A consumer must still verify the dataset and all its evidence before use."""
+        return str(self._dataset_row(org, dataset_id, kind_only=True)["kind"])
 
     def dataset(self, org: str, dataset_id: str) -> dict[str, Any]:
         """One of `org`'s datasets as its uploader may see it: its name, SHA-256, how many cases,
@@ -1348,25 +1709,102 @@ class AgentStore:
         return _dataset_shown(self._dataset_row(org, dataset_id))
 
     def datasets(self, org: str) -> list[dict[str, Any]]:
-        org = _org(org)
+        org = _dataset_org(org)
         with self.store._db.session(exclusive=False) as db:
             rows = db.all(
-                "SELECT * FROM store_datasets WHERE org = ? ORDER BY created_at DESC, id", (org,)
+                f"SELECT {_DATASET_METADATA} FROM store_datasets WHERE org = ? "
+                "ORDER BY created_at DESC, id",
+                (org,),
             )
         return [_dataset_shown(row) for row in rows]
 
+    def improvement_selection(self, org: str, digest: str, limit: int) -> tuple[list[str], str]:
+        org = _dataset_org(org)
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            return _improvement.selection(db, org, digest, limit)
+
+    def improvement_agent_ids(self, org: str, digest: str) -> list[str]:
+        """The agent and any copied-from agent whose reviewed decisions may supply cases."""
+        org = _dataset_org(org)
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            return _improvement.agent_ids(db, org, digest)
+
+    @staticmethod
+    def check_dataset_head(db: Session, head: str | None) -> None:
+        """Before appending in a converted exclusive session, fence a stale improvement read.
+        Every source erase, purge and rotation appends under this same lock. A different head,
+        even an unrelated append, requires fresh validation outside it. No extra SQL here."""
+        if head is not None and (
+            not db.exclusive or db.head_rows.get("audit_events", {}).get("hash") != head
+        ):
+            raise DatasetMoved(_DATASET_UNAVAILABLE, 409)
+
+    def refresh_dataset(self, org: str, dataset_id: str, checked: CheckedDataset) -> CheckedDataset:
+        """Check before using another case. On a changed chain, validate every source again.
+
+        Deletions, purges and key retirement are chained. The read is a
+        point-in-time decision. A publication must still compare the head in
+        its own transaction. Never substitute a newer dataset mid-run.
+        """
+        org = _dataset_org(org)
+        if (org, dataset_id) != (checked.org, checked.dataset_id):
+            raise StoreError(_DATASET_UNAVAILABLE, 409)
+        if checked.head is None:
+            return checked
+        with self.store._db.session(exclusive=False) as db:
+            seen = db.one("SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+        if seen and seen["hash"] == checked.head:
+            return checked
+        fresh = self.checked_dataset(org, dataset_id)
+        if fresh.head is None or fresh.raw != checked.raw or fresh.name != checked.name:
+            raise StoreError(_DATASET_UNAVAILABLE, 409)
+        return fresh
+
+    def checked_dataset(self, org: str, dataset_id: str) -> CheckedDataset:
+        """Check a whole dataset and its sources at one cut. Never serve a partial version."""
+        org = _dataset_org(org)
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            row = _improvement.stored(db, org, dataset_id)
+            if row is None:
+                raise StoreError("no such dataset in this organization's store", 404)
+            if (
+                row["state"] != "ready"
+                or row["sealed"] not in (0, 1)
+                or not isinstance(row["data"], str)
+                or not NAME_RE.fullmatch(row["name"])
+            ):
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            kind = row["kind"]
+            if kind == "improvement" and self.store.phi.mode == "hash":
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            text = row["data"]
+            if row["sealed"]:
+                text = self.store.phi.open("dataset", text, dataset_id)[0]
+            if not isinstance(text, str):
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            raw = text.encode("utf-8")
+            created = _improvement.committed(db, row, raw)
+            records = list(_improvement.cases(raw, kind))
+            if len(records) != row["cases"]:
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            head = None
+            if kind == "improvement":
+                head = _improvement.sources(
+                    db,
+                    self.store.phi,
+                    org,
+                    row["digest"],
+                    row["agent_id"],
+                    records,
+                    sealed=bool(row["sealed"]),
+                    before=created,
+                )
+            return CheckedDataset(raw, row["name"], kind, records, head, org, dataset_id, created)
+
     def dataset_bytes(self, org: str, dataset_id: str) -> tuple[bytes, str]:
-        """A ready dataset's JSON Lines and its name, opened under the PHI policy: for a job
-        (`evals/store_jobs.py`), never a route."""
-        row = self._dataset_row(org, dataset_id)
-        if row["state"] != "ready":
-            raise StoreError(f"dataset {dataset_id} is {row['state']}", 409)
-        text = (
-            self.store.phi.open("dataset", str(row["data"]), dataset_id)[0]
-            if int(row["sealed"])
-            else str(row["data"])
-        )
-        return str(text).encode("utf-8"), str(row["name"])
+        """A ready dataset's original JSON Lines and name, for a job, never a route."""
+        checked = self.checked_dataset(org, dataset_id)
+        return checked.raw, checked.name
 
     # -- promotion (LP-20h) ---------------------------------------------------------------------
 
@@ -1439,25 +1877,31 @@ class AgentStore:
         agent = self.load(org, digest)
         if automate and int(agent.manifest.risk.level) >= 4:
             raise StoreError("an agent of risk level 4 or above never automates (ADR-0002)")
+        claim = self.store.keyed("store_version.promoted")
         named = sorted(set(reports))
         marks = ", ".join("?" for _ in named)
+        version = Read(
+            "SELECT state AS version_state FROM store_versions WHERE id = ?", (row["id"],)
+        )
         reads = [
             Read(
                 f"SELECT id, report FROM eval_reports WHERE org = ? AND id IN ({marks})",
                 (org, *named),
             ),
-            Read("SELECT state FROM store_versions WHERE id = ?", (row["id"],)),
             Read(
                 "SELECT id, version_id, digest FROM store_promotions WHERE org = ? "
                 "AND agent_id = ? AND retired_at IS NULL",
                 (org, row["agent_id"]),
             ),
+            self.store.key_lookup(claim, version),
         ]
         # The reports it names, its state now and the promotion in force for its agent, keyed,
         # in the opening; the promotion, the one it replaces, both versions' states and the
         # events in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
-            evaluated, states, held = db.found
+            evaluated, held, states = db.found
+            if claim is not None:
+                claim.check_opening(states[0])
             of = {str(found["id"]): json.loads(found["report"]) for found in evaluated}
             for at, report_id in enumerate(reports):
                 agent_named = of[report_id].get("agent", {}) if report_id in of else None
@@ -1466,12 +1910,13 @@ class AgentStore:
                         f"reports[{at}] is not this organization's evaluation of this version",
                         422,
                     )
-            if not states or states[0]["state"] not in (DRAFT, RETIRED):
+            if not states or states[0]["version_state"] not in (DRAFT, RETIRED):
                 raise StoreError(f"version {digest} is no longer a draft", 409)
             now, promotion_id = _now(), str(uuid.uuid4())
             before = held[0] if held else None
             writes: list[Write] = []
             moved: tuple[tuple[Any, ...], ...] = ()
+            retirement = None
             if before is not None:
                 writes.append(
                     Update(
@@ -1485,8 +1930,10 @@ class AgentStore:
                 payload = {"digest": before["digest"], "by": approver, "promotion": before["id"],
                            "replaced_by": promotion_id}  # fmt: skip
                 chained = self.store._bound(payload, org)
-                self.store._append(
-                    db, f"store_version:{before['version_id']}", "store_version.retired", chained
+                (retirement,) = self.store._append_many(
+                    db,
+                    "store_version.retired",
+                    [(f"store_version:{before['version_id']}", chained)],
                 )
             columns = (
                 "id",
@@ -1513,28 +1960,40 @@ class AgentStore:
                 "promotion": promotion_id,
                 "authors": authors,
                 "approver": approver,
-                "reports": sorted(set(reports)),
+                "reports": named,
                 "automate": automate,
             }
             chained = self.store._bound(payload, org)
-            self.store._append(db, f"store_version:{row['id']}", "store_version.promoted", chained)
-            db.commit_with(writes, "")
+            (event,) = self.store._append_many(
+                db, "store_version.promoted", [(f"store_version:{row['id']}", chained)]
+            )
+            # A read after COMMIT could already see another approver's retirement.
+            created = dict(zip(columns, values, strict=True))
+            answer = store_admin.promotion_shown(
+                {**created, "retired_at": None, "retired_by": None}
+            )
+            store_admin.commit(self.store, db, claim, event, writes, answer, retirement=retirement)
         if before is not None:
             self._forget(str(before["digest"]))
-        return read_back(lambda: self.promotion(org, promotion_id))
+        return answer
 
     def retire(self, org: str, promotion_id: str, *, by: str) -> dict[str, Any]:
         """Withdraw a promotion: its version is `retired`, and the organization serves no version
         of that agent until another is promoted. Chained `store_version.retired`."""
         org, by = _org(org), _actor(by)
+        claim = self.store.keyed("store_version.retired")
         promotion = Read(
-            "SELECT id, version_id, digest, retired_at FROM store_promotions WHERE id = ? "
-            "AND org = ?",
+            "SELECT id, version_id, digest, retired_at, agent_id, version, authors, approver, "
+            "reports, reference, note, automate, created_at AS promoted_at "
+            "FROM store_promotions WHERE id = ? AND org = ?",
             (promotion_id, org),
         )
-        with self.store._db.session(exclusive=True, reads=[promotion]) as db:
+        reads = [self.store.key_lookup(claim, promotion)]
+        with self.store._db.session(exclusive=True, reads=reads) as db:
             (rows,) = db.found
-            if not rows:
+            if claim is not None:
+                claim.check_opening(rows[0])
+            if not rows or rows[0]["id"] is None:
                 raise StoreError("no such promotion in this organization", 404)
             found = rows[0]
             if found["retired_at"] is not None:
@@ -1542,8 +2001,8 @@ class AgentStore:
             now = _now()
             payload = {"digest": found["digest"], "by": by, "promotion": promotion_id}
             chained = self.store._bound(payload, org)
-            self.store._append(
-                db, f"store_version:{found['version_id']}", "store_version.retired", chained
+            (event,) = self.store._append_many(
+                db, "store_version.retired", [(f"store_version:{found['version_id']}", chained)]
             )
             retired = Update(
                 "store_promotions",
@@ -1551,9 +2010,13 @@ class AgentStore:
                 ("retired_at", "retired_by"),
                 ((promotion_id, now, by),),
             )
-            db.commit_with([retired, _states(((found["version_id"], RETIRED, now),))], "")
+            moved = _states(((found["version_id"], RETIRED, now),))
+            answer = store_admin.promotion_shown(
+                {**found, "created_at": found["promoted_at"], "retired_at": now, "retired_by": by}
+            )
+            store_admin.commit(self.store, db, claim, event, [retired, moved], answer)
         self._forget(str(found["digest"]))
-        return read_back(lambda: self.promotion(org, promotion_id))
+        return answer
 
     def promotion(self, org: str, promotion_id: str) -> dict[str, Any]:
         with self.store._db.session(exclusive=False) as db:
@@ -1562,7 +2025,7 @@ class AgentStore:
             )
         if found is None:
             raise StoreError("no such promotion in this organization", 404)
-        return _promotion_shown(found)
+        return store_admin.promotion_shown(found)
 
     def promotions(self, org: str) -> list[dict[str, Any]]:
         """`org`'s promotions, newest first, the ones in force and the retired."""
@@ -1571,7 +2034,7 @@ class AgentStore:
             rows = db.all(
                 "SELECT * FROM store_promotions WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
-        return [_promotion_shown(row) for row in rows]
+        return [store_admin.promotion_shown(row) for row in rows]
 
     def promoted(self, org: str) -> dict[str, tuple[str, str, bool]]:
         """What `org` is served from its store: agent id -> (digest, promotion id, whether it was
@@ -1591,8 +2054,7 @@ class AgentStore:
 
     def dataset_records(self, org: str, dataset_id: str) -> list[dict[str, Any]]:
         """A ready dataset's records, opened: for a job or a proposed test, never a route."""
-        raw, _ = self.dataset_bytes(org, dataset_id)
-        return [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        return self.checked_dataset(org, dataset_id).records
 
     def proposals(self, org: str, digest: str) -> dict[tuple[str, str], str]:
         """What `org`'s authors decided of the proposed tests for version `digest`: (dataset,
@@ -1614,15 +2076,19 @@ class AgentStore:
         the case and the digest, never an input."""
         org, by = _org(org), _actor(by)
         self.version(org, digest)
-        row = self._dataset_row(org, dataset_id)
-        if row["kind"] != "improvement":
+        checked = self.checked_dataset(org, dataset_id)
+        if checked.kind != "improvement":
             raise StoreError("proposed tests come from an improvement dataset", 422)
-        if case_id not in {str(r.get("id")) for r in self.dataset_records(org, dataset_id)}:
+        if case_id not in {r["id"] for r in checked.records}:
             raise StoreError("no such case in that dataset", 404)
         state, now = ("accepted" if accept else "dismissed"), _now()
-        # Nothing to read: the decision, one upsert of its key, and its event in one write sent
-        # with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[]) as db:
+        answer = {"dataset": dataset_id, "case": case_id, "digest": digest, "state": state}
+        claim = self.store.keyed(store_admin.PROPOSAL)
+        # Check an earlier choice before a changed source head can hide a concurrent commit.
+        with self.store._db.session(exclusive=True, reads=self.store.key_reads(claim)) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            self.check_dataset_head(db, checked.head)
             decided = Insert(
                 "store_proposals",
                 ("id", "org", "digest", "dataset_id", "case_id", "state", "decided_by",
@@ -1633,17 +2099,13 @@ class AgentStore:
                 "decided_at = excluded.decided_at",
             )  # fmt: skip
             payload = {"dataset": dataset_id, "case": case_id, "digest": digest, "by": by}
-            chained = self.store._bound(payload, org)
+            entries = [(f"store_dataset:{dataset_id}", self.store._bound(payload, org))]
             if accept:
-                self.store._append(
-                    db, f"store_dataset:{dataset_id}", "store_dataset.proposal_accepted", chained
-                )
+                (event,) = self.store._append_many(db, "store_dataset.proposal_accepted", entries)
             else:
-                self.store._append(
-                    db, f"store_dataset:{dataset_id}", "store_dataset.proposal_dismissed", chained
-                )
-            db.commit_with([decided], "")
-        return {"dataset": dataset_id, "case": case_id, "digest": digest, "state": state}
+                (event,) = self.store._append_many(db, "store_dataset.proposal_dismissed", entries)
+            store_admin.commit(self.store, db, claim, event, [decided], answer)
+        return answer
 
     # -- the operator's check -------------------------------------------------------------------
 
@@ -1815,8 +2277,11 @@ class OrgPins:
 
     where = "this organization's pinned keys (the deployment's database, table store_pins)"
 
-    def __init__(self, store: AuditStore, org: str, by: str) -> None:
+    def __init__(
+        self, store: AuditStore, org: str, by: str, *, pull: PullReservation | None = None
+    ) -> None:
         self.store, self.org, self.by = store, _org(org), _actor(by)
+        self._pull = pull
         # What the last `read` found, by registry and name: what a `write` after it changes, and
         # refuses to change where another writer changed it since (None: nothing read yet).
         self._seen: dict[tuple[str, str], Any] | None = None
@@ -1869,11 +2334,18 @@ class OrgPins:
         """Compare specific pins, even a missing pin (None) and even for a read-only step.
         A registry pull may make several other reads while fetching a proof. Its comparison
         must use the snapshot that went into that proof, never the last read on this object."""
+        from mendari.hub.pull_log import PIN
+
         assert changes.keys() <= expected.keys()
-        return self._compare(
+        matched = self._compare(
             {(registry, name): value for name, value in expected.items()},
             {(registry, name): value for name, value in changes.items()},
         )
+        if not matched and self._pull is not None and changes and PIN not in changes:
+            # A first-use or rotation race needs a fresh check against the
+            # winner. Log races follow PullLog's own proof recovery instead.
+            raise StoreBusy("row", "the organization's pinned keys changed during verification")
+        return matched
 
     def _compare(
         self,
@@ -1885,17 +2357,26 @@ class OrgPins:
         held_rows = Read(
             "SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,), lock=True
         )
+        reads = [held_rows, self._bindings()]
+        if self._pull is not None and wanted:
+            reads.append(self._pull.author())
         now = _now()
         with (
             repeatable(),
-            self.store._db.unchained(
-                [held_rows, self._bindings()], alone=f"store_pins:{self.org}"
-            ) as db,
+            self.store._db.unchained(reads, alone=f"store_pins:{self.org}") as db,
         ):
-            rows, bindings = db.found
+            rows, bindings = db.found[:2]
             stored = _pins_found(self.org, rows, bindings)
             if any(stored.get(key) != value for key, value in expected.items()):
                 return False
+            if self._pull is not None and not wanted:
+                # PullLog.recheck just compared the verified snapshot. Retain
+                # its checked companion hash without serializing the log again.
+                for registry, name in expected:
+                    if name == PIN:
+                        key = _pin_name(self.org, registry)
+                        digest = next((r["value"] for r in bindings if r["name"] == key), None)
+                        self._pull.log = (key, digest)
             changed = {
                 key: _canonical(value) for key, value in wanted.items() if stored.get(key) != value
             }
@@ -1926,7 +2407,10 @@ class OrgPins:
                             "ON CONFLICT (name) DO UPDATE SET value = excluded.value",
                         )
                     )
-                db.commit_with(writes, "")
+                if self._pull is None:
+                    db.commit_with(writes, "")
+                else:
+                    self._pull.pin(db, writes)
         return True
 
 

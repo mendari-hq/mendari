@@ -6,6 +6,27 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **Recovering test counts.** Authors can [retry a version's tests](docs/guides/api.md#retrying-a-versions-tests)
+  in the dashboard or with `Client.test_version`. A completed retry returns the
+  original totals without reading cases or calling providers again.
+
+- **CDS decision retries.** A hook accepts `Idempotency-Key`. Without that header,
+  reusing a valid `hookInstance` for the same caller, service and context now
+  replays completed decisions and resumes unfinished orders. Use a new instance
+  for each new call and a fresh signed assertion per attempt. See
+  [Retrying a CDS hook](docs/guides/api.md#retrying-a-cds-hook).
+
+- **Registry draft retries.** `POST /api/store/pulls`, the console's **Add**
+  action and `Client.pull_agent` can recover a lost reply with the same request
+  key. An interrupted pull keeps its selected build. A completed retry returns
+  the original draft and its registry origin without another download.
+- **FHIR decision retries.** Both `POST /api/agents/{namespace}/{name}/fhir/decide` and
+  `POST /fhir/$decide` now accept `Idempotency-Key`. The Python client can recover a
+  lost response, including a cut during the body. See [Retrying a FHIR decision](docs/guides/api.md#retrying-a-fhir-decision)
+  for missing work items, privacy omissions and reconciliation.
+
 ## 0.5.1
 
 - **Scoped retries.** The store checks the current organization when rebuilding

@@ -194,6 +194,11 @@ DEFAULT_MAX_DECISIONS = 32
 DEFAULT_DRAIN_S = 30.0
 
 
+def provider_draw_width() -> int:
+    """How many draws of one eligible live repeat can overlap. Serial by default."""
+    return _count("MENDARI_PROVIDER_DRAW_WIDTH", 1, least=1, most=2)
+
+
 def threads() -> int:
     """The size of the server's thread pool ($MENDARI_THREADS; 40), which runs every route and
     the admission check before each: set, not inherited. At least the threads kept for work
@@ -754,6 +759,91 @@ MOST_LOG_LAG_ALERT_S = 172_800
 LOCAL_HOST = "localhost"
 
 
+@dataclass(frozen=True, repr=False)
+class ArchiveSettings:
+    """One general-purpose S3 prefix and its independently configured trust root."""
+
+    url: str
+    bucket: str
+    region: str
+    account: str
+    prefix: str
+    role_arn: str
+    inspector_role_arn: str
+    root: log_format.TrustEntry
+    mapping_key: bytes
+
+
+def _archive_settings(
+    origin: str | None,
+    key: bytes | None,
+    following: bytes | None,
+    *,
+    recovering: bool = False,
+) -> ArchiveSettings | None:
+    base = "MENDARI_LOG_ARCHIVE_"
+    url = os.environ.get("MENDARI_LOG_EXPORT_URL", "").strip()
+    if not url and not any(k.startswith(base) for k in os.environ):
+        return None
+    from mendari.core.log import s3
+
+    def setting(name: str) -> str:
+        raw = os.environ.get(base + name, "").strip()
+        if not raw:
+            raise MendariError(f"the hosted log archive needs {base}{name}")
+        return raw
+
+    if (key is None and not recovering) or origin is None:
+        raise MendariError("the hosted log archive requires a signed engine log")
+    try:
+        address = urlsplit(url)
+        if (
+            address.scheme != "https"
+            or not address.hostname
+            or address.username is not None
+            or address.query
+            or address.fragment
+            or address.port not in (None, 443)
+            or any(c.isspace() for c in url)
+            or "\\" in url
+        ):
+            raise ValueError
+        mapping = base64.b64decode(setting("MAPPING_KEY"), validate=True)
+        if len(mapping) != 32 or mapping in (key, following):
+            raise ValueError
+        root = log_format.trust_entry(origin, log_format.ENGINE_LOG, 1, [setting("ROOT")])
+        bucket, region, account = setting("BUCKET"), setting("REGION"), setting("ACCOUNT")
+        role = setting("ROLE_ARN")
+        prefix, inspector, _, _ = s3.destination(
+            bucket,
+            region,
+            account,
+            setting("PREFIX"),
+            role,
+            os.environ.get(base + "INSPECTOR_ROLE_ARN"),
+        )
+        if address.path.rstrip("/") != "/" + prefix:
+            raise ValueError
+    except (s3.ArchiveError, ValueError):
+        raise MendariError(
+            "invalid hosted log archive configuration. Check MENDARI_LOG_EXPORT_URL, "
+            "the S3 prefix, account and roles, the public root and the separate mapping key"
+        ) from None
+    return ArchiveSettings(
+        url.rstrip("/"), bucket, region, account, prefix, role, inspector, root, mapping
+    )
+
+
+def archive_recovery_settings() -> ArchiveSettings:
+    """An operator can recover a copy without a database or a signing key."""
+    if not os.environ.get(LOG_ORIGIN, "").strip():
+        raise MendariError(f"archive recovery needs {LOG_ORIGIN}")
+    config = _archive_settings(log_origin(), None, None, recovering=True)
+    if config is None:
+        raise MendariError("configure the hosted log archive before recovery")
+    return config
+
+
 @dataclass(frozen=True)
 class LogSettings:
     """How this deployment signs its log: its key's seed (None: the tree is built and no head is
@@ -767,6 +857,7 @@ class LogSettings:
     batch_ms: int
     lag_alert_s: int = DEFAULT_LOG_LAG_ALERT_S
     origin: str | None = None
+    archive: ArchiveSettings | None = field(default=None, repr=False)
 
 
 def log_settings() -> LogSettings:
@@ -797,7 +888,8 @@ def log_settings() -> LogSettings:
     bound = HOSTED_LOG_LAG_ALERT_S if os.environ.get("VERCEL") else DEFAULT_LOG_LAG_ALERT_S
     lag_alert_s = _count(LOG_LAG_ALERT_S, bound, least=60, most=MOST_LOG_LAG_ALERT_S)
     origin = log_origin() if os.environ.get(LOG_ORIGIN, "").strip() else None
-    return LogSettings(key, following, batch_ms, lag_alert_s, origin)
+    archive = _archive_settings(origin, key, following)
+    return LogSettings(key, following, batch_ms, lag_alert_s, origin, archive)
 
 
 def _log_seed(name: str) -> bytes | None:

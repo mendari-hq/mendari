@@ -5,6 +5,7 @@ the on-prem template, Kubernetes, and the sandbox at the repository's root."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import ipaddress
 import json
@@ -446,6 +447,8 @@ def test_the_site_template_parses_and_holds_no_secret() -> None:
         "jobs.sh",
         "mendari-site",
         "proxy.conf",
+        "restore.py",
+        "upgrade.py",
     ]
 
 
@@ -714,6 +717,17 @@ printf 'psql %s\\n' "$*" >>"$CALLS"
 [ -f "$ANSWERS/psql.rows" ] && cat "$ANSWERS/psql.rows"
 exit 0
 """
+# The jobs' fake sleep advances no clock. Give each backup a distinct second,
+# including a second run before a wall-clock second has passed.
+BACKUP_CLOCK = """#!/bin/sh
+if [ "$*" = "-u +%Y%m%dT%H%M%SZ" ]; then
+    tick=$(cat "$ANSWERS/tick" 2>/dev/null || echo 0)
+    echo $((tick + 1)) >"$ANSWERS/tick"
+    printf '20261128T%06dZ\\n' "$tick"
+else
+    exec /bin/date "$@"
+fi
+"""
 # `sleep` that sleeps nothing, writes down how long it was asked to, and stops the daily loop at
 # its call number $STOP_AFTER, when set.
 SLEEP = """#!/bin/sh
@@ -780,7 +794,7 @@ class Jobs:
         for made in (self.backups, self.answers, self.tools):
             made.mkdir()
         tools = {"wget": WGET, "pg_dump": PG_DUMP, "pg_restore": PG_RESTORE, "sleep": SLEEP}
-        tools.update(psql=PSQL, hostname=HOSTNAME, sync=SYNC)
+        tools.update(psql=PSQL, hostname=HOSTNAME, sync=SYNC, date=BACKUP_CLOCK)
         for name, script in tools.items():
             tool = self.tools / name
             tool.write_text(script)
@@ -1620,15 +1634,18 @@ def test_the_fork_check_before_an_upgrade_is_read_only_and_fails_on_a_fork(
 def test_the_restored_database_takes_the_live_ones_place_in_one_transaction(
     tmp_path: Path,
 ) -> None:
-    """Both names change, or neither: a swap that fails leaves the database in use as it was,
-    which is what a rollback that stops there relies on to start the newer version again."""
+    """Both names change together. A lost acknowledgement still needs independent readback."""
     jobs = Jobs(tmp_path)
-    ran = jobs.run("swap", "mendari_restore_1", "mendari_before_1")
+    ran = jobs.run("swap", "mendari_restore_1", "mendari_before_1", "123-42", "123-43")
     assert ran.returncode == 0, ran.stderr
     (asked,) = jobs.asked()
     assert "--single-transaction" in asked and "ON_ERROR_STOP=1" in asked
     assert in_order(
         asked,
+        "pg_advisory_xact_lock",
+        "pg_control_system()",
+        "123-42",
+        "123-43",
         'ALTER DATABASE "mendari" RENAME TO "mendari_before_1"',
         'ALTER DATABASE "mendari_restore_1" RENAME TO "mendari"',
     )
@@ -1642,6 +1659,9 @@ def test_the_jobs_take_only_the_names_a_restore_makes(tmp_path: Path) -> None:
         ["restore-into", "mendari_restore_1", "../../etc/passwd"],
         ["restore-into", "mendari_restore_1", "other.dump"],
         ["swap", "Mendari", "mendari_before_1"],
+        ["swap", "mendari_restore_1", "mendari_before_1"],
+        ["swap", "mendari_restore_1", "mendari_before_1", "12-34", "12-34"],
+        ["swap", "mendari_restore_1", "mendari_before_1", "12-34", "12-35'"],
         ["swap", "mendari_restore_1", 'x" OWNER TO postgres; --'],
         ["drop", "a b"],
         ["drop", ""],
@@ -1914,7 +1934,7 @@ STATE = Path(os.environ["DOCKER_STATE"])
 state = json.loads(STATE.read_text())
 SITE = Path(state["site"])
 SERVICES = ["engine", "jobs", "postgres", "proxy"]
-REOPENED = "restored.example/mendari/log/0badc0de"  # the name a restore's reopening draws
+LOST = False
 DRAWN = "site.example/mendari/log/{:08x}"  # the log's names an upgrade adds, one drawn a time
 
 
@@ -1931,6 +1951,8 @@ def engine_image():
 
 def done(status=0, out="", err=""):
     STATE.write_text(json.dumps(state))
+    if LOST:
+        sys.exit(1)
     sys.stdout.write(out)
     sys.stderr.write(err)
     sys.exit(status)
@@ -1945,8 +1967,22 @@ image = engine_image()
 state["calls"].append(
     {"line": command, "image": image, "env": settings().get("MENDARI_IMAGE", ""), "stdin": read}
 )
+if command.endswith("-T migrate"):
+    note = SITE / "backups" / ".upgrade"
+    state["note_at_migration"] = note.read_text() if note.exists() else None
+if "jobs swap " in command:
+    pending = SITE / "backups" / ".restore-pending"
+    state["intent_at_swap"] = pending.read_text() if pending.exists() else None
 for rule in state["rules"]:
     if rule["when"] in command and rule.get("image", image) == image:
+        if rule.get("committed"):
+            LOST = True
+            break
+        if "settings" in rule:
+            values = {**settings(), **rule["settings"]}
+            (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        if "marks" in rule:
+            state["marks"] = rule["marks"]
         done(rule.get("status", 0), rule.get("out", ""), rule.get("err", ""))
 if ARGS[0] == "compose":
     verb, rest = words[0], words[1:]
@@ -1963,29 +1999,177 @@ if ARGS[0] == "compose":
         state["running"] = [s for s in state["running"] if s not in (named or SERVICES)]
     elif verb in ("run", "exec"):
         while rest[0].startswith("-"):
-            rest = rest[2:] if rest[0] == "-e" else rest[1:]
+            rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
         service, asked = rest[0], " ".join(rest[1:])
-        if service == "jobs" and asked.endswith("backup"):
+        if service == "jobs" and (asked.endswith("backup") or asked.startswith("upgrade-backup ")):
+            if asked.startswith("upgrade-backup ") and rest[-1] != state["database_id"]:
+                done(status=1)
             state["backups"] += 1
             name = f"mendari-20261128T{state['backups']:06d}Z.dump"
             (SITE / "backups" / name).write_text("a dump")
-            done(out=f"backup: {name}\n")
+            state["copies"][name] = state["marks"]
+            done(out=f"{name}\n" if asked.startswith("upgrade-backup ") else f"backup: {name}\n")
+        if service == "jobs" and asked.startswith("restore-into "):
+            state["restored"] = state["copies"].get(rest[-1], state["marks"])
+            state["restored_name"] = rest[-2]
+            state["staged_id"] = "123-43"
+            state["copy_origin"] = settings().get("MENDARI_LOG_ORIGIN", "original.example/log")
+        if service == "jobs" and asked.startswith("swap "):
+            state["marks"] = state["restored"]
+            state["kept_id"] = state["database_id"]
+            state["kept_name"] = rest[3]
+            state["database_id"] = state["staged_id"]
+            state.pop("restored_name")
+            state["sessions"] = True
+        if "restore.py cut" in asked or "restore.py inspect" in asked:
+            # Use the actual evidence reader on disposable rows. Substitute
+            # only the Postgres catalog and connection boundary.
+            import contextlib
+            import sqlite3
+            sys.path.insert(0, str(SITE))
+            import restore
+            os.environ.update(settings())
+            class Rows:
+                def one(self, sql, args=()):
+                    return self.conn.execute(sql, args).fetchone()
+                def all(self, sql, args=()):
+                    return self.conn.execute(sql, args).fetchall()
+            @contextlib.contextmanager
+            def snapshot(name=""):
+                db = Rows()
+                db.conn = c = sqlite3.connect(":memory:")
+                c.row_factory = sqlite3.Row
+                db.marks = state["restored"] if name else state["marks"]
+                db.history = state.get("copy_history" if name else "history", "unsigned")
+                key = state["staged_id"] if name else state["database_id"]
+                c.executescript('''
+                    CREATE TABLE pg_database(datname, oid);
+                    CREATE TABLE settings(name, value);
+                    CREATE TABLE hub_meta(key, value);
+                    CREATE TABLE audit_events(seq, event, payload, hash);
+                    CREATE TABLE hub_events(seq, hash);
+                    CREATE TABLE log_leaves(leaf, seq);
+                    CREATE TABLE log_heads(note);
+                    CREATE TABLE automation_holds(
+                        id, org, agent_id, agent_digest, lifted_at, reason);
+                    CREATE TABLE smart_sessions(kind);
+                    CREATE TABLE audit_checkpoints(seq, hash);
+                    INSERT INTO log_leaves VALUES(0, 7);
+                ''')
+                if int(db.marks.split(".")[1]) >= 4:
+                    source = ("copy_registry_origin" if name or "kept_name" in state
+                              else "live_registry_origin")
+                    c.execute("INSERT INTO hub_meta VALUES('log.origin',?)",
+                              (state.get(source, "registry.example/auto"),))
+                for label in ["restored", "kept"]:
+                    if label + "_name" in state:
+                        identity = state["kept_id" if label == "kept" else "staged_id"]
+                        c.execute("INSERT INTO pg_database VALUES(?,?)",
+                                  (state[label + "_name"], identity.split("-")[1]))
+                def event(seq, kind="", **payload):
+                    digest = f"{seq:064x}"
+                    c.execute("INSERT INTO audit_events VALUES(?,?,?,?)",
+                              (seq, kind, json.dumps(payload), digest))
+                event(7)
+                fresh = state["opens_log"] and not db.marks.startswith(state["writers"][image][0])
+                if image not in state.get("logless", []) and not fresh:
+                    origin = state.get("new_origin", state["copy_origin"])
+                    c.execute("INSERT INTO settings VALUES('log.origin',?)", (origin,))
+                if state.get("reopened"):
+                    event(8, "log.reopened", previous=state["copy_origin"], origin=origin)
+                if state.get("hold_event"):
+                    event(9, "automation.held", id="f" * 16, reason=restore.REASON)
+                if state.get("held"):
+                    c.execute("INSERT INTO automation_holds VALUES(?, NULL, NULL, NULL, NULL, ?)",
+                              ("f" * 16, restore.REASON))
+                if state.get("sessions"):
+                    c.execute("INSERT INTO smart_sessions VALUES('member')")
+                if state.get("ended"):
+                    event(10, "sessions.ended", reason=restore.REASON, kinds=restore.KINDS)
+                if state.get("checkpoint"):
+                    c.execute("INSERT INTO audit_checkpoints VALUES(10, ?)", (f"{10:064x}",))
+                try:
+                    yield db, key, "", not name
+                finally:
+                    c.close()
+            def marks_of(db):
+                if db.history != "unsigned":
+                    raise restore.Refused("registry")
+                return db.marks
+            restore.site.snapshot = snapshot
+            restore.marks_of = marks_of
+            try:
+                restore.main(*rest[rest.index("/restore.py") + 1:])
+            except restore.Refused as exc:
+                done(status=1, err=str(exc))
+            done()
         if service == "jobs" and asked == "forks":
             done(out="no fork in the audit trail\n")
-        if service == "migrate":
+        if service == "migrate" or "mendari migrate --db" in asked:
+            engine, registry = state["writers"][image].split(".")
+            if state["marks"].endswith(".0"):
+                registry = "0"
+            state["marks"] = f"{engine}.{registry}"
+            if "mendari migrate --db" in asked:
+                for arg in ARGS:
+                    if arg.startswith("MENDARI_LOG_ORIGIN="):
+                        state["new_origin"] = arg.split("=", 1)[1]
             done(out=state["migrate_says"])
-        if "migrate --check" in asked:
-            done(out=state["check_says"])
-        if "audit verify --since-checkpoint" in asked and image in state["refused_by"]:
-            done(1, err="error: This database was made by a newer Mendari (mendari-engine/3)\n")
+        if "upgrade.py probe" in asked:
+            import runpy
+            probe = runpy.run_path(str(SITE / "upgrade.py"))
+            identities = " ".join(probe["commitments"](settings()))
+            database, marks = state["database_id"], state["marks"]
+            history = state.get("history", "unsigned")
+            if "engine" not in state["running"]:
+                history = state.get("history_stopped", history)
+            if rest[-1].startswith("mendari_restore_"):
+                database, marks = "123-43", state.get("copy_marks", state["restored"])
+                history = state.get("copy_history", "unsigned")
+            writer = state["writers"][image].replace(".", " ")
+            fresh = "fresh" if state["opens_log"] and not marks.startswith(writer[0]) else "keep"
+            if image in state.get("logless", []):
+                fresh = "none"
+            done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} "
+                 f"{identities} {history}\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
         if "log reopen --new-log" in asked:
             state["reopened"] = asked
-            done(out=f"The log is now {REOPENED}.\n\n  MENDARI_LOG_ORIGIN={REOPENED}\n\n")
+            new = next(a.split("=", 1)[1] for a in ARGS if a.startswith("MENDARI_LOG_ORIGIN="))
+            state["new_origin"] = new
+            done(out=f"The log is now {new}.\n\n  MENDARI_LOG_ORIGIN={new}\n\n")
+        if "automation hold" in asked:
+            state["held"] = state["hold_event"] = True
+        if "access end-sessions" in asked:
+            state["sessions"], state["ended"] = False, True
+        if "audit checkpoint" in asked:
+            state["checkpoint"] = True
 elif ARGS[0] == "inspect":
     done(out="healthy\n" if ARGS[-1][2:] in state["running"] else "exited\n")
+elif ARGS[:2] == ["image", "inspect"]:
+    ref = ARGS[-1]
+    identity = state.get("ids", {}).get(ref, ref.split("@")[-1])
+    done(out=identity + "\n")
 elif ARGS[0] == "run":
+    if "/site/restore.py" in ARGS:
+        STATE.write_text(json.dumps(state))
+        args = ARGS[ARGS.index("/site/restore.py") + 1 :]
+        os.execv(sys.executable, [sys.executable, "-B", str(SITE / "restore.py"), *args])
+    if "/site/upgrade.py" in ARGS:  # Run the real record writer and verifier, offline.
+        STATE.write_text(json.dumps(state))
+        args = ARGS[ARGS.index("/site/upgrade.py") + 1 :]
+        if state.get("cut_publication") and args[0] == "prepare":
+            import runpy
+            replace = os.replace
+            def interrupted(source, dest):
+                if Path(dest).name == ".upgrade":
+                    os._exit(91)
+                replace(source, dest)
+            os.replace = interrupted
+            sys.argv = [str(SITE / "upgrade.py"), *args]
+            runpy.run_path(sys.argv[0], run_name="__main__")
+        os.execv(sys.executable, [sys.executable, "-B", str(SITE / "upgrade.py"), *args])
     installer = ARGS[ARGS.index("mendari.install") + 1 :]
     if installer[0] == "image":
         values = settings()
@@ -2000,7 +2184,8 @@ elif ARGS[0] == "run":
         fresh = "--fresh-origin" in installer  # the migration opens the log: a name anew
         said = ""
         if not values.get("MENDARI_LOG_KEY"):
-            values["MENDARI_LOG_KEY"] = "a-new-key"
+            import base64
+            values["MENDARI_LOG_KEY"] = base64.b64encode(bytes([9]) * 32).decode()
             said += "added MENDARI_LOG_KEY (the log's key): generated\n"
         if fresh or not values.get("MENDARI_LOG_ORIGIN"):
             state["drawn"] = state.get("drawn", 0) + 1
@@ -2020,8 +2205,8 @@ done()
 
 OLD = "registry.example/mendari-engine:v1@sha256:" + "1" * 64
 NEW = "registry.example/mendari-engine:v2@sha256:" + "2" * 64
-# What the new release's `python -m mendari.install migrate` says (`--check`, then the step).
-DUE = "mendari-engine: /2, would be migrated to /3\nmendari-registry: not in this database\n"
+# The live marks and each image's writers are independent of what a migration prints.
+ACROSS = {OLD: "2.1", NEW: "3.2"}
 MIGRATED = (
     "mendari-engine: migrated from /2 to /3\nmendari-registry: not in this database\n"
     "the database is up to date for Mendari 9.9.9\n"
@@ -2029,8 +2214,6 @@ MIGRATED = (
 UP_TO_DATE = "mendari-engine: /3, up to date\nmendari-registry: not in this database\n"
 # The backup the upgrade from OLD to NEW made before it migrated, and noted for a rollback.
 KEPT = "mendari-20261127T030000Z.dump"
-# What the new release's check says of a database from before the log: its migration opens it.
-DUE_OPENS = DUE + install.LOG_OPENS + "\n"
 BACKUP_CALL = "jobs.sh backup"  # the backup an upgrade makes, as the stand-in sees its call
 
 
@@ -2057,8 +2240,11 @@ class Site(Script):
                     "database": True,
                     "running": sorted(LONG_RUNNING),
                     "rules": [],
-                    "refused_by": [],
-                    "check_says": UP_TO_DATE,
+                    "marks": "3.0",
+                    "writers": {OLD: "3.2", NEW: "3.2"},
+                    "copies": {},
+                    "database_id": "123-42",
+                    "opens_log": False,
                     "migrate_says": UP_TO_DATE,
                     "backups": 0,
                     "calls": [],
@@ -2082,6 +2268,13 @@ class Site(Script):
     def lines(self) -> list[str]:
         return [call["line"] for call in self.called()]
 
+    def checked_with(self, image: str) -> int:
+        return next(
+            i
+            for i, call in enumerate(self.called())
+            if "upgrade.py probe" in call["line"] and call["image"] == image
+        )
+
     def running(self) -> list[str]:
         found: list[str] = json.loads(self.state.read_text())["running"]
         return found
@@ -2102,15 +2295,23 @@ def first(lines: list[str], pattern: str) -> int:
 
 
 STARTS = r"^up -d --remove-orphans$"  # every service started, or replaced, and waited for
-BACKUP = r"\bjobs\b.*\bbackup$"  # in the jobs' container, or in one of their image
+BACKUP = (
+    r"\bjobs\b.*\bbackup(?: [0-9]+-[0-9]+)?$"  # in the jobs' container, or in one of their image
+)
 
 
 def rolled_forward(folder: Path, **state: Any) -> Site:
     """A deployment an upgrade took from OLD to NEW across a migration, which OLD cannot open:
     the upgrade's note names the backup it made before it migrated, which is in backups/."""
-    site = Site(folder, image=NEW, previous=OLD, refused_by=[OLD], **state)
-    (site.backups / KEPT).write_text("the upgrade's backup")
-    (site.backups / ".upgrade").write_text(f"from={OLD}\nto={NEW}\nbackup={KEPT}\n")
+    site = Site(folder, image=NEW, previous=OLD, writers=ACROSS, copies={KEPT: "2.0"}, **state)
+    contents = b"the upgrade's backup"
+    (site.backups / KEPT).write_bytes(contents)
+    (site.backups / ".upgrade").write_text(
+        f"from={OLD}\nto={NEW}\nbackup={KEPT}\nformat=2\n"
+        f"from_id={OLD.split('@')[1]}\nto_id={NEW.split('@')[1]}\n"
+        f"database=123-42\nbefore=2.0\nafter=3.0\nsha256={hashlib.sha256(contents).hexdigest()}\n"
+        "engine_log=-.-\nregistry_log=-\nprior=-\n"
+    )
     return site
 
 
@@ -2123,10 +2324,10 @@ def test_a_rollback_across_a_migration_names_the_backup_it_needs_and_changes_not
     refused = site.run("rollback")
     assert refused.returncode == 1
     assert f"./mendari-site rollback --restore backups/{KEPT}" in refused.stderr
-    assert "Nothing was changed" in refused.stderr
+    assert "no registry" in refused.stderr and "Nothing was changed" in refused.stderr
     assert site.settings() == before and site.running() == sorted(LONG_RUNNING)
-    (asked,) = [call for call in site.called() if call["line"].startswith("run ")]
-    assert "audit verify --since-checkpoint" in asked["line"] and asked["image"] == OLD
+    asked = [call["image"] for call in site.called() if "upgrade.py probe" in call["line"]]
+    assert asked == [NEW, OLD]
     # The backup is gone (deleted by hand, or by the daily jobs of a release before this one):
     # said plainly, with what to do, and still nothing is changed.
     (site.backups / KEPT).unlink()
@@ -2158,12 +2359,23 @@ def test_a_rollback_across_a_migration_asks_before_it_changes_anything(tmp_path:
     now = site.settings()
     assert (now["MENDARI_IMAGE"], now["MENDARI_IMAGE_PREVIOUS"]) == (OLD, NEW)
     assert f"Back on {OLD}, on the database as it was before the upgrade" in done.stdout
-    # Every step of the restore ran on OLD, which .env named first; NEW never ran again.
+    # OLD verifies the two stores and the trail in the staged copy before .env changes.
     lines = site.lines()
     swap = first(lines, r"^run .* jobs swap ")
     recorded = first(lines, "mendari.install image")
-    assert recorded < first(lines, r"^stop ") < swap < first(lines, STARTS)
-    assert {call["image"] for call in site.called()[recorded + 1 :]} == {OLD}
+    checked = first(lines, "upgrade.py probe mendari_restore_")
+    assert first(lines, r"^stop ") < checked < recorded < swap < first(lines, STARTS)
+    assert site.called()[checked]["image"] == OLD and site.called()[checked]["env"] == NEW
+    # A lost swap acknowledgement still leaves a choice of two catalogs.
+    # Only the newer image can read both. It must confirm the mapping once
+    # before every subsequent step uses the restored image.
+    calls = site.called()
+    assert all(call["env"] == OLD for call in calls[recorded + 1 :])
+    assert "restore.py inspect" in calls[swap + 1]["line"]
+    assert [i for i, call in enumerate(calls) if i > recorded and call["image"] != OLD] == [
+        swap + 1
+    ]
+    assert calls[swap + 1]["image"] == NEW
     # What was done after the backup is read from the database the restore kept, with NEW: the
     # one release that opens it.
     kept = re.search(r"kept as (mendari_before_\d+)", done.stdout)
@@ -2183,7 +2395,6 @@ def test_a_rollback_across_a_migration_asks_before_it_changes_anything(tmp_path:
     [
         "jobs restore-into",  # the backup could not be restored into a new database
         "audit verify --db",  # the restored audit trail does not verify
-        "jobs swap",  # it could not be put in place: both names, or neither (above)
     ],
 )
 def test_a_rollback_whose_restore_stops_before_the_swap_starts_the_newer_version_again(
@@ -2208,10 +2419,8 @@ def test_a_rollback_whose_restore_stops_before_the_swap_starts_the_newer_version
 @pytest.mark.parametrize(
     ("command", "failing", "held"),
     [
-        # The release before refuses a hold on a database nobody used (0.2.0 on a backup made
-        # before any decision): the case a review reproduced.
         ("rollback", "automation hold", False),
-        ("rollback", "migrate", False),
+        ("rollback", "log reopen --new-log", False),
         ("rollback", "audit checkpoint", True),
         ("rollback", "up -d --remove-orphans", True),
         ("restore", "automation hold", False),
@@ -2221,9 +2430,7 @@ def test_a_rollback_whose_restore_stops_before_the_swap_starts_the_newer_version
 def test_a_restore_that_stops_after_the_swap_starts_nothing_and_says_what_is_in_use(
     tmp_path: Path, command: str, failing: str, held: bool
 ) -> None:
-    """Once the restored copy is the database in use, nothing more is started on it: the newer
-    version would migrate the copy and serve it unprotected. It says which database is in use,
-    whether automation is held on it, and the commands that finish the restore."""
+    """Directions after a failure distinguish a pending restore from a verified start failure."""
     site = rolled_forward(tmp_path, rules=[{"when": failing, "status": 1, "err": "it failed\n"}])
     asked = ["rollback", "--restore"] if command == "rollback" else ["restore"]
     ran = site.run(*asked, f"backups/{KEPT}", "--yes")
@@ -2238,15 +2445,16 @@ def test_a_restore_that_stops_after_the_swap_starts_nothing_and_says_what_is_in_
     if command == "rollback":  # .env names the version the copy is for, not the newer one
         assert site.settings()["MENDARI_IMAGE"] == OLD
     told = ran.stderr
-    assert f"The database in use is now the copy of {KEPT}" in told
-    assert re.search(r"the one it replaced is kept as mendari_before_\d+", told)
-    if held:
-        assert "All automation is held on it" in told
-        assert "./mendari-site hold" not in told
+    (record,) = site.backups.glob(".restore-*.json")
+    receipt = json.loads(record.read_text())
+    assert receipt["plan"]["name"] == KEPT and receipt["plan"]["staged"] == "123-43"
+    assert (receipt["progress"][-1]["hold"] != "-") is held
+    if failing.startswith("up"):
+        assert receipt["status"] == "verified" and "./mendari-site start" in told
+        assert not (site.backups / ".restore-pending").exists()
     else:
-        assert "Automation is not held on it" in told
-        assert './mendari-site hold "restored from a backup"' in told
-    assert told.rindex("./mendari-site start") > told.find("./mendari-site hold")
+        assert receipt["status"] == "pending" and "./mendari-site restore --resume" in told
+        assert "./mendari-site start" not in told and site.run("start").returncode != 0
     assert "recorded again" not in told and "Nothing of the database was replaced" not in told
 
 
@@ -2265,7 +2473,9 @@ def test_a_restore_opens_a_new_log_with_the_engines_stopped_and_records_its_name
     assert "--engines-stopped" in lines[reopened]
     recorded = first(lines, "mendari.install log-origin")
     assert reopened < recorded < first(lines, STARTS)
-    assert site.settings()["MENDARI_LOG_ORIGIN"] == "restored.example/mendari/log/0badc0de"
+    reserved = site.settings()["MENDARI_LOG_ORIGIN"]
+    assert f"-e MENDARI_LOG_ORIGIN={reserved}" in lines[reopened]
+    assert reserved in json.loads(site.state.read_text())["intent_at_swap"]
 
 
 def upgrading(folder: Path, **state: Any) -> Site:
@@ -2279,13 +2489,13 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
 ) -> None:
     """Asked first, read-only, whether the database needs migrating: it does, so the version
     running is stopped before the backup (nothing is written between the backup and the
-    migration), and the backup is noted for a rollback once the migration says it migrated."""
-    site = upgrading(tmp_path, check_says=DUE, migrate_says=MIGRATED)
+    migration), and the backup is durably noted for a rollback before migration starts."""
+    site = upgrading(tmp_path, marks="2.0", writers=ACROSS, migrate_says=MIGRATED)
     ran = site.run("upgrade", "--image", NEW)
     assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
     lines = site.lines()
     order = [
-        first(lines, "mendari.install migrate --check"),
+        site.checked_with(NEW),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
         first(lines, "mendari.install added"),
@@ -2301,9 +2511,10 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
     assert {
         site.called()[i]["image"] for i in (order[0], order[1], order[3], order[4], order[7])
     } == {NEW}
-    assert re.search(r"^run .* jobs backup$", lines[order[6]])
+    assert re.search(r"^run .* jobs upgrade-backup 123-42$", lines[order[6]])
+    assert order[6] < first(lines, "upgrade.py prepare") < order[7]
     (made,) = site.made()
-    assert site.note() == {"from": OLD, "to": NEW, "backup": made}
+    assert site.note().items() >= {"from": OLD, "to": NEW, "backup": made}.items()
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
     assert steps == [(str(n), "9") for n in range(1, 10)]
     assert "mendari-engine: migrated from /2 to /3" in ran.stdout
@@ -2324,12 +2535,10 @@ def site_state(site: Site, **changes: Any) -> None:
 
 
 @posix
-def test_the_upgrade_reads_the_words_the_check_says_where_a_log_is_opened() -> None:
-    """The script matches the check's line by its words (`install.LOG_OPENS`), so a change to
-    one is a change to the other."""
-    matched = "the log: opened by this version"
-    assert install.LOG_OPENS.startswith(matched)
-    assert f'*"{matched}"*) fresh=--fresh-origin' in (SITE / "mendari-site").read_text()
+def test_a_human_message_cannot_authorize_a_migration_or_open_a_log() -> None:
+    script = (SITE / "mendari-site").read_text()
+    assert install.LOG_OPENS in script
+    assert "migrated from /" not in script and "case $asked" not in script
 
 
 @posix
@@ -2340,10 +2549,11 @@ def test_an_upgrade_whose_migration_opens_the_log_draws_its_name_anew(
     """A name .env holds may have named a log of this site before: an upgrade whose check says
     the migration opens the log draws the name anew before it (`added --fresh-origin`); one
     whose migration opens none keeps the name, which names the log the database holds."""
-    site = upgrading(tmp_path, check_says=DUE_OPENS if opens else DUE, migrate_says=MIGRATED)
+    site = upgrading(tmp_path, marks="2.0", writers=ACROSS, opens_log=opens, migrate_says=MIGRATED)
     held = "site.example/mendari/log/0ld0ld00"
     (site.site / ".env").write_text(
-        (site.site / ".env").read_text() + f"MENDARI_LOG_KEY=k\nMENDARI_LOG_ORIGIN={held}\n"
+        (site.site / ".env").read_text()
+        + f"MENDARI_LOG_KEY={'A' * 43}=\nMENDARI_LOG_ORIGIN={held}\n"
     )
     ran = site.run("upgrade", "--image", NEW)
     assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
@@ -2380,15 +2590,16 @@ def test_no_log_is_opened_again_under_a_name_a_rolled_back_upgrade_opened_one_un
     key never signs two logs of one name."""
     site = upgrading(
         tmp_path,
-        check_says=DUE_OPENS,
+        marks="2.0",
+        writers=ACROSS,
+        opens_log=True,
         migrate_says=MIGRATED,
-        rules=[{"when": "log reopen --help", "image": OLD, "status": 1}],
+        logless=[OLD],
     )
     ran = site.run("upgrade", "--image", NEW)
     assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
     first_name = site.settings()["MENDARI_LOG_ORIGIN"]
     (made,) = site.made()
-    site_state(site, refused_by=[OLD])  # migrated: the version before cannot open it
     back = site.run("rollback", "--restore", f"backups/{made}", "--yes")
     assert back.returncode == 0, back.stdout[-2000:] + back.stderr[-2000:]
     restored = site.settings()
@@ -2396,7 +2607,6 @@ def test_no_log_is_opened_again_under_a_name_a_rolled_back_upgrade_opened_one_un
     assert restored["MENDARI_LOG_KEY"]  # the key stays: the version before ignores it
     assert stat.S_IMODE((site.site / ".env").stat().st_mode) == 0o600
     assert not list(site.site.glob(".env.*"))
-    site_state(site, refused_by=[])  # the restored database is the version before's again
     again = site.run("upgrade", "--image", NEW)
     assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
     second_name = site.settings()["MENDARI_LOG_ORIGIN"]
@@ -2409,7 +2619,7 @@ def test_an_upgrade_with_nothing_to_migrate_never_stops_the_version_running(
 ) -> None:
     """The same mark: the version running serves until the new one replaces it, as before
     ADR-0028, and the note an earlier upgrade left is kept."""
-    site = upgrading(tmp_path, check_says=UP_TO_DATE)
+    site = upgrading(tmp_path)
     noted = f"from=a\nto={OLD}\nbackup={KEPT}\n"
     (site.backups / ".upgrade").write_text(noted)
     ran = site.run("upgrade", "--image", NEW)
@@ -2417,7 +2627,7 @@ def test_an_upgrade_with_nothing_to_migrate_never_stops_the_version_running(
     lines = site.lines()
     assert not [line for line in lines if line.startswith("stop")]
     order = [
-        first(lines, "mendari.install migrate --check"),
+        site.checked_with(NEW),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
         first(lines, "mendari.install added"),
@@ -2435,26 +2645,17 @@ def test_an_upgrade_with_nothing_to_migrate_never_stops_the_version_running(
 
 
 @posix
-@pytest.mark.parametrize(
-    ("check", "migrated"),
-    [
-        # .env names OLD again over a database NEW migrated (an upgrade stopped between its
-        # migration and recording the new version, or an older script's interrupted rollback):
-        # the upgrade run again finds nothing to migrate.
-        (UP_TO_DATE, UP_TO_DATE),
-        # Due when asked, but migrated by another process meanwhile: this run migrated nothing.
-        (DUE, "mendari-engine: /3, up to date (another process migrated it)\n"),
-    ],
-)
 def test_an_upgrade_that_migrates_nothing_keeps_the_backup_a_rollback_needs(
-    tmp_path: Path, check: str, migrated: str
+    tmp_path: Path,
 ) -> None:
-    site = rolled_forward(tmp_path, check_says=check, migrate_says=migrated)
+    # An interrupted image switch left the old .env over a fully migrated database.
+    site = rolled_forward(tmp_path)
+    original = site.note()
     site.write_settings(OLD, NEW)
     ran = site.run("upgrade", "--image", NEW)
     assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
-    assert site.note() == {"from": OLD, "to": NEW, "backup": KEPT}
-    assert len(site.made()) == 1  # a backup was made, and is not the one a rollback restores
+    assert site.note() == original
+    assert len(site.made()) == 1
     refused = site.run("rollback")
     assert f"./mendari-site rollback --restore backups/{KEPT}" in refused.stderr
 
@@ -2491,7 +2692,8 @@ def test_when_the_new_version_does_not_come_up_the_upgrade_says_start(
     starts it, losing nothing. Going back is named second, as what it is."""
     site = upgrading(
         tmp_path,
-        check_says=DUE if migrates else UP_TO_DATE,
+        marks="2.0" if migrates else "3.0",
+        writers=ACROSS if migrates else {OLD: "3.2", NEW: "3.2"},
         migrate_says=MIGRATED if migrates else UP_TO_DATE,
         rules=[
             {"when": "up -d --remove-orphans", "status": 1, "err": "port is already allocated\n"}
@@ -2510,16 +2712,15 @@ def test_when_the_new_version_does_not_come_up_the_upgrade_says_start(
 
 
 @posix
-@pytest.mark.parametrize("failing", [r"-T migrate", r"-T jobs backup"])
-def test_an_upgrade_that_stops_before_it_migrates_starts_the_version_before_again(
-    tmp_path: Path, failing: str
+def test_a_backup_failure_rechecks_both_marks_before_starting_the_version_before_again(
+    tmp_path: Path,
 ) -> None:
-    """The migration, or the backup taken once the version running is stopped, fails: nothing
-    was migrated, the version before starts again on the database as it was, and no note is
-    written."""
+    """A failed backup means no migration was attempted. A lost migration reply does not."""
+    failing = "-T jobs upgrade-backup"
     site = upgrading(
         tmp_path,
-        check_says=DUE,
+        marks="2.0",
+        writers=ACROSS,
         migrate_says=MIGRATED,
         rules=[{"when": failing, "status": 1, "err": "it failed\n"}],
     )
@@ -2535,11 +2736,7 @@ def test_an_upgrade_that_stops_before_it_migrates_starts_the_version_before_agai
 
 # Both stores are due; the engine's migrates and the registry's then stops (each store migrates
 # in its own transaction): what `migrate` printed before it failed.
-BOTH_DUE = (
-    "mendari-engine: /1, would be migrated to /3\nmendari-registry: /1, would be migrated to /2\n"
-)
 ENGINE_ONLY = "mendari-engine: migrated from /1 to /3\n"
-REGISTRY_DUE = "mendari-engine: /3, up to date\nmendari-registry: /1, would be migrated to /2\n"
 REGISTRY_MIGRATED = (
     "mendari-engine: /3, up to date\nmendari-registry: migrated from /1 to /2\n"
     "the database is up to date for Mendari 9.9.9\n"
@@ -2553,16 +2750,17 @@ def test_a_migration_that_stops_between_stores_starts_nothing_and_keeps_the_firs
     """The engine's store migrated and the registry's did not: the version before cannot open
     the engine's store any more, so it is not started on it, and the backup made before anything
     migrated is noted for going back. Run again, the upgrade finishes the registry's store and
-    keeps that note: its own backup holds the engine's store migrated, which the version before
-    cannot open."""
+    keeps that note. A new backup would hold a migrated engine the old image cannot open."""
     site = upgrading(
         tmp_path,
-        check_says=BOTH_DUE,
+        marks="1.1",
+        writers={OLD: "1.1", NEW: "3.2"},
         rules=[
             {
                 "when": "-T migrate",
                 "status": 1,
                 "out": ENGINE_ONLY,
+                "marks": "3.1",
                 "err": "mendari-registry: the migration gave up waiting for hub_events\n",
             }
         ],
@@ -2570,16 +2768,16 @@ def test_a_migration_that_stops_between_stores_starts_nothing_and_keeps_the_firs
     ran = site.run("upgrade", "--image", NEW)
     assert ran.returncode == 1
     [before] = site.made()
-    assert site.note() == {"from": OLD, "to": NEW, "backup": before}
+    assert site.note().items() >= {"from": OLD, "to": NEW, "backup": before}.items()
     assert not [call for call in site.called() if re.search(STARTS, call["line"])]
     assert "upgrade again" in ran.stderr and before in ran.stderr
     state = json.loads(site.state.read_text())
-    state.update(rules=[], check_says=REGISTRY_DUE, migrate_says=REGISTRY_MIGRATED)
+    state.update(rules=[], migrate_says=REGISTRY_MIGRATED)
     site.state.write_text(json.dumps(state))
-    again = site.run("upgrade", "--image", NEW)
+    again = site.run("upgrade", "--resume")
     assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
-    assert len(site.made()) == 2
-    assert site.note() == {"from": OLD, "to": NEW, "backup": before}
+    assert site.made() == [before]
+    assert site.note().items() >= {"from": OLD, "to": NEW, "backup": before}.items()
     assert site.settings()["MENDARI_IMAGE"] == NEW
 
 
@@ -2589,14 +2787,16 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
     one as the version before. Going back to it opens the database (it reads an older schema),
     and migrates it: so it goes as an upgrade that migrates does, stopped first, backed up with
     nothing writing, the backup noted, never migrated under the version running."""
-    site = Site(tmp_path, image=OLD, previous=NEW, check_says=DUE, migrate_says=MIGRATED)
+    site = Site(
+        tmp_path, image=OLD, previous=NEW, marks="2.0", writers=ACROSS, migrate_says=MIGRATED
+    )
     (site.backups / KEPT).write_text("the first upgrade's backup")
     (site.backups / ".upgrade").write_text(f"from={OLD}\nto={NEW}\nbackup={KEPT}\n")
     ran = site.run("rollback")
     assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
     lines = site.lines()
     order = [
-        first(lines, "mendari.install migrate --check"),
+        site.checked_with(NEW),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
         first(lines, "mendari.install added"),
@@ -2614,33 +2814,27 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
     assert steps == [(str(n), "9") for n in range(1, 10)]
     (made,) = site.made()
-    assert site.note() == {"from": OLD, "to": NEW, "backup": made}  # the backup going back needs
+    assert (
+        site.note().items() >= {"from": OLD, "to": NEW, "backup": made}.items()
+    )  # the backup going back needs
     now = site.settings()
     assert (now["MENDARI_IMAGE"], now["MENDARI_IMAGE_PREVIOUS"]) == (NEW, OLD)
     assert f"backups/{made}" in ran.stdout and "copy it off this machine" in ran.stdout
 
 
 @posix
-def test_a_rollback_names_the_noted_backup_when_the_newer_version_was_built_again(
-    tmp_path: Path,
-) -> None:
-    """A site built from its copy of Mendari gets a new image at each build, the same code or
-    not: after an upgrade run again (one stopped before it recorded the new version), the image
-    in use is not the one the note went to. The note still says what going back to the version
-    it left takes: its backup."""
+def test_a_rebuilt_image_does_not_inherit_another_images_rollback_authority(tmp_path: Path) -> None:
     site = rolled_forward(tmp_path)
     rebuilt = "mendari-engine:site-0123456789ab"
     site.write_settings(rebuilt, OLD)
-    refused = site.run("rollback")
-    assert refused.returncode == 1
-    assert f"./mendari-site rollback --restore backups/{KEPT}" in refused.stderr
-    # A note about another version than the one gone back to names nothing.
-    before = "registry.example/mendari-engine:v0@sha256:" + "0" * 64
-    state = json.loads(site.state.read_text())
-    site.state.write_text(json.dumps({**state, "refused_by": [OLD, before]}))
-    site.write_settings(rebuilt, before)
-    other = site.run("rollback")
-    assert "<the backup the upgrade made>" in other.stderr and KEPT not in other.stderr
+    site_state(
+        site,
+        writers={**ACROSS, rebuilt: "3.2"},
+        ids={rebuilt: "sha256:" + "0123456789ab" + "b" * 52},
+    )
+    refused = site.run("rollback", "--restore", f"backups/{KEPT}", "--yes")
+    assert refused.returncode == 1 and "no matching backups/.upgrade" in refused.stderr
+    assert site.settings()["MENDARI_IMAGE"] == rebuilt and site.running() == sorted(LONG_RUNNING)
 
 
 def test_the_logs_settings_are_in_both_settings_tables() -> None:

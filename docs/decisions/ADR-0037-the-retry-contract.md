@@ -6,9 +6,16 @@ Accepted, 2026-12-08, and built: phases 0 to 4 (keys and replays, the hold, rele
 starts and receipts, `mendari.client` and CI's retries job), each reviewed twice with one fix
 round and a focused re-check, ship together in 0.4.0, with ADR-0036 and E3's ADR-0038 merged
 before them. The pooler trial passed through Neon's hosted pooler (2026-12-08,
-`notes/plans/e3-trials/results/e4_hosted.jsonl`) and the hosted release key is set. Not built
-yet: the CDS hook's derived key (the hook still refuses a key, `400`); the deployment evidence
-(the first nightly order check on the hosted service) is recorded after the release.
+`notes/plans/e3-trials/results/e4_hosted.jsonl`) and the hosted release key is set. The deployment
+evidence (the first nightly order check on the hosted service) is recorded after the release.
+
+**CDS decision implementation, 2026-12-12.** [Hook retries](../guides/api.md#retrying-a-cds-hook)
+now support both forms of key. The decision writer advances only a live, reserved parent.
+A takeover of a partial hook first returns it to reserved with a new owner and generation.
+The parent keeps ordered ids and scoped commitments in the existing key columns. See
+`tests/test_cds_decision_replay.py` and `tests/test_cds_recovery.py`. Before relying on
+derived retries, drain older writers and reconcile queued calls from versions that ignore
+`hookInstance`. The unchanged store mark does not exclude those writers.
 
 The design was proposed and revised after independent design review and a focused re-check of
 that revision (2026-12-08); the text below is that design, and its "nothing here is built" and
@@ -465,6 +472,18 @@ keeps what it would have been.
      back, as ADR-0033, point 3 does for a decision. This alone closes the double hold, keyed
      or not, and needs no mark (phase 1).
 5. **The reservation commits with the effect, and a stale claimant is fenced.**
+   - **A lost guard count requires independent evidence.** PostgreSQL can confirm
+     the transaction while only the unconditional usage write succeeded. When the
+     answer carrying the row counts is lost, check the committed key, owner,
+     generation, operation, fingerprint, result references and status. For a
+     decision also require the original record digest and creation event hash.
+     A superseded claimant cannot return its computed answer. A missing or
+     unreadable witness cannot authorize a new call or a second usage write.
+     A reservation created inside a write with lost counts resolves through
+     the durable replay path, including its one-time-value omissions.
+     If recording stops with an unknown outcome, leave the reservation until
+     the commit can be read or its lease expires. The same rule covers JSON
+     and both FHIR representations.
    - **The commit.** The chained write that carries the effect also sets
      `state = 'committed'` and its status, `WHERE` the key matches, `generation` is the
      claimant's and `state` is `reserved` or `partial`. For a part, it sets that part's row
@@ -487,7 +506,11 @@ keeps what it would have been.
      'released')`. A `released` row becomes `reserved` again; a `partial` row stays `partial`.
      So a row given back (below) or left part way is taken at once, with no lease to wait out.
      It takes no chain lock on Postgres. A claimant that was only slow (paused, cut off) then
-     writes nothing at its commit.
+     writes nothing at its commit. For JSON, FHIR and SMART decisions, the guard
+     compares the active lease and the exact work references at commit, even if
+     nobody has taken the lease over yet. A stale decision cannot start a second
+     provider attempt inside the same HTTP request. A retry re-enters the request
+     guard under the original key and reuses the reserved decision id.
 
      **Why the lease is not shorter.** A short lease renewed by a heartbeat would find a crash
      in seconds. But it takes over live claimants that merely paused, and each takeover asks the
@@ -611,11 +634,15 @@ keeps what it would have been.
 - **The key's form.** It derives from the decision, not from a new UUID:
   `mendari-up1-` + base64url(SHA-256(`mendari-upstream-key/1`, then the length-prefixed fields:
   scope, slot, purpose, run, draw)), cut to 43 characters.
-  - **scope:** the decision's id, or `eval:<job id>:<case>` for a stored evaluation job's
-    case (its place in the job's dataset, whose digest the job holds; a run of `mendari eval`
-    or `POST .../evals` is never resumed, one cut short is started over, so its cases keep
-    their decisions' ids), or `check:<id>` for a connection's check (an id drawn for each
-    check).
+  - A decision uses its id as its **scope**. A stored evaluation job uses
+    `eval:<job id>:<case>`. Keyed evaluations and version tests use
+    `eval:<run id>:<case>`. The case index starts at zero. Version tests number
+    the agent's own cases first, then probe cases and accepted corrections in
+    dataset-id order and file order within each dataset. An input in two datasets
+    has two distinct positions. A synchronous run cut short
+    starts over from case zero with the same scopes. The command `mendari eval` and
+    an unkeyed HTTP run use each case's own decision id. A connection check uses
+    `check:<id>` with a fresh id per check.
   - **slot:** the provider's.
   - **purpose:** `answer`, or `check` for a second signal.
   - **run:** the repeat's index, from 0.
@@ -866,9 +893,11 @@ chain's lock after its release, which is why "every effect online" is rejected (
 | `POST /cds-services/{id}/feedback` | natural, for each item: one body carries 1 to 50 items, so each is deduplicated by its card's id, outcome and `outcomeTimestamp` inside `record_card_feedback`. A header, if sent, is honoured too | As recorded |
 | `POST /api/holds`, `DELETE /api/holds/{id}` | keyed, reserved in the one write; id drawn once per request | The hold as set; the lift as done (today a second lift is `404`) |
 | `POST`/`DELETE /api/governance…`, `/api/registry-approvals…`, `POST /api/notice/acknowledge` | keyed, in the one write | As recorded |
-| `PUT`/`DELETE /api/connections/{ns}/{name}`; `POST …/check` | keyed | The connection as set. A check's result is answered again only if the build finds it recorded; else the check is excluded as a probe |
-| `POST /api/agents/{ns}/{name}/evals` | keyed; the run id drawn at reservation; lease is the evaluation's bound | The report's id and summary |
-| `POST /api/store/…` (agents' improvement, copies, datasets, jobs, a job's `advance`, keys, promotions, a promotion's `retire`, uploads, an upload's `complete`, versions, a version's `edits`, `tests`, proposed tests, pulls); `DELETE /api/store/keys/{id}`, `…/versions/{digest}` | keyed (`advance` today runs a second slice when sent twice) | The object as recorded |
+| `PUT`/`DELETE /api/connections/{ns}/{name}` | keyed | The original connection revision or the original empty deletion acknowledgement |
+| `POST /api/connections/{ns}/{name}/check` | excluded | Each probe intentionally contacts the service again. Its response is transient. |
+| `POST /api/agents/{ns}/{name}/evals` | The reservation draws a run id and binds the resolved inputs before provider work. The lease covers the whole run. | The original report and comparison, with figures from that report |
+| `POST /api/store/versions/{digest}/tests` | Bind the ordered run and reader mode before any call. Audit attempted corrections and check the common source head under the publication lock. | [Aggregate receipt](../guides/api.md#retrying-a-versions-tests), with case arrays `not_kept`. Proposed counts require original and current input permission. |
+| `POST /api/store/…` (agents' improvement, copies, datasets, jobs, a job's `advance`, keys, promotions, a promotion's `retire`, uploads, an upload's `complete`, versions, a version's `edits`, proposed tests, pulls); `DELETE /api/store/keys/{id}`, `…/versions/{digest}` | keyed (`advance` today runs a second slice when sent twice) | The object as recorded |
 | `PUT /api/store/uploads/{id}/parts/{n}` | keyed; natural: the same bytes for the same part are answered as the first | As recorded |
 | `POST /api/auth/access-requests`, `…/{id}`, `POST`/`DELETE /api/auth/invitations…`, `…/accept`, `POST /api/auth/keys`, `…/rotate`, `DELETE /api/auth/keys/{id}`, `DELETE /api/auth/members/{id}`, `PUT …/roles`, `POST /api/auth/clients`, `…/keys`, `DELETE /api/auth/clients/{id}` | keyed | As recorded; an invitation's link and a key's secret `shown_once` |
 | `POST /api/registry/…` (namespaces, their keys, reviews of agents, namespaces, publisher types and sites, a version's recall and deletion, sites and their keys, tokens); `DELETE` of a site key or token | keyed (`hub_idempotency`) | As recorded; a token `shown_once` |
@@ -889,6 +918,22 @@ point of `hookInstance`; the changelog says so. Such a replay is still charged b
 which reads no body, and can be shed like new work; the route's per-order charge is skipped
 (section 2, point 6). The CDS feedback route's per-item natural key
 records a resent item once instead of twice, and the changelog says that too.
+
+**Connection revisions.** The connection id is stable even through a clear.
+The result names the exact `agent_connection.set` event by subject,
+predecessor and hash. The remaining fields are three UTC times (or a dash
+when absent) and two flags saying whether the setter is also the token setter
+or the origin grantor. The key row retains no endpoint, credential or actor
+text. When an omitted token leaves the connection unchanged, commit only
+the key and locate the preceding set under the same lock.
+
+The caller must still be allowed to administer the agent. A request to allow
+an origin still needs the current operator role. A replay never calls the
+service or resolves its host. Return the original endpoint only while its
+exact revision is current and the submitted address agrees. After replacement
+or clearing, report the old endpoint and any unprovable actor as `not_kept`.
+Never show the replacement address in the old reply. A new token, removing
+the token and omitting it are distinct requests.
 
 ### 7. One Python client
 

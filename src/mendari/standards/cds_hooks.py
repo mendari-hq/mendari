@@ -54,8 +54,8 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import nullcontext
-from dataclasses import dataclass
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
@@ -66,12 +66,21 @@ from mendari import notices
 from mendari.core.agent import Agent
 from mendari.core.decision import REJECTED, Decision, DecisionResult
 from mendari.core.policy import threshold_reason
-from mendari.core.spec import REFUSED, SUMMARY_CHARS, CdsCard, Outcome, Priority, RuleCard
+from mendari.core.spec import (
+    REFUSED,
+    SUMMARY_CHARS,
+    CdsCard,
+    CdsHooksConfig,
+    Outcome,
+    Priority,
+    RuleCard,
+)
 from mendari.core.templates import NO_RECOMMENDATION, fill_display, shown
 from mendari.errors import (
     CdsHooksError,
     FhirError,
     FhirStructureError,
+    PartlyDone,
     PrefetchRequired,
     ReadReason,
     Unavailable,
@@ -80,7 +89,7 @@ from mendari.errors import (
 from mendari.standards import fhir_structure
 from mendari.standards.data_coverage import source_type
 from mendari.standards.ehr_declarations import EhrDeclaration
-from mendari.standards.fhir import FhirAdapter
+from mendari.standards.fhir import FhirAdapter, SiteCodes
 from mendari.standards.fhir_client import FhirClient, check_allowed
 from mendari.standards.linked import Linker, reads_links
 from mendari.standards.terminology import (
@@ -132,6 +141,7 @@ OUTCOME_SENTENCES = {
 # What a card says of the orders an order hook did not decide, when the store became busy after
 # it had recorded others (ADR-0029): fixed words, then each order not decided, by its type and
 # its id in the request (else its place in it).
+UNAVAILABLE_SUMMARY = "Decision recorded, original suggestion unavailable"
 NOT_DECIDED_SUMMARY = "Not decided: Mendari's database was busy"
 NOT_DECIDED_DETAIL = (
     "Mendari's database became busy while it decided the orders of this request: it decided "
@@ -205,6 +215,59 @@ def discovery(agents: Iterable[Agent]) -> dict[str, Any]:
     return {"services": services}
 
 
+@dataclass(frozen=True)
+class Selection:
+    """Decisions in order, before any fetch. A suppressed card is still one decision."""
+
+    hooks: CdsHooksConfig
+    orders: list[dict[str, Any]]
+
+    @property
+    def count(self) -> int:
+        return len(self.orders) if self.hooks.hook in ORDER_HOOKS else 1
+
+
+def select(
+    agent: Agent,
+    request: Mapping[str, Any],
+    *,
+    site_codes: SiteCodes | None,
+    most: int = MAX_ORDERS,
+) -> Selection:
+    """Use the same focus filters, first occurrence and burst limit on resume."""
+    hooks = agent.manifest.cds_hooks
+    if hooks is None:
+        raise FhirError(f"agent {agent.id} is not a CDS service")
+    if request.get("hook") != hooks.hook:
+        raise FhirError(f"service expects hook {hooks.hook!r}")
+    orders: list[dict[str, Any]] = []
+    if hooks.hook in ORDER_HOOKS:
+        # One decision per draft order the agent is about (e.g. each referral, not the lab
+        # orders signed with it), each with the prefetched record: as the decision reads its
+        # record, with its organization's site code map (LP-23k).
+        context = _object(request, "context")
+        orders = FhirAdapter.for_agent(agent).focus_resources(
+            context.get("draftOrders"), site_codes=site_codes, drafts=True
+        )
+        if len(orders) > most:
+            raise CdsHooksError(
+                f"{len(orders)} draft orders to decide; at most {most} in one request"
+            )
+    return Selection(hooks, orders)
+
+
+def validate(request: Mapping[str, Any], selection: Selection | None = None) -> Mapping[str, Any]:
+    """Check locally supplied FHIR data, even on a retry that will read no EHR."""
+    sent = _object(request, "prefetch")
+    _require_r4(sent)
+    if selection is not None and selection.orders:
+        _require_r4(selection.orders)
+    _require_one_patient(
+        request, sent, declared=selection.hooks.prefetch if selection is not None else {}
+    )
+    return sent
+
+
 def invoke(
     decision: Decision,
     request: Mapping[str, Any],
@@ -214,11 +277,16 @@ def invoke(
     links: CardLinks = NO_LINKS,
     declared: EhrDeclaration | None = None,
     stopped: Callable[[Unavailable], None] | None = None,
+    selection: Selection | None = None,
+    start: int = 0,
+    claim_for: Callable[[int], AbstractContextManager[None]] | None = None,
 ) -> dict[str, Any]:
     """The cards for one hook request. An order hook decides each draft order the agent is about,
     at most `most` of them; `charge` is given the number of decisions about to be made, before
     anything is fetched or decided (the rate limit), and refuses by raising. `links` says where
-    the cards may link.
+    the cards may link. With a reservation, `start` is the first undecided
+    ordinal and `claim_for` scopes one call to its original decision id. The
+    caller supplies the committed prefix, including any suppressed decisions.
 
     An order hook whose store becomes busy (`Unavailable`) once it has recorded one order or
     more answers with the cards of those, and a card that names the orders it did not decide
@@ -232,36 +300,19 @@ def invoke(
     and left out, sent empty, null or as a search with no entries, it is not offered (the
     decision records so, and never automates). A value with entries is data, used as sent, and
     an OperationOutcome is still `operation_outcome`."""
-    hooks = decision.agent.manifest.cds_hooks
-    if hooks is None:
-        raise FhirError(f"agent {decision.agent.id} is not a CDS service")
-    if request.get("hook") != hooks.hook:
-        raise FhirError(f"service expects hook {hooks.hook!r}")
-    orders: list[dict[str, Any]] = []
-    if hooks.hook in ORDER_HOOKS:
-        # One decision per draft order the agent is about (e.g. each referral, not the lab
-        # orders signed with it), each with the prefetched record: as the decision reads its
-        # record, with its organization's site code map (LP-23k).
-        context = _object(request, "context")
+    if selection is None:
         site = decision.site_map()
-        orders = FhirAdapter.for_agent(decision.agent).focus_resources(
-            context.get("draftOrders"), site_codes=None if site is None else site.sets
+        selection = select(
+            decision.agent, request, most=most, site_codes=None if site is None else site.sets
         )
-        if len(orders) > most:
-            raise CdsHooksError(
-                f"{len(orders)} draft orders to decide; at most {most} in one request"
-            )
-    if charge is not None:
-        charge(len(orders) if hooks.hook in ORDER_HOOKS else 1)
-    sent = _object(request, "prefetch")
-    # Every value the client sent goes through the structural R4 check before any is set aside,
-    # as before: a structure error is the request's fault (a `400`), whatever the value is. So do
-    # the draft orders, and a Patient the prefetch holds must be the context's: all before
-    # anything is fetched on the request's behalf, so input refused is never a network call.
-    _require_r4(sent)
-    if orders:
-        _require_r4(orders)
-    _require_one_patient(request, sent, declared=hooks.prefetch)
+    hooks, orders = selection.hooks, selection.orders
+    # Preserve unkeyed admission, and charge resumed work only after local
+    # validation. A complete hit never enters this loop.
+    if charge is not None and claim_for is None:
+        charge(selection.count)
+    sent = validate(request, selection)
+    if charge is not None and claim_for is not None:
+        charge(selection.count - start)
     # A key left out, or sent empty, is fetched, as before; a null value is "no data" (CDS
     # Hooks 2.0), never fetched.
     missing = [key for key in hooks.prefetch if _left_out(sent, key)]
@@ -306,14 +357,14 @@ def invoke(
     left: list[dict[str, Any]] = []  # the orders not decided, once the store became busy
     refused: Unavailable | None = None  # what stopped them
     with linking if linking is not None else nullcontext():
-        if hooks.hook in ORDER_HOOKS:
-            decided = []
-            for place, order in enumerate(orders):
-                try:
+        decided = []
+        for place in range(start, selection.count):
+            try:
+                with claim_for(place) if claim_for is not None else nullcontext():
                     decided.append(
                         decision.decide_fhir(
                             prefetch,
-                            focus=order,
+                            focus=orders[place] if orders else None,
                             unreadable=unreadable,
                             sources=templates,
                             links=linking,
@@ -322,36 +373,65 @@ def invoke(
                             statuses=statuses,
                         )
                     )
-                except Unavailable as busy:
-                    if not decided:
-                        raise  # nothing of the request kept: a 503, to send again
-                    if stopped is not None:
-                        stopped(busy)
-                    left = orders[place:]
-                    refused = busy
-                    break
-        else:
-            decided = [
-                decision.decide_fhir(
-                    prefetch,
-                    unreadable=unreadable,
-                    sources=templates,
-                    links=linking,
-                    not_offered=not_offered,
-                    declaration=declared if not_offered else None,
-                    statuses=statuses,
-                )
-            ]
+            except PartlyDone:
+                # An uncertain commit is never reported as an undecided order.
+                raise
+            except Unavailable as busy:
+                if not place:
+                    raise  # nothing of the request kept: a 503, to send again
+                if stopped is not None:
+                    stopped(busy)
+                left = orders[place:]
+                refused = busy
+                break
     template = hooks.card
     cards = []
     for result, task in decided:
         if not shows_card(template, result):
             continue  # decided and audited, but nothing worth interrupting the user for
-        cards.append(card(decision.agent, result, task, links))
+        if claim_for is not None and result.rejected and result.input_issues:
+            # A profile finding can name a resource by its logical id. Use
+            # the same type and position as the immutable public projection
+            # in the first card too, including the proposed Task's notes.
+            result = replace(result, reasons=tuple(result.to_record()["reasons"]))
+            task = {**task, "note": [{"text": reason} for reason in result.reasons]}
+        if claim_for is not None and not targeted(request, task, order=bool(orders)):
+            cards.append(unavailable_card(result.id))
+        else:
+            cards.append(card(decision.agent, result, task, links))
     if left:
         written = not isinstance(refused, WritesRefused)
-        cards.append(not_decided_card(decision.agent, left, len(decided), links, busy=written))
+        cards.append(
+            not_decided_card(decision.agent, left, start + len(decided), links, busy=written)
+        )
     return {"cards": cards}
+
+
+def targeted(request: Mapping[str, Any], refs: Mapping[str, Any], *, order: bool) -> bool:
+    """A suggestion must identify this order and cannot point at another patient."""
+    if not refs.get("focus") and (order or not refs.get("for")):
+        return False
+    context = request.get("context")
+    patient = context.get("patientId") if isinstance(context, Mapping) else None
+    if patient and "for" in refs:
+        relative = f"Patient/{patient}"
+        subject = refs["for"]["reference"]
+        if subject != relative:
+            server = request.get("fhirServer")
+            return isinstance(server, str) and subject == f"{server.rstrip('/')}/{relative}"
+    return True
+
+
+def unavailable_card(subject: str) -> dict[str, Any]:
+    """A recorded decision is not permission to issue an untargeted suggestion."""
+    return {
+        "uuid": subject,
+        "extension": {"mendari.decision_id": subject},
+        "indicator": "warning",
+        "source": {"label": "Mendari"},
+        "summary": UNAVAILABLE_SUMMARY,
+        "detail": "Review the recorded decision before acting. No Task is proposed.",
+    }
 
 
 def not_decided_card(
@@ -418,7 +498,7 @@ def fetch(
         raise PrefetchRequired(
             f"prefetch required for: {', '.join(keys)} (and no fhirServer to fetch from)"
         )
-    token = _token(request)
+    token = access_token(request)
     context = _object(request, "context")
     queries = {key: fill_template(templates[key], context) for key in keys}
     with FhirClient(str(server), token=token) as client:
@@ -436,12 +516,12 @@ def linker(decision: Decision, request: Mapping[str, Any]) -> Linker | None:
     server = request.get("fhirServer")
     if not server or not reads_links(FhirAdapter.for_agent(decision.agent).mapping):
         return None
-    token = _token(request)
+    token = access_token(request)
     check_allowed(str(server))
     return Linker(lambda: FhirClient(str(server), token=token))
 
 
-def _token(request: Mapping[str, Any]) -> str | None:
+def access_token(request: Mapping[str, Any]) -> str | None:
     """The request's `fhirAuthorization` access token, a Bearer token or none; anything else is
     refused (`FhirError`), as a client error."""
     authorization = _object(request, "fhirAuthorization")

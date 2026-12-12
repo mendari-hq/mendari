@@ -17,7 +17,8 @@ describes ("Trusting CDS Clients") and an EHR such as Epic does.
   through its allow-list. Its context names the patient and what the service's prefetch asks
   for by id; an order hook's `draftOrders` are the patient's orders, in draft.
 - It exits 1 on any answer other than 200, a hook answer that is not CDS Hooks' (a `cards`
-  list, each card with a summary, an indicator and a source), or a card saying part of the
+  list, each card with a summary, an indicator and a source), a partial warning, an
+  unavailable original suggestion, or a card saying part of the
   record could not be read (LP-23d's ABSTAIN) for anything but what the call says may be left
   unread (`HookCall.unread`: nothing, for the sandbox's own cases). Any other key or reason
   (`not_fetched`, `http_status`, `not_r4`, ...) is a read of the FHIR server that failed or was
@@ -50,10 +51,26 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.errors import MendariError
-from mendari.retrying import Retrying, read_within
+from mendari.retrying import (
+    CDS_ASSERTION,
+    HEADER,
+    MAX_ANSWER_BYTES,
+    READ_KEYED_BYTES,
+    Retrying,
+    new_key,
+    read_within,
+)
 from mendari.sandbox.code_systems import SANDBOX_TAG
 from mendari.sandbox.smart_launch import focus_search
-from mendari.standards.cds_hooks import ALSO_NOTED, ORDER_HOOKS, UNREADABLE_SUMMARY, service_id
+from mendari.standards.cds_hooks import (
+    ALSO_NOTED,
+    NOT_DECIDED_SUMMARY,
+    NOT_WRITTEN_SUMMARY,
+    ORDER_HOOKS,
+    UNAVAILABLE_SUMMARY,
+    UNREADABLE_SUMMARY,
+    service_id,
+)
 
 ALGORITHM = "ES384"
 LIFETIME = 300  # seconds a token lives, as CDS Hooks 2.0 advises at most
@@ -184,7 +201,7 @@ class SandboxClient:
         problems: list[str] = result["problems"]
         with _client(http) as caller:
             path = "/cds-services"
-            listed = caller.get(f"{engine}{path}", headers=self._bearer(f"{public}{path}"))
+            listed = caller.get(f"{engine}{path}", **self._signed(caller, f"{public}{path}"))
             services = _services(listed) if listed.status_code == 200 else {}
             result["discovery"] = {"status": listed.status_code, "services": sorted(services)}
             if listed.status_code != 200:
@@ -201,14 +218,32 @@ class SandboxClient:
                 route = f"{path}/{call.service}"
                 body = hook_request(hook, call, fhir)
                 answer = caller.post(
-                    f"{engine}{route}", json=body, headers=self._bearer(f"{public}{route}")
+                    f"{engine}{route}",
+                    json=body,
+                    **self._signed(caller, f"{public}{route}", key=new_key()),
                 )
                 result["calls"].append(_called(call, hook, answer, problems))
         result["jwks_fetches"] = self.fetches
         return result
 
-    def _bearer(self, audience: str) -> dict[str, str]:
-        return {"authorization": f"Bearer {self.token(audience)}"}
+    def _signed(self, caller: Http, audience: str, *, key: str | None = None) -> dict[str, Any]:
+        """An injected client may send directly or through the same Retrying transport."""
+        first = self.token(audience)
+        headers = {"authorization": f"Bearer {first}"}
+        if key is not None:
+            headers[HEADER] = key
+        if not isinstance(caller, httpx.Client):
+            return {"headers": headers}
+
+        def assertion() -> str:
+            nonlocal first
+            token, first = first, ""
+            return token or self.token(audience)
+
+        extensions: dict[str, Any] = {CDS_ASSERTION: assertion}
+        if key is not None:
+            extensions[READ_KEYED_BYTES] = MAX_ANSWER_BYTES
+        return {"headers": headers, "extensions": extensions}
 
 
 def sandbox_calls(
@@ -329,6 +364,12 @@ def _called(call: HookCall, hook: str, answer: Answer, problems: list[str]) -> d
         {"indicator": card.get("indicator"), "summary": card.get("summary")} for card in cards
     ]
     for number, card in enumerate(cards, start=1):
+        if "suggestions" not in card and card.get("summary") in (
+            NOT_DECIDED_SUMMARY,
+            NOT_WRITTEN_SUMMARY,
+            UNAVAILABLE_SUMMARY,
+        ):
+            problems.append(f"Card {number} for {where} reports an incomplete hook")
         unread = unread_of(card)
         if unread is not None and not unread:
             problems.append(

@@ -27,7 +27,11 @@ from typing import Literal
 from mendari.errors import MendariError
 
 VERSION = "1"
-NOTICE = "Research preview. Not a medical device. Not for emergencies: patients should call 911."
+# Keep the text for the lifetime of keys issued under an earlier release.
+VERSIONS = {
+    "1": "Research preview. Not a medical device. Not for emergencies: patients should call 911.",
+}
+NOTICE = VERSIONS[VERSION]
 ACKNOWLEDGEMENT = (
     "Mendari is a research preview, not a medical device, and runs on synthetic data. Enter "
     "only synthetic data: never a real patient's name, record, message or details."
@@ -55,6 +59,6 @@ def mode() -> Mode:
     return "required" if raw == "required" else "off"
 
 
-def chain_id(principal_id: str) -> str:
+def chain_id(principal_id: str, *, version: str | None = None) -> str:
     """Where an acknowledgement of this version by this principal sits in the audit chain."""
-    return f"notice:{VERSION}:{principal_id}"
+    return f"notice:{VERSION if version is None else version}:{principal_id}"

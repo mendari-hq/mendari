@@ -18,6 +18,7 @@ import contextlib
 import random
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -26,10 +27,20 @@ from mendari.core.agent import Agent
 from mendari.core.registry import resolve_agent
 from mendari.errors import MendariError
 from mendari.evals.harness import Dataset, resolve_dataset
-from mendari.retrying import Retrying, get_within, post_within, read_within
+from mendari.retrying import (
+    HEADER,
+    MAX_ANSWER_BYTES,
+    READ_KEYED_BYTES,
+    Retrying,
+    get_within,
+    new_key,
+    post_within,
+    read_within,
+)
 from mendari.sandbox import DEMO_AGENT
 from mendari.sandbox.code_systems import CASE_SYSTEM, SANDBOX_TAG
 from mendari.sandbox.fhir_records import message_entries
+from mendari.standards.fhir import DECISION_ID_SYSTEM
 
 _TAG_QUERY = f"{SANDBOX_TAG['system']}|{SANDBOX_TAG['code']}"
 _FHIR_JSON = {"content-type": "application/fhir+json", "accept": "application/fhir+json"}
@@ -187,15 +198,29 @@ def _process_batch(client: httpx.Client, fhir: str, decide_url: str) -> int:
             "type": "collection",
             "entry": [{"resource": communication}] + ([{"resource": patient}] if patient else []),
         }
-        try:
-            response = client.post(decide_url, json=bundle)
-            response.raise_for_status()
-            decision, task = response.json()["decision"], response.json()["task"]
-            task.setdefault("meta", {}).setdefault("tag", []).append(SANDBOX_TAG)
-            client.post(f"{fhir}/Task", json=task, headers=_FHIR_JSON).raise_for_status()
-        except httpx.HTTPError:
-            _release(client, fhir, claimed)
-            raise
+        # One engine key per claimed message, held through every retry. A cut
+        # beyond that budget is uncertain. Keep the claim for reconciliation.
+        response = client.post(
+            decide_url,
+            json=bundle,
+            headers={HEADER: new_key(), "content-type": "application/fhir+json"},
+            extensions={READ_KEYED_BYTES: MAX_ANSWER_BYTES},
+        )
+        if response.status_code in (400, 401, 403, 404, 406, 413, 415, 422):
+            _release(client, fhir, claimed)  # refused before a decision
+        response.raise_for_status()
+        answer = response.json()
+        decision, task = answer["decision"], answer.get("task")
+        ident = {"system": DECISION_ID_SYSTEM, "value": decision["id"]}
+        if not task or ident not in task.get("identifier", []):
+            raise MendariError("reconcile the recorded decision before posting a Task")
+        task.setdefault("meta", {}).setdefault("tag", []).append(SANDBOX_TAG)
+        # The EHR has its own conditional create, independent of the engine
+        # key. Never release a Communication after an uncertain Task write.
+        condition = urlencode({"identifier": f"{DECISION_ID_SYSTEM}|{decision['id']}"})
+        client.post(
+            f"{fhir}/Task", json=task, headers={**_FHIR_JSON, "if-none-exist": condition}
+        ).raise_for_status()
         processed += 1
         target = decision["recommendation"] or "manual triage"
         print(
@@ -225,9 +250,12 @@ def _claim(client: httpx.Client, fhir: str, communication: dict[str, Any]) -> di
 def _release(client: httpx.Client, fhir: str, claimed: dict[str, Any]) -> None:
     """Put a claimed message back in the queue after a failure. The caller re-raises the
     original error, so a failed release must not mask it."""
+    version = claimed.get("meta", {}).get("versionId")
+    if not version:
+        return  # do not replace an EHR update we cannot identify
     with contextlib.suppress(httpx.HTTPError):
         client.put(
             f"{fhir}/Communication/{claimed['id']}",
             json={**claimed, "status": "in-progress"},
-            headers=_FHIR_JSON,
+            headers={**_FHIR_JSON, "if-match": f'W/"{version}"'},
         )

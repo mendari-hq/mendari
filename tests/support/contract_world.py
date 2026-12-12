@@ -741,7 +741,7 @@ def _record(world: World) -> dict[str, Any]:
 LOG_KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the contract's own
 
 
-@recipe("GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
+@recipe("GET /api/log/archive", "GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
 def _logged(world: World) -> dict[str, Any]:
     world.logged()
     return {}

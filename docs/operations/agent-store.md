@@ -22,12 +22,18 @@ its own organization's requests (LP-20h). Its tables are created empty in every 
 
 ## The checks of a new version
 
-Before any row is written, in this order: the archive's own (size, signature, names,
-expansion), the PHI detector over every text file (a refusal answers `422` with kinds, files,
-lines and counts, never a value), the load on the bounded engine, the namespace rule (the id is
-`<organization>/<name>`, or a namespace the organization holds by an approved registry claim;
-`mendari` and `openhealth` never), then the validation and the dataset checks of
-each declared dataset (kept with the version).
+For a keyed direct upload, copy or edit, the engine first reserves the version id.
+Before staging files, it checks the archive's size, signature, names and expansion
+where applicable. The PHI detector checks every text file. A refusal answers `422`
+with kinds, files, lines and counts, never a matched value. The agent must load on
+the bounded engine and use `<organization>/<name>` or an approved registry namespace.
+The names `mendari` and `openhealth` are reserved. The engine records validation
+and dataset checks with the version.
+
+At the final write the store checks that the signing key is still active for an upload,
+that an edit's parent is still available, that the digest is new to the organization
+and that the files and daily quota are available. The version, quota usage, creation
+event and keyed result commit together.
 
 ## What a version is
 
@@ -127,6 +133,46 @@ automation either. Retiring a promotion stops serving it at once in the process 
 it, and within 5 seconds in every other instance. Agents read from disk
 are served as before; promotion is the rule for store versions only (owner decision 10).
 
+## Recovering a draft
+
+For [uploads in parts](../guides/api.md#retrying-an-upload-in-parts), the
+console uses one key for creation and a separate key for each part. The
+server preserves the original receipt for each step and a separate one for
+completion, including after cleanup. Ordinary clients without keys can still
+replace a part by sending it again before another request begins completion.
+
+Before switching writers, stop all earlier instances and direct clients.
+Finish or discard pending uploads first. Earlier releases may have kept
+temporary bytes after creating a dataset. The new writer refuses to consume
+those older upload ids and excludes them from the three pending slots.
+Start a new upload after reconciling prior results.
+Temporary bytes expire after one day on the database clock. A failed cleanup
+after a confirmed result leaves the upload spent. A later upload sweeps
+those parts, and they no longer count against the pending limit.
+
+An author can [retry a direct upload, copy, edit or registry pull](../guides/api.md#recovering-a-lost-draft-reply)
+with its original key. A committed retry recovers the creation record and leaves
+the upload quota unchanged. It does not restore withdrawn files, promote a version
+or attest to current author key trust. Check the version list before acting on it.
+If a copy was interrupted and a new deployment serves different files, check the
+original source digest and the destination before submitting a fresh copy.
+
+For a keyed registry pull, the server budgets 45 seconds for registry reads
+within the 60-second reservation. A live reservation returns `409` with a wait.
+After a change of owner, the next attempt verifies the selected version again.
+If the organization learned of a new signed head while the files were being
+checked, retry with the same key so the server can check that head. A verified
+withdrawal or evidence of a fork remains in the organization's pins even when
+admission fails. Keep the pins and their companion records together.
+
+## Recovering a lost administrative reply
+
+When registering or revoking an author key, promoting or retiring a version, or
+withdrawing a draft, [retry the same request](../guides/api.md#retrying-a-store-administration-request)
+with its original key. The response describes what that request committed. Check the
+current key list or promotions before deciding whether to act again. A later promotion
+of the same digest has a different id and needs its own retirement request.
+
 ## Learning from reviewers (LP-20i)
 
 An author who may also read inputs (a reviewer or an administrator) builds an **improvement
@@ -143,6 +189,16 @@ shown by its case id with the label it expects and whether the draft decides it,
 input. An author accepts or dismisses each; accepted ones run with the draft's own tests and
 are shown apart. They are never written into the agent's files, so the draft's digest does not
 change and no agent carries a patient's input.
+
+For a [keyed test run](../guides/api.md#retrying-a-versions-tests), the server
+binds the build, provider configuration, reader permission, accepted selection
+and each dataset's content before the first provider call. The deployment's
+evaluation quotas apply to keyed calls. Each attempted correction is audited, including a case cut
+short. After those reads the server checks every source again and compares
+the verified chain head under the publication lock. A stale check cannot
+publish counts. The key keeps the original totals and commitments for one day.
+It holds no case list, labels, failures, arguments or patient text. The totals
+describe that earlier run even when a source can no longer be used.
 
 ## Limits
 

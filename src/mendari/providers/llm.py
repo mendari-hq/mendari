@@ -62,6 +62,7 @@ from mendari.providers.base import (
 from mendari.providers.batch import batched_answer, unwrap
 from mendari.providers.calibration import rescale
 from mendari.providers.credentials import vercel_oidc_token
+from mendari.providers.draws import Prepared
 from mendari.providers.http import is_local, post_json, require_secure, sendable
 from mendari.providers.repeat import MAX_RUNS, MIN_RUNS, repeated
 from mendari.providers.signals import Signals
@@ -116,6 +117,7 @@ class LlmConfig(BaseModel):
 class LlmProvider(Provider):
     type = "llm"
     remote = True
+    can_overlap = True
     max_batch_questions = MAX_QUESTIONS
 
     def __init__(self, *args: Any, client: httpx.Client | None = None, **kwargs: Any):
@@ -240,7 +242,10 @@ class LlmProvider(Provider):
     def answer(self, inputs: Mapping[str, Any]) -> ProviderOutput:
         if self.settings.repeat is not None:  # each run its own call (`batch_key` is None)
             return repeated(
-                self, self.settings.repeat, lambda: unwrap(self.answer_batch([self], inputs)[0])
+                self,
+                self.settings.repeat,
+                lambda: unwrap(self.answer_batch([self], inputs)[0]),
+                prepare=lambda: self._prepare_draw(inputs),
             )
         shared = batched_answer(self, inputs)
         return shared if shared is not None else unwrap(self.answer_batch([self], inputs)[0])
@@ -248,6 +253,15 @@ class LlmProvider(Provider):
     def answer_batch(
         self, providers: list[Provider], inputs: Mapping[str, Any]
     ) -> list[ProviderOutput | ProviderError]:
+        return self._prepare_batch(providers, inputs).serial()
+
+    def _prepare_draw(self, inputs: Mapping[str, Any]) -> Prepared[ProviderOutput]:
+        request = self._prepare_batch([self], inputs)
+        return Prepared(request.send, lambda raw: unwrap(request.finish(raw)[0]))
+
+    def _prepare_batch(
+        self, providers: list[Provider], inputs: Mapping[str, Any]
+    ) -> Prepared[list[ProviderOutput | ProviderError]]:
         batch = [provider for provider in providers if isinstance(provider, LlmProvider)]
         if len(batch) != len(providers):
             raise TypeError("an LLM batch holds only LLM providers")
@@ -272,22 +286,31 @@ class LlmProvider(Provider):
         counted = self.charge()  # once it can be made: a call that cannot uses no budget
         deadline.refuse_if_past()  # the budget's count can take the rest of it
         headers = {"authorization": f"Bearer {token}"} if token else {}
-        with self.sending():
-            raw = post_json(
-                self._client,
-                f"{self.base_url}/chat/completions",
-                body,
-                headers=headers,
-                timeout_s=self.settings.timeout_ms / 1000,
-                retries=1,
-                account=account,
-                counted=counted,
-            )
+
+        def send() -> Any:
+            with self.sending():
+                return post_json(
+                    self._client,
+                    f"{self.base_url}/chat/completions",
+                    body,
+                    headers=headers,
+                    timeout_s=self.settings.timeout_ms / 1000,
+                    retries=1,
+                    account=account,
+                    counted=counted,
+                )
+
+        return Prepared(send, lambda raw: self._finish_batch(batch, model, questions, raw))
+
+    def _finish_batch(
+        self, batch: list[LlmProvider], model: str, questions: Mapping[str, Question], raw: Any
+    ) -> list[ProviderOutput | ProviderError]:
         distributions, usage, problems = parse_response(raw, questions)
-        self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
         failed = {p for p in batch if any(key in problems for key in p.questions)}
-        # The call's usage and cost are reported once, by the first provider that answered.
+        # Keep the price in the first valid member's group, even if nobody reads its share.
+        # With no valid share the sender owns it. A cache hit never meters the call again.
         lead = next((p for p in batch if p not in failed), None)
+        self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"], group=lead)
         # The model the endpoint says answered (a dated snapshot behind an alias, say), recorded
         # on each answer (LP-10): only a well-formed id, never remote free text; with
         # none, or a malformed one, the answer keeps the configured model and the call stands.

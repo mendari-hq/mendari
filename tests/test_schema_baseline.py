@@ -5,8 +5,9 @@ migrations, marked in the transaction that makes it (`mendari-engine/5` in `sett
 database a pre-release Mendari made (the store's anchor table without a mark) is refused,
 read-only opens included, with nothing in it read or changed; so is a mark naming a newer
 schema, or one no Mendari writes. An older release's store is migrated only by a named step
-(`tests/test_migrate.py`). The engine and the registry share one database deployed: each
-checks only its own anchor and mark. The pre-release databases are made here, in the shape an
+(`tests/test_migrate.py`). The engine and registry can share one database.
+First creation requires an empty catalog or a verified peer (ADR-0040).
+The pre-release databases are made here, in the shape an
 earlier release left, never committed. SQLite and Postgres."""
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from mendari.cli import main
 from mendari.core import db as db_module
 from mendari.core.audit import _CHAIN_LOCK, _TABLES, ENGINE_SCHEMA, AuditStore
 from mendari.core.db import PRE_RELEASE, Baseline, Session
+from mendari.core.layout import LayoutError
 from mendari.errors import MendariError
 from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
 
@@ -280,6 +282,12 @@ def test_a_read_only_open_of_a_database_without_the_store_is_refused(
     execute(db_target, "CREATE TABLE invoices (id INTEGER PRIMARY KEY)")
     for other in (None, "registry" if kind == "engine" else "engine"):
         if other is not None:
+            before = snapshot(db_target)
+            with pytest.raises(LayoutError, match="no verified peer"):
+                opened(other, db_target)
+            assert snapshot(db_target) == before
+            # Exercise the other supported arrangement in a clean catalog.
+            execute(db_target, "DROP TABLE invoices")
             opened(other, db_target)
         before = snapshot(db_target)
         with pytest.raises(MendariError) as refused:
@@ -313,19 +321,21 @@ def test_the_engine_and_the_registry_share_one_database(db_target: str) -> None:
 
 
 @pytest.mark.parametrize("old", sorted(STORES))
-def test_each_store_checks_only_its_own_anchor_and_mark(old: str, db_target: str) -> None:
-    """Beside a pre-release store, the other one is made and opens as usual; the pre-release one
-    is refused every time, and left as it was."""
+def test_a_pre_release_anchor_is_not_a_verified_peer_for_first_creation(
+    old: str, db_target: str
+) -> None:
+    """The unmarked store remains untouched, including when adding its peer (ADR-0040)."""
     new = "registry" if old == "engine" else "engine"
     execute(db_target, *next(iter(PRE_RELEASE_SHAPES[old].values())))
+    before = snapshot(db_target)
     for _ in range(2):
-        opened(new, db_target)
-        before = snapshot(db_target)
+        with pytest.raises(LayoutError, match="no verified peer"):
+            opened(new, db_target)
         for read_only in (False, True):
             with pytest.raises(MendariError) as refused:
                 opened(old, db_target, read_only=read_only)
             assert str(refused.value) == PRE_RELEASE
         assert snapshot(db_target) == before
-    opened(new, db_target, read_only=True)
-    _, baseline = STORES[new]
-    assert marks(db_target, baseline) == [repr(("schema", baseline.mark))]
+    with pytest.raises(MendariError, match="not a Mendari"):
+        opened(new, db_target, read_only=True)
+    assert snapshot(db_target) == before

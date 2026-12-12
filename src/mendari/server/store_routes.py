@@ -9,17 +9,18 @@ administrators (`keys`, people only). Every route acts for the organization the 
 person through for (`org_of`), never one a body, a query or a path names: another
 organization's version, key or upload answers as one that does not exist (`404`).
 
-A new version (an upload, a copy, an edit) passes, before any row is written, the archive's own
-checks (size, signature by one of the organization's author keys, names, expansion; an upload),
-the PHI detector over every text file (a refusal answers `422` with the report: kinds, files,
-lines and counts, never a value), the load on the bounded engine, the namespace rule (its id is
-`<organization>/<name>`), then the validation and dataset checks (kept with it).
+For an upload the store checks the archive size, signature by a trusted author, names and
+expansion. Every upload, copy or edit passes the PHI detector before file staging. A refusal
+answers `422` with kinds, files, lines and counts, never a matched value. The store loads the
+agent on the bounded engine, checks its namespace and records validation and dataset checks
+with the version. A keyed request reserves its version id before any of this work.
 
 No draft is served: no decide route reads the store (LP-20h adds promotion). The security log
 names ids, digests and counts only; the access line names the route's template."""
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -31,22 +32,33 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
+from mendari.core import idempotency, store_admin, upload_lease
 from mendari.core.agent import MANIFEST, Agent
-from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
+from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StorageFull, StoreError
+from mendari.core.audit import _sha
 from mendari.core.db import repeatable
-from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
-from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
+from mendari.core.decision import CallBudget, Decision, DecisionResult
+from mendari.errors import (
+    EvaluationUnrecorded,
+    HubError,
+    MendariError,
+    StoreBusy,
+    Unavailable,
+    job_held,
+    job_short,
+    job_waits,
+)
+from mendari.evals.harness import REQUEST_PATIENCE_S, counted, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
-from mendari.server import security_log
+from mendari.server import security_log, store_tests
 from mendari.server.auth import Auth, org_of
-from mendari.server.errors import log_waiting, provider_s
+from mendari.server.errors import identified, log_waiting, provider_s
 from mendari.server.limits import DEFAULT_RATES, Rate
 
 TAG = "Agent store"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 MAX_EDITED_FILES = 20
-MAX_TEST_CASES = 500
+MAX_TEST_CASES = store_admin.MAX_TEST_CASES
 _TOP_LEVEL_ID = re.compile(r"^id:[^\n]*$", re.MULTILINE)
 # How soon a call that found a job's slice held by another call is told to ask again
 # (`advance_job`; re-check 6, R6-1): the time the `store` rate limit takes to give one write back
@@ -137,7 +149,13 @@ class KeyRequest(BaseModel):
     public_pem: str = Field(max_length=4096, description="an Ed25519 public key, PEM")
 
 
+class _CapacityRefusal(HTTPException):
+    """The organization can make room for the same staged upload."""
+
+
 def _refused(error: StoreError | HubError) -> HTTPException:
+    if isinstance(error, StorageFull):
+        return _CapacityRefusal(error.status, str(error))
     return HTTPException(getattr(error, "status", 422), str(error))
 
 
@@ -184,6 +202,7 @@ def add_store_routes(
     served: Callable[[], Mapping[str, Agent]],
     claimed: Callable[[str, str], bool] | None = None,
     deadline_s: float | None = None,
+    test_budget: CallBudget | None = None,
     jobs: Any = None,
     limits: Callable[[], Mapping[str, int]] = dict,
     on_promotion: Callable[[], None] = lambda: None,
@@ -211,6 +230,10 @@ def add_store_routes(
         parent: str | None = None,
         copied_from: Mapping[str, str] | None = None,
         expect_digest: str | None = None,
+        author_key: str | None = None,
+        original_manifest: bytes | None = None,
+        expect_version: tuple[str, str] | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> JSONResponse:
         """Every check a new version passes, then the version as the uploader may see it."""
         try:
@@ -223,6 +246,10 @@ def add_store_routes(
                 copied_from=copied_from,
                 claimed=claimed,
                 expect_digest=expect_digest,
+                author_key=author_key,
+                original_manifest=original_manifest,
+                expect_version=expect_version,
+                lease=lease,
             )
         except PhiRejected as error:
             security_log.event(
@@ -233,7 +260,9 @@ def add_store_routes(
                 org=org,
                 count=len(error.report["findings"]),
             )
-            return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
+            return JSONResponse(
+                identified({"detail": str(error), "phi": error.report}), status_code=422
+            )
         except StoreError as error:
             security_log.event(
                 "store.version.refused", outcome="refused", reason="checks", actor=by, org=org
@@ -243,6 +272,21 @@ def add_store_routes(
         # The version as its transaction wrote it: no read after the commit, which a busy store
         # would refuse after the version was kept (ADR-0029).
         return JSONResponse(_detail(made.row), status_code=201)
+
+    def replay_version(
+        request: Request, source: str, key: idempotency.KeyRow
+    ) -> idempotency.Replay | None:
+        person(request)
+        if source == "complete":
+            if upload_lease.refused(key):
+                return idempotency.Replay(
+                    {"detail": "The original archive was refused. Begin a new upload."}
+                )
+            source = "upload"
+        row = store.replay_version(key, source)
+        return idempotency.Replay(_detail(row)) if row is not None else None
+
+    app.state.store_version_replay = replay_version
 
     def owned(org: str, digest: str, *, states: tuple[str, ...] | None = None) -> dict[str, Any]:
         try:
@@ -328,7 +372,9 @@ def add_store_routes(
         body = await request.body()
         return await run_in_threadpool(checked_archive, org, by, body)
 
-    def checked_archive(org: str, by: str, data: bytes) -> JSONResponse:
+    def checked_archive(
+        org: str, by: str, data: bytes, lease: upload_lease.Lease | None = None
+    ) -> JSONResponse:
         from mendari import settings
         from mendari.hub import archive
 
@@ -354,6 +400,8 @@ def add_store_routes(
             verified.files,
             source="upload",
             expect_digest=str(verified.manifest.get("digest")),
+            author_key=verified.key_id,
+            lease=lease,
         )
 
     @app.post("/api/store/uploads", status_code=201, tags=[TAG], summary="Begin an archive")
@@ -390,26 +438,94 @@ def add_store_routes(
         whole, to be finished again."""
         by, org = person(request)
         try:
-            data = store.uploaded(org, upload_id)
+            store.refuse_before_adding(org)
         except StoreError as error:
-            if error.status != 404:  # parts that make no archive: gone, as a refused one is
-                finished(org, upload_id)
+            raise _refused(error) from None
+        return consume(
+            org,
+            upload_id,
+            store_admin.CREATED,
+            lambda data, lease: checked_archive(org, by, data, lease),
+        )
+
+    def upload_target(org: str, upload_id: str) -> str:
+        return upload_lease.target(store.store, org, upload_id)
+
+    def dataset_target(org: str, raw: bytes) -> str:
+        try:
+            body = DatasetRequest.model_validate(json.loads(raw))
+        except (ValueError, RecursionError):
+            return _sha(["store-dataset/1", "invalid"])
+        if body.upload is not None:
+            return upload_target(org, body.upload)
+        # Exact inline contents are in the request fingerprint.
+        return _sha(["store-dataset/1", "inline", body.name, body.version])
+
+    app.state.upload_target = upload_target
+    app.state.dataset_target = dataset_target
+
+    def consume(
+        org: str,
+        upload_id: str,
+        kind: str,
+        make: Callable[[bytes, upload_lease.Lease], JSONResponse],
+    ) -> JSONResponse:
+        """Either consumer must own the upload until the one guarded publication."""
+        claim = idempotency.claimed(kind)
+        try:
+            lease = store.claim_upload(org, upload_id, claim)
+        except StoreError as error:
             raise _refused(error) from None
         try:
-            answer = checked_archive(org, by, data)
-        except Unavailable:
-            raise  # nothing kept: its parts are all there, and the same request is sent again
-        except BaseException:
-            finished(org, upload_id)  # refused: gone, whatever the check found
+            try:
+                data = store.uploaded(org, upload_id)
+                answer = make(data, lease)
+            except (HTTPException, StoreError) as error:
+                refusal = _refused(error) if isinstance(error, StoreError) else error
+                if isinstance(refusal, _CapacityRefusal) or refusal.status_code not in (
+                    404,
+                    409,
+                    413,
+                    422,
+                ):
+                    lease.release()
+                else:
+                    lease.reject(claim, refusal.status_code)
+                    finished(org, upload_id)
+                raise refusal from None
+            if answer.status_code != 201:
+                # A detector returns a report only to the first caller.
+                lease.reject(claim, answer.status_code)
+        except StoreBusy:
+            # A busy transaction committed nothing. Never release an uncertain
+            # write, or an upload someone else already took over.
+            if claim is None or not claim.unconfirmed:
+                lease.release()
             raise
         finished(org, upload_id)
         return answer
 
     def finished(org: str, upload_id: str) -> None:
-        """An upload removed once its archive was checked. A busy store leaves it to the drop of
-        uploads a day old: the version, or the refusal, is the answer all the same."""
+        """Cleanup is optional after the durable consumption marker."""
         with suppress(Unavailable):
             store.finish_upload(org, upload_id)
+
+    def copy_target(org: str, body: CopyRequest) -> tuple[Agent | None, str, str]:
+        source = served().get(body.agent)
+        target = f"{org}/{body.name}"
+        resolved = None if source is None else (source.id, source.version, source.digest)
+        return source, target, _sha(["store-copy/1", resolved, target])
+
+    def reserve_copy(org: str, raw: bytes) -> str:
+        """Resolve from installed metadata only, when reserving a new request."""
+        try:
+            body = CopyRequest.model_validate(json.loads(raw))
+        except (ValueError, RecursionError):
+            # Leave validation and its ordinary sanitized 422 to FastAPI.
+            return _sha(["store-copy/1", "invalid"])
+        return copy_target(org, body)[2]
+
+    app.state.store_copy_target = reserve_copy
 
     @app.post(
         "/api/store/copies",
@@ -428,16 +544,37 @@ def add_store_routes(
         by, org = person(request)
         if not NAME.fullmatch(body.name):
             raise HTTPException(422, "a name is lower-case letters, digits and hyphens")
-        source = served().get(body.agent)
+        source, target, pin = copy_target(org, body)
+        claim = idempotency.claimed("store_version.created")
+        if claim is not None and claim.ids[1] != pin:
+            raise HTTPException(
+                409,
+                "The served source changed. Check the agent store and the current source "
+                "before starting a new copy.",
+            )
         if source is None:
             raise HTTPException(404, "no such agent served here to copy")
-        files = {
-            path.relative_to(source.root).as_posix(): path.read_bytes()
-            for path in agent_files(source.root)
-        }
-        files[MANIFEST] = _renamed(files[MANIFEST], f"{org}/{body.name}")
+        try:
+            files = {
+                path.relative_to(source.root).as_posix(): path.read_bytes()
+                for path in agent_files(source.root)
+            }
+            original = files[MANIFEST]
+            files[MANIFEST] = _renamed(original, target)
+        except (OSError, KeyError, UnicodeDecodeError):
+            raise HTTPException(
+                409, "The served files changed. Check the source before copying."
+            ) from None
         copied = {"id": source.id, "version": source.version, "digest": source.digest}
-        return admitted(org, by, files, source="copy", copied_from=copied)
+        return admitted(
+            org,
+            by,
+            files,
+            source="copy",
+            copied_from=copied,
+            original_manifest=original,
+            expect_version=(target, source.version),
+        )
 
     @app.post(
         "/api/store/versions/{digest}/edits",
@@ -473,18 +610,49 @@ def add_store_routes(
             raise HTTPException(422, "an edit does not change which files are trained")
         return admitted(org, by, files, source="edit", parent=digest)
 
-    @app.post("/api/store/versions/{digest}/tests", tags=[TAG], summary="Run a draft's tests")
-    def test_version(request: Request, digest: str) -> dict[str, Any]:
+    @app.post(store_tests.PATH, tags=[TAG], summary="Run a draft's tests", response_model=None)
+    def test_version(request: Request, digest: str) -> dict[str, Any] | JSONResponse:
         """Run the version's behaviour tests on the engine it runs on, as `mendari test` does
         (its own, and those `mendari probe` found): each case's name, whether it passed and why
         not. The reviewers' corrections accepted as tests run too, shown apart, for someone who
         may read inputs, each case chained as their read of its decision's input; for anyone else
-        they are left out (`proposed` is null)."""
+        they are left out (`proposed` is null).
+
+        Use a fresh Idempotency-Key for each measurement. A committed retry returns
+        the original counts with case arrays omitted as `not_kept`. Proposed counts
+        require input access on both requests. Keyed work has four minutes in all.
+        An interrupted attempt can start over and incur charges again. Review usage
+        before retrying a refusal with `paid_again` or without Retry-After."""
         from mendari.evals.behaviour_tests import every_case, run_behaviour_tests
 
         acting = auth.acting(request)
-        reader = acting.actor if acting.may("read_input") else None
         _, org = person(request)
+        claim = idempotency.claimed(store_admin.TESTS)
+        if claim is not None:
+            try:
+                return store_tests.run(
+                    store,
+                    claim,
+                    digest,
+                    acting,
+                    request.state.member_session["membership"],
+                    deadline_s=deadline_s,
+                    budget=test_budget,
+                    limit=MAX_TEST_CASES,
+                )
+            except StoreError as error:
+                if claim.evaluation_paid:
+                    return JSONResponse(
+                        identified(
+                            {
+                                "detail": f"{error} {store_tests.PAID_WARNING}",
+                                "paid_again": True,
+                            }
+                        ),
+                        error.status,
+                    )
+                raise _refused(error) from None
+        reader = acting.actor if acting.may("read_input") else None
         owned(org, digest, states=(DRAFT, "promoted", "retired"))
         try:
             agent = store.load(org, digest)
@@ -504,41 +672,39 @@ def add_store_routes(
             raise
         except MendariError as error:
             raise HTTPException(422, f"the tests cannot run: {error}") from None
-        accepted = (
-            []
-            if reader is None
-            else [
-                item
-                for dataset_id in {d for d, _ in store.proposals(org, digest)}
-                for item in proposed_results(
-                    org, digest, dataset_id, reader=reader, only_accepted=True, patience=patience
-                )
-            ]
-        )
-        return {
-            "digest": digest,
-            "passed": sum(outcome.passed for outcome in outcomes),
-            "failed": sum(not outcome.passed for outcome in outcomes),
-            "cases": [
-                {"name": o.name, "passed": o.passed, "failures": list(o.failures)} for o in outcomes
-            ],
-            # The reviewers' corrections accepted as tests (LP-20i), shown apart, to someone who
-            # may read inputs.
-            "proposed": None
-            if reader is None
-            else {
-                "passed": sum(item["passed"] for item in accepted),
-                "failed": sum(not item["passed"] for item in accepted),
-                "cases": accepted,
-            },
-        }
+        accepted: list[dict[str, Any]] = []
+        if reader is not None:
+            try:
+                sources = {
+                    dataset
+                    for (dataset, _), state in store.proposals(org, digest).items()
+                    if state == "accepted"
+                }
+                for dataset_id in sorted(sources):
+                    accepted.extend(
+                        proposed_results(
+                            org,
+                            digest,
+                            dataset_id,
+                            reader=reader,
+                            only_accepted=True,
+                            patience=patience,
+                        )
+                    )
+                # A later dataset may have run while an earlier source was removed.
+                if len(sources) > 1:
+                    for dataset_id in sources:
+                        store.checked_dataset(org, dataset_id)
+            except StoreError as error:
+                raise _refused(error) from None
+        return store_tests.answer(digest, outcomes, accepted if reader is not None else None)
 
     @app.delete("/api/store/versions/{digest}", tags=[TAG], summary="Withdraw a draft")
     def withdraw_version(request: Request, digest: str) -> dict[str, Any]:
         """Withdraw a draft of your organization's store: its row and events stay, its files are
         freed 30 days later."""
         by, org = person(request)
-        owned(org, digest, states=(DRAFT,))
+        # The scoped draft check shares the locked opening with the retry key.
         try:
             moved = store.withdraw(org, digest, by=by)
         except StoreError as error:
@@ -571,34 +737,32 @@ def add_store_routes(
             store.refuse_over_dataset_quota(org)
         except StoreError as error:
             raise _refused(error) from None
-        joined = False
-        try:
-            # The size again, with the content's bytes, before it is parsed. An upload's parts
-            # stay until the dataset is kept or refused: a busy store that keeps it from being
-            # made leaves them whole, to be sent again (ADR-0029).
-            if upload is None:
-                raw = str(body.content).encode("utf-8")
-            else:
-                raw, joined = store.uploaded(org, upload), True
-            made = store.add_dataset(org, raw, by=by, name=body.name, digest=body.version)
-        except Unavailable:
-            raise
-        except PhiRejected as error:
-            if upload is not None:
-                finished(org, upload)
-            security_log.event(
-                "store.dataset.refused", outcome="refused", reason="phi", actor=by, org=org,
-                count=len(error.report["findings"]),
-            )  # fmt: skip
-            return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
-        except StoreError as error:
-            if upload is not None and (joined or error.status != 404):
-                finished(org, upload)  # refused: gone, whatever the check found
-            raise _refused(error) from None
+
+        def make(raw: bytes, lease: upload_lease.Lease | None = None) -> JSONResponse:
+            try:
+                made = store.add_dataset(
+                    org, raw, by=by, name=body.name, digest=body.version, lease=lease
+                )
+            except PhiRejected as error:
+                security_log.event(
+                    "store.dataset.refused",
+                    outcome="refused",
+                    reason="phi",
+                    actor=by,
+                    org=org,
+                    count=len(error.report["findings"]),
+                )
+                return JSONResponse(
+                    identified({"detail": str(error), "phi": error.report}), status_code=422
+                )
+            except StoreError as error:
+                raise _refused(error) from None
+            security_log.event("store.dataset.created", actor=by, org=org, ids=[made["id"]])
+            return JSONResponse(made, status_code=201)
+
         if upload is not None:
-            finished(org, upload)
-        security_log.event("store.dataset.created", actor=by, org=org, ids=[made["id"]])
-        return JSONResponse(made, status_code=201)
+            return consume(org, upload, store_admin.DATASET, make)
+        return make(str(body.content).encode("utf-8"))
 
     @app.get("/api/store/datasets/{dataset_id}", tags=[TAG], summary="One dataset")
     def store_dataset(request: Request, dataset_id: str) -> dict[str, Any]:
@@ -613,6 +777,27 @@ def add_store_routes(
         if jobs is None:
             raise HTTPException(404, "evaluation jobs are not served here")
         return jobs
+
+    def job_target(org: str, raw: bytes) -> str:
+        """Choose immutable references before reserving, without reading any case bodies."""
+        try:
+            body = JobRequest.model_validate(json.loads(raw))
+            if body.agent is not None:
+                target = served().get(body.agent)
+                named = {"agent": body.agent, "digest": target.digest if target else None}
+            else:
+                named = {"digest": body.version}
+            metadata = None
+            if "id" in body.dataset:
+                row = store.dataset(org, body.dataset["id"])
+                metadata = row["sha256"], int(row["cases"]), row["kind"] == "improvement"
+            return store_admin.job_target(named, body.dataset, body.variants, metadata)
+        except (ValueError, RecursionError, StoreError):
+            # The route returns the usual validation or lookup error. A retry
+            # cannot silently select a different build or a newly created dataset.
+            return _sha(["store-job-target/1", "missing"])
+
+    app.state.store_job_target = job_target
 
     @app.get("/api/store/jobs", tags=[TAG], summary="Your organization's evaluation jobs")
     def store_jobs(request: Request) -> list[dict[str, Any]]:
@@ -703,7 +888,9 @@ def add_store_routes(
         _, org = person(request)
         asked = body or AdvanceRequest()
         try:
-            reader = None
+            # A route must expressly authorize reviewed reads. A job that changes
+            # source after this check cannot fall back to the library's requester.
+            reader = ""
             if improvement(org, with_jobs().job(org, job_id).get("dataset")):
                 reader = case_reader(request, "running a job on the improvement dataset")
             # A job advances where it stopped, whatever an earlier call kept (its claim, a
@@ -776,7 +963,10 @@ def add_store_routes(
 
         _, org = person(request)
         try:
-            if improvement(org, with_jobs().job(org, draft).get("dataset")):
+            if any(
+                improvement(org, with_jobs().job(org, job).get("dataset"))
+                for job in (draft, current)
+            ):
                 case_reader(request, "comparing jobs on the improvement dataset")
             return compare_jobs(with_jobs(), org, draft, current)
         except StoreError as error:
@@ -807,7 +997,7 @@ def add_store_routes(
         if not dataset or "id" not in dataset:
             return False
         try:
-            return store.dataset(org, str(dataset["id"])).get("kind") == "improvement"
+            return store.dataset_kind(org, str(dataset["id"])) == "improvement"
         except StoreError:
             return False  # the job's own lookup refuses it, with why
 
@@ -836,36 +1026,57 @@ def add_store_routes(
         # about the version, and a call the deployment stopped would fail it, or pass it, by
         # nothing the version did. Cut short, nothing is answered of it; nobody waits on one of
         # its cases, so it waits its model account out as an evaluation's request does.
-        with measuring(waits=True, patience=patience or Patience(REQUEST_PATIENCE_S)) as run:
-            for record in store.dataset_records(org, dataset_id):
-                case = str(record.get("id"))
-                state = decided.get((dataset_id, case), "proposed")
-                if only_accepted and state != "accepted":
-                    continue
-                if run.cut_short() is not None:
-                    break
-                wanted = (record.get("labels") or {}).get(primary)
-                result = decision.decide(record["input"])
-                made.append(result)
-                got = result.recommendation
-                passed = got == wanted
-                failures = [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
-                results.append(
-                    {
-                        "case": case,
-                        "expect": {"recommendation": wanted},
-                        "passed": passed,
-                        "failures": failures,
-                        "state": state,
-                    }
-                )
-        # Each case it ran was read, whatever becomes of the run: recorded as the read it is,
-        # which a request sent again records again (`db.repeatable`), so a run cut short is
-        # still answered with what cut it.
-        with repeatable():
-            store.store.chain_input_reads(org, [str(r["case"]) for r in results], reader=reader)
-        not_cut_short(run, None, usage_of(made), work="tests")
+        checked = store.checked_dataset(org, dataset_id)
+        if checked.kind != "improvement":
+            raise StoreError("proposed tests require reviewer corrections", 409)
+        attempted: list[str] = []
+        try:
+            with measuring(waits=True, patience=patience or Patience(REQUEST_PATIENCE_S)) as run:
+                for record in checked.records:
+                    case = str(record.get("id"))
+                    state = decided.get((dataset_id, case), "proposed")
+                    if only_accepted and state != "accepted":
+                        continue
+                    if run.cut_short() is not None:
+                        break
+                    wanted = (record.get("labels") or {}).get(primary)
+                    checked = store.refresh_dataset(org, dataset_id, checked)
+                    attempted.append(case)
+                    result = decision.decide(record["input"])
+                    made.append(result)
+                    results.append(store_tests.proposed_case(case, state, wanted, result))
+        finally:
+            # Every attempted case is an authorized read, even if no figure can be shown.
+            try:
+                with repeatable():
+                    chained = store.store.chain_input_reads(org, attempted, reader=reader)
+                    if chained != len(attempted):
+                        raise StoreError(
+                            "the proposed tests' input reads could not be verified", 409
+                        )
+            finally:
+                # Proposals have no report write to carry usage. Settle each
+                # attempted run once, including an interrupted or denied one.
+                unkept = counted(store.store, usage_of(made))
+                if unkept:
+                    # A denial during the loop or the final source check must
+                    # not hide a usage failure. Preserve any earlier run cut.
+                    not_cut_short(run, None, {}, work="tests", more_calls=unkept)
+                    raise EvaluationUnrecorded(
+                        "statement", calls_unkept=unkept, work="tests"
+                    ) from None
+        store.refresh_dataset(org, dataset_id, checked)
+        not_cut_short(run, None, {}, work="tests")
         return results
+
+    def improvement_target(org: str, raw: bytes) -> str:
+        try:
+            body = ImprovementRequest.model_validate(json.loads(raw))
+            return store.improvement_selection(org, body.version, body.limit)[1]
+        except (ValueError, RecursionError, StoreError):
+            return _sha(["review-selection/1", "unavailable"])
+
+    app.state.improvement_target = improvement_target
 
     @app.post(
         "/api/store/agents/{namespace}/{name}/improvement",
@@ -894,27 +1105,32 @@ def add_store_routes(
         row = owned(org, body.version)
         if row["agent_id"] != agent_id:
             raise HTTPException(422, "that version is not one of this agent's")
-        sources = [agent_id]
-        current: Mapping[str, Any] | None = row
-        while current is not None:  # the agent its lineage was copied from
-            if current["copied_from"]:
-                sources.append(str(current["copied_from"]["id"]))
-                break
-            parent = current["parent_digest"]
-            current = None if parent is None else store.version(org, parent)
-        try:  # the quota before any patient's input is read (each read is chained)
+        try:
             store.refuse_over_dataset_quota(org)
+            claim = idempotency.claimed(store_admin.IMPROVEMENT)
+            if claim is None:
+                sources = store.improvement_agent_ids(org, body.version)
+            else:
+                sources, stamp = store.improvement_selection(org, body.version, body.limit)
+                if len(claim.ids) != 3 or claim.ids[1] != stamp:
+                    raise StoreError("the selection changed since this request began", 409)
+            records, skipped = corrections_dataset(
+                store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
+            )
+            if not records and claim is not None:
+                # Empty builds have no publication-time check. A change to the
+                # pinned selection is still a conflict on the very first reply.
+                _, latest = store.improvement_selection(org, body.version, body.limit)
+                if latest != claim.ids[1]:
+                    raise StoreError("the selection changed since this request began", 409)
         except StoreError as error:
             raise _refused(error) from None
-        records, skipped = corrections_dataset(
-            store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
-        )
         if not records:
             raise HTTPException(422, f"no reviewer's correction to build from ({skipped} skipped)")
         try:
             made = store.add_dataset(
                 org, jsonl(records), by=by, name="improvement", digest=body.version,
-                kind="improvement",
+                kind="improvement", selection_limit=body.limit, skipped=skipped,
             )  # fmt: skip
         except StoreError as error:
             raise _refused(error) from None
@@ -939,7 +1155,7 @@ def add_store_routes(
         _, org = person(request)
         owned(org, digest, states=(DRAFT, "promoted", "retired"))
         try:
-            if store.dataset(org, dataset).get("kind") != "improvement":
+            if store.dataset_kind(org, dataset) != "improvement":
                 raise HTTPException(422, "proposed tests come from an improvement dataset")
             results = proposed_results(org, digest, dataset, reader=reader)
         except StoreError as error:
@@ -975,6 +1191,40 @@ def add_store_routes(
 
     # -- promotion (LP-20h) -------------------------------------------------------------------
 
+    def promotion_actor(request: Request) -> tuple[str, str]:
+        claim = idempotency.claimed()
+        if claim is not None:
+            request.state.promotion_owner = claim.owner
+        return person(request)
+
+    def replay_admin(request: Request, key: idempotency.KeyRow) -> idempotency.Replay | None:
+        person(request)
+        if key.result_kind == store_admin.DATASET and upload_lease.refused(key):
+            return idempotency.Replay(
+                {"detail": "The original dataset upload was refused. Begin a new upload."}
+            )
+        if key.result_kind == store_admin.TESTS:
+            try:
+                return store_tests.replay(
+                    store, key, auth.acting(request), request.state.member_session["membership"]
+                )
+            except StoreError as error:
+                raise _refused(error) from None
+        if key.result_kind == store_admin.PROPOSAL:
+            case_reader(request, "deciding a proposed test")
+        if key.result_kind == store_admin.IMPROVEMENT:
+            case_reader(request, "building an improvement dataset")
+        if key.result_kind == store_admin.JOB and key.ids[3:4] == ("reviewed",):
+            case_reader(request, "a job on the improvement dataset")
+        answer = store.replay_admin(key)
+        # A lost COMMIT reply can skip the handler's cache invalidation. Refresh
+        # only for our own verified commit, never for a resend or a losing guard.
+        if answer is not None and getattr(request.state, "promotion_owner", None) == key.claim:
+            on_promotion()
+        return answer
+
+    app.state.store_admin_replay = replay_admin
+
     @app.get("/api/store/promotions", tags=[TAG], summary="Promotions, and what may be promoted")
     def store_promotions(request: Request) -> dict[str, Any]:
         """For `governance` and administrators: the organization's promotions (in force and
@@ -1004,7 +1254,7 @@ def add_store_routes(
         Refused when you made it or any version it was made from. The promoted version of the
         same agent before it is retired. At risk levels 2 and 3 it still automates only with the
         automation approval of its digest. Chained `store_version.promoted`."""
-        by, org = person(request)
+        by, org = promotion_actor(request)
         try:
             made = store.promote(
                 org,
@@ -1030,7 +1280,7 @@ def add_store_routes(
     def retire_promotion(request: Request, promotion_id: str) -> dict[str, Any]:
         """Stop serving a promoted version: the organization is served no version of that agent
         until another is promoted. A store agent's recall. Chained `store_version.retired`."""
-        by, org = person(request)
+        by, org = promotion_actor(request)
         try:
             retired = store.retire(org, promotion_id, by=by)
         except StoreError as error:

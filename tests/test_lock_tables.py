@@ -107,17 +107,42 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "rows `FOR UPDATE NOWAIT` in its opening and deletes them by key with its event: a row "
         "a sign-in holds ends it at once (`StoreBusy`), never waited for under the lock",
     ),
+    "hub_idempotency": (
+        "d",
+        "4",
+        "registry administration commits a key under the registry lock with every row "
+        "and event of the operation. Outside it, the unchained key purge sends its "
+        "delete with COMMIT in the same round trip",
+    ),
     "idempotency_keys": (
         "d",
         "4",
         "a keyed route's one chained write takes its key's row in its own statement "
         "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
-        "commits it in its guard (`Claim.guard`), both under the lock; outside it, `reserve`, "
+        "commits it in its guard (`Claim.guard`), as do an evaluation report and a request "
+        "to join. A version's tests use the same guard to publish protected counts under "
+        "the lock. Binding the tests and publishing counts without protected inputs use "
+        "one statement with COMMIT on the counters pool. Outside the lock, "
+        "`bind_evaluation` commits the resolved inputs and "
+        "`acknowledge` settles masked requests with the same guard. Multipart upload "
+        "creation and part replacement use a reservation in the unchained write, sent "
+        "with COMMIT after the upload lock. Assembly holds neither the upload lock nor the "
+        "key row. The final write locks the upload and its separate internal lease NOWAIT "
+        "in the opening and commits the receipt, spent marker and business rows together. "
+        "The acknowledgement and `reserve`, "
+        "`bind_part`, "
         "`take_over`, `release`, `partial`, `forget` (on a counter's session) and the retention "
         "job's `purge` (on the unchained pool) each send their one write, its parts' with it, "
         "with its COMMIT in one round trip (`commit_with`, as D3 does for `add_usage`), so no "
         "client holds a key's row: a write under the lock waits at most for the server's "
         "statements in flight on it",
+    ),
+    "idempotency_parts": (
+        "d",
+        "4",
+        "each CDS decision advances its reserved child under the key guard in the record's "
+        "one statement. Reserve, forget and purge send the children with COMMIT outside the "
+        "lock. Binding an input only updates the parent on the counters pool",
     ),
     "store_jobs": (
         "b",
@@ -187,6 +212,7 @@ _PARTS_WRITTEN = "mendari.core.idempotency:_parts_written"
 OUTSIDE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
     # Each a `Write` its counter's (or the purge's unchained) session sends with its COMMIT.
     (f"{_IDEMPOTENCY}._ended", "Update(keys, ...)"): KEYS,  # `release` and `partial`
+    (f"{_IDEMPOTENCY}.bind_evaluation", "Update(keys, ...)"): ("idempotency_keys",),
     (f"{_IDEMPOTENCY}.forget", "Delete(keys, ...)"): KEYS,
     (f"{_IDEMPOTENCY}.forget", "Delete(parts, ...)"): PARTS,
     (f"{_IDEMPOTENCY}.purge", "Delete(keys, ...)"): KEYS,
@@ -199,8 +225,9 @@ OUTSIDE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 # Of those, the write under the chain's lock, with the table it writes, so that the sites that
 # reach it are read as writing it there: a converted site's reservation, the guard of its one
-# write (ADR-0038), on the engine's keys (the registry's chained writes reserve none).
+# write (ADR-0038), on the engine or registry keys according to the owning store.
 RESERVATION = (f"{_IDEMPOTENCY}.reservation", "Insert(keys, ...)")
+PARENT_GUARD = ("mendari.core.idempotency:Claim._parent", "Update(keys, ...)")
 _LOG_BUILT = "mendari.core.log.integrator:Integrator._built"
 _LOG_TURN = "mendari.core.log.integrator:Integrator._tried"
 # The same SQL builder runs on either store. Resolve every dynamic write to both
@@ -228,8 +255,12 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ),
     **dict.fromkeys(OUTSIDE_KEYS, _KEYS_OUTSIDE),
     RESERVATION: (
-        "`idempotency_keys`, under the chain's lock: a route's key reserved by the guard of a "
+        "`idempotency_keys` or `hub_idempotency`, the key reserved by the guard of a "
         "converted site's one write (ADR-0037, ADR-0038), never written there otherwise"
+    ),
+    PARENT_GUARD: (
+        "the engine's idempotency key. Its single parent update guards a report or a new "
+        "request to join under the chain lock, or a masked acknowledgement outside it"
     ),
     ("mendari.core.audit._accounts:_Accounts.request_access", "a statement: read.sql"): (
         "nothing: a request to join's facts (`_request_reads`' SELECTs), read before the lock"
@@ -279,14 +310,19 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
 SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
     **_LOG_WRITES,
     **OUTSIDE_KEYS,
-    RESERVATION: ("idempotency_keys",),
+    RESERVATION: KEYS,
+    PARENT_GUARD: ("idempotency_keys",),
 }
 # Writes a site commits that it is handed as values the reader cannot follow, by the site: the
 # tables, and the call in its source that builds them.
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
 CARRIED: dict[str, tuple[tuple[str, ...], str, str]] = {
     # a decision's key, set `committed` by the record's own list (`Claim.guard`, ADR-0037)
-    RECORD: (("idempotency_keys",), "core/audit/_decisions.py", "claim.guard()"),
+    RECORD: (
+        ("idempotency_keys", "idempotency_parts"),
+        "core/audit/_decisions.py",
+        "claim.guard()",
+    ),
 }
 
 
@@ -328,6 +364,7 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
     # That an engine's integrator runs, written by its runner once a minute (ADR-0039, point 12).
     LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
+    "log.archive.": ("mendari.core.log.archive_session:project",),
 }
 # The one name written both ways: the log's first key, written down by an integrator's turn and
 # deleted by `mendari log reopen` under the lock, apart by the log's own lock as the log's tables
@@ -337,7 +374,13 @@ SETTINGS_BOTH: dict[str, tuple[str, ...]] = {LOG_ROOT: (_REOPEN,)}
 
 @pytest.fixture(scope="module")
 def inventory() -> Inventory:
-    return read_package(PACKAGE, spelled=SPELLED)
+    found = read_package(PACKAGE, spelled=SPELLED)
+    # These guards reach the writer via a context variable. Count their
+    # actual tables for the both-ways inventory as well as the shape check.
+    for site, (tables, _, _) in CARRIED.items():
+        for table in tables:
+            found.add(table, LOCKED, site)
+    return found
 
 
 def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
@@ -348,12 +391,46 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
     assert SPELLED.keys() <= BUILT_AT_RUN_TIME.keys()
     for _tables, path, call in CARRIED.values():
         assert call in (PACKAGE / path).read_text(encoding="utf-8"), (path, call)
-    assert "idempotency_keys" in CARRIED[RECORD][0]
+    assert set(CARRIED[RECORD][0]) == {"idempotency_keys", "idempotency_parts"}
+    registry = {
+        "RegistryStore": (
+            "claim",
+            "decide_claim",
+            "set_publisher_type",
+            "add_key",
+            "mint_token",
+            "revoke_token",
+            "review",
+            "recall",
+            "delete",
+        ),
+        "SiteStore": ("register_site", "decide_site", "add_site_key", "revoke_site_key"),
+    }
+    for store, methods in registry.items():
+        module = "registry" if store == "RegistryStore" else "sites"
+        for method in methods:
+            site = f"mendari.hub.{module}:{store}.{method}"
+            assert site in inventory.tables["hub_idempotency"][LOCKED], site
     assert {
         "mendari.core.audit._governance:_Governance.hold_automation",
         "mendari.core.audit._governance:_Governance.lift_hold",
         "mendari.core.audit._review:_Review.propose_action",
+        "mendari.core.audit._accounts:_Accounts.request_access",
+        "mendari.core.agent_store:AgentStore._insert",
+        "mendari.core.agent_store:AgentStore.decide_proposal",
+        "mendari.core.agent_store:AgentStore.add_dataset",
+        "mendari.evals.store_jobs:JobStore.create",
+        "mendari.core.agent_store:AgentStore.add_key",
+        "mendari.core.agent_store:AgentStore.revoke_key",
+        "mendari.core.agent_store:AgentStore.promote",
+        "mendari.core.agent_store:AgentStore.retire",
+        "mendari.core.agent_store:AgentStore.withdraw",
+        "mendari.core.audit._reports:_Reports.save_report",
+        "mendari.server.store_tests:_write",
     } <= inventory.tables["idempotency_keys"][LOCKED]
+    assert "mendari.server.store_tests:_write" in inventory.tables["idempotency_keys"][OUTSIDE]
+    assert f"{_IDEMPOTENCY}.acknowledge" in inventory.tables["idempotency_keys"][OUTSIDE]
+    assert f"{_IDEMPOTENCY}.bind_evaluation" in inventory.tables["idempotency_keys"][OUTSIDE]
 
 
 def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None:
@@ -376,10 +453,24 @@ def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None
         for table in tables:
             assert site in inventory.tables[table][OUTSIDE], (named, table)
     assert "idempotency_keys" in inventory.both_ways()
-    # Read without the outside writes' tables, the keys are written under the lock only, and
-    # the both-ways check would pass without a word on them: what it now refuses.
-    blind = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
-    assert "idempotency_keys" not in blind.both_ways()
+    # The same conditional reservation now guards multipart staging outside
+    # the chain and ordinary events within it. Verify the exact two upload sites.
+    staged = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
+    internal = {
+        "mendari.core.upload_lease:reserve",
+        "mendari.core.upload_lease:Lease.reject",
+        "mendari.core.upload_lease:Lease.release",
+    }
+    assert staged.tables["idempotency_keys"][OUTSIDE] == internal | {
+        "mendari.core.agent_store:AgentStore.begin_upload",
+        "mendari.core.agent_store:AgentStore.add_part",
+    }
+    assert "idempotency_keys" in staged.both_ways()
+    # Without the dynamic names only the internal lease writes are visible
+    # outside the chain. Every caller-key reservation should disappear.
+    blind = read_package(PACKAGE, spelled={})
+    assert blind.tables["idempotency_keys"][OUTSIDE] == internal
+    assert f"{_IDEMPOTENCY}.reserve" not in blind.tables["idempotency_keys"][OUTSIDE]
     assert unlisted(inventory, set(BOTH_WAYS) - {"idempotency_keys"}) == ["idempotency_keys"]
 
 

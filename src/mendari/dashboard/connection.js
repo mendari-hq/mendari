@@ -10,7 +10,7 @@
 // deployment names no operator organization nobody can, and the panel says what to set.
 // Everything the server says of an address or a person is escaped.
 
-import { $, actionDialog, api, esc, icon, may, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, api, esc, icon, keyedWrite, may, time, toast, toastError, whileBusy } from "./ui.js";
 
 const agentPath = (agentId) => `/api/connections/${agentId.split("/").map(encodeURIComponent).join("/")}`;
 
@@ -175,7 +175,7 @@ function wireConnection(root, agentId, changed) {
     }
     whileBusy(form.querySelector('button[type="submit"]'), "Saving…", async () => {
       try {
-        await api(agentPath(agentId), { method: "PUT", body: JSON.stringify(body) });
+        await keyedWrite(agentPath(agentId), { method: "PUT", body: JSON.stringify(body) });
         form.token.value = "";
         toast("Connection saved");
         await changed();
@@ -192,7 +192,7 @@ function wireConnection(root, agentId, changed) {
         deployment's own service if it has one, else from its canned examples, where a person decides every case.</p>`,
       action: "Clear",
       danger: true,
-      run: () => api(agentPath(agentId), { method: "DELETE" }),
+      run: () => keyedWrite(agentPath(agentId), { method: "DELETE" }, { empty: true }),
     });
     if (!cleared) return;
     toast("Connection cleared");

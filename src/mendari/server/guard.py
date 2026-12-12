@@ -57,7 +57,14 @@ from mendari.core import clock, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
 from mendari.core.nesting import TOO_DEEP, TextDepth
-from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
+from mendari.errors import (
+    AuthError,
+    NoticeNotAcknowledged,
+    Overloaded,
+    SmartError,
+    StoreBusy,
+    WritesRefused,
+)
 from mendari.server import security_log
 from mendari.server.asgi import Handled
 from mendari.server.auth import (
@@ -440,6 +447,9 @@ def add_guard(
             if names_a_credential(request.query_params):
                 raise credential_in_url_or_form()
             writes_refused = store.writes_refused
+            peer = getattr(app.state, "registry_store", None)
+            if writes_refused is None and peer is not None:
+                writes_refused = peer.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
                 return unavailable_response(request.url.path, writes_refused)
             # Work that calls a model, sent with an API key this process has seen sign in,
@@ -461,7 +471,7 @@ def add_guard(
             # A credential lookup and a limit are database work: in the thread pool, as sync
             # routes are, so a slow database never stalls the event loop.
             return await run_in_threadpool(admit, request)
-        except AuthError as error:
+        except (AuthError, SmartError) as error:
             return error_response(request.url.path, error.status, error)
         except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
             return unavailable_response(request.url.path, error)

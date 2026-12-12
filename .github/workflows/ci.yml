@@ -1307,11 +1307,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0  # tagged predecessor sources for replay and layout checks
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
+      - name: Compare contract evidence against the published wheel and tagged source
+        run: uv run --frozen python scripts/check_contracts.py
       - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto
