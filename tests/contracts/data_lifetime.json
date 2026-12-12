@@ -272,6 +272,11 @@
       "fields": ["notes.sealed"],
       "scope": "A newer review note echoes its input. It remains readable after the scheduled-age source purge until its own cutoff"
     },
+    "action_note": {
+      "status": "retained",
+      "fields": ["notes.sealed"],
+      "scope": "A later action repeats ASCII or escaped Unicode input in its arguments until the note cutoff. The earlier purge removes the encrypted source. Off/full keeps the source in the record"
+    },
     "staging": {
       "status": "covered",
       "fields": ["store_files.data", "hub_archives.data", "store_upload_parts.data"],
@@ -1985,7 +1990,7 @@
         "sealed": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff", "younger_note"],
+          "proofs": ["source", "cutoff", "younger_note", "action_note"],
           "encoding": "Clear JSON or an AES-GCM envelope, nullable",
           "key": "Note seal bound to note and decision ids under encrypt. Off stores plain JSON. Chain keeps a salted commitment",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1996,7 +2001,7 @@
             "review.resolved": "Review note",
             "feedback.recorded": "Rating note",
             "output.held": "Held draft, including after verdict",
-            "action.proposed": "Serialized arguments from an agent or caller"
+            "action.proposed": "The text is a JSON object with a name and an arguments object from an agent or caller. Decode escapes before inspecting nested content"
           },
           "lifetime": "note"
         },
