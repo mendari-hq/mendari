@@ -617,7 +617,7 @@ integrator on the same `core/log/`), the registry's log routes (`/v1/log/head`, 
 of public kinds, `agent.yanked` among them), `hub/registry_keys.json` and
 `mendari.registry-keys/2`, `hub/client.py` (§10.6 in every pull, the archive's digest against
 the published event; the last head; `MENDARI_REGISTRY_MAX_HEAD_AGE_S`, 6 hours by default),
-root `vercel.json` (the registry's hourly head, where the registry runs under `app.py`),
+root `vercel.json` (the registry's half-hourly job, where the registry runs under `app.py`),
 `tests/pins/mendari-registry-4.json`.
 
 **Versions in another form, before the log opens** (spec §10.6). Releases 0.1.0 to 0.4.2 took a
@@ -673,9 +673,11 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
   limit (`tests/test_threat_model.py`).
 - `scripts/bench_log.py` (new): the measurements below, with the machine's load beside each.
   Built and run for phases 2 and 3 on 2026-12-11 ("As measured", at the end).
-- **A streaming §10.4** in `log_format.verify_log`: memory bounded by what a tile's path needs,
-  not the whole tree (phase 3's re-check measured 0.57 GB at a million leaves, about linear; the
-  TypeScript verifier 1.07 GB, reported to its author), with its numbers in the record.
+- **Streaming §10.4** in `log_format.verify_log`, measured 2026-12-12. Three alternating
+  pairs of runs over a million synthetic events in one stream reduced median peak RSS from
+  532 to 59 MB. Median elapsed time went from 7.52 to 8.30 seconds. Space also depends
+  on distinct streams and withdrawals. Both verifiers accepted the 245-head export.
+  ADR-0039 records the conditions, sizes and separate stream-count trial.
 
 ## Phase 6: the hosted store
 

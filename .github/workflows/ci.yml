@@ -1280,7 +1280,7 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2, installed
+    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, installed
     # from PyPI (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as
     # of its upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
     # older mark (every one: ADR-0039 raised the engine's mark to /5): started after the migration, its engine refuses
@@ -1317,5 +1317,5 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
-      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2 against this tree, on SQLite and Postgres
+      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto

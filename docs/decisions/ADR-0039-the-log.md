@@ -1076,8 +1076,28 @@ under 3.
 | `log_tiles` at one event a batch (5,000 turns of one event, from an empty log) | SQLite: 50.0 B a leaf (pages reused). Postgres: 3,886 B a leaf as left, the partial tile's replaced versions (8 KB, out of line) not yet vacuumed 25 s on; 49.1 B after `VACUUM FULL`. A site at one event a batch relies on autovacuum to reuse that space | 2.0 to 2.4 |
 | Answer | a pending receipt 350 B (compact JSON); a full receipt 1,422 B at 22,116 leaves (11 hashes of proof) | |
 | Export growth | 229.1 MB a million events with the organization `default` (7,834 files), in 10.6 s from SQLite and 15.4 s from Postgres | 2.2 to 2.6 |
-| Verifying an export of a million events | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
+| Verifying an export of a million events before streaming | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
 | One receipt checked, pending receipt and answer with it | Python 0.198 ms (p99 0.213); TypeScript in Node 0.408 ms (p99 0.629); TypeScript in Chromium 153 0.2 ms (p99 0.6, the page's clock in steps of 0.1 ms); 200 runs each after 20 | 2.8 |
+
+**Streaming verification, 2026-12-12.** We ran the 0.5.0 and streaming Python
+commands in fresh processes on the same synthetic SQLite exports. These are the
+medians of three alternating pairs after warmup, including startup, on an Apple
+M2 Pro with Python 3.12.12 and one-minute load averages of 2.72 to 3.92. Each
+export had one stream, no withdrawals, a bridge and one signed head.
+
+| Events | 0.5.0 peak RSS | Streaming peak RSS | 0.5.0 elapsed | Streaming elapsed |
+|---:|---:|---:|---:|---:|
+| 10,000 | 61.5 MB | 56.9 MB | 0.30 s | 0.30 s |
+| 300,000 | 206.4 MB | 57.0 MB | 2.46 s | 2.44 s |
+| 1,000,000 | 532.0 MB | 59.0 MB | 7.52 s | 8.30 s |
+
+The verifier keeps a Merkle frontier and the current bundle. It retains state per
+distinct stream and recalled version, and rereads the signed heads and base tiles
+to detect substitution and preserve the order of refusals. In a separate trial
+with 65,537 leaves, increasing the number of streams from 1 to 65,536 raised peak
+allocations from 15 kB to 7.04 MB, excluding caller inputs. Both verifiers accepted
+a million-event export with 245 signed heads. The Python process used 59.2 MB in
+that run. The independent TypeScript implementation still holds the tree.
 
 **At ten million events:**
 

@@ -31,7 +31,7 @@ lists the acceptance checks. A release proves only the work its checks cover.
   application database. Keep live infrastructure evidence distinct from local tests.
 - [ ] E3 and E4 follow-up. Close the tenant latency gap, measure the outstanding
   workload shapes and implement the remaining `pending` replay routes. The build
-  dependency pins and reproducibility check are in PR #476.
+  dependency pins and reproducibility check merged in #476 (`079ed81f`).
 - [ ] E6. Persist replay inputs and release corpora, check versioned contracts,
   drill upgrades and rollback, retain the recovery journal off the database and
   measure actual recovery time and data loss.
