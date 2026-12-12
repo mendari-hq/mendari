@@ -22,6 +22,15 @@ from mendari.log_format import event_hash
 
 _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _HASH = re.compile(r"[0-9a-f]{64}")
+_KEY_ID = re.compile(r"ed25519:[0-9a-f]{16}")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_REFERENCES = {
+    "store_key.added": {"key_id": _KEY_ID},
+    "store_key.revoked": {"key_id": _KEY_ID},
+    "store_version.withdrawn": {"digest": _DIGEST},
+    "store_version.promoted": {"digest": _DIGEST, "promotion": _UUID},
+    "store_version.retired": {"digest": _DIGEST, "promotion": _UUID},
+}
 
 
 def promotion_shown(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -84,6 +93,10 @@ def _event(
         not isinstance(payload, dict)
         or payload.get("org") != key.org
         or payload.get(actor) != key.principal
+        or any(
+            not isinstance(payload.get(name), str) or not pattern.fullmatch(payload[name])
+            for name, pattern in _REFERENCES[kind].items()
+        )
         or event_hash(before, subject, kind, row["payload"], row["created_at"]) != expected
     ):
         return None
@@ -118,6 +131,7 @@ def replay(store: AuditStore, key: KeyRow) -> Replay | None:
     kind = key.result_kind
     if (
         tenancy.current() != key.org
+        or kind not in _REFERENCES
         or len(key.ids) not in ((4, 5) if kind == "store_version.promoted" else (4,))
         or not all(_HASH.fullmatch(part) for part in key.ids[1:])
     ):
