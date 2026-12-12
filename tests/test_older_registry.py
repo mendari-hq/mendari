@@ -3,23 +3,78 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 from pathlib import Path
 
 import pytest
 
-from mendari.errors import MendariError, NotMigrated
+from mendari import log_format as fmt
+from mendari.errors import HubError, MendariError, NotMigrated
+from mendari.hub import yank
+from mendari.hub.client import RegistryClient, pull
+from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore
 from tests.conftest import TRIAGE_DIR
 from tests.support.log_tables import direct
-from tests.support.older import older_command, older_engine
+from tests.support.older import older_command, older_engine, served_registry
 from tests.support.registry import triage_copy
 from tests.support.released import catalog, contents, mark_of
 from tests.test_older_releases import installed
-from tests.test_registry_chain import NAMESPACE
+from tests.test_registry_chain import NAME, NAMESPACE, TRIAGE
 from tests.test_registry_migration import SUBJECT, chain
 
 pytestmark = pytest.mark.older
+
+
+def test_a_live_050_build_remains_pullable_after_opening_rotation_and_restart(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real 0.5.0 registry and client, then a current pull of the same accepted bytes."""
+    wheel = installed("0.5.0")
+    acceptance = base64.b64encode(os.urandom(32)).decode()
+    with older_engine(wheel, tmp_path / "old-registry") as old:
+        assert old.step("registry_open", target=db_target, acceptance=acceptance).ok
+        assert old.step("registry_create", name=NAMESPACE).ok
+        published = old.step("registry_publish", path=str(TRIAGE_DIR))
+        assert published.ok and published.result["ok"], published
+    old_chain = chain(db_target)
+    monkeypatch.setenv(yank.KEY_ENV, acceptance)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "registry.example/upgrade")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(os.urandom(32)).decode())
+    monkeypatch.setattr(RegistryLog, "start", lambda self: None)
+    with RegistryStore(db_target, migrate=True) as current:
+        assert current.migrated == (3, 4)
+        opened = RegistryLog(current)
+        assert opened.integrator().turn().signed
+        with opened.snapshot() as view:
+            before = view.head
+            root = view.trusted.root
+            assert fmt.read_receipt(view.receipt(SUBJECT)).note == view.note
+        next_seed = base64.b64encode(os.urandom(32)).decode()
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", next_seed)
+        assert RegistryLog(current).integrator().turn(introduce=True).introduced
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", next_seed)
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
+    with served_registry(db_target) as registry, RegistryClient(registry.url) as client:
+        log = RegistryLog(registry.operator)
+        writer = log.integrator()
+        assert writer.turn().signed
+        with log.snapshot() as view:
+            head = fmt.verify_head(view.note, root, view.trusted.introductions)
+            assert head.size > before.size and len(view.trusted.introductions) == 1
+        previous = older_command(
+            wheel, tmp_path / "old-client", "pull", SUBJECT, "--registry", registry.url
+        )
+        assert previous.returncode == 0, previous.stderr
+        assert pull(SUBJECT, client).digest == TRIAGE.digest
+        registry.operator.delete(NAMESPACE, NAME, TRIAGE.version, reason="gone", by="operator")
+        assert writer.turn().signed
+        with pytest.raises(HubError, match="deleted"):
+            pull(SUBJECT, client)
+        assert registry.operator.verify(head=old_chain[-1][-1])["ok"]
+        assert chain(db_target)[: len(old_chain)] == old_chain
 
 
 @pytest.mark.parametrize("release", ["0.1.2", "0.3.3", "0.5.0"])

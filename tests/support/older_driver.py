@@ -204,9 +204,11 @@ class Driver:
             issued: dict[str, Any] = client.request_ticket(record)
         return issued
 
-    def registry_open(self, target: str) -> dict[str, Any]:
+    def registry_open(self, target: str, *, acceptance: str | None = None) -> dict[str, Any]:
         from mendari.hub.registry import RegistryStore
 
+        if acceptance is not None:
+            os.environ["MENDARI_REGISTRY_SIGNING_KEY"] = acceptance
         self.registry = RegistryStore(target)
         checked: dict[str, Any] = self.registry.verify()
         return checked
