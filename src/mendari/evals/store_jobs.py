@@ -144,7 +144,7 @@ from mendari.errors import (
     slice_cut,
     slice_unkept,
 )
-from mendari.evals import figures, paired
+from mendari.evals import _job_evidence, figures, paired
 from mendari.evals import ledger as ledgers
 from mendari.evals.harness import (
     REQUEST_PATIENCE_S,
@@ -433,14 +433,6 @@ class JobStore:
                 or row["total"] == 0
             ):
                 raise StoreError("the job's dataset changed since it was created", 409)
-            if row["done"] or row["header"] is not None:
-                # This header belongs to the FIRST slice. A later slice can have a
-                # different size and a limited run can cover only part of the file.
-                header = _improvement.evidence_object(row["header"])
-                first = header["cases"]["n"]
-                if type(first) is not int or not 0 < first <= row["done"]:
-                    raise StoreError("the job's case count changed", 409)
-                _check_header(header, data, target, n=first, cases=first)
         return data, source
 
     # -- writes ------------------------------------------------------------------------------
@@ -1018,7 +1010,11 @@ class JobStore:
             data, source = self._job_dataset(org, row, target)
             if reviewed != (source is not None):
                 raise StoreError("the job's dataset changed before its slice", 409)
-            decision = self.decision_for(target, json.loads(row["config"])["variants"])
+            previous, _ = _checked_progress(row, data, target, list(target.manifest.questions))
+            variants = _job_evidence.variants(row, target)
+            decision = self.decision_for(target, variants)
+            with _dataset_evidence():
+                _job_evidence.check_dispatch(decision, data, variants, previous)
         case_s = decision.deadline_s or 0.0
         started = self.clock()
         results: list[DecisionResult] = []
@@ -1175,22 +1171,20 @@ class JobStore:
         job_id = str(row["id"])
         target = self._agent(org, row)
         data, source = self._job_dataset(org, row, target)
+        joined, latencies = _checked_progress(row, data, target, order)
+        if joined is None or row["done"] != row["total"]:
+            raise StoreError("the job's ledger cases have changed", 409)
         with _dataset_evidence():
-            header, total = json.loads(row["header"]), row["total"]
-            n = len(data.records)
-            joined = _joined(
-                header, json.loads(row["lines"]), n, None if total == n else total, order
-            )
-            _check_cases(row, data, joined)
             found = result_from_ledger(joined)
+            digest = result_sha256(found)
         run = {
             "id": str(uuid.uuid4()),
             "created_at": engine_clock.utc_iso("seconds"),
-            "latency_ms": metrics.percentiles(json.loads(row["latencies"] or "[]")),
+            "latency_ms": metrics.percentiles(latencies),
             "engine": _engine(),
             "job": job_id,
         }
-        report = {**found, "run": run, "result_sha256": result_sha256(found)}
+        report = {**found, "run": run, "result_sha256": digest}
         # The job's row, locked (`NOWAIT`), in the opening; the report, its event and the job
         # done in one write sent with its COMMIT (ADR-0038), and the job answered as that write
         # left it.
@@ -1317,7 +1311,7 @@ class JobStore:
             **_job_target(row),
             "dataset": _reference(row),
             "dataset_sha256": row["dataset_sha256"],
-            "config": json.loads(row["config"]),
+            "config": _job_evidence.config(row),
             "state": row["state"],
             "done": int(row["done"]),
             "total": int(row["total"]),
@@ -1511,36 +1505,21 @@ def _engine() -> str:
     return __version__
 
 
-def _check_header(
-    header: Mapping[str, Any], data: Dataset, target: Agent, *, n: int, cases: int
-) -> None:
-    """The dataset size is the first slice's or the full file's, as appropriate."""
-    dataset = {
-        "name": data.name,
-        "sha256": data.sha256,
-        "n": n,
-        "limit": None if cases == n else cases,
-    }
-    if (
-        _canonical(header["dataset"]) != _canonical(dataset)
-        or header["agent"] != {"id": target.id, "version": target.version, "digest": target.digest}
-        or type(header["cases"]["n"]) is not int
-        or header["cases"]["n"] != cases
-    ):
-        raise StoreError("the job's ledger header has changed", 409)
-
-
-def _check_cases(row: Mapping[str, Any], data: Dataset, ledger: ledgers.Ledger) -> None:
-    """Every kept line belongs to the actual, ordered prefix of the resolved dataset."""
-    if (
-        row["done"] != row["total"]
-        or len(ledger.cases) != row["total"]
-        or any(
-            line["c"] != ledgers.case_hash(data.case_key, data.records[i]["id"])
-            for i, line in enumerate(ledger.cases)
-        )
-    ):
-        raise StoreError("the job's ledger cases have changed", 409)
+def _checked_progress(
+    row: Mapping[str, Any], data: Dataset, target: Agent, order: Sequence[str]
+) -> tuple[ledgers.Ledger | None, list[int]]:
+    """Before any further dispatch or report, validate the saved prefix as a ledger."""
+    with _dataset_evidence():
+        latencies = _job_evidence.latencies(row)
+        lines = _job_evidence.lines(row, order)
+        if not lines:
+            return None, latencies
+        first = _improvement.evidence_object(row["header"])
+        n = len(data.records)
+        joined = _joined(first, lines, n, None if len(lines) == n else len(lines), order)
+        ledgers.Ledger.loads(joined.dumps())
+        _job_evidence.check_ledger(row, data, target, first, joined)
+        return joined, latencies
 
 
 def _saved_report(
@@ -1605,8 +1584,7 @@ def compare_jobs(jobs: JobStore, org: str, draft: str, current: str) -> dict[str
             target = jobs._agent(org, job)
             report, ledger = reports[side]
             data, source = jobs._job_dataset(org, job, target, report=report)
-            _check_header(ledger.header, data, target, n=len(data.records), cases=job["total"])
-            _check_cases(job, data, ledger)
+            _job_evidence.check_report(job, data, target, report, ledger)
             validated[side] = data, source
     data = validated["draft"][0]
     compared = paired.compare(
@@ -1629,6 +1607,6 @@ def compare_jobs(jobs: JobStore, org: str, draft: str, current: str) -> dict[str
         **compared,
         "draft_job": a["id"],
         "current_job": b["id"],
-        "figures_draft": figures.report(reports["draft"][0]),
-        "figures_current": figures.report(reports["current"][0]),
+        "figures_draft": figures.report(result_of(reports["draft"][0])),
+        "figures_current": figures.report(result_of(reports["current"][0])),
     }
