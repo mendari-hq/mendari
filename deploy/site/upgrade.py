@@ -111,7 +111,9 @@ def check_log(db: Any, *, registry: bool) -> None:
     following = public(os.environ, prefix + "NEXT_KEY")
     if not origin or ((named or current) and named != origin):
         raise Refused(f"{prefix}ORIGIN does not match the stored log")
-    head = db.one(f"SELECT note FROM {log}_heads ORDER BY size DESC, time DESC LIMIT 1")
+    head = db.one(
+        f"SELECT size, time, root, note FROM {log}_heads ORDER BY size DESC, time DESC LIMIT 1"
+    )
     root = meta.get("log.root")
     if (root is None) != (head is None):
         raise Refused(f"incomplete {log} signing history")
@@ -139,7 +141,9 @@ def check_log(db: Any, *, registry: bool) -> None:
         if registry
         else Trusted.read(origin, root, rows)
     )
-    trusted.head(head["note"])
+    signed = trusted.head(head["note"])
+    if (signed.size, signed.time, signed.root) != (head["size"], head["time"], head["root"]):
+        raise Refused(f"inconsistent {log} signing history")
     if not current or not all(k.public in (current, following) for k in trusted.entry.keys):
         raise Refused(f"{prefix}KEY does not match the signed log")
 
@@ -246,6 +250,15 @@ def probe(name: str = "") -> None:
                 check_baseline(db, schema)
             if live:
                 check_identities(db, engine, registry)
+            elif registry >= 4:
+                # The engine reopens under a fresh name. The registry keeps
+                # its origin across a restore, even before the first signature.
+                check_log(db, registry=True)
+            if __version__ == "0.5.0" and engine < 5:
+                # This release runs its chain precondition only during migration.
+                from mendari.core.audit._schema import _refuse_unleafable
+
+                _refuse_unleafable(db)
 
     # 0.2.0 and earlier predate the named migration. Their own check_baseline
     # above validates both stores and they only know the first marks.

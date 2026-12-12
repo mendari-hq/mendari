@@ -292,6 +292,8 @@ def marks_of(db: Any) -> str:
         engine and site.registry_history(db, registry) == "unsigned",
         "cannot prove the registry has never signed; keep the databases and repair forward",
     )
+    if registry >= 4:
+        site.check_log(db, registry=True)
     return f"{engine}.{registry}"
 
 
@@ -486,6 +488,10 @@ def main(action: str, *args: str) -> None:
     elif action == "load":
         plan, _ = load()
         plan.check_files(dump=True)
+        # The wrapper may just have replaced the rollback image setting.
+        # Both the file and its directory must survive the database swap.
+        site.sync(site.SITE / ".env")
+        site.sync(site.SITE)
         site.sync(site.BACKUPS)
         print(plan.line)
     else:

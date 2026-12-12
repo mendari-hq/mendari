@@ -144,7 +144,9 @@ class Report:
         )
 
 
-def _identity(db: Session, baseline: Baseline, actual: layout.Manifest) -> str:
+def _identity(
+    db: Session, baseline: Baseline, actual: layout.Manifest, *, require_signers: bool
+) -> str:
     """Bind configured public values and stable stored log evidence to the plan."""
     from mendari.hub import yank
 
@@ -168,7 +170,7 @@ def _identity(db: Session, baseline: Baseline, actual: layout.Manifest) -> str:
             stored[row["slot"]] = row["value"]
         if not stored.get("log.origin") or (name is not None and name != stored["log.origin"]):
             raise MendariError("inconsistent log identity")
-        _check_log(db, engine, stored, config, acceptance)
+        _check_log(db, engine, stored, config, acceptance, require_signers=require_signers)
     return _digest(
         baseline.name,
         [name, public, None if acceptance is None else acceptance.hex(), stored],
@@ -181,6 +183,8 @@ def _check_log(
     stored: dict[str, str],
     config: settings.LogSettings,
     acceptance: bytes | None,
+    *,
+    require_signers: bool,
 ) -> None:
     from mendari import log_format as fmt
     from mendari.core.log import ENGINE as ENGINE_LOG
@@ -191,10 +195,16 @@ def _check_log(
     log = ENGINE_LOG if engine else REGISTRY_LOG
     origin = stored["log.origin"]
     root = stored.get("log.root")
+    if require_signers and config.key is None and (root is not None or "log.expected" in stored):
+        raise MendariError("missing log signer")
     if not engine:
         pair = identity.bound(stored)
         accepted = identity.acceptance_key(stored) if pair is None else pair[1]
-        if accepted is not None and acceptance is not None and acceptance != accepted:
+        if (
+            accepted is not None
+            and (require_signers or acceptance is not None)
+            and acceptance != accepted
+        ):
             raise MendariError("changed acceptance identity")
         if (
             pair is not None
@@ -203,7 +213,9 @@ def _check_log(
             and verifier_key(origin, config.key) != pair[0]
         ):
             raise MendariError("changed initial signing identity")
-    newest = db.one(f"SELECT note FROM {log.heads} ORDER BY size DESC, time DESC LIMIT 1")
+    newest = db.one(
+        f"SELECT size, time, root, note FROM {log.heads} ORDER BY size DESC, time DESC LIMIT 1"
+    )
     if (newest is None) != (root is None):
         raise MendariError("incomplete log identity")
     if root is not None and newest is not None:
@@ -215,7 +227,9 @@ def _check_log(
         if len(rows) > fmt.MAX_INTRODUCTIONS:
             raise MendariError("too many introductions")
         trusted = Trusted.read(origin, root, rows, kind=log.kind)
-        trusted.head(newest["note"])
+        head = trusted.head(newest["note"])
+        if (head.size, head.time, head.root) != (newest["size"], newest["time"], newest["root"]):
+            raise MendariError("inconsistent signed head")
         if config.key is not None:
             trusted.signers([key for key in (config.key, config.next_key) if key is not None])
         stored["active"] = _digest("active", [fmt.key_text(k) for k in trusted.entry.keys])
@@ -229,7 +243,7 @@ def _check_log(
 
 
 def _check_store(
-    db: Session, baseline: Baseline, read: SchemaRead, problems: list[str]
+    db: Session, baseline: Baseline, read: SchemaRead, problems: list[str], *, require_signers: bool
 ) -> StoreCheck:
     target = _catalog(layout.manifests()[db.kind, baseline.mark, 0])
     name = baseline.name
@@ -256,7 +270,7 @@ def _check_store(
         return StoreCheck(name, None, target, "absent")
     observed = _catalog(actual)
     try:
-        identity = _identity(db, baseline, actual)
+        identity = _identity(db, baseline, actual, require_signers=require_signers)
     except (MendariError, ValueError):
         problems.append(f"identity:{name}")
         return StoreCheck(name, observed, target, "blocked")
@@ -280,7 +294,10 @@ def inspect_database(
             _, serving_role = _coordinates(serving, target)
             if _read_schema(serving, baselines) != read:
                 raise DifferentTarget("the direct and serving catalogs must have the same layout")
-        checks = tuple(_check_store(db, s, read, problems) for s in baselines)
+        checks = tuple(
+            _check_store(db, s, read, problems, require_signers=expected is not None)
+            for s in baselines
+        )
         if all(s.action == "absent" for s in checks):
             problems.append("no_store")
         if expected is not None:

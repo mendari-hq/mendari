@@ -20,9 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore
+from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore, check_engine_opening
 from mendari.core.db import Baseline, Session, found_layouts, schema_snapshot
-from mendari.core.log import identity
 from mendari.errors import MendariError
 
 
@@ -114,13 +113,15 @@ def checked_targets(target: str, migrate_url: str | None) -> Iterator[tuple[Sess
 
 
 def check_opening(db: Session, baseline: Baseline, version: int) -> None:
-    """The identity check used both by the plan and the migration preflight."""
+    """Validate the opening before either store commits. The writer checks again under lock."""
     if baseline == ENGINE_SCHEMA and version < LOG_OPENED_AT:
-        identity.engine_opening(db)
+        check_engine_opening(db)
     if baseline.name == "mendari-registry" and version < 4:
+        from mendari.hub.publications import at_opening
         from mendari.hub.registry import registry_opening
 
         registry_opening(db)
+        at_opening(db)
 
 
 def check_mounted_start(target: str, *, migrate_url: str | None) -> None:

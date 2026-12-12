@@ -62,8 +62,13 @@ mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both
 ```
 
 Use `engine` or `registry` instead of `both` for a single-store deployment.
-Without an expected set the report is an inventory. It cannot show that
-every required store exists. The check writes no rows or schema objects.
+Without an expected set the report is an inventory and always returns
+`ready: false`. Use an explicit set with the deployment's signing configuration
+to check availability of the enrolled keys. Both modes compare each latest
+signed head with its stored size, timestamp and root. Before an opening they
+also check whether the existing events can enter the log and whether the
+registry can establish its initial public statements. The check writes no
+rows or schema objects.
 On Postgres, add `--check-direct` to compare the serving target with
 `DATABASE_URL_UNPOOLED`. The direct transaction must observe a randomly
 chosen transaction lock in the same database and the same schema as the

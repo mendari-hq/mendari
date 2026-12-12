@@ -130,7 +130,7 @@ class Readiness:
             raise RuntimeError("the registry must be attached once before the first probe")
         self._registry, self._registry_refused = ping, refused
 
-    def answer(self) -> Answer:
+    def _known_refusal(self) -> Answer | None:
         refusal, peer = self._refused(), self._registry_refused()
         if refusal is not None or peer is not None:
             # Known refusals survive for this process's lifetime and supersede
@@ -139,6 +139,11 @@ class Readiness:
                 refusal.code if refusal is not None else "unchecked",
                 peer.code if peer is not None else "unchecked",
             )
+        return None
+
+    def answer(self) -> Answer:
+        if refusal := self._known_refusal():
+            return refusal
         last = self._last
         if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
             return last[1]
@@ -150,8 +155,10 @@ class Readiness:
         try:
             last = self._last
             if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
-                return last[1]  # checked while this caller waited
-            answer = self._answer(*self._database())
+                return self._known_refusal() or last[1]  # checked while this caller waited
+            checks = self._database()
+            # A peer probe may have overlapped discovery of a writer fence.
+            answer = self._known_refusal() or self._answer(*checks)
             self._last = (clock.monotonic(), answer)
             return answer
         finally:
@@ -163,6 +170,7 @@ class Readiness:
             return self._failed("TimeoutError"), "unchecked"
         failure: list[BaseException] = []
         engine_ready = threading.Event()
+        peer_started = threading.Event()
 
         def read() -> None:
             try:
@@ -173,6 +181,7 @@ class Readiness:
                     left = end - clock.monotonic()
                     if left <= 0:
                         raise TimeoutError
+                    peer_started.set()
                     self._registry(left)
             except BaseException as error:  # a lost worker cannot affirm readiness
                 failure.append(error)
@@ -196,7 +205,7 @@ class Readiness:
             self._failing = False
             return "ok", "ok"
         if self._registry is not None and engine_ready.is_set():
-            return "ok", problem
+            return "ok", problem if peer_started.is_set() else "unchecked"
         return problem, "unchecked"
 
     def _failed(self, kind: str) -> str:
