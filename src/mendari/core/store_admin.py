@@ -76,21 +76,17 @@ def commit(
 
 
 def _event(
-    db: Session, key: KeyRow, kind: str, before: str, expected: str
-) -> tuple[str, dict[str, Any]] | None:
-    """Read an event by the unique predecessor index in the result's own snapshot."""
-    row = db.one(
-        "SELECT decision_id, payload, created_at FROM audit_events "
-        "WHERE prev_hash = ? AND hash = ? AND event = ?",
-        (before, expected, kind),
-    )
-    if not row:
-        return None
+    row: Mapping[str, Any], key: KeyRow, kind: str, before: str, expected: str
+) -> dict[str, Any] | None:
+    """Verify one link, including its indexed predecessor, actor and result identifiers."""
     subject = row["decision_id"]
     payload = _parsed(row["payload"])
     actor = "approver" if kind == "store_version.promoted" else "by"
     if (
-        not isinstance(payload, dict)
+        row["event"] != kind
+        or row["prev_hash"] != before
+        or row["hash"] != expected
+        or not isinstance(payload, dict)
         or payload.get("org") != key.org
         or payload.get(actor) != key.principal
         or any(
@@ -100,11 +96,11 @@ def _event(
         or event_hash(before, subject, kind, row["payload"], row["created_at"]) != expected
     ):
         return None
-    return subject, payload
+    return payload
 
 
 def _promotion(
-    db: Session, key: KeyRow, version_id: str, payload: Mapping[str, Any], prior: str | None
+    db: Session, key: KeyRow, version_id: str, payload: Mapping[str, Any]
 ) -> dict[str, Any] | None:
     # The promotion and the version it names must both belong to this organization.
     row = db.one(
@@ -117,10 +113,6 @@ def _promotion(
     if not row:
         return None
     if key.result_kind == "store_version.promoted":
-        if prior:
-            previous = _event(db, key, "store_version.retired", prior, key.ids[1])
-            if previous is None or previous[1].get("replaced_by") != row["id"]:
-                return None
         # A later retirement never changes the creation answer.
         row.update(retired_at=None, retired_by=None)
     return promotion_shown(row)
@@ -142,10 +134,22 @@ def replay(store: AuditStore, key: KeyRow) -> Replay | None:
     if prefix != kind.partition(".")[0] or not _UUID.fullmatch(ident):
         return None
     with store._db.snapshot() as db:
-        event = _event(db, key, kind, before, expected)
-        if event is None or event[0] != subject:
+        # One or two unique predecessor lookups. Read the replacement and
+        # the version it retired together, in their actual chain order.
+        events = db.all(
+            "SELECT decision_id, event, payload, created_at, prev_hash, hash FROM audit_events "
+            "WHERE prev_hash IN (?, ?) ORDER BY seq",
+            (before, prior),
+        )
+        if len(events) != 1 + len(group) or events[-1]["decision_id"] != subject:
             return None
-        payload = event[1]
+        payload = _event(events[-1], key, kind, before, expected)
+        if payload is None:
+            return None
+        if prior is not None:
+            previous = _event(events[0], key, "store_version.retired", prior, before)
+            if previous is None or previous.get("replaced_by") != payload["promotion"]:
+                return None
         if prefix == "store_key":
             row = db.one(
                 "SELECT key_id, added_by, added_at, revoked_at FROM store_keys "
@@ -169,7 +173,7 @@ def replay(store: AuditStore, key: KeyRow) -> Replay | None:
             answer = row
         else:
             try:
-                promotion = _promotion(db, key, ident, payload, prior)
+                promotion = _promotion(db, key, ident, payload)
             except (ValueError, RecursionError, TypeError):
                 return None
             if promotion is None:
