@@ -157,3 +157,116 @@ def test_a_new_hash_key_forgets_the_keys(db_target: str, monkeypatch: pytest.Mon
         again = keyed(client, "matrix-rotated")
     assert again.status_code == 200 and "Idempotent-Replayed" not in again.headers
     assert again.json()["id"] != first["id"]
+
+
+@pytest.mark.parametrize("held_line", list(MODES), indirect=True)
+def test_a_review_key_keeps_verdicts_after_a_later_outcome_and_note_erasure(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, store, mode = held_line
+    result = keyed(client, "for-review").json()
+    decision = result["id"]
+    path = f"/api/review/{decision}"
+    key = {"Idempotency-Key": "reviewed-once"}
+    note = None if mode == "hash" else "synthetic review note"
+    body = {
+        "final_label": "refill",
+        "reviewer": "reviewer",
+        "note": note,
+        "texts": {"acknowledgement": "withhold"},
+        "deny_actions": [a["id"] for a in result["actions"] if a["disposition"] == "held"],
+    }
+    once = client.post(path, json=body, headers=key)
+    assert once.status_code == 200, once.text
+    assert (
+        client.post(
+            f"/api/audit/{decision}/outcome", json={"final_label": "appointment", "source": "ehr"}
+        ).status_code
+        == 200
+    )
+
+    def retry() -> dict[str, Any]:
+        again = client.post(path, json=body, headers=key)
+        assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+        answer: dict[str, Any] = again.json()
+        for field in (
+            "reviewer",
+            "resolved_at",
+            "id",
+            "final_label",
+            "human_override",
+            "outputs",
+            "actions",
+        ):
+            assert answer[field] == once.json()[field]
+        return answer
+
+    replay = retry()
+    assert replay["note"] == (note if mode == "off" else None)
+    assert replay["replay"]["unavailable"] == ({"note": "sealed"} if mode == "encrypt" else {})
+    if note:
+        store.erase_input(decision, erased_by="synthetic", reason="request")
+        after = retry()
+        assert after["note"] is None and after["replay"]["unavailable"] == {"note": "erased"}
+    assert client.post(path, json={**body, "final_label": "other"}, headers=key).status_code == 422
+    with store._db.snapshot() as db:
+        assert db.one("SELECT COUNT(*) AS n FROM audit_events WHERE event = 'review.resolved'") == {
+            "n": 1
+        }
+        assert "synthetic review note" not in str(db.all("SELECT * FROM idempotency_keys"))
+    assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("held_line", list(MODES), indirect=True)
+def test_a_feedback_key_replays_the_original_rating_and_cannot_supersede_a_correction(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, store, mode = held_line
+    result = keyed(client, "for-feedback").json()
+    decision = result["id"]
+    path = f"/api/audit/{decision}/feedback"
+    headers = {"Idempotency-Key": "first-feedback"}
+    note = None if mode == "hash" else "synthetic feedback note"
+    one = {
+        "rating": "down",
+        "reporter": "reviewer",
+        "note": note,
+        "expected": {"question": "request", "label": "appointment"},
+    }
+    once = client.post(path, json=one, headers=headers)
+    assert once.status_code == 200, once.text
+    latest = client.post(
+        path,
+        json={"rating": "up", "reporter": "reviewer"},
+        headers={"Idempotency-Key": "correction-feedback"},
+    )
+    assert latest.status_code == 200 and latest.json()["replaces"] == once.json()["id"]
+    replay = client.post(path, json=one, headers=headers)
+    assert replay.status_code == 200 and replay.headers["Idempotent-Replayed"] == "true"
+    for field in (
+        "id",
+        "decision_id",
+        "feedback_id",
+        "created_at",
+        "reporter",
+        "rating",
+        "expected",
+        "replaces",
+    ):
+        assert replay.json()[field] == once.json()[field]
+    assert replay.json()["note"] == (note if mode == "off" else None)
+    assert replay.json()["replay"]["unavailable"] == (
+        {"note": "sealed"} if mode == "encrypt" else {}
+    )
+    if note:
+        store.erase_input(decision, erased_by="synthetic", reason="request")
+        again = client.post(path, json=one, headers=headers)
+        assert again.json()["replay"]["unavailable"] == {"note": "erased"}
+        assert note not in again.text
+    with store._db.snapshot() as db:
+        assert db.one("SELECT id FROM feedback WHERE superseded_by IS NULL") == {
+            "id": latest.json()["id"]
+        }
+        assert db.one("SELECT COUNT(*) AS n FROM feedback") == {"n": 2}
+        assert "synthetic feedback note" not in str(db.all("SELECT * FROM idempotency_keys"))
+    assert store.verify()["ok"]
