@@ -124,6 +124,46 @@ def test_a_loaded_agent_keeps_its_own_withdrawal_without_its_directory(
 
 
 @pytest.mark.usefixtures("manual_turns", "release_agents")
+def test_a_latest_pull_with_no_available_version_still_learns_the_signed_list(
+    registry: Registry, store: AuditStore, tmp_path: Path
+) -> None:
+    """An empty latest listing is neither a withdrawal proof nor a reason to skip it."""
+    first = load_agent(outside_agent(tmp_path / "latest", agent_id=TRIAGE.id))
+    assert registry.publish(first).status_code == 201
+    signer = RegistryLog(registry.operator).integrator()
+    assert signer.turn().signed
+    agents = AgentStore(store, scratch=tmp_path / "stored")
+    seen: list[str] = []
+    with _client(registry, seen=seen) as client:
+        machine = approved(pull(first.id, client))
+        with pinned_in(OrgPins(store, "north", "author")):
+            agents.admit_pulled("north", fetch(first.id, client), by="author")
+        north = approved(agents.load("north", first.digest))
+        assert machine.vouched() and north.vouched()
+        namespace, name = first.id.split("/")
+        registry.operator.recall_as_registry(
+            namespace, name, first.version, reason="synthetic recall", severity="high", by="op"
+        )
+        assert signer.turn().signed
+        seen.clear()
+        with pytest.raises(HubError, match="every version") as missing:
+            pull(first.id, client)
+        assert missing.value.status == 404 and north.vouched()
+        held(machine)
+        with (
+            pinned_in(OrgPins(store, "north", "author")),
+            pytest.raises(HubError, match="every version"),
+        ):
+            fetch(first.id, client)
+        held(north)
+        assert sum("/v1/log/recalls" in path for path in seen) == 2
+        assert not any("archive" in path or "receipts" in path for path in seen)
+        with pytest.raises(pull_log.Withdrawn) as refused:
+            fetch(first.ref, client)
+        assert refused.value.status == 409
+
+
+@pytest.mark.usefixtures("manual_turns", "release_agents")
 def test_a_successful_latest_pull_holds_an_older_cached_version(
     registry: Registry, tmp_path: Path
 ) -> None:
