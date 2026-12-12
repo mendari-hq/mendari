@@ -65,7 +65,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -84,7 +83,7 @@ from mendari.core import clock, failpoints
 from mendari.core.agent import Agent, load_agent
 from mendari.core.https_only import is_https_or_local
 from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
-from mendari.core.spec import is_agent_id, is_version
+from mendari.core.spec import MAX_VERSION_CHARS, is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import acceptance, archive, pull_log
 from mendari.retrying import READ_WITHIN, Retrying, read_within
@@ -218,7 +217,10 @@ def _cache_lock(target: Path) -> Iterator[None]:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         path = target.with_name(f".{target.name}.lock")
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        if path.is_symlink():
+            raise HubError("the registry cache entry cannot be locked through a link")
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags, 0o600)
         with _locked(descriptor, "registry cache entry"):
             yield
     except OSError:
@@ -838,9 +840,30 @@ def fetch(
 
 
 _RECORDED = ("key_id", "archive_sha256", "digest")
-# Section 10.6, including the registry's additional '+' suffix form.
-_REGISTRY_VERSION = re.compile(r"(?=.{1,64}\Z)[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
 _PULL_TRIES = 5
+
+
+def _registry_version(value: str) -> bool:
+    """Three ASCII numbers and an optional '-' or '+' suffix (log spec §10.6).
+    Bound the entire token before splitting it. A suffix may contain dashes but
+    never a second plus, so check the plus form first."""
+    if not 5 <= len(value) <= MAX_VERSION_CHARS or not value.isascii():
+        return False
+    numbers, marker, suffix = value.partition("+")
+    if not marker:
+        numbers, marker, suffix = value.partition("-")
+    if marker and (not suffix or not all(c.isalnum() or c in ".-" for c in suffix)):
+        return False
+    fields = numbers.split(".")
+    return len(fields) == 3 and all(n.isdigit() for n in fields)
+
+
+def _registry_agent(agent_id: str) -> bool:
+    return (
+        len(agent_id) <= 127
+        and is_agent_id(agent_id)
+        and all(len(part) <= 63 for part in agent_id.split("/"))
+    )
 
 
 def _download(
@@ -853,14 +876,10 @@ def _download(
 ) -> Agent | Fetched:
     """Check all caller inputs before a sticky fork, and a sticky fork before any request.
     A concurrent change calls for a new head *and* a fresh proof against the new pins."""
-    if not isinstance(ref, str):
+    if not isinstance(ref, str) or len(ref) > 127 + 1 + MAX_VERSION_CHARS:
         raise HubError("a registry reference is namespace/name[@version]")
     agent_id, at, wanted = ref.partition("@")
-    if (
-        not is_agent_id(agent_id)
-        or any(len(part) > 63 for part in agent_id.split("/"))
-        or (at and not _REGISTRY_VERSION.fullmatch(wanted))
-    ):
+    if not _registry_agent(agent_id) or (at and not _registry_version(wanted)):
         raise HubError(f"{ref!r} is not namespace/name[@version]")
     max_age = pull_log.max_age_ms()
     mode = countersignature_mode()
@@ -903,7 +922,7 @@ def _attempt(
     version = meta.get("version") if isinstance(meta, dict) else None
     if (
         not isinstance(version, str)
-        or not _REGISTRY_VERSION.fullmatch(version)
+        or not _registry_version(version)
         or (wanted and version != wanted)
     ):
         raise HubError(f"the registry answered a version that is not one of {agent_id}")
@@ -1102,10 +1121,21 @@ def _withdraw_cached(
 def _cached_at(cache: Path, agent_id: str, version: str) -> Path:
     """Where `cache` keeps this version of an agent, `<namespace>/<name>/<version>`: refused
     unless it stays inside the agent's own folder there, whatever the registry answered."""
+    if not _registry_agent(agent_id) or not _registry_version(version):
+        raise HubError("invalid registry cache coordinates")
     namespace, name = agent_id.split("/")
-    root = cache.resolve() / namespace / name
-    target = root / version
-    if target.is_symlink() or not target.resolve().is_relative_to(root):
+    root = cache.resolve()
+    # All three names are individual components. Preserve the exact hierarchy
+    # even when a link would stay inside the cache but point to another build.
+    publisher = root / os.path.basename(namespace)
+    agent = publisher / os.path.basename(name)
+    target = agent / os.path.basename(version)
+    if (
+        publisher.is_symlink()
+        or agent.is_symlink()
+        or target.is_symlink()
+        or target.resolve() != target
+    ):
         raise HubError(f"the registry answered a version that is not one of {agent_id}")
     return target
 
