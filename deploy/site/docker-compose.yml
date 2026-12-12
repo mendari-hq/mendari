@@ -97,10 +97,10 @@ services:
 
   migrate:
     # Brings the database up to date, and stops: the named step that migrates (ADR-0028), which
-    # the engine never takes at its start. The engine starts only once this has finished well:
-    # a migration that refuses leaves the database as it was, says why here, and nothing serves
-    # from it. `./mendari-site upgrade` asks it first what a new image would migrate (`--check`),
-    # and stops the engine, the jobs and the front before it runs this with one that migrates.
+    # the engine never takes at its start. The stores commit separately. An interrupted run
+    # can leave either step complete. Keep the writers stopped and follow the upgrade guide.
+    # `./mendari-site upgrade` checks both stores and, before a migration, stops the engine,
+    # jobs and front and records the backup. The engine waits for a successful migration.
     <<: *engine
     command: ["python", "-m", "mendari.install", "migrate"]
     depends_on:

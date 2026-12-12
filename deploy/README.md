@@ -51,7 +51,9 @@ rolling one. On `site/`, `./mendari-site upgrade` does all of it. Elsewhere, in 
 | [`kubernetes/`](kubernetes) | `kubectl scale deployment/mendari --replicas=0`, then `kubectl patch cronjob mendari-daily -p '{"spec":{"suspend":true}}'` | `pg_dump --format=custom --file mendari-before-upgrade.dump "$DATABASE_URL"` | the Job in [`kubernetes/migrate.yaml`](kubernetes/migrate.yaml), with the new image: `kubectl apply -f migrate.yaml`, then `kubectl wait --for=condition=complete job/mendari-migrate` | both `image:` fields of `mendari.yaml` set to the new release: `kubectl apply -f mendari.yaml`, and the CronJob resumed |
 | [`onprem/`](onprem) | `docker compose stop engine jobs` | `docker compose exec -T postgres pg_dump -U mendari --format=custom mendari > mendari-before-upgrade.dump` | `MENDARI_IMAGE` set to the new release in `.env`: `docker compose --env-file .env run --rm migrate` | `docker compose --env-file .env up -d` |
 
-Each template's header gives the same steps in full. A migration that fails leaves each store as
-it was: start the older release again. A release that does not migrate (its notes say so, and
+Each template's header gives the same steps in full. **A failed migration may have committed
+one or both stores.** Keep writers stopped until you have checked both marks. On `site/`,
+follow the [interrupted upgrade procedure](../docs/guides/install-at-your-site.md#upgrades).
+A release that does not migrate (its notes say so, and
 `mendari migrate --check` with it says each store is up to date) is started in place of the
 older one, as any other change of image.

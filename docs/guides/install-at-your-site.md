@@ -282,43 +282,60 @@ every secret in it), copy a backup into `backups/`, and restore it.
 
 ## Upgrades
 
+Update the whole `deploy/site` folder together. Keep the previous image available on
+the machine. If using a release image, give both commands the same
+`--image <image>@sha256:<digest>`.
+
 ```bash
-git pull                  # the new version of this folder and of Mendari
-./mendari-site upgrade    # or: ./mendari-site upgrade --image <image>@sha256:<digest>
+git pull
+./mendari-site upgrade --check
+./mendari-site upgrade
 ```
 
-One command. Each step stops the upgrade if it fails, and says what is left as it was.
+The first command after `git pull` checks the database and audit trail only. It can
+build or pull the image and start the database server to read it. It makes no
+settings, backup or data changes. A site installed with `--no-start` and no database
+yet has nothing to check or back up.
 
-1. The new version is asked, **read-only**, whether the database needs migrating: whether it
-   changes what Mendari keeps in its database, which raises the database's mark (a release's
-   notes say so too). That decides step 4.
-2. The audit trail is verified with the new version and checked for forks, **read-only**,
-   before anything changes (the checks the [incident runbook](../operations/incident-runbook.md)
-   asks for before a deployment).
-3. The settings are read by the new version.
-4. When the database needs migrating:
-    - The front, the jobs and the engine stop; the database stays up. Nothing serves from here
-      until the new version is up: once the database is migrated, it refuses what the version
-      before writes, and that version could not open it again.
-    - A backup is made, with nothing writing to the database: it is the database as it was
-      before the upgrade, to the last decision.
-    - The new version brings the database up to date (`migrate`). If it cannot, the database is
-      as it was, and the version before starts again. Once it has, the backup is noted for going
-      back (`backups/.upgrade`).
+1. The installed and proposed images check the **engine and registry** on the same
+   database. For example, 0.5.0 and 0.5.1 share engine mark `/5`, but an existing
+   registry must move from `/3` to `/4`. An engine-only site has no registry to migrate.
+   The new image verifies the audit trail, and the jobs check for forks.
+2. The upgrade adds any settings the new version needs and checks the result.
+   If neither store needs migration, the current version continues serving while the
+   backup runs. The new version then takes its place.
+3. If either mark must advance, the front, jobs and engine stop before the backup.
+   The script writes `backups/.upgrade`, which identifies that dump, its checksum,
+   the database, the images and the marks. Only then does it migrate the stores.
+4. The script checks the result against the database itself, records the image in
+   `.env`, starts the services and waits for them to become healthy.
 
-    When it does not, a backup is made, and the version running serves until step 6.
+**Keep the backup and its record.** The jobs retain this dump until the next upgrade
+that migrates a store. Copy it and `backups/.upgrade` off the machine. Keep your
+separate copy of `.env` up to date.
 
-5. The new version is recorded in `.env`; the one before is kept.
-6. The services start on the new version (in place of the one running, when nothing was
-   migrated), and the script waits until they are healthy.
+### If the upgrade stops
 
-If the new version does not come up, put right what stopped it (`./mendari-site logs engine`
-says what) and run `./mendari-site start`, or `./mendari-site upgrade` again: it finds the new
-version recorded and starts it. Nothing is lost that way.
+A lost reply can mean the database committed before the connection failed. If
+`./mendari-site status` reports an unfinished upgrade, **keep writers stopped**.
+Wait for the original upgrade process and its migration container to exit. Check
+the cause of the interruption, then run these commands in order.
 
-**Keep the upgrade's backup.** When the upgrade migrated the database, it ends by naming the
-backup it made before the migration. The nightly jobs never delete that one, until the next
-upgrade that migrates; copy it off the machine with the others.
+```bash
+./mendari-site upgrade --resume --check
+./mendari-site upgrade --resume
+```
+
+Resume uses the recorded images and the first backup. It checks both stores, finishes
+any remaining migration and completes the image switch. If either record
+(`backups/.upgrade` or `backups/.upgrade-pending`), the dump or an image is missing
+or differs, recover the original files and images before retrying. Do not delete
+the pending record, edit the marks or substitute a rebuild or another backup. If you
+cannot establish which database or files belong to the upgrade, keep the services
+stopped and follow the [incident runbook](../operations/incident-runbook.md#backup-and-restore).
+
+When the switch has finished and only the new service failed to start, check
+`./mendari-site logs engine`, fix the problem and run `./mendari-site start`.
 
 ### Going back
 
@@ -326,25 +343,29 @@ upgrade that migrates; copy it off the machine with the others.
 ./mendari-site rollback
 ```
 
-It first asks the version before, with a read-only command, whether it can open the database as
-it is now, and changes nothing until it knows. When the upgrade did not migrate the database, it
-can, and the rollback records it and starts it. When the upgrade migrated it, it cannot: an
-older version refuses a database whose mark is newer rather than write to it under rules it does
-not know. Going back across such an upgrade is a restore of the backup the upgrade made, which
-drops what was decided since; the rollback says so, names the file (or says it is no longer in
-`backups/`, and that the copy you keep is to be put back there), and does it when asked:
+Both stores must be compatible. If they are, the previous version starts on the
+same database and keeps subsequent work. If returning would advance a mark, the
+command follows the upgrade procedure. If either mark is newer than the previous
+image can read, the command stops before changing the settings or database.
+
+**Going back across a migration loses work since the backup.** Only the dump named
+by the upgrade, with its original checksum, can be used. Keep the exact two images.
+A missing record or an older record containing only a filename and image names
+cannot establish this match. Preserve the current database and consult the
+[incident runbook](../operations/incident-runbook.md#backup-and-restore) in that case.
 
 ```bash
 ./mendari-site rollback --restore backups/<the backup the upgrade made>
 ```
 
-It asks before it changes anything, then restores that backup with the version before, as
-`./mendari-site restore` does: verified, put in place with the database as it was kept beside
-it, all automation held, everyone signed out, a checkpoint, then started. If it stops before the
-backup is in place, nothing of the database was replaced, and the newer version is recorded and
-started again. If it stops after, nothing more is started: it says which database is in use,
-whether automation is held on it, and the commands that finish it (`./mendari-site hold`, then
-`./mendari-site start`).
+The command asks for confirmation and restores the dump into a separate database.
+The previous image checks both stores and verifies the audit trail there before the
+image setting or the live database changes. The prior database stays alongside the
+restored one. Automation is held, everyone is signed out and a checkpoint is made
+before serving. If the restore stops before the swap, the script restarts the
+current version only after confirming the original database and both marks. If
+the swap is uncertain, keep everything stopped and check which database is in use.
+If the restored copy is in place, follow the printed steps to finish the restore.
 
 What was done after the backup is to be done again (the
 [incident runbook](../operations/incident-runbook.md#backup-and-restore) lists it). It is in the

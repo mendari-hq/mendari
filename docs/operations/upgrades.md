@@ -149,20 +149,31 @@ To have a server migrate when it starts, as a deployment with one database per e
 may, set `MENDARI_MIGRATE=on`; a start whose migration gave up waiting (above) fails, and the
 next start tries again.
 
-**The one-machine install** does it in one command: `./mendari-site upgrade` first asks the new
-image, read-only, whether the database needs migrating (`python -m mendari.install migrate
---check`), verifies the audit trail with it (read-only) and reads the settings with it. When a
-store is due it stops the front, the jobs and the engine, backs up with nothing writing,
-migrates with the new image (`python -m mendari.install migrate`), notes that backup for going
-back (`backups/.upgrade`, which the daily jobs never delete), records the new version and
-starts it. Each store migrates in its own transaction, the engine's first, then the
-registry's where the database holds one: if the engine's fails, the database is as it was and
-the version before starts again; if the registry's fails after the engine's committed, the
-version before can no longer open the engine's store, so nothing is started, and running the
-upgrade again finishes it (the engine's store is done), or going back is a restore of the
-backup it noted. When none is due it backs up and starts the new version in place of the one running,
-which serves until then
-([Install at your site](../guides/install-at-your-site.md#upgrades)).
+**The one-machine install** runs the checks with `./mendari-site upgrade --check`
+and performs the upgrade with `./mendari-site upgrade`. Both images inspect the same
+Postgres database, including any registry tables even if the registry is currently
+disabled. Each compatible image checks its own migration preconditions. A probe error,
+an unreadable mark or disagreement about the database stops the command. The candidate
+also verifies the audit trail, and the jobs check it for forks. With no migration
+due, the running version serves until the new one replaces it.
+
+If either mark must advance, the front, jobs and engine stop. The script takes a
+backup with writers stopped and records its exact name and SHA-256, both image
+references and local image IDs, the Postgres cluster and database IDs, and both
+pairs of marks in `backups/.upgrade`. In a pair such as `5.0`, zero means the registry
+is absent. The backup and record reach disk **before** the migration runs. The
+script checks both resulting marks and the database identity again before recording
+the new image in `.env`.
+
+**Interrupted migration.** The engine and registry commit separately. A failed command
+or a lost reply can leave either step complete. Keep the services stopped. Once the
+original command and migration container have exited, run
+`./mendari-site upgrade --resume --check` and then `./mendari-site upgrade --resume`.
+The script checks the pending record, image identities, database, marks and original
+backup. It accepts only the original pair, the engine advanced first, or the final
+pair. It migrates only what is left and keeps the first backup. It will refuse to start
+or switch releases while the upgrade is pending. See
+[Install at your site](../guides/install-at-your-site.md#upgrades) for recovery steps.
 
 **Kubernetes and on-premises** ([`deploy/`](https://github.com/mendari-hq/mendari/tree/main/deploy)):
 the same four steps, by hand. On Kubernetes, the Deployment and its CronJob are stopped, the
@@ -347,12 +358,12 @@ migration starts finishes first; every later one is refused (`WriterFenced`).
 - **Across a mark:** the older release cannot open the database any more, and must not write to
   it under rules it does not know. Going back is a restore of the backup made before the upgrade,
   which drops what was decided since. On the one-machine install, `./mendari-site rollback`
-  first asks the older image, with a read-only command, whether it can open the database, and
-  when it cannot says so and changes nothing; `./mendari-site rollback --restore
-  backups/<the backup the upgrade made>` then asks, restores that backup with the version before
-  and starts it (the upgrade names the file and notes it in `backups/.upgrade`; the daily jobs
-  never delete it), and prints the commands that read what to re-apply from the database it
-  kept, with the newer image, the one that opens it
+  checks both stores and refuses an incompatible return before changing anything.
+  `./mendari-site rollback --restore backups/<the backup the upgrade made>` requires
+  the exact images and dump recorded by the upgrade. It asks for confirmation,
+  verifies the staged database with the previous image, restores and starts it with
+  automation held, then prints the commands to list what to re-apply from the
+  database it kept, using the newer image
   ([the runbook](incident-runbook.md#backup-and-restore), step 3). Elsewhere: restore
   the backup into a new database ([the runbook](incident-runbook.md#backup-and-restore)) and
   run the older release on it.

@@ -41,12 +41,13 @@ What it does, in order:
 A second test crosses a mark (ADR-0028): the released 0.2.0 (`mendari-engine/1`), pulled by
 digest, then an upgrade to a build of this copy (`/5`), which stops what runs, backs up and
 migrates, and opens the log under a name drawn for it. Then what going back takes: `rollback`
-refuses and names that backup, an upgrade run again migrates nothing and keeps it, the daily
+refuses and names that backup, resuming an interrupted upgrade preserves it, the daily
 prune keeps it past its days, `rollback --restore` asks first and, answered, brings back 0.2.0
 with that backup's data and takes the log's name out of .env (the restored database holds no
-log), so that the upgrade across the mark again opens the log under a new name; and a restore
-that stops once the restored copy is in place (0.2.0 refuses to hold automation on a database
-no decision was ever made on) starts nothing on it, and says what finishes it.
+log). A second upgrade opens the log under a new name. A different backup is refused
+before a rollback changes anything. An ordinary restore that stops once the restored copy is
+in place (0.2.0 refuses to hold automation on a database no decision was ever made on) starts
+nothing on it, and says what finishes it.
 """
 
 from __future__ import annotations
@@ -647,19 +648,21 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert signed.status_code == 200, signed.text
     assert signed.json()["origin"] == gained["MENDARI_LOG_ORIGIN"]
 
-    # 3. .env names 0.2.0 again over the migrated database (an upgrade stopped between its
-    # migration and recording the new version; an older script's interrupted rollback): the
-    # upgrade run again finds nothing to migrate, replaces nothing it stops, and keeps the note.
+    # 3. Recreate the cut between migration and recording the new version.
+    # The original build is still present. Resume must use that image and dump.
+    assert site.run("stop").returncode == 0
     assert install.set_image(site.folder, None, back=True) == (RELEASED, new)
-    again = site.run("upgrade", "--source", str(ROOT))
+    backups = site.folder / "backups"
+    (backups / ".upgrade-pending").hardlink_to(backups / ".upgrade")
+    assert site.run("start").returncode == 1
+    again = site.run("upgrade", "--resume")
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    in_order(again.stdout, "1 of 7.", "mendari-engine: /5, up to date", "Nothing needed migrating")
+    in_order(again.stdout, "1 of 9.", "mendari-engine: /5, up to date", f"Keeping backups/{kept}")
     assert install.LOG_OPENS not in again.stdout  # the log is open: its name stays
+    assert "migrated from /" not in again.stdout
     assert install.parse(site.settings())["MENDARI_LOG_ORIGIN"] == gained["MENDARI_LOG_ORIGIN"]
-    assert "Stopping the version running" not in again.stdout
-    assert site.note() == note and site.serves()
-    # Built again from this copy: a new image (each build is), of the same version.
-    new = install.parse(site.settings())["MENDARI_IMAGE"]
+    assert site.note() == note and site.serves() and site.engine_image() == new
+    assert not (backups / ".upgrade-pending").exists()
 
     # 4. Going back: 0.2.0 cannot open the database, so the rollback names the noted backup and
     # changes nothing.
@@ -712,9 +715,8 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     events = [json.loads(line) for line in listed.stdout.splitlines() if line.strip()]
     assert events and {event["resourceType"] for event in events} <= {"AuditEvent", "Provenance"}
 
-    # 8. Across the mark again, then a rollback to the backup made before any decision: 0.2.0
-    # refuses to hold automation on it once it is in place. Nothing is started on the copy, and
-    # what finishes it is said.
+    # 8. Across the mark again. A different readable backup, even of this
+    # deployment, must never substitute for the one made with writers stopped.
     forward = site.run("upgrade", "--source", str(ROOT))
     assert forward.returncode == 0, forward.stdout[-3000:] + forward.stderr[-3000:]
     second = site.note()["backup"]
@@ -730,18 +732,27 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
             break
         time.sleep(2)
     assert signed.status_code == 200 and signed.json()["origin"] == renamed, signed.text
-    stopped = site.run("rollback", "--restore", f"backups/{unused}", "--yes")
-    assert stopped.returncode == 1
+    unchanged = site.settings()
+    wrong = site.run("rollback", "--restore", f"backups/{unused}", "--yes")
+    assert wrong.returncode == 1 and f"backups/{second}" in wrong.stderr
+    assert site.settings() == unchanged and site.serves()
+    returned = site.run("rollback", "--restore", f"backups/{second}", "--yes")
+    assert returned.returncode == 0, returned.stdout[-3000:] + returned.stderr[-3000:]
+    assert site.engine_image() == RELEASED and site.serves()
+
+    # 9. 0.2.0 cannot hold automation on the empty database. An explicit restore
+    # of that older copy still stops after the swap, with directions to recover.
+    stopped = site.run("restore", f"backups/{unused}", "--yes")
+    assert stopped.returncode != 0
     told = stopped.stderr
     assert f"The database in use is now the copy of {unused}" in told
     assert "Automation is not held on it" in told
     assert './mendari-site hold "restored from a backup"' in told
-    assert f"./mendari-site restore backups/{second}" in told
     assert not site.serves()
     assert install.parse(site.settings())["MENDARI_IMAGE"] == RELEASED
     assert site.run("verify").returncode == 0  # 0.2.0 opens the copy: nothing migrated it
 
-    # 9. Finished as it says: the upgrade's own backup put in place, with 0.2.0.
+    # 10. Finish with the upgrade's own backup and 0.2.0.
     finished = site.run("restore", f"backups/{second}", "--yes")
     assert finished.returncode == 0, finished.stdout[-3000:] + finished.stderr[-3000:]
     assert site.engine_image() == RELEASED and site.serves()
