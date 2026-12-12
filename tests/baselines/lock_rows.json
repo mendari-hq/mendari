@@ -31,7 +31,7 @@
     "mendari.core.audit._decisions:_Decisions.reveal_inputs": 15,
     "mendari.core.audit._feedback:_Feedback.record_card_feedback": 9,
     "mendari.core.audit._feedback:_Feedback.record_feedback": 9,
-    "mendari.core.audit._governance:_Governance.acknowledge_notice": 6,
+    "mendari.core.audit._governance:_Governance.acknowledge_notice": 7,
     "mendari.core.audit._governance:_Governance.approve_automation": 7,
     "mendari.core.audit._governance:_Governance.approve_registry_agent": 7,
     "mendari.core.audit._governance:_Governance.hold_automation": 7,

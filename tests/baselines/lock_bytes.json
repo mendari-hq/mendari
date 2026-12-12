@@ -31,7 +31,7 @@
     "mendari.core.audit._decisions:_Decisions.reveal_inputs": {"bytes": 1940, "parameters": 35},
     "mendari.core.audit._feedback:_Feedback.record_card_feedback": {"bytes": 938, "parameters": 14},
     "mendari.core.audit._feedback:_Feedback.record_feedback": {"bytes": 1416, "parameters": 38},
-    "mendari.core.audit._governance:_Governance.acknowledge_notice": {"bytes": 291, "parameters": 7},
+    "mendari.core.audit._governance:_Governance.acknowledge_notice": {"bytes": 548, "parameters": 22},
     "mendari.core.audit._governance:_Governance.approve_automation": {"bytes": 1156, "parameters": 31},
     "mendari.core.audit._governance:_Governance.approve_registry_agent": {"bytes": 1125, "parameters": 30},
     "mendari.core.audit._governance:_Governance.hold_automation": {"bytes": 747, "parameters": 29},

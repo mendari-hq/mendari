@@ -99,6 +99,7 @@ from mendari.server.idempotency import (
     effect_replay,
     hold_replay,
     look_up_first,
+    notice_replay,
     outcome_replay,
 )
 from mendari.server.limits import DailyCap, Limiter, client_ip, limit_settings
@@ -907,6 +908,7 @@ def create_app(
             "feedback": lambda row: store.replay_feedback(row.ids, row.org),
             "erase": lambda row: store.replay_erasure(row.ids, row.org),
             "grade": WrittenStore(store).replay_grade,
+            "notice": notice_replay(store),
             "clear_connection": lambda row: store.replay_removal(
                 row.ids, row.org, "agent_connection.cleared"
             ),

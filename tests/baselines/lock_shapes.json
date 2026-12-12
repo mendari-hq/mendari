@@ -31,7 +31,7 @@
     "mendari.core.audit._decisions:_Decisions.reveal_inputs": {"WRITE audit_events": 1},
     "mendari.core.audit._feedback:_Feedback.record_card_feedback": {"WRITE audit_events": 1},
     "mendari.core.audit._feedback:_Feedback.record_feedback": {"WRITE feedback,audit_events": 1, "WRITE feedback,notes,audit_events": 1, "WRITE idempotency_keys,feedback,audit_events": 1, "WRITE idempotency_keys,feedback,notes,audit_events": 1},
-    "mendari.core.audit._governance:_Governance.acknowledge_notice": {"WRITE audit_events": 1},
+    "mendari.core.audit._governance:_Governance.acknowledge_notice": {"WRITE audit_events": 1, "WRITE idempotency_keys": 1, "WRITE idempotency_keys,audit_events": 1},
     "mendari.core.audit._governance:_Governance.approve_automation": {"WRITE governance_approvals,audit_events": 1, "WRITE idempotency_keys,governance_approvals,audit_events": 1},
     "mendari.core.audit._governance:_Governance.approve_registry_agent": {"WRITE idempotency_keys,registry_approvals,audit_events": 1, "WRITE registry_approvals,audit_events": 1},
     "mendari.core.audit._governance:_Governance.hold_automation": {"WRITE automation_holds,audit_events": 1, "WRITE idempotency_keys,automation_holds,audit_events": 1},

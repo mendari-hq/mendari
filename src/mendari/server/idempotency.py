@@ -167,7 +167,7 @@ ROUTES: dict[tuple[str, str], Route] = {
         status=204,
     ),
     ("POST", "/api/notice/acknowledge"): Route(
-        "natural", "natural: one acknowledgement a person and notice version, again answers false"
+        "in_write", "one acknowledgement per person and version, including a no-op", "notice"
     ),
     # Connections and evaluations.
     ("PUT", "/api/connections/{namespace}/{name}"): Route("pending", _PENDING),
@@ -642,6 +642,8 @@ class _Keyed:
         kind = "action" if row.result_kind.startswith("action/1/") else row.result_kind
         if kind.startswith("grade/1/"):
             kind = "grade"
+        if kind.startswith("notice/1/"):
+            kind = "notice"
         replayer = self.owner.replays.get(kind)
         replay = None if replayer is None else replayer(row)
         if kind == row.result_kind == "action" and replay is not None:
@@ -811,6 +813,34 @@ def approval_replay(store: Any, kind: str, subject: str) -> Replayer:
         if row.ids[0] != f"{subject}:{payload.get('id')}":
             return None
         return Replay(body={} if row.status == 204 else dict(payload))
+
+    return replay
+
+
+def notice_replay(store: Any) -> Replayer:
+    """The original public notice, even when the deployment now asks for another one."""
+    from mendari import notices
+
+    def replay(row: KeyRow) -> Replay | None:
+        mode = row.result_kind.removeprefix("notice/1/")
+        if len(row.ids) != 1 or mode not in ("none", "optional", "required"):
+            return None
+        (version,) = row.ids
+        text = notices.NOTICE if version == notices.VERSION else notices.VERSIONS.get(version)
+        if text is None:
+            return None
+        if mode != "none" and not store.notice_acknowledged(
+            notices.chain_id(row.principal, version=version)
+        ):
+            return None
+        return Replay(
+            {
+                "version": version,
+                "text": text,
+                "acknowledged": mode != "none",
+                "required": mode == "required",
+            }
+        )
 
     return replay
 

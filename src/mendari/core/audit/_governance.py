@@ -80,21 +80,35 @@ class _Governance(_Replays):
             self.commit_event(db, claim, event, [written])
         return approval
 
-    def acknowledge_notice(self, chain_id: str, *, version: str, actor: str) -> bool:
+    def acknowledge_notice(
+        self, chain_id: str | None, *, version: str, actor: str, required: bool = False
+    ) -> bool:
         """A person's acknowledgement of a notice version (`mendari.notices`), chained once under
         `chain_id` (`notice:<version>:<principal id>`). False: already acknowledged."""
-        if self.notice_acknowledged(chain_id):  # no chain lock for an answer already given
+        claim = self.keyed("notice")
+        if claim is None and (chain_id is None or self.notice_acknowledged(chain_id)):
             return False
         given = Read(
             "SELECT seq FROM audit_events WHERE decision_id = ? AND event = ?",
             (chain_id, NOTICE_EVENT),
         )
-        with self._db.session(exclusive=True, reads=[given]) as db:
-            if db.found[0]:
-                return False
-            payload = {"version": version, "actor": actor, "org": tenancy.current()}
-            self._append(db, chain_id, "notice.acknowledged", payload)  # written as it ends
-        return True
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, given)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
+            made = False
+            if chain_id is not None and (not db.found[0] or db.found[0][0]["seq"] is None):
+                payload = {"version": version, "actor": actor, "org": tenancy.current()}
+                self._append(db, chain_id, "notice.acknowledged", payload)
+                made = True
+            if claim is not None:
+                # Even a cached acknowledgement has a version. A later notice must
+                # never be accepted on the strength of a resend of this request.
+                mode = "none" if chain_id is None else "required" if required else "optional"
+                claim.committed_kind = f"notice/1/{mode}"
+                answered = (version,)
+                db.commit_with(self.key_written(db, claim, answered), "")
+                self.key_settled(db, claim, answered)
+            return made
 
     def notice_acknowledged(self, chain_id: str) -> bool:
         with self._db.session(exclusive=False) as db:

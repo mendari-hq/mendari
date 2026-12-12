@@ -1173,3 +1173,12 @@ The opening row limits and the single write remain unchanged. Seven
 write shapes cover clients with or without tokens and removals with or
 without invitations. The Postgres and SQLite selection passed 793 checks
 with one skip, including the lock inventory and the client contract.
+
+The notice route still chains once per person and version. When supplied,
+the request key remembers the original version and whether a person was
+asked. It commits even for a cached acknowledgement or a non-person who
+is never asked. The first use reads one key row even when the event is
+absent. Postgres measured seven opening rows, up from six, 548 parameter
+bytes and 22 parameters, up from 291 and seven. The key-only and key plus
+event variants both use one write. The original public text comes from
+the notice version table, never from a new notice.

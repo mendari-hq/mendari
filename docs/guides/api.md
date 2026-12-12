@@ -389,6 +389,9 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   empty 204 response. A retry never clears a new connection or revokes
   a later membership, invitation or credential. It needs the original
   caller's current permission in the same organization.
+- Call `acknowledge_notice` only after the person reviews the current notice.
+  Reuse the key when retrying that acknowledgement. A replay of an earlier
+  version never acknowledges a newer notice.
 - Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
   observation. Keep the key across retries. If another observation later corrects
   the label, the first key returns the original label and recorder and leaves

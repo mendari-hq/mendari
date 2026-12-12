@@ -51,6 +51,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/audit/{decision_id}/feedback"): "feedback",
     ("POST", "/api/audit/{decision_id}/erase"): "erase",
     ("POST", "/api/written/labelling/{assignment_id}"): "grade",
+    ("POST", "/api/notice/acknowledge"): "acknowledge_notice",
     ("DELETE", "/api/connections/{namespace}/{name}"): "clear_connection",
     ("DELETE", "/api/auth/keys/{key_id}"): "revoke_api_key",
     ("DELETE", "/api/auth/invitations/{invitation_id}"): "revoke_invitation",
@@ -536,6 +537,13 @@ class Client:
         path = f"/api/audit/{quote(decision_id, safe='')}/erase"
         return self._ok(
             "erase", self._send("POST", path, json={"reason": reason}, key=key, keyed=True)
+        )
+
+    def acknowledge_notice(self, *, key: str | None = None) -> Answer:
+        """Acknowledge the current notice. Use a fresh key for a newly reviewed version."""
+        return self._ok(
+            "acknowledge_notice",
+            self._send("POST", "/api/notice/acknowledge", key=key, keyed=True),
         )
 
     def grade(

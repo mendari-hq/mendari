@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from mendari import notices
 from mendari.alerts import AlertSettings
-from mendari.core import packet, validation_brief
+from mendari.core import idempotency, packet, validation_brief
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.card import benchmark, card_of
@@ -252,10 +252,17 @@ def add_agent_routes(
         record, and nothing is asked."""
         principal = principal_of(request)
         if principal.kind != "user":
+            if idempotency.claimed("notice") is not None:
+                store.acknowledge_notice(None, version=notices.VERSION, actor=principal.actor)
             return {**notices.notice(), "acknowledged": False, "required": False}
         key = notices.chain_id(principal.id)
-        if key not in acknowledged and store.acknowledge_notice(
-            key, version=notices.VERSION, actor=principal.actor
+        if (
+            key not in acknowledged or idempotency.claimed("notice") is not None
+        ) and store.acknowledge_notice(
+            key,
+            version=notices.VERSION,
+            actor=principal.actor,
+            required=acknowledgement == "required",
         ):
             log_event(request, "notice.acknowledged", reason=f"version {notices.VERSION}")
         acknowledged.add(key)
