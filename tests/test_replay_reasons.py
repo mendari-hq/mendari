@@ -39,8 +39,9 @@ def steps(case: dict[str, Any]) -> list[tuple[str, int | None]]:
 def test_approval_is_an_effective_fact_without_the_callers_identity(kind: str) -> None:
     case = independent()
     p = case["facts"]["evaluation"]
-    p["risk"] = 2
-    assert steps(case) == [("rule", 0), ("risk", None)]
+    p.update(risk=2, rules=[])
+    case["observed"].update(rule=None, reasons=[{"code": "auto", "at": 0}])
+    assert steps(case) == [("auto", 0), ("risk", None)]
     p["governance"] = {"source": kind, "allow_auto": True}
     case["observed"]["reasons"].append({"code": "governance", "at": None})
     assert replay.verify(wire(case)).status == "same"
@@ -91,7 +92,7 @@ def test_provider_workflow_and_scope_reasons_remain_in_order() -> None:
     f["limits"] = [1, 0]
     p["caps"] = [
         {"kind": k, "group": i}
-        for k, i in [("calibration", 0), ("check", 1), ("repeat", 1), ("version", 2)]
+        for k, i in [("calibration", 0), ("repeat", 1), ("check", 1), ("check", 2)]
     ]
     f.update(
         after=[0],

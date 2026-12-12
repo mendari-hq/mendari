@@ -130,8 +130,7 @@
           "enum": [
             "calibration",
             "repeat",
-            "check",
-            "version"
+            "check"
           ],
           "title": "Kind",
           "type": "string"
@@ -374,7 +373,7 @@
         "questions": {
           "items": {
             "maximum": 255,
-            "minimum": 1,
+            "minimum": 2,
             "type": "integer"
           },
           "maxItems": 256,
@@ -909,7 +908,7 @@
         "action": {
           "anyOf": [
             {
-              "maximum": 16383,
+              "exclusiveMaximum": 16,
               "minimum": 0,
               "type": "integer"
             },

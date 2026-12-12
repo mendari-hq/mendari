@@ -13,6 +13,8 @@ from mendari.core import replay_arithmetic as math64
 from mendari.core.actions import Disposition, Reason
 from mendari.core.canonical import canonical
 from mendari.core.nesting import text_too_deep
+from mendari.core.spec import MAX_ACTIONS, RiskLevel
+from mendari.providers.signals import KINDS, CapKind
 
 FORMAT = "mendari.policy-replay/1"
 POLICY = "mendari.policy/1"
@@ -95,7 +97,7 @@ class Variant(Record):
 
 
 class Proposal(Record):
-    action: Ordinal | None
+    action: Annotated[int, Field(ge=0, lt=MAX_ACTIONS)] | None
     effect: Effect | None
     allow_auto: bool
     refusal: Literal["undeclared", "invalid_arguments", "composite_member"] | None
@@ -115,7 +117,7 @@ class Override(Record):
 
 
 class Cap(Record):
-    kind: Literal["calibration", "repeat", "check", "version"]
+    kind: CapKind
     group: Ordinal
 
 
@@ -123,7 +125,7 @@ class Evaluation(Record):
     primary: Index
     risk: Annotated[int, Field(ge=0, le=4)]
     questions: Annotated[
-        list[Annotated[int, Field(ge=1, le=255)]], Field(min_length=1, max_length=256)
+        list[Annotated[int, Field(ge=2, le=255)]], Field(min_length=1, max_length=256)
     ]
     labels: list[Label]
     review: Number
@@ -323,7 +325,9 @@ def _constraints(data: Member) -> None:
     _unique(facts.outputs)
     _unique(facts.after)
     _unique([x.position for x in facts.upstream])
-    if not set(facts.after) <= {x.position for x in facts.upstream}:
+    if bool(facts.after) != bool(facts.upstream) or not set(facts.after) <= {
+        x.position for x in facts.upstream
+    }:
         raise ValueError("after")
     if any(p >= 8 for p in facts.outputs) or len(facts.limits) > 2048:
         raise ValueError("limits")
@@ -355,6 +359,10 @@ def _constraints(data: Member) -> None:
     _unique([item.question for item in policy.answers])
     _unique([failure.question for failure in policy.failures])
     _unique([slot.slot for slot in policy.variants])
+    _unique([(cap.kind, cap.group) for cap in policy.caps])
+    order = [KINDS.index(cap.kind) for cap in policy.caps]
+    if order != sorted(order):
+        raise ValueError("cap order")
     review = math64.probability(policy.review)
     if review > math64.probability(policy.auto):
         raise ValueError("threshold")
@@ -391,6 +399,8 @@ def _constraints(data: Member) -> None:
         vectors[answer.question] = {p.label: math64.probability(p.p) for p in answer.probabilities}
     for r in policy.rules:
         size = _question(policy, r.question)
+        if r.outcome == "AUTO" and policy.risk >= RiskLevel.CLINICAL_SUPPORT:
+            raise ValueError("risk")
         if any(k >= size for k in r.labels) or (
             r.recommendation is not None and r.recommendation >= primary
         ):
@@ -414,23 +424,51 @@ def _constraints(data: Member) -> None:
                 raise ValueError("mass")
 
 
-def bounds(text: str, *, member: bool) -> None:
-    """Count encoded values, containers and string bytes before building the JSON tree."""
+def bounds(text: str, *, member: bool) -> bool:
+    """Count values and detect both embedded and standalone members before JSON loading.
+
+    Only an outer document can contain a replay member. Its exact span can be
+    checked with the smaller limits while the rest of the record is still text.
+    """
     decoder = json.JSONDecoder()
-    offset = count = 0
+    offset = count = depth = 0
+    projection: int | None = None
+    standalone = False
     while offset < len(text):
         char = text[offset]
         offset += 1
-        if char in ",:]}":
+        if char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("delimiter")
+            if depth == 1 and projection is not None:
+                raw = text[projection:offset]
+                if len(raw.encode()) > MAX_BYTES:
+                    raise ValueError("member size")
+                bounds(raw, member=True)
+                projection = None
             continue
-        if char == '"':
+        if char in ",:":
+            continue
+        if char in "[{":
+            depth += 1
+            if depth > (MAX_DEPTH if member else 65):
+                raise ValueError("depth")
+        elif char == '"':
             word, offset = decoder.raw_decode(text, offset - 1)
             # The encoder refuses lone surrogate escapes even outside a member.
             if len(word.encode()) > 256 and member:
                 raise ValueError("string")
             if text[offset : offset + 1] == ":":
+                if depth == 1 and not member:
+                    if word == "format":
+                        standalone = True
+                    elif word == "policy_replay":
+                        projection = offset + 1
+                        if text[projection : projection + 1] != "{":
+                            raise ValueError("member")
                 continue
-        elif char not in "[{":
+        else:
             atom = _ATOM.match(text, offset - 1)
             if atom is None or (atom.end() < len(text) and text[atom.end()] not in ",]}"):
                 raise ValueError("atom")
@@ -438,6 +476,9 @@ def bounds(text: str, *, member: bool) -> None:
         count += 1
         if count > (MAX_VALUES if member else 1_000_000):
             raise ValueError("values")
+    if depth or projection is not None:
+        raise ValueError("unfinished")
+    return standalone
 
 
 def read(data: bytes) -> Member:

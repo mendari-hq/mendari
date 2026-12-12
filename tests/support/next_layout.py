@@ -46,7 +46,7 @@ def census(path: Path, kind: str) -> Document:
     with closing(_reader(path)) as db:
         objects = db.execute(
             "SELECT type,name,tbl_name,sql FROM sqlite_schema "
-            "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name LIMIT 513"
+            "WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name LIMIT 513"
         ).fetchall()
         trigger = [sql for t, n, _, sql in objects if t == "trigger" and n == f"{table}_writer"]
         if len(objects) > 512 or len(trigger) != 1:

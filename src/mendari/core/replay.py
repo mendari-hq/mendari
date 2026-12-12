@@ -11,6 +11,7 @@ from mendari.core import decision
 from mendari.core import replay_arithmetic as math64
 from mendari.core import replay_wire as wire
 from mendari.core import workflow_runs as workflow
+from mendari.core.canonical import canonical
 from mendari.core.policy import GovernanceOverride, PolicyInputs, check_of
 from mendari.core.policy_view import CheckedView, Declared, OrderedCondition, PolicyView, Proposal
 from mendari.core.spec import (
@@ -222,7 +223,18 @@ _CANDIDATE: Evaluator = evaluate
 
 
 def _compare(ours: dict[str, Any], theirs: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(name for name in ours if ours[name] != theirs[name])
+    # Compare a closed vocabulary in both directions. JSON booleans must never
+    # equal an integer ordinal, even inside a nested reason or proposal.
+    fields = wire.Observed.model_fields
+    changed = tuple(
+        name
+        for name in fields
+        if (name in ours) != (name in theirs)
+        or (name in ours and canonical(ours[name]) != canonical(theirs[name]))
+    )
+    if (ours.keys() ^ theirs.keys()) - fields.keys():
+        return (*changed, "shape")
+    return changed
 
 
 def verify(data: bytes, *, candidate: bool = False) -> Report:
@@ -271,19 +283,17 @@ def document(data: bytes, *, candidate: bool = False) -> Report:
     """A detached stored record or member. A missing projection is never imputed."""
     import json
 
-    from mendari.core.canonical import canonical
     from mendari.core.nesting import text_too_deep
 
     if len(data) > wire.MAX_RECORD or text_too_deep(data, 65):
         return Report("invalid")
     try:
         text = data.decode()
-        wire.bounds(text, member=False)
+        if wire.bounds(text, member=False):
+            return verify(data, candidate=candidate)
         record = json.loads(text)
         if not isinstance(record, dict) or canonical(record) != text:
             return Report("invalid")
-        if "format" in record:
-            return verify(data, candidate=candidate)
         if "record_format" not in record:
             if (
                 "policy_replay" in record

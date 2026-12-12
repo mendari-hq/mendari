@@ -1455,6 +1455,17 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
 def cmd_audit_replay(args: argparse.Namespace) -> int:
     """Re-evaluate local policy facts without opening the database or invoking providers."""
+    from mendari.core.replay import Report
+
+    try:
+        return _audit_replay_file(args)
+    except OSError:
+        # Paths and exception messages can contain private identifiers.
+        print(json.dumps(Report("invalid").public()))
+        return 2
+
+
+def _audit_replay_file(args: argparse.Namespace) -> int:
     from collections import Counter
 
     from mendari.core import replay, replay_wire
@@ -1470,6 +1481,8 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
             return checked.exit_code
         status = n = 0
         counts: Counter[str] = Counter()
+        candidates: Counter[str] = Counter()
+        policy_changes = runtime_changes = 0
         cap = replay_wire.MAX_BYTES + 2
         while line := stream.readline(cap):
             n += 1
@@ -1482,8 +1495,19 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
                 checked = replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
             print(json.dumps({"row": n, **checked.public()}))
             counts[checked.status] += 1
+            if args.candidate:
+                candidates[checked.candidate or "not_run"] += 1
+                policy_changes += bool(checked.candidate_differences)
+                runtime_changes += bool(checked.runtime_differences)
             status = max(status, checked.exit_code)
-        print(json.dumps({"rows": n, "counts": dict(counts)}))
+        summary: dict[str, Any] = {"rows": n, "counts": dict(counts)}
+        if args.candidate:
+            summary.update(
+                candidates=dict(candidates),
+                policy_changes=policy_changes,
+                runtime_changes=runtime_changes,
+            )
+        print(json.dumps(summary))
         return status if n else 2
 
 
