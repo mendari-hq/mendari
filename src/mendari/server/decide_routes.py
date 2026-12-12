@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from mendari.core import actions, tenancy
@@ -39,9 +39,10 @@ from mendari.server.action_routes import asked_with_token, decided_with_tokens
 from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
+from mendari.server.cds_replay import Hook
 from mendari.server.errors import log_busy
 from mendari.server.fhir_contract import FhirDecision, FhirDecisionReplay
-from mendari.server.fhir_replay import original_work
+from mendari.server.fhir_replay import FhirDecisions, original_work
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import (
@@ -279,6 +280,9 @@ def add_cds_routes(
     app: FastAPI,
     store: AuditStore,
     *,
+    fhir: FhirDecisions,
+    secret: bytes,
+    lease_s: float,
     served_here: Callable[[], dict[str, Agent]],
     decision_for: Callable[[str], Decision],
     cds: CdsRegistry | None,
@@ -313,14 +317,23 @@ def add_cds_routes(
         "/cds-services/{service_id}",
         tags=["FHIR and CDS Hooks"],
         summary="Call a CDS Hooks service",
+        response_model=dict[str, Any],
     )
-    def cds_invoke(service_id: str, request: JsonBody, http: Request) -> dict[str, Any]:
+    def cds_invoke(service_id: str, request: JsonBody, http: Request) -> dict[str, Any] | Response:
         """A CDS Hooks request (context and prefetch) → cards with the decision and its reasons.
         An order hook decides each draft order the agent is about, at most 50 a request: each
         counts as one decision against the rate limit and the principal's daily cap. A
         registered CDS client calls with its own signed token (RS384 or ES384, `aud` this
         service's URL, a `jti` used once); the `fhirServer` it sends must be one it registered,
         else `403` before anything is fetched or decided.
+
+        Reuse one Idempotency-Key with the same request for up to 24 hours. Sign each
+        attempt afresh. Without the header a valid hookInstance UUID identifies a retry
+        for this caller and service. Refreshed prefetch and fhirAuthorization are ignored
+        on a completed derived retry. Changed context starts unkeyed work. A completed
+        replay returns Idempotent-Replayed and the original cards in order. A partial
+        200 has a warning for undecided orders. Retry with the same request to resume
+        them. A card whose original Task cannot be verified has no suggestion.
 
         A prefetch key left out, or sent empty, is read from `fhirServer` (an allow-listed one
         only); with no `fhirServer` the request is a `412`. A null value is "no data" and is not
@@ -382,15 +395,20 @@ def add_cds_routes(
         declared = (
             None if declarations is None else declarations.for_base(request.get("fhirServer"), org)
         )
-        return cds_hooks.invoke(
-            decision_for(agent.id),
-            request,
+        return Hook(
+            routes=fhir,
+            secret=secret,
+            lease_s=lease_s,
             most=most_orders,
             charge=charge,
+            stopped=stopped_part_way,
+            decision_for=decision_for,
+            agent=agent,
             links=links,
             declared=declared,
-            stopped=stopped_part_way,
-        )
+            http=http,
+            body=request,
+        ).invoke()
 
     def stopped_part_way(stopped: Unavailable) -> None:
         """An order hook stopped after it recorded some of its orders, which it answers with

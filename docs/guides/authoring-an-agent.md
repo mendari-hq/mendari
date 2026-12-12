@@ -705,6 +705,13 @@ type and id. Use a relative `Patient/<id>` reference or that same reference unde
 launch's FHIR base. Another spelling can leave the replay without a Task. An unfinished
 decision may ask your service again with the same upstream key, so deduplicate that call.
 
+A [CDS hook](api.md#retrying-a-cds-hook) can record several decisions even when
+your card template suppresses some of them. Keep the original card templates
+and mapping available during the same retry window. A resumed request skips
+finished decisions. If a call reached your service before an interruption,
+the retry uses the same upstream key for that decision. Deduplicate that key
+at your service.
+
 ## 14. Publish the card
 
 ```bash

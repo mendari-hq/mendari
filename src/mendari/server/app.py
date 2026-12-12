@@ -862,9 +862,25 @@ def create_app(
         logged_reads=logged_reads,
         phi=phi,
     )
+    keys = store.idempotency
+    key_secret = idempotency.derived_key(phi.hash_key)
+    # A decision's lease: its deadline, its record's first try, its read back and the client's
+    # margin (ADR-0037, section 2, point 5). Evaluations bound the entire run separately.
+    decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+    fhir_decisions = FhirDecisions(
+        store,
+        serving.installed_by_digest,
+        site_maps,
+        connection_store if connections_on else None,
+        receipts,
+        deadline_s,
+    )
     add_cds_routes(
         app,
         store,
+        fhir=fhir_decisions,
+        secret=key_secret,
+        lease_s=decision_lease_s,
         served_here=served_here,
         decision_for=decision_for,
         cds=cds,
@@ -895,11 +911,6 @@ def create_app(
     # Idempotency keys (ADR-0037, section 2): innermost of all, inside the body's cap (whose
     # limits its read of a keyed request's body meets) and inside the guard (which has signed the
     # caller in, and looked the key up before the model's slot and the limits).
-    keys = store.idempotency
-    key_secret = idempotency.derived_key(phi.hash_key)
-    # A decision's lease: its deadline, its record's first try, its read back and the client's
-    # margin (ADR-0037, section 2, point 5). An evaluation bounds the entire run.
-    decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
     decision_routes = {
         f"{method} {path}"
         for (method, path), route in ROUTES.items()
@@ -912,14 +923,7 @@ def create_app(
         keys=keys,
         secret=key_secret,
         accepted=store.replay_accepted,
-        fhir=FhirDecisions(
-            store,
-            serving.installed_by_digest,
-            site_maps,
-            connection_store if connections_on else None,
-            receipts,
-            deadline_s,
-        ),
+        fhir=fhir_decisions,
         replays={
             "evaluation": lambda row: evaluation_answer(store, row),
             "decision": decision_replay(

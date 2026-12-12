@@ -35,7 +35,7 @@ from mendari.core.connections import ConnectionRefused, ConnectionStore
 from mendari.core.decision import Decision, DecisionResult, kept_as_json
 from mendari.core.idempotency import Claim, ClaimFenced, KeyRefused, KeyRow, Replay
 from mendari.core.log.receipts import Receipts
-from mendari.core.site_codes import SiteCodeMaps
+from mendari.core.site_codes import SiteCodeMap, SiteCodeMaps
 from mendari.core.spec import Outcome, Priority
 from mendari.core.text import well_formed
 from mendari.errors import AgentNotFoundError, AgentValidationError, FhirError, SmartError
@@ -64,6 +64,24 @@ _CHANGED = (
     "The reserved decision's inputs or configuration changed. "
     "Reconcile the earlier request before deciding again."
 )
+
+
+def configuration(
+    decision: Decision, site: SiteCodeMap | None, connection: Mapping[str, Any] | None
+) -> tuple[str, ...]:
+    """The resolved decision configuration in the original FHIR binding order."""
+    agent = decision.agent
+    return (
+        agent.id,
+        agent.version,
+        agent.digest,
+        decision.promotion or "",
+        decision.fhir_validation,
+        canonical(None if site is None else site.stamp()),
+        canonical([asdict(i) for i in decision.provider_info.values()]),
+        canonical([os.environ.get(name, "") for name in ENDPOINT_ENVS]),
+        canonical(connection),
+    )
 
 
 @contextmanager
@@ -98,6 +116,27 @@ class FhirDecisions:
     connections: ConnectionStore | None
     receipts: Receipts
     deadline_s: float
+
+    def original_agent(
+        self, versions: AgentStore | None, org: str, record: Mapping[str, Any]
+    ) -> Agent | None:
+        """A retired version is still retrievable by organization and exact digest."""
+        ref = record["agent"]
+        agent = self.installed_by_digest.get(ref["digest"])
+        if record.get("promotion"):
+            if versions is None:
+                return None
+            try:
+                agent = versions.load(org, ref["digest"])
+            except (StoreError, AgentValidationError, OSError):
+                return None
+        if agent is None or (agent.id, agent.version, agent.digest) != (
+            ref["id"],
+            ref["version"],
+            ref["digest"],
+        ):
+            return None
+        return agent
 
     def request(
         self,
@@ -262,15 +301,7 @@ class FhirRequest:
             "fhir-work/1",
             row.ids[0],
             row.fingerprint,
-            agent.id,
-            agent.version,
-            agent.digest,
-            decision.promotion or "",
-            decision.fhir_validation,
-            canonical(None if site is None else site.stamp()),
-            canonical([asdict(i) for i in decision.provider_info.values()]),
-            canonical([os.environ.get(name, "") for name in ENDPOINT_ENVS]),
-            canonical(connection),
+            *configuration(decision, site, connection),
             canonical(kept_as_json(mapped)),
             *extra,
         )
@@ -285,25 +316,6 @@ class FhirRequest:
             raise ClaimFenced("this request's decision reservation changed")
         claim.committed_kind = kind
         claim.answered_ids = (*row.ids, *references)
-
-    def _agent(self, row: KeyRow, record: Mapping[str, Any]) -> Agent | None:
-        """A retired version is still retrievable by organization and exact digest."""
-        ref = record["agent"]
-        agent = self.routes.installed_by_digest.get(ref["digest"])
-        if record.get("promotion"):
-            if self.versions is None:
-                return None
-            try:
-                agent = self.versions.load(row.org, ref["digest"])
-            except (StoreError, AgentValidationError, OSError):
-                return None
-        if agent is None or (agent.id, agent.version, agent.digest) != (
-            ref["id"],
-            ref["version"],
-            ref["digest"],
-        ):
-            return None
-        return agent
 
     def replay(self, row: KeyRow) -> Response:
         """Choose the matched route's wire format, including a terminal FHIR error."""
@@ -359,7 +371,7 @@ class FhirRequest:
         elif self.agent_id != ref["id"]:
             return None
 
-        agent = self._agent(row, record)
+        agent = self.routes.original_agent(self.versions, row.org, record)
         if self.form == "json" and "actions" not in record:
             if agent is None:
                 history.unavailable["actions"] = "not_kept"
@@ -382,7 +394,7 @@ class FhirRequest:
                         focus=well_formed(focus),
                         site_codes=None if site is None else site.sets,
                     )
-                result = _for_rendering(agent, history)
+                result = for_rendering(agent, history)
                 proposed = adapter.to_task(result, indexed)
                 if "for" in proposed or "focus" in proposed:
                     task = proposed
@@ -423,7 +435,7 @@ def _no_proposal(decision_id: str) -> Response:
     )
 
 
-def _for_rendering(agent: Agent, history: DecisionReplay) -> DecisionResult:
+def for_rendering(agent: Agent, history: DecisionReplay) -> DecisionResult:
     """Only the inputs of the two renderers. No policy, providers, outputs or actions.
 
     The record has sorted JSON keys. Restore declaration order for FHIR arrays.

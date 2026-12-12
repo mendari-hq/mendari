@@ -193,9 +193,12 @@ in the security log. Count the lines by event and `reason` for the window:
 - `store.partial`: a request met a busy store after it had changed something (a CDS order hook
   that recorded some of its orders, a write whose answer could not be read back), and was
   answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of
-  the orders it decided and one naming the rest. Its caller is not told to send it again, which
-  could do twice what it did. Read the line beside it (`store.busy`, `decide.unrecorded`) for
-  why.
+  the orders it decided and one naming the rest. Check the adjacent `store.busy` or
+  `decide.unrecorded` line. A [keyed CDS hook](../guides/api.md#retrying-a-cds-hook)
+  can resume the remaining orders. First check the key lifetime, rotation and restore
+  history as below. Keep the same key, caller, FHIR base and request, and sign each
+  attempt afresh. For a call protected by its hook instance alone, keep the original
+  instance and context. Reconcile an unprotected call before sending anything again.
 - `stop.cut`: an instance told to stop still had requests running six seconds after its drain
   (`MENDARI_DRAIN_S`), and cancelled them: their callers got no answer of Mendari's, and a
   decision among them may or may not have been recorded (its id is in the audit trail if it

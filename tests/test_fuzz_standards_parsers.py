@@ -199,7 +199,7 @@ def test_cursor(case: tuple[str, str]) -> None:
     examples=({"fhirAuthorization": form} for form in JSON_FORMS),
 )
 def test_cds_token(request: dict[str, Any]) -> None:
-    cds_hooks._token(request)
+    cds_hooks.access_token(request)
 
 
 prefetch_like = joined(

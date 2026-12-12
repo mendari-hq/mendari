@@ -15,7 +15,7 @@ and its children. Nothing else is served across origins.
 - **Every other answer to a registered origin** there, a refusal included, carries
   `Access-Control-Allow-Origin` that origin, so the page can read why it was refused, and
   `Access-Control-Expose-Headers: Retry-After, Idempotent-Replayed`, so it can identify a replay
-  and read when to try again after a `429` or a `503`.
+  and read when to try again after a `409`, `429` or `503` (ADR-0029, ADR-0037).
 - **Never `Access-Control-Allow-Credentials`**: a browser sends no cookie with such a request, and
   could not read the answer of one that did. A CDS client sends its own token instead.
 - **Any other origin gets no CORS header**, and goes on to the guard as before: another site's

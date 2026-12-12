@@ -23,6 +23,9 @@
 - **SMART decisions.** `smart_decide(agent_id, focus, launch_cookie=..., launch_id=...)`
   pins one existing EHR launch. Only that request carries the launch cookie. A replay
   needs the same live session and carries the original decision and receipt without a salt.
+- **CDS hooks.** `cds_invoke(service_id, request)` keeps the same body and key.
+  A registered client supplies `assertion=` to sign a fresh JWT per attempt.
+  Inspect the cards for a partial warning before starting new work.
 - **Release tokens** (`mendari.release/1`) are checked with `mendari.release_format` against the
   deployment's published key set, pinned on first use; a key it does not know is accepted only
   through introductions from one it pins. Once tokens were seen, a released answer without one is

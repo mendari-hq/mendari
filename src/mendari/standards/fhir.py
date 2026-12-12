@@ -562,15 +562,19 @@ class FhirAdapter:
         return code is not None, translated
 
     def focus_resources(
-        self, resources: Any, *, site_codes: SiteCodes | None = None
+        self, resources: Any, *, site_codes: SiteCodes | None = None, drafts: bool = False
     ) -> list[dict[str, Any]]:
         """The focus resources in a Bundle, resource or mapping (e.g. CDS `draftOrders`), by
-        `is_focus` with `site_codes`."""
+        `is_focus` with `site_codes`. A draft order without an id has its own
+        position, distinct even from a numeric string used as a real id."""
         table = self._focus_table(site_codes)
-        found: dict[str, dict[str, Any]] = {}
-        for resource in iter_resources(resources):
+        found: dict[str | int, dict[str, Any]] = {}
+        for ordinal, resource in enumerate(iter_resources(resources)):
             if self._focused(resource, table)[0]:
-                found.setdefault(str(resource.get("id", len(found))), dict(resource))
+                key = str(resource.get("id", len(found)))
+                found.setdefault(
+                    ordinal if drafts and not resource.get("id") else key, dict(resource)
+                )
         return list(found.values())
 
     def to_input(
@@ -628,15 +632,24 @@ class FhirAdapter:
             codes.setdefault(code, values)
         return codes
 
-    def to_task(self, result: DecisionResult, indexed: Mapping[str, Any]) -> dict[str, Any]:
-        """The decision as a Task. Its `meta.versionId` is left to the server that stores it;
-        `meta.lastUpdated` is when the decision was made."""
+    def task_references(self, indexed: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+        """The target of a proposed Task, from the actual focus and first Patient."""
         focus: Mapping[str, Any] = next(iter(_as_list(indexed.get(self.mapping.focus))), {})
         patient: Mapping[str, Any] = next(iter(_as_list(indexed.get("Patient"))), {})
         reference = _object(focus.get("subject")).get("reference")
         subject = (reference if isinstance(reference, str) else None) or (
             f"Patient/{patient['id']}" if isinstance(patient.get("id"), str) else None
         )
+        refs = {}
+        if isinstance(focus.get("id"), str):
+            refs["focus"] = {"reference": f"{self.mapping.focus}/{focus['id']}"}
+        if subject:
+            refs["for"] = {"reference": subject}
+        return refs
+
+    def to_task(self, result: DecisionResult, indexed: Mapping[str, Any]) -> dict[str, Any]:
+        """The decision as a Task. Its `meta.versionId` is left to the server that stores it;
+        `meta.lastUpdated` is when the decision was made."""
         handled_by = result.recommendation or MANUAL_TRIAGE
         template = self.mapping.task
         agent = f"{result.agent_id}@{result.agent_version}"
@@ -670,10 +683,7 @@ class FhirAdapter:
             ],
             "note": [{"text": reason} for reason in result.reasons],
         }
-        if isinstance(focus.get("id"), str):
-            task["focus"] = {"reference": f"{self.mapping.focus}/{focus['id']}"}
-        if subject:
-            task["for"] = {"reference": subject}
+        task.update(self.task_references(indexed))
         if result.confidence is not None:
             task["input"] = [
                 {"type": {"text": "confidence"}, "valueDecimal": round(result.confidence, 4)}

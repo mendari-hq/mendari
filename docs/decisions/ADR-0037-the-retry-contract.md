@@ -6,9 +6,16 @@ Accepted, 2026-12-08, and built: phases 0 to 4 (keys and replays, the hold, rele
 starts and receipts, `mendari.client` and CI's retries job), each reviewed twice with one fix
 round and a focused re-check, ship together in 0.4.0, with ADR-0036 and E3's ADR-0038 merged
 before them. The pooler trial passed through Neon's hosted pooler (2026-12-08,
-`notes/plans/e3-trials/results/e4_hosted.jsonl`) and the hosted release key is set. Not built
-yet: the CDS hook's derived key (the hook still refuses a key, `400`); the deployment evidence
-(the first nightly order check on the hosted service) is recorded after the release.
+`notes/plans/e3-trials/results/e4_hosted.jsonl`) and the hosted release key is set. The deployment
+evidence (the first nightly order check on the hosted service) is recorded after the release.
+
+**CDS decision implementation, 2026-12-12.** [Hook retries](../guides/api.md#retrying-a-cds-hook)
+now support both forms of key. The decision writer advances only a live, reserved parent.
+A takeover of a partial hook first returns it to reserved with a new owner and generation.
+The parent keeps ordered ids and scoped commitments in the existing key columns. See
+`tests/test_cds_decision_replay.py` and `tests/test_cds_recovery.py`. Before relying on
+derived retries, drain older writers and reconcile queued calls from versions that ignore
+`hookInstance`. The unchanged store mark does not exclude those writers.
 
 The design was proposed and revised after independent design review and a focused re-check of
 that revision (2026-12-08); the text below is that design, and its "nothing here is built" and

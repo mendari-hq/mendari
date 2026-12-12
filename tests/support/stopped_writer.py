@@ -33,6 +33,7 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
     # name too, its write's own words.
     needle = {
         "settings": "INTO settings",
+        "idempotency_parts": "INSERT INTO idempotency_parts",
         "users": "UPDATE users",
         "job_keep": "usage_ledger",
         "hub_idempotency": "DELETE FROM hub_idempotency ",
@@ -74,6 +75,22 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
                     decision_for=lambda *_: None,  # type: ignore[arg-type]
                 )
                 jobs._keep("org-a", data.decode(), "c", 0, whole, {"agent": calls})
+        elif table == "idempotency_parts":
+            from mendari.core.audit import AuditStore
+            from mendari.core.idempotency import KeyScope
+
+            names = tuple(f"00000000-0000-4000-8000-{i:012d}" for i in (1, 2))
+            with AuditStore(target) as store:
+                store.idempotency.reserve(
+                    KeyScope("org-a", "principal-a"),
+                    "k" * 64,
+                    fingerprint="f" * 64,
+                    route="POST /cds-services/{service_id}",
+                    result_kind="decisions",
+                    ids=names,
+                    part_ids=names,
+                    lease_s=60,
+                )
         elif table == "idempotency_keys":  # a request's reservation of its key (ADR-0037)
             from mendari.core.audit import AuditStore
             from mendari.core.idempotency import KeyScope

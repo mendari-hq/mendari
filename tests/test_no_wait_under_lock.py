@@ -95,6 +95,7 @@ CASES = {
     "store_files": "test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock",
     "hub_archives": "test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock",
     "idempotency_keys": "test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for",
+    "idempotency_parts": "test_a_stopped_hook_reservation_holds_no_child_a_decision_waits_for",
     "hub_idempotency": "test_a_stopped_registry_sweep_holds_no_key_a_writer_waits_for",
     "smart_sessions": "test_a_held_session_row_refuses_the_break_glass_at_once",
     "oauth_tokens": "test_a_held_token_refuses_its_client_s_revocation_at_once",
@@ -375,6 +376,40 @@ def test_a_stopped_registry_sweep_holds_no_key_a_writer_waits_for(pg_url: str) -
             )
         assert len(registry.sites(org=ORG_A)) == 2
         assert registry.verify()["ok"]
+
+
+def test_a_stopped_hook_reservation_holds_no_child_a_decision_waits_for(
+    pg_url: str,
+    made: DecisionResult,
+) -> None:
+    """The key and all ordinals travel with COMMIT even if the caller stops reading."""
+    scope = KeyScope(ORG_A, "principal-a")
+    with AuditStore(pg_url) as store, stopped_writer(pg_url, "idempotency_parts") as child:
+        assert waiting_behind(pg_url, child.pid) == 0
+        keys = store.idempotency
+        row = keys.look_up(scope, "k" * 64)
+        assert row and len(row.uncommitted_parts()) == 2
+        claim = Claim(
+            keys,
+            scope,
+            row.key_hash,
+            row.fingerprint,
+            row.route,
+            "decision",
+            generation=row.generation,
+            owner=row.claim,
+            bound=row,
+            ids=(row.ids[0],),
+            parts=row.uncommitted_parts(),
+        )
+        with tenancy.acting_for(ORG_A), claiming(claim):
+            assert (
+                timed(lambda: store.record(replace(made, id=row.ids[0]), message(TEXT)))
+                < STATEMENT_S
+            )
+        current = keys.look_up(scope, row.key_hash)
+        assert current and current.live and current.uncommitted_parts() == {1: row.ids[1]}
+        assert b_writes(store) < STATEMENT_S and store.verify()["ok"]
 
 
 def test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for(pg_url: str) -> None:

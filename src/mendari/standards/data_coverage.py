@@ -270,6 +270,39 @@ def measure(
     return _canonical(coverage)
 
 
+def recorded_unreadable(
+    mapping: FhirMapping, coverage: Mapping[str, Any]
+) -> tuple[tuple[str, str], ...]:
+    """Restore the unreadable keys on a CDS card from measured counts.
+
+    A top-level field aggregates failed prefetch reads of every type it
+    reads with the field's own failed links and attachments. Subtract the
+    former, already named by prefetch key. List fields count only their own.
+    """
+    found: set[tuple[str, str]] = set()
+    failed: dict[str, Counter[str]] = {}
+    for key, item in coverage.get("prefetch", {}).items():
+        if reason := item.get("reason"):
+            found.add((key, reason))
+            failed.setdefault(item["resource"], Counter())[reason] += 1
+    for name, spec in mapping.fields.items():
+        counts = Counter(coverage["fields"][name]["unreadable"])
+        for kind in _types(spec, None):
+            counts.subtract(failed.get(kind, {}))
+        found.update((name, reason) for reason, count in counts.items() if count > 0)
+    for name, record in coverage["lists"].items():
+        for source in record.get("sources", {"": record}).values():
+            for key, field_record in source["fields"].items():
+                found.update(
+                    (f"{name}.{key}", reason) for reason in field_record.get("unreadable", {})
+                )
+    if {reason for _, reason in found} != set(coverage["unreadable"]) or any(
+        reason not in READ_REASONS for _, reason in found
+    ):
+        raise ValueError("the recorded read failures cannot be reconstructed")
+    return tuple(sorted(found))
+
+
 _STATUS_REASONS = ("unauthorized", "http_status")  # the reasons a status number explains
 
 

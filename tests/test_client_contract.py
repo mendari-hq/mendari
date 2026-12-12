@@ -169,7 +169,9 @@ def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
     from tests.test_registry_review import REVIEW_ORG, review_org
     from tests.test_written_routes import memberships
 
-    keyed = {route for route, rule in ROUTES.items() if rule.policy in ("keyed", "in_write")}
+    keyed = {
+        route for route, rule in ROUTES.items() if rule.policy in ("keyed", "in_write", "derived")
+    }
     assert set(OPERATIONS) == keyed
     assert all(callable(getattr(Client, name)) for name in OPERATIONS.values())
     with TestClient(create_app(db_path=tmp_path / "a.db", agents_paths=agents(tmp_path))) as app:
