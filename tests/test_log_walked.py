@@ -13,8 +13,10 @@ On SQLite and on Postgres. Every event is synthetic."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ import pytest
 
 from mendari.core.audit import AuditStore
 from mendari.core.log import integrator as module
+from mendari.core.log import walked
 from mendari.core.log.integrator import Integrator, Turn
 from tests.conftest import postgres_target
 from tests.support.log_tables import direct, notes, put_back, taken, verified
@@ -385,4 +388,48 @@ def test_a_full_tile_under_the_checkpoint_altered_is_audit_verifys_to_find(
     with direct(target) as db:
         db.all("UPDATE log_tiles SET hashes = ? WHERE level = 0 AND idx = 0", (hashes,))
     assert store.verify()["ok"] is True
+    verified(target, KEY)
+
+
+@pytest.mark.parametrize(
+    "altered",
+    [
+        "not json",
+        "another format",
+        "a field of another kind",
+        "a field missing",
+        "an edge not base64",
+        "an edge a level short",
+        "an edge a hash short",
+    ],
+)
+def test_a_checkpoint_under_its_mac_not_in_its_form_is_not_taken(
+    store: AuditStore, target: str, starts: list[int | None], altered: str
+) -> None:
+    """As another release's form of it, or a fault, could write one with the key: its MAC holds,
+    and it is still not taken. The process walks from leaf 0, to the same memory."""
+    integrator = Integrator(store, KEY)
+    chained(store, 100)
+    caught_up(integrator)
+    held = checkpoint(target)
+    assert held is not None
+    said = json.loads(held[0])
+    tile = base64.b64decode(said["edge"][0])
+    assert len(said["edge"]) == 1 and len(tile) == 32 * said["size"]
+    planted = {
+        "another format": {**said, "format": "mendari.log-walked/2"},
+        "a field of another kind": {**said, "size": str(said["size"])},
+        "a field missing": {name: value for name, value in said.items() if name != "counts"},
+        "an edge not base64": {**said, "edge": ["*" + said["edge"][0]]},
+        "an edge a level short": {**said, "edge": []},
+        "an edge a hash short": {**said, "edge": [base64.b64encode(tile[:-32]).decode()]},
+    }
+    walk = b"{" if altered == "not json" else json.dumps(planted[altered]).encode()
+    put(target, (walk, hmac.new(walked.mac_key(KEY), walk, hashlib.sha256).digest()))
+    chained(store, 3)
+    starts.clear()
+    restarted = Integrator(store, KEY)
+    assert caught_up(restarted) == Turn(leaves=3, signed=True)
+    assert starts[0] is None
+    assert memory(restarted) == from_leaf_0(store)
     verified(target, KEY)

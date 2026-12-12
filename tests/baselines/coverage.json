@@ -18,7 +18,7 @@
   "lowered": {},
   "floors": {
     "total": {"lines": 96.84, "branches": 93.27},
-    "client": {"lines": 91.07, "branches": 76.13},
+    "client": {"lines": 91.65, "branches": 81.89},
     "core": {"lines": 97.2, "branches": 93.72},
     "evals": {"lines": 96.71, "branches": 92.21},
     "hub": {"lines": 94.6, "branches": 88.38},

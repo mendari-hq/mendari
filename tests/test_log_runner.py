@@ -12,6 +12,7 @@ is synthetic."""
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from dataclasses import replace
@@ -518,3 +519,27 @@ def test_a_malformed_log_setting_stops_the_server_at_start(
     monkeypatch.setenv("MENDARI_LOG_KEY", "not a key")
     with pytest.raises(MendariError, match="MENDARI_LOG_KEY"):
         create_app(db_path=tmp_path / "bad.db", agents_paths=minis(tmp_path))
+
+
+def test_a_signal_wakes_each_wait_and_passes_over_a_loop_that_closed() -> None:
+    """A wait in a thread and one on an event loop each see a head signed since `seen`, at once
+    where one already was; `wake` ends a wait on a loop with no head (it looks again), and a wait
+    whose loop closed under it keeps neither `notify` nor `wake` from the others."""
+    signal = Signal()
+    seen = signal.seen()
+    assert signal.wait(seen, 0) is False
+    closed = asyncio.new_event_loop()
+    closed.close()
+    signal._waiting.add((closed, asyncio.Event()))  # a wait whose loop is gone
+
+    async def waited(tell: Any) -> bool:
+        waiting = asyncio.ensure_future(signal.changed(seen, 60))
+        await asyncio.sleep(0)  # the wait is under way
+        tell()
+        return await asyncio.wait_for(waiting, 5)
+
+    assert asyncio.run(waited(signal.wake)) is False
+    assert asyncio.run(waited(signal.notify)) is True
+    assert signal.seen() == seen + 1
+    assert signal.wait(seen, 0) is True
+    assert asyncio.run(signal.changed(seen, 60)) is True  # already signed: no wait

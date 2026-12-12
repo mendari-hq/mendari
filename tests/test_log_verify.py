@@ -13,8 +13,20 @@ from typing import Any
 
 import pytest
 
+from mendari import log_format
 from mendari.core.audit import AuditStore
 from mendari.core.log.integrator import Integrator
+from mendari.core.log.tiles import (
+    LEAVES,
+    NO_TREE,
+    Tiles,
+    Walk,
+    edge_from,
+    edge_of,
+    entry_hash,
+    right_edge,
+)
+from mendari.log_format import LogRefused
 from tests.support.log_tables import direct, put_back, taken
 from tests.test_log_integrator import KEY, NEXT, chained, events
 
@@ -184,3 +196,124 @@ def test_a_log_no_turn_has_begun_holds_its_bridge_alone(
             db.all("INSERT INTO settings (name, value) VALUES ('log.root', 'x')")
         db.all(altered, (bytes(32),) if "?" in altered else ())
     assert store.verify()["reason"] == "log"
+
+
+def test_from_a_checkpoint_each_key_leaf_is_held_to_the_tree(
+    store: AuditStore, db_target: str
+) -> None:
+    """The keys the head is verified by are read whole, wherever the checkpoint is: each key's leaf
+    is proved into the stored tree. A key leaf altered before the checkpoint is found, and so is a
+    leaf 0 that names no event, read among the keys."""
+    log_of(store)  # a key introduced at leaf 300
+    assert store.record_checkpoint()["recorded"] is not None
+    chained(store, 10)
+    Integrator(store, NEXT).turn()
+    assert store.verify(since_checkpoint=True)["ok"] is True
+    made = taken(db_target)
+    for altered in (
+        "UPDATE log_leaves SET introduction = 'x' WHERE seq IS NULL",
+        "UPDATE log_leaves SET seq = NULL WHERE leaf = 0",
+    ):
+        with direct(db_target) as db:
+            db.all(altered)
+        assert store.verify(since_checkpoint=True)["reason"] == "log", altered
+        assert store.verify()["reason"] == "log", altered
+        put_back(db_target, made)
+    assert store.verify(since_checkpoint=True)["ok"] is True
+
+
+def test_from_a_checkpoint_a_node_before_it_is_held_by_the_newest_head(
+    store: AuditStore, db_target: str
+) -> None:
+    """A walk from a checkpoint compares no tile left of it with the leaves; the newest head's root,
+    made again from the stored tiles, does: a node over leaves before the checkpoint, changed in
+    its tile, is found there."""
+    chained(store, 600)
+    Integrator(store, KEY).turn()
+    assert store.record_checkpoint()["recorded"] is not None
+    chained(store, 10)
+    Integrator(store, KEY).turn()
+    assert store.verify(since_checkpoint=True)["ok"] is True
+    with direct(db_target) as db:
+        (hashes,) = db.all("SELECT hashes FROM log_tiles WHERE level = 1 AND idx = 0")[0]
+        changed = bytes([hashes[0] ^ 1]) + bytes(hashes)[1:]
+        db.all("UPDATE log_tiles SET hashes = ? WHERE level = 1 AND idx = 0", (changed,))
+    assert store.verify(since_checkpoint=True)["reason"] == "log"
+
+
+def test_from_a_checkpoint_a_leaf_past_it_that_names_no_event_is_found(
+    store: AuditStore, db_target: str
+) -> None:
+    """The only leaf past the checkpoint names a `seq` no event has: no stream is read for it, and
+    the leaf is refused as no event's."""
+    chained(store, 3)
+    Integrator(store, KEY).turn()
+    assert store.record_checkpoint()["recorded"] is not None
+    chained(store, 1)
+    Integrator(store, KEY).turn()
+    assert store.verify(since_checkpoint=True)["ok"] is True
+    with direct(db_target) as db:
+        db.all("UPDATE log_leaves SET seq = seq + 100000 WHERE leaf = 4")
+    assert store.verify(since_checkpoint=True)["reason"] == "log"
+
+
+# -- the walk and the tree, alone -----------------------------------------------------------------
+
+
+def first_leaf(store: AuditStore) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """The bridge's row and leaf 1's (`LEAVES`), and the log's name."""
+    with store._db.snapshot() as db:
+        bridge = dict(db.one(LEAVES + "WHERE l.leaf = 0") or {})
+        row = dict(db.one(LEAVES + "WHERE l.leaf = 1") or {})
+        origin = str(
+            (db.one("SELECT value FROM settings WHERE name = 'log.origin'") or {})["value"]
+        )
+    return bridge, row, origin
+
+
+def test_an_event_s_payload_or_time_not_in_its_form_is_refused_at_its_leaf(
+    store: AuditStore,
+) -> None:
+    chained(store, 2)
+    Integrator(store, KEY).turn()
+    bridge, row, origin = first_leaf(store)
+    assert Walk.after(bridge).kept(1, origin, row) == entry_hash(origin, row)
+    for payload in ("{", "not json"):
+        with pytest.raises(LogRefused) as malformed:
+            Walk.after(bridge).kept(1, origin, {**row, "payload": payload})
+        assert (malformed.value.code, malformed.value.at) == (log_format.MALFORMED, 1)
+    with pytest.raises(LogRefused) as untimed:
+        Walk.after(bridge).follow(1, {**row, "created_at": None}, "")
+    assert (untimed.value.code, untimed.value.at) == (log_format.TIME, 1)
+
+
+def test_tiles_narrower_than_their_tree_are_the_tiles_fault() -> None:
+    """One hash where a tree of three leaves has three: no root is read from them, and nothing is
+    appended after them."""
+    narrow = Tiles(3, lambda level, number: bytes(32))
+    with pytest.raises(LogRefused) as rooted:
+        narrow.root()
+    with pytest.raises(LogRefused) as grown:
+        narrow.appended([bytes(32)])
+    assert rooted.value.code == grown.value.code == log_format.TILES
+
+
+def test_a_tree_kept_as_its_right_edge_holds_that_edge_alone() -> None:
+    """Its root and what is appended to it read only the edge; any other tile asked of it, and an
+    edge not as wide as its size makes it, is `tiles`."""
+    hashes = [bytes([n % 256]) * 32 for n in range(300)]
+    tree = NO_TREE.grown(300, NO_TREE.appended(hashes))
+    edge = right_edge(tree)
+    assert [len(tile) // 32 for tile in edge] == [44, 1]
+    kept = edge_of(tree)
+    assert kept.root() == tree.root()
+    more = [bytes(32)] * 3
+    assert kept.appended(more) == tree.appended(more)
+    for wrong in (
+        lambda: kept.tile(0, 0),  # full, left of the edge
+        lambda: edge_from(300, edge[:1]),  # a level short
+        lambda: edge_from(300, [edge[0][:-32], edge[1]]),  # a hash short
+    ):
+        with pytest.raises(LogRefused) as refused:
+            wrong()
+        assert refused.value.code == log_format.TILES

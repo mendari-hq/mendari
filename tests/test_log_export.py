@@ -679,3 +679,124 @@ def test_the_folder_read_by_verify_is_its_own_files_only(tmp_path: Path) -> None
     assert "checkpoint" not in read and "tile/0/000" not in read
     assert sorted(read) == ["heads.jsonl"]
     assert not hasattr(log_export, "files_of")  # one reading of a folder, the verifier's
+
+
+def test_what_the_jobs_send_is_the_last_head_s_line_then_the_keys() -> None:
+    """Nothing before the first export; else one line of `{"note": ...}` (its `\\n` sent too, at
+    most `MAX_HEAD_LINE_BYTES`), then the key document, if any. Any other line is `malformed`."""
+    line = json.dumps({"note": "a head"}).encode() + b"\n"
+    assert log_export.last_exported(b"") == (None, None)
+    assert log_export.last_exported(line) == ("a head", None)
+    assert log_export.last_exported(line + b"{}") == ("a head", b"{}")
+    long = json.dumps({"note": "x" * log_format.MAX_HEAD_LINE_BYTES}).encode() + b"\n"
+    for sent in (line[:-1], long, b"not json\n", b'["a head"]\n', b'{"note": 1}\n'):
+        with pytest.raises(log_export.ExportRefused) as refused:
+            log_export.last_exported(sent)
+        assert refused.value.code == "malformed", sent[:20]
+
+
+@pytest.mark.parametrize(
+    ("path", "held", "code"),
+    [
+        ("heads.jsonl", b"not json\n", "malformed"),
+        ("heads.jsonl", b'{"note": 1}\n', "malformed"),
+        ("heads.jsonl", b'{"note": "a", "more": 1}\n', "malformed"),
+        ("log-keys.json", b"{}", "malformed"),
+    ],
+)
+def test_a_folder_whose_last_head_or_keys_are_not_in_their_form_is_refused(
+    store: AuditStore, target: str, tmp_path: Path, path: str, held: bytes, code: str
+) -> None:
+    """Read before anything is written: the export is refused with the code, and the folder is
+    left as it was."""
+    folder = tmp_path / "log"
+    chained(store, 3)
+    integrated(store)
+    exported = log_export.export(store, folder)
+    assert exported is not None
+    assert (exported.size, exported.time) == (heads(target)[-1].size, heads(target)[-1].time)
+    (folder / path).write_bytes(held)
+    before = files_of(folder)
+    chained(store, 3)
+    integrated(store)
+    with pytest.raises(log_export.ExportRefused) as refused:
+        log_export.export(store, folder)
+    assert refused.value.code == code
+    assert files_of(folder) == before
+
+
+def test_the_scheduled_export_refuses_a_body_past_its_caps(
+    target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`413` for a body past a head's line and a key document, whether its length is said first or
+    only found as it is read (sent in chunks): nothing is exported. The server's own cap on a body
+    is raised past the route's, as a deployment may."""
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    monkeypatch.setenv("MENDARI_MAX_BODY_BYTES", str(2 * log_export.MAX_SENT_BYTES))
+    jobs = {"authorization": f"Bearer {CRON}"}
+    route = "/api/internal/log/export"
+    with AuditStore(target) as store:
+        chained(store, 3)
+        integrated(store)
+    past = b"x" * (log_export.MAX_SENT_BYTES + 1)
+
+    def chunks() -> Iterator[bytes]:
+        for at in range(0, len(past), 4_096):
+            yield past[at : at + 4_096]
+
+    with TestClient(create_app(db_path=target)) as client:
+        said = client.post(route, content=past, headers=jobs)
+        assert said.status_code == 413, said.text
+        assert "past their caps" in said.json()["detail"]
+        streamed = client.post(route, content=chunks(), headers=jobs)
+        assert streamed.status_code == 413, streamed.text
+        assert "past their caps" in streamed.json()["detail"]
+        answered = client.post(route, content=b"", headers=jobs)
+        assert unpacked(answered.content)["result"].startswith(b"appended ")
+
+
+def test_the_command_line_says_what_it_did_not_do(
+    target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Before the first head `log head` says there is none, with `--entry` too; an export with
+    nothing new says the head unchanged; one into a folder of another log's, with the log's name
+    configured (a restore), is refused and says to move it aside, writing nothing; `log verify`
+    refuses a trust entry not in its form, and a folder that is not there."""
+    folder = tmp_path / "log"
+    with AuditStore(target) as store:
+        chained(store, 3)
+    for entry in ([], ["--entry"]):
+        assert main(["log", "head", *entry, "--db", target]) == 1
+        assert capsys.readouterr().err == "no signed head yet\n"
+    with AuditStore(target) as store:
+        integrated(store)
+    export = ["log", "export", "--dir", str(folder), "--db", target]
+    assert main(export) == 0
+    appended = capsys.readouterr().out
+    assert main(export) == 0
+    assert capsys.readouterr().out == appended.replace("log: appended ", "log: unchanged ")
+    note = json.loads(lines_of(folder)[-1])["note"]
+    other = note.replace(note.split("\n", 1)[0], "other.example/mendari/log", 1)
+    (folder / "heads.jsonl").write_text(json.dumps({"note": other}) + "\n")
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", direct_origin(target))
+    held = files_of(folder)
+    assert main(export) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("refused: origin (") and "move it aside" in said
+    assert files_of(folder) == held
+    entry = json.loads(entry_file(target, tmp_path).read_text())
+    wrong = tmp_path / "wrong.json"
+    for written, why in (
+        ("not json", "no trust entry there"),
+        (json.dumps({**entry, "more": 1}), "a trust entry holds"),
+        (json.dumps({**entry, "keys": ["not a key"]}), "not in its form"),
+    ):
+        wrong.write_text(written)
+        assert main(["log", "verify", "--dir", str(folder), "--entry", str(wrong)]) == 1
+        assert why in capsys.readouterr().err, written
+    nowhere = ["log", "verify", "--dir", str(tmp_path / "nowhere")]
+    assert main([*nowhere, "--entry", str(entry_file(target, tmp_path))]) == 1
+    assert "no export folder there" in capsys.readouterr().err

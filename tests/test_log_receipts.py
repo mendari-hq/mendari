@@ -53,7 +53,7 @@ from tests.support.log_http import (
     receipt_bytes,
     signing,
 )
-from tests.support.log_tables import trusted
+from tests.support.log_tables import direct, put_back, taken, trusted
 from tests.support.platform import COMMUNICATION, PATIENT
 from tests.support.released import downgrade
 from tests.test_decide_op import TRIAGE, load, parameters
@@ -550,3 +550,66 @@ def test_a_decision_chained_before_the_log_was_opened_has_no_receipt(
         assert full.status_code == 200, full.text
         proved = log_format.verify_receipt(full.content, trusted(db_target, KEY))
         assert (proved.leaf.subject, proved.index) == (since, 1)
+
+
+# -- a log whose rows do not hold -----------------------------------------------------------------
+
+
+def test_a_log_whose_rows_do_not_hold_serves_nothing_of_them(
+    client: TestClient, db_target: str
+) -> None:
+    """Each read of the log that rests on rows that do not hold is `503`, naming the code and `audit
+    verify`, and serves none of them: a tile gone, a tile cut short, an organization's leaves not
+    at the places they say, the first key not one of the log's. A pair of trees not under the
+    newest head, a width no tile has and a kind of tile there is none of are `404`."""
+    assert client.get("/api/log/tile/org/000.p/1").status_code == 404  # no head yet
+    document, _ = decided(client)
+    integrated(db_target)
+    size = int(client.get("/api/log/head").json()["note"].split("\n")[1])
+    assert size > 2
+    consistency = "/api/log/proof/consistency"
+    assert client.get(consistency, params={"from": 1, "to": size}).status_code == 200
+    assert client.get(consistency, params={"from": 2, "to": 1}).status_code == 404
+    assert client.get(consistency, params={"from": 1, "to": size + 1}).status_code == 404
+    assert client.get(f"/api/log/tile/entries/000.p/{size + 1}").status_code == 404
+    assert client.get(f"/api/log/tile/x/000.p/{size}").status_code == 404
+    stream = client.get("/api/log/stream").json()
+    reads = {
+        "receipt": f"/api/log/receipts/{document['id']}",
+        "consistency": f"{consistency}?from=1&to={size}",
+        "stream": "/api/log/stream",
+        "tile": f"/api/log/tile/0/000.p/{size}",
+        "organization's": "/api/log/tile/org/000.p/" + str(len(stream["leaves"])),
+    }
+    assert all(client.get(path).status_code == 200 for path in reads.values())
+    held = taken(db_target)
+    hashes = next(row[3] for row in held["log_tiles"] if (row[0], row[1]) == (0, 0))
+    for altered, params, refused in (
+        ("DELETE FROM log_tiles", (), ["receipt", "consistency", "stream", "tile"]),
+        ("UPDATE log_tiles SET hashes = ? WHERE level = 0", (bytes(hashes)[:-32],), ["tile"]),
+        ("UPDATE log_leaves SET org_n = NULL WHERE org_n = 0", (), ["organization's"]),
+    ):
+        with direct(db_target) as db:
+            db.all(altered, params)
+        for name in refused:
+            said = client.get(reads[name])
+            assert said.status_code == 503, (altered, name, said.text)
+            assert said.json()["detail"].startswith("the log does not hold here (tiles)")
+        put_back(db_target, held)
+    for root in ("x", other_root(db_target)):
+        with direct(db_target) as db:
+            db.all("UPDATE settings SET value = ? WHERE name = 'log.root'", (root,))
+        said = client.get("/api/log/keys")
+        assert said.status_code == 503 and "see audit verify" in said.json()["detail"]
+        put_back(db_target, held)
+    assert all(client.get(path).status_code == 200 for path in reads.values())
+
+
+def other_root(target: str) -> str:
+    """The log's first key as another log, of another name, would hold it."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    with direct(target) as db:
+        origin = str(db.all("SELECT value FROM settings WHERE name = 'log.origin'")[0][0])
+    key = Ed25519PrivateKey.from_private_bytes(KEY)
+    return log_format.key_text(log_format.public_of(origin + "/other", key))

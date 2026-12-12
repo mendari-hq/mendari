@@ -291,13 +291,6 @@ class Tiles:
             lambda level, number: changed.get((level, number)) or self.tile(level, number),
         )
 
-    def check_holds(self, first: int, hashes: Sequence[bytes]) -> None:
-        """These tiles hold `hashes` as the leaves from `first` on, at every level, or `tiles`."""
-        made = Tiles(first, self.tile).appended(hashes)
-        for (level, number), tile in made.items():
-            if self.tile(level, number)[: len(tile)] != tile:
-                raise LogRefused(log_format.TILES, first)
-
 
 class _Levels:
     def __init__(self, tiles: Tiles):
