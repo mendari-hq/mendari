@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import re
+from asyncio import CancelledError
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -1400,7 +1401,7 @@ class Decision:
                 else self._decided_stops(result, vouched, approval_id),
                 rebuild=None if policed is None else rebuild,
             )
-        except Exception as error:
+        except (Exception, CancelledError) as error:
             # Ordinary provider failures have already been reduced. An unexpected exception
             # can leave sent calls without a result, including during a rebuild. A record
             # that could have committed (including its unfenced usage) owns those calls.

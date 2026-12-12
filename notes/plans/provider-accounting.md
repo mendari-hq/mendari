@@ -43,6 +43,14 @@ never triggers one. Direct and pooled Postgres retained one statement under the 
 lock for a metered record and none for separate usage. Process death remains uncovered.
 Future dispatchers must fold each draw's meter and grouped price once in logical order.
 
+The implementation review identified a mixed live and canned path that had
+discarded a failed or conflicting earlier proposal. All twelve read and draft
+cases initially released the action. They now hold it, including on a repeated
+ask. A cancellation after a paid reply also settles known unrecorded usage,
+and a busy signal after a confirmed standalone commit no longer reports the
+charge as lost. Across SQLite and Postgres 314 focused tests passed with one
+skip. Repeat dispatch remains serial.
+
 **Lost guard count.** On both revisions, take over an expired claim, let the stale
 claimant write and cut the Postgres reply after COMMIT (`test_record_write.cut`).
 The transaction lookup confirms usage once. With `counts=None`, driver recovery can

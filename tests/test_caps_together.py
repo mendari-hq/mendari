@@ -866,8 +866,9 @@ def test_falling_back_during_a_repeat_cannot_restore_unanimity(
         assert len(seen) == (2 if member == "second" else 1)
         assert result.actions and result.outcome is Outcome.HUMAN_REVIEW
         action = next(a for a in result.actions if not a.arguments)
+        assert action.name == LOOK_UP["name"]
         assert (action.disposition, action.reason) == ("held", "awaiting_review")
-        answer, _ = engine.ask_action(result.id, LOOK_UP["name"], {})
+        answer, _ = engine.ask_action(result.id, action.name, {})
         assert answer["repeated"] and answer["id"] == action.id and answer["disposition"] == "held"
         assert any(
             step.kind == "repeat" and step.canned and step.proposals
