@@ -44,6 +44,20 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # E5 phases 4 and 5. The version changes, with the fixed resources otherwise unchanged.
+    "0.5.1": {
+        "CodeSystem/decision-outcome": "4137d072bc2f09e9",
+        "CodeSystem/audit-event": "57a90eaca5e9e044",
+        "CodeSystem/audit-administrative-event": "d4ce29ffb0ae547d",
+        "CodeSystem/card-override-reasons": "e1a14f696eba1f38",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "0c0310587bdaa4d3",
+        "CodeSystem/message-channel": "1bd85cc8347fd1bb",
+    },
     # E5 phases 2 and 3 (ADR-0039): `audit-administrative-event` gains `log.reopened`, a new log
     # of a new name on a restored database; each other resource carries the version, so each
     # content is new.

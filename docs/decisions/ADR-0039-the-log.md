@@ -802,7 +802,7 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 
 ### 10. The registry the same
 
-**The opening and visibility decision (2026-12-12).** Two independent design reviews
+**The opening and visibility decision for 0.5.1 (2026-12-12).** Two independent design reviews
 examined existing publications, recalls, deletions, claims and clients. The registry keeps
 the old head as its bridge and appends the public statements defined in spec §10.6 in
 the migration transaction, under the new writer fence. Replaying from genesis would

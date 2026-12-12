@@ -24,7 +24,7 @@ serves every bundled agent. To build your own instead: `docker build .`, or, for
 serves only one agent, `docker build --build-arg AGENT=mendari/portal-message-agent .`.
 
 The image installs exactly the dependencies in `uv.lock`, on a base image pinned by digest.
-**Deploy by digest, not by tag**: `ghcr.io/mendari-hq/mendari-engine:v0.5.0@sha256:<digest>`
+**Deploy by digest, not by tag**: `ghcr.io/mendari-hq/mendari-engine:v0.5.1@sha256:<digest>`
 (a release's tag is `v` and the package version; `docker buildx
 imagetools inspect <image>:<tag>` shows the digest), in `MENDARI_IMAGE` for docker
 compose, with `./mendari-site install --image` for `site/`, and in both `image:` fields for
