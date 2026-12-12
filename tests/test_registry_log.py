@@ -102,6 +102,21 @@ def test_an_unconfigured_registry_draws_a_distinct_name(monkeypatch: pytest.Monk
     one = settings.registry_log_origin()
     assert one.startswith("log.mendari.example/mendari/registry-log/")
     assert one != settings.registry_log_origin()
+
+
+def test_a_lost_signing_turn_keeps_the_hosted_job_incomplete(
+    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with RegistryStore(db_target) as store:
+        log = RegistryLog(store)
+        assert log.integrator().turn().signed
+        store.create_namespace("waiting", "community", "Synthetic")
+        with monkeypatch.context() as patch:
+            patch.setattr(Integrator, "turn", lambda *a, **kw: integration.Turn(ran=False))
+            result, _ = log.scheduled(1.0)
+        assert result == {"leaves": 0, "signed": False, "more": True, "alert": None}
+        result, _ = log.scheduled(5.0)
+        assert result["signed"] and not result["more"]
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "invalid name")
     with pytest.raises(MendariError, match="MENDARI_REGISTRY_LOG_ORIGIN"):
         settings.registry_log_origin()

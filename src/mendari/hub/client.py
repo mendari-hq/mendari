@@ -65,10 +65,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -84,7 +83,7 @@ from mendari.core import clock, failpoints
 from mendari.core.agent import Agent, load_agent
 from mendari.core.https_only import is_https_or_local
 from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
-from mendari.core.spec import is_agent_id, is_version
+from mendari.core.spec import MAX_VERSION_CHARS, is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import acceptance, archive, pull_log
 from mendari.retrying import READ_WITHIN, Retrying, read_within
@@ -154,6 +153,22 @@ def _pins_path() -> Path:
     return config_dir() / "trusted_keys.json"
 
 
+def _pin_checkpoint(path: Path, registry: str) -> Path:
+    """One companion per normalized registry, separate from the replaceable pin file."""
+    name = hashlib.sha256(registry.encode()).hexdigest()
+    return path.with_name(f"registry-log-{name}.json")
+
+
+def _sync_directory(descriptor: int) -> None:
+    if sys.platform != "win32":
+        os.fsync(descriptor)
+
+
+def _save_synced(path: Path, data: dict[str, Any], directory: int) -> None:
+    _write_private(path, data)
+    _sync_directory(directory)
+
+
 class Pins(Protocol):
     """Where pinned keys are kept, when it is not this machine's file: every registry's pins,
     by address. Compare and change only the pins a step used, including the absence of a
@@ -218,8 +233,21 @@ def _cache_lock(target: Path) -> Iterator[None]:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         path = target.with_name(f".{target.name}.lock")
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        if path.is_symlink():
+            raise HubError("the registry cache entry cannot be locked through a link")
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags, 0o600)
         with _locked(descriptor, "registry cache entry"):
+            # Versions are case-sensitive even on a volume where both spellings
+            # open the same directory and the same lock. Compare the stored name
+            # under that lock before a hit, replacement, withdrawal or removal.
+            if target.exists() or target.is_symlink():
+                with os.scandir(target.parent) as entries:
+                    exact = any(
+                        entry.name == target.name and not entry.is_symlink() for entry in entries
+                    )
+                if not exact:
+                    raise HubError("the cached directory belongs to another version")
             yield
     except OSError:
         raise HubError(
@@ -252,6 +280,50 @@ def _locked(descriptor: int, what: str) -> Iterator[None]:
         os.close(descriptor)
 
 
+def _witness(path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > _OFFLINE_PIN_BYTES:
+                raise ValueError
+            data = stream.read(size + 1)
+            if len(data) != size:
+                raise ValueError
+        saved = json.loads(data.decode(), object_pairs_hook=pull_log.unique_members)
+        if not isinstance(saved, dict):
+            raise ValueError
+        return saved
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError, RecursionError):
+        raise HubError("the registry log's pinned state cannot be read") from None
+
+
+def _checked_pins(path: Path, address: str, directory: int) -> dict[str, Any]:
+    """Called with the pin lock. Complete only an interrupted update for this registry."""
+    pins = _machine_pins(path)
+    mine = _pins_of(pins, address)
+    marker = _pin_checkpoint(path, address)
+    pending = pull_log.recover(address, mine, _witness(marker), locked=True)
+    if pending is not None:
+        if mine.get(pull_log.PIN) != pending:
+            pins[address] = {**mine, pull_log.PIN: pending}
+            _save_synced(path, pins, directory)
+        _save_synced(marker, pull_log.checkpoint(address, pending), directory)
+    return pins
+
+
+def _pull_pins(url: str) -> dict[str, Any]:
+    if _PINS.get() is not None:
+        return _pins_of(_read_pins(), url)
+    path, address = _pins_path(), _pin_url(url)
+    try:
+        with _pin_lock(path) as directory:
+            return _pins_of(_checked_pins(path, address, directory), address)
+    except OSError:
+        raise HubError(f"the pinned keys in {path} cannot be locked or saved") from None
+
+
 def _compare_pins(url: str, expected: Mapping[str, Any], changes: Mapping[str, Any]) -> bool:
     """A durable comparison even without a write. Never replace another writer's pins
     with a snapshot read before a network request, for this registry or any other."""
@@ -263,15 +335,24 @@ def _compare_pins(url: str, expected: Mapping[str, Any], changes: Mapping[str, A
     path = _pins_path()
     try:
         with _pin_lock(path) as directory:
-            pins = _read_pins()
+            pins = _checked_pins(path, address, directory)
             mine = _pins_of(pins, url)
             if any(mine.get(name) != value for name, value in expected.items()):
                 return False
             if any(mine.get(name) != value for name, value in changes.items()):
                 pins[address] = {**mine, **changes}
-                _write_private(path, pins)
-                if sys.platform != "win32":
-                    os.fsync(directory)
+                if isinstance(changes, pull_log.LogChange):
+                    marker = _pin_checkpoint(path, address)
+                    intent = pull_log.prepared(address, mine.get(pull_log.PIN), changes)
+                    _save_synced(marker, intent, directory)
+                    _save_synced(path, pins, directory)
+                    _save_synced(
+                        marker, pull_log.checkpoint(address, changes[pull_log.PIN]), directory
+                    )
+                else:
+                    if pull_log.PIN in changes:
+                        raise HubError("the registry log requires a verified pin update")
+                    _save_synced(path, pins, directory)
             return True
     except OSError:
         raise HubError(f"the pinned keys in {path} cannot be locked or saved") from None
@@ -311,8 +392,8 @@ def _machine_pins(path: Path, limit: int = -1) -> dict[str, Any]:
         pins = None
     if not isinstance(pins, dict) or not all(isinstance(held, dict) for held in pins.values()):
         raise HubError(
-            f"the pinned keys in {path} cannot be read, so no registry key is trusted: restore "
-            "the file, or remove it to pin every registry's keys again on first use"
+            f"the pinned keys in {path} cannot be read. Restore the file and its matching "
+            "registry log checkpoints from a trusted backup. Do not remove it to reset trust"
         )
     return pins
 
@@ -372,18 +453,34 @@ def refreshed_origin(
     return original
 
 
-# One machine file, bounded even when it holds pins for many registries. The hot
-# path stats it once. Atomic replacement invalidates the answer across processes.
+# The pin file and its separate per-registry checkpoint. Atomic replacement
+# of either invalidates the cached verdict across processes.
 _OFFLINE_PIN_BYTES = 64 * 1024 * 1024
+
+
+def _identity(path: Path) -> tuple[int, ...]:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return ()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 @lru_cache(maxsize=128)
 def _machine_withdrawn(
-    path: Path, registry: str, subject: str, root: str | None, identity: tuple[int, ...]
+    path: Path,
+    registry: str,
+    subject: str,
+    root: str | None,
+    identity: tuple[int, ...],
+    checkpoint_identity: tuple[int, ...],
 ) -> bool:
+    marker = _pin_checkpoint(path, registry)
     pins = _pins_of(_machine_pins(path, _OFFLINE_PIN_BYTES), registry)
-    if pull_log.PIN in pins and pins[pull_log.PIN] is None:
-        raise HubError("the registry log pin cannot be read")
+    witness = _witness(marker)
+    if identity != _identity(path) or checkpoint_identity != _identity(marker):
+        raise HubError("the registry pin changed during the check")
+    pull_log.recover(registry, pins, witness, locked=False)
     return pull_log.withdrawn(pins.get(pull_log.PIN), subject, root)
 
 
@@ -406,12 +503,14 @@ def withdrawn(agent: Agent, origin: Mapping[str, Any]) -> bool:
             return agent.registry_withdrawn(address, agent.ref)
         path = agent.cache_pins
         assert path is not None
-        try:
-            info = path.stat()
-        except FileNotFoundError:
-            return pull_log.withdrawn(None, agent.ref, root)
-        identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-        return _machine_withdrawn(path, address, agent.ref, root, identity)
+        return _machine_withdrawn(
+            path,
+            address,
+            agent.ref,
+            root,
+            _identity(path),
+            _identity(_pin_checkpoint(path, address)),
+        )
     except (OSError, ValueError):
         raise HubError("the registry withdrawal state cannot be read") from None
 
@@ -480,6 +579,10 @@ def _registry_write(request: httpx.Request) -> bool:
     done (`RegistryClient._json`)."""
     path = request.url.path
     return "/v1/" in path and not path.endswith(_ONCE)
+
+
+class _NoLatest(HubError):
+    """An existing agent has no available version. Its signed list can still advance."""
 
 
 class RegistryClient:
@@ -638,7 +741,7 @@ class RegistryClient:
             return self._listing(f"/v1/agents/{namespace}/{name}/{version}")
         latest = self.agent(namespace, name).get("latest")
         if not isinstance(latest, dict):
-            raise HubError(
+            raise _NoLatest(
                 f"every version of {namespace}/{name} is recalled: pull an exact version to "
                 "read why",
                 404,
@@ -799,7 +902,12 @@ def pull(
     `fetch`: its trust and withdrawals must never change the shared machine cache."""
     if _PINS.get() is not None:
         raise HubError("use fetch with scoped registry pins, outside the machine cache")
-    result = _download(ref, client, accept_new_key, registry_keys, cache=True)
+    agent_id, wanted = _coordinate(ref)
+
+    def cache_for(version: str) -> Path:
+        return _cached_at(agents_cache(), agent_id, version)
+
+    result = _download(agent_id, wanted, client, accept_new_key, registry_keys, cache_for)
     assert isinstance(result, Agent)
     return result
 
@@ -828,48 +936,71 @@ def fetch(
 ) -> Fetched:
     """Verify as for `pull`, without using the machine's cache. Logged withdrawals refuse
     the fetch itself. For a legacy registry the caller still checks the recall in `meta`."""
-    result = _download(ref, client, accept_new_key, registry_keys, cache=False)
+    agent_id, wanted = _coordinate(ref)
+    result = _download(agent_id, wanted, client, accept_new_key, registry_keys, None)
     assert isinstance(result, Fetched)
     return result
 
 
 _RECORDED = ("key_id", "archive_sha256", "digest")
-# Section 10.6, including the registry's additional '+' suffix form.
-_REGISTRY_VERSION = re.compile(r"(?=.{1,64}\Z)[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
 _PULL_TRIES = 5
 
 
+def _registry_version(value: str) -> bool:
+    """Three ASCII numbers and an optional '-' or '+' suffix (log spec §10.6).
+    Bound the entire token before splitting it. A suffix may contain dashes but
+    never a second plus, so check the plus form first."""
+    if not 5 <= len(value) <= MAX_VERSION_CHARS or not value.isascii():
+        return False
+    numbers, marker, suffix = value.partition("+")
+    if not marker:
+        numbers, marker, suffix = value.partition("-")
+    if marker and (not suffix or not all(c.isalnum() or c in ".-" for c in suffix)):
+        return False
+    fields = numbers.split(".")
+    return len(fields) == 3 and all(n.isdigit() for n in fields)
+
+
+def _registry_agent(agent_id: str) -> bool:
+    return (
+        len(agent_id) <= 127
+        and is_agent_id(agent_id)
+        and all(len(part) <= 63 for part in agent_id.split("/"))
+    )
+
+
+def _coordinate(ref: str) -> tuple[str, str]:
+    if not isinstance(ref, str) or len(ref) > 127 + 1 + MAX_VERSION_CHARS:
+        raise HubError("a registry reference is namespace/name[@version]")
+    agent_id, at, wanted = ref.partition("@")
+    if not _registry_agent(agent_id) or (at and not _registry_version(wanted)):
+        raise HubError(f"{ref!r} is not namespace/name[@version]")
+    return agent_id, wanted
+
+
 def _download(
-    ref: str,
+    agent_id: str,
+    wanted: str,
     client: RegistryClient,
     accept_new_key: bool,
     registry_keys: Path | None,
-    *,
-    cache: bool,
+    cache_for: Callable[[str], Path] | None,
 ) -> Agent | Fetched:
     """Check all caller inputs before a sticky fork, and a sticky fork before any request.
-    A concurrent change calls for a new head *and* a fresh proof against the new pins."""
-    if not isinstance(ref, str):
-        raise HubError("a registry reference is namespace/name[@version]")
-    agent_id, at, wanted = ref.partition("@")
-    if (
-        not is_agent_id(agent_id)
-        or any(len(part) > 63 for part in agent_id.split("/"))
-        or (at and not _REGISTRY_VERSION.fullmatch(wanted))
-    ):
-        raise HubError(f"{ref!r} is not namespace/name[@version]")
+    A concurrent change calls for a new head *and* a fresh proof against the new pins.
+    Only a local pull supplies a cache. A server fetch gives no filesystem destination."""
     max_age = pull_log.max_age_ms()
     mode = countersignature_mode()
     authorities = acceptance.authorities(registry_keys)
     pending = None
     for _ in range(_PULL_TRIES):
-        pins = _pins_of(_read_pins(), client.url)
+        pins = _pull_pins(client.url)
         log = pull_log.PullLog(client, pins, _compare_pins, max_age)
         try:
             if pending is not None:
                 log.resume(pending)
             return _attempt(
-                client, agent_id, wanted, log, authorities, mode, accept_new_key, cache=cache
+                client, agent_id, wanted, log, authorities, mode, accept_new_key, cache_for
             )
         except pull_log.Moved as moved:
             pending = moved.with_traceback(None)
@@ -884,22 +1015,28 @@ def _attempt(
     authorities: Mapping[str, acceptance.Authority],
     mode: str,
     accept_new_key: bool,
-    *,
-    cache: bool,
+    cache_for: Callable[[str], Path] | None,
 ) -> Agent | Fetched:
     namespace, name = agent_id.split("/")
-    meta = client.version(namespace, name, wanted or None)
+    try:
+        meta = client.version(namespace, name, wanted or None)
+    except _NoLatest:
+        # An unsigned empty listing cannot withdraw a build. Verify the actual list
+        # before returning the original 404, even though there is no archive to pull.
+        log.read(None, _authority(client, agent_id, mode, authorities))
+        log.recheck()
+        raise
     version = meta.get("version") if isinstance(meta, dict) else None
     if (
         not isinstance(version, str)
-        or not _REGISTRY_VERSION.fullmatch(version)
+        or not _registry_version(version)
         or (wanted and version != wanted)
     ):
         raise HubError(f"the registry answered a version that is not one of {agent_id}")
     subject = f"{agent_id}@{version}"
     if not all(isinstance(meta.get(field), str) and meta[field] for field in _RECORDED):
         raise HubError(f"the registry's record of {subject} is incomplete")
-    target = _cached_at(agents_cache(), agent_id, version) if cache else None
+    target = None if cache_for is None else cache_for(version)
     authority = _authority(client, subject, mode, authorities)
     deleted = meta.get("deleted")
     try:
@@ -1091,10 +1228,21 @@ def _withdraw_cached(
 def _cached_at(cache: Path, agent_id: str, version: str) -> Path:
     """Where `cache` keeps this version of an agent, `<namespace>/<name>/<version>`: refused
     unless it stays inside the agent's own folder there, whatever the registry answered."""
+    if not _registry_agent(agent_id) or not _registry_version(version):
+        raise HubError("invalid registry cache coordinates")
     namespace, name = agent_id.split("/")
-    root = cache.resolve() / namespace / name
-    target = root / version
-    if target.is_symlink() or not target.resolve().is_relative_to(root):
+    root = cache.resolve()
+    # All three names are individual components. Preserve the exact hierarchy
+    # even when a link would stay inside the cache but point to another build.
+    publisher = root / os.path.basename(namespace)
+    agent = publisher / os.path.basename(name)
+    target = agent / os.path.basename(version)
+    if (
+        publisher.is_symlink()
+        or agent.is_symlink()
+        or target.is_symlink()
+        or target.resolve() != target
+    ):
         raise HubError(f"the registry answered a version that is not one of {agent_id}")
     return target
 
@@ -1152,7 +1300,7 @@ def _shown_url(url: str) -> str:
     host = parts.hostname or ""
     if ":" in host:
         host = f"[{host}]"
-    netloc = f"{host}:{parts.port}" if parts.port else host
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 

@@ -672,6 +672,33 @@ for loss, early replacement, a second organization, restart, interrupted
 directory moves and the approval view. The two signed time bounds and the
 idle final turn after a key change are in `tests/test_registry_log.py`.
 
+The next independent review covered legacy machine copies and restoration
+of the machine pin file alone. Each normalized registry now has a separate
+local checkpoint. Its steady state holds the address digest, public root
+fingerprint and digest of the exact accepted pin. A log change under the
+existing pin lock first saves the predecessor digest, successor state and
+any consistency proof alongside the new binding. The client replaces the
+pin file, then finalizes the small checkpoint. Each replacement syncs the
+file and, on systems that support it, its directory. No HTTP is performed
+while this lock is held. Ordinary publisher updates keep their single write.
+
+Only the exact predecessor can be advanced, after checking key history,
+signed heads, the consistency proof and the old withdrawal set. A pin
+already equal to the successor needs only finalization. Recovery preserves
+other registry and publisher entries. An interrupted write, missing companion
+or stale pin holds decisions. The offline verdict is cached by both files'
+identities and the loaded build's registry and subject. A reader rechecks
+both file identities after a cache miss. Losing or restoring both files
+together remains outside this local check.
+
+The tests cut each file replacement and directory sync while advancing
+the head and withdrawal list, restart in a separate process, and restore an
+old pin beside a current checkpoint. They cover a retained fork, rollback,
+key introduction, a changed consistency proof and a version with different
+capitalization on a case-insensitive volume. The migration command checks
+the configured signing identities before either store changes. A lost
+signing turn reports more work until another turn confirms progress.
+
 **Acceptance:** `mendari pull` refuses each tampered registry; the registry migrates on
 Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
 
@@ -692,6 +719,17 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
   532 to 59 MB. Median elapsed time went from 7.52 to 8.30 seconds. Space also depends
   on distinct streams and withdrawals. Both verifiers accepted the 245-head export.
   ADR-0039 records the conditions, sizes and separate stream-count trial.
+
+The 10,000-event synthetic trials found a checkpoint walk that seeded only
+the first page's organizations. A stream last seen at leaf 63 next appeared
+at leaf 8,647, beyond the first 4,096 entries of the suffix. The full walk
+passed but the suffix failed. The reader now looks up each new page's
+unseen streams together at the fixed checkpoint boundary. It checks the
+stored stream and predecessor against the event as before. On both SQLite
+and direct Postgres, seeds 41 and 4101 verified all 5,629 events after
+the 4,371-event checkpoint. Both export verifiers accepted all 10,002 leaves.
+The three small-page regressions in `tests/test_log_verify.py` also check
+that changing a returning stream's predecessor is still refused.
 
 ## Phase 6: the hosted store
 
