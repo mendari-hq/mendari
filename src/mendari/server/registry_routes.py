@@ -59,9 +59,7 @@ from mendari.server.registry_retries import (
     _site_shown,
     initial_claim,
     site_decision,
-)
-from mendari.server.registry_retries import (
-    version_shown as shown_version,
+    version_shown,
 )
 
 TAG = "Registry accounts"
@@ -380,7 +378,6 @@ def add_registry_review_routes(
 
     access: RegistryReplies = app.state.registry_replay
     reviewer, not_theirs = access.reviewer, access.not_theirs
-    shown = shown_version
 
     def logged(name: str, principal: Principal, *ids: str) -> None:
         security_log.event(name, actor=principal.id, org=review_org, ids=list(ids))
@@ -412,7 +409,7 @@ def add_registry_review_routes(
                     "display_name": space["display_name"],
                     "publisher_type": space["publisher_type"],
                     "keys": [k["key_id"] for k in space["keys"]],
-                    "versions": [shown(v) for v in versions],
+                    "versions": [version_shown(v) for v in versions],
                     "more_versions": max(0, total - len(versions)),
                 }
             )
@@ -429,7 +426,7 @@ def add_registry_review_routes(
         reviewer(request)
         _a_version(namespace, name, version)
         found = _asked(lambda: registry.version(namespace, name, version, REVIEWER))
-        return shown(found, card=True)
+        return version_shown(found, card=True)
 
     @app.get("/api/registry/review/sites", tags=[REVIEW_TAG], summary="Sites waiting")
     def site_queue(request: Request) -> dict[str, Any]:
@@ -554,7 +551,7 @@ def add_registry_review_routes(
             )
         )
         logged("admin.registry_agent.reviewed", principal, f"{namespace}/{name}@{version}")
-        return shown(reviewed)
+        return version_shown(reviewed)
 
     @app.post(
         "/api/registry/review/agents/{namespace}/{name}/{version}/recall",
@@ -583,7 +580,7 @@ def add_registry_review_routes(
             )
         )
         logged("admin.registry_agent.recalled", principal, f"{namespace}/{name}@{version}")
-        return shown(recalled)
+        return version_shown(recalled)
 
     @app.post(
         "/api/registry/review/agents/{namespace}/{name}/{version}/delete",
@@ -604,4 +601,4 @@ def add_registry_review_routes(
             lambda: registry.delete(namespace, name, version, reason=body.reason, by=principal.id)
         )
         logged("admin.registry_agent.deleted", principal, f"{namespace}/{name}@{version}")
-        return shown(deleted)
+        return version_shown(deleted)

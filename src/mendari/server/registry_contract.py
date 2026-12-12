@@ -12,10 +12,12 @@ _TEXT = {"type": "string"}
 _OPTIONAL = {"type": ["string", "null"]}
 _ERRORS = {
     400: "Supply one valid Idempotency-Key header.",
+    401: "A current signed-in session is required.",
     403: "The current person is not allowed to perform or read this operation.",
     404: "The requested object is absent or belongs to another organization.",
     409: "A business conflict is terminal. Retry only with Retry-After while a key is busy.",
     410: "The committed result cannot be verified. Reconcile it before making another request.",
+    413: "The request exceeds the deployment body limit.",
     422: "Invalid request or the same key was used for a different request.",
     429: "Rate limit or issuance cap reached. Retry only with Retry-After.",
     503: "Service unavailable. Retry the same request when Retry-After is present.",

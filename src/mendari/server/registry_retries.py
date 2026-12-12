@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -14,7 +15,7 @@ from mendari.core.idempotency import KeyRow, Replay
 from mendari.errors import HubError
 from mendari.hub import admin_history as history
 from mendari.hub import archive
-from mendari.hub.registry import RegistryStore
+from mendari.hub.registry import RegistryStore, ReviewRequest
 from mendari.server.auth import Auth, Principal, org_of
 
 _QUEUE_FIELDS = (
@@ -176,6 +177,16 @@ def _answer(
     if op == "mint_publisher_token":
         at = history.event(db, ids, actor, "token.issued")
         token = history.issued(db, at, org, body["namespace"])
+        # One owner may issue several tokens in the same namespace. The name
+        # and expiry must belong to this request even if a reference was damaged.
+        history.require(token["name"] == " ".join(body["name"].split()))
+        if "days" in body:
+            from mendari.server.registry_routes import PublisherTokenRequest
+
+            days = PublisherTokenRequest.model_validate(body).days
+            created = datetime.fromisoformat(token["created_at"])
+            expires = datetime.fromisoformat(token["expires_at"])
+            history.require(expires - created == timedelta(days=days))
         return Replay(token, {"token": "shown_once"})
     if op == "revoke_publisher_token":
         if ids != (params["token_id"],) or not db.one(
@@ -215,6 +226,8 @@ def _answer(
             return None
         site_id = at.payload["site"] if op == "register_site" else params["site_id"]
         site = history.site(db, at, site_id, org, reviewer=op == "decide_site")
+        if op == "register_site":
+            history.require(site["name"] == " ".join(body["name"].split()))
         return Replay(site_decision(site) if op == "decide_site" else _site_shown(site))
     if op in ("review_version", "recall_version", "delete_version"):
         kind = {
@@ -223,6 +236,11 @@ def _answer(
             "delete_version": "agent.deleted",
         }[op]
         at = history.event(db, ids, actor, kind)
+        if op == "review_version":
+            review = ReviewRequest.model_validate(body)
+            history.require(
+                at.payload["risk_level"] == review.risk_level and at.payload["note"] == review.note
+            )
         found = history.version(db, at, params["namespace"], params["name"], params["version"])
         return Replay(version_shown(found))
     return None
