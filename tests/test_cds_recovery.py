@@ -694,3 +694,37 @@ def test_a_confirmed_counter_commit_cut_settles_the_exact_owner_and_progress(
         resumed = client.post(ORDERS_SERVICE, json=body)
         assert [c["uuid"] for c in resumed.json()["cards"]] == row["ids"].split()[:count]
         assert decided(store) == count and store.verify()["ok"]
+
+
+def test_counter_recovery_requires_the_whole_owner_and_exact_child_vector(
+    store: AuditStore,
+) -> None:
+    from dataclasses import replace
+
+    scope = idempotency.KeyScope("default", "open")
+    expected, _ = store.idempotency.reserve(
+        scope,
+        "x" * 64,
+        fingerprint="f" * 64,
+        route="POST /cds-services/{service_id}",
+        result_kind="cds/1",
+        ids=("first", "second"),
+        part_ids=("first", "second"),
+        lease_s=60,
+    )
+    assert expected.confirmed_by(replace(expected, now=expected.now + 1))
+    for wrong in (
+        None,
+        replace(expected, claim="other"),
+        replace(expected, generation=expected.generation + 1),
+        replace(expected, now=expected.lease_until),
+        replace(expected, now=expected.expires_at),
+        replace(expected, lease_until=expected.lease_until + 1),
+        replace(expected, part_rows={1: ("second", "reserved")}),
+        replace(expected, part_rows={0: ("first", "committed"), 1: ("second", "reserved")}),
+        replace(expected, ids=("second", "first")),
+        replace(expected, principal="other"),
+        replace(expected, org="other"),
+        replace(expected, state="partial"),
+    ):
+        assert not expected.confirmed_by(wrong)

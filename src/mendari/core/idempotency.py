@@ -390,6 +390,19 @@ class KeyRow:
         """The parts not committed yet, by number: their ids."""
         return {n: id_ for n, (id_, state) in self.part_rows.items() if state != "committed"}
 
+    def confirmed_by(self, read: KeyRow | None) -> bool:
+        """After a lost counter reply require the exact expected parent and children.
+
+        Only the time of the fresh read may differ. A reserved row must
+        still be live before the owner may begin any dependent work.
+        """
+        return (
+            read is not None
+            and not read.expired
+            and (self.state != "reserved" or read.live)
+            and self == replace(read, now=self.now)
+        )
+
 
 def _row(found: Mapping[str, Any], parts: Sequence[Mapping[str, Any]] = ()) -> KeyRow:
     return KeyRow(
@@ -748,10 +761,14 @@ class IdempotencyKeys:
                 rows=((row.org, row.principal, row.key_hash, " ".join(ids), lease),),
             )
             db.commit_with([updated], "")
-            if db.counts != [1]:
-                claim.fenced = True
-                raise ClaimFenced("the reservation changed before the decision")
-        return replace(row, ids=ids, lease_until=lease, now=now)
+            counts = db.counts
+        expected = replace(row, ids=ids, lease_until=lease, now=now)
+        if counts == [1] or (
+            counts is None and expected.confirmed_by(self.look_up(claim.scope, claim.key_hash))
+        ):
+            return expected
+        claim.fenced = True
+        raise ClaimFenced("the reservation changed before the decision")
 
     def reserve(
         self,
@@ -779,6 +796,9 @@ class IdempotencyKeys:
         joined = " ".join(ids)
         count = 1 if part_ids is None else len(part_ids)
         children = part_ids if part_ids is not None and count > 1 else ()
+        rows = [
+            {"part": n, "id": part_id, "state": "reserved"} for n, part_id in enumerate(children)
+        ]
         until = clock.monotonic() + READ_BACK_S
         named = (scope.org, scope.principal, hashed)
         while True:
@@ -792,6 +812,17 @@ class IdempotencyKeys:
                     named,
                 )
             ]
+            if part_ids is not None:
+                # A hook can prove the generation it inserted even if the
+                # returning row is lost on the way back from PostgreSQL.
+                opening.append(
+                    Read(
+                        f"SELECT generation FROM {keys} WHERE org = ? AND principal = ? "
+                        "AND key_hash = ?",
+                        named,
+                    )
+                )
+            expected = None
             try:
                 with (
                     repeatable(),
@@ -819,22 +850,23 @@ class IdempotencyKeys:
                     )
                     writes = [*_parts_written(parts, named, children, left), reserved]
                     found = db.commit_with(writes, f"*, {self._now} AS now")
+                    if db.counts is None and part_ids is not None:
+                        prior = db.found[1]
+                        generation = int(prior[0]["generation"]) + 1 if prior else 0
+                        values = dict(zip(KEY_COLUMNS, row, strict=True))
+                        expected = _row({**values, "generation": generation, "now": now}, rows)
             except ChainWriteDiverged:
                 # The parts a row past its day left changed since the opening read them (the
                 # retention job purged them): nothing kept, read again.
                 found = []
             inserted = found[0] if found else None
             if inserted is not None:
-                rows = [
-                    {"part": n, "id": part_id, "state": "reserved"}
-                    for n, part_id in enumerate(children)
-                ]
                 return _row(inserted, rows), True
             # The fresh read: a new statement, and so a new snapshot (READ COMMITTED).
             with self._db.session(exclusive=False) as db:
                 read = self._read(db, scope, hashed)
             if read is not None and not read.expired:
-                return read, False
+                return read, expected is not None and expected.confirmed_by(read)
             if clock.monotonic() >= until:
                 raise StoreBusy("row", "the key's row was neither inserted nor found")
 
@@ -900,10 +932,20 @@ class IdempotencyKeys:
                 guard=True,
             )
             db.commit_with([taken], "")
-            if db.counts != [1]:
+            lost = db.counts is None and observed is not None
+            if not lost and db.counts != [1]:
                 return None
         with self._db.session(exclusive=False) as db:
             found = self._read(db, scope, hashed)
+        if lost and observed is not None:
+            expected = replace(
+                observed,
+                generation=generation + 1,
+                claim=claim,
+                lease_until=changed[2],
+                state="reserved",
+            )
+            return found if expected.confirmed_by(found) else None
         if (
             found is None
             or found.expired
@@ -939,17 +981,21 @@ class IdempotencyKeys:
         named = (claim.scope.org, claim.scope.principal, claim.key_hash)
         opening = [Read(f"SELECT {self._now} AS now")]
         with repeatable(), self._db.session(exclusive=False, counter=True, reads=opening) as db:
+            ended_at = int(db.found[0][0]["now"])
             ended = Update(
                 keys,
                 ("org", "principal", "key_hash"),
                 ("state", "lease_until"),
-                ((*named, state, int(db.found[0][0]["now"])),),
+                ((*named, state, ended_at),),
                 where=claim.owns(),
                 where_params=claim.identity(),
                 guard=True,
             )
             db.commit_with([ended], "")
-            return db.counts == [1]
+            if db.counts is not None or claim.bound is None:
+                return db.counts == [1]
+        expected = replace(claim.bound, state=state, lease_until=ended_at)
+        return expected.confirmed_by(self.look_up(claim.scope, claim.key_hash))
 
     def forget(self, claim: Claim) -> bool:
         """Delete a claim's row (and its parts), where nothing upstream was asked: a resend may
@@ -982,7 +1028,11 @@ class IdempotencyKeys:
                 key = ("org", "principal", "key_hash", "part")
                 writes.append(Delete(parts, key, tuple((*named, n) for n in left), when=GUARD))
             db.commit_with(writes, "")
-            return db.counts is not None and db.counts[0] == 1
+            if db.counts is not None:
+                return db.counts[0] == 1
+        # Forgetting precedes any effect. Absence can preserve this refusal
+        # only, never provide authority for a call or a successful answer.
+        return claim.bound is not None and self.look_up(claim.scope, claim.key_hash) is None
 
     def now_read(self, claim: Claim) -> Read:
         """Clock and current key in the existing opening, before route preconditions.
