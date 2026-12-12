@@ -8,7 +8,19 @@ registry run separately. The development trial exercises section 6 of
 [engineering standard](../../../docs/engineering-standard.md) rows 10, 11
 and 14 open. This shared machine and these samples cannot qualify a release.
 
-## Findings
+## Checkpoint fix and rerun
+
+After `e07334e9`, the engine trials on `81c8c4c4` verified all 10,000
+events and all 5,629 events after the checkpoint on both databases and
+both seeds. See [the four rerun summaries](checkpoint-10000.json).
+All four fixtures reproduced their original manifests on a second build.
+Both export verifiers accepted all 10,002 leaves each time. The small
+fixture now requires success with one leaf per page. The log tests still
+require a refusal when the returning stream names a false predecessor.
+In each trial both improvement cases remained readable after both purge
+paths. The checkpoint fix has no effect on retention.
+
+## Original findings
 
 Eight runs covered two profiles, two backends and two seeds. All eight
 full verifications passed. The 16 independently generated stores reproduced
@@ -38,9 +50,7 @@ uses three legal hold events in organizations A, B, A, with a checkpoint
 after the first. The default page size verifies the two-event tail.
 With one leaf per page in the test, the full chain still verifies and
 the tail refuses leaf three. The 10,000-event runs use the
-unmodified page size. When this is repaired, replace the exact refusal
-assertion with a successful tail check. No product, schema, writer pin,
-baseline or CI change is part of this trial.
+unmodified page size. These observations describe the original build.
 
 ## Reproduce
 

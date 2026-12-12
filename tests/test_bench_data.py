@@ -277,12 +277,11 @@ def test_a_fault_in_a_child_cleans_only_its_own_database(
     assert existing.read_bytes() == b"untouched"
 
 
-def test_tail_keeps_a_late_returning_stream_failure_distinct_from_full_verification(
+def test_tail_keeps_a_late_returning_stream_across_page_boundaries(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Minimal E7 witness. Reduce only the read page, never edit a stored row. Once the
-    verifier restores late streams, replace the refusal assertion with a successful tail."""
+    """A returning organization can be absent from the entire first page after a checkpoint."""
     from mendari import AuditStore
     from mendari.core.log import tiles
     from mendari.core.log.integrator import Integrator
@@ -302,17 +301,7 @@ def test_tail_keeps_a_late_returning_stream_failure_distinct_from_full_verificat
         monkeypatch.setattr(tiles, "PAGE", 1)
         assert _checked(store, scenario, fixture)["verified_events"] == 3
         tail = _checked(store, scenario, fixture, tail=True)
-        assert tail["ok"] is False and "verified_events" not in tail
-        assert tail["attempted_events"] == 2
-        assert tail["failure"] == {
-            "reason": "log",
-            "code": "org_walk",
-            "leaf": 3,
-            "sequence": 3,
-            "first_tail_leaf": 2,
-            "previous_leaf": 1,
-            "page_size": 1,
-        }
+        assert tail["ok"] and tail["verified_events"] == 2 and "failure" not in tail
 
 
 def test_only_engine_exports_use_the_optional_verifier(tmp_path: Path) -> None:
