@@ -75,3 +75,12 @@ condition = "AND"
 paths = ['''^tests/test_deploy\.py$''']
 regexTarget = "match"
 regexes = ['''^JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"$''']
+
+[[allowlists]]
+description = """The _require_signer parameter in hub/registry.py uses the Python class \
+Ed25519PrivateKey as its type. Commit de2c5f95 contains the type name alone in this match."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/mendari/hub/registry\.py$''']
+regexTarget = "match"
+regexes = ['''^key: Ed25519PrivateKey\s*$''']
