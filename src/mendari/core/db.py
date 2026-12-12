@@ -2482,6 +2482,25 @@ def _bytes_held(writes: Writes, kind: str) -> None:
     count_bytes_over(kind)
 
 
+@dataclass
+class WriteAttempt:
+    """Evidence for one attempted write. Inspect it after leaving the transaction.
+
+    The caller can still own work when it failed to reach the writer or
+    stopped before submission. Never infer rollback from a missing reply.
+    """
+
+    writer: Session | None = field(default=None, repr=False)
+
+    def unsubmitted(self, error: BaseException) -> bool:
+        db = self.writer
+        if db is None:
+            return True
+        if db.committed or db.commit_started:
+            return False
+        return not isinstance(error, Exception) or db.failed_before_commit(error)
+
+
 class Session(ABC):
     # The database dialect this session speaks (`"sqlite"` or `"postgres"`).
     kind: str = ""
