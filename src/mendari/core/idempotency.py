@@ -86,6 +86,7 @@ from mendari.errors import ChainWriteDiverged, MendariError, StoreBusy
 
 if TYPE_CHECKING:
     from mendari.core.decision import Decision
+    from mendari.providers.agent import Connection
 
 State = Literal["reserved", "released", "partial", "committed"]
 STATES: tuple[State, ...] = ("reserved", "released", "partial", "committed")
@@ -446,6 +447,7 @@ class Claim:
     before_decision: Callable[[Claim, Decision, Mapping[str, Any], int, int], None] | None = field(
         default=None, repr=False
     )
+    connection_for: Callable[[str, str], Connection | None] | None = field(default=None, repr=False)
     decision_deadline: float | None = None
     owner: str = field(default="", repr=False)
     committed_kind: str | None = None

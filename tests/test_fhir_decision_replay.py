@@ -378,3 +378,291 @@ def test_a_stale_guard_miss_must_settle_and_a_damaged_reference_never_executes(
             (before["result_kind"], before["ids"], before["status"]),
         )
     assert decided(store) == 1 and store.verify()["ok"]
+
+
+@pytest.mark.parametrize("path", [JSON, OPERATION])
+def test_a_task_without_a_recoverable_target_cannot_be_offered_on_replay(
+    served: tuple[TestClient, AuditStore], path: str
+) -> None:
+    client, store = served
+    data = load("triage.json")
+    message = data["entry"][1]["resource"]
+    del message["id"], message["subject"]
+    data["entry"] = [{"resource": message}]
+    body = data if path == JSON else parameters(TRIAGE, data)
+    initial = client.post(path, json=body, headers=KEY)
+    assert initial.status_code == 200
+    replay = client.post(path, json=body, headers=KEY)
+    assert replay.headers[REPLAYED] == "true"
+    if path == JSON:
+        assert (
+            "task" not in replay.json()
+            and replay.json()["replay"]["unavailable"]["task"] == "not_kept"
+        )
+    else:
+        outcome_of(replay, 409)
+        assert "RequestGroup" not in replay.text
+    assert decided(store) == 1
+
+
+def test_empty_actions_and_confidence_at_the_double_rounding_boundary(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from mendari.providers import AgentProvider, ProviderOutput
+
+    original = AgentProvider.answer
+    confidence = 0.9000499
+    assert round(confidence, 4) != round(round(confidence, 6), 4)
+
+    def modified(self: AgentProvider, inputs: Any) -> ProviderOutput:
+        output = original(self, inputs)
+        answer = replace(output.answers["request"], confidence=confidence)
+        return replace(output, actions=(), answers={**output.answers, "request": answer})
+
+    monkeypatch.setattr(AgentProvider, "answer", modified)
+    data = bundle(MESSAGES["AUTO"])
+    app = create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR], fhir_validation="off")
+    with TestClient(app) as client:
+        for path in (DEMO_PATH, OPERATION):
+            body = data if path == DEMO_PATH else parameters(DEMO, data)
+            headers = {"Idempotency-Key": str(uuid.uuid4())}
+            first = client.post(path, headers=headers, json=body)
+            again = client.post(path, headers=headers, json=body)
+            assert again.headers[REPLAYED] == "true"
+            if path == OPERATION:
+                assert first.json() == again.json()
+                task = entries(again.json())["Task"]
+            else:
+                assert again.json()["decision"]["actions"] == []
+                assert again.json()["decision"] == first.json()["decision"]
+                assert again.json()["replay"]["complete"]
+                task = again.json()["task"]
+            assert task["input"][0]["valueDecimal"] == round(confidence, 4)
+
+
+@pytest.mark.parametrize("path", [JSON, OPERATION])
+def test_reservation_and_telemetry_keep_no_body_key_salt_or_resource_names(
+    db_target: str,
+    path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from mendari.core import telemetry
+    from tests.support.otel_capture import Capture
+    from tests.test_telemetry_canary import CANARY, logged, nothing_leaked
+
+    phi_env(monkeypatch, "hash")
+    capture = Capture()
+    value = load("triage.json")
+    patient, communication = value["entry"]
+    patient["resource"]["id"] = CANARY
+    patient["fullUrl"] = f"https://example.org/Patient/{CANARY}"
+    communication["resource"]["subject"]["reference"] = f"Patient/{CANARY}"
+    communication["resource"]["payload"] = [{"contentString": f"refill {CANARY}"}]
+    body = value if path == JSON else parameters(TRIAGE, value)
+    salt = salt_text(bytes(range(32)))
+    headers = {"Idempotency-Key": CANARY}
+    if path == JSON:
+        headers["Mendari-Answer-Salt"] = salt
+    with (
+        telemetry.override(
+            tracer_provider=capture.tracer_provider, meter_provider=capture.meter_provider
+        ),
+        TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as client,
+        AuditStore(db_target) as store,
+    ):
+        first = client.post(path, json=body, headers=headers)
+        assert first.status_code == 200, first.text
+        again = client.post(path, json=body, headers=headers)
+        assert again.headers[REPLAYED] == "true" and salt not in again.text
+        mismatch = client.post(path, headers=headers, json={**body, "id": CANARY})
+        outcome_of(mismatch, 422)
+        [row] = rows(store)
+        no_secrets = logged(capsys, caplog) + mismatch.text
+        assert len(capture.named("mendari.decision")) == 1
+        nothing_leaked(capture, no_secrets, json.dumps(row))
+        for hidden in (
+            salt,
+            row["key_hash"],
+            row["claim"],
+            row["fingerprint"],
+            *row["ids"].split()[1:],
+        ):
+            assert hidden not in no_secrets + capture.text()
+        assert salt not in json.dumps(row)
+
+
+def test_malformed_keys_body_and_duplicate_headers_do_not_create_reservations(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    for content in (b"[1]", b"invalid JSON", b'{"resourceType":"\\ud800"}'):
+        response = client.post(JSON, content=content, headers={**KEY, "content-type": FHIR})
+        outcome_of(response, 400)
+    for name, value in (("content-type", FHIR), ("Mendari-Answer-Salt", salt_text(bytes(32)))):
+        refused = client.post(
+            JSON, headers=[*KEY.items(), (name, value), (name, value)], json=payload(JSON)
+        )
+        outcome_of(refused, 400)
+    assert decided(store) == 0 and rows(store) == []
+
+
+def test_later_review_and_an_erased_action_note_remain_omissions(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR], fhir_validation="off")
+    data = bundle(MESSAGES["HUMAN_REVIEW"])
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        original = client.post(DEMO_PATH, headers=KEY, json=data).json()
+        decision = original["decision"]
+        found = store.item(decision["id"])
+        assert found is not None
+        note_id = next(
+            e["payload"]["note_ref"]["id"]
+            for e in found["events"]
+            if e["event"] == "action.proposed"
+        )
+        store.erase_note(note_id, erased_by="synthetic", reason="request")
+        erased = client.post(DEMO_PATH, headers=KEY, json=data).json()
+        assert erased["replay"]["unavailable"] == {"decision.actions.arguments": "erased"}
+        assert erased["decision"]["actions"][0]["arguments"] == {}
+        assert erased["decision"]["actions"][1] == decision["actions"][1]
+        store.resolve_review(
+            decision["id"],
+            final_label="refill",
+            reviewer="a reviewer",
+            texts={"acknowledgement": "withhold"},
+        )
+        monkeypatch.setattr(Decision, "decide", forbidden)
+        reviewed = client.post(DEMO_PATH, headers=KEY, json=data).json()
+        assert not reviewed["replay"]["complete"]
+        assert all(a["arguments"] == {} for a in reviewed["decision"]["actions"])
+        assert reviewed["task"] == original["task"]
+        assert "outputs" not in reviewed["decision"]
+        assert store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("mode", ["off", "encrypt", "hash"])
+def test_only_a_verified_note_can_restore_an_undeclared_action_name(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from dataclasses import replace
+
+    from mendari.core.actions import Proposed
+    from mendari.providers import AgentProvider, ProviderOutput
+    from tests.support.log_tables import direct
+
+    phi_env(monkeypatch, mode)
+    actual = AgentProvider.answer
+    private = "synthetic_unknown_action"
+
+    def proposing(self: AgentProvider, inputs: Any) -> ProviderOutput:
+        original = actual(self, inputs)
+        return replace(
+            original,
+            actions=(
+                Proposed(private, {"sentinel": "synthetic-arguments"}),
+                Proposed("assign_queue", {"queue": "invalid-choice"}),
+            ),
+        )
+
+    monkeypatch.setattr(AgentProvider, "answer", proposing)
+    app = create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR], fhir_validation="off")
+    with TestClient(app) as client:
+        body = bundle(MESSAGES["HUMAN_REVIEW"])
+        first = client.post(DEMO_PATH, headers=KEY, json=body)
+        assert first.status_code == 200 and private in first.text
+        actions = first.json()["decision"]["actions"]
+        assert actions[1]["reason"] == "invalid_arguments" and actions[1]["problems"]
+        replay = client.post(DEMO_PATH, headers=KEY, json=body)
+        found = replay.json()
+        assert found["replay"]["unavailable"]["decision.actions.problems"] == "not_kept"
+        assert "problems" not in found["decision"]["actions"][1]
+        if mode == "off":
+            assert found["decision"]["actions"][0] == actions[0]
+            with direct(db_target) as db:
+                db.all(
+                    "UPDATE notes SET sealed = replace(sealed, ?, ?) WHERE event = ?",
+                    (private, "substituted", "action.proposed"),
+                )
+            outcome_of(client.post(DEMO_PATH, headers=KEY, json=body), 410)
+        else:
+            assert private not in replay.text and "synthetic-arguments" not in replay.text
+            why = "sealed" if mode == "encrypt" else "not_kept"
+            assert found["replay"]["unavailable"]["decision.actions.name"] == why
+
+
+def test_chunked_fhir_limit_is_checked_before_reservation(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_MAX_BODY_BYTES", "65536")
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as client,
+        AuditStore(db_target) as store,
+    ):
+        for path in (JSON, OPERATION):
+            too_large = client.post(
+                path, headers={**KEY, "content-type": FHIR}, content=iter([b" " * 65536, b" "])
+            )
+            assert outcome_of(too_large, 413)[0]["code"] == "too-costly"
+            assert too_large.headers["connection"] == "close"
+        assert not rows(store) and decided(store) == 0
+
+
+def test_a_site_map_cannot_silently_replace_the_original_reference_selection(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_site_codes import ENV, SET, T2D, mapped
+
+    paths = [TRIAGE_DIR, CHART_DIR]
+    monkeypatch.setenv(ENV, json.dumps(mapped({SET: [T2D]})))
+    with TestClient(create_app(db_path=db_target, agents_paths=paths)) as client:
+        first = client.post(JSON, headers=KEY, json=payload(JSON))
+        assert first.json()["decision"]["site_codes"]
+        retry = client.post(JSON, headers=KEY, json=payload(JSON))
+        assert first.json()["task"] == retry.json()["task"]
+    monkeypatch.setenv(ENV, json.dumps(mapped({SET: [T2D]}, version="changed")))
+    with TestClient(create_app(db_path=db_target, agents_paths=paths)) as restarted:
+        retry = restarted.post(JSON, headers=KEY, json=payload(JSON))
+        assert retry.headers[REPLAYED] == "true"
+        assert first.json()["decision"] == retry.json()["decision"]
+        assert retry.json()["replay"]["unavailable"]["task"] == "not_kept"
+
+
+def test_the_local_mapping_disappearing_cannot_make_a_new_proposal(
+    db_target: str, tmp_path: Path
+) -> None:
+    import shutil
+
+    folder = tmp_path / "original"
+    shutil.copytree(TRIAGE_DIR, folder)
+    with TestClient(create_app(db_path=db_target, agents_paths=[folder])) as client:
+        first = client.post(OPERATION, json=payload(OPERATION), headers=KEY)
+        assert first.status_code == 200
+        (folder / "fhir" / "mapping.yaml").unlink()
+        again = client.post(OPERATION, json=payload(OPERATION), headers=KEY)
+        assert subject(OPERATION, first.json()) in outcome_of(again, 409)[0]["diagnostics"]
+
+
+def test_an_original_focus_that_can_no_longer_be_bound_is_a_terminal_outcome(
+    served: tuple[TestClient, AuditStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.errors import FhirError
+    from mendari.standards import decide_op
+
+    client, store = served
+    first = client.post(OPERATION, headers=KEY, json=payload(OPERATION))
+    decision = subject(OPERATION, first.json())
+
+    def missing(*args: Any, **kwargs: Any) -> None:
+        raise FhirError("private details must not escape")
+
+    monkeypatch.setattr(decide_op, "focus_in", missing)
+    monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+    lost = client.post(OPERATION, headers=KEY, json=payload(OPERATION))
+    assert decision in outcome_of(lost, 409)[0]["diagnostics"]
+    assert "private details" not in lost.text and "retry-after" not in lost.headers
+    assert lost.headers[REPLAYED] == "true" and decided(store) == 1

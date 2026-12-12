@@ -21,7 +21,7 @@ from mendari.core.decision import Decision
 from mendari.errors import StoreBusy
 from mendari.providers.agent import AgentProvider
 from mendari.server.app import create_app
-from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, encrypted_store
+from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, encrypt_mode, encrypted_store
 from tests.support.log_http import KEY as SIGNING_KEY
 from tests.support.log_http import integrated
 from tests.support.log_tables import direct, verified
@@ -421,3 +421,210 @@ def test_one_busy_lookup_never_permits_an_unkeyed_repeat(
         assert fresh.status_code == 200 and REPLAYED not in fresh.headers
         assert subject(path, fresh.json()) != subject(path, first.json())
         assert decided(store) == 2
+
+
+@pytest.mark.parametrize("path", [JSON, OPERATION])
+def test_the_key_belongs_to_the_opaque_principal_and_org_even_when_the_session_changes(
+    world: Store, path: str
+) -> None:
+    from mendari.server.auth import person_id
+    from tests.conftest import member
+
+    sub = "synthetic-reader"
+    first_email = "first-synthetic@example.org"
+    second_email = "second-synthetic@example.org"
+
+    def session(org: str | None, email: str) -> dict[str, str]:
+        return {
+            **KEY,
+            **member(world.db, org=org, roles=["reviewer"], sub=sub, email=email),
+        }
+
+    first = world.client.post(path, json=payload(path), headers=session(ORG_A, first_email))
+    assert first.status_code == 200, first.text
+    refreshed = session(ORG_A, second_email)
+    replay = world.client.post(path, json=payload(path), headers=refreshed)
+    assert replay.status_code == 200 and replay.headers[REPLAYED] == "true", replay.text
+    assert subject(path, first.json()) == subject(path, replay.json())
+    if path == OPERATION:
+        provenance = entries(replay.json())["Provenance"]
+        assert provenance == entries(first.json())["Provenance"]
+        assert first_email in json.dumps(provenance) and second_email not in json.dumps(provenance)
+    other = world.client.post(path, json=payload(path), headers=session(ORG_B, second_email))
+    assert other.status_code == 200 and REPLAYED not in other.headers
+    assert subject(path, first.json()) != subject(path, other.json())
+    current = world.db.membership_in_force(person_id("https://idp.example.org", sub), ORG_A)
+    assert current is not None
+    world.db.set_membership_roles(current["id"], ["viewer"], org=ORG_A, changed_by="synthetic")
+    outcome_of(world.client.post(path, json=payload(path), headers=refreshed), 403)
+    nobody = member(world.db, org=None, sub="no-membership")
+    outcome_of(world.client.post(path, json=payload(path), headers={**nobody, **KEY}), 403)
+    stored = rows(world.db)
+    assert len(stored) == 2 and len({row["principal"] for row in stored}) == 1
+    assert first_email not in json.dumps(stored) and second_email not in json.dumps(stored)
+
+
+@pytest.mark.parametrize("path", [JSON, OPERATION])
+def test_pooled_fhir_reservation_recovery_and_replay(
+    path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transaction pooler needs an isolated database rather than a session search path."""
+    from tests.test_idempotency import pooled_database
+
+    with (
+        pooled_database() as target,
+        TestClient(create_app(db_path=target, agents_paths=[TRIAGE_DIR])) as client,
+        AuditStore(target) as store,
+    ):
+        with failpoints.install(
+            {"decision.record.before": failpoints.fail(lambda: StoreBusy("lock"))}
+        ):
+            failed = client.post(path, headers=KEY, json=payload(path))
+        outcome_of(failed, 503)
+        assert failed.headers["Retry-After"]
+        [prior] = rows(store)
+        assert prior["state"] == "released"
+        first = client.post(path, headers=KEY, json=payload(path))
+        assert first.status_code == 200, first.text
+        assert subject(path, first.json()) == prior["ids"].split()[0]
+        monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+        replay = client.post(path, headers=KEY, json=payload(path))
+        assert replay.headers[REPLAYED] == "true"
+        assert subject(path, replay.json()) == subject(path, first.json())
+        assert rows(store)[0]["ids"] == prior["ids"]
+        assert decided(store) == 1 and store.verify()["ok"]
+
+
+def test_losing_the_pre_provider_binding_never_runs_the_provider(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.idempotency import IdempotencyKeys, KeyRow
+    from mendari.providers import RulesProvider
+
+    bind = IdempotencyKeys.bind_decision
+
+    def losing(self: IdempotencyKeys, row: KeyRow, kind: str, refs: tuple[str, str]) -> bool:
+        with direct(db_target) as db:
+            db.all(
+                "UPDATE idempotency_keys SET claim = 'other' WHERE key_hash = ?", (row.key_hash,)
+            )
+        return bind(self, row, kind, refs)
+
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as client,
+        AuditStore(db_target) as store,
+    ):
+        with monkeypatch.context() as fenced:
+            fenced.setattr(IdempotencyKeys, "bind_decision", losing)
+            fenced.setattr(RulesProvider, "answer", forbidden)
+            conflict = client.post(JSON, headers=KEY, json=payload(JSON))
+        outcome_of(conflict, 409)
+        assert conflict.headers["Retry-After"] and decided(store) == 0
+        [reserved] = rows(store)
+        assert reserved["state"] == "reserved" and reserved["result_kind"] == "decision"
+        set_row(store, "lease_until = 0")
+        committed = client.post(JSON, headers=KEY, json=payload(JSON))
+        assert committed.status_code == 200 and subject(JSON, committed.json()) == reserved["ids"]
+
+
+def test_invalid_history_is_terminal_even_if_the_replacement_is_well_formed(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as client,
+        AuditStore(db_target) as store,
+        direct(db_target) as db,
+    ):
+        first = client.post(OPERATION, headers=KEY, json=payload(OPERATION))
+        decision = subject(OPERATION, first.json())
+        monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+        params: tuple[str, ...]
+        for table, column, bad in (
+            ("decisions", "confidence", 0.123),
+            ("decisions", "record", "{}"),
+            ("decisions", "record", "[]"),
+            ("decisions", "agent_digest", "sha256:" + "0" * 64),
+            ("decisions", "refused", 1),
+            ("audit_events", "payload", "invalid JSON"),
+            ("audit_events", "payload", "null"),
+            ("audit_events", "event", "outcome.recorded"),
+            ("idempotency_keys", "ids", ""),
+            ("idempotency_keys", "parts", 2),
+            ("idempotency_keys", "state", "released"),
+        ):
+            if table == "idempotency_keys":
+                where, params = "", ()
+            else:
+                where = " WHERE id = ?" if table == "decisions" else " WHERE decision_id = ?"
+                params = (decision,)
+            [(before,)] = db.all(f"SELECT {column} FROM {table}{where}", params)
+            change = f"UPDATE {table} SET {column} = ?{where}"
+            db.all(change, (bad, *params))
+            gone = client.post(OPERATION, headers=KEY, json=payload(OPERATION))
+            outcome_of(gone, 410)
+            assert "retry-after" not in gone.headers and "invalid JSON" not in gone.text
+            db.all(change, (before, *params))
+        assert store.verify()["ok"] and decided(store) == 1
+
+
+def test_the_reserved_connection_is_the_one_the_provider_actually_uses(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The instance's ordinary five-second connection cache can predate an admin write."""
+    from mendari.core.connections import ConnectionStore
+    from mendari.core.idempotency import IdempotencyKeys
+
+    monkeypatch.setenv("MENDARI_PROVIDER_ALLOWED_ORIGINS", "https://agent.test")
+    credential = "synthetic-credential"
+
+    encrypt_mode(monkeypatch)
+    sent: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, request.headers["authorization"]))
+        return httpx.Response(200, json=LIVE_ANSWER)
+
+    init = AgentProvider.__init__
+
+    def local(self: AgentProvider, *args: Any, **kwargs: Any) -> None:
+        kwargs["client"] = httpx.Client(transport=httpx.MockTransport(answer))
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentProvider, "__init__", local)
+    data = bundle(MESSAGES["AUTO"])
+    with (
+        encrypted_store(db_target) as store,
+        TestClient(create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR])) as client,
+    ):
+        connections = ConnectionStore(store)
+
+        def change(which: str) -> None:
+            connections.set(
+                "default",
+                DEMO,
+                by="a synthetic administrator",
+                endpoint=f"https://agent.test/{which}",
+                token=f"{credential}-{which}",
+            )
+
+        change("earlier")
+        assert client.post(DEMO_PATH, json=data).status_code == 200  # warm this instance
+        change("reserved")  # another instance
+        bind = IdempotencyKeys.bind_decision
+
+        def changed_after_bind(*args: Any, **kwargs: Any) -> bool:
+            did_bind = bind(*args, **kwargs)
+            change("later")
+            return did_bind
+
+        monkeypatch.setattr(IdempotencyKeys, "bind_decision", changed_after_bind)
+        first = client.post(DEMO_PATH, headers=KEY, json=data)
+        assert first.status_code == 200, first.text
+        replay = client.post(DEMO_PATH, headers=KEY, json=data)
+        assert replay.headers[REPLAYED] == "true"
+        assert sent == [
+            ("/earlier", f"Bearer {credential}-earlier"),
+            ("/reserved", f"Bearer {credential}-reserved"),
+        ]
+        assert credential not in json.dumps(rows(store)) + first.text + replay.text
+        assert "agent.test" not in json.dumps(rows(store))

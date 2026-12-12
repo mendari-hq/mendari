@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from mendari import settings
-from mendari.core import clock, tenancy
+from mendari.core import clock, idempotency, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -218,6 +218,9 @@ def kept_connections(
         if not connections_on:
             return None
         org = tenancy.current() or tenancy.DEFAULT_ORG
+        claim = idempotency.claimed("decision")
+        if claim is not None and claim.connection_for is not None:
+            return claim.connection_for(org, agent_id)
         key = (org, agent_id)
         now = clock.monotonic()
         cached = connection_cache.get(key)

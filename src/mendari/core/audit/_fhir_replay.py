@@ -33,8 +33,10 @@ def original(
     events: Sequence[Mapping[str, Any]],
 ) -> DecisionReplay | None:
     """Check the scoped subject, its exact record and the creation history used to render it."""
-    if not events or events[0]["event"] != DECISION_CREATED:
+    if not isinstance(record, Mapping) or not events or events[0]["event"] != DECISION_CREATED:
         return None
+    # The key binds the opaque principal. requested_by is the historic actor
+    # (often an email) used by Provenance, never the identity of a new session.
     created = events[0]
     if (
         row["org"] != (tenancy.current() or tenancy.DEFAULT_ORG)
@@ -48,7 +50,6 @@ def original(
         }
         or record.get("data_coverage") is None
         or created["payload"].get("record_sha256") != _sha_of_canonical(row["record"])
-        or created["payload"].get("requested_by") != tenancy.requester()
     ):
         return None
     confidence = row["confidence"]

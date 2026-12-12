@@ -136,6 +136,8 @@ class _Replays(_Notes):
                     (decision_id,),
                 )
             ]
+            if fhir and any(not isinstance(event["payload"], dict) for event in events):
+                return None
             refs = [
                 str(event["payload"]["note_ref"]["id"])
                 for event in events

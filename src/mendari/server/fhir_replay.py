@@ -197,11 +197,9 @@ class FhirRequest:
         agent = decision.agent
         site = decision.site_map()
         connections = self.routes.connections
-        connection = (
-            connections.get(row.org, agent.id)
-            if connections is not None and decision.agent_providers()
-            else None
-        )
+        connection = None
+        if connections is not None and decision.agent_providers():
+            connection, claim.connection_for = connections.for_decision(row.org, agent.id)
         kind = f"fhir/1/{standards}/{schema}"
         work = idempotency._keyed(
             self.secret,
@@ -284,11 +282,14 @@ class FhirRequest:
         focus = None
         data = self.body
         if self.form == "bundle":
-            asked = decide_op.parse(self.body)
-            if asked.agent != ref["id"] or asked.version not in (None, ref["version"]):
-                return None
-            data = asked.data
-            focus = decide_op.focus_in(data, asked.focus)
+            try:
+                asked = decide_op.parse(self.body)
+                if asked.agent != ref["id"] or asked.version not in (None, ref["version"]):
+                    return None
+                data = asked.data
+                focus = decide_op.focus_in(data, asked.focus)
+            except FhirError:
+                return _no_proposal(row.ids[0])
         elif self.agent_id != ref["id"]:
             return None
 
@@ -310,7 +311,9 @@ class FhirRequest:
                     site_codes=None if site is None else site.sets,
                 )
                 result = _for_rendering(agent, history)
-                task = adapter.to_task(result, indexed)
+                proposed = adapter.to_task(result, indexed)
+                if "for" in proposed or "focus" in proposed:
+                    task = proposed
             except (FhirError, AgentValidationError, OSError):
                 # A missing original mapping can never justify a new work item.
                 pass
@@ -326,19 +329,8 @@ class FhirRequest:
                     answer.unavailable["task.note"] = "not_kept"
             return answer
 
-        headers = {REPLAYED_HEADER: "true"}
         if task is None or agent is None:
-            return operation_outcome(
-                409,
-                [
-                    {
-                        "code": "incomplete",
-                        "diagnostics": f"Decision {row.ids[0]} was "
-                        "recorded. Its original proposed Task is unavailable.",
-                    }
-                ],
-                headers,
-            )
+            return _no_proposal(row.ids[0])
         bundle = decide_op.response(
             result,
             task,
@@ -348,7 +340,15 @@ class FhirRequest:
             schema_findings=result.reasons[int(start) : end],
             unavailable=history.unavailable,
         )
-        return JSONResponse(bundle, media_type=MEDIA, headers=headers)
+        return JSONResponse(bundle, media_type=MEDIA, headers={REPLAYED_HEADER: "true"})
+
+
+def _no_proposal(decision_id: str) -> Response:
+    """A committed operation whose original Task cannot be bound safely."""
+    message = f"Decision {decision_id} was recorded. Its original proposed Task is unavailable."
+    return operation_outcome(
+        409, [{"code": "incomplete", "diagnostics": message}], {REPLAYED_HEADER: "true"}
+    )
 
 
 def _for_rendering(agent: Agent, history: DecisionReplay) -> DecisionResult:
