@@ -365,8 +365,8 @@ def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None
     }
     assert writes == set(SPELLED), sorted(writes ^ set(SPELLED))
     assert all(SPELLED[named] for named in SPELLED)
-    for tables in _LOG_WRITES.values():
-        for table in tables:
+    for layouts in _LOG_WRITES.values():
+        for table in layouts:
             assert _LOG_TURN in inventory.tables[table][OUTSIDE], table
     for named, tables in OUTSIDE_KEYS.items():
         # A reservation's parts are built by a function of the module its session calls.

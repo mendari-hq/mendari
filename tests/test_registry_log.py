@@ -598,7 +598,8 @@ def test_withdrawal_rows_without_events_still_block_the_current_head(
         store.delete(NAMESPACE, NAME, TRIAGE.version, reason="gone", by="operator")
     with store._db.session(exclusive=False) as db:
         db.all(
-            "DELETE FROM hub_events WHERE event IN ('agent.recalled','agent.deleted','agent.yanked')"
+            "DELETE FROM hub_events WHERE event IN "
+            "('agent.recalled','agent.deleted','agent.yanked')"
         )
     assert writer.turn(heartbeat=True).alert == "log.untrusted"
     assert registry.client.get("/v1/log/head").status_code == 503
