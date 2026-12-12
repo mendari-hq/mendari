@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from mendari import retrying
 from mendari.cli import main
 from mendari.core.agent import Agent, load_agent
 from mendari.errors import MendariError
@@ -161,7 +163,9 @@ def test_the_launch_reads_its_session_as_the_dashboard_does(
     another site's link (server/origin.py)."""
     engine, launcher = "http://engine.test", "http://launcher.test"
     sent: list[tuple[str, str, dict[str, str]]] = []
-    session = {"active": True, "patient": "1", "fhir_user": "Practitioner/1"}
+    session = {"active": True, "patient": "1", "fhir_user": "Practitioner/1", "launch_id": "1" * 16}
+    monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
+    keys: list[str] = []
     decision = {"id": "d-1", "outcome": "AUTO", "recommendation": "routine", "input_issues": []}
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -179,6 +183,11 @@ def test_the_launch_reads_its_session_as_the_dashboard_does(
         if path == "/api/smart/focus":
             return httpx.Response(200, json=[{"ref": "Communication/2"}])
         if path == "/api/smart/decide":
+            keys.append(request.headers["idempotency-key"])
+            assert request.headers["x-mendari-launch"] == session["launch_id"]
+            assert request.extensions[retrying.READ_KEYED_BYTES] == retrying.MAX_ANSWER_BYTES
+            if len(keys) == 1:
+                raise httpx.ReadError("synthetic lost reply")
             return httpx.Response(200, json={"decision": decision})
         return httpx.Response(204)  # the logout
 
@@ -197,9 +206,13 @@ def test_the_launch_reads_its_session_as_the_dashboard_does(
     )
     assert done["session_ended"] and done["decided"][0]["decision_id"] == "d-1"
     calls = [(method, path, headers) for method, path, headers in sent if path.startswith("/api/")]
+    assert len(keys) == 2 and keys[0] == keys[1] and uuid.UUID(keys[0]).version == 4
+    assert all(
+        "idempotency-key" not in headers for _, path, headers in sent if path != "/api/smart/decide"
+    )
     assert [path for _, path, _ in calls] == [
-        "/api/smart/session", "/api/smart/focus", "/api/smart/decide", "/api/smart/logout",
-        "/api/smart/session",
+        "/api/smart/session", "/api/smart/focus", "/api/smart/decide",
+        "/api/smart/decide", "/api/smart/logout", "/api/smart/session",
     ]  # fmt: skip
     for _, _, headers in calls:
         assert (headers["cookie"], headers["x-mendari-request"]) == ("mendari_smart=s", "1")
