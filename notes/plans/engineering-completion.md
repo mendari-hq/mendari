@@ -26,6 +26,12 @@ lists the acceptance checks. A release proves only the work its checks cover.
 - [ ] E5 phases 4 and 5. Verify migration from earlier registry versions, signed
   publication and withdrawal history, trust on every pull, private namespace
   access, scheduled heartbeats, both verifiers and the streaming memory bound.
+  On 2026-12-12 the hosted registry's acceptance key matched the one in the
+  client. Its separate log key and origin were set in Vercel Production only.
+  The built 0.5.1 wheel reproduced the [public trust entry](../../docs/operations/registry.md#checking-a-version-against-the-signed-log).
+  Production still served 0.5.0 at that check. The first live signed head,
+  continuity across migration, an independent pull and an idle heartbeat remain
+  release checks. Keep the credential and log origin out of preview deployments.
 - [ ] E5 phase 6. The owner chose [AWS S3 Object Lock](e5-hosted-archive.md)
   in a separate account with six-year compliance retention. Neon remains the
   application database. Keep live infrastructure evidence distinct from local tests.

@@ -625,6 +625,23 @@ def test_receipt_selects_the_heartbeat_seen_even_when_another_is_available(
             fetch(SUBJECT, client)
 
 
+def test_a_different_log_cannot_introduce_itself_as_the_mendari_registry(
+    recorded: Recording,
+) -> None:
+    """The first pull must already enforce the shipped root, without a local pin."""
+    authority = acceptance.authorities()["ed25519:85f132e2be678b2c"]
+    with recorded.client() as client:
+        log = pull_log.PullLog(client, {}, hub._compare_pins, pull_log.max_age_ms())
+        with pytest.raises(HubError, match="log refused"):
+            log.read(SUBJECT, authority)
+        assert ROOT not in recorded.calls
+        recorded.override.update({KEYS: 404, HEAD: 404})
+        with pytest.raises(HubError, match="log unavailable"):
+            pull_log.PullLog(client, {}, hub._compare_pins, pull_log.max_age_ms()).read(
+                SUBJECT, authority
+            )
+
+
 def test_the_shipped_log_belongs_to_the_presented_acceptance_key(
     recorded: Recording, tmp_path: Path
 ) -> None:

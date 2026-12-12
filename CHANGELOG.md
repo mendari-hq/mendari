@@ -16,8 +16,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   fresh signed head. It also checks consistency with the last head it accepted. A signed
   withdrawal holds a cached copy for offline decisions, including when a pull finds
   that every version has been recalled. Simultaneous pulls of the same
-  version serialize the final cache update. A registry that has never served a log gives
-  a warning until the client accepts its first signed head.
+  version serialize the final cache update. The client ships the hosted registry's
+  public log root and requires its signed history on the first pull. For registries
+  without a shipped root, it warns until it accepts the first signed head.
 - **Registry migration required.** The registry moves to `mendari-registry/4` and keeps
   its original chain. Stop older registry writers and back up the database first. See
   [Upgrading](docs/operations/upgrades.md#from-050-to-051) and the

@@ -190,6 +190,10 @@ writers before migrating. On an engine without a registry there is no registry t
    withdrawals have new public statements linked to their original rows. A signed
    pull can be unavailable while the first batch catches up. Verify the old checkpoint
    again, then check the registry's signed head and pull a known listed version.
+   For Mendari's hosted registry, compare the root to the
+   [published trust entry hash](registry.md#checking-a-version-against-the-signed-log)
+   from an independent client before distributing 0.5.1. This client requires a signed
+   log on its very first pull from that registry. An older deployment cannot satisfy it.
 
 ### From 0.4.2 to 0.5.0
 

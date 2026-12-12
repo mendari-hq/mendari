@@ -812,8 +812,7 @@ def test_a_machine_can_require_the_counter_signature(
 
 
 def test_the_shipped_file_holds_public_keys_only() -> None:
-    """The file in the wheel: the format and a list of keys, each an id and 32 public bytes.
-    No hostname, no private key. It ships the Mendari registry's key (2026-11-15)."""
+    """The log origin identifies signed notes. The file contains no service URL or secret."""
     assert acceptance.KEYS_FILE.parent == Path(acceptance.__file__).parent
     assert acceptance.KEYS_FILE.name == "registry_keys.json"
     text = acceptance.KEYS_FILE.read_text(encoding="utf-8")
@@ -825,6 +824,20 @@ def test_the_shipped_file_holds_public_keys_only() -> None:
     assert len(acceptance.shipped_keys()) == len(listing["keys"])
     for word in ("PRIVATE", "seed", "secret", "http", "://", "host", "url"):
         assert word.lower() not in text.lower()
+
+
+def test_the_mendari_registry_keeps_its_original_log_identity() -> None:
+    """Key rotations extend this trust entry. Replacing the root would reset client trust."""
+    authority = acceptance.authorities()["ed25519:85f132e2be678b2c"]
+    root = authority.log
+    assert root is not None
+    assert root.origin == "openhealth-hub-gray.vercel.app/mendari/registry-log"
+    assert (root.kind, root.start) == (fmt.REGISTRY_LOG, 1)
+    (key,) = root.keys
+    assert key.public != authority.key.public_bytes_raw()
+    assert fmt.entry_hash(root).hex() == (
+        "a58a5fa79af487b78e9d63a992ce18148449546cd32b7bbfffe3e001cadeef69"
+    )
 
 
 def test_a_private_key_in_the_keys_file_is_not_read_as_a_public_one(tmp_path: Path) -> None:
