@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from mendari.core import replay_arithmetic as math64
+from mendari.core import workflow_runs
 from mendari.core.actions import Disposition, Reason
 from mendari.core.canonical import canonical
 from mendari.core.nesting import text_too_deep
@@ -107,6 +108,7 @@ class Proposal(Record):
 
 class Upstream(Record):
     position: Index
+    prefix: Index | None = None
     state: Literal["settled", "waits", "blocked"]
     version: Literal["same", "other"]
 
@@ -213,6 +215,18 @@ class Observed(Record):
     actions: Annotated[list[Action], Field(max_length=512)] | None
 
 
+class Binding(Record):
+    """References for names already present in a record, in sorted name order."""
+
+    question: Index
+    labels: Annotated[list[Index], Field(max_length=255)]
+
+
+class Bindings(Record):
+    questions: Annotated[list[Binding], Field(max_length=256)]
+    outputs: Annotated[list[Index], Field(max_length=8)]
+
+
 class Member(Record):
     format: Literal["mendari.policy-replay/1"]
     policy: Literal["mendari.policy/1"]
@@ -223,6 +237,7 @@ class Member(Record):
     branch: Branch
     facts: Facts
     observed: Observed
+    bindings: Bindings | None = None
 
 
 class Omitted(Record):
@@ -254,6 +269,69 @@ class Usage(Record):
     output_tokens: Annotated[int, Field(ge=0)]
 
 
+class Provider(Record):
+    slot: str
+    variant: str
+    type: str
+    model: str | None
+
+
+class DisplayAnswer(Record):
+    label: str
+    confidence: Annotated[float, Field(ge=0, le=1)]
+    probabilities: dict[str, Annotated[float, Field(ge=0, le=1)]]
+    provider: Provider
+    evidence: list[str]
+    value: float | None = None
+
+    def agrees(self, answer: Answer, labels: dict[str, int]) -> bool:
+        probabilities = {v.label: _shown(v.p) for v in answer.probabilities}
+        shown = {labels[key]: value for key, value in self.probabilities.items()}
+        return (
+            labels[self.label] == answer.label
+            and self.confidence == _shown(answer.confidence)
+            and shown == probabilities
+            and ("value" in self.model_fields_set) == (answer.score is not None)
+            and self.value == (None if answer.score is None else _shown(answer.score))
+        )
+
+
+def _shown(number: str) -> float:
+    return round(math64.real(number), 6)
+
+
+class Previous(Record):
+    id: str
+    state: Literal["settled", "waits", "blocked"]
+    version: Literal["same", "other"]
+
+
+class Link(Record):
+    id: str
+    after: Annotated[list[str], Field(min_length=1, max_length=16)]
+    upstream: Annotated[list[Previous], Field(min_length=1, max_length=199)]
+
+    def agrees(self, facts: Facts) -> bool:
+        names = [entry.id for entry in self.upstream]
+        _unique(names)
+        if any(not workflow_runs.DECISION_ID.fullmatch(name) for name in names):
+            return False
+        if len(self.upstream) != len(facts.upstream):
+            return False
+        if self.after != [names[position] for position in facts.after]:
+            return False
+        prefixes: dict[str, int] = {}
+        for i, (old, current) in enumerate(zip(self.upstream, facts.upstream, strict=True)):
+            first = prefixes.setdefault(old.id[:8], i)
+            if (
+                first != (i if current.prefix is None else current.prefix)
+                or old.state != current.state
+                or old.version != current.version
+            ):
+                return False
+        return True
+
+
 class Stored(Record):
     """Outer envelope only. Its application values are never used to execute a policy."""
 
@@ -267,7 +345,7 @@ class Stored(Record):
     priority: Priority
     confidence: float | None
     primary: str
-    answers: dict[str, dict[str, Any]]
+    answers: dict[str, DisplayAnswer]
     reasons: list[str]
     rule: str | None
     fallback: str | None
@@ -284,7 +362,7 @@ class Stored(Record):
     input: dict[str, Any] | None
     promotion: str | None = None
     written: dict[str, dict[Literal["state"], Literal["held", "not_released"]]] | None = None
-    workflow_run: dict[str, Any] | None = None
+    workflow_run: Link | None = None
     shadow: Shadow | None = None
 
     def agrees(self, member: Member) -> bool:
@@ -299,9 +377,59 @@ class Stored(Record):
             and (self.fallback is not None) == observed.fallback
             and (self.shadow is not None) == member.facts.shadow
             and (self.shadow.held_from if self.shadow is not None else None) == observed.held_from
-            and len(self.written or {}) == len(observed.outputs)
-            and sorted(entry.get("state", "") for entry in (self.written or {}).values())
-            == sorted(item.state for item in observed.outputs)
+            and (self.workflow_run is not None) == bool(member.facts.upstream)
+            and (self.workflow_run is None or self.workflow_run.agrees(member.facts))
+            and self._answers_agree(member)
+        )
+
+    def _answers_agree(self, member: Member) -> bool:
+        policy, bindings = member.facts.evaluation, member.bindings
+        if policy is None:
+            return not self.answers and not self.written and self.confidence is None
+        if bindings is None:
+            return False
+        primary = self.answers.get(self.primary)
+        if self.confidence != (None if primary is None else primary.confidence):
+            return False
+        names = sorted({self.primary, *self.answers, *self.errors})
+        if len(names) != len(bindings.questions):
+            return False
+        answers = {a.question: a for a in policy.answers}
+        failures = {f.question for f in policy.failures}
+        if len(self.answers) != len(answers) or len(self.errors) != len(failures):
+            return False
+        for name, binding in zip(names, bindings.questions, strict=True):
+            pos = binding.question
+            if (name == self.primary) != (pos == policy.primary):
+                return False
+            if (name in self.errors) != (pos in failures):
+                return False
+            displayed = self.answers.get(name)
+            if (displayed is not None) != (pos in answers):
+                return False
+            labels: set[str] = set()
+            if displayed is not None:
+                labels = {displayed.label, *displayed.probabilities}
+            if pos == policy.primary and self.recommendation is not None:
+                labels.add(self.recommendation)
+            if len(labels) != len(binding.labels):
+                return False
+            bound = dict(zip(sorted(labels), binding.labels, strict=True))
+            if displayed is not None and not displayed.agrees(answers[pos], bound):
+                return False
+            if (
+                pos == policy.primary
+                and self.recommendation is not None
+                and bound[self.recommendation] != member.observed.recommendation
+            ):
+                return False
+        written = self.written or {}
+        if len(written) != len(bindings.outputs):
+            return False
+        states = {item.output: item.state for item in member.observed.outputs}
+        return all(
+            written[name] == {"state": states.get(index)}
+            for name, index in zip(sorted(written), bindings.outputs, strict=True)
         )
 
 
@@ -325,6 +453,14 @@ def _constraints(data: Member) -> None:
     _unique(facts.outputs)
     _unique(facts.after)
     _unique([x.position for x in facts.upstream])
+    for pos, upstream in enumerate(facts.upstream):
+        if pos != upstream.position:
+            raise ValueError("upstream order")
+        if upstream.prefix is not None and (
+            upstream.prefix > pos
+            or facts.upstream[upstream.prefix].prefix not in (None, upstream.prefix)
+        ):
+            raise ValueError("upstream prefix")
     if bool(facts.after) != bool(facts.upstream) or not set(facts.after) <= {
         x.position for x in facts.upstream
     }:
@@ -342,6 +478,16 @@ def _constraints(data: Member) -> None:
             raise ValueError("no policy")
         return
     primary = _question(policy, policy.primary)
+    if data.bindings is not None:
+        _unique([item.question for item in data.bindings.questions])
+        _unique(data.bindings.outputs)
+        if set(data.bindings.outputs) != set(facts.outputs):
+            raise ValueError("output binding")
+        for binding in data.bindings.questions:
+            size = _question(policy, binding.question)
+            _unique(binding.labels)
+            if any(index >= size for index in binding.labels):
+                raise ValueError("label binding")
     if (
         sum(policy.questions) > 16_384
         or sum(len(r.labels) for r in policy.rules) > 8192

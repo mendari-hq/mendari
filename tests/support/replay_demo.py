@@ -41,13 +41,11 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
     questions = list(m.questions)
     labels = {q: m.questions[q].labels for q in questions}
     primary = labels[p.primary]
-    rule_names = [r.name for r in p.rules]
     action_names = list(m.actions)
     trace = PolicyView(p, m.risk)
     native = inputs.apply(trace)
     assert native.outcome == result.outcome and native.reasons == result.reasons
     references = {
-        "rule": rule_names,
         "label": primary,
         "auto": questions,
         "review": questions,
@@ -59,6 +57,22 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
         if isinstance(ref, str):
             ref = references[code].index(ref)
         reasons.append({"code": code, "at": ref})
+    selected = next((step["at"] for step in reasons if step["code"] == "rule"), None)
+    assert (selected is not None) == (result.rule is not None)
+    linked = []
+    for question in sorted({p.primary, *result.answers, *result.errors}):
+        names: set[str] = set()
+        if question in result.answers:
+            displayed = result.answers[question]
+            names = {displayed.label, *displayed.probabilities}
+        if question == p.primary and result.recommendation is not None:
+            names.add(result.recommendation)
+        linked.append(
+            {
+                "question": questions.index(question),
+                "labels": [labels[question].index(k) for k in sorted(names)],
+            }
+        )
     rules = []
     for rule in p.rules:
         cond = rule.when
@@ -132,6 +146,10 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
         "spec": m.spec_version,
         "agent_digest": agent.digest,
         "branch": "policy",
+        "bindings": {
+            "questions": linked,
+            "outputs": [list(m.outputs).index(name) for name in sorted(result.outputs)],
+        },
         "facts": {
             "shadow": shadow,
             "priority": p.default_priority,
@@ -177,7 +195,7 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
             "recommendation": None
             if result.recommendation is None
             else primary.index(result.recommendation),
-            "rule": None if result.rule is None else rule_names.index(result.rule),
+            "rule": selected,
             "fallback": result.fallback is not None,
             "held_from": result.held_from,
             "review": "pending" if review else "not_required",

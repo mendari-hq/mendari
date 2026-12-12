@@ -176,9 +176,9 @@ def apply_policy(
     reasons: list[str] = []
     rule_name = None
 
-    for rule in policy.rules:
+    for rule_index, rule in enumerate(policy.rules):
         if matches(rule.when, answers.get(rule.when.question)):
-            observed(manifest, "rule", rule.name)
+            observed(manifest, "rule", rule_index)
             rule_name = rule.name
             outcome = rule.outcome
             recommendation = rule.recommendation or (primary.label if primary else None)

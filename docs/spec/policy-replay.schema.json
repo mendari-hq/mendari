@@ -117,6 +117,63 @@
       "title": "Answer",
       "type": "object"
     },
+    "Binding": {
+      "additionalProperties": false,
+      "description": "References for names already present in a record, in sorted name order.",
+      "properties": {
+        "labels": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 255,
+          "title": "Labels",
+          "type": "array"
+        },
+        "question": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Question",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "question",
+        "labels"
+      ],
+      "title": "Binding",
+      "type": "object"
+    },
+    "Bindings": {
+      "additionalProperties": false,
+      "properties": {
+        "outputs": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Binding"
+          },
+          "maxItems": 256,
+          "title": "Questions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions",
+        "outputs"
+      ],
+      "title": "Bindings",
+      "type": "object"
+    },
     "Cap": {
       "additionalProperties": false,
       "properties": {
@@ -624,6 +681,17 @@
           "title": "Arithmetic",
           "type": "string"
         },
+        "bindings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bindings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "branch": {
           "enum": [
             "policy",
@@ -1038,6 +1106,20 @@
           "minimum": 0,
           "title": "Position",
           "type": "integer"
+        },
+        "prefix": {
+          "anyOf": [
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prefix"
         },
         "state": {
           "enum": [
