@@ -349,3 +349,41 @@ def test_postgres_budget_and_clone_lifetime_with_a_simulated_local_server(
     ]
     assert [a[-1] for a in calls if "dropdb" in a] == ["e7_rebuild", "e7_verify"]
     assert "stop" in calls[-1] and calls[-1][-1] == identity and guard.postgres is None
+
+
+def test_accepted_evidence_requires_the_export_identity_and_a_real_tail() -> None:
+    recipe = bench.ScaleRecipe("engine", 100_000, 41)
+    fixture = {
+        "events": 100000,
+        "leaves": 100002,
+        "checkpoint_events": 50000,
+        "decisions_per_owner": {"one": 50000},
+    }
+    complete = {
+        "verified_leaves": 100002,
+        "streams": 2,
+        "bytes": 256,
+        "sha256": "a" * 64,
+        "write_ms": 1.0,
+        "elapsed_ms": 1.0,
+        "wall_ms": 15.0,
+        "typescript": {"verified_leaves": 100002, "elapsed_ms": 1.0, "peak_rss_bytes": 3000},
+    }
+    bench._engine_job(recipe, "export", fixture, complete, True)
+    for missing in ("bytes", "sha256", "streams"):
+        value = complete.copy()
+        value.pop(missing)
+        with pytest.raises((ValueError, KeyError)):
+            bench._engine_job(recipe, "export", fixture, value, True)
+    wrong = {**complete, "typescript": {**complete["typescript"], "elapsed_ms": 21.0}}
+    with pytest.raises(ValueError):
+        bench._engine_job(recipe, "export", fixture, wrong, True)
+    for cutoff in (0, 100000):
+        with pytest.raises(ValueError):
+            bench._engine_job(
+                recipe,
+                "tail",
+                {**fixture, "checkpoint_events": cutoff},
+                {"ok": True, "verified_events": 100000 - cutoff},
+                True,
+            )

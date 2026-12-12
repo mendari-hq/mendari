@@ -43,3 +43,30 @@ def test_decision_batches_use_the_subject_index_at_every_width(ids: int) -> None
         found = plans(db, [f"subject-{n}" for n in range(ids)], 1000000)
     assert all(row["index"] and not row["scan_history"] for row in found.values())
     assert all(row["subjects"] == ids for row in found.values())
+
+
+def test_a_wide_parent_set_still_uses_the_subject_index_after_statistics(
+    tmp_path: Path, triage_agent: Agent
+) -> None:
+    import sqlite3
+
+    from tests.support.verification_plan import plans
+
+    path = tmp_path / "fanout.db"
+    with AuditStore(path) as store:
+        engine = Decision(triage_agent, providers=SCREENED, store=store)
+        root = engine(message(ROUTINE))
+        ids = [root.id]
+        for _ in range(95):
+            ids.append(engine.decide(message(ROUTINE), after=[root.id]).id)
+        for i in range(60):
+            offset = (i % 6) * 16
+            engine.decide(message(ROUTINE), after=ids[offset : offset + 16])
+        assert store.verify()["events"] == 156
+        with sqlite3.connect(path) as conn:
+            conn.execute("ANALYZE audit_events")
+        conn.close()
+        with store._db.snapshot(long=True) as db:
+            for before in range(97, 157, 6):
+                ancestry = plans(db, ids, before)["ancestors"]
+                assert ancestry["index"] and not ancestry["spill"] and not ancestry["scan_history"]

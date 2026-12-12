@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -184,3 +185,60 @@ def test_no_lower_bound_can_skip_the_first_unchained_row(
     tamper(store, f"INSERT INTO decisions ({names}) VALUES ({marks})", tuple(record.values()))
     monkeypatch.setattr(_verify, "_VERIFY_BATCH", 1)
     assert store.verify() == {"ok": False, "reason": "decision", "events": 1, "unchained": 1}
+
+
+@pytest.mark.parametrize("batch", [1, 2, 5, 500])
+def test_invalid_text_and_binary_primary_keys_keep_the_legacy_count(
+    triage_agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: int
+) -> None:
+    with AuditStore(tmp_path / "ill-formed.db") as store:
+        engine = Decision(triage_agent, providers=SCREENED, store=store)
+        engine(message(ROUTINE))
+        record = rows(store, "SELECT * FROM decisions")[0]
+        names = ",".join(record)
+        for raw in ("CAST(x'ff' AS TEXT)", "x'ff'", "CAST(x'fe' AS TEXT)", "x'fc'"):
+            marks = ",".join(raw if key == "id" else "?" for key in record)
+            values = tuple(v for key, v in record.items() if key != "id")
+            tamper(store, f"INSERT INTO decisions ({names}) VALUES ({marks})", values)
+        monkeypatch.setattr(_verify, "_VERIFY_BATCH", batch)
+        assert store.verify() == {"ok": False, "reason": "decision", "events": 1, "unchained": 3}
+
+
+def test_a_refill_releases_the_previous_batch_of_sealed_values(
+    triage_agent: Agent, store: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import weakref
+
+    class Text(str):
+        pass
+
+    engine = Decision(triage_agent, providers=SCREENED, store=store)
+    first = engine(message(ROUTINE))
+    for i in range(10):
+        store.record_feedback(first.id, rating="up", reporter=f"person-{i}", note="value")
+    living: list[weakref.ReferenceType[Text]] = []
+    peaks = []
+    snapshot = store._db.snapshot
+
+    @contextmanager
+    def watch(*, long: bool = False) -> Iterator[Session]:
+        with snapshot(long=long) as db:
+            original = db.all
+
+            def read(sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+                result: list[dict[str, Any]] = original(sql, params)
+                if "FROM notes WHERE id IN" in sql:
+                    for row in result:
+                        row["sealed"] = Text(row["sealed"])
+                        living.append(weakref.ref(row["sealed"]))
+                    peaks.append(sum(ref() is not None for ref in living))
+                return result
+
+            monkeypatch.setattr(db, "all", read)
+            yield db
+
+    monkeypatch.setattr(store._db, "snapshot", watch)
+    monkeypatch.setattr(_verify, "_VERIFY_BATCH", 3)
+    assert store.verify(notes=True)["notes"]["checked"] == 10
+    assert peaks == [3, 3, 3, 1]
+    assert not any(ref() is not None for ref in living)
