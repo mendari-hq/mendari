@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The read-only rotation survey's answers, query work and retained values on SQLite."""
+"""The read-only rotation survey's answers, query work and retained values."""
 
 from __future__ import annotations
 
@@ -196,6 +196,39 @@ def test_late_corrections_can_change_the_entire_sample(tmp_path: Path) -> None:
             {"kind": "note", "id": name, "key": "commitment"}
             for name in names[CHECK_FAILURES_SHOWN:-2]
         ]
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["direct", "pooled"])
+def test_postgres_snapshot_pages_and_transaction_pool_reuse(pooled: bool) -> None:
+    """Every cursor and tuple address belongs exclusively to its survey snapshot."""
+    from tests.conftest import postgres_target
+    from tests.test_idempotency import pooled_database
+
+    target = pooled_database if pooled else postgres_target
+    with target() as url, AuditStore(url, phi=ring(NEW, OLD)) as store:
+        keep_inputs(store, 9)
+        sealed_elsewhere(store)
+        refs = _notes(store, [f"n{i:03}" for i in range(2 * CHECK_FAILURES_SHOWN + 3)])
+        _references(store, [dict(ref, sha256="old") for ref in reversed(refs)])
+        _references(store, refs[:CHECK_FAILURES_SHOWN])
+        first = store.phi_check(batch=7)
+        assert first["failures"] == len(refs) - CHECK_FAILURES_SHOWN
+        assert first["failed"] == [
+            {"kind": "note", "id": ref["id"], "key": "commitment"}
+            for ref in refs[CHECK_FAILURES_SHOWN : 2 * CHECK_FAILURES_SHOWN]
+        ]
+        for name in ("connections", "datasets", "written"):
+            assert first["by_key"][name] == {NOW: 3}
+        assert first["by_key"]["notes"] == {NOW: len(refs)}
+        assert store.phi_check(batch=1) == first == store.phi_check(batch=500)
+        _references(store, refs[CHECK_FAILURES_SHOWN:])
+        # Rewriting a row places it in a new tuple. No provisional mismatch
+        # from the first cut may be kept after this transaction.
+        tamper(store, "UPDATE notes SET sealed=sealed WHERE id=?", (refs[-1]["id"],))
+        final = store.phi_check(batch=2)
+        assert final["ready"] and final["failed"] == [] and final["failures"] == 0
+        assert final["by_key"] == first["by_key"]
+        assert store.phi_check() == final
 
 
 def test_a_large_request_still_splits_before_the_final_correction(

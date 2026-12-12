@@ -90,7 +90,7 @@ can prolong WAL retention or delay cleanup of old row versions.
 ## Local evidence
 
 The controls in [test_rotation_survey.py](../../tests/test_rotation_survey.py)
-use small synthetic SQLite stores and one test worker. They include page
+use small synthetic stores and one test worker. The SQLite cases include page
 size one, a 201st reference correcting the last one on a full page, a
 correction of all 50 initial failures,
 sparse rowids, an intervening write, a record nested 1,200 levels deep,
@@ -114,7 +114,15 @@ fixture also reproduced the current and wrong-key reports at engine marks
 1 through 4, leaving catalogs and rows untouched. These are reconstructed
 layouts, without installation of any older wheel.
 
-An offline driver check covered placeholder parsing and cursor sequencing
-using SQLite fixture rows. Real Postgres execution and plans, transaction
-pooling, server memory and spills, snapshot duration, broader coverage and
-scale trials remain unmeasured here. This slice makes no scale qualification.
+The integration run of `tests/test_rotation.py` and `tests/test_rotation_survey.py`
+passed 63 checks on SQLite, the pinned PostgreSQL server and its transaction
+pooler. Each Postgres path checked nine inputs, the optional sealed families
+and 103 referenced notes. Correcting 50 commitments left 53 failures.
+Batch sizes 1, 7 and 500 gave the same counts and ordered sample. After the
+remaining corrections and an update that moved a note to another tuple,
+the next snapshot reported zero failures at both tested widths. This
+checks real cursor use and snapshot-local tuple addresses.
+
+The Postgres query plans, server memory, spills, snapshot duration under
+load and large-population costs remain unmeasured here. This slice makes
+no scale qualification.
