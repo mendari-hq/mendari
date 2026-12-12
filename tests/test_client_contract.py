@@ -95,6 +95,8 @@ def _template(path: str) -> str:
         return "/".join([*parts[:3], "{action_id}", *parts[4:]])
     if path.startswith("/api/holds/"):
         return "/api/holds/{hold_id}"
+    if path.startswith("/api/written/labelling/"):
+        return "/api/written/labelling/{assignment_id}"
     return path
 
 
@@ -159,14 +161,25 @@ def through(app: TestClient, **plan: list[str]) -> tuple[Client, Dropping]:
 # -- every keyed operation -------------------------------------------------------------------------
 
 
-def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(tmp_path: Path) -> None:
+def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_written_routes import memberships
+
     keyed = {route for route, rule in ROUTES.items() if rule.policy in ("keyed", "in_write")}
     assert set(OPERATIONS) == keyed
     assert all(callable(getattr(Client, name)) for name in OPERATIONS.values())
     with TestClient(create_app(db_path=tmp_path / "a.db", agents_paths=agents(tmp_path))) as app:
         documented = app.get("/openapi.json").json()["paths"]
+    # Blind grading is mounted only for an encrypted membership deployment.
+    memberships(monkeypatch)
+    with TestClient(create_app(db_path=tmp_path / "members.db")) as members:
+        member_app: Any = members.app
+        documented.update(member_app.openapi()["paths"])
     for method, template in keyed:
         assert method.lower() in documented[template], (method, template)
+        op = documented[template][method.lower()]
+        assert any(p["name"] == "Idempotency-Key" for p in op.get("parameters", [])), template
 
 
 DROPS = ["before", "after", "before,after,after"]

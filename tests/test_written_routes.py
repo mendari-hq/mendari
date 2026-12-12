@@ -286,6 +286,65 @@ def test_someone_elses_assignment_answers_as_an_unknown_one_does(world: World) -
     assert {found["set"] for found in counted} <= {theirs}
 
 
+def test_a_keyed_grade_returns_the_first_remaining_count_after_close(world: World) -> None:
+    (first, a), (second, b) = world.person("grader-a"), world.person("grader-b")
+    round_id = world.round([first, second], sample=2)
+    first_item = world.next(a).json()["assignment"]
+    headers = {**a, "Idempotency-Key": "first-grade"}
+    once = world.grade(first_item, PASS, headers)
+    assert (once.status_code, once.json()) == (200, {"remaining": 1})
+    assert world.grade(first_item, FAIL, headers).status_code == 422
+    assert world.grade(first_item, PASS, {**b, "Idempotency-Key": "first-grade"}).status_code == 404
+    assert world.grade(world.next(a).json()["assignment"], FAIL, a).json() == {"remaining": 0}
+    for _ in range(2):
+        assert world.grade(world.next(b).json()["assignment"], PASS, b).status_code == 200
+    world.rounds.close(round_id, by="operator")
+    again = world.grade(first_item, PASS, headers)
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    assert again.json() == {"remaining": 1, "replay": {"complete": True, "unavailable": {}}}
+    assert LabelRecorded.model_validate(again.json()).remaining == 1
+    assert world.grade(first_item, PASS, a).status_code == 404
+    assert len(events(world.store, "written.graded")) == 4
+    assert world.store.verify(notes=True)["ok"]
+    with world.store._db.session(exclusive=False) as db:
+        key = db.one("SELECT result_kind,ids FROM idempotency_keys WHERE principal = ?", (first,))
+    assert key and all(label not in key["ids"] for label in PASS.values())
+    membership = world.store.membership_in_force(first, CLINIC)
+    assert membership
+    world.store.remove_membership(membership["id"], org=CLINIC, removed_by="operator")
+    assert world.grade(first_item, PASS, headers).status_code in (401, 403)
+    _, rejoined = world.person("grader-a")
+    assert (
+        world.grade(first_item, PASS, {**rejoined, "Idempotency-Key": "first-grade"}).status_code
+        == 410
+    )
+
+
+@pytest.mark.parametrize("cut", ["before", "after"])
+def test_a_dropped_grade_response_is_recovered_through_the_membership_client(
+    world: World, cut: str
+) -> None:
+    from mendari.client import Client
+    from tests.test_client_contract import Dropping
+
+    (first, a), (second, _) = world.person("grader-a"), world.person("grader-b")
+    world.round([first, second], sample=1)
+    assignment = world.next(a).json()["assignment"]
+    transport = Dropping(world.client, {("POST", GRADE): [cut]})
+    with Client(
+        HTTPS, session_cookie=a["cookie"], organization=CLINIC, transport=transport
+    ) as client:
+        once = client.grade(assignment, PASS, key="my-grade")
+        assert once.body["remaining"] == 0 and once.replayed == (cut == "after")
+        again = client.grade(assignment, PASS, key="my-grade")
+        assert again.replayed and again.body["remaining"] == 0
+    assert [key for _, _, key in transport.sent] == ["my-grade"] * 3
+    assert len(events(world.store, "written.graded")) == 1
+    with world.store._db.session(exclusive=True) as db:
+        db.all("UPDATE idempotency_keys SET result_kind = 'grade/1/-1'")
+    assert world.grade(assignment, PASS, {**a, "Idempotency-Key": "my-grade"}).status_code == 410
+
+
 def test_a_closed_round_takes_no_grade(world: World) -> None:
     (first, a), (second, _) = world.person("grader-a"), world.person("grader-b")
     round_id = world.round([first, second], sample=2)
