@@ -652,3 +652,113 @@ def test_an_expired_lease_cannot_admit_files_even_without_a_successor(
     first = call.send(world.client)
     one_draft(world, call, len(start["audit_events"]), first)
     assert only_key(world)["ids"].split()[0] == original["ids"].split()[0]
+
+
+def test_a_replay_during_and_after_serving_leaves_the_promotion_alone(world: Store) -> None:
+    from tests.test_store_promotion import _promote, _report
+
+    copy = admission(world, "copy_agent")
+    made = copy.send(world.client)
+    assert made.status_code == 201
+    digest = made.json()["digest"]
+    promotion = _promote(world, digest, [_report(world, digest)])
+    assert promotion.status_code == 201, promotion.text
+    store = agents(world)
+    for state in ("promoted", "retired"):
+        if state == "retired":
+            store.retire(ORG_A, promotion.json()["id"], by="governance")
+        assert store.version(ORG_A, digest)["state"] == state
+        before = business(world)
+        same(made, copy.send(world.client), 201)
+        assert business(world) == before
+    assert world.db.verify()["ok"]
+
+
+def test_a_key_cannot_select_another_operation_or_an_unrelated_creation(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = admission(world, "copy_agent")
+    first = call.send(world.client)
+    assert first.status_code == 201
+    who = {**call.headers, HEADER: KEY}
+    for wrong in (
+        world.client.post(VERSIONS, headers=who, content=b"changed"),
+        world.client.delete(f"{VERSIONS}/{first.json()['digest']}", headers=who),
+    ):
+        assert wrong.status_code == 422 and wrong.json()["error"] == "KeyMismatch"
+    assert agents(world).version(ORG_A, first.json()["digest"])["state"] == "draft"
+    lookup = IdempotencyKeys.look_up
+    seen: list[str] = []
+
+    def miss(keys: IdempotencyKeys, *args: Any) -> KeyRow | None:
+        seen.append("lookup")
+        return None if len(seen) == 1 else lookup(keys, *args)
+
+    monkeypatch.setattr(IdempotencyKeys, "look_up", miss)
+    monkeypatch.setattr(archive, "agent_files", lambda *_: pytest.fail("copied again"))
+    same(first, call.send(world.client), 201)
+    assert seen and usage(world)["uploads"] == 1
+    with world.db._db.session(exclusive=True) as db:
+        db.all("DELETE FROM audit_events WHERE event = 'store_version.created'")
+    gone(call.send(world.client))
+
+
+def test_a_reserved_version_can_only_be_used_for_the_original_author(world: Store) -> None:
+    from mendari.core.agent_store import StoreError
+    from mendari.core.idempotency import Claim, KeyScope, claiming
+
+    owner = Claim(
+        world.db.idempotency,
+        KeyScope(ORG_A, "alice"),
+        "0" * 64,
+        "1" * 64,
+        "POST /api/store/versions",
+        "store_version.created",
+    )
+    with claiming(owner), pytest.raises(StoreError) as refusal:
+        agents(world).admit(ORG_A, {}, by="bob", source="upload")
+    assert refusal.value.status == 403
+    assert not business(world)["store_versions"]
+
+
+def test_authoring_keeps_raw_keys_edits_and_detector_matches_out_of_diagnostics(
+    world: Store, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import logging
+
+    from mendari.core import telemetry
+    from tests.support.otel_capture import Capture
+    from tests.test_store_uploads import SECRET_PHONE
+
+    call = admission(world, "edit_version")
+    bad = agent_dir(world.tmp, case={"message": {"body": f"phone {SECRET_PHONE}"}})
+    signed = archive.build(load_agent(bad), world.key)
+    capture = Capture()
+    caplog.set_level(logging.DEBUG)
+    capsys.readouterr()
+    with telemetry.override(
+        tracer_provider=capture.tracer_provider, meter_provider=capture.meter_provider
+    ):
+        same(call.send(world.client), call.send(world.client), 201)
+        refused = world.client.post(
+            VERSIONS, headers={**call.headers, HEADER: "private-archive-key"}, content=signed
+        )
+        assert refused.status_code == 422
+        assert refused.json()["phi"]["counts"] == {"phone": 1}
+        assert refused.json()["request_id"] == refused.headers["x-request-id"]
+    output = capsys.readouterr()
+    assert capture.spans and "mendari.idempotency" in capture.text()
+    observed = " ".join((output.out, output.err, caplog.text, capture.text(), refused.text))
+    keys = business(world)["idempotency_keys"]
+    assert {row["state"] for row in keys} == {"released", "committed"}
+    for private in (
+        KEY,
+        "private-archive-key",
+        MARKER,
+        SECRET_PHONE,
+        call.headers["cookie"].split("=")[1],
+    ):
+        assert private not in observed and private not in json.dumps(keys)
+    for row in keys:
+        for field in ("claim", "key_hash", "fingerprint", "ids"):
+            assert row[field] not in observed
