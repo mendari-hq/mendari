@@ -167,6 +167,17 @@ claim on the unchained pool took four trips in place of three for the extra
 owner-qualified kind lookup. These are workload observations outside the
 small fixture baselines. They establish no scale or latency guarantee.
 
+The focused review run against the dependency merge covered all 199
+changed statements and 86 branches. The 71 observed Postgres lock sites
+passed their existing limits. The protected save reached 2,139 parameter
+bytes in the final suite and 2,140 in the separate consumer run, 9 and 10
+bytes above the small fixture's 2,130 within its 64-byte tolerance. Its
+statement, row, parameter and shape limits held. No baseline was edited.
+Cached releases 0.1.2 through 0.5.0 supplied jobs on both backends. The
+reader completed queued and report-only jobs on valid data, compared
+their reports in both orders and refused marked legacy agent files and
+uploads without changing the stored reports or upload kinds.
+
 The original batch-5 references contain ordinary upload bodies labelled
 as corrections without source decisions. The test preserves their digests
 and requires refusal. The full row comparison now uses three resolved

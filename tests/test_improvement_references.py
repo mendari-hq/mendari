@@ -427,3 +427,32 @@ def test_a_missing_or_unreadable_ledger_is_never_replaced_with_the_report(
             headers=sample.headers,
         )
         assert reply.status_code == 409 and "figures_current" not in reply.json()
+
+
+def test_an_ordinary_upload_needs_finished_jobs_and_never_supplies_proposals(
+    sample: Sample,
+) -> None:
+    raw = b"\n" + jsonl([{"input": {"message": {"body": "ordinary"}}}]) + b" \r\n"
+    upload = sample.agents.add_dataset(
+        ORG_A, raw, name="improvement", by="author", digest=sample.version
+    )
+    assert upload["cases"] == 1 and upload["kind"] == "upload"
+    rejected = sample.world.client.get(
+        f"/api/store/versions/{sample.version}/proposed-tests",
+        params={"dataset": upload["id"]},
+        headers=sample.headers,
+    )
+    assert rejected.status_code == 422 and "cases" not in rejected.json()
+    jobs = _jobs(sample, sample.agents.load(ORG_A, sample.version))
+    first, pending = (
+        jobs.create(ORG_A, by="author", digest=sample.version, dataset={"id": upload["id"]})
+        for _ in range(2)
+    )
+    done = jobs.advance(ORG_A, first["id"])
+    assert done["state"] == "done"
+    for a, b in ((done, pending), (pending, done)):
+        with pytest.raises(StoreError, match="has not finished") as refused:
+            compare_jobs(jobs, ORG_A, a["id"], b["id"])
+        assert refused.value.status == 409
+    assert jobs.job(ORG_A, pending["id"]) == pending
+    assert sample.agents.dataset_bytes(ORG_A, upload["id"]) == (raw, "improvement")
