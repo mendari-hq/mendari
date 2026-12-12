@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ import pytest
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.cli import main
-from mendari.core import accounts
+from mendari.core import accounts, clock
 from mendari.core import audit as audit_module
 from mendari.core import written as written_store
 from mendari.core.agent import Agent
@@ -857,6 +858,65 @@ def test_a_key_rotation_reseals_the_texts_and_the_check_covers_them(
         assert store.verify()["ok"]
     with AuditStore(db_target, phi=PhiPolicy("encrypt", os.urandom(32), HASH)) as store:
         assert store.phi_check()["failures"] == 5  # a key that opens none of them says so
+
+
+@pytest.mark.parametrize("micros", [0, 123000, 999000])
+def test_retention_uses_one_exact_cutoff_for_all_three_kinds_of_content(
+    world: World, triage_agent: Agent, micros: int
+) -> None:
+    from tests.test_notes import reviewed
+
+    boundary = datetime(2026, 1, 31, 23, 59, 59, micros, tzinfo=UTC)
+    saved: dict[int, tuple[str, str]] = {}
+    for offset in (-1, 0, 1):
+        stamp = boundary + timedelta(milliseconds=offset)
+        with clock.override(utc=lambda stamp=stamp: stamp, monotonic=time.monotonic):
+            saved[offset] = (reviewed(world.store, triage_agent), world.round(1))
+
+    def check_remaining(offsets: set[int]) -> None:
+        with world.store._db.session(exclusive=False) as db:
+            inputs = db.all("SELECT decision_id FROM decision_inputs")
+            notes = db.all("SELECT decision_id FROM notes WHERE sealed IS NOT NULL")
+            items = db.all("SELECT round_id FROM written_items WHERE body IS NOT NULL")
+        assert {r["decision_id"] for r in inputs} == {saved[i][0] for i in offsets}
+        assert Counter(r["decision_id"] for r in notes) == {saved[i][0]: 2 for i in offsets}
+        assert {r["round_id"] for r in items} == {saved[i][1] for i in offsets}
+        assert world.store.verify(notes=True)["ok"]
+
+    check_remaining({-1, 0, 1})
+    start = boundary + timedelta(days=30)
+    for elapsed, remaining in ((0, {0, 1}), (1, {1}), (1000, {1}), (1001, set())):
+        when = start + timedelta(microseconds=elapsed)
+        with clock.override(utc=lambda when=when: when, monotonic=time.monotonic):
+            world.store.purge(30, source="command")
+        check_remaining(remaining)
+
+
+def test_a_slow_retention_pass_never_moves_the_cutoff_between_tables(
+    world: World, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_notes import reviewed
+
+    stamp = datetime(2026, 1, 15, 1, tzinfo=UTC)
+    with clock.override(utc=lambda: stamp, monotonic=time.monotonic):
+        reviewed(world.store, triage_agent)
+        world.round(1)
+    now = stamp + timedelta(days=30, milliseconds=-1)
+    original = world.store.purge_inputs
+
+    def slow(*args: Any, **kwargs: Any) -> int:
+        nonlocal now
+        count = original(*args, **kwargs)
+        now += timedelta(seconds=1)
+        return count
+
+    monkeypatch.setattr(world.store, "purge_inputs", slow)
+    with clock.override(utc=lambda: now, monotonic=time.monotonic):
+        first = world.store.purge(30, source="schedule")
+        assert (first["inputs"], first["notes"], first.get("written")) == (0, 0, None)
+        second = world.store.purge(30, source="schedule")
+        assert (second["inputs"], second["notes"], second["written"]) == (1, 2, 1)
+    assert world.store.verify(notes=True)["ok"]
 
 
 def test_retention_erases_the_texts_a_round_still_keeps(world: World) -> None:
