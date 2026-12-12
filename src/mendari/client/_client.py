@@ -39,6 +39,7 @@ from mendari.client._registry import REGISTRY_OPERATIONS, RegistryClient, regist
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
 from mendari.retrying import (
+    CDS_ASSERTION,
     DEADLINE_S,
     HEADER,
     MAX_ANSWER_BYTES,
@@ -56,6 +57,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
+    ("POST", "/cds-services/{service_id}"): "cds_invoke",
     ("POST", "/api/agents/{namespace}/{name}/actions"): "ask_action",
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
@@ -351,6 +353,7 @@ class Client(RegistryClient):
         key: str | None = None,
         keyed: bool,
         fhir_headers: Mapping[str, str] | None = None,
+        cds_assertion: Callable[[], str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
     ) -> Answer:
         if self._joining_only and OPERATIONS.get((method, path)) not in (
@@ -364,11 +367,13 @@ class Client(RegistryClient):
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        extensions = (
+        extensions: dict[str, Any] = (
             {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
             if keyed and (fhir_headers is not None or path.startswith("/api/registry/"))
             else {}
         )
+        if cds_assertion is not None:
+            extensions[CDS_ASSERTION] = cds_assertion
         with self._http.stream(
             method,
             path,
@@ -505,6 +510,35 @@ class Client(RegistryClient):
         if answer.replayed:
             return replace(answer, unavailable=_fhir_omissions(answer.body))
         return answer
+
+    def cds_invoke(
+        self,
+        service_id: str,
+        request: Mapping[str, Any],
+        *,
+        key: str | None = None,
+        assertion: Callable[[], str] | None = None,
+    ) -> Answer:
+        """Call one CDS service. A registered client supplies a signer for this
+        service's audience, returning a new JWT and jti on every attempt.
+        Keep Answer.key and the same request to resume an interrupted order hook.
+        """
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*", service_id):
+            raise ValueError("a CDS service id is namespace.name")
+        if assertion is not None and (
+            "cookie" in self._http.headers or "authorization" in self._http.headers
+        ):
+            raise ValueError("a CDS assertion requires a client without another credential")
+        answer = self._send(
+            "POST",
+            f"/cds-services/{service_id}",
+            json=dict(request),
+            key=key,
+            keyed=True,
+            fhir_headers={"content-type": "application/json"},
+            cds_assertion=assertion,
+        )
+        return self._ok("cds_invoke", answer)
 
     def ask_action(
         self,

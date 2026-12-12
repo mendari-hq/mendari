@@ -17,6 +17,9 @@
   with the decision's receipt. `fhir_decide(agent_id, bundle, version=..., focus=...)`
   sends Parameters and returns a collection Bundle. Its OperationOutcome issues describe
   omissions. Both calls keep one key through a cut while reading the answer.
+- **CDS hooks.** `cds_invoke(service_id, request)` keeps the same body and key.
+  A registered client supplies `assertion=` to sign a fresh JWT per attempt.
+  Inspect the cards for a partial warning before starting new work.
 - **Release tokens** (`mendari.release/1`) are checked with `mendari.release_format` against the
   deployment's published key set, pinned on first use; a key it does not know is accepted only
   through introductions from one it pins. Once tokens were seen, a released answer without one is

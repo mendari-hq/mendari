@@ -543,3 +543,62 @@ def test_ci_runs_the_signed_client_against_both_engines() -> None:
     assert runs_of.index(up) < runs_of.index(called)
     step = steps[runs_of.index(called)]
     assert "if" not in step and "continue-on-error" not in step
+
+
+def test_a_lost_hook_answer_is_retried_with_a_new_assertion_and_the_original_key(
+    client: SandboxClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An injected retry transport sees the same body and a new signed jti per send."""
+    from mendari import retrying
+
+    monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
+    calls: list[tuple[str, str, bytes]] = []
+
+    def replies(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"services": [{"id": DEMO_SERVICE, "hook": "patient-view"}]}
+            )
+        claims = jwt.decode(
+            request.headers["authorization"].removeprefix("Bearer "),
+            jwt.PyJWK(client.jwk).key,
+            algorithms=[ALGORITHM],
+            audience=f"{PUBLIC_URL}/cds-services/{DEMO_SERVICE}",
+        )
+        calls.append((claims["jti"], request.headers["idempotency-key"], request.content))
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("lost answer")
+        return httpx.Response(200, json={"cards": []})
+
+    with httpx.Client(transport=retrying.Retrying(httpx.MockTransport(replies))) as http:
+        result = client.run(
+            engine=PUBLIC_URL, fhir=BASE, calls=[HookCall(DEMO_SERVICE, "synthetic-id")], http=http
+        )
+    assert not result["problems"]
+    assert len(calls) == 2 and calls[0][0] != calls[1][0] and calls[0][1:] == calls[1][1:]
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        cds_hooks.NOT_DECIDED_SUMMARY,
+        cds_hooks.NOT_WRITTEN_SUMMARY,
+        cds_hooks.UNAVAILABLE_SUMMARY,
+    ],
+)
+def test_the_sandbox_does_not_report_an_incomplete_hook_as_completed(summary: str) -> None:
+    card = {
+        "indicator": "warning",
+        "source": {"label": "Mendari"},
+        "summary": summary,
+        "detail": "order-detail-sentinel",
+    }
+    problems: list[str] = []
+    cds_client._called(
+        HookCall("svc", "synthetic"),
+        "order-sign",
+        httpx.Response(200, json={"cards": [card]}),
+        problems,
+    )
+    assert len(problems) == 1 and "order-detail-sentinel" not in problems[0]

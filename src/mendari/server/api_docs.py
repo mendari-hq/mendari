@@ -190,7 +190,8 @@ short (`PartlyDone`): look before you send it again. A request whose answer
 never came may have been done: send it again with the same `Idempotency-Key` header (1 to 255
 printable ASCII characters, kept for a day). A keyed operation returns its original result
 on retry, including the original erasure or grading count. Look for `Idempotent-Replayed:
-true` and, on JSON answers, a `replay` object naming what it does not carry (a release token is
+true`. CDS hooks keep their cards envelope and signal omissions on warning cards.
+On the JSON API a `replay` object names what it does not carry (a release token is
 `not_replayed`); one still under way is a `409` with `Retry-After`; the same key with another
 request is a `422`; a route that takes no key yet refuses one (`400`). Without a key, a decision
 sent again can be a second one. A released action carries `release`, a `mendari.release/1` token
@@ -300,7 +301,7 @@ def document(
         fitting = [agent_id for agent_id in ordered if _fits(agents[agent_id], path)]
         for method, operation in operations.items():
             route = ROUTES.get((method.upper(), path))
-            if route is not None and route.policy in ("in_write", "keyed"):
+            if route is not None and route.policy in ("in_write", "keyed", "derived"):
                 _retry_fields(operation, route.status)
             for parameter in operation.get("parameters", []):
                 if parameter.get("in") == "path" and parameter["name"] in ("namespace", "name"):
@@ -316,6 +317,8 @@ def document(
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)
             if limit_for is not None and limit_for(method.upper(), path) is not None:
                 operation.setdefault("responses", {})["429"] = TOO_MANY
+            if method == "post" and path == "/cds-services/{service_id}":
+                _hook_contract(operation)
             if method == "post" and path in (
                 "/api/agents/{namespace}/{name}/fhir/decide",
                 "/fhir/$decide",
@@ -421,6 +424,53 @@ def _retry_fields(operation: dict[str, Any], status: int) -> None:
         "description": "True for a replay of an earlier commit.",
         "schema": {"type": "string", "enum": ["true"]},
     }
+
+
+def _hook_contract(operation: dict[str, Any]) -> None:
+    """CDS keeps its cards envelope, including on replay and partial progress."""
+    responses = operation["responses"]
+    success = responses["200"]
+    success["description"] = "Ordered cards, possibly empty or ending in a partial warning."
+    success["content"]["application/json"]["schema"] = {
+        "type": "object",
+        "required": ["cards"],
+        "properties": {
+            "cards": {
+                "type": "array",
+                "items": {"type": "object", "required": ["summary", "source", "indicator"]},
+            }
+        },
+    }
+    schema = {
+        "type": "object",
+        "required": ["detail"],
+        "properties": {
+            "error": {"type": "string"},
+            "detail": {"oneOf": [{"type": "string"}, {"type": "array", "items": {}}]},
+            "request_id": {"type": "string"},
+        },
+    }
+    errors = {
+        "400": "Invalid key, too many orders or a malformed FHIR resource.",
+        "401": "Supply a valid credential or a new signed CDS assertion.",
+        "403": "The client, scope, origin or FHIR base is not authorized.",
+        "404": "The service is not available here.",
+        "409": "Retry a live reservation after Retry-After. Otherwise reconcile changed work.",
+        "410": "An original decision is erased or its references cannot be verified.",
+        "412": "Required prefetch was omitted without a FHIR server.",
+        "422": "The key belongs to another request or the hook input is invalid.",
+        "503": "Retry with the same key only when Retry-After is present.",
+    }
+    if "429" in responses:
+        errors["429"] = "The caller's rate or daily decision limit was reached."
+    for status, description in errors.items():
+        response: dict[str, Any] = {
+            "description": description,
+            "content": {"application/json": {"schema": schema}},
+        }
+        if status in ("409", "429", "503"):
+            response["headers"] = TOO_MANY["headers"]
+        responses[status] = response
 
 
 def mounted(schema: dict[str, Any], registry: Mapping[str, Any], *, prefix: str) -> None:

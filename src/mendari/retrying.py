@@ -94,6 +94,9 @@ READ_WITHIN = "mendari.read_within_s"
 # Opt in to receiving a complete, bounded success inside a keyed try. Streaming
 # callers keep the original transport contract unless they supply this limit.
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
+# A registered CDS client signs a new, single-use assertion for every wire
+# attempt, including one after a connection cut or a partial response body.
+CDS_ASSERTION = "mendari.cds_assertion"
 # Bound a decision reply (including any held text), for the client and sandbox.
 MAX_ANSWER_BYTES = 16 * 2**20
 
@@ -305,6 +308,17 @@ def _begin(request: httpx.Request) -> None:
     reading = request.extensions.get(_HELD)
     if isinstance(reading, _Reading):
         reading.begin()
+    assertion = request.extensions.get(CDS_ASSERTION)
+    if assertion is not None:
+        token = assertion()
+        if (
+            not isinstance(token, str)
+            or not token.isascii()
+            or not token.isprintable()
+            or not token.strip()
+        ):
+            raise ValueError("expected a fresh CDS assertion")
+        request.headers["authorization"] = f"Bearer {token}"
 
 
 class _Held(httpcore.SyncBackend):
