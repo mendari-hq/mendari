@@ -111,20 +111,20 @@ def test_preserves_every_bit_and_signed_zero(value: float) -> None:
     ],
 )
 def test_numbers_do_not_coerce_or_round(value: Any) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^binary64$"):
         math64.real(value)
 
 
 @pytest.mark.parametrize("value", [True, None, 1, "0", math.nan, -math.inf, math.inf])
 def test_only_finite_binary64_inputs_are_encoded(value: Any) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^binary64$"):
         math64.bits(value)
 
 
 @pytest.mark.parametrize("value", [-0.1, math.nextafter(1, 2)])
 def test_probability_range_is_checked_before_evaluation(value: float) -> None:
     assert math64.real(math64.bits(value)) == value
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^probability$"):
         math64.probability(math64.bits(value))
 
 
@@ -139,10 +139,34 @@ def test_actual_permutation_is_preserved_even_with_repeated_labels() -> None:
     assert math64.mass(labels, second, {0: 0.2}, math64.COMPENSATED) == 0.2
     assert math64.mass(labels, first, p, math64.NATIVE) == sum(p[k] for k in first)
     for bad in ((0, 1, 1), (0, 1), (0, 1, 2, 3), (0, 2, False)):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="^probability traversal$"):
             math64.mass(labels, bad, p, math64.LEFT)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^unknown arithmetic revision$"):
         math64.mass(labels, first, p, "future")
+
+
+def test_every_probability_boundary_is_inclusive_and_preserves_signed_zero() -> None:
+    for v in (-0.0, 0.0, math.nextafter(1.0, 0.0), 1.0):
+        assert math64.probability(math64.bits(v)).hex() == v.hex()
+    for sequence in ([-0.0], [0.0, -0.0], [-0.0, -0.0]):
+        assert math64.total(sequence, math64.COMPENSATED).hex() == float(0).hex()
+
+
+def test_each_traversal_limit_is_checked_before_the_permutation() -> None:
+    order = list(range(255))
+    values = dict.fromkeys(order, 0.0)
+    values[254] = 1.0
+    assert math64.mass(order, order, values, math64.LEFT) == 1.0
+    assert math64.mass([0] * 8192, [0], {0: 0.25}, math64.LEFT) == 0.25
+    with pytest.raises(ValueError, match="^condition label count$"):
+        math64.mass([0] * 8193, [0], values, math64.LEFT)
+    with pytest.raises(ValueError, match="^traversal length$"):
+        math64.mass(order, [*order, 0], values, math64.LEFT)
+    with pytest.raises(ValueError, match="^probability count$"):
+        math64.mass(order, order, {**values, 255: 0.0}, math64.LEFT)
+    for wrong in (-1, 255, True, False):
+        with pytest.raises(ValueError, match="^probability traversal$"):
+            math64.mass([wrong], [wrong], {wrong: 0.5}, math64.LEFT)
 
 
 def test_ten_thousand_synthetic_traversals_agree_bit_for_bit_with_this_runtime() -> None:
@@ -164,5 +188,5 @@ def test_ten_thousand_synthetic_traversals_agree_bit_for_bit_with_this_runtime()
     "terms", [[], [0.0] * 256, [True], [0], [-0.4], [math.nan], [math.inf], [1.01]]
 )
 def test_invalid_reductions_are_never_attempted(terms: list[Any]) -> None:
-    with pytest.raises(ValueError, match="terms"):
+    with pytest.raises(ValueError, match="^terms$"):
         math64.total(terms, math64.LEFT)

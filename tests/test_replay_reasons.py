@@ -35,6 +35,40 @@ def steps(case: dict[str, Any]) -> list[tuple[str, int | None]]:
     return [(step["code"], step["at"]) for step in found["reasons"]]
 
 
+@pytest.mark.parametrize(
+    ("confidence", "tag"),
+    [(0.49, "below_review"), (0.5, "review"), (0.79, "review"), (0.8, "auto")],
+)
+def test_record_the_primary_ordinal_at_each_side_of_the_thresholds(
+    confidence: float, tag: str
+) -> None:
+    case = independent()
+    p = case["facts"]["evaluation"]
+    p["rules"] = []
+    p["questions"] = [2, 2]
+    p["primary"] = p["answers"][0]["question"] = 1
+    p["answers"][0]["confidence"] = bits(confidence)
+    case["observed"]["rule"] = None
+    assert steps(case) == [(tag, 1)]
+
+
+def test_a_label_prohibition_identifies_the_actual_recommendation() -> None:
+    case = member()
+    assert steps(case) == [("rule", 0), ("label", 0)]
+    p = case["facts"]["evaluation"]
+    p["rules"][0]["recommendation"] = 1
+    p["labels"][0]["label"] = 1
+    assert steps(case) == [("rule", 0), ("label", 1)]
+
+
+def test_an_unreported_label_adds_zero_mass_in_the_saved_traversal() -> None:
+    case = independent()
+    p = case["facts"]["evaluation"]
+    p["answers"][0]["probabilities"] = [{"label": 0, "p": bits(0.75)}]
+    p["rules"][0].update(labels=[0, 1], order=[1, 0], mass=bits(0.75))
+    assert steps(case) == [("auto", 0)]
+
+
 @pytest.mark.parametrize("kind", ["fixed", "stored", "external"])
 def test_approval_is_an_effective_fact_without_the_callers_identity(kind: str) -> None:
     case = independent()
