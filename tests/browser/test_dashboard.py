@@ -2528,6 +2528,28 @@ def test_a_lost_smart_reply_keeps_one_key_and_pin_until_the_next_click(page: Pag
     assert all(uuid.UUID(key).version == 4 and pin == "L1" for key, pin, _ in sent)
 
 
+def test_the_patient_view_clears_when_a_launch_ends_during_decision_recovery(page: Page) -> None:
+    session = launched_as("L1")
+    launch_only(page, session)
+    attempts: list[str] = []
+
+    def ended(route: Route) -> None:
+        attempts.append(route.request.headers["idempotency-key"])
+        if len(attempts) == 1:
+            route.abort("connectionreset")
+        else:
+            session["active"] = False
+            route.fulfill(status=401, json={"detail": "session ended"})
+
+    page.route("**/api/smart/decide", ended)
+    page.goto(f"/?agent={CHART}#patient/L1")
+    page.locator(".work-item").get_by_role("button", name="Decide").click()
+    expect(page.locator("#launch-ended")).to_be_visible()
+    expect(page.locator(".patient-name")).to_have_count(0)
+    expect(page.locator(".work-item")).to_have_count(0)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+
+
 def test_a_terminal_smart_key_conflict_is_not_a_replaced_launch(page: Page) -> None:
     launch_only(page, launched_as("L1"))
     attempts: list[str] = []

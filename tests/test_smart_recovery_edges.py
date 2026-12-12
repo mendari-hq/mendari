@@ -301,3 +301,51 @@ def test_logout_while_building_an_answer_withholds_the_result_without_undoing_th
         assert bool(ehr.requests) != replay
         assert decided(store) == 1 and rows(store)[0]["state"] == "committed"
         assert store.verify()["ok"]
+
+
+def test_smart_recovery_uses_the_public_notice_seen_by_the_original_caller(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari import notices
+    from mendari.server import fhir_replay
+
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app:
+        opened(app, ehr)
+        first = app.post(PATH, json=DECIDE_BODY, headers=KEY)
+        assert first.status_code == 200
+        original = first.json()["notice"]
+        ehr.requests.clear()
+        # A new deployment has another public notice and still knows the old version.
+        monkeypatch.setattr(notices, "VERSION", "2")
+        monkeypatch.setattr(notices, "NOTICE", "synthetic updated notice")
+        monkeypatch.setattr(fhir_replay, "NOTICE", {"notice": notices.notice()})
+        replay = app.post(PATH, json=DECIDE_BODY, headers=KEY)
+        assert replay.headers[REPLAYED] == "true"
+        assert replay.json()["notice"] == original
+        monkeypatch.delitem(notices.VERSIONS, original["version"])
+        refused(app.post(PATH, json=DECIDE_BODY, headers=KEY), 410)
+        assert not ehr.requests
+
+
+def test_a_nonmatching_focus_filter_never_manufactures_a_task_target(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.chart_fixture import ORDERS_ID, order_sign
+    from tests.test_smart_launch import _lab_order
+
+    ehr = FakeEhr()
+    ehr.resources.append(_lab_order("other-kind", f"Patient/{PATIENT}"))
+    agent = order_sign(tmp_path, {"resources": {"ServiceRequest": {"required": False}}})
+    body = {"agent_id": ORDERS_ID, "focus": "ServiceRequest/other-kind"}
+    with smart_app(db_target, ehr, monkeypatch, agents_paths=[CHART_DIR, agent]) as app:
+        opened(app, ehr)
+        first = app.post(PATH, json=body, headers=KEY)
+        assert first.status_code == 200 and "focus" not in first.json()["task"], first.text
+        ehr.requests.clear()
+        again = app.post(PATH, json=body, headers=KEY)
+        assert again.headers[REPLAYED] == "true" and not ehr.requests
+        assert (
+            "task" not in again.json()
+            and again.json()["replay"]["unavailable"]["task"] == "not_kept"
+        )
