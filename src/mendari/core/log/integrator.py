@@ -58,6 +58,7 @@ from mendari import log_format
 from mendari.core import clock, failpoints, ids
 from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
 from mendari.core.db import (
+    LOG_IDENTITY_LOCK,
     SCHEMA_ROW,
     Backend,
     Insert,
@@ -67,7 +68,7 @@ from mendari.core.db import (
     Write,
     _alone_keys,
 )
-from mendari.core.log import ENGINE, REGISTRY, Layout
+from mendari.core.log import ENGINE, REGISTRY, Layout, identity
 from mendari.core.log import walked as checkpoint
 from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
 from mendari.core.log.tiles import (
@@ -87,7 +88,7 @@ from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused, Verif
 ORDER = "log.order"
 UNTRUSTED = "log.untrusted"
 CLOCK = "log.clock"
-ROOT_NOTE = "log.root-introduction"
+ROOT_NOTE = identity.INTRODUCTION
 
 MAX_EVENTS = 4_096  # in one turn: what its write holds SQLite's lock for
 # Leaves of the log walked in one turn, at most, before the integrator makes any (about 20 µs a
@@ -117,11 +118,18 @@ def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
         if layout is REGISTRY
         else f"SELECT size, time, root, note FROM {layout.heads}"
     )
+    settings = (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT)
+    names = (
+        (*settings, identity.EXPECTED, ROOT_NOTE, identity.ACCEPTANCE)
+        if layout is REGISTRY
+        else settings
+    )
+    marks = ", ".join("?" for _ in names)
     return (
         Read(
             f"SELECT {layout.key} AS name, value FROM {layout.settings} "
-            f"WHERE {layout.key} IN (?, ?, ?) AND {held} ORDER BY {layout.key}",
-            (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT),
+            f"WHERE {layout.key} IN ({marks}) AND {held} ORDER BY {layout.key}",
+            names,
             lock=True,
             share=True,  # a migration raises the mark only once the turn is over
         ),
@@ -197,6 +205,7 @@ class _State:
     checked: Checked  # the whole log, walked
     trusted: Trusted | None  # None: no head was ever signed, and there is no key
     rooted: bool  # whether the first key is written down, as it is with the first head
+    registered: bool  # the registry may enable signing after the migration
     head: Head | None
     # each with its stream, the leaf before it there, and its place there (`org_n`)
     events: list[tuple[Mapping[str, Any], str, int, int]]
@@ -266,6 +275,7 @@ class Integrator:
         origin: str | _AsRead | None = AS_READ,
         exported: Callable[[], str | None] = lambda: None,
         introduce_root: Callable[[VerifierKey, int], str] | None = None,
+        acceptance_key: bytes | None = None,
     ):
         self._db = store._db
         layout = REGISTRY if self._db.baseline.name == "mendari-registry" else ENGINE
@@ -283,6 +293,7 @@ class Integrator:
         self._seeds = [seed for seed in (key, next_key) if seed is not None]
         self._exported = exported
         self._introduce_root = introduce_root
+        self._acceptance_key = acceptance_key
         self._published: str | None = None
         self._read_at: float | None = None
         self._known: Head | None = None  # the newest head this process saw committed
@@ -366,6 +377,10 @@ class Integrator:
                 with backend.unchained(self._sqlite_reads[:3]) as db:
                     if db.found != found[:3]:
                         raise _Lost
+                    if built.head is not None and (not found[2] or built.turn.introduced):
+                        # An independent signer may have committed since our snapshot.
+                        # BEGIN IMMEDIATE serializes this final check with both logs.
+                        self._separate(db, built.head.origin)
                     db.commit_with(built.writes, "")
         if built.checked is not None:
             self._checked = built.checked
@@ -374,6 +389,22 @@ class Integrator:
         if built.saved is not None:
             self._saved = built.saved
         return replace(built.turn, seen=0 if self._known is None else self._known.size)
+
+    def _separate(self, db: Session, origin: str) -> None:
+        """Serialize the two stores' first signatures and rotations, never ordinary turns."""
+        if isinstance(self._db, PostgresBackend):
+            held = db.one(
+                "SELECT pg_try_advisory_xact_lock(?::int, ?::int) AS held",
+                LOG_IDENTITY_LOCK,
+            )
+            if not held or not held["held"]:
+                raise _Lost
+        try:
+            identity.separate(
+                db, self._layout, origin, self._seeds, acceptance=self._acceptance_key
+            )
+        except identity.IdentityError:
+            raise LogRefused(log_format.KEYS) from None
 
     def _planned(
         self, db: Session, found: Sequence[Rows], heartbeat: bool, introduce: bool
@@ -419,6 +450,24 @@ class Integrator:
             raise LogRefused(log_format.TILES, size)
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
         signing = self._signing(state, heartbeat, introduce)
+        # A retry may affirm that a rotation is complete without writing a
+        # new head. It requires exactly the evidence a new signature needs.
+        if self._layout is REGISTRY and self._key is not None:
+            if self._introduce_root is None or self._acceptance_key is None:
+                raise LogRefused(log_format.KEYS)
+            pair = identity.bound(said)
+            if identity.acceptance_key(said) not in (None, self._acceptance_key):
+                raise LogRefused(log_format.KEYS)
+            if pair is not None:
+                first, signer = pair
+                if (
+                    state.trusted is None
+                    or state.trusted.root.keys != (first,)
+                    or self._acceptance_key != signer
+                ):
+                    raise LogRefused(log_format.KEYS)
+        if signing.time is not None and (not state.rooted or signing.introduce):
+            self._separate(db, state.origin)
         if self._layout is REGISTRY and signing.time is not None:
             from mendari.hub.publications import withdrawals_match
 
@@ -473,6 +522,7 @@ class Integrator:
             checked=checked,
             trusted=trusted,
             rooted=LOG_ROOT in said,
+            registered=identity.EXPECTED in said,
             head=head,
             events=placed,
             walk=walk,
@@ -626,6 +676,12 @@ class Integrator:
                     # Bind the locally generated root at creation. Never ask an acceptance
                     # signer to introduce a key read from a database it does not trust.
                     roots.append((ROOT_NOTE, self._introduce_root(root_key, time)))
+                    if not state.registered and self._acceptance_key is not None:
+                        # Signing was enabled after creation. Publish both public
+                        # identities, the introduction and first head atomically.
+                        roots.append(
+                            (identity.EXPECTED, identity.expected(root_key, self._acceptance_key))
+                        )
                 writes.append(
                     Insert(self._layout.settings, (self._layout.key, "value"), tuple(roots))
                 )

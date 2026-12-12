@@ -641,7 +641,37 @@ registry. If it already opened without a name, read `log.origin` from `hub_meta`
 and use that exact name. Keep these signing keys out of copied databases and
 preview deployments. The engine has a separate key and origin.
 Before moving an older registry to its first logged layout, `mendari migrate --check`
-validates the configured signing identities. Resolve any conflict before migration.
+validates the configured signing identities. For a shared database it also checks
+the stored engine origin and its public signing history, even if the engine's keys
+are absent from the migration environment. A registry log signer requires its
+acceptance key. If the client already ships a root for that key, the first signer
+must match it. The migration repeats these checks before committing the registry
+origin. Resolve any conflict before migration.
+
+The registry records the public acceptance key as `log.acceptance` if configured
+at opening. Keep it separate from the engine's current and next keys even while
+registry log signing is off. Until enrollment, an operator can defer counter-signing
+and later use the original key to sign the waiting versions.
+
+With log signing configured at opening, the registry records the public log
+and acceptance keys together in `hub_meta` under `log.expected`. If signing is
+enabled later, the first signature records both public keys in its own
+transaction. The first signed head establishes `log.root` and its signed
+`log.root-introduction`. Preserve all these rows in backups. If the public pair
+or its signed introduction is missing after activation, restore the verified
+evidence before resuming. Subsequent key changes must follow the
+rotation procedure below. Changing either setting before the first signature
+does not replace the original choice.
+The public key endpoint, publication, claim approval, counter-signing, checkpoints
+and registry recalls check the same acceptance identity. A mismatched key stops
+these operations. A rotation retry checks the original evidence even when the
+new log key is already in force.
+
+In a shared database the same separation applies when the registry is created
+first. Both signers check the other log before first signing and before key
+rotation. Migration and signing roles need access to that public log metadata.
+An ordinary open of a current store, or an older store opened without migration,
+does not require the other store's tables.
 
 The 0.5.1 client binds Mendari's existing acceptance key
 (`ed25519:85f132e2be678b2c`) to the initial registry log entry for

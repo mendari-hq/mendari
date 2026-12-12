@@ -370,6 +370,9 @@ def create_app(
     # Likewise a malformed MENDARI_LOG_KEY, MENDARI_LOG_NEXT_KEY, MENDARI_LOG_BATCH_MS or
     # MENDARI_LOG_LAG_ALERT_S (ADR-0039).
     log_settings = settings.log_settings()
+    if registry_on:
+        # Check the whole configured key set before startup can migrate either store.
+        settings.registry_log_settings()
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )

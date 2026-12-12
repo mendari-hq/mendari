@@ -154,6 +154,16 @@ def log_root(value: Any) -> fmt.TrustEntry:
     return fmt.trust_entry(value["origin"], fmt.REGISTRY_LOG, 1, value["keys"])
 
 
+def permits_root(signer: Ed25519PublicKey, first: fmt.VerifierKey) -> bool:
+    """A packaged authority can introduce only its original public root."""
+    shipped = authorities().get(raw_key_id(signer))
+    if shipped is None:
+        return True
+    return shipped.key.public_bytes_raw() == signer.public_bytes_raw() and (
+        shipped.log is None or (shipped.log.origin == first.name and shipped.log.keys == (first,))
+    )
+
+
 def authorities(path: Path | None = None) -> dict[str, Authority]:
     """Read /1 or /2 whole. No duplicate members, extra fields, misfiled or repeated keys.
     The log entry is trusted only with the acceptance key in the very same record."""
