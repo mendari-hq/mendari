@@ -72,7 +72,7 @@ visibility test (phase 0) is run again on it before phase 2 merges, as a check o
 | 3. The site's export and clients: `backups/log/`, `mendari log verify`, `mendari.client`'s last head and export check | with 2 | 0.5.0 | the same raise |
 | 4. The registry's log: its tables, recalled set, hourly heads, `mendari.registry-keys/2`, the root introduction, the pull's checks | after 3 | 0.5.1 | `mendari-registry/4` |
 | 5. The numbers, the trials, the standard's row | with 4 | 0.5.1 | none |
-| 6. The hosted store: the object-store writer, the scheduled export, the hosted root entry | once the owner picks the provider | its own | none |
+| 6. The hosted store: the object-store writer, the scheduled export, the hosted root entry | AWS S3 Object Lock selected 2026-12-12 | its own | none planned |
 
 Phase 4 does not wait for 0.5.0 to be deployed: a 0.5.0 client ignores registry logs, the
 registry requires no client to read one, and the client's check ships with the registry's log
@@ -679,7 +679,8 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
 
 ## Phase 6: the hosted store
 
-Once the owner picks the provider: `core/log/export.py`'s object-store writer behind
+The owner selected AWS S3 Object Lock with Neon for the app. See the
+[hosted archive design](e5-hosted-archive.md). The object-store writer behind
 `MENDARI_LOG_EXPORT_URL` (spec §8.2: tiles, `heads/` objects, a versioned `checkpoint`,
 organization bundles under opaque bundle ids; retention locked in compliance mode for 6
 years, versioning on, in an account apart); its read policy (spec §8.2: `tile/`, `heads/`,

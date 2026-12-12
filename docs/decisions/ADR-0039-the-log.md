@@ -373,10 +373,11 @@ All organizations of a deployment share one tree, as they share one chain.
   - **The hosted job** is `GET /api/internal/log` (`CRON_SECRET`, as the other scheduled routes,
     and its first read the store's mark): turns until none says `more`, for at most 240 s of the
     function's 300 (`LOG_RUN_S`), then a heartbeat; its run recorded for the System view (`log`),
-    and what a turn says alerted as at a site. `vercel.json` calls it daily at 10:30 UTC, the
-    cadence of every other schedule there (each once a day, as the plan the hosted service runs
-    takes a job): a hosted receipt can stay pending up to a day, short of a `Prefer: wait`
-    caller.
+    and what a turn says alerted as at a site. In 0.5.0 the job runs daily at 10:30 UTC.
+    Phase 4 moves the authenticated GET jobs to Vercel Schedules. The log job runs every
+    half hour so even 15 minutes of jitter leaves room for the registry's hourly heartbeat.
+    A mounted registry with a key takes up to 45 seconds of the shared budget before
+    the engine's turn. The registry also attempts one turn after each hosted publisher write.
   - **Alerts** (`MENDARI_ALERT_WEBHOOK`, critical, recorded and sent again as every alert, and
     a security log line with the specification's code, never more): `log.order`,
     `log.untrusted` and `log.clock` as a turn says them, and `log.lagging` when the oldest event
@@ -396,9 +397,9 @@ All organizations of a deployment share one tree, as they share one chain.
       transaction of its own) once a minute with the lag. `mendari log reopen` uses it (point 12).
     - The hosted job is listed among the System view's jobs (`log`) where it runs (Vercel with
       `CRON_SECRET`). A run that raises is alerted (`log.failed`, critical) before the error is
-      recorded. Since that job runs once a day, the hosted default of `MENDARI_LOG_LAG_ALERT_S`
-      is 90,000 s (25 hours), and the bound's maximum is 172,800 s (48 hours); a site's default
-      stays 300 s.
+      recorded. The hosted default of `MENDARI_LOG_LAG_ALERT_S` was 90,000 s (25 hours)
+      with the daily job. Phase 4 lowers it to 3,600 s. The maximum stays 172,800 s and
+      a site's default stays 300 s.
   - **As built, after phase 2b's re-check (2026-12-11): one clock.** The chain's events are
     stamped by the database's clock, so the lag is that clock's time now (read in the statement
     that reads the lag) less the oldest unsigned event's, and `log.alive` is stamped with it and
@@ -671,7 +672,8 @@ All organizations of a deployment share one tree, as they share one chain.
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
   years, versioning on, in an account apart from the deployment's. Every scheduled run exports
   the newest committed head, so every head served is in the store within the job's interval.
-  Which provider is open (Not decided here); nothing in phases 0 to 3 depends on it.
+  The owner selected AWS S3 Object Lock for the archive on 2026-12-12. Neon remains
+  the application database. The archive is phase 6 and has its own verification gates.
   - **Who reads it** (spec §8.2). Public, and listable: `tile/` (hashes only), `heads/`,
     `checkpoint`, `log-keys.json` and the root entry. An organization's bundles are readable
     by that organization only, by credentials scoped to its prefix or, where the provider
@@ -1128,11 +1130,8 @@ stays at 326 of 600).
 
 ## Not decided here
 
-- **The hosted object store's provider.** Its retention (6 years, compliance mode) and
-  versioning are settled; nothing before the hosted export's phase depends on the provider.
-- **The hosted service's scheduled interval**, which the platform's plan sets: it bounds how
-  long a hosted receipt stays pending, and the registry's hourly head needs an hourly job.
-- **The default batch interval** at a site, from the plan's measurement.
+- **Provisioning the hosted archive.** The separate account, bucket, region and
+  production role are deployment choices. The provider is AWS S3.
 - **Release numbers**: the plan proposes the phases' releases; the owner approves each.
 
 ## Alternatives considered

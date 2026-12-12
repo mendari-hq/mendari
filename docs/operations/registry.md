@@ -621,6 +621,49 @@ mendari registry recall acme/intake-agent@1.2.0 --db var/registry.db --severity 
 mendari registry delete acme/intake-agent@1.2.0 --db var/registry.db --reason "carried what it should not"
 ```
 
+## Checking a version against the signed log
+
+The registry can give a puller a signed history of the version it just fetched.
+Its acceptance signature names the build. Its log proves that the build was listed
+and that the list of withdrawals belongs to the same history as the previous pull.
+The [log specification](../spec/log.md) describes the checks and their limits.
+
+To enable signing, keep the existing `MENDARI_REGISTRY_SIGNING_KEY` and give the
+registry its own **new** 32-byte Ed25519 seed, in base64, as
+`MENDARI_REGISTRY_LOG_KEY`. Set `MENDARI_REGISTRY_LOG_ORIGIN` to a permanent name
+such as `registry.example.org/mendari/registry-log` before creating or migrating the
+registry. If it already opened without a name, read `log.origin` from `hub_meta`
+and use that exact name. Keep these signing keys out of copied databases and
+preview deployments. The engine has a separate key and origin.
+
+The standalone service signs on a background thread. The hosted deployment checks
+for new entries after a publisher write and runs the authenticated log job every
+half hour, including a heartbeat on an idle registry. A configured registry with
+no signed head yet, or a withdrawal waiting for its signature, can answer 503.
+Retry when it has caught up. Check the registry log and the schedule if this persists.
+
+On a registry with signing enabled, a client verifies the key history, head age,
+consistency with the last head it kept, the withdrawal list and the version's
+publication receipt. The archive hash and the digest computed from its files must
+agree with the receipt. The default maximum age is six hours.
+`MENDARI_REGISTRY_MAX_HEAD_AGE_S` can lower it to as little as 300 seconds.
+A client warns about a registry that has never served it a log. Once it has accepted
+one, a missing log is a refusal. Preserve both signed notes if it reports a fork.
+A client seeing a private fork for the first time needs a comparison with another
+client or an independent copy to discover it.
+
+The public records cover listed versions. Only the publisher's own token can
+read its private namespace stream. An exact-version recall and a deletion each
+withdraw the version permanently. The public log commits to the withdrawal once
+even if the publisher recalls a version before the operator deletes it. A pending
+or refused namespace discloses no version or withdrawal through the public log.
+
+To rotate a registry log key, add a fresh `MENDARI_REGISTRY_LOG_NEXT_KEY` alongside
+the current one on every instance, then run `mendari log rotate-key --registry --db
+<registry-database>` with both keys and the same origin. Once the introduction has
+committed, change the current key to the next one and remove the next-key setting.
+Restart the registry. Keep the acceptance key separate throughout.
+
 ## The counter-signature
 
 With `MENDARI_REGISTRY_SIGNING_KEY` set, the registry signs a record for each version when it
