@@ -3,18 +3,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Any
 
 import pytest
 
 from mendari.client import Client
-from mendari.core import connections
+from mendari.core import connections, failpoints
 from mendari.core.connections import ConnectionStore
+from mendari.core.idempotency import claimed
 from mendari.core.phi import PhiPolicy
+from mendari.errors import StoreBusy
 from tests.test_agent_connections import (
     AT,
     DEMO,
@@ -22,7 +24,9 @@ from tests.test_agent_connections import (
     ORG_A,
     ORG_B,
     TOKEN,
+    Outside,
     Store,
+    decide,
     put,
     read,
     serving_the_agent,
@@ -259,3 +263,118 @@ def test_one_set_wins_when_two_requests_reach_the_same_opening(
     assert sum("Idempotent-Replayed" in r.headers for r in answers) == 1
     assert answers[0].json()["connection"] == answers[1].json()["connection"]
     assert len(saved(site)[0]) == 1 and site.db.verify()["ok"]
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_a_recovered_commit_refreshes_the_connection_before_the_next_decision(
+    site: Store, outside: Outside, monkeypatch: pytest.MonkeyPatch, clear: bool
+) -> None:
+    from mendari.server import serving
+
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 3600)
+    assert put(site, token=TOKEN).status_code == 200
+    assert decide(site)["outcome"] == "AUTO"
+    assert [str(req.url) for req in outside.seen] == [ELSEWHERE]
+    lost: list[str] = []
+    headers = {**site.as_(ORG_A, "admin"), "Idempotency-Key": KEY}
+
+    def attempt() -> Any:
+        if clear:
+            return site.client.delete(AT, headers=headers)
+        return send(site)
+
+    def opened(name: str, info: Mapping[str, Any]) -> None:
+        if info["lock"] and claimed() is not None:
+            lost.append(name)
+
+    def cut(name: str, info: Mapping[str, Any]) -> None:
+        if lost == ["db.session.open"]:
+            lost.append(name)
+            raise StoreBusy("statement")
+
+    with failpoints.install({"db.session.open": opened, "db.commit.after": cut}):
+        won = attempt()
+    assert lost == ["db.session.open", "db.commit.after"]
+    assert won.status_code == (204 if clear else 200)
+    assert won.headers.get("Idempotent-Replayed") == "true"
+    assert decide(site)["outcome"] == ("HUMAN_REVIEW" if clear else "AUTO")
+    expected = [ELSEWHERE] if clear else [ELSEWHERE, ENDPOINT]
+    assert [str(req.url) for req in outside.seen] == expected
+
+    def missed(*args: Any) -> None:
+        pytest.fail("a later replay evicted the serving cache")
+
+    monkeypatch.setattr(ConnectionStore, "resolve", missed)
+    assert attempt().status_code == won.status_code
+    assert decide(site)["outcome"] == ("HUMAN_REVIEW" if clear else "AUTO")
+
+
+def test_same_millisecond_connection_changes_have_distinct_work_revisions(
+    site: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ConnectionStore(site.db)
+    monkeypatch.setattr(connections, "_now", lambda: "2026-10-18T16:00:00.456+00:00")
+    assert put(site, token=TOKEN).status_code == 200
+    one, _ = store.for_decision(ORG_A, DEMO)
+    metadata = store.get(ORG_A, DEMO)
+    assert put(site, token=TOKEN + "-replacement").status_code == 200
+    two, _ = store.for_decision(ORG_A, DEMO)
+    assert one != two and metadata == store.get(ORG_A, DEMO)
+    assert TOKEN not in str([one, two])
+    assert put(site).status_code == 200  # unchanged
+    assert store.for_decision(ORG_A, DEMO)[0] == two
+
+
+def test_later_connection_evidence_cannot_replace_an_earlier_result(site: Store) -> None:
+    assert send(site).status_code == 200
+    (before,) = saved(site)[1]
+    assert send(site, "another-set", endpoint=ENDPOINT, token=None).status_code == 200
+    (after,) = [r for r in saved(site)[1] if r["key_hash"] != before["key_hash"]]
+    with site.db._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE idempotency_keys SET ids = ? WHERE key_hash = ?",
+            (after["ids"], before["key_hash"]),
+        )
+    refused = send(site)
+    assert refused.status_code == 410
+    assert TOKEN not in refused.text and ENDPOINT not in refused.text
+    assert site.db.verify()["ok"]
+
+
+def test_one_winning_set_survives_late_admission_refusal(
+    site: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, committed = Event(), Event()
+    admit = connections.admitted
+    site.as_(ORG_A, "admin")
+
+    def paused(*args: Any, **kwargs: Any) -> Any:
+        if started.is_set():
+            return admit(*args, **kwargs)
+        started.set()
+        assert committed.wait(15)
+        raise connections.ConnectionRefused("the synthetic service is unavailable")
+
+    monkeypatch.setattr(connections, "admitted", paused)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(send, site)
+        try:
+            assert started.wait(15)
+            won = send(site)
+            assert won.status_code == 200
+        finally:
+            committed.set()
+        again = other.result()
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    assert again.json()["connection"] == won.json()["connection"]
+    assert len(saved(site)[0]) == 1
+
+
+def test_the_connection_contract_describes_historical_fields(site: Store) -> None:
+    operation = site.client.app.openapi()["paths"][PATH]["put"]
+    responses = operation["responses"]
+    assert {"400", "409", "410", "422", "503"} <= responses.keys()
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    assert set(schema["required"]) == {"agent_id", "connection"}
+    assert set(schema["properties"]) == {"agent_id", "connection", "replay"}
+    assert "endpoint" not in schema["properties"]["connection"]["required"]
