@@ -114,6 +114,33 @@ and the ordered prefix actually decided. Before comparing, verify each
 saved report's run, result digest, ledger digest and counts against the
 original `eval.recorded` commitments and that side's own rows.
 
+Before another dispatch, require one saved line and one nonnegative integer
+latency per completed case. Rejoin the lines in manifest question order.
+Match every truth to its source label and check the outcome,
+recommendation, critical membership, subgroups, usage and answers. A case
+without a label still counts toward outcomes. Refuse an invalid prefix
+before admitting another case. A report-only retry checks the same evidence
+without constructing a provider.
+
+Check the first slice's model list against the answers in that slice, in
+order of first appearance. Later cases may introduce more models. The
+provider slots, variants, types, configured models, policy and other fixed
+header fields must agree across slices and with the committed ledger. A
+deployment may choose a variant where the job did not name one. Use the
+historical selection for a finished job and require a resumed slice to
+match it and the target agent. Check the latency summary against the saved
+samples. Render each side's figures from its committed result alone. The
+optional `comparison` and `figures` blocks are outside that digest. Leave
+the original report and ledger untouched.
+
+At `/5`, neither event commits the link between a job and its report. The
+configuration, first header, latencies and `run.job` can expose a conflict,
+but these fields are mutable. If two jobs fit both event histories and all
+surviving evidence agrees after a coordinated exchange, the original
+pairing cannot be recovered. The checks also cannot authenticate an
+otherwise plausible prediction in an uncommitted slice. A durable link
+requires a future writer change.
+
 Keep an unrelated extra key on a 0.3.1 reference, for example `label`.
 Refuse duplicate members, competing selectors, contradictory counts and a
 source created after the job. Keep old uploads classified as uploads.
@@ -177,6 +204,21 @@ Cached releases 0.1.2 through 0.5.0 supplied jobs on both backends. The
 reader completed queued and report-only jobs on valid data, compared
 their reports in both orders and refused marked legacy agent files and
 uploads without changing the stored reports or upload kinds.
+
+The job evidence tests in `tests/test_job_evidence.py` also exchange the
+report references of two variants with identical inputs and latencies,
+interrupt a paid slice and alter its saved progress, and inject comparison
+counts outside the result digest. At `2c32bd01`, 222 focused tests passed
+on SQLite and isolated Postgres 16.16 with one worker and synthetic data.
+The coverage run exercised all 148 changed statements and 28 branches
+relative to `ef36ba75`.
+
+A separate local compatibility check used four jobs for each of twelve
+cached releases on each backend. Each job covered the first three of twelve
+synthetic examples. The reader resumed a partial slice, completed a queued
+job and a report-only retry, and compared each with the finished job in
+both directions. All four ledgers matched the older writer's bytes and the
+original report remained unchanged.
 
 The original batch-5 references contain ordinary upload bodies labelled
 as corrections without source decisions. The test preserves their digests
