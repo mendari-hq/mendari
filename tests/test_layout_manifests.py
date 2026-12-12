@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import MappingProxyType
@@ -97,7 +99,7 @@ INERT = {
 }
 
 
-@pytest.mark.parametrize("fault", ["missing", "modified"])
+@pytest.mark.parametrize("fault", ["missing", "modified", "inconsistent"])
 def test_an_incomplete_distribution_refuses_the_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
@@ -108,6 +110,13 @@ def test_an_incomplete_distribution_refuses_the_store(
     before = contents(target)
     if fault == "modified":
         (tmp_path / "layouts.json").write_bytes(b"{}")
+    elif fault == "inconsistent":
+        # A distribution rebuilt with a damaged historical delta but an intact file hash.
+        data = json.loads(layout.files("mendari.core").joinpath("layouts.json").read_bytes())
+        del data["mendari-engine/1"]["sqlite"]["definitions"]["table decisions"]
+        damaged = json.dumps(data).encode()
+        (tmp_path / "layouts.json").write_bytes(damaged)
+        monkeypatch.setattr(layout, "_FILE_SHA256", hashlib.sha256(damaged).hexdigest())
     monkeypatch.setattr(layout, "files", lambda _: tmp_path)
     layout.manifests.cache_clear()
     with pytest.raises(MendariError, match="installed database layout"):
