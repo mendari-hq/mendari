@@ -909,6 +909,13 @@ def create_app(
             "erase": lambda row: store.replay_erasure(row.ids, row.org),
             "grade": WrittenStore(store).replay_grade,
             "notice": notice_replay(store),
+            "create_api_key": store.replay_api_key,
+            "rotate_api_key": store.replay_api_key,
+            "create_invitation": lambda row: store.replay_invitation(row, auth.review_org),
+            "register_client": lambda row: store.replay_client(
+                row, None if backend is None else backend.token_url
+            ),
+            "replace_client_keys": lambda row: store.replay_client(row, None),
             "clear_connection": lambda row: store.replay_removal(
                 row.ids, row.org, "agent_connection.cleared"
             ),

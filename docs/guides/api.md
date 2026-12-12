@@ -392,6 +392,15 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
 - Call `acknowledge_notice` only after the person reviews the current notice.
   Reuse the key when retrying that acknowledgement. A replay of an earlier
   version never acknowledges a newer notice.
+- `create_api_key`, `rotate_api_key` and `create_invitation` return the secret
+  or invitation link once. A retry can recover the original metadata after a
+  lost reply. Check `answer.unavailable` for `key` or `link` marked
+  `shown_once`. Revoke an unused credential or invitation whose original
+  answer was lost before deliberately creating a replacement.
+- `register_client` and `replace_client_keys` take public JWK Sets. A retry
+  returns the original key summaries. It cannot invalidate tokens issued
+  after that replacement. A new deployment URL is never substituted for
+  the original registration's token endpoint.
 - Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
   observation. Keep the key across retries. If another observation later corrects
   the label, the first key returns the original label and recorder and leaves

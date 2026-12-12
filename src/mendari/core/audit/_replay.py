@@ -77,10 +77,20 @@ class _Replays(_Notes):
             IdempotencyKeys.settled(claim, answered, fenced=db.fenced)
 
     def commit_event(
-        self, db: Any, claim: Claim | None, event: Mapping[str, Any], changes: Sequence[Write]
+        self,
+        db: Any,
+        claim: Claim | None,
+        event: Mapping[str, Any],
+        changes: Sequence[Write],
+        *,
+        digests: tuple[str, ...] = (),
     ) -> None:
         """Commit a result's immutable event reference in the same transaction as its rows."""
-        answered = (event["decision_id"], event["prev_hash"], event["hash"])
+        if any(
+            len(value) != 64 or any(c not in "0123456789abcdef" for c in value) for value in digests
+        ):
+            raise ValueError("a replay reference must be a SHA-256 digest")
+        answered = (event["decision_id"], event["prev_hash"], event["hash"], *digests)
         if claim is not None:
             changes = [replace(change, when=GUARD) for change in changes]
         db.commit_with([*self.key_written(db, claim, answered), *changes], "")

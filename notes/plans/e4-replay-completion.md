@@ -1182,3 +1182,21 @@ absent. Postgres measured seven opening rows, up from six, 548 parameter
 bytes and 22 parameters, up from 291 and seven. The key-only and key plus
 event variants both use one write. The original public text comes from
 the notice version table, never from a new notice.
+
+Five more account operations commit a key in the existing write. Issuance
+and invitation replays return original metadata with the value or link
+marked `shown_once`. A rotation links the new key's creation directly to
+the predecessor's rotation event using both hashes, including the original
+overlap expiry. A registration keeps a digest of the public token endpoint.
+Replacement replays retain the public key summaries and number of tokens
+invalidated that time. A later token remains usable. All five operations
+retain one write. Two openings that previously needed no business row
+now read one key row.
+
+| Operation | Previous bytes / parameters | Measured keyed bytes / parameters | Opening row limit |
+|---|---:|---:|---:|
+| Create invitation | 702 / 15 | 1,069 / 30 | 7 |
+| Create API key | 786 / 17 | 982 / 32 | 7 |
+| Rotate API key | 1,177 / 27 | 1,549 / 42 | 8 |
+| Register Backend Services client | 1,662 / 15 | 2,140 / 30 | 7 |
+| Replace client keys | 1,438 / 14 | 1,838 / 29 | 9 |

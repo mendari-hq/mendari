@@ -16,6 +16,7 @@ from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import FIRST_ADMIN, FIRST_ADMIN_BY
 from mendari.core.db import Insert, Read, Update, Write
 from mendari.core.db import Session as _Session
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.errors import InvitationRefused
 
 # The tables whose live rows make an organization known without a record of its own (before
@@ -588,19 +589,46 @@ class _Accounts(_Replays):
         )
         # Whether `org` has a record, in the opening; the invitation and its event in one write
         # sent with its COMMIT (ADR-0038).
-        with self._db.session(exclusive=True, reads=[Read(_ORG, (org,))]) as db:
-            if not db.found[0]:
+        claim = self.keyed("create_invitation")
+        read = self.key_lookup(claim, Read(_ORG, (org,)))
+        with self._db.session(exclusive=True, reads=[read]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
+            if not db.found[0] or db.found[0][0]["id"] != org:
                 raise ValueError(f"no organization {org!r}")
-            self._append(
-                db,
-                f"invitation:{invitation['id']}",
-                "invitation.created",
-                {"id": invitation["id"], "org": org, "roles": chosen,
-                 "email_digest": accounts.email_digest(self.phi, address),
-                 "created_by": created_by, "expires_at": invitation["expires_at"]},
-            )  # fmt: skip
-            db.commit_with([Insert("invitations", INVITATION_COLUMNS, (row,))], "")
+            created = {
+                "id": invitation["id"],
+                "org": org,
+                "roles": chosen,
+                "email_digest": accounts.email_digest(self.phi, address),
+                "created_by": created_by,
+                "expires_at": invitation["expires_at"],
+            }
+            (event,) = self._append_many(
+                db, "invitation.created", [(f"invitation:{invitation['id']}", created)]
+            )
+            self.commit_event(db, claim, event, [Insert("invitations", INVITATION_COLUMNS, (row,))])
         return {**invitation, "token": token}
+
+    def replay_invitation(self, key: KeyRow, review_org: str | None) -> Replay | None:
+        """The invitation at creation, without opening or issuing any token."""
+        event = self.replay_event(key.ids, "invitation.created", key.org, administrative=True)
+        if event is None:
+            return None
+        original = event["payload"]
+        if key.ids[0] != f"invitation:{original['id']}":
+            return None
+        if key.org != review_org and set(original["roles"]) & set(accounts.REVIEW_ORG_ONLY):
+            return None
+        with self._db.session(exclusive=False) as db:
+            item = db.one(
+                "SELECT email,created_at FROM invitations WHERE id = ? AND org = ?",
+                (original["id"], key.org),
+            )
+        if not item or accounts.email_digest(self.phi, item["email"]) != original["email_digest"]:
+            return None
+        body = {name: original[name] for name in ("id", "org", "roles", "created_by", "expires_at")}
+        return Replay({**body, **item, "status": "open"}, unavailable={"link": "shown_once"})
 
     def invitations(self, org: str) -> list[dict[str, Any]]:
         """`org`'s invitations, newest first, each with its `status` (`open`, `accepted`,

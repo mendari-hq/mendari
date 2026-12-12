@@ -204,13 +204,25 @@ ROUTES: dict[tuple[str, str], Route] = {
     # Accounts.
     ("POST", "/api/auth/access-requests"): Route("pending", _AUTH_PENDING),
     ("POST", "/api/auth/access-requests/{request_id}"): Route("pending", _AUTH_PENDING),
-    ("POST", "/api/auth/invitations"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/invitations"): Route(
+        "in_write", "original invitation, with its link shown once", "create_invitation", status=201
+    ),
     ("POST", "/api/auth/invitations/accept"): Route("pending", _AUTH_PENDING),
     ("DELETE", "/api/auth/invitations/{invitation_id}"): Route(
         "in_write", "the original invitation revocation", "revoke_invitation", status=204
     ),
-    ("POST", "/api/auth/keys"): Route("pending", _AUTH_PENDING),
-    ("POST", "/api/auth/keys/{key_id}/rotate"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/keys"): Route(
+        "in_write",
+        "the issued key's metadata, with its value shown once",
+        "create_api_key",
+        status=201,
+    ),
+    ("POST", "/api/auth/keys/{key_id}/rotate"): Route(
+        "in_write",
+        "the replacement and overlap, with the key shown once",
+        "rotate_api_key",
+        status=201,
+    ),
     ("DELETE", "/api/auth/keys/{key_id}"): Route(
         "in_write", "the original key revocation", "revoke_api_key", status=204
     ),
@@ -218,8 +230,12 @@ ROUTES: dict[tuple[str, str], Route] = {
         "in_write", "the membership as ended", "remove_membership", status=204
     ),
     ("PUT", "/api/auth/members/{membership_id}/roles"): Route("pending", _AUTH_PENDING),
-    ("POST", "/api/auth/clients"): Route("pending", _AUTH_PENDING),
-    ("POST", "/api/auth/clients/{client_id}/keys"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/clients"): Route(
+        "in_write", "the initial registration and key summaries", "register_client", status=201
+    ),
+    ("POST", "/api/auth/clients/{client_id}/keys"): Route(
+        "in_write", "the key summaries and token count at replacement", "replace_client_keys"
+    ),
     ("DELETE", "/api/auth/clients/{client_id}"): Route(
         "in_write", "the original client revocation", "revoke_client", status=204
     ),

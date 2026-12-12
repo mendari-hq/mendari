@@ -9,7 +9,7 @@ import inspect
 import json
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -52,6 +52,11 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/audit/{decision_id}/erase"): "erase",
     ("POST", "/api/written/labelling/{assignment_id}"): "grade",
     ("POST", "/api/notice/acknowledge"): "acknowledge_notice",
+    ("POST", "/api/auth/keys"): "create_api_key",
+    ("POST", "/api/auth/keys/{key_id}/rotate"): "rotate_api_key",
+    ("POST", "/api/auth/invitations"): "create_invitation",
+    ("POST", "/api/auth/clients"): "register_client",
+    ("POST", "/api/auth/clients/{client_id}/keys"): "replace_client_keys",
     ("DELETE", "/api/connections/{namespace}/{name}"): "clear_connection",
     ("DELETE", "/api/auth/keys/{key_id}"): "revoke_api_key",
     ("DELETE", "/api/auth/invitations/{invitation_id}"): "revoke_invitation",
@@ -459,6 +464,85 @@ class Client:
     def remove_membership(self, membership_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/members/{quote(membership_id, safe='')}"
         return self._ok("remove_membership", self._send("DELETE", path, key=key, keyed=True))
+
+    def create_api_key(
+        self,
+        name: str,
+        role: str,
+        *,
+        scope: str | None = None,
+        preset: str | None = None,
+        days: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Issue a credential. Its value is unavailable after a lost response."""
+        body: dict[str, Any] = {"name": name, "role": role}
+        if days is not None:
+            body["days"] = days
+        if scope is not None:
+            body["scope"] = scope
+        if preset is not None:
+            body["preset"] = preset
+        return self._ok(
+            "create_api_key", self._send("POST", "/api/auth/keys", json=body, key=key, keyed=True)
+        )
+
+    def rotate_api_key(
+        self,
+        key_id: str,
+        *,
+        days: int | None = None,
+        overlap_hours: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Rotate once. The original overlap time survives a retry, the secret does not."""
+        body = {}
+        if days is not None:
+            body["days"] = days
+        if overlap_hours is not None:
+            body["overlap_hours"] = overlap_hours
+        path = f"/api/auth/keys/{quote(key_id, safe='')}/rotate"
+        return self._ok("rotate_api_key", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def create_invitation(
+        self, email: str, roles: Sequence[str], *, days: int | None = None, key: str | None = None
+    ) -> Answer:
+        """Create a single invitation. The link is shown only in the original response."""
+        body: dict[str, Any] = {"email": email, "roles": list(roles)}
+        if days is not None:
+            body["days"] = days
+        return self._ok(
+            "create_invitation",
+            self._send("POST", "/api/auth/invitations", json=body, key=key, keyed=True),
+        )
+
+    def register_client(
+        self,
+        name: str,
+        role: str,
+        jwks: Mapping[str, Any],
+        *,
+        scope: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Register a Backend Services client with its public key set."""
+        body: dict[str, Any] = {"name": name, "role": role, "jwks": dict(jwks)}
+        if scope is not None:
+            body["scope"] = scope
+        return self._ok(
+            "register_client",
+            self._send("POST", "/api/auth/clients", json=body, key=key, keyed=True),
+        )
+
+    def replace_client_keys(
+        self, client_id: str, jwks: Mapping[str, Any], *, key: str | None = None
+    ) -> Answer:
+        """Replace one registered public key set, invalidating the previous tokens once."""
+        path = f"/api/auth/clients/{quote(client_id, safe='')}/keys"
+        return self._ok(
+            "replace_client_keys",
+            self._send("POST", path, json={"jwks": dict(jwks)}, key=key, keyed=True),
+        )
 
     def revoke_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/governance/{quote(approval_id, safe='')}"

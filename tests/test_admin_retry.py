@@ -12,11 +12,13 @@ from mendari import AuditStore
 from mendari.client import Client
 from mendari.core import connections
 from mendari.core.connections import ConnectionStore
+from mendari.core.idempotency import KeyScope, derived_key, key_hash
 from mendari.server.app import create_app
+from mendari.server.auth import person_id
 from tests.conftest import encrypted_store, member
 from tests.test_backend_services import EC_KEY, RSA_KEY, on
 from tests.test_client_contract import Dropping
-from tests.test_written_routes import HTTPS, memberships
+from tests.test_written_routes import HTTPS, IDP, memberships
 
 ORG = "north"
 AGENT = "fixture/inbox"
@@ -208,6 +210,39 @@ def test_a_backend_registration_or_replacement_key_never_repeats_a_key_change(
         assert prior.replayed and prior.body["client_id"] == ident
         assert prior.body["keys"] == made.body["keys"]
         assert not any(k in prior.body for k in ("jwks", "token"))
+    assert store.verify()["ok"]
+
+
+def test_a_changed_configuration_cannot_redirect_a_replayed_registration(
+    admin: tuple[TestClient, AuditStore, dict[str, str]],
+) -> None:
+    app, store, who = admin
+    keys = {"keys": [EC_KEY.jwk, RSA_KEY.jwk]}
+    with Client(
+        HTTPS, session_cookie=who["cookie"], organization=ORG, transport=Dropping(app)
+    ) as client:
+        made = client.register_client("integration", "service", keys, key="two-public-keys")
+        ident = made.body["client_id"]
+        changed = client.replace_client_keys(ident, keys, key="empty-before")
+        assert changed.body["tokens_dropped"] == 0
+        tokens = [store.issue_token(ident, "system/*.rs", 300, keys_version=1)[0] for _ in range(2)]
+        assert all(store.access_token(token) for token in tokens)
+        next_keys = {"keys": [RSA_KEY.jwk]}
+        answer = client.replace_client_keys(ident, next_keys, key="drop-both")
+        assert answer.body["tokens_dropped"] == 2
+        assert all(store.access_token(token) is None for token in tokens)
+        before = client.replace_client_keys(ident, keys, key="empty-before")
+        assert before.replayed and before.body["tokens_dropped"] == 0
+        assert before.body["keys"] == made.body["keys"]
+    principal = person_id(IDP, "ops")
+    scope = KeyScope(ORG, principal)
+    hashed = key_hash(derived_key(store.phi.hash_key), ORG, principal, "two-public-keys")
+    row = store.idempotency.look_up(scope, hashed)
+    assert row is not None
+    redirected = store.replay_client(row, "https://different.example/auth/token")
+    assert redirected is not None
+    assert "token_endpoint" not in redirected.body
+    assert redirected.unavailable == {"token_endpoint": "not_kept"}
     assert store.verify()["ok"]
 
 
