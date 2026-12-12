@@ -21,7 +21,7 @@ from typing import Any, Literal, get_args
 
 from mendari.core import actions, tenancy
 from mendari.core.audit._base import _commitment_salt, _parsed, _record, _scope
-from mendari.core.audit._fhir_replay import DecisionReplay, original, valid_arguments
+from mendari.core.audit._fhir_replay import DecisionReplay, original, proposal_note
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._schema import TEXT_HELD
 from mendari.core.db import GUARD, MAX_WRITE_PARAMETERS, Read, Session, Write
@@ -213,14 +213,20 @@ class _Replays(_Notes):
                 # An action's arguments are carried as its drafts are while a person awaits
                 # the decision, and after its review are what the mode keeps of them
                 # (`not_kept` where a plain note held them: ADR-0037, section 2, point 7).
-                text, why_not = self._replayed_note(payload.get("note_ref"), notes, False)
-                if reviewed and text is not None:
-                    text, why_not = None, "not_kept"
-                if fhir and text is not None:
-                    ref = payload["note_ref"]
-                    note = notes[ref["id"]]
-                    if not valid_arguments(note, ref, json.loads(note["sealed"]), row["org"]):
+                if fhir:
+                    proposal = proposal_note(
+                        payload.get("note_ref"),
+                        notes,
+                        row["org"],
+                        allow_plain=self.phi.mode == "off" and not reviewed,
+                    )
+                    if proposal is None:
                         return None
+                    text, why_not = proposal
+                else:
+                    text, why_not = self._replayed_note(payload.get("note_ref"), notes, False)
+                    if reviewed and text is not None:
+                        text, why_not = None, "not_kept"
                 item = _action(payload)
                 if fhir and item["reason"] == "invalid_arguments":
                     replay.unavailable["actions.problems"] = "not_kept"

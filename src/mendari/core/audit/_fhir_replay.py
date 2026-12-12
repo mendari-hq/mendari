@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from mendari.core import actions, tenancy
-from mendari.core.audit._base import _canonical, _commitment_salt, _sha_of_canonical
+from mendari.core.audit._base import _canonical, _commitment_salt, _parsed, _sha_of_canonical
 from mendari.core.audit._chain import _chain_hash
 from mendari.core.audit._notes import _commitment
-from mendari.core.idempotency import Replay
+from mendari.core.idempotency import Replay, Why
 from mendari.log_format import DECISION_CREATED
 
 
@@ -80,15 +80,36 @@ def original(
     )
 
 
-def valid_arguments(
-    note: Mapping[str, Any], ref: Mapping[str, str], body: Mapping[str, Any], org: str
-) -> bool:
-    """Only the proposal's own plain note can supply arguments."""
+def proposal_note(
+    ref: Any,
+    notes: Mapping[str, Mapping[str, Any]],
+    org: str,
+    *,
+    allow_plain: bool,
+) -> tuple[str | None, Why] | None:
+    """A permissible proposal note or an omission. None means a broken reference.
+
+    Distinguish erasure and withholding from a commitment mismatch before
+    deciding whether the reply can still offer the work item.
+    """
+    if ref is None:
+        return None, "not_kept"
+    if not isinstance(ref, Mapping):
+        return None
+    note = notes.get(str(ref.get("id")))
+    if note is None or note["org"] != org or note["event"] != actions.PROPOSED:
+        return None
+    sealed = note["sealed"]
+    if sealed is None:
+        return None, "erased"
+    if not str(sealed).startswith("{"):
+        return None, "sealed"
+    if not allow_plain:
+        return None, "not_kept"
+    body = _parsed(sealed)
+    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+        return None
     salt = _commitment_salt(body.get("salt"))
-    return (
-        note["org"] == org
-        and note["event"] == actions.PROPOSED
-        and salt is not None
-        and isinstance(body.get("text"), str)
-        and _commitment(salt, body["text"]) == ref.get("sha256")
-    )
+    if salt is None or _commitment(salt, body["text"]) != ref.get("sha256"):
+        return None
+    return body["text"], "not_kept"

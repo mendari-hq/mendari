@@ -589,6 +589,10 @@ def test_only_a_verified_note_can_restore_an_undeclared_action_name(
                     (private, "substituted", "action.proposed"),
                 )
             outcome_of(client.post(DEMO_PATH, headers=KEY, json=body), 410)
+            # A generic note reader may decline to return a damaged note. That
+            # cannot turn a broken FHIR reference into a normal omission.
+            monkeypatch.setattr(AuditStore, "_replayed_note", lambda *args: (None, "not_kept"))
+            outcome_of(client.post(DEMO_PATH, headers=KEY, json=body), 410)
         else:
             assert private not in replay.text and "synthetic-arguments" not in replay.text
             why = "sealed" if mode == "encrypt" else "not_kept"
