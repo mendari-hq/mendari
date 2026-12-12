@@ -1591,20 +1591,20 @@ def test_a_pull_of_no_version_or_by_an_engine_s_entry_is_the_caller_s_mistake() 
 def test_a_head_that_adds_no_recall_costs_no_sort(monkeypatch: pytest.MonkeyPatch) -> None:
     """A registry signs a head an hour whatever happens: the recalls are sorted and hashed once for
     each set of them, not once for each head."""
-    recalled = [lf.Recall(f"a/b@1.0.{n}", 10 * n, f"{n:064x}") for n in (3, 1, 2)]
-    recalled.sort(key=lambda recall: recall.index)
-    sizes = [size for size in range(1, 41) for _ in range(3)]
-    sets = {size: lf.recalls_hash([r for r in recalled if r.index < size]) for size in sizes}
-    heads = [lf.Head(ORIGIN, size, bytes(32), NOW, sets[size]) for size in sizes]
-    hashed, made = lf.recalls_hash, list[int]()
+    folder = log_cases.LOGS / "honest-recalls"
+    files = log_cases.directory(folder)
+    entry = log_cases.entry_of(json.loads((folder / "expect.json").read_bytes())["entry"])
+    # Each head three times, including those on either side of new recalls.
+    files["heads.jsonl"] = b"".join(line * 3 for line in files["heads.jsonl"].splitlines(True))
+    hashed, made = lf.recalls_hash, list[list[int]]()
 
     def counted(held: Sequence[lf.Recall]) -> bytes:
-        made.append(len(held))
+        made.append([recall.index for recall in held])
         return hashed(held)
 
     monkeypatch.setattr(lf, "recalls_hash", counted)
-    lf._check_heads(heads, [None] * 40, recalled)
-    assert made == [0, 1, 2, 3]
+    assert lf.verify_log(files, entry) == lf.LogReport(10, 21, 3)
+    assert made == [[], [3, 2], [4, 3, 2], [8, 7, 6, 4, 3, 2]]
 
 
 # -- a whole log, made to fail in one place -------------------------------------------------------
