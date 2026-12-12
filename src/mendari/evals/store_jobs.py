@@ -295,6 +295,14 @@ class _Attempts:
     results: list[DecisionResult] = field(default_factory=list, repr=False)
     reads: list[str] = field(default_factory=list, repr=False)
     current: Meter | None = None
+    before_remote: Callable[[], None] | None = field(default=None, repr=False)
+    remote: bool = False
+
+    def protect(self) -> None:
+        if self.before_remote is not None:
+            self.before_remote()
+            self.before_remote = None
+        self.remote = True
 
     def usage(self) -> dict[str, Metered]:
         # A returned result already includes its meter. Only an interrupted
@@ -742,6 +750,15 @@ class JobStore:
         if done >= total:
             return self._report(org, job_id, total, step=step)
         attempts = _Attempts()
+        if step is None and not claim.startswith((_REVIEWED, _job_steps.ACTIVE)):
+            # The resolved providers are known only after loading the agent,
+            # outside the claim transaction. Protect a remote slice before
+            # its first send. A purely local job retains its normal recovery.
+            def mark_remote() -> None:
+                nonlocal claim
+                claim = self._protect_dispatch(org, job_id, claim)
+
+            attempts.before_remote = mark_remote
         # An unkeyed confirmation can encounter a short slice or a first-call
         # rate limit as well. Preserve its pause unless progress actually commits.
         prior = (
@@ -751,22 +768,41 @@ class JobStore:
             and str(row["claim"]).startswith((_PAUSED, _REVIEWED, _job_steps.ACTIVE))
             else None
         )
+        part = None
         try:
             part = self._slice(
                 org, row, done, total, ends, reviewed=reviewed, step=step, attempts=attempts
             )
+            if attempts.before_remote is not None and (
+                part.paid or any(meter.calls for meter in part.usage.values())
+            ):
+                # Library-supplied slices can report a charge independently
+                # of the provider configuration. Protect their save as well.
+                attempts.protect()
         except Unavailable as refused:
             # A cut returned as a _Slice has known usage. An exception after
             # dispatch does not prove that no call was sent or paid for.
+            known = part.usage if part is not None else attempts.usage()
+            if attempts.before_remote is not None and any(m.calls for m in known.values()):
+                # A custom decision may first reveal remote charges in the
+                # result. If the marker was refused, preserve that evidence
+                # and pause the original claim only. A successor keeps its row.
+                with last_step(), tenancy.acting_for(org):
+                    unkept = counted(self.store, known)
+                failed = _job_steps.End("unsaved", len(attempts.results), paid=True, unkept=unkept)
+                lost_payment = _refusal(failed, row, done)
+                self._release(org, job_id, claim, pause=_pause(lost_payment, failed))
+                raise lost_payment from None
             if (step is not None and step.dispatched) or (
-                (reviewed or prior is not None) and (attempts.results or attempts.current)
+                (reviewed or prior is not None or attempts.remote)
+                and (attempts.results or attempts.current)
             ):
                 if step is not None:
                     step.claim.unconfirmed = True
                 # No slice save was attempted. Keep independently known sends
                 # and reads without releasing the uncertain job or its key.
                 with last_step(), tenancy.acting_for(org):
-                    unkept = counted(self.store, attempts.usage())
+                    unkept = counted(self.store, known)
                     if attempts.reads:
                         assert reader is not None
                         with suppress(Unavailable):
@@ -802,7 +838,7 @@ class JobStore:
                     denied=StoreError(str(error), 409),
                     attempted=tuple(attempts.reads),
                     discarded=len(attempts.results),
-                    uncertain=attempts.current is not None,
+                    uncertain=attempts.remote and attempts.current is not None,
                 )
             else:
                 try:
@@ -997,6 +1033,39 @@ class JobStore:
         if kept >= total:
             return self._report(org, job_id, total, step=step)
         return progress
+
+    def _protect_dispatch(self, org: str, job_id: str, claim: str) -> str:
+        """Make unkeyed claim expiry require consent before any remote case.
+
+        The active marker never extends the lease. A concurrent successor
+        retains its exact claim, and a missing count cannot authorize a send.
+        """
+        read = Read(
+            "SELECT claim, claimed_until FROM store_jobs WHERE id=? AND org=?",
+            (job_id, org),
+            lock=True,
+        )
+        protected = _job_steps.ACTIVE + claim
+        with self.store._db.unchained([read]) as db:
+            row = _found(db)
+            if (
+                row["claim"] != claim
+                or not row["claimed_until"]
+                or datetime.fromisoformat(row["claimed_until"]) <= engine_clock.utc_now()
+            ):
+                raise StoreBusy("row")
+            mark = Update(
+                "store_jobs",
+                ("id",),
+                ("claim",),
+                ((job_id, protected, claim),),
+                compared=("claim",),
+                guard=True,
+            )
+            _commit_progress(db, [mark])
+            if db.counts != [1]:
+                raise StoreBusy("row")
+        return protected
 
     def _give_back(self, part: _Slice) -> None:
         """Give back the count of the call a slice's model account turned away and the slice
@@ -1415,6 +1484,8 @@ class JobStore:
                 if results and not fits_a_case():
                     break
                 try:
+                    if decision.is_remote and not attempts.remote:
+                        attempts.protect()
                     if step is not None and (
                         not results or source is not None or decision.is_remote
                     ):
@@ -1444,6 +1515,8 @@ class JobStore:
                     under_way = result  # cut as it was decided: not among its cases
                     break
                 results.append(result)
+                if not attempts.remote and any(m.calls for m in result.usage.values()):
+                    attempts.protect()
         ended = stopped or run.cut_short()
         usage = usage_of([*results, *([] if under_way is None else [under_way])])
         whole = None

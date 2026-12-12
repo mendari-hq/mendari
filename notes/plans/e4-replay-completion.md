@@ -1321,3 +1321,14 @@ passed 28 checks. The separate SMART path holds the launch through a lost
 reply and refuses a replaced launch. Six two-instance exercises confirmed
 the first reservation survives the interrupted request, the successor
 uses that decision id and a second lost reply adds no new decision.
+
+### Combined job-step observations on 2026-12-12
+
+At `3f51930e` the integrated SQLite and Postgres selection passed 358
+checks, including cut replies through PgBouncer. A protected slice save
+used one statement, 36 parameters and 3,075 parameter bytes at the
+measured maximum. A completed report used one statement and 40 parameters.
+The receipt shares the conditional write with the job, report and audit
+event. One progress path also records the actual usage. The measured row
+counts and held statement budgets remain unchanged. The larger parameter
+counts and three newly observed statement shapes are in the lock inventory.
