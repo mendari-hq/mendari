@@ -66,6 +66,7 @@ def test_the_browser_keeps_one_author_key_and_body_per_draft(site: Site, tmp_pat
     expect(page).not_to_have_url(re.compile(re.escape(parent.replace(":", "%3A"))), timeout=20_000)
     assert digest_of(page) != parent
     _upload(page, tmp_path, archive)
+    expect(page.locator("#upload-result")).to_contain_text("was originally saved as a draft")
     expect(page.locator("#upload-result")).to_contain_text(f"{CLINIC_B}/uploaded")
     assert len(sent) == 6 and len({key for _, key, _ in sent}) == 3
     with site.store._db.snapshot() as db:

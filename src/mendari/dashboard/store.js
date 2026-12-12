@@ -184,7 +184,7 @@ async function upload(file) {
     progress.hidden = true;
   }
   result.innerHTML = uploadedHtml(answer);
-  if (answer.ok) toast(`Uploaded: ${answer.body.agent_id}`);
+  if (answer.ok) toast(answer.body.replay ? "Recovered the original upload" : `Uploaded: ${answer.body.agent_id}`);
 }
 
 // A request whose refusal is shown in the page (the PHI report), not only in a toast.
@@ -207,7 +207,9 @@ function uploadedHtml({ ok, body }) {
       <p>Use synthetic data only. Where each was found (never what):</p>
       ${cellTable({ id: "phi-report", columns: ["Kind", "File", "Line"], rows })}</div>`;
   }
-  return `<div class="callout ok" role="status">A draft: <a href="#store/version/${encodeURIComponent(body.digest)}">${esc(body.agent_id)} ${esc(body.version)}</a>.</div>`;
+  const link = `<a href="#store/version/${encodeURIComponent(body.digest)}">${esc(body.agent_id)} ${esc(body.version)}</a>`;
+  const saved = body.replay ? "was originally saved as a draft" : "was saved as a draft";
+  return `<div class="callout ok" role="status">${link} ${saved}.</div>`;
 }
 
 // -- one version -----------------------------------------------------------------------------------

@@ -9,11 +9,11 @@ administrators (`keys`, people only). Every route acts for the organization the 
 person through for (`org_of`), never one a body, a query or a path names: another
 organization's version, key or upload answers as one that does not exist (`404`).
 
-A new version (an upload, a copy, an edit) passes, before any row is written, the archive's own
-checks (size, signature by one of the organization's author keys, names, expansion; an upload),
-the PHI detector over every text file (a refusal answers `422` with the report: kinds, files,
-lines and counts, never a value), the load on the bounded engine, the namespace rule (its id is
-`<organization>/<name>`), then the validation and dataset checks (kept with it).
+For an upload the store checks the archive size, signature by a trusted author, names and
+expansion. Every upload, copy or edit passes the PHI detector before file staging. A refusal
+answers `422` with kinds, files, lines and counts, never a matched value. The store loads the
+agent on the bounded engine, checks its namespace and records validation and dataset checks
+with the version. A keyed request reserves its version id before any of this work.
 
 No draft is served: no decide route reads the store (LP-20h adds promotion). The security log
 names ids, digests and counts only; the access line names the route's template."""

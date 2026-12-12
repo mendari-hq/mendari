@@ -31,8 +31,8 @@ its key taken (`fenced`, `raced`): then from the row as it stands (a replay, a `
 `409` with `Retry-After` while another request holds it); where nobody holds it any more (its
 row gone, given back or left part way), the request is settled once more as a new one, and a
 second time is a `503` with `Retry-After`, never a `409` without a time to wait. A request that
-committed nothing gives its key back (`released`, its ids kept), or, where nothing upstream was
-asked, deletes it.
+committed nothing releases the key with its ids after upstream work or draft admission.
+Other requests with no upstream work can discard an unused reservation.
 
 The fingerprint reads the headers that change what a route does as the query does
 (`semantic_query`: `X-Mendari-Shadow`, `X-Mendari-After`).
@@ -1055,9 +1055,9 @@ class _Keyed:
         return JSONResponse(replay.replayed(), status, headers=headers)
 
     def given_back(self, claim: Claim) -> None:
-        """A claim whose request committed nothing gives its row back: kept with its ids
-        (`released`) where an upstream was asked, deleted where none was. A busy store leaves
-        the lease to run."""
+        """Release an unsuccessful admission or an attempt that called upstream
+        with its original ids. Other unused reservations can be forgotten. A busy
+        store leaves the lease to run."""
         if claim.in_write or claim.committed or claim.unconfirmed:
             return
         try:

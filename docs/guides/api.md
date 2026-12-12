@@ -660,12 +660,13 @@ as first recorded, even after promotion, withdrawal or file cleanup. Read
 under the same identity and organization.
 
 Retry a `409`, `429` or `503` only with `Retry-After`. A changed request under
-the same key returns `422`. A different key for an existing digest still gets
-`409`. If the source changed before a copy finished (`409` without a wait) or
-the server cannot verify the result (`410`), check the store before starting
-a new operation. Keys last 24 hours and changing the input hash key ends
-recovery. This contract covers direct uploads only. Archives sent in parts
-and registry pulls have separate workflows.
+the same key returns `422`. A fresh request that passes the other checks still
+gets `409` for an existing digest. If the source changed before a copy finished
+(`409` without a wait) or the server cannot verify the result (`410`), check
+the store before starting a new operation. Keys last 24 hours. Rotating the input
+hash key ends recovery. If an older server refuses the key (`400`), check the store
+before acting again. Never resend without the key to bypass that refusal.
+Archives sent in parts and registry pulls have separate workflows.
 
 ### Retrying a store administration request
 

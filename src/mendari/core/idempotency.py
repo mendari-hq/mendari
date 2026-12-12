@@ -12,8 +12,8 @@ request): the process keeps no previous hash key.
 one shape): a row a key, by its scope (the organization and the principal's opaque id) and its
 hash, with the request's fingerprint, its route, its `state` (`reserved`, `released`, `partial`,
 `committed`), a `generation` each takeover raises and a random `claim`, a lease in the
-database's time, the ids its effects will have (drawn when the row is inserted, never changed),
-how many parts it has, what the ids name, the answer's status and its times. A request with
+database's time, stable effect ids plus work or result references as each becomes known,
+the number of parts, what the ids name, the answer's status and its times. A request with
 several effects has one row a part (`idempotency_parts`, `hub_idempotency_parts`). No answer is
 stored: a replay is rebuilt from what the request recorded (`server/idempotency.py`).
 

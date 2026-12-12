@@ -415,7 +415,7 @@ class AgentStore:
         original_manifest: bytes | None = None,
     ) -> Stored:
         """A new version of `org` that passed every check an upload, a copy or an edit passes,
-        in this order, before any row is written (LP-20f): no file reads as a person's details
+        in this order, before staging files (LP-20f): no file reads as a person's details
         (`core/phi_detect.py`; `PhiRejected`, with the report: kinds, files and lines, never a
         value); the agent loads on the bounded engine; its namespace is `org`'s
         (`claimed(org, namespace)` may allow one more, an approved registry claim) and never a
@@ -425,8 +425,8 @@ class AgentStore:
         A version from a registry (`source` `hub`, with `pulled`: where it came from, which
         `admit_pulled` gives) passes the same checks with two differences: it loads as an agent
         from a registry, and it keeps its publisher's id, whatever the organization is called.
-        `expect_version` is the id and version it must have (the ones its signed manifest and
-        its registry name)."""
+        `expect_version` checks the fetched or renamed id and version. A copy also
+        supplies the original manifest to check the source digest before renaming."""
         from mendari.core import phi_detect
 
         org, by = _org(org), _actor(by)
