@@ -440,7 +440,8 @@ def test_an_ehr_401_ends_the_launch_and_cannot_become_a_replay(
     refused(app.post(PATH, headers=KEY, json=DECIDE_BODY), 401)
     assert not ehr.requests
     with AuditStore(db_target) as store:
-        assert decided(store) == len(rows(store)) == 1
+        assert decided(store) == 1
+        assert sorted(row["state"] for row in rows(store)) == ["committed", "released"]
 
 
 def test_a_busy_smart_lookup_sheds_before_any_work(

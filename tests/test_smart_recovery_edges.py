@@ -1,0 +1,265 @@
+# SPDX-License-Identifier: Apache-2.0
+"""SMART failure boundaries with synthetic, entirely local EHR and provider transports."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from mendari import AuditStore
+from mendari.core import idempotency
+from mendari.core.idempotency import IdempotencyKeys
+from mendari.providers import RulesProvider
+from mendari.retrying import READ_WITHIN
+from mendari.standards import smart
+from tests.conftest import CHART_DIR, encrypted_store
+from tests.test_fhir_decision_replay import REPLAYED, forbidden
+from tests.test_idempotency import decided, rows, set_row
+from tests.test_log_answer_commitment import tokens_on
+from tests.test_no_text_in_fhir_answers import DEMO, MARK, MESSAGES, communication, marked_agents
+from tests.test_replay_matrix import phi_env
+from tests.test_smart import (
+    DECIDE_BODY,
+    PATIENT,
+    REGISTERED,
+    TENANT_A,
+    TENANT_B,
+    FakeEhr,
+    signed_site,
+    tenant,
+)
+from tests.test_smart_decision_replay import (
+    KEY,
+    MESSAGE,
+    PATH,
+    PIN,
+    TEXT,
+    interrupted,
+    opened,
+    refused,
+)
+from tests.test_smart_sealing import SMART_COOKIE, smart_app
+
+
+@pytest.mark.parametrize("mode", ["off", "hash", "encrypt"])
+def test_the_smart_answer_never_acquires_a_draft_secret_or_release(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    phi_env(monkeypatch, mode)
+    tokens_on(monkeypatch)
+    ehr = FakeEhr()
+    body = MESSAGES["HUMAN_REVIEW"]
+    ehr.resources.append(communication(body, "synthetic-focus", PATIENT))
+    agents = [CHART_DIR, marked_agents(tmp_path / "agents")]
+    with smart_app(db_target, ehr, monkeypatch, agents_paths=agents, fhir_validation="off") as app:
+        opened(app, ehr)
+        ask = {**MESSAGE, "agent_id": DEMO}
+        first = app.post(PATH, json=ask, headers=KEY)
+        assert first.status_code == 200, first.text
+        ehr.requests.clear()
+        again = app.post(PATH, json=ask, headers=KEY)
+        assert again.headers[REPLAYED] == "true" and not ehr.requests
+        for marker in (MARK, '"release":', '"outputs"', body):
+            assert marker not in first.text + again.text
+        kept = again.json()
+        assert kept["decision"]["written"] == {"acknowledgement": {"state": "held"}}
+        if mode == "off":
+            assert kept["decision"] == first.json()["decision"] and kept["replay"]["complete"]
+        else:
+            why = "sealed" if mode == "encrypt" else "not_kept"
+            assert kept["replay"]["unavailable"] == {
+                "decision.actions.arguments": why,
+                "decision.evidence": why,
+            }
+            assert all(a["arguments"] == {} for a in kept["decision"]["actions"])
+
+
+def test_same_key_is_scoped_to_the_registered_user_and_replay_spends_no_daily_unit(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_PRINCIPAL_DAILY_LIMIT", "1")
+    a, b = tenant(TENANT_A), tenant(TENANT_B)
+    with (
+        signed_site(db_target, monkeypatch, REGISTERED, a, b) as app,
+        encrypted_store(db_target) as store,
+    ):
+        identities = set()
+        for ehr, user in ((a, "one"), (a, "two"), (b, "one")):
+            ehr.claims = {"sub": user}
+            pin = opened(app, ehr)
+            headers = {**KEY, PIN: pin}
+            first = app.post(PATH, json=DECIDE_BODY, headers=headers)
+            assert first.status_code == 200 and REPLAYED not in first.headers, first.text
+            ident = first.json()["decision"]["id"]
+            identities.add(ident)
+            ehr.requests.clear()
+            again = app.post(PATH, json=DECIDE_BODY, headers=headers)
+            assert again.headers[REPLAYED] == "true" and again.json()["decision"]["id"] == ident
+            capped = app.post(PATH, json=DECIDE_BODY, headers={"Idempotency-Key": "new"})
+            assert capped.status_code == 429 and not ehr.requests
+        assert len(identities) == len(rows(store)) == decided(store) == 3
+        assert {r["org"] for r in rows(store)} == {"clinic-a", "clinic-b"}
+        assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("change", ["level", "patient", "session"])
+def test_registration_and_session_are_still_checked_when_the_key_read_finishes(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    ehr = tenant(TENANT_A)
+    with (
+        signed_site(db_target, monkeypatch, REGISTERED, ehr) as app,
+        encrypted_store(db_target) as store,
+    ):
+        opened(app, ehr)
+        assert app.post(PATH, json=DECIDE_BODY, headers=KEY).status_code == 200
+        cookie = app.cookies[SMART_COOKIE]
+        session = store.smart_read(cookie, "session")
+        assert session
+        data, until = session
+        ehr.requests.clear()
+        lookup = IdempotencyKeys.look_up
+        registration = smart.registration
+
+        def changed(*args: Any, **kwargs: Any) -> Any:
+            row = lookup(*args, **kwargs)
+            if change == "level":
+
+                def view_only(*args: Any) -> smart.Registration:
+                    found = registration(*args)
+                    assert found is not None
+                    return replace(found, level="view")
+
+                monkeypatch.setattr(smart, "registration", view_only)
+            else:
+                changed = (
+                    {"patient": "another"} if change == "patient" else {"launch_id": "another"}
+                )
+                assert store.smart_replace(cookie, "session", {**data, **changed}, until)
+            return row
+
+        monkeypatch.setattr(IdempotencyKeys, "look_up", changed)
+        monkeypatch.setattr(AuditStore, "replay_decision", forbidden)
+        refused(app.post(PATH, json=DECIDE_BODY, headers=KEY), 403 if change == "level" else 409)
+        assert not ehr.requests
+
+
+def test_logout_during_ehr_access_prevents_a_decision_and_retains_the_reservation(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app, AuditStore(db_target) as store:
+        opened(app, ehr)
+        cookie = app.cookies[SMART_COOKIE]
+        first = ehr.fhir
+
+        def ended(request: httpx.Request) -> httpx.Response:
+            claim = idempotency.claimed("decision")
+            assert claim is not None
+            [row] = rows(store)
+            assert row["state"] == "reserved" and row["ids"] == claim.ids[0]
+            assert row["fingerprint"] == claim.fingerprint and PATH in row["route"]
+            if len(ehr.requests) == 1:
+                store.smart_delete(cookie, "session")
+            return first(request)
+
+        monkeypatch.setattr(ehr, "fhir", ended)
+        monkeypatch.setattr(RulesProvider, "answer", forbidden)
+        refused(app.post(PATH, json=DECIDE_BODY, headers=KEY), 401)
+        assert decided(store) == 0
+        [released] = rows(store)
+        assert released["state"] == "released"
+        opened(app, ehr)
+        refused(app.post(PATH, json=DECIDE_BODY, headers=KEY), 422)
+        assert not ehr.requests
+
+
+def test_a_session_lost_while_taking_over_forbids_the_first_ehr_read(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app, AuditStore(db_target) as store:
+        opened(app, ehr)
+        interrupted(app, DECIDE_BODY)
+        ehr.requests.clear()
+        take = IdempotencyKeys.take_over
+
+        def after(*args: Any, **kwargs: Any) -> Any:
+            owner = take(*args, **kwargs)
+            assert owner is not None
+            store.smart_delete(app.cookies[SMART_COOKIE], "session")
+            return owner
+
+        monkeypatch.setattr(IdempotencyKeys, "take_over", after)
+        refused(app.post(PATH, json=DECIDE_BODY, headers=KEY), 401)
+        assert not ehr.requests and decided(store) == 0
+        assert rows(store)[0]["state"] == "released"
+
+
+def test_the_focus_and_prefetch_share_one_remote_deadline(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
+) -> None:
+    monkeypatch.setenv("MENDARI_DECISION_DEADLINE_S", "10")
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app:
+        opened(app, ehr)
+        now = 100.0
+        clock_override(monotonic=lambda: now)
+        reads: list[float] = []
+        original = ehr.fhir
+
+        def slow(request: httpx.Request) -> httpx.Response:
+            nonlocal now
+            reads.append(request.extensions[READ_WITHIN])
+            now += 6
+            return original(request)
+
+        monkeypatch.setattr(ehr, "fhir", slow)
+        first = app.post(PATH, json=DECIDE_BODY, headers=KEY)
+        assert first.status_code == 200, first.text
+        assert reads == [10, 4]
+        assert first.json()["decision"]["outcome"] == "ABSTAIN"
+        replay = app.post(PATH, json=DECIDE_BODY, headers=KEY)
+        assert replay.headers[REPLAYED] == "true" and reads == [10, 4]
+        assert replay.json()["task"] == first.json()["task"]
+
+
+@pytest.mark.parametrize("mismatch", ["patient", "resourceType", "id"])
+def test_a_different_resource_cannot_be_decided_under_the_requested_focus(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, mismatch: str
+) -> None:
+    ehr = FakeEhr()
+    focus = communication(TEXT, "synthetic-focus", PATIENT)
+    if mismatch == "patient":
+        focus["subject"]["reference"] = "Patient/another"
+    else:
+        focus[mismatch] = "ServiceRequest" if mismatch == "resourceType" else "another"
+    with smart_app(db_target, ehr, monkeypatch) as app, AuditStore(db_target) as store:
+        opened(app, ehr)
+        monkeypatch.setattr(ehr, "fhir", lambda request: httpx.Response(200, json=focus))
+        refused(app.post(PATH, json=MESSAGE, headers=KEY), 403 if mismatch == "patient" else 422)
+        assert decided(store) == 0 and len(ehr.requests) == 1
+
+
+def test_a_broken_reference_and_a_late_body_fail_with_plain_json(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_MAX_BODY_BYTES", "65536")
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app, AuditStore(db_target) as store:
+        opened(app, ehr)
+        a = app.post(PATH, headers=KEY, json=DECIDE_BODY)
+        assert a.status_code == 200
+        ehr.requests.clear()
+        set_row(store, "result_kind = 'fhir/1/0/0'")
+        refused(app.post(PATH, headers=KEY, json=DECIDE_BODY), 410)
+        headers = {**KEY, "content-type": "application/json"}
+        huge = iter([json.dumps({**DECIDE_BODY, "ignored": "x" * 70000}).encode()])
+        refused(app.post(PATH, headers=headers, content=huge), 413)
+        assert not ehr.requests and decided(store) == 1
