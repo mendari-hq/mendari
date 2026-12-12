@@ -2185,7 +2185,7 @@ def rolled_forward(folder: Path, **state: Any) -> Site:
         f"from={OLD}\nto={NEW}\nbackup={KEPT}\nformat=2\n"
         f"from_id={OLD.split('@')[1]}\nto_id={NEW.split('@')[1]}\n"
         f"database=123-42\nbefore=2.0\nafter=3.0\nsha256={hashlib.sha256(contents).hexdigest()}\n"
-        "engine_log=-.-\nregistry_log=-\n"
+        "engine_log=-.-\nregistry_log=-\nprior=-\n"
     )
     return site
 

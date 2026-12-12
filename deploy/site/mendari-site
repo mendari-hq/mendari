@@ -356,6 +356,9 @@ require_finished() {
 
 upgrade_note() {
     note=$here/backups/.upgrade
+    if pending; then
+        note=$here/backups/.upgrade-pending
+    fi
     [ -f "$note" ] && [ ! -L "$note" ] || return 1
     sed -n "s/^$1=//p" "$note"
 }
@@ -371,12 +374,12 @@ upgrade_record() {
 
 record_forward() {
     upgrade_record "$1" "$current" "$current_id" "$image" "$next_id" "$database" \
-        "$before_marks" "$after_marks" "$backup_made" "$engine_identity" "$registry_identity"
+        "$before_marks" "$after_marks" "$backup_made" "$engine_identity" "$registry_identity" "$seen"
 }
 
 record_back() {
     upgrade_record verify "$image" "$next_id" "$current" "$current_id" "$database" \
-        "$after_marks" "$before_marks" "$backup_made" "$engine_identity" "$registry_identity"
+        "$after_marks" "$before_marks" "$backup_made" "$engine_identity" "$registry_identity" "$seen"
 }
 
 # A backup now, by the jobs: in their container when it runs, else in one of their image (the
@@ -685,6 +688,7 @@ upgrade_to() {
             evidence=verify
             if [ -n "$resume" ]; then
                 evidence=resume
+                [ -z "$check_only" ] || evidence=check
             elif [ "$verdict" != same ]; then
                 die "the installed image and the stores disagree. A partly migrated database needs its original backups/.upgrade record and ./mendari-site upgrade --resume. Nothing was changed."
             fi
@@ -733,7 +737,7 @@ upgrade_to() {
 
     check_images
     upgrade_step "The settings this version adds, made where .env lacks them"
-    if [ -n "$resume" ]; then
+    if [ -n "$backup_made" ]; then
         # Reuse the exact log name drawn for this migration, also after a lost reply.
         say "Keeping the settings of the interrupted upgrade."
     else
@@ -746,7 +750,7 @@ upgrade_to() {
     upgrade_step "The settings, read by the new version"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
         die "the new version does not start on these settings (the line above says why). $unchanged."
-    if [ -n "$existing" ] && [ -z "$resume" ]; then
+    if [ -n "$existing" ] && [ -z "$backup_made" ]; then
         # Only additions made by the installer above are legitimate differences.
         # In particular, opening an engine log never changes a registry identity.
         opens_with "$image"
@@ -816,8 +820,9 @@ upgrade_across() {
                 die "the backup failed, and $current did not start again (the lines above say why). Nothing was migrated: once that is put right, './mendari-site start' starts $current."
             die "the backup failed (the lines above say why), so nothing was migrated: $current serves again, and .env still names it."
         fi
-        if ! record_forward prepare || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ]; then
-            die "the backup or upgrade intent could not be saved durably in backups/.upgrade. No migration was requested. Keep the services stopped and inspect the backup."
+        if ! record_forward prepare || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ] ||
+            ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then
+            die "the backup or upgrade intent could not be saved durably in backups/.upgrade. No migration was requested. Keep the services stopped and inspect the backup. If pending, run ./mendari-site upgrade --resume."
         fi
         say "backup: $backup_made"
     fi

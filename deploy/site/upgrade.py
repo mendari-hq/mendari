@@ -252,6 +252,49 @@ def digest(path: Path, *, saving: bool) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def read_record(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused("invalid site record")
+        content = handle.read(8193)
+    if not 0 < len(content) <= 8192:
+        raise Refused("invalid site record size")
+    return content
+
+
+def publish(path: Path, content: bytes, *, replace: bool = False) -> None:
+    """An exclusive, durable publication unless replacing a verified prior note."""
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    staged = Path(temp)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if replace:
+            os.replace(staged, path)
+        else:
+            os.link(staged, path)
+        sync(path.parent)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def prior_note(*, save: bool) -> str:
+    try:
+        previous = read_record(NOTE)
+    except FileNotFoundError:
+        return "-"
+    key = hashlib.sha256(previous).hexdigest()
+    archive = BACKUPS / (".upgrade-prior-" + key)
+    if save and not archive.exists():
+        publish(archive, previous)
+    if read_record(archive) != previous:
+        raise Refused("the prior upgrade note differs from its saved copy")
+    return key
+
+
 def record(
     action: str,
     source: str,
@@ -264,6 +307,7 @@ def record(
     backup: str,
     engine_log: str,
     registry_log: str,
+    seen: str,
 ) -> None:
     if not re.fullmatch(r"mendari-[0-9]{8}T[0-9]{6}Z\.dump", backup):
         raise Refused("invalid upgrade backup name")
@@ -274,36 +318,42 @@ def record(
     if commitments(file_settings()) != (engine_log, registry_log):
         raise Refused("the log identities differ from the settings used by Compose")
     checksum = digest(BACKUPS / backup, saving=action == "prepare")
+    if action == "prepare":
+        prior = prior_note(save=True)
+    else:
+        contents = read_record(NOTE if action == "verify" else PENDING)
+        tail = re.search(rb"\nprior=(-|[a-f0-9]{64})\n\Z", contents)
+        if not tail:
+            raise Refused("missing or invalid upgrade record")
+        prior = tail[1].decode("ascii")
     # Keep the three original fields for operators and the jobs' retention rule.
     expected = (
         f"from={source}\nto={target}\nbackup={backup}\nformat=2\n"
         f"from_id={source_id}\nto_id={target_id}\ndatabase={database}\n"
         f"before={before}\nafter={after}\nsha256={checksum}\n"
-        f"engine_log={engine_log}\nregistry_log={registry_log}\n"
+        f"engine_log={engine_log}\nregistry_log={registry_log}\nprior={prior}\n"
     ).encode("ascii")
     if action == "prepare":
-        # Flush the dump and the settings the migration will use, then publish
-        # the note atomically. A pending link also prevents another prepare.
+        # The pending record alone describes this operation. It and any
+        # predecessor reach disk before the human-readable note changes.
         sync(SITE / ".env")
         sync(SITE)
-        fd, temp = tempfile.mkstemp(dir=BACKUPS, prefix=".upgrade.")
-        staged = Path(temp)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(expected)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.link(staged, PENDING)
-            os.replace(staged, NOTE)
-            sync(BACKUPS)
-        finally:
-            staged.unlink(missing_ok=True)
+        publish(PENDING, expected)
+        if prior_note(save=False) != prior:
+            raise Refused("the previous upgrade note changed during preparation")
+        publish(NOTE, expected, replace=True)
         return
-    for path in (NOTE, PENDING) if action in {"resume", "finish"} else (NOTE,):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size != len(expected):
-            raise Refused("missing or invalid upgrade record")
-        if path.read_bytes() != expected:
-            raise Refused("the images, database, marks or backup differ from the upgrade record")
+    if contents != expected:
+        raise Refused("the images, database, log identities, marks or backup differ")
+    if action == "verify":
+        return
+    if not NOTE.exists() or read_record(NOTE) != expected:
+        # Publication always precedes migration. Once a store advances, a
+        # missing note cannot be explained by this interruption.
+        if action not in {"resume", "check"} or seen != before or prior_note(save=False) != prior:
+            raise Refused("the upgrade note is missing or differs from the pending operation")
+        if action == "resume":
+            publish(NOTE, expected, replace=True)
     if action == "resume":
         # A prior attempt might have been interrupted at the directory sync.
         sync(BACKUPS)
@@ -319,7 +369,7 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "probe":
             probe(*sys.argv[2:])
-        elif sys.argv[1] in {"prepare", "resume", "verify", "finish"}:
+        elif sys.argv[1] in {"prepare", "check", "resume", "verify", "finish"}:
             record(*sys.argv[1:])
             print("site-record/1", sys.argv[1])
         else:
