@@ -25,7 +25,7 @@ BASE = ROOT / "tests" / "contracts"
 RELEASE = BASE / "releases" / "0.5.0"
 # This first index postdates the tag. Bind it separately from the producer.
 INDEX_SHA256 = "2c472e65c8acb61b3acdd069cf978ba0f70c6b10518828e96869bbf5f17a34c4"
-TRANSITION_SHA256 = "908a75598740025873817ab813d8b6f8d230e8c8c302b412b57f5a782288df76"
+TRANSITION_SHA256 = "d6ecb99d4e70563135d45a884120e62659dfad108a00be1dc259e5385356bd6f"
 SURFACES = {"agent", "decisions", "events", "http"}
 LIMIT = 1 << 20
 Document = dict[str, Any]

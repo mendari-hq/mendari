@@ -245,7 +245,7 @@
         ]
       },
       {
-        "after": "250092932a61942025c748d3b333a76f4e0f64e0a9c8d178f8f89c25880f2bae",
+        "after": "bf5f356c3b36c51ca197b11d4627f4033e6e40f117348260d284b80164b812ba",
         "before": "4277bd85bdc17d3faf86a2e034bb19f4b5f35df4e7f4e95dd389c336f10f067d",
         "path": [
           "events",
@@ -617,5 +617,82 @@
       }
     ],
     "reason": "The mounted and direct withdrawal descriptions now name the private recall and the public withdrawal. The request and response declarations are unchanged."
+  },
+  {
+    "fields": [
+      {
+        "after": [
+          "body_sha256",
+          "by",
+          "key_id",
+          "org",
+          "report_id",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "site",
+          "site_agent",
+          "ticket",
+          "version"
+        ],
+        "before": [
+          "agent",
+          "body_sha256",
+          "by",
+          "key_id",
+          "org",
+          "report_id",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "site",
+          "ticket",
+          "version"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "kinds",
+          "report.shared"
+        ]
+      },
+      {
+        "after": [
+          "digest",
+          "key_id",
+          "org",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "site",
+          "site_agent",
+          "ticket",
+          "version"
+        ],
+        "before": [
+          "agent",
+          "digest",
+          "key_id",
+          "org",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "site",
+          "ticket",
+          "version"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "kinds",
+          "site.ticket_issued"
+        ]
+      }
+    ],
+    "reason": "Registry /4 keeps reporting-site evidence in its own stream. A site_agent reference does not route the site's organization or ticket to a publisher. Earlier events remain byte-identical behind the bridge."
   }
 ]

@@ -7,8 +7,8 @@ All examples use synthetic data in disposable SQLite files.
 
 ## Run from the repository root
 
-Use a checkout with the annotated `v0.5.0` tag, uv and Python 3.12. These are
-the proposed CI commands. The existing workflows are unchanged.
+Use a checkout with the annotated `v0.5.0` tag, uv and Python 3.12. The
+`older-releases` job runs this comparison. To reproduce it locally, use these commands.
 
 ```sh
 uv sync --frozen
