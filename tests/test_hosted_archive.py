@@ -418,3 +418,43 @@ def test_signing_and_rotation_refuse_a_lost_note_even_under_a_later_head(
     signer = Integrator(store, NEXT, os.urandom(32), anchor=archive.anchor)
     turn = signer.turn(introduce=True)
     assert turn.alert == "log.untrusted" and not turn.signed and not turn.introduced
+
+
+@pytest.mark.parametrize(
+    "fault", ["tile/", "org/", "private/bind/", "private/id/", "version", "data"]
+)
+def test_a_page_receipt_cannot_replace_the_objects_it_names(
+    store: AuditStore, db_target: str, fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a durable page acknowledgement, lose one item, then start a new worker."""
+
+    class Crash(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            value = super().create(path, data)
+            if path.startswith("private/progress/") and path.endswith("02"):
+                raise Cut
+            return value
+
+    monkeypatch.setattr(archive_stage, "PAGE", 256)
+    chained(store, 511, orgs=("first", "second"))
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Crash()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    with pytest.raises(Cut):
+        writer.publish(store)
+    names = bucket.objects
+    assert len([p for p in names if p.startswith("private/progress/")]) == 2
+    # The damaged object belongs to the first page, not the last.
+    if fault in ("version", "data"):
+        key = fmt.tile_path(0, 0, 256)
+        item = names[key][0]
+        names[key][0] = (
+            replace(item, version="another") if fault == "version" else replace(item, data=b"bad")
+        )
+    else:
+        del names[next(p for p in names if p.startswith(fault))]
+    with pytest.raises(hosted.ArchiveRefused):
+        _archive(bucket, root).publish(store)
+    assert not bucket.list_heads() and "checkpoint" not in names
