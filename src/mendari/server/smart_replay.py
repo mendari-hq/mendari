@@ -34,10 +34,8 @@ def session_of(request: Request, auth: Auth, *, fresh: bool = False) -> dict[str
     launch = auth.launch(request, fresh=fresh)
     if launch is None:
         raise SmartError("no SMART session: launch the app from the EHR again", 401)
-    pins = request.headers.getlist(PIN_HEADER)
-    if len(pins) > 1:
-        raise SmartError("send only one X-Mendari-Launch header")
-    if pins and pins[0] != launch.session.get("launch_id"):
+    pin = request.headers.get(PIN_HEADER)
+    if pin is not None and pin != launch.session.get("launch_id"):
         raise SmartError(_REPLACED, 409)
     if fresh:
         if launch.principal is not None and not launch.principal.may("launch_decide"):
@@ -63,6 +61,8 @@ class SmartWork:
 
     @classmethod
     def admit(cls, request: Request, auth: Auth, secret: bytes) -> SmartWork:
+        if len(request.headers.getlist(PIN_HEADER)) > 1:
+            raise SmartError("send only one X-Mendari-Launch header")
         session = session_of(request, auth)
         context = idempotency._keyed(
             secret,

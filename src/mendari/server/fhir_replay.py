@@ -38,7 +38,7 @@ from mendari.core.log.receipts import Receipts
 from mendari.core.site_codes import SiteCodeMaps
 from mendari.core.spec import Outcome, Priority
 from mendari.core.text import well_formed
-from mendari.errors import AgentNotFoundError, AgentValidationError, FhirError
+from mendari.errors import AgentNotFoundError, AgentValidationError, FhirError, SmartError
 from mendari.providers import ENDPOINT_ENVS, Answer, ProviderInfo
 from mendari.providers.deadline import due
 from mendari.server.errors import error_response, operation_outcome
@@ -140,9 +140,14 @@ class FhirRequest:
     body: dict[str, Any] = field(repr=False)
     smart: Request | None = field(repr=False)
 
-    def check_launch(self) -> None:
+    def launch_refusal(self) -> Response | None:
+        """A lost launch outside the route still gets a normal SMART refusal."""
         if self.smart is not None:
-            session_of(self.smart, smart_work(self.smart).auth, fresh=True)
+            try:
+                session_of(self.smart, smart_work(self.smart).auth, fresh=True)
+            except SmartError as error:
+                return error_response(SMART_DECIDE, error.status, error)
+        return None
 
     def fingerprint(
         self,
@@ -237,8 +242,8 @@ class FhirRequest:
         kind = f"fhir/1/{standards}/{schema}"
         extra: tuple[str, ...] = ()
         if self.smart is not None:
-            self.check_launch()  # the EHR reads may have outlived the launch
             launch = smart_work(self.smart)
+            session_of(self.smart, launch.auth, fresh=True)  # the EHR reads can outlive the launch
             kind = f"smart/1/{standards}/{schema}/{launch.target}"
             extra = (launch.declaration,)
         work = idempotency._keyed(

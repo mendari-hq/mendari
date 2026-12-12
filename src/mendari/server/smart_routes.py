@@ -408,6 +408,10 @@ def add_smart_routes(
         # The decision on a thread of the pool; its receipt on the event loop (`LogAnswers`).
         result, task = await on_a_thread(decided_now)
         receipt = await log.receipt_member(request, result)
+        if idempotency.claimed("decision") is not None:
+            # The record and key have committed. Losing authority while a provider
+            # or a receipt was pending withholds the answer, never the commit.
+            await on_a_thread(lambda: session_of(request, auth, fresh=True))
         return {
             "decision": result.to_dict(),
             "task": task,

@@ -71,7 +71,6 @@ from mendari.core.log.receipts import Receipts
 from mendari.errors import (
     MendariError,
     PartlyDone,
-    SmartError,
     StoreBusy,
     Unavailable,
     WorkflowRunRefused,
@@ -809,11 +808,8 @@ class _Keyed:
                 if ours:
                     self._said("new")
                     return self._claim(row)
-            if self.fhir is not None and self.fhir.smart is not None:
-                try:
-                    self.fhir.check_launch()
-                except SmartError as error:
-                    return _answer(self.path, error.status, error)
+            if self.fhir is not None and (refusal := self.fhir.launch_refusal()) is not None:
+                return refusal
             if row.fingerprint != self.fingerprint or (
                 self.fhir is not None and row.route != self.name
             ):
@@ -829,6 +825,9 @@ class _Keyed:
             if row.state == "committed":
                 if self.fhir is not None:
                     response = self.fhir.replay(row)
+                    # A receipt or a retired agent may have taken another store read.
+                    if (refusal := self.fhir.launch_refusal()) is not None:
+                        return refusal
                     self._said("erased" if response.status_code == 410 else "replayed")
                     return response
                 if self.route.registry:
@@ -983,13 +982,13 @@ def look_up_first(
         return None
     found = _route_of(request.app.router.routes, request.scope)
     route = None if found is None else ROUTES.get((request.method, found[0]))
-    if route is None or route.policy not in ("keyed", "in_write"):
+    if found is None or route is None or route.policy not in ("keyed", "in_write"):
         return None
     try:
         key = idempotency.parse_key(key_headers[0])
     except KeyRefused:
         return None
-    if request.url.path == SMART_DECIDE:
+    if found[0] == SMART_DECIDE:
         # Even in open mode an expired launch or a wrong pin must reach no key.
         request.state.smart_work = SmartWork.admit(request, auth, secret)
     scope = _identity(request, route)
@@ -999,7 +998,7 @@ def look_up_first(
     try:
         row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
-        if route.registry or request.url.path == SMART_DECIDE:
+        if route.registry or found[0] == SMART_DECIDE:
             raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row
