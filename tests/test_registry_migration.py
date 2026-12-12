@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +14,7 @@ import pytest
 
 from mendari import AuditStore
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
+from mendari.core.migration import migrate_database
 from mendari.errors import HubError, MendariError, NotMigrated
 from mendari.hub.registry import RegistryStore, _row_sha
 from tests.conftest import Registry
@@ -60,6 +62,37 @@ def rehash(target: str) -> None:
                 (previous, digest, seq),
             )
             previous = digest
+
+
+@pytest.mark.parametrize("fault", ["name", "seed", "missing"])
+def test_invalid_signing_settings_are_refused_before_an_origin_is_committed(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    with RegistryStore(db_target) as store:
+        as_released(store, db_target)
+    before = catalog(db_target), contents(db_target)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "example.org/engine-log")
+    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(bytes([1]) * 32).decode())
+    monkeypatch.setenv(
+        "MENDARI_REGISTRY_LOG_ORIGIN", "example.org/engine-log" if fault == "name" else ORIGIN
+    )
+    seed = bytes([1 if fault == "seed" else 2]) * 32
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(seed).decode())
+    if fault == "missing":
+        monkeypatch.delenv("MENDARI_REGISTRY_LOG_ORIGIN")
+    for check in (True, False):
+        with pytest.raises(MendariError, match=r"different|requires"):
+            migrate_database(db_target, check=check)
+        assert (catalog(db_target), contents(db_target)) == before
+    with pytest.raises(MendariError, match=r"different|requires"):
+        RegistryStore(db_target, migrate=True).close()
+    assert (catalog(db_target), contents(db_target)) == before
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(bytes([2]) * 32).decode())
+    assert any(state.due for state in migrate_database(db_target, check=True))
+    migrate_database(db_target)
+    with RegistryStore(db_target) as current:
+        assert current.verify()["ok"]
 
 
 def test_new_registry_has_a_separate_empty_bridge_and_fixed_origin(

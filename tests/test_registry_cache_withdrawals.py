@@ -89,6 +89,87 @@ def test_scoped_fetch_never_names_or_writes_a_machine_cache_entry(
     assert not cache.exists()
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_restored_machine_pin_cannot_clear_a_later_verified_withdrawal(
+    alternate: Recording, legacy: bool, lost: bool
+) -> None:
+    path = hub._pins_path()
+    with alternate.client() as client:
+        if legacy:
+            alternate.override = {KEYS: 404, HEAD: 404}
+        agent = pull(SUBJECT, client)
+        loaded = approved(agent)
+        assert loaded.vouched()
+        assert ("log_root" not in agent.pulled) == legacy
+        before = path.read_bytes()
+        alternate.override.clear()
+        alternate.withdraw()
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+        held(loaded)
+        latest = path.read_bytes()
+        if lost:
+            path.unlink()
+        else:
+            path.write_bytes(before)
+        assert not loaded.vouched()
+        assert not approved(load_agent(cached(), origin="hub")).vouched()
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert not alternate.calls
+        path.write_bytes(latest)
+        held(loaded)
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+
+
+@pytest.mark.usefixtures("manual_turns", "release_agents")
+def test_a_case_distinct_registry_version_never_replaces_withdraws_or_deletes_its_peer(
+    registry: Registry, tmp_path: Path
+) -> None:
+    def version(text: str) -> Agent:
+        return load_agent(
+            outside_agent(
+                tmp_path / ("upper" if text.endswith("RC") else "lower"),
+                agent_id=TRIAGE.id,
+                manifest=lambda m: m.update(version=text),
+            )
+        )
+
+    upper, lower = version("1.0.0-RC"), version("1.0.0-rc")
+    for agent in (upper, lower):
+        assert registry.publish(agent).status_code == 201
+    signer = RegistryLog(registry.operator).integrator()
+    assert signer.turn().signed
+    with _client(registry) as client:
+        cached_upper = pull(upper.ref, client)
+        path = cached_upper.root
+        original = pulled_record(path)
+        if path.with_name(lower.version).exists():
+            with pytest.raises(HubError, match="version"):
+                pull(lower.ref, client)
+        else:
+            assert pull(lower.ref, client).version == lower.version
+        assert pulled_record(path) == original
+        namespace, name = upper.id.split("/")
+        registry.operator.recall_as_registry(
+            namespace, name, lower.version, reason="synthetic recall", severity="high", by="op"
+        )
+        assert signer.turn().signed
+        with pytest.raises(HubError):
+            pull(lower.ref, client)
+        assert pulled_record(path) == original and approved(cached_upper).vouched()
+        registry.operator.delete(namespace, name, lower.version, reason="removed", by="op")
+        assert signer.turn().signed
+        with pytest.raises(HubError):
+            pull(lower.ref, client)
+        assert pulled_record(path) == original
+        assert load_agent(path, origin="hub").ref == upper.ref
+        assert fetch(upper.ref, client).verified.manifest["digest"] == upper.digest
+
+
 def check_in_another_process(digest: str) -> None:
     """A fresh interpreter with just the cache and pins, no registry or in-memory holds."""
     child = """
