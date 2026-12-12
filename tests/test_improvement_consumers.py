@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -14,6 +14,7 @@ from mendari.core.agent_store import AgentStore, CheckedDataset
 from mendari.core.decision import DecisionResult
 from mendari.errors import StoreBusy
 from mendari.evals.store_jobs import JobStore
+from mendari.providers.base import Metered
 from tests.test_store_improvement import (
     BODIES,
     ORG_A,
@@ -162,3 +163,59 @@ def test_a_job_waiting_only_for_its_report_rechecks_sources(
     with sample.world.db._db.snapshot() as db:
         assert not db.all("SELECT id FROM eval_reports")
     assert sample.world.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("step", ["_keep", "_finish"])
+@pytest.mark.parametrize("change", ["erase", "replace"])
+def test_job_publication_is_bound_to_the_prepared_cases(
+    sample: Sample, step: str, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Move the source or job after validation, just before the write's opening."""
+    job = sample.create().json()["id"]
+    save = getattr(JobStore, step)
+    backend = sample.world.db._db
+    session = type(backend).session
+    changed = False
+    decide = Decision.decide
+    calls = []
+
+    def metered(self: Decision, *args: Any, **kw: Any) -> DecisionResult:
+        result = decide(self, *args, **kw)
+        calls.append(result.id)
+        return replace(result, usage={"llm": Metered(calls=1, priced=1, input_tokens=11)})
+
+    def intervening(self: Any, *args: Any, **kw: Any) -> Any:
+        nonlocal changed
+        if not changed and kw.get("exclusive"):
+            changed = True
+            if change == "erase":
+                sample.erase()
+            else:
+                with session(backend, exclusive=False) as db:
+                    db.all("UPDATE store_jobs SET dataset_sha256 = ? WHERE id = ?", ("c" * 64, job))
+        return session(self, *args, **kw)
+
+    def interrupted(*args: Any, **kw: Any) -> Any:
+        with monkeypatch.context() as patch:
+            patch.setattr(type(backend), "session", intervening)
+            return save(*args, **kw)
+
+    monkeypatch.setattr(Decision, "decide", metered)
+    monkeypatch.setattr(JobStore, step, interrupted)
+    reply = sample.run(job)
+    assert changed
+    if reply.status_code == 503:
+        reply = sample.run(job)
+    assert reply.json()["state"] == "failed", reply.text
+    assert reply.json()["done"] == (0 if step == "_keep" else len(sample.cases))
+    assert len(calls) == len(sample.cases)
+    assert not any(body in reply.text for body in BODIES)
+    with backend.snapshot() as db:
+        assert not db.all("SELECT id FROM eval_reports")
+        rows = db.all(
+            "SELECT calls, input_tokens FROM usage_ledger WHERE org = ? AND purpose = 'evaluation'",
+            (ORG_A,),
+        )
+    assert [(r["calls"], r["input_tokens"]) for r in rows] == [(len(calls), 11 * len(calls))]
+    if change == "erase":
+        assert sample.world.db.verify(notes=True)["ok"]
