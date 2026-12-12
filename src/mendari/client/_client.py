@@ -42,6 +42,7 @@ from mendari.retrying import (
     CDS_ASSERTION,
     DEADLINE_S,
     HEADER,
+    JOB_STEP,
     KEYED_DEADLINE_S,
     MAX_ANSWER_BYTES,
     READ_KEYED_BYTES,
@@ -57,6 +58,7 @@ _STORE_CALLS = {
     "build_improvement": ("POST", "/api/store/agents/{namespace}/{name}/improvement"),
     "create_job": ("POST", "/api/store/jobs"),
     "test_version": ("POST", "/api/store/versions/{digest}/tests"),
+    "advance_job": ("POST", "/api/store/jobs/{job_id}/advance"),
     "decide_proposed_test": (
         "POST",
         "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}",
@@ -419,6 +421,8 @@ class Client(RegistryClient):
         cds_assertion: Callable[[], str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
         evaluation: bool = False,
+        job_step: bool = False,
+        job_pause: str | None = None,
     ) -> Answer:
         if self._joining_only and OPERATIONS.get((method, path)) not in (
             "request_access",
@@ -448,8 +452,12 @@ class Client(RegistryClient):
             )
             else {}
         )
-        if evaluation:
+        if evaluation or job_step:
             extensions[KEYED_DEADLINE_S] = self._evaluation_deadline_s
+        if job_step:
+            extensions[JOB_STEP] = True
+            if job_pause is not None:
+                headers["X-Mendari-Job-Pause"] = job_pause
         if cds_assertion is not None:
             extensions[CDS_ASSERTION] = cds_assertion
         with self._http.stream(
@@ -821,6 +829,8 @@ class Client(RegistryClient):
         operation: str,
         key: str | None,
         body: dict[str, Any] | bytes | None = None,
+        *,
+        job_pause: str | None = None,
         **params: str,
     ) -> Answer:
         if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
@@ -845,6 +855,8 @@ class Client(RegistryClient):
                 path,
                 json=None if isinstance(body, bytes) else body,
                 content=body if isinstance(body, bytes) else None,
+                job_step=operation == "advance_job",
+                job_pause=job_pause,
                 key=key,
                 keyed=True,
                 retry_body=True,
@@ -949,6 +961,34 @@ class Client(RegistryClient):
         a refusal that reports `paid_again`.
         """
         return self._store_write("test_version", key, digest=digest)
+
+    def advance_job(
+        self,
+        job_id: str,
+        *,
+        pay_again: bool = False,
+        pause: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Ask for one job step. Retry it with the original key and consent.
+
+        A new call with a fresh key advances again. A settled refusal raises CallFailed.
+        Only a person confirming a particular paid pause should set pay_again.
+        Supply the refusal's pause identifier to reject stale consent.
+        """
+        if type(pay_again) is not bool:
+            raise ValueError("pay_again must be a boolean")
+        if pause is not None and (
+            not pay_again or not isinstance(pause, str) or not re.fullmatch("[0-9a-f]{64}", pause)
+        ):
+            raise ValueError("a pause identifier must accompany explicit consent")
+        return self._store_write(
+            "advance_job",
+            key,
+            {"pay_again": True} if pay_again else {},
+            job_id=job_id,
+            job_pause=pause,
+        )
 
     def decide_proposed_test(
         self, digest: str, dataset_id: str, case_id: str, *, accept: bool, key: str | None = None

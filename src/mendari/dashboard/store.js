@@ -369,14 +369,15 @@ async function showResults(body) {
       const button = event.target.closest("button[data-advance]");
       const id = button?.dataset.advance;
       if (!id) return;
-      const payAgain = confirmPayAgain.delete(id);
+      const payAgain = confirmPayAgain.get(id);
+      confirmPayAgain.delete(id);
       running.add(id); // shown running on every paint until its loop ends (`runButton`)
       whileBusy(button, "Running…", () => runJob(id, payAgain))
         .finally(() => running.delete(id))
         .then(() => resultsAgain())
         .catch((error) => {
           toastError(error.message);
-          if (error.body?.paid_again === true) confirmPayAgain.add(id);
+          if (error.body?.paid_again === true) confirmPayAgain.set(id, error.body.pause ?? true);
         });
     });
   }
@@ -400,7 +401,7 @@ const WAITING_WORDS = {
   time: (seconds) => `The job's slice had not the time for a case: asking again in ${seconds} s, while this view is open`,
 };
 const running = new Set();
-const confirmPayAgain = new Set();
+const confirmPayAgain = new Map();
 const resultsShown = () => {
   const { view, params } = route();
   return view === "store" && (params[0] ?? defaultTab()) === "results";
