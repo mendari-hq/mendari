@@ -39,6 +39,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.log import export as log_export
 from mendari.core.log import integrator as integrator_module
 from mendari.core.log.integrator import Integrator
+from mendari.core.log.tiles import LEAVES, NO_TREE, Tiles, entry_hash
 from mendari.server.app import create_app
 from tests.conftest import ROOT, postgres_target
 from tests.support.log_tables import direct, heads, notes, put_back, taken, trusted
@@ -96,6 +97,62 @@ def lines_of(folder: Path) -> list[str]:
 
 
 # -- the folder, checked on another copy with no database ----------------------------------------
+
+
+def test_every_full_tile_is_checked_up_to_the_signed_level() -> None:
+    """At 256 squared, even the first upper tile can have a forged lower tree beneath it."""
+    count = 256 * 256
+    hashes = [log_format.leaf_hash(index.to_bytes(8)) for index in range(count)]
+    tree = NO_TREE.grown(count, NO_TREE.appended(hashes))
+    first = list(hashes[:256])
+    first[5] = log_format.leaf_hash(b"changed")
+    changed = {
+        (0, 0): b"".join(first),
+        (1, 0): log_format.tree_levels(first)[-1][0] + tree.tile(1, 0)[32:],
+    }
+    forged = Tiles(
+        count, lambda level, number: changed.get((level, number)) or tree.tile(level, number)
+    )
+    assert tree.root() == forged.root()
+    assert forged.linked_tile(0, 0) == changed[0, 0]  # the adjacent level agrees
+    with pytest.raises(log_export.ExportRefused) as refused:
+        log_export._tiles(forged, 0)
+    assert refused.value.code == "tiles"
+    assert log_export._tiles(tree, 0)[log_format.tile_path(2, 0, 1)] == tree.root()
+
+
+@pytest.mark.parametrize(("initial", "total"), [(0, 256), (0, 257), (256, 512), (255, 257)])
+def test_an_entry_and_its_matching_hash_cannot_change_below_a_signed_parent(
+    store: AuditStore, target: str, tmp_path: Path, initial: int, total: int
+) -> None:
+    """A full tile can agree with every one of its entries and still contradict its parent."""
+    folder = tmp_path / "archive"
+    if initial:
+        chained(store, initial - 1)
+        integrated(store)
+        log_export.export(store, folder)
+    before = files_of(folder)
+    chained(store, total - max(1, initial))
+    integrated(store)
+    assert heads(target)[-1].size == total
+    index = max(initial, 5)
+    number, within = divmod(index, 256)
+    origin = direct_origin(target)
+    with store._db.session(exclusive=False) as db:
+        leaf = db.one(LEAVES + "WHERE l.leaf = ?", (index,))
+        tile = db.one("SELECT hashes FROM log_tiles WHERE level = 0 AND idx = ?", (number,))
+        assert leaf and tile
+        nonce = bytes([leaf["nonce"][0] ^ 1]) + leaf["nonce"][1:]
+        hashes = bytearray(tile["hashes"])
+        hashes[within * 32 : within * 32 + 32] = entry_hash(origin, {**leaf, "nonce": nonce})
+        db.all("UPDATE log_leaves SET nonce = ? WHERE leaf = ?", (nonce, index))
+        db.all(
+            "UPDATE log_tiles SET hashes = ? WHERE level = 0 AND idx = ?", (bytes(hashes), number)
+        )
+    with pytest.raises(log_export.ExportRefused) as refused:
+        log_export.export(store, folder)
+    assert refused.value.code == "tiles"
+    assert files_of(folder) == before
 
 
 def test_an_export_of_10000_events_verifies_on_a_copy_with_both_verifiers(

@@ -309,9 +309,13 @@ class Snapshot:
         count = self.head.size >> (fmt.TILE_HEIGHT * level)
         if width != min(fmt.TILE_WIDTH, count - first):
             raise HubError(_NO_ENTRY, 404)
-        tile = self.tree.tile(level, number)
-        if len(tile) != width * fmt.HASH_BYTES:
-            raise fmt.LogRefused(fmt.TILES)
+        tile = self.tree.linked_tile(level, number)
+        # This request serves just one tile, so check its ancestors here too.
+        while width == fmt.TILE_WIDTH:
+            number //= fmt.TILE_WIDTH
+            level += 1
+            parent = self.tree.linked_tile(level, number)
+            width = len(parent) // fmt.HASH_BYTES
         return tile
 
 

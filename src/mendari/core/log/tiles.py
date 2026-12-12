@@ -262,6 +262,23 @@ class Tiles:
         width = min(TILE_WIDTH, (self.size >> TILE_HEIGHT * level) - TILE_WIDTH * number)
         return self._source(level, number)[: width * HASH_BYTES] if width > 0 else b""
 
+    def linked_tile(self, level: int, number: int) -> bytes:
+        """A complete tile must hash to its parent, even when every entry matches it.
+
+        A root computed from the stored upper levels does not read the complete tiles
+        beneath them. Check each changed level when exporting. The signed root already
+        covers the partial tile at each right edge.
+        """
+        data = self.tile(level, number)
+        width = min(TILE_WIDTH, (self.size >> TILE_HEIGHT * level) - TILE_WIDTH * number)
+        if width <= 0 or len(data) != width * HASH_BYTES:
+            raise LogRefused(log_format.TILES, number * TILE_WIDTH << TILE_HEIGHT * level)
+        if width == TILE_WIDTH:
+            digest = log_format.tree_levels(_split(data))[-1][0]
+            if self.node((level + 1) * TILE_HEIGHT, number) != digest:
+                raise LogRefused(log_format.TILES, number * TILE_WIDTH << TILE_HEIGHT * level)
+        return data
+
     def node(self, height: int, number: int) -> bytes:
         """The root of the whole subtree of `2 ** height` leaves, the `number`th of its height."""
         level, up = divmod(height, TILE_HEIGHT)
