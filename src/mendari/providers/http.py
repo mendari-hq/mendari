@@ -812,6 +812,8 @@ def _post_once(
     own = _Attempt(timeout_s)
     observation = availability.observing()
     limit = deadline.bound() if observation is not None else None
+    entered = False
+    failure_at: tuple[Exception, float] | None = None
     timed_out_at = None
     asked = clock.monotonic()
     attempt = _ATTEMPT.set(own)
@@ -825,6 +827,7 @@ def _post_once(
             headers=inject_trace_headers({**headers, "content-type": "application/json"}),
             timeout=timeout,
         ) as response:
+            entered = True
             if own.began is None:
                 # A client that does not connect through `Budgeted` (one handed to a provider,
                 # as the tests' are) shows no connection to begin the clock at: its attempt is
@@ -841,22 +844,37 @@ def _post_once(
             if not response.is_success:
                 raise ProviderError("provider_unavailable", f"HTTP {status}")
             chunks, size = [], 0
-            for chunk in response.iter_bytes():
-                deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
-                if (now := clock.monotonic()) > own.ends():  # and at its own timeout
-                    timed_out_at = now
-                    raise ProviderError("timeout", "the answer took longer than its timeout")
-                size += len(chunk)
-                if size > max_bytes:
-                    raise ProviderError("invalid_response", "response too large")
-                chunks.append(chunk)
+            try:
+                for chunk in response.iter_bytes():
+                    deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
+                    if (now := clock.monotonic()) > own.ends():  # and at its own timeout
+                        failure_at = (
+                            ProviderError("timeout", "the answer took longer than its timeout"),
+                            now,
+                        )
+                        raise failure_at[0]
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ProviderError("invalid_response", "response too large")
+                    chunks.append(chunk)
+            except httpx.TimeoutException as timeout_error:
+                # Timestamp the read itself. A response's final close may
+                # take time or fail and supersede the read failure.
+                if observation is not None and not response.is_closed:
+                    failure_at = timeout_error, clock.monotonic()
+                raise
         if failpoints.ENABLED:
             failpoints.hit("upstream.provider.after")
+    except ProviderError as error:
+        if failure_at is not None and error is failure_at[0]:
+            timed_out_at = failure_at[1]
+        raise
     except httpx.HTTPError as error:
-        ended = clock.monotonic() if observation is not None else None
+        if not entered and observation is not None:
+            failure_at = error, clock.monotonic()
         failure = _failed(error)
-        if failure.code == "timeout":
-            timed_out_at = ended
+        if failure.code == "timeout" and failure_at is not None and error is failure_at[0]:
+            timed_out_at = failure_at[1]
         raise failure from None
     except UnicodeEncodeError:
         # A header HTTP cannot carry (a key or token that is not ASCII): every one is checked
@@ -864,6 +882,7 @@ def _post_once(
         raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     finally:
         _ATTEMPT.reset(attempt)
+        failure_at = None
         if observation is not None:
             observation.finish(own.began, timeout_s, limit, timed_out_at)
     try:
