@@ -231,7 +231,9 @@ def test_unnamed_registry_preserves_its_original_name_through_restore(
     if changed == "none":
         assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     else:
-        assert resumed.returncode != 0 and not site.running()
+        # The database remains available for evidence checks. No writer
+        # or front end may start while the identity is uncertain.
+        assert resumed.returncode != 0 and site.running() == ["postgres"]
         assert not any("jobs swap" in line or "log reopen" in line for line in site.lines())
 
 

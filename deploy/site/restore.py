@@ -63,6 +63,7 @@ class Plan:
     audit: str
     registry: str
     old_origin: str
+    registry_origin: str
     sha256: str
     upgrade: str
 
@@ -87,6 +88,7 @@ class Plan:
         checked(self.audit, CUT)
         checked(self.registry, rf"(?:{CUT}|-)")
         checked(self.old_origin, IDENTITY)
+        checked(self.registry_origin, HASH if int(self.copy.split(".")[1]) >= 4 else "-")
         checked(self.mode, r"keep|fresh|none")
         checked(self.origin, "-" if self.mode == "none" else r"[A-Za-z0-9./:_\[\]-]{1,255}")
         require((self.mode == "keep") == (self.old_origin != "-"), "missing staged log evidence")
@@ -110,7 +112,7 @@ class Plan:
 
     @property
     def line(self) -> str:
-        return "site-restore/1 " + " ".join(vars(self).values())
+        return "site-restore/2 " + " ".join(vars(self).values())
 
     @classmethod
     def parse(cls, line: str) -> Plan:
@@ -167,8 +169,8 @@ def prepare(
     registry_log: str,
     cut: str,
 ) -> None:
-    tag, staged, copy, audit, registry, old_origin = cut.split()
-    require(tag == "site-cut/1", "missing staged database evidence")
+    tag, staged, copy, audit, registry, old_origin, registry_origin = cut.split()
+    require(tag == "site-cut/2", "missing staged database evidence")
     values = site.file_settings()
     require(
         values.get("MENDARI_IMAGE") == source
@@ -207,6 +209,7 @@ def prepare(
         audit,
         registry,
         old_origin,
+        registry_origin,
         sha256,
         note,
     )
@@ -316,6 +319,15 @@ def engine_origin(db: Any) -> str:
     return row["value"] if row else ""
 
 
+def registry_identity(db: Any, marks: str) -> str:
+    """An unsigned registry still has a permanent name, even if it chose one itself."""
+    if int(marks.split(".")[1]) < 4:
+        return "-"
+    row = db.one("SELECT value FROM hub_meta WHERE key = 'log.origin'")
+    require(row and row["value"], "missing registry origin")
+    return site.commitment("registry-origin", row["value"])
+
+
 def capture(name: str) -> str:
     from mendari import __version__
 
@@ -335,7 +347,12 @@ def capture(name: str) -> str:
         audit = head(db, "audit_events")
         registry = "-" if marks.endswith(".0") else head(db, "hub_events")
         origin = site.commitment("origin", engine_origin(db))
-        return f"site-cut/1 {key} {marks} {audit} {registry} {origin}"
+        peer = registry_identity(db, marks)
+    if peer != "-":
+        with site.snapshot() as (db, _, _, _):
+            current = registry_identity(db, marks_of(db))
+            require(current in ("-", peer), "the staged registry has a different origin")
+    return f"site-cut/2 {key} {marks} {audit} {registry} {origin} {peer}"
 
 
 def next_step(db: Any, plan: Plan, marks: str, engine: str) -> tuple[str, str]:
@@ -449,6 +466,11 @@ def inspect(plan: Plan) -> str:
             )
         }
         if active == plan.staged:
+            if plan.registry_origin != "-":
+                require(
+                    registry_identity(db, marks) == plan.registry_origin,
+                    "the restored registry has a different origin",
+                )
             require(
                 other == {kept: plan.database.split("-")[1]},
                 "the original database is not under its retained name",
@@ -467,7 +489,10 @@ def inspect(plan: Plan) -> str:
     # No connection to either database can remain open while renaming them.
     require(
         capture(staged)
-        == (f"site-cut/1 {plan.staged} {plan.copy} {plan.audit} {plan.registry} {plan.old_origin}"),
+        == (
+            f"site-cut/2 {plan.staged} {plan.copy} {plan.audit} {plan.registry} "
+            f"{plan.old_origin} {plan.registry_origin}"
+        ),
         "the staged database changed before swap",
     )
     return f"site-state/1 swap {marks} {plan.audit} {plan.registry} -"

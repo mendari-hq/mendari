@@ -510,6 +510,7 @@ def test_resume_reads_the_store_writers_actual_evidence_in_order(
                 audit=restore["head"](db, "audit_events"),
                 registry=restore["head"](db, "hub_events"),
                 old_origin=original,
+                registry_origin=restore["registry_identity"](db, marks),
                 sha256="6" * 64,
                 upgrade="-",
             )

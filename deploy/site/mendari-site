@@ -1150,7 +1150,7 @@ EOF
     cut=$(MENDARI_IMAGE=$image restore_read cut "$restored") ||
         not_restored "the restored database could not be identified or held. Keep $restored for investigation"
     case $cut in
-    "site-cut/1 $staged $copy_marks "*) ;;
+    "site-cut/2 $staged $copy_marks "*) ;;
     *) die "the staged database changed before the restore. Keep both databases." ;;
     esac
 
@@ -1179,7 +1179,7 @@ continue_restore() {
     read -r tag stamp name current current_id image next_id database staged before_marks copy_marks after_marks mode reserved _ <<EOF
 $plan
 EOF
-    [ "$tag" = site-restore/1 ] && [ -n "$reserved" ] || die "incomplete restore intent."
+    [ "$tag" = site-restore/2 ] && [ -n "$reserved" ] || die "incomplete restore intent."
     restored=mendari_restore_$stamp
     before=mendari_before_$stamp
     if [ "$current" != "$image" ]; then rollback_from=$current; fi
@@ -1189,8 +1189,12 @@ EOF
     writers_stopped
     step "5 of 6. Checking the swap, log, hold, sign-out and checkpoint"
     previous_step=
+    # The settings can already select the older image while the original
+    # database still has the newer writer marks. Inspect it with the recorded
+    # source image until the name-to-database mapping confirms the swap.
+    inspector=$current
     while :; do
-        answer=$(restore_read inspect "$plan") ||
+        answer=$(MENDARI_IMAGE=$inspector restore_read inspect "$plan") ||
             die "could not verify the restore on mendari, $restored and $before."
         restore_record observe "$plan" "$answer" ||
             die "could not verify or save the result of the restore step."
@@ -1203,6 +1207,7 @@ EOF
         if [ "$next" != swap ]; then
             [ "$(setting MENDARI_IMAGE)" = "$image" ] ||
                 die "the restored database requires the recorded target image."
+            inspector=$image
         fi
         case $next in
         swap)

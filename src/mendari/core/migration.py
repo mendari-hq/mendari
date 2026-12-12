@@ -24,6 +24,10 @@ from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore, check_e
 from mendari.core.db import Baseline, Session, found_layouts, schema_snapshot
 from mendari.errors import MendariError
 
+# The site helper also runs inside older images. Advertise the two checks
+# below so it only needs to supply them on images that lack them.
+PREFLIGHT_LOG_SOURCES = True
+
 
 @dataclass(frozen=True)
 class StoreState:

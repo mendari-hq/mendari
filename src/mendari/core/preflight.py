@@ -72,11 +72,11 @@ class StoreCheck:
     unexpected_count: int = 0
     identity: str | None = None
 
-    def fields(self) -> dict[str, Any]:
+    def fields(self, *, expected: bool) -> dict[str, Any]:
         due = self.action == "migrate"
         return {
             **asdict(self),
-            "ready": self.action == "keep",
+            "ready": expected and self.action == "keep",
             "drain_required": due,
             "preconditions": ["drain_writers", "verified_backup", "restore_rehearsal"]
             if due
@@ -111,7 +111,9 @@ class Report:
             "migration_role": self.migration_role,
             "direct": self.direct,
             "expected_stores": self.expected_stores,
-            "stores": [s.fields() for s in self.stores],
+            "stores": [
+                s.fields(expected=s.name in (self.expected_stores or ())) for s in self.stores
+            ],
             "drain_required": any(s.action == "migrate" for s in self.stores),
             "activation_allowed": False,
             "blockers": self.blockers,

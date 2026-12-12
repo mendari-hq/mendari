@@ -63,7 +63,8 @@ mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both
 
 Use `engine` or `registry` instead of `both` for a single-store deployment.
 Without an expected set the report is an inventory and always returns
-`ready: false`. Use an explicit set with the deployment's signing configuration
+`ready: false` for the deployment and each store. Use an explicit set with
+the deployment's signing configuration
 to check availability of the enrolled keys. Both modes compare each latest
 signed head with its stored size, timestamp and root. Before an opening they
 also check whether the existing events can enter the log and whether the
@@ -425,6 +426,12 @@ Follow the [incident runbook](incident-runbook.md#backup-and-restore).
   migration (Neon's history: a branch made from a point in time before it, given to Production
   as its database), then a deployment of the older release on it; what was decided since is not
   on that branch. Within one mark, Instant Rollback works as it always has.
+
+A restore preserves the stored identity of an unsigned registry even if the
+site originally let Mendari choose the name. The staged and active registry
+origins must agree when both stores have an origin. Recovery checks the
+original database using its recorded image until the swap is confirmed.
+Keep both image digests available through the final verification.
 
 A backup an older release made can also be restored under the newer release: `./mendari-site
 restore` migrates it with the version that will serve it before it writes to it, and elsewhere

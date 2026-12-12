@@ -2057,7 +2057,8 @@ if ARGS[0] == "compose":
                     INSERT INTO log_leaves VALUES(0, 7);
                 ''')
                 if int(db.marks.split(".")[1]) >= 4:
-                    source = "copy_registry_origin" if name or "kept_name" in state else "live_registry_origin"
+                    source = ("copy_registry_origin" if name or "kept_name" in state
+                              else "live_registry_origin")
                     c.execute("INSERT INTO hub_meta VALUES('log.origin',?)",
                               (state.get(source, "registry.example/auto"),))
                 for label in ["restored", "kept"]:

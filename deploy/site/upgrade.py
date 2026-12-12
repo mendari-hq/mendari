@@ -228,6 +228,30 @@ def snapshot(name: str = "") -> Iterator[tuple[Any, str, str, bool]]:
         yield db, key, target, name == live
 
 
+def check_earlier_sources(db: Any, engine: int, registry: int, writes: tuple[int, int]) -> None:
+    """Older migration checks may omit the one-time scan of the two source histories."""
+    needs_engine = engine < 5 <= writes[0]
+    needs_registry = 0 < registry < 4 <= writes[1]
+    if not (needs_engine or needs_registry):
+        return
+    from mendari.core import migration
+    from mendari.errors import MendariError
+
+    if getattr(migration, "PREFLIGHT_LOG_SOURCES", False):
+        return
+    try:
+        if needs_engine:
+            from mendari.core.audit._schema import _refuse_unleafable
+
+            _refuse_unleafable(db)
+        if needs_registry:
+            from mendari.hub.publications import at_opening
+
+            at_opening(db)
+    except MendariError as error:
+        raise Refused(str(error)) from None
+
+
 def probe(name: str = "") -> None:
     """Check the release's own migration preconditions too, without opening for write.
     Never treat a database error, or an exception in the release's check, as a verdict.
@@ -254,11 +278,7 @@ def probe(name: str = "") -> None:
                 # The engine reopens under a fresh name. The registry keeps
                 # its origin across a restore, even before the first signature.
                 check_log(db, registry=True)
-            if __version__ == "0.5.0" and engine < 5:
-                # This release runs its chain precondition only during migration.
-                from mendari.core.audit._schema import _refuse_unleafable
-
-                _refuse_unleafable(db)
+            check_earlier_sources(db, engine, registry, writes)
 
     # 0.2.0 and earlier predate the named migration. Their own check_baseline
     # above validates both stores and they only know the first marks.
