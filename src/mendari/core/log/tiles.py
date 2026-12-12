@@ -14,9 +14,9 @@ from typing import Any, cast
 
 from mendari import log_format
 from mendari.core.db import Session
+from mendari.core.log import ENGINE, REGISTRY, Layout
 from mendari.core.log.heads import NEWEST_HEAD, Trusted
 from mendari.log_format import (
-    ENGINE_LOG,
     HASH_BYTES,
     TILE_HEIGHT,
     TILE_WIDTH,
@@ -28,13 +28,8 @@ from mendari.log_format import (
 
 NO_HASH = "0" * 64  # a chain's, before its first event
 # A leaf's row with its event's, for a `WHERE` on either (`l`, `e`).
-LEAVES = (
-    "SELECT l.leaf, l.seq, l.org, l.org_prev, l.org_n, l.nonce, l.introduction, e.decision_id, "
-    "e.event, e.payload, e.created_at, e.prev_hash, e.hash "
-    "FROM log_leaves l LEFT JOIN audit_events e ON e.seq = l.seq "
-)
+LEAVES = ENGINE.joined
 PAGE = 4_096  # leaves read at a time
-_TILE = "SELECT level, idx, width, hashes FROM log_tiles WHERE level = ? AND idx = ?"
 
 
 # -- leaves ---------------------------------------------------------------------------------------
@@ -47,14 +42,13 @@ def before_log(seq: int, leaf: int | None, opened: int | None) -> bool:
     return leaf is None and opened is not None and seq <= opened
 
 
-def stream_of(event: Mapping[str, Any]) -> str:
-    """The stream an event is in (section 4): its payload's organization, empty for the
-    deployment's own."""
+def stream_of(event: Mapping[str, Any], layout: Layout = ENGINE) -> str:
+    """Section 4 selects the engine's organization or the registry's namespace."""
     try:
         payload = json.loads(event["payload"])
     except (TypeError, ValueError, RecursionError):
         raise LogRefused(log_format.MALFORMED) from None
-    return log_format.stream_key(ENGINE_LOG, payload, event["decision_id"])
+    return log_format.stream_key(layout.kind, payload, event["decision_id"])
 
 
 def streams_before(db: Session, orgs: Collection[str], leaf: int) -> dict[str, int]:
@@ -85,12 +79,12 @@ def _none_of(row: Mapping[str, Any], names: Sequence[str]) -> bool:
     return all(row.get(name) is None for name in names)
 
 
-def entry_hash(origin: str, row: Mapping[str, Any]) -> bytes:
+def entry_hash(origin: str, row: Mapping[str, Any], layout: Layout = ENGINE) -> bytes:
     """The hash of the leaf a row and its event say (`entry_of`)."""
-    return log_format.leaf_hash(entry_of(origin, row))
+    return log_format.leaf_hash(entry_of(origin, row, layout))
 
 
-def entry_of(origin: str, row: Mapping[str, Any]) -> bytes:
+def entry_of(origin: str, row: Mapping[str, Any], layout: Layout = ENGINE) -> bytes:
     """The entry of the leaf a row and its event (`LEAVES`) say, or the code of what it lacks:
     leaf 0 the bridge, which names the chain's last event when the log was opened, still there,
     or none (`seq` 0); a row with no `seq` a key's introduction; any other its event's. A bridge
@@ -117,7 +111,7 @@ def entry_of(origin: str, row: Mapping[str, Any]) -> bytes:
         if not typed or row.get("introduction") is not None or not _is_event(row):
             raise LogRefused(log_format.LEAF, index)
         leaf = EventLeaf(
-            ENGINE_LOG,
+            layout.kind,
             seq,
             row["created_at"],
             org,
@@ -154,17 +148,32 @@ class Walk:
     streams: dict[str, int] = field(default_factory=dict)
     keys: list[tuple[int, str]] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
+    layout: Layout = ENGINE
+    # These come only from events the walk checked, never from a mutable list in the database.
+    recalls: dict[str, log_format.Recall] = field(default_factory=dict)
 
     @classmethod
-    def after(cls, row: Mapping[str, Any]) -> Walk:
+    def after(cls, row: Mapping[str, Any], layout: Layout = ENGINE) -> Walk:
         """From the bridge's row, or an event leaf's (`LEAVES`)."""
         time = None if row["created_at"] is None else log_format.ms(row["created_at"])
-        return cls(row["seq"], row["hash"] or NO_HASH, time)
+        return cls(row["seq"], row["hash"] or NO_HASH, time, layout=layout)
 
     def copy(self) -> Walk:
         """A walk of its own, from where this one is."""
         return replace(
-            self, streams=dict(self.streams), keys=list(self.keys), counts=dict(self.counts)
+            self,
+            streams=dict(self.streams),
+            keys=list(self.keys),
+            counts=dict(self.counts),
+            recalls=dict(self.recalls),
+        )
+
+    def recall_hash(self, size: int) -> bytes | None:
+        """The commitment to withdrawals strictly before this head, in UTF-8 order (§10.6)."""
+        if self.layout is ENGINE:
+            return None
+        return log_format.recalls_hash(
+            [self.recalls[name] for name in sorted(self.recalls) if self.recalls[name].index < size]
         )
 
     def follow(self, index: int, event: Mapping[str, Any], org: str) -> int:
@@ -189,6 +198,11 @@ class Walk:
         )
         if made != event["hash"]:
             raise LogRefused(log_format.EVENT_HASH, index)
+        if self.layout is REGISTRY and event["event"] == log_format.AGENT_YANKED:
+            subject = event["decision_id"]
+            if subject in self.recalls or not log_format._VERSION.fullmatch(subject):
+                raise LogRefused(log_format.LEAF, index)
+            self.recalls[subject] = log_format.Recall(subject, index, made)
         before = self.streams.get(org, 0)
         self.seq, self.chained, self.time, self.newest = event["seq"], event["hash"], time, time
         self.streams[org] = index
@@ -200,11 +214,11 @@ class Walk:
         makes there, after those before it; a key's leaf is kept among the keys."""
         if row["leaf"] != index:
             raise LogRefused(log_format.LEAF, index)
-        hashed = entry_hash(origin, row)
+        hashed = entry_hash(origin, row, self.layout)
         if row["seq"] is None:
             self.keys.append((index, row["introduction"]))
             return hashed
-        org = _stream_at(row, index)
+        org = _stream_at(row, index, self.layout)
         if (row["org"], row["org_prev"]) != (org, self.follow(index, row, org)):
             raise LogRefused(log_format.ORG_WALK, index)
         return hashed
@@ -219,10 +233,10 @@ def _ms_at(time: Any, index: int) -> int:
         raise LogRefused(log_format.TIME, index) from None
 
 
-def _stream_at(event: Mapping[str, Any], index: int) -> str:
+def _stream_at(event: Mapping[str, Any], index: int, layout: Layout = ENGINE) -> str:
     """`stream_of`, its refusal placed at the leaf `index`."""
     try:
-        return stream_of(event)
+        return stream_of(event, layout)
     except LogRefused as refused:
         raise LogRefused(refused.code, index) from None
 
@@ -308,15 +322,18 @@ class _Level:
         return self.tiles.node(self.height, number)
 
 
-def stored_tiles(db: Session, size: int, rows: Sequence[Mapping[str, Any]] = ()) -> Tiles:
+def stored_tiles(
+    db: Session, size: int, rows: Sequence[Mapping[str, Any]] = (), *, layout: Layout = ENGINE
+) -> Tiles:
     """The tree of `size` leaves as `log_tiles` holds it: `rows` are those read already, and any
     other is read from `db` when it is asked for. Each is as wide as that tree has it, or `tiles`:
     a partial tile's row is replaced by the write that widens it."""
     read = {(row["level"], row["idx"]): row for row in rows}
+    query = f"SELECT level, idx, width, hashes FROM {layout.tiles} WHERE level = ? AND idx = ?"
 
     @lru_cache(maxsize=64)
     def source(level: int, number: int) -> bytes:
-        row = read.get((level, number)) or db.one(_TILE, (level, number))
+        row = read.get((level, number)) or db.one(query, (level, number))
         width = min(TILE_WIDTH, (size >> TILE_HEIGHT * level) - TILE_WIDTH * number)
         if row is None or row["width"] != width or not isinstance(row["hashes"], bytes):
             raise LogRefused(log_format.TILES)
@@ -397,24 +414,33 @@ class Checked:
 
 
 def walked(
-    db: Session, origin: str, stored: Tiles, size: int, checked: Checked | None, most: int
+    db: Session,
+    origin: str,
+    stored: Tiles,
+    size: int,
+    checked: Checked | None,
+    most: int,
+    *,
+    layout: Layout = ENGINE,
 ) -> Checked:
     """The log's first `size` leaves checked, from where `checked` ended (None: from leaf 0, the
     bridge), `most` of them at most: each is the one its event makes, after the one before and no
     event passed over, and the stored tiles hold it (where they hold any: before its first turn the
     log has none). A page at a time."""
     if checked is None:
-        bridge = db.one(LEAVES + "WHERE l.leaf = 0")
+        bridge = db.one(layout.joined + "WHERE l.leaf = 0")
         if bridge is None:
             raise LogRefused(log_format.BRIDGE)
-        hashed = entry_hash(origin, bridge)
-        checked = _held(Checked(Walk.after(bridge), NO_TREE), [hashed], Walk.after(bridge), stored)
+        hashed = entry_hash(origin, bridge, layout)
+        start = Walk.after(bridge, layout)
+        checked = _held(Checked(start, NO_TREE), [hashed], start, stored)
         most -= 1
     end = min(size, checked.size + most)
     while checked.size < end:
         at = checked.size
         rows = db.all(
-            LEAVES + "WHERE l.leaf >= ? AND l.leaf < ? ORDER BY l.leaf LIMIT ?", (at, end, PAGE)
+            layout.joined + "WHERE l.leaf >= ? AND l.leaf < ? ORDER BY l.leaf LIMIT ?",
+            (at, end, PAGE),
         )
         if not rows:
             raise LogRefused(log_format.LEAF, at)

@@ -12,8 +12,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from mendari import log_format as fmt
+from mendari import settings
 from mendari.core.audit import AuditStore
 from mendari.core.log.integrator import Integrator
+from mendari.errors import MendariError
 from mendari.hub import yank
 from mendari.hub.registry import RegistryStore, create_registry_app
 from tests.conftest import Registry
@@ -31,6 +33,39 @@ def signing(monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, bytes]:
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(seed).decode())
     return seed, acceptance.public_key().public_bytes_raw()
+
+
+def test_registry_signing_is_bound_to_its_own_origin_and_key(
+    signing: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed, _ = signing
+    log = settings.registry_log_settings()
+    assert log.origin == ORIGIN and log.key == seed
+    assert base64.b64encode(seed).decode() not in repr(log)
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_ORIGIN")
+    with pytest.raises(MendariError, match="MENDARI_REGISTRY_LOG_ORIGIN"):
+        settings.registry_log_settings()
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
+    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(seed).decode())
+    with pytest.raises(MendariError, match="different"):
+        settings.registry_log_settings()
+    monkeypatch.delenv("MENDARI_LOG_KEY")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", base64.b64encode(seed).decode())
+    with pytest.raises(MendariError, match="NEXT_KEY"):
+        settings.registry_log_settings()
+
+
+def test_an_unconfigured_registry_draws_a_distinct_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.example")
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_ORIGIN", raising=False)
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_KEY", raising=False)
+    assert settings.registry_log_settings().key is None
+    one = settings.registry_log_origin()
+    assert one.startswith("log.mendari.example/mendari/registry-log/")
+    assert one != settings.registry_log_origin()
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "invalid name")
+    with pytest.raises(MendariError, match="MENDARI_REGISTRY_LOG_ORIGIN"):
+        settings.registry_log_origin()
 
 
 def test_registry_and_engine_share_a_database_without_sharing_a_log(
@@ -64,7 +99,7 @@ def test_the_signed_publication_and_withdrawal_disclose_no_private_actor(
         keys = fmt.checked_keys(client.get("/v1/log/keys").content, root)
         note = client.get("/v1/log/head").json()["note"]
         first = fmt.verify_head(note, root, keys.introductions)
-        params = {"version": SUBJECT, "size": first.size, "time": first.time}
+        params: dict[str, str | int] = {"version": SUBJECT, "size": first.size, "time": first.time}
         receipt = client.get("/v1/log/receipts", params=params)
         assert receipt.status_code == 200
         proved = fmt.verify_receipt(receipt.content, root, keys.introductions)

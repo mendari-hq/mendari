@@ -17,13 +17,14 @@ from typing import TYPE_CHECKING, Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import log_format
+from mendari.core.log import ENGINE
 from mendari.errors import MendariError
 from mendari.log_format import ENGINE_LOG, Head, Introduction, LogRefused, TrustEntry, VerifierKey
 
 if TYPE_CHECKING:  # the audit store reads the log's heads to verify it (`tiles.check_log`)
     from mendari.core.audit import AuditStore
 
-NEWEST_HEAD = "SELECT size, time, root, note FROM log_heads ORDER BY size DESC, time DESC LIMIT 1"
+NEWEST_HEAD = ENGINE.newest
 
 
 def newest_head(store: AuditStore) -> str | None:
@@ -48,13 +49,15 @@ class Trusted:
     entry: TrustEntry
 
     @classmethod
-    def read(cls, origin: str, root: str, leaves: Sequence[Mapping[str, Any]]) -> Trusted:
+    def read(
+        cls, origin: str, root: str, leaves: Sequence[Mapping[str, Any]], *, kind: str = ENGINE_LOG
+    ) -> Trusted:
         """From the first key's text and the key leaves' rows: each introduction is valid against
         the entry before it, and its leaf is where it says."""
         key = log_format.read_key(root)
         if key.name != origin:
             raise LogRefused(log_format.ORIGIN)
-        trusted = cls.first(key)
+        trusted = cls.first(key, kind=kind)
         for leaf in leaves:
             introduction = log_format.read_introduction(str(leaf["introduction"]))
             if leaf["leaf"] != introduction.start - 1:
@@ -63,8 +66,8 @@ class Trusted:
         return trusted
 
     @classmethod
-    def first(cls, key: VerifierKey) -> Trusted:
-        entry = TrustEntry(key.name, ENGINE_LOG, 1, (key,))
+    def first(cls, key: VerifierKey, *, kind: str = ENGINE_LOG) -> Trusted:
+        entry = TrustEntry(key.name, kind, 1, (key,))
         return cls(entry, (), entry)
 
     def then(self, introduction: Introduction) -> Trusted:
