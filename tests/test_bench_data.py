@@ -425,3 +425,31 @@ def test_existing_private_path_is_never_reopened_for_seeding(tmp_path: Path) -> 
         with pytest.raises(FileExistsError):
             create("seed")
         assert path.read_bytes() == b"unchanged"
+
+
+def test_full_checks_account_for_every_note_even_after_an_interruption(
+    report: dict[str, Any],
+) -> None:
+    if report["recipe"]["profile"] != "engine":
+        return
+    jobs = report["measurements"]
+    assert report["fixture"]["rows"]["notes"] == 60
+    for name in ("seed", "rebuild", "verify", "queue", "benchmark", "purge", "resume"):
+        erased = 12 if name in ("purge", "resume") else 0
+        added = jobs[name]["created"] + jobs[name]["warmup"] if name == "benchmark" else 0
+        assert jobs[name]["notes"] == {
+            "checked": 60 + added - erased,
+            "erased": erased,
+            "unchecked": 0,
+        }
+        assert jobs[name]["verified_events"] >= 200
+        for field in ("checked", "erased", "unchecked", None):
+            bad = copy.deepcopy(report)
+            job = bad["measurements"][name]
+            if field is None:
+                del job["notes"]
+            else:
+                job["notes"][field] += 1
+            with pytest.raises(ValueError):
+                bench.validate_report(bad)
+    assert "notes" not in jobs["tail"]
