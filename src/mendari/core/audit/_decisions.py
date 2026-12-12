@@ -30,6 +30,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.audit._usage import usage_rows
 from mendari.core.audit._write import (
+    DECISION_COLUMNS,
     Answering,
     Prepared,
     RecordAttempt,
@@ -56,7 +57,7 @@ from mendari.core.db import Session as _Session
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused, StoreBusy, Unavailable
+from mendari.errors import InputRefused, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -395,15 +396,18 @@ class _Decisions(_Replays):
             # caller, even on its last try. Finish the same guard and hash handling below.
             if attempt is None or not db.committed or not isinstance(error, StoreBusy):
                 raise
-        if claim is not None and not claim.in_write:
-            if db.fenced:
-                claim.fenced = True
-                raise idempotency.ClaimFenced("this request's key was taken over")
-            claim.committed = True
-        keep_head(db, "audit_events", chained[-1][5], created_at)
         created = next(
             (row[5] for row in chained if row[0] == prepared[0].id and row[1] == CREATED), None
         )
+        if claim is not None and not claim.in_write:
+            claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)
+            if db.counts is None and (
+                not created or self._recorded_already(prepared[0]) != created
+            ):
+                # A lost reply requires the exact event as well as the key.
+                # Neither an absent witness nor a busy read proves rollback.
+                raise PartlyDone("connection")
+        keep_head(db, "audit_events", chained[-1][5], created_at)
         if attempt is not None:
             attempt.confirmed = created
         return Written(inserts=written, epoch=epoch, created=created)
@@ -423,8 +427,8 @@ class _Decisions(_Replays):
             with self._db.session(exclusive=False) as db:
                 return db.one(
                     "SELECT d.record, e.hash FROM decisions d LEFT JOIN audit_events e "
-                    "ON e.decision_id = d.id AND e.event = ? WHERE d.id = ?",
-                    (CREATED, prepared.id),
+                    "ON e.decision_id = d.id AND e.event = ? WHERE d.id = ? AND d.org = ?",
+                    (CREATED, prepared.id, prepared.decision[DECISION_COLUMNS.index("org")]),
                 )
 
         try:

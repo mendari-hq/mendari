@@ -75,7 +75,8 @@ class _Replays(_Notes):
         """Once a keyed converted site committed: `KeyRaced` where its reservation was short
         (nothing of it written), else its key committed with it."""
         if claim is not None:
-            IdempotencyKeys.settled(claim, answered, fenced=db.fenced)
+            claim.unconfirmed = db.counts is None
+            IdempotencyKeys.settled(claim, answered, fenced=db.fenced or claim.unconfirmed)
 
     def commit_event(
         self,

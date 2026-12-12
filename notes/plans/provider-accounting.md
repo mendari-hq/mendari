@@ -51,8 +51,15 @@ and a busy signal after a confirmed standalone commit no longer reports the
 charge as lost. Across SQLite and Postgres 314 focused tests passed with one
 skip. Repeat dispatch remains serial.
 
-**Lost guard count.** On both revisions, take over an expired claim, let the stale
+**Lost guard count at review.** On both revisions, take over an expired claim, let the stale
 claimant write and cut the Postgres reply after COMMIT (`test_record_write.cut`).
 The transaction lookup confirms usage once. With `counts=None`, driver recovery can
 return an answer despite zero decision rows. Proving the guarded effect needs separate
 ADR-0037 review. Never infer it from usage or replay the call.
+
+The combined E4 branch now requires both the committed reservation and the
+original creation event on this recovery path. The direct and pooled Postgres
+regressions in `tests/test_guarded_recovery.py` first returned the stale answer
+with no decision. They now refuse it, preserve the new claimant, and count the
+actual usage once. The busy and missing witness tests withhold the answer
+without submitting a second usage write.

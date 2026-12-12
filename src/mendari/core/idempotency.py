@@ -82,7 +82,7 @@ from mendari.core.db import (
     repeatable,
 )
 from mendari.core.db import Session as _Session
-from mendari.errors import ChainWriteDiverged, MendariError, StoreBusy
+from mendari.errors import ChainWriteDiverged, MendariError, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import Decision
@@ -450,6 +450,7 @@ class Claim:
     connection_for: Callable[[str, str], Connection | None] | None = field(default=None, repr=False)
     decision_deadline: float | None = None
     owner: str = field(default="", repr=False)
+    unconfirmed: bool = False
     committed_kind: str | None = None
     busy_hold: bool = False
     previous_hold: tuple[KeyRow, Replay | None] | None = field(default=None, repr=False)
@@ -488,6 +489,40 @@ class Claim:
 
     def identity(self) -> tuple[int, str, str, str]:
         return self.generation, self.owner, self.fingerprint, self.route
+
+    def finish_reserved(self, *, fenced: bool, missing_counts: bool) -> None:
+        """A committed PostgreSQL transaction may have written only its usage.
+
+        Without the guard's count, require the same committed reservation,
+        including its owner even when a recycled key has the same generation.
+        An unavailable witness may not start another attempt or release a claim.
+        """
+        if missing_counts:
+            self.unconfirmed = True
+            try:
+                row = self.keys.look_up(self.scope, self.key_hash)
+            except Unavailable:
+                raise PartlyDone("connection") from None
+            if row is None:
+                raise PartlyDone("connection")
+            fenced = fenced or (
+                (row.org, row.principal, row.key_hash)
+                != (self.scope.org, self.scope.principal, self.key_hash)
+                or row.state != "committed"
+                or row.claim != self.owner
+                or row.generation != self.generation
+                or row.fingerprint != self.fingerprint
+                or row.route != self.route
+                or row.result_kind != (self.committed_kind or self.result_kind)
+                or row.ids != (self.answered_ids if self.answered_ids is not None else self.ids)
+                or row.status != self.status
+                or row.parts != 1
+            )
+        if fenced:
+            self.fenced = True
+            raise ClaimFenced("this request's key was taken over")
+        self.unconfirmed = False
+        self.committed = True
 
     def _parent(self, *, finished: bool) -> Update:
         """Even a part first takes the parent row, so it cannot race a takeover."""
@@ -530,10 +565,7 @@ def commit_reserved(claim: Claim, db: _Session, changes: Sequence[Write]) -> Non
         raise ValueError("expected a single reserved operation")
     guarded = [replace(change, when=GUARD) for change in changes]
     db.commit_with([claim._parent(finished=True), *guarded], "")
-    if db.fenced:
-        claim.fenced = True
-        raise ClaimFenced("this request's key was taken over")
-    claim.committed = True
+    claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)
 
 
 _CLAIM: ContextVar[Claim | None] = ContextVar("mendari_idempotency_claim", default=None)

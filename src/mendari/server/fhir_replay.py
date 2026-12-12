@@ -237,11 +237,14 @@ class FhirRequest:
         if len(row.ids) > 1:
             if row.result_kind != kind or row.ids[1] != work:
                 raise HTTPException(409, _CHANGED)
+            claim.committed_kind = kind
             return
         references = (work, self._reference(row, kind, work))
         if not claim.keys.bind_decision(row, kind, references):
             claim.fenced = True
             raise ClaimFenced("this request's decision reservation changed")
+        claim.committed_kind = kind
+        claim.answered_ids = (*row.ids, *references)
 
     def _agent(self, row: KeyRow, record: Mapping[str, Any]) -> Agent | None:
         """A retired version is still retrievable by organization and exact digest."""

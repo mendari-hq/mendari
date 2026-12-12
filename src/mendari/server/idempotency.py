@@ -68,7 +68,7 @@ from mendari.core.idempotency import (
     claiming,
 )
 from mendari.core.log.receipts import Receipts
-from mendari.errors import MendariError, StoreBusy, Unavailable
+from mendari.errors import MendariError, PartlyDone, StoreBusy, Unavailable
 from mendari.log_format import LogRefused
 from mendari.server import sessions
 from mendari.server.auth import COOKIE, InvitationAcceptRequest, OrganizationRequest
@@ -617,7 +617,7 @@ class Idempotency:
             except BaseException:
                 # An interrupted decision can have an unknown commit outcome.
                 # Keep its reservation until the database settles it or its lease lapses.
-                if fhir is None:
+                if claim.result_kind != "decision":
                     await run_in_threadpool(keyed.given_back, claim)
                 raise
             # A refusal before the opening (e.g. a namespace was refused or the
@@ -649,6 +649,9 @@ class Idempotency:
             # a `409` with `Retry-After` while another holds it, a `422`).
             try:
                 settled = await run_in_threadpool(keyed.settle, None, True)
+                if isinstance(settled, Claim) and claim.unconfirmed:
+                    await unavailable_response(path, PartlyDone("connection"))(scope, receive, send)
+                    return
                 if isinstance(settled, Claim) and not again:
                     # Nobody holds the key now (its row gone, past its day, given back or
                     # left part way): the request is settled once more, as a new one.
@@ -929,7 +932,7 @@ class _Keyed:
         """A claim whose request committed nothing gives its row back: kept with its ids
         (`released`) where an upstream was asked, deleted where none was. A busy store leaves
         the lease to run."""
-        if claim.in_write or claim.committed:
+        if claim.in_write or claim.committed or claim.unconfirmed:
             return
         try:
             if claim.upstream:

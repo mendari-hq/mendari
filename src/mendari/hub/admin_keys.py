@@ -119,4 +119,5 @@ def commit(
     db.commit_with([guard, *(replace(write, when=GUARD) for write in writes)], "")
     # A cut with a known commit but no returned counts cannot establish who won
     # the guard. Resolve from the authoritative row before answering, even on mint.
-    IdempotencyKeys.settled(key.claim, reference, fenced=db.fenced or db.counts is None)
+    key.claim.unconfirmed = db.counts is None
+    IdempotencyKeys.settled(key.claim, reference, fenced=db.fenced or key.claim.unconfirmed)
