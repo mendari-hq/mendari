@@ -1,7 +1,7 @@
 # Provider accounting before overlap
 
-ADR-0032, 2026-12-12. Local comparison with `d3b28f4a`, Python 3.12.12, synthetic inputs
-and in-process services. No scheduling or admission changes.
+ADR-0032, 2026-12-12. Compared `d4c93801` with `d3b28f4a` on Python 3.12.12 using
+synthetic inputs and in-process services. No scheduling or admission changes.
 
 The sender reports each call once. `DecisionUsage` groups validated prices by run, member
 and slot. A batch keeps its first valid share's position even when unread, or the sender's
@@ -31,6 +31,9 @@ Returned and stored decision totals in USD and input/output tokens, from
   The 600-case demo and synthetic repeats and checks gave identical ledger bytes and
   result hashes at one and eight workers. Prior records, reports and chain hashes stayed
   byte-identical after new writes on both databases in off, hash and encrypt modes.
+- JSON and FHIR returned 24 verifiable answer commitments, including shadow decisions.
+  Twelve keyed JSON replays made no calls. The default suite passed 16,984 tests with
+  73 skips, covering all 226 changed statements and 70 changed branches.
 
 ## Settlement and open boundary
 
