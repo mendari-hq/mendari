@@ -1963,6 +1963,9 @@ if command.endswith("-T migrate"):
     state["note_at_migration"] = note.read_text() if note.exists() else None
 for rule in state["rules"]:
     if rule["when"] in command and rule.get("image", image) == image:
+        if "settings" in rule:
+            values = {**settings(), **rule["settings"]}
+            (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
         if "marks" in rule:
             state["marks"] = rule["marks"]
         done(rule.get("status", 0), rule.get("out", ""), rule.get("err", ""))
@@ -2028,6 +2031,16 @@ elif ARGS[0] == "run":
     if "/site/upgrade.py" in ARGS:  # Run the real record writer and verifier, offline.
         STATE.write_text(json.dumps(state))
         args = ARGS[ARGS.index("/site/upgrade.py") + 1 :]
+        if state.get("cut_publication") and args[0] == "prepare":
+            import runpy
+            replace = os.replace
+            def interrupted(source, dest):
+                if Path(dest).name == ".upgrade":
+                    os._exit(91)
+                replace(source, dest)
+            os.replace = interrupted
+            sys.argv = [str(SITE / "upgrade.py"), *args]
+            runpy.run_path(sys.argv[0], run_name="__main__")
         os.execv(sys.executable, [sys.executable, "-B", str(SITE / "upgrade.py"), *args])
     installer = ARGS[ARGS.index("mendari.install") + 1 :]
     if installer[0] == "image":

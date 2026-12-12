@@ -4,6 +4,7 @@ job also runs the probe against an isolated schema with the published predecesso
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -408,4 +409,107 @@ def test_missing_verifier_reply_never_authorizes_a_restore(tmp_path: Path) -> No
     site_state(site, calls=[], rules=[{"when": "upgrade.py verify"}])
     refused = site.run("rollback", "--restore", site.note()["backup"], "--yes")
     assert refused.returncode == 1
+    no_switch(site)
+
+
+def seed(value: int) -> str:
+    return base64.b64encode(bytes([value]) * 32).decode()
+
+
+SIGNERS = {
+    "MENDARI_LOG_ORIGIN": "engine.example/log",
+    "MENDARI_LOG_KEY": seed(1),
+    "MENDARI_LOG_NEXT_KEY": seed(2),
+    "MENDARI_REGISTRY_LOG_ORIGIN": "registry.example/log",
+    "MENDARI_REGISTRY_LOG_KEY": seed(3),
+    "MENDARI_REGISTRY_LOG_NEXT_KEY": seed(4),
+    "MENDARI_REGISTRY_SIGNING_KEY": seed(5),
+}
+
+
+def configured(site: Site, **changes: str) -> None:
+    values = {**site.settings(), **changes}
+    (site.site / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+
+
+@pytest.mark.parametrize("setting", SIGNERS)
+def test_resume_binds_both_log_names_and_public_keys_after_both_marks_commit(
+    tmp_path: Path, setting: str
+) -> None:
+    site = site_at(tmp_path, rules=[{"when": "-T migrate", "status": 1, "marks": "5.4"}])
+    configured(site, **SIGNERS)
+    cut = site.run("upgrade", "--image", CURRENT)
+    assert cut.returncode == 1 and "--resume" in cut.stderr
+    pending = site.backups / ".upgrade-pending"
+    original = pending.read_bytes()
+    changed = "other.example/log" if setting.endswith("ORIGIN") else seed(10)
+    configured(site, **{setting: changed})
+    site_state(site, calls=[], rules=[])
+    for command in (("upgrade", "--resume", "--check"), ("upgrade", "--resume")):
+        refused = site.run(*command)
+        assert refused.returncode == 1, refused.stdout
+        assert pending.read_bytes() == original and site.running() == ["postgres"]
+        assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+        no_switch(site)
+        exposed = (
+            "".join(site.lines()) + cut.stdout + cut.stderr + refused.stderr + original.decode()
+        )
+        assert not any(seed(i) in exposed for i in (*range(1, 6), 10))
+    configured(site, **SIGNERS, SITE_ENGINE_MEMORY="3g")
+    resumed = site.run("upgrade", "--resume")
+    assert resumed.returncode == 0, resumed.stderr
+    assert not [line for line in site.lines() if line.endswith("-T migrate")]
+
+
+@pytest.mark.parametrize("change", ["MENDARI_LOG_KEY", "MENDARI_REGISTRY_LOG_ORIGIN"])
+def test_original_preflight_does_not_authorize_different_signing_settings(
+    tmp_path: Path, change: str
+) -> None:
+    changed = "other.example/log" if change.endswith("ORIGIN") else seed(10)
+    site = site_at(tmp_path, rules=[{"when": "jobs forks", "settings": {change: changed}}])
+    configured(site, **SIGNERS)
+    result = site.run("upgrade", "--image", CURRENT)
+    assert result.returncode == 1, result.stdout
+    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+    assert not [line for line in site.lines() if line.endswith("-T migrate")]
+    assert not (site.backups / ".upgrade").exists()
+
+
+@pytest.mark.parametrize("prior", [b"", b"from=earlier\nto=previous\nbackup=older.dump\n"])
+def test_resume_repairs_interrupted_note_publication_and_retains_the_prior_note(
+    tmp_path: Path, prior: bytes
+) -> None:
+    site = site_at(tmp_path, cut_publication=True)
+    note = site.backups / ".upgrade"
+    if prior:
+        note.write_bytes(prior)
+    cut = site.run("upgrade", "--image", CURRENT)
+    assert cut.returncode == 1 and site.running() == ["postgres"]
+    assert not [line for line in site.lines() if line.endswith("-T migrate")]
+    pending = site.backups / ".upgrade-pending"
+    original = pending.read_bytes()
+    assert (note.read_bytes() if note.exists() else b"") == prior
+    site_state(site, calls=[], cut_publication=False)
+    assert site.run("start").returncode == 1
+    checked = site.run("upgrade", "--resume", "--check")
+    assert checked.returncode == 0, checked.stderr
+    assert (note.read_bytes() if note.exists() else b"") == prior
+    no_switch(site)
+    resumed = site.run("upgrade", "--resume")
+    assert resumed.returncode == 0, resumed.stderr
+    assert note.read_bytes() == original and not pending.exists()
+    assert json.loads(site.state.read_text())["note_at_migration"] == original.decode()
+    assert len(site.made()) == 1
+    if prior:
+        assert any(path.read_bytes() == prior for path in site.backups.glob(".upgrade-prior-*"))
+
+
+def test_resume_never_replaces_an_unrelated_note_during_publication(tmp_path: Path) -> None:
+    site = site_at(tmp_path, cut_publication=True)
+    assert site.run("upgrade", "--image", CURRENT).returncode == 1
+    note = site.backups / ".upgrade"
+    note.write_text("a different operation")
+    site_state(site, calls=[], cut_publication=False)
+    assert site.run("upgrade", "--resume").returncode == 1
+    assert note.read_text() == "a different operation"
     no_switch(site)
