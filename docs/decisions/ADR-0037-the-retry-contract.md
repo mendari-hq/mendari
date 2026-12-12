@@ -465,6 +465,18 @@ keeps what it would have been.
      back, as ADR-0033, point 3 does for a decision. This alone closes the double hold, keyed
      or not, and needs no mark (phase 1).
 5. **The reservation commits with the effect, and a stale claimant is fenced.**
+   - **A lost guard count requires independent evidence.** PostgreSQL can confirm
+     the transaction while only the unconditional usage write succeeded. When the
+     answer carrying the row counts is lost, check the committed key, owner,
+     generation, operation, fingerprint, result references and status. For a
+     decision also require the original record digest and creation event hash.
+     A superseded claimant cannot return its computed answer. A missing or
+     unreadable witness cannot authorize a new call or a second usage write.
+     A reservation created inside a write with lost counts resolves through
+     the durable replay path, including its one-time-value omissions.
+     If recording stops with an unknown outcome, leave the reservation until
+     the commit can be read or its lease expires. The same rule covers JSON
+     and both FHIR representations.
    - **The commit.** The chained write that carries the effect also sets
      `state = 'committed'` and its status, `WHERE` the key matches, `generation` is the
      claimant's and `state` is `reserved` or `partial`. For a part, it sets that part's row

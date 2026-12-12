@@ -11,10 +11,10 @@ from typing import Any, Literal
 
 from mendari.core import clock, idempotency
 from mendari.core.audit._base import _now, _scope
-from mendari.core.audit._chain import _Chain
 from mendari.core.audit._decisions import _decision_found, _decision_read, _held_input
+from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
-from mendari.core.db import Delete, Read, Update, Write
+from mendari.core.db import GUARD, Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
 from mendari.errors import NoteError
@@ -35,7 +35,7 @@ def _last_purge(db: _Session) -> dict[str, Any] | None:
 _ERASED = ("sealed", "erased_at", "erased_by")
 
 
-class _Retention(_Chain):
+class _Retention(_Replays):
     def erase_note(self, note_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
         """Erase a note (`mendari notes erase`): its row keeps its id, decision and when, and
         loses its text and salt, so the commitment chained on its event is noise from now on;
@@ -113,24 +113,31 @@ class _Retention(_Chain):
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not erased_by.strip() or len(erased_by) > 200 or not erased_by.isprintable():
             raise NoteError("who erases is a name or identifier of at most 200 characters")
+        claim = self.keyed("erase")
+        kept_input = Read(
+            "SELECT decision_id AS kept_input FROM decision_inputs WHERE decision_id = ?",
+            (decision_id,),
+        )
         reads = [
             _decision_read(self._db.kind, decision_id),
-            Read("SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (decision_id,)),
             Read(
                 "SELECT id FROM notes WHERE decision_id = ? AND sealed IS NOT NULL "
                 "ORDER BY created_at, id",
                 (decision_id,),
             ),
+            self.key_lookup(claim, kept_input),
         ]
         # The decision, its sealed input and its notes in the opening; the input's deletion,
         # the notes' erasure and their events in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, inputs, noted = db.found
+            found, noted, inputs = db.found
+            if claim is not None:
+                claim.check_opening(inputs[0])
             item = _decision_found(db, found)
             if item is None:
                 raise NoteError(f"no decision {decision_id}")
             in_chain = _held_input(item)
-            kept = inputs[0] if inputs else None
+            kept = inputs[0]["kept_input"] if inputs else None
             notes = [row["id"] for row in noted]
             if kept is None and not notes:
                 if in_chain:
@@ -140,23 +147,37 @@ class _Retention(_Chain):
                         "removes (docs/deploying-with-phi.md)"
                     )
                 raise NoteError(f"decision {decision_id} keeps no input or note to erase")
-            erased_at = _now()
-            writes: list[Write] = []
-            if kept is not None:
-                writes.append(Delete("decision_inputs", ("decision_id",), ((decision_id,),)))
-            if notes:
-                rows = tuple((note, None, erased_at, erased_by) for note in notes)
-                writes.append(Update("notes", ("id",), _ERASED, rows))
             who = {"reason": reason, "erased_by": erased_by}
             org = item["org"]
-            self._append_many(
+            group = self._append_many(
                 db,
                 "note.erased",
                 [(decision_id, self._bound({"note_id": note, **who}, org)) for note in notes],
             )
             if kept is not None:
-                self._append(db, decision_id, "input.erased", self._bound(who, org))
+                group.extend(
+                    self._append_many(db, "input.erased", [(decision_id, self._bound(who, org))])
+                )
+            # The keyed answer and the erased note rows use the same immutable clock
+            # reading. This works even for an input-only erasure with no note left.
+            erased_at = group[0]["created_at"] if claim is not None else _now()
+            answered = (
+                decision_id,
+                group[0]["prev_hash"],
+                group[-1]["prev_hash"],
+                group[-1]["hash"],
+            )
+            when = None if claim is None else GUARD
+            writes: list[Write] = self.key_written(db, claim, answered)
+            if kept is not None:
+                writes.append(
+                    Delete("decision_inputs", ("decision_id",), ((decision_id,),), when=when)
+                )
+            if notes:
+                rows = tuple((note, None, erased_at, erased_by) for note in notes)
+                writes.append(Update("notes", ("id",), _ERASED, rows, when=when))
             db.commit_with(writes, "")
+            self.key_settled(db, claim, answered)
         return {
             "decision_id": decision_id,
             "input": kept is not None,

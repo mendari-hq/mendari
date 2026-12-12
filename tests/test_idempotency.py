@@ -116,6 +116,7 @@ def claim_of(keys: IdempotencyKeys, row: KeyRow) -> Claim:
         route=row.route,
         result_kind=row.result_kind,
         generation=row.generation,
+        owner=row.claim,
         ids=row.ids,
     )
 
@@ -225,7 +226,7 @@ def test_a_lapsed_released_or_partial_row_is_taken_over_with_its_ids(
     partial, _ = reserved(keys, "partial")
     assert keys.partial(claim_of(keys, partial))
     left = keys.take_over(SCOPE, partial.key_hash, lease_s=60.0)
-    assert left is not None and left.state == "partial"
+    assert left is not None and left.state == "reserved" and left.live
 
 
 def test_only_the_claimant_s_generation_gives_a_row_back(keys: IdempotencyKeys) -> None:
@@ -489,12 +490,27 @@ def test_a_released_or_lapsed_key_is_taken_over_and_decides_under_its_kept_id(
 def test_a_mutating_route_not_yet_keyed_refuses_a_key(
     served: tuple[TestClient, AuditStore],
 ) -> None:
-    client, _ = served
+    client, store = served
     refused = client.post(
-        f"/api/agents/{AGENT}/fhir/decide", json={}, headers={"Idempotency-Key": "synthetic-key-5"}
+        f"/api/agents/{AGENT}/evals", json={}, headers={"Idempotency-Key": "synthetic-key-5"}
     )
     assert refused.status_code == 400
-    assert refused.json()["resourceType"] == "OperationOutcome"
+    assert refused.json()["error"] == "KeyRefused"
+    assert not rows(store)
+
+
+def test_fhir_validation_still_refuses_the_same_input_with_or_without_a_key(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    path = f"/api/agents/{AGENT}/fhir/decide"
+    for data, status in (({}, 422), ({"resourceType": "Patient", "gender": 1}, 400)):
+        unkeyed = client.post(path, json=data)
+        keyed = client.post(path, json=data, headers={"Idempotency-Key": "synthetic-key-5"})
+        assert unkeyed.status_code == keyed.status_code == status
+        assert keyed.json()["resourceType"] == "OperationOutcome"
+        assert keyed.json() == unkeyed.json()
+        assert not rows(store) and decided(store) == 0
 
 
 def test_a_replay_is_not_charged_against_the_rate_limit(
@@ -1127,3 +1143,203 @@ def test_a_body_is_read_whole_across_its_parts_and_given_once() -> None:
     first, second, third = asyncio.run(twice())
     assert first == {"type": "http.request", "body": b'{"a": 1}', "more_body": False}
     assert second == third == {"type": "http.disconnect"}
+
+
+@pytest.mark.parametrize("persistently", [False, True])
+def test_a_busy_lookup_never_turns_a_keyed_hold_into_an_unkeyed_hold(
+    served: tuple[TestClient, AuditStore], monkeypatch: pytest.MonkeyPatch, persistently: bool
+) -> None:
+    from mendari.errors import StoreBusy
+
+    client, store = served
+    key = {"Idempotency-Key": "same-hold-through-contention"}
+    body = {"reason": "synthetic"}
+    first = client.post("/api/holds", json=body, headers=key)
+    assert first.status_code == 201
+    lookup = IdempotencyKeys.look_up
+    remaining = 2
+
+    def busy(self: IdempotencyKeys, scope: KeyScope, hashed: str) -> KeyRow | None:
+        nonlocal remaining
+        if persistently or remaining:
+            remaining -= 1
+            raise StoreBusy("connection", "synthetic")
+        return lookup(self, scope, hashed)
+
+    monkeypatch.setattr(IdempotencyKeys, "look_up", busy)
+    replay = client.post("/api/holds", json=body, headers=key)
+    assert replay.status_code == 201 and replay.json()["id"] == first.json()["id"]
+    assert replay.headers["Idempotent-Replayed"] == "true"
+    assert len(store.holds(everyone=True)) == 1
+    assert client.post("/api/holds", json={"reason": "other"}, headers=key).status_code == 422
+    assert client.delete(f"/api/holds/{first.json()['id']}").status_code == 204
+    assert not store.holds(everyone=True)
+
+
+@pytest.mark.parametrize("method", ["release", "partial", "forget"])
+def test_a_recycled_generation_never_authorizes_an_old_claim(
+    keys: IdempotencyKeys, method: str
+) -> None:
+    original, _ = reserved(keys, "recycled")
+    stale = claim_of(keys, original)
+    assert keys.forget(stale)
+    fresh, ours = reserved(keys, "recycled")
+    assert ours and fresh.generation == original.generation and fresh.claim != original.claim
+    assert not getattr(keys, method)(stale)
+    kept = keys.look_up(SCOPE, fresh.key_hash)
+    assert kept and kept.state == "reserved" and kept.claim == fresh.claim
+
+
+def test_one_takeover_of_a_yielded_partial_has_exclusive_ownership(keys: IdempotencyKeys) -> None:
+    row, _ = reserved(keys, "one-owner")
+    assert keys.partial(claim_of(keys, row))
+    taken = keys.take_over(SCOPE, row.key_hash, lease_s=60)
+    assert taken and taken.live
+    assert keys.take_over(SCOPE, row.key_hash, lease_s=60) is None
+
+
+@pytest.mark.parametrize(
+    "prior_kind",
+    [
+        "action",
+        "action/1/released",
+        "action/1/released/other/online",
+        "action/1/no/confirmed/online",
+        "action/1/released/confirmed/bad",
+    ],
+)
+def test_an_unprovable_historical_action_never_invents_release_authority(
+    served: tuple[TestClient, AuditStore], prior_kind: str
+) -> None:
+    client, store = served
+    decided = client.post(DECIDE, json=message(LETTER)).json()
+    path = f"/api/agents/{AGENT}/actions"
+    body = {
+        "decision_id": decided["id"],
+        "name": "assign_queue",
+        "arguments": {"queue": "front_desk"},
+    }
+    headers = {"Idempotency-Key": "historical"}
+    assert client.post(path, json=body, headers=headers).status_code == 200
+    with store._db.session(exclusive=False) as db:
+        db.all("UPDATE idempotency_keys SET result_kind = ?", (prior_kind,))
+    replay = client.post(path, json=body, headers=headers)
+    assert replay.status_code == (409 if prior_kind == "action" else 410)
+    assert "retry-after" not in replay.headers and "release" not in replay.json()
+
+
+def test_a_recycled_generation_fences_the_commit_and_preserves_the_new_owner(
+    db_target: str,
+) -> None:
+    instance = opened(db_target, PhiPolicy(mode="off"), "reused-generation")
+    with instance.store as store:
+        keys = store.idempotency
+
+        def reserve() -> Claim:
+            row, ours = keys.reserve(
+                SCOPE,
+                hashed("same"),
+                fingerprint="c" * 64,
+                route="POST /api/test",
+                result_kind="decision",
+                ids=(str(uuid.uuid4()),),
+                lease_s=60,
+            )
+            assert ours
+            return claim_of(keys, row)
+
+        stale = reserve()
+        assert keys.forget(stale)
+        current = reserve()
+        assert current.generation == stale.generation and stale.owner != current.owner
+        with claiming(stale), pytest.raises(idempotency.ClaimFenced):
+            instance.decide(LETTER)
+        assert store.get(stale.ids[0]) is None
+        with claiming(current):
+            instance.decide(LETTER)
+        assert store.get(current.ids[0]) is not None and store.verify()["ok"]
+
+
+def test_a_takeover_losing_its_observed_owner_cannot_claim_a_reinserted_request(
+    keys: IdempotencyKeys,
+) -> None:
+    old, _ = reserved(keys, "previous", lease_s=-1)
+    assert keys.forget(claim_of(keys, old))
+    current, _ = reserved(keys, "previous", lease_s=-1)
+    assert keys.take_over(SCOPE, old.key_hash, lease_s=60, observed=old) is None
+    assert keys.take_over(SCOPE, current.key_hash, lease_s=60, observed=current) is not None
+
+
+def test_a_committed_part_is_preserved_during_takeover_and_cannot_be_written_twice(
+    keys: IdempotencyKeys,
+) -> None:
+    row, _ = keys.reserve(
+        SCOPE,
+        hashed("parts"),
+        fingerprint="b" * 64,
+        route="POST /api/test",
+        result_kind="decisions",
+        ids=("first",),
+        lease_s=60,
+        part_ids=("a", "b"),
+    )
+
+    def commit(held: Claim, number: int) -> bool:
+        with keys._db.session(exclusive=True, reads=[]) as db:
+            db.commit_with(held.guard(part=number, last=number == 1), "")
+            return not db.fenced
+
+    old = claim_of(keys, row)
+    assert commit(old, 0) and keys.partial(old)
+    current = keys.take_over(SCOPE, row.key_hash, lease_s=60)
+    assert current and current.live and current.uncommitted_parts() == {1: "b"}
+    assert not commit(old, 1)
+    assert commit(claim_of(keys, current), 1)
+    assert not commit(claim_of(keys, current), 1)
+    final = keys.look_up(SCOPE, row.key_hash)
+    assert final and final.state == "committed" and not final.uncommitted_parts()
+
+
+def test_a_key_whose_lifetime_ended_cannot_be_claimed_while_awaiting_purge(
+    keys: IdempotencyKeys,
+) -> None:
+    old, _ = keys.reserve(
+        SCOPE,
+        hashed("expired"),
+        fingerprint="f" * 64,
+        route="POST /api/test",
+        result_kind="decision",
+        ids=("id",),
+        lease_s=-5,
+        ttl_s=-1,
+    )
+    claim = claim_of(keys, old)
+    assert keys.take_over(SCOPE, old.key_hash, lease_s=60) is None
+    assert not keys.release(claim) and not keys.forget(claim) and not keys.partial(claim)
+
+
+def test_multipart_cleanup_bounds_each_child_delete_and_preserves_live_work(
+    keys: IdempotencyKeys,
+) -> None:
+    """164 times 50 children require more than 32,766 SQL parameters in one statement."""
+    for n in range(165):
+        key = f"many-{n}"
+        row, ours = keys.reserve(
+            SCOPE,
+            hashed(key),
+            fingerprint="d" * 64,
+            route="POST /api/test",
+            result_kind="decisions",
+            ids=(f"request-{n}",),
+            part_ids=tuple(f"{n}-{i}" for i in range(50)),
+            lease_s=60,
+            ttl_s=-1 if n < 164 else 3600,
+        )
+        assert ours and row.parts == 50
+    assert keys.purge(batch=164) == 164
+    assert keys.purge(batch=164) == 0
+    live = keys.look_up(SCOPE, hashed("many-164"))
+    assert live and live.live and len(live.uncommitted_parts()) == 50
+    with keys._db.snapshot() as db:
+        assert db.one("SELECT COUNT(*) AS n FROM idempotency_parts") == {"n": 50}
+        assert db.one("SELECT COUNT(*) AS n FROM idempotency_keys") == {"n": 1}
