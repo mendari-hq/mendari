@@ -40,11 +40,53 @@ def _once(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def evidence_object(text: str) -> dict[str, Any]:
+    """No last-value-wins interpretation of a stored reference, header or report."""
+    value = json.loads(text, object_pairs_hook=_once)
+    if not isinstance(value, dict):
+        raise ValueError("unavailable dataset evidence")
+    return value
+
+
+def _ordinary(record: Mapping[str, Any]) -> None:
+    """A name, an id or unrelated provenance says nothing about the source of a case."""
+    from mendari.evals.corrections import FORMAT
+
+    _require(record.get("format") != FORMAT)
+    attributes = record.get("attributes")
+    if isinstance(attributes, dict):
+        _require(attributes.get(site_cases.EXPORTED_BY) != site_cases.EXPORT)
+    provenance = record.get("provenance")
+    if isinstance(provenance, dict):
+        for label in provenance.values():
+            if isinstance(label, dict):
+                _require("decision" not in label and "overrode" not in label)
+
+
+def check_agent_file(raw: bytes) -> None:
+    """Refuse recognizable case records before storing or reopening an agent file.
+
+    A manifest edit can name any covered file. Inspect plausible JSON Lines records
+    independently of the path, including escaped keys and duplicate members. Leave
+    ordinary syntax and schema problems to the version's existing validation.
+    """
+    if not any(key in raw for key in (b'"provenance"', b'"exported_by"', b'"format"', b"\\u")):
+        return
+    decoder = json.JSONDecoder(object_pairs_hook=_once)
+    for encoded in BytesIO(raw):
+        if not encoded.lstrip().startswith(b"{"):
+            continue
+        try:
+            record = decoder.decode(encoded.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(record.get("input"), dict):
+            _ordinary(record)
+
+
 def cases(raw: bytes, kind: str) -> Iterator[dict[str, Any]]:
     """Read the original lines. Only LF ends a line, as in load_dataset. Duplicate object
     keys can conceal provenance even on an upload. Never substitute a loader's default id."""
-    from mendari.evals.corrections import FORMAT
-
     _require(kind in ("upload", "improvement"))
     seen: set[str] = set()
     decoder = json.JSONDecoder(object_pairs_hook=_once)
@@ -62,17 +104,7 @@ def cases(raw: bytes, kind: str) -> Iterator[dict[str, Any]]:
             )
             seen.add(key)
         else:
-            # Names are arbitrary and unrelated provenance is legitimate. Even one
-            # recognizable correction in a mixed upload requires the guarded path.
-            _require(record.get("format") != FORMAT)
-            attributes = record.get("attributes")
-            if isinstance(attributes, dict):
-                _require(attributes.get(site_cases.EXPORTED_BY) != site_cases.EXPORT)
-            provenance = record.get("provenance")
-            if isinstance(provenance, dict):
-                for label in provenance.values():
-                    if isinstance(label, dict):
-                        _require("decision" not in label and "overrode" not in label)
+            _ordinary(record)
         yield record
 
 
@@ -167,16 +199,18 @@ def _events(
 
 
 def stored(db: Session, org: str, dataset_id: str) -> dict[str, Any] | None:
-    """Do not load a report or an oversized body. Check the actual length, not a size column."""
+    """Bound the check report and dataset independently using the actual byte lengths."""
     from mendari import settings
 
     metadata = ("id", "org", "name", "state", "kind", "digest", "agent_id", "created_by", "sha256")
     return db.one(
         f"SELECT {', '.join(metadata)}, cases, sealed, "
+        f"CASE WHEN {_bytes(db, 'report')} <= ? THEN report END AS report, "
         f"CASE WHEN {_bytes(db, 'data')} <= CASE WHEN kind = 'upload' THEN ? ELSE ? END "
         "THEN data END AS data FROM store_datasets WHERE org = ? AND id = ? "
         f"AND {_bytes(db, *metadata)} <= ?",
         (
+            _dataset_bytes(),
             max(settings.store_org_bytes(), settings.DEFAULT_STORE_ORG_BYTES),
             _dataset_bytes(),
             org,
@@ -190,6 +224,13 @@ def committed(db: Session, row: Mapping[str, Any], raw: bytes) -> int:
     """Check the bytes and every field the creation event committed before parsing any case."""
     _require(row["sha256"] == hashlib.sha256(raw).hexdigest())
     _require(type(row["cases"]) is int and row["cases"] > 0)
+    check = evidence_object(row["report"])
+    _require(
+        check["dataset"] == row["name"]
+        and check["sha256"] == row["sha256"]
+        and type(check["cases"]) is int
+        and check["cases"] == row["cases"]
+    )
     subject, kind = f"store_dataset:{row['id']}", "store_dataset.created"
     event = _events(db, row["org"], [subject], (kind,))[subject, kind]
     expected = {
@@ -204,8 +245,12 @@ def committed(db: Session, row: Mapping[str, Any], raw: bytes) -> int:
     return int(event["seq"])
 
 
-def job_commitment(db: Session, org: str, job: Mapping[str, Any]) -> None:
-    """Match the mutable job projection against the exact creation event."""
+def job_commitment(
+    db: Session, org: str, job: Mapping[str, Any], recorded: Mapping[str, Any] | None = None
+) -> int:
+    """Authenticate the original target and dataset hash, and a saved report if present.
+    The event does not contain the dataset id or name. A stored source must have existed
+    before this job, and a report must follow it."""
     subject, kind = f"store_job:{job['id']}", "store_job.created"
     event = _events(db, org, [subject], (kind,))[subject, kind]
     expected = {
@@ -218,6 +263,11 @@ def job_commitment(db: Session, org: str, job: Mapping[str, Any]) -> None:
     if "agent" in job:
         expected["agent"] = job["agent"]
     _require(event["payload"] == audit._canonical(expected))
+    if recorded is not None:
+        subject, kind = f"eval:{job['report_id']}", "eval.recorded"
+        saved = _events(db, org, [subject], (kind,))[subject, kind]
+        _require(saved["seq"] > event["seq"] and saved["payload"] == audit._canonical(recorded))
+    return int(event["seq"])
 
 
 def agent_ids(db: Session, org: str, digest: str, *, before: int | None = None) -> list[str]:

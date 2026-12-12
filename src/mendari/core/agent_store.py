@@ -134,6 +134,7 @@ class CheckedDataset:
     head: str | None
     org: str = field(repr=False)
     dataset_id: str = field(repr=False)
+    created_seq: int = field(repr=False)
 
 
 _DATASET_UNAVAILABLE = "the dataset or its source evidence is unavailable"
@@ -156,7 +157,7 @@ def _dataset_evidence() -> Iterator[None]:
         yield
     except (Unavailable, StoreError):
         raise
-    except (MendariError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+    except (MendariError, ValueError, LookupError, TypeError, RecursionError, OverflowError):
         raise StoreError(_DATASET_UNAVAILABLE, 409) from None
 
 
@@ -401,6 +402,9 @@ def _prepare(
     large = sorted(path for path, data in kept.items() if len(data) > MAX_FILE_BYTES)
     if large:
         raise StoreError(f"{large[0]}: larger than {MAX_FILE_BYTES} bytes", 413)
+    with _dataset_evidence():
+        for data in kept.values():
+            _improvement.check_agent_file(data)
     with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
         root = Path(scratch) / "agent"
         if original is None:
@@ -1108,6 +1112,8 @@ class AgentStore:
         for item in listed:
             if hashlib.sha256(blobs[item["path"]]).hexdigest() != item["sha256"]:
                 raise StoreError(f"version {digest}: a stored file does not match its hash", 500)
+            with _dataset_evidence():
+                _improvement.check_agent_file(blobs[item["path"]])
         return blobs
 
     def load(self, org: str, digest: str) -> Agent:
@@ -1631,16 +1637,22 @@ class AgentStore:
             )
         return answer
 
-    def _dataset_row(self, org: str, dataset_id: str) -> Any:
+    def _dataset_row(self, org: str, dataset_id: str, *, kind_only: bool = False) -> Any:
         org = _dataset_org(org)
+        columns = "kind" if kind_only else _DATASET_METADATA
         with self.store._db.session(exclusive=False) as db:
             found = db.one(
-                f"SELECT {_DATASET_METADATA} FROM store_datasets WHERE id = ? AND org = ?",
+                f"SELECT {columns} FROM store_datasets WHERE id = ? AND org = ?",
                 (dataset_id, org),
             )
         if found is None:
             raise StoreError("no such dataset in this organization's store", 404)
         return found
+
+    def dataset_kind(self, org: str, dataset_id: str) -> str:
+        """Choose the required permission without loading a possibly damaged check report.
+        A consumer must still verify the dataset and all its evidence before use."""
+        return str(self._dataset_row(org, dataset_id, kind_only=True)["kind"])
 
     def dataset(self, org: str, dataset_id: str) -> dict[str, Any]:
         """One of `org`'s datasets as its uploader may see it: its name, SHA-256, how many cases,
@@ -1739,7 +1751,7 @@ class AgentStore:
                     sealed=bool(row["sealed"]),
                     before=created,
                 )
-            return CheckedDataset(raw, row["name"], kind, records, head, org, dataset_id)
+            return CheckedDataset(raw, row["name"], kind, records, head, org, dataset_id, created)
 
     def dataset_bytes(self, org: str, dataset_id: str) -> tuple[bytes, str]:
         """A ready dataset's original JSON Lines and name, for a job, never a route."""

@@ -805,7 +805,9 @@ def add_store_routes(
         _, org = person(request)
         asked = body or AdvanceRequest()
         try:
-            reader = None
+            # A route must expressly authorize reviewed reads. A job that changes
+            # source after this check cannot fall back to the library's requester.
+            reader = ""
             if improvement(org, with_jobs().job(org, job_id).get("dataset")):
                 reader = case_reader(request, "running a job on the improvement dataset")
             # A job advances where it stopped, whatever an earlier call kept (its claim, a
@@ -912,7 +914,7 @@ def add_store_routes(
         if not dataset or "id" not in dataset:
             return False
         try:
-            return store.dataset(org, str(dataset["id"])).get("kind") == "improvement"
+            return store.dataset_kind(org, str(dataset["id"])) == "improvement"
         except StoreError:
             return False  # the job's own lookup refuses it, with why
 
@@ -977,15 +979,24 @@ def add_store_routes(
             # Every attempted case is an authorized read, even if no figure can be shown.
             try:
                 with repeatable():
-                    store.store.chain_input_reads(org, attempted, reader=reader)
+                    chained = store.store.chain_input_reads(org, attempted, reader=reader)
+                    if chained != len(attempted):
+                        raise StoreError(
+                            "the proposed tests' input reads could not be verified", 409
+                        )
             finally:
                 # Proposals have no report write to carry usage. Settle each
                 # attempted run once, including an interrupted or denied one.
                 unkept = counted(store.store, usage_of(made))
+                if unkept:
+                    # A denial during the loop or the final source check must
+                    # not hide a usage failure. Preserve any earlier run cut.
+                    not_cut_short(run, None, {}, work="tests", more_calls=unkept)
+                    raise EvaluationUnrecorded(
+                        "statement", calls_unkept=unkept, work="tests"
+                    ) from None
         store.refresh_dataset(org, dataset_id, checked)
-        not_cut_short(run, None, {}, work="tests", more_calls=unkept)
-        if unkept:
-            raise EvaluationUnrecorded("statement", calls_unkept=unkept, work="tests")
+        not_cut_short(run, None, {}, work="tests")
         return results
 
     def improvement_target(org: str, raw: bytes) -> str:
@@ -1068,7 +1079,7 @@ def add_store_routes(
         _, org = person(request)
         owned(org, digest, states=(DRAFT, "promoted", "retired"))
         try:
-            if store.dataset(org, dataset).get("kind") != "improvement":
+            if store.dataset_kind(org, dataset) != "improvement":
                 raise HTTPException(422, "proposed tests come from an improvement dataset")
             results = proposed_results(org, digest, dataset, reader=reader)
         except StoreError as error:
