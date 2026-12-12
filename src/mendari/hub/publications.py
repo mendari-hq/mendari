@@ -48,16 +48,22 @@ def require_version(namespace: str, name: str, version: str) -> None:
 def check_event(kind: str, subject: str, payload: Row, stored: Row | None) -> None:
     """Hold every version subject to the grammar, including an evaluation superseded
     (subject alone) and a site's ticket (site subject, version in the payload or row)."""
+    # Private site evidence belongs to the registry's own stream. The field
+    # "agent" would put the reporting site's identity in the publisher stream (§4).
+    site = kind in ("site.ticket_issued", "report.shared")
+    if site and log_format.stream_key(log_format.REGISTRY_LOG, dict(payload), subject):
+        raise HubError("a site's version evidence must stay in the registry stream")
     if kind.startswith(("agent.", "evaluation.")) or kind == "report.shared":
         agent, _, version = subject.partition("@")
         namespace, _, name = agent.partition("/")
         require_version(namespace, name, version)
         if (kind != "evaluation.superseded" or "agent" in payload or "version" in payload) and (
-            payload.get("agent") != agent or payload.get("version") != version
+            payload.get("site_agent" if site else "agent") != agent
+            or payload.get("version") != version
         ):
             raise HubError("the event names another agent or version")
     elif kind == "site.ticket_issued":
-        ticket_agent, ticket_version = payload.get("agent"), payload.get("version")
+        ticket_agent, ticket_version = payload.get("site_agent"), payload.get("version")
         if not isinstance(ticket_agent, str) or not isinstance(ticket_version, str):
             raise HubError("a ticket must name an agent and version")
         namespace, _, name = ticket_agent.partition("/")
@@ -182,6 +188,8 @@ class Evidence:
             return payload
         kind, subject = event["event"], event["subject"]
         before = event["seq"] <= self.bridge
+        if not before and kind in ("site.ticket_issued", "report.shared"):
+            check_event(kind, subject, payload, None)
         table = (_BEFORE if before else _AFTER).get(kind)
         if table is not None:
             written = payload.get("row")
