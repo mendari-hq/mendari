@@ -64,10 +64,15 @@ def _pg(tree: JSON) -> JSON:
 
 def plans(db: Session, names: list[str], before: int) -> JSON:
     """Replay the exact parameterized reader queries under EXPLAIN in an isolated snapshot."""
+    if not 0 < len(names) <= _verify._VERIFY_BATCH or len(set(names)) != len(names):
+        raise ValueError("expected one nonempty batch of distinct subjects")
     statements: dict[str, tuple[str, Sequence[Any]]] = {}
 
     def record(sql: str, params: Sequence[Any] = ()) -> list[JSON]:
-        statements[_what(sql)] = sql, params
+        label = _what(sql)
+        if label in statements:
+            raise RuntimeError("more than one query for a single batch")
+        statements[label] = sql, params
         return []
 
     with patch.object(db, "all", record):
@@ -114,6 +119,8 @@ def measure(store: AuditStore) -> JSON:
         return rows
 
     result = {"plans": plan}
+    full_count = 0
+    full_head = None
     for tail in (False, True):
         queries.clear()
         returned.clear()
@@ -121,6 +128,14 @@ def measure(store: AuditStore) -> JSON:
             checked = store.verify(notes=not tail, since_checkpoint=tail)
         if not checked["ok"]:
             raise RuntimeError("fixture did not verify")
+        if not tail:
+            full_count, full_head = checked["events"], checked["head"]
+        elif (
+            not checked.get("checkpoint")
+            or not 0 < checked["events"] < full_count
+            or checked["head"] != full_head
+        ):
+            raise RuntimeError("expected a nonempty checkpoint suffix of the same verified cut")
         result["tail" if tail else "full"] = {
             "checked": checked["events"],
             "notes": checked.get("notes"),
