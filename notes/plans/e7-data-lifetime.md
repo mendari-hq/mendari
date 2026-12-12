@@ -98,8 +98,8 @@ Archive member names and bytes are read without extracting files.
 An incomplete upload, unavailable key, unsupported
 envelope or malformed tested format cannot produce a clean result.
 
-The manifest links **13 observations to 18 distinct fields**. The other
-574 fields have no direct lifecycle witness here. The tests check each
+The manifest links **13 observations to 21 distinct fields**. The other
+571 fields have no direct lifecycle witness here. The tests check each
 field list against its named observation. Six operations are `covered`
 within their stated scope. Six observations are `retained`, meaning the
 specified text or identifier was still present. One operation was refused
@@ -117,7 +117,7 @@ in different modes. No status confers whole-field or whole-store coverage.
 | immutable_input | unsupported | With off/full storage and no separate body, a direct erase was refused. The original input and evidence remained in the record. |
 | legacy | retained | With a separate plain note, erase cleared the note and reported `still_in_chain`. The immutable input and evidence survived purge and reopening under encrypt, byte for byte. |
 | improvement | retained | Erasing one of two sources blocked reuse, a proposal, creation of another copy and a queued job. The original seal still opened to both complete cases. The second organization's dataset remained usable. |
-| proposal | retained | A case accepted before erasure remained accepted after reopening. The proposal row and acceptance event kept its ID. Both `dataset_bytes` and `dataset_records` raised `StoreError` with status 409. Opening the seal recovered the original JSON Lines byte for byte. The input text appeared only in that dataset body. |
+| proposal | retained | After reopening, the proposal still named the accepted case and its dataset. The creation and acceptance events each retained the dataset ID in both the subject and payload. Both `dataset_bytes` and `dataset_records` raised `StoreError` with status 409. Opening the seal recovered the original JSON Lines byte for byte. The input text appeared only in that dataset body. |
 | younger_note | retained | A review note made two days later repeated the source marker. A one-day scheduled-age purge removed the input but the note still disclosed it to a reviewer. The next tested purge beyond the note's own deadline cleared it. |
 | action_note | retained | A caller repeated the input in an action two days later. A reviewer and the inspector found both the escaped Unicode marker and the ASCII control in separate trials after the scheduled purge. Only the encrypted input was removed. The next purge cleared the note in both modes, leaving the off/full record intact. |
 | registry | retained | The refused claim's note remained in the claim and registry event. The display name remained in the namespace after an engine purge in the shared file. This is separate registry history. |

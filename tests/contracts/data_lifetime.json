@@ -254,8 +254,8 @@
     },
     "proposal": {
       "status": "retained",
-      "fields": ["store_proposals.case_id", "audit_events.payload"],
-      "scope": "An accepted case id survives source erasure in the proposal and its event. Both dataset readers refuse access. The input text remains only in the sealed dataset in this fixture"
+      "fields": ["store_datasets.id", "store_proposals.dataset_id", "store_proposals.case_id", "audit_events.decision_id", "audit_events.payload"],
+      "scope": "The dataset id survives source erasure in both subject and payload of the creation and proposal events. The proposal retains the case and dataset ids. Both dataset readers refuse access. The input text remains only in the sealed dataset in this fixture"
     },
     "registry": {
       "status": "retained",
@@ -471,7 +471,7 @@
       "unknowns": "Subject mapping, prose and identity inside old events. Pin paths do not prove safe values",
       "columns": {
         "seq": {"sql": "INTEGER", "check": "number"},
-        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal"]},
         "event": {"sql": "TEXT", "check": "scalar"},
         "payload": {
           "sql": "TEXT",
@@ -2342,8 +2342,10 @@
         "id": {
           "sql": "TEXT",
           "check": "scalar",
-          "copies": ["audit_events.payload", "store_jobs.dataset", "store_proposals.dataset_id", "@worker", "@api", "@export"],
+          "proofs": ["proposal"],
+          "copies": ["audit_events.decision_id", "audit_events.payload", "store_jobs.dataset", "store_proposals.dataset_id", "@worker", "@api", "@export"],
           "references": {
+            "audit_events.decision_id": "The creation and proposal events use store_dataset:<id> as the subject",
             "audit_events.payload": "Dataset id in creation and proposal events",
             "store_jobs.dataset": "Dataset id in a job targeting this dataset",
             "store_proposals.dataset_id": "Parent dataset id for the proposed case"
@@ -2674,7 +2676,7 @@
         "id": {"sql": "TEXT", "check": "scalar"},
         "org": {"sql": "TEXT", "check": "identity"},
         "digest": {"sql": "TEXT", "check": "scalar"},
-        "dataset_id": {"sql": "TEXT", "check": "scalar"},
+        "dataset_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal"]},
         "case_id": {"sql": "TEXT", "check": "identity", "proofs": ["proposal"]},
         "state": {"sql": "TEXT", "check": "scalar"},
         "decided_by": {"sql": "TEXT", "check": "identity"},
