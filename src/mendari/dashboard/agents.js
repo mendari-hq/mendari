@@ -606,7 +606,7 @@ function addHtml(found, hub) {
 // files that read as a person's details come with where (never what).
 async function pull(ref, acceptNewKey) {
   try {
-    const body = await storeWrite("POST", "/api/store/pulls", { ref, accept_new_key: acceptNewKey }, { draft: true });
+    const body = await storeWrite("POST", "/api/store/pulls", { ref, accept_new_key: acceptNewKey }, { reserved: true });
     return { ok: true, body };
   } catch (error) {
     if (error.body?.key_changed || error.body?.phi) return { ok: false, body: error.body };

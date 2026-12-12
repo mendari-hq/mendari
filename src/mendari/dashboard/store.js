@@ -35,7 +35,7 @@ const cellTable = ({ id, columns, rows }) =>
     })),
   });
 
-const draft = (path, body) => storeWrite("POST", path, body, { draft: true });
+const draft = (path, body) => storeWrite("POST", path, body, { reserved: true });
 
 const TABS = [
   { key: "agents", label: "Agents", shown: () => may("author") },
@@ -355,7 +355,9 @@ async function showResults(body) {
     const [kind, value] = form.source.value.split(/:(.*)/s);
     const target = form.agent.value.trim() ? { agent: form.agent.value.trim() } : { version: form.version.value };
     whileBusy(form.querySelector("button"), "Making…", async () => {
-      await storeWrite("POST", "/api/store/jobs", { ...target, dataset: { [kind === "id" ? "id" : "name"]: value } });
+      await storeWrite("POST", "/api/store/jobs", {
+        ...target, dataset: { [kind === "id" ? "id" : "name"]: value },
+      }, { reserved: true });
       toast("Job made: run it below");
       await showResults(body);
       wire(body);
