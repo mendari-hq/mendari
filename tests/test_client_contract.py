@@ -881,6 +881,27 @@ def test_keyed_outcome_binds_the_right_request_and_scoped_event(
 
 
 @pytest.mark.parametrize("lost", DROPS)
+def test_retries_an_erasure_with_one_original_verdict(
+    served: tuple[TestClient, AuditStore], lost: str
+) -> None:
+    app, store = served
+    client, transport = through(app, erase=lost.split(","))
+    with client:
+        decision = client.decide(AGENT, message(VISIT)).body["id"]
+        client.feedback(decision, "down", reporter="staff", note="first note")
+        first = client.erase(decision, reason="request", key="first-erasure")
+        assert first.replayed == ("after" in lost)
+        assert first.body["notes"] and first.body["still_in_chain"]
+        client.feedback(decision, "up", reporter="staff", note="second note")
+        again = client.erase(decision, reason="request", key="first-erasure")
+        assert again.replayed and again.body["notes"] == first.body["notes"]
+        assert again.body["erased_at"] == first.body["erased_at"]
+    assert sum(key == "first-erasure" for _, _, key in transport.sent) == len(lost.split(",")) + 2
+    assert kinds(store, decision).count("note.erased") == len(first.body["notes"])
+    assert store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("lost", DROPS)
 def test_feedback_and_review_retry_lost_responses_with_one_verdict(
     served: tuple[TestClient, AuditStore], lost: str
 ) -> None:

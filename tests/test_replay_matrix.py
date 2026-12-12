@@ -128,6 +128,70 @@ def test_a_decision_whose_content_was_erased_is_410(
     assert "Idempotent-Replayed" not in gone.headers
 
 
+@pytest.mark.parametrize("held_line", ["encrypt", "off"], indirect=True)
+def test_an_erasure_retry_never_erases_a_later_note_or_rebuilds_the_input(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, store, mode = held_line
+    decision = keyed(client, "before-erasure").json()["id"]
+    path = f"/api/audit/{decision}/erase"
+    header = {"Idempotency-Key": "erase-once"}
+    body = {"reason": "request"}
+    first = client.post(path, json=body, headers=header)
+    assert first.status_code == 200, first.text
+    erased = first.json()
+    assert erased["notes"] and erased["input"] == (mode == "encrypt")
+    assert erased["still_in_chain"] == (mode == "off")
+    assert client.post(path, json={"reason": "error"}, headers=header).status_code == 409
+    feedback = store.record_feedback(decision, rating="up", reporter="staff", note="later")
+    later = feedback["note_ref"]["id"]
+    again = client.post(path, json=body, headers=header)
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    assert {k: v for k, v in again.json().items() if k != "replay"} == erased
+    assert "later" not in again.text and later not in again.text
+    with store._db.session(exclusive=False) as db:
+        rows = db.all("SELECT id, erased_at FROM notes WHERE decision_id = ?", (decision,))
+        ids = db.one("SELECT ids FROM idempotency_keys WHERE result_kind = 'erase'")["ids"]
+    assert {row["id"]: row["erased_at"] for row in rows} == {
+        **dict.fromkeys(erased["notes"], erased["erased_at"]),
+        later: None,
+    }
+    assert store.replay_erasure(ids.split(), "another-org") is None
+    assert store.replay_erasure([], "default") is None
+    assert store.verify(notes=True)["ok"]
+    if mode == "encrypt":
+        assert keyed(client, "before-erasure").status_code == 410
+    fresh = client.post(path, json=body, headers={"Idempotency-Key": "erase-new"})
+    assert fresh.status_code == 200 and fresh.json()["notes"] == [later]
+    assert fresh.json()["input"] is False
+    for h, expected in [(header, erased), ({"Idempotency-Key": "erase-new"}, fresh.json())]:
+        replayed = client.post(path, json=body, headers=h)
+        assert {k: v for k, v in replayed.json().items() if k != "replay"} == expected
+    with store._db.session(exclusive=True) as db:
+        db.all(
+            "UPDATE idempotency_keys SET ids = ? WHERE result_kind = 'erase' AND ids = ?",
+            (ids[:-64] + "0" * 64, ids),
+        )
+    assert client.post(path, json=body, headers=header).status_code == 410
+
+
+@pytest.mark.parametrize("held_line", ["encrypt"], indirect=True)
+def test_an_input_only_erasure_can_be_replayed_without_a_note_timestamp(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, store, _ = held_line
+    decision = keyed(client, "one-input").json()["id"]
+    store.purge_notes(0)
+    path = f"/api/audit/{decision}/erase"
+    header = {"Idempotency-Key": "just-input"}
+    first = client.post(path, headers=header, json={"reason": "error"})
+    assert first.status_code == 200 and first.json()["notes"] == [] and first.json()["input"]
+    again = client.post(path, headers=header, json={"reason": "error"})
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    assert {k: v for k, v in again.json().items() if k != "replay"} == first.json()
+    assert store.verify(notes=True)["ok"]
+
+
 @pytest.mark.parametrize("mode", ["encrypt", "hash"])
 def test_a_plain_note_an_off_period_left_is_not_opened_outside_off(
     db_target: str, monkeypatch: pytest.MonkeyPatch, mode: str
