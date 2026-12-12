@@ -47,6 +47,8 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
     ("POST", "/api/audit/{decision_id}/outcome"): "outcome",
+    ("POST", "/api/review/{decision_id}"): "review",
+    ("POST", "/api/audit/{decision_id}/feedback"): "feedback",
     ("POST", "/api/governance"): "approve_automation",
     ("DELETE", "/api/governance/{approval_id}"): "revoke_approval",
     ("POST", "/api/registry-approvals"): "approve_registry_agent",
@@ -457,6 +459,50 @@ class Client:
     def revoke_registry_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/registry-approvals/{quote(approval_id, safe='')}"
         return self._ok("revoke_registry_approval", self._send("DELETE", path, key=key, keyed=True))
+
+    def review(
+        self,
+        decision_id: str,
+        final_label: str,
+        *,
+        reviewer: str,
+        note: str | None = None,
+        texts: Mapping[str, str] | None = None,
+        deny_actions: tuple[str, ...] = (),
+        release_actions: tuple[str, ...] = (),
+        key: str | None = None,
+    ) -> Answer:
+        """Resolve a pending decision once, including its text and action verdicts."""
+        path = f"/api/review/{quote(decision_id, safe='')}"
+        body = {
+            "final_label": final_label,
+            "reviewer": reviewer,
+            "note": note,
+            "texts": dict(texts or {}),
+            "deny_actions": list(deny_actions),
+            "release_actions": list(release_actions),
+        }
+        return self._ok("review", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def feedback(
+        self,
+        decision_id: str,
+        rating: str,
+        *,
+        reporter: str | None = None,
+        expected: Mapping[str, str] | None = None,
+        note: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Rate a decision. A correction is a separate request with its own key."""
+        path = f"/api/audit/{quote(decision_id, safe='')}/feedback"
+        body = {
+            "rating": rating,
+            "reporter": reporter,
+            "note": note,
+            "expected": None if expected is None else dict(expected),
+        }
+        return self._ok("feedback", self._send("POST", path, json=body, key=key, keyed=True))
 
     def outcome(
         self, decision_id: str, final_label: str, *, source: str, key: str | None = None

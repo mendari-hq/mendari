@@ -81,15 +81,19 @@ class _Review(_Decisions):
             raise ReviewError("a reviewer identity is required")
         note = self._may_keep(note)
         denied, named = set(deny_actions), set(release_actions)
+        claim = self.keyed("review")
         reads = [
             _decision_read(self._db.kind, decision_id),
             _events_read([decision_id]),
             *self._note_reads(),
+            *self.key_reads(claim),
         ]
         # The decision, its events and the facts a note needs, in the opening; its resolution,
         # the note and every event of the review in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, events_found, *noted = db.found
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            found, events_found, *noted = db.found[:4]
             if not found:
                 raise ReviewError(f"unknown decision {decision_id}")
             row = _row(found[0])
@@ -130,22 +134,25 @@ class _Review(_Decisions):
                 "note_ref": note_ref,
             }
             chained = self._bound(payload, row["org"])
-            self._append(db, decision_id, "review.resolved", chained)
+            events_written = self._append_many(db, "review.resolved", [(decision_id, chained)])
             # Each held text's verdict, and each held action's resolution, here and nowhere
             # else, so exactly once: a text or an action is held only on a decision that awaits
             # review, and this is the only way out of it.
-            self._append_many(
-                db,
-                "output.resolved",
-                [
-                    (
-                        decision_id,
-                        self._bound(
-                            {"output": name, "verdict": verdict, "reviewer": reviewer}, row["org"]
-                        ),
-                    )
-                    for name, verdict in verdicts.items()
-                ],
+            events_written.extend(
+                self._append_many(
+                    db,
+                    "output.resolved",
+                    [
+                        (
+                            decision_id,
+                            self._bound(
+                                {"output": name, "verdict": verdict, "reviewer": reviewer},
+                                row["org"],
+                            ),
+                        )
+                        for name, verdict in verdicts.items()
+                    ],
+                )
             )
             # Once a text is withheld, no held action is released unless the review names it.
             withheld = "withheld" in verdicts.values()
@@ -164,12 +171,18 @@ class _Review(_Decisions):
                 }
                 for action in held
             ]
-            self._append_many(
-                db,
-                "action.resolved",
-                [(decision_id, self._bound(item, row["org"])) for item in resolved],
+            events_written.extend(
+                self._append_many(
+                    db,
+                    "action.resolved",
+                    [(decision_id, self._bound(item, row["org"])) for item in resolved],
+                )
             )
-            db.commit_with([settled, *kept], "")
+            answered = (decision_id, events_written[0]["prev_hash"], events_written[-1]["hash"])
+            when = None if claim is None else GUARD
+            changes = [_guarded(write, when) for write in (settled, *kept)]
+            db.commit_with([*self.key_written(db, claim, answered), *changes], "")
+            self.key_settled(db, claim, answered)
         answer = {"id": decision_id, "resolved_at": resolved_at, **payload, "note": note}
         if verdicts:
             answer["outputs"] = [

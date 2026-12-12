@@ -1112,3 +1112,14 @@ registry revocation. In each case 15 parameters are the key. The tests retry
 after revocation and a new grant, with the caller and organization checked at
 each attempt. The new public client accepts a single existing session bound to
 one organization, without a second bearer credential.
+
+Reviews retain the first predecessor and final hash for the entire group
+of resolution events. Feedback reuses the immutable event pointer, even
+after the rating is superseded. A retry reconstructs only an intact scoped
+group. It never opens a sealed note. The tests cover withholding, erasure,
+a correction, a changed request under one key and transport cuts before
+and after commit. The new feedback measurement is 1,416 parameter bytes
+and 38 parameters, including the 15 key fields and the two fields of a
+prior rating's supersession on the same write. The decision and key lookup
+share one row. Review retained its prior byte and parameter ceilings.
+Both retain their original row and statement ceilings.

@@ -19,10 +19,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any, get_args
 
 from mendari.core import actions, tenancy
-from mendari.core.audit._base import _record, _scope
-from mendari.core.audit._notes import _Notes
+from mendari.core.audit._base import _commitment_salt, _parsed, _record, _scope
+from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._schema import TEXT_HELD
-from mendari.core.db import Read, Write
+from mendari.core.db import MAX_WRITE_PARAMETERS, Read, Session, Write
 from mendari.core.idempotency import Claim, Created, IdempotencyKeys, Replay, Why, claimed
 from mendari.core.log.tiles import before_log
 from mendari.core.spec import Effect
@@ -219,7 +219,12 @@ class _Replays(_Notes):
             return None, "sealed"
         if self.phi.mode != "off":
             return None, "not_kept"
-        body = json.loads(sealed)
+        body = _parsed(sealed)
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return None, "not_kept"
+        salt = _commitment_salt(body.get("salt"))
+        if salt is None or _commitment(salt, body["text"]) != ref.get("sha256"):
+            return None, "not_kept"
         return str(body["text"]), "not_kept"
 
     def replay_event(
@@ -258,6 +263,96 @@ class _Replays(_Notes):
         if not isinstance(payload, dict) or payload.get("org") != org:
             return None
         return {"payload": payload, "created_at": row["created_at"]}
+
+    def _with_note(
+        self, db: Session, reply: Replay, decision_id: str, org: str, kind: str
+    ) -> Replay:
+        ref = reply.body.get("note_ref")
+        if not isinstance(ref, dict):
+            return reply
+        note_id = ref["id"]
+        row = db.one(
+            "SELECT id,decision_id,sealed FROM notes WHERE id = ? AND decision_id = ? "
+            "AND org = ? AND event = ?",
+            (note_id, decision_id, org, kind),
+        )
+        text, why = self._replayed_note(ref, {note_id: row} if row else {}, False)
+        reply.body["note"] = text
+        if text is None:
+            reply.unavailable["note"] = why
+        return reply
+
+    def replay_feedback(self, ids: Sequence[str], org: str) -> Replay | None:
+        """Keep the original rating and recorder, regardless of a later correction."""
+        event = self.replay_event(ids, "feedback.recorded", org)
+        if event is None:
+            return None
+        payload = dict(event["payload"])
+        payload.pop("org")
+        decision = ids[0]
+        given = payload["feedback_id"]
+        with self._db.snapshot() as db:
+            row = db.one(
+                "SELECT f.created_at FROM feedback f JOIN decisions d ON d.id = f.decision_id "
+                "WHERE f.id = ? AND f.decision_id = ? AND d.org = ?",
+                (given, decision, org),
+            )
+            if not row:
+                return None
+            reply = Replay(
+                {"id": given, "decision_id": decision, "created_at": row["created_at"], **payload}
+            )
+            return self._with_note(db, reply, decision, org, "feedback.recorded")
+
+    def replay_review(self, ids: Sequence[str], org: str) -> Replay | None:
+        """An entire review group, bounded by the original transaction and its two hashes."""
+        if len(ids) != 3:
+            return None
+        decision, before, expected = ids
+        scope, scoped = _scope()
+        # A single review commits seven bound columns per chained event.
+        limit = MAX_WRITE_PARAMETERS // 7
+        with self._db.snapshot() as db:
+            rows = db.all(
+                "SELECT e.prev_hash,e.hash,e.event,e.payload,e.created_at,d.resolved_at "
+                "FROM audit_events e JOIN decisions d ON d.id=e.decision_id "
+                "WHERE e.decision_id=? AND e.event IN "
+                "('review.resolved','output.resolved','action.resolved') "
+                f"AND d.org=? AND {scope} ORDER BY e.seq LIMIT ?",
+                (decision, org, *scoped, limit + 1),
+            )
+            if not rows or len(rows) > limit or rows[-1]["hash"] != expected:
+                return None
+            answer: dict[str, Any] = {}
+            for i, row in enumerate(rows):
+                kind = row["event"]
+                if (kind == "review.resolved") != (i == 0) or row["prev_hash"] != before:
+                    return None
+                if row["hash"] != event_hash(
+                    before, decision, kind, row["payload"], row["created_at"]
+                ):
+                    return None
+                before = row["hash"]
+                payload = _parsed(row["payload"])
+                if not isinstance(payload, dict) or payload.pop("org", None) != org:
+                    return None
+                if i == 0:
+                    answer = {"id": decision, "resolved_at": row["resolved_at"], **payload}
+                elif kind == "output.resolved":
+                    answer.setdefault("outputs", []).append(
+                        {"name": payload["output"], "verdict": payload["verdict"]}
+                    )
+                else:
+                    answer.setdefault("actions", []).append(
+                        {
+                            "id": payload["action_id"],
+                            **{
+                                key: payload[key]
+                                for key in ("name", "effect", "disposition", "reason")
+                            },
+                        }
+                    )
+            return self._with_note(db, Replay(answer), decision, org, "review.resolved")
 
     def replay_action(
         self, decision_id: str, action_id: str, *, tokens: bool = False

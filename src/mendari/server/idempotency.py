@@ -135,11 +135,15 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("DELETE", "/api/holds/{hold_id}"): Route(
         "in_write", "the lift as done (a second lift is no longer `404`)", "lift", status=204
     ),
-    ("POST", "/api/review/{decision_id}"): Route("pending", _PENDING),
+    ("POST", "/api/review/{decision_id}"): Route(
+        "in_write", "the original review and any retrievable note", "review"
+    ),
     ("POST", "/api/audit/{decision_id}/outcome"): Route(
         "in_write", "the exact outcome event committed with the key", "outcome"
     ),
-    ("POST", "/api/audit/{decision_id}/feedback"): Route("pending", _PENDING),
+    ("POST", "/api/audit/{decision_id}/feedback"): Route(
+        "in_write", "the original feedback and any retrievable note", "feedback"
+    ),
     ("POST", "/api/audit/{decision_id}/erase"): Route("pending", _PENDING),
     ("POST", "/api/written/labelling/{assignment_id}"): Route("pending", _PENDING),
     # Governance.

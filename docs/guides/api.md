@@ -371,6 +371,11 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   a retry, even after revocation. Replaying `revoke_approval` or
   `revoke_registry_approval` returns the original 204. Neither operation can
   reinstate or revoke a later grant. Use a fresh key for a new grant.
+- Use `review` for one verdict and `feedback` for one rating. A retry replays
+  the original verdict, including text and action dispositions, or the original
+  rating even if another has superseded it. A note under encryption or erased
+  since the first answer stays unavailable. A replay never opens a sealed note
+  or issues an action token. Read `replay.unavailable` before using the answer.
 - Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
   observation. Keep the key across retries. If another observation later corrects
   the label, the first key returns the original label and recorder and leaves

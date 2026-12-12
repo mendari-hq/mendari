@@ -87,6 +87,8 @@ def _template(path: str) -> str:
     parts = path.split("/")
     if path.startswith("/api/agents/"):
         return "/".join([*parts[:3], "{namespace}", "{name}", *parts[5:]])
+    if path.startswith("/api/review/"):
+        return "/api/review/{decision_id}"
     if path.startswith("/api/audit/"):
         return "/".join([*parts[:3], "{decision_id}", *parts[4:]])
     if path.startswith("/api/actions/"):
@@ -876,3 +878,31 @@ def test_keyed_outcome_binds_the_right_request_and_scoped_event(
         )
     assert app.post(path, json=one, headers=headers).status_code == 410
     assert events_of(store, "outcome.recorded") == 1
+
+
+@pytest.mark.parametrize("lost", DROPS)
+def test_feedback_and_review_retry_lost_responses_with_one_verdict(
+    served: tuple[TestClient, AuditStore], lost: str
+) -> None:
+    app, store = served
+    client, transport = through(app, review=lost.split(","), feedback=lost.split(","))
+    with client:
+        result = client.decide(AGENT, message(VISIT)).body
+        decision = result["id"]
+        assert result["outcome"] == "HUMAN_REVIEW"
+        prior = client.feedback(decision, "up", reporter="staff", key="rating-before")
+        assert prior.body["rating"] == "up"
+        rating = client.feedback(
+            decision, "down", reporter="staff", key="rating-after", note="changed my mind"
+        )
+        assert rating.body["replaces"] == prior.body["id"]
+        reviewed = client.review(decision, "appointment", reviewer="staff", key="verdict")
+        assert reviewed.replayed == ("after" in lost)
+        assert len(reviewed.body["actions"]) >= 1
+        again = client.review(decision, "appointment", reviewer="staff", key="verdict")
+        assert again.replayed and again.body["actions"] == reviewed.body["actions"]
+        assert all("release" not in item for item in again.body["actions"])
+        assert sum(k == "verdict" for _, _, k in transport.sent) == len(lost.split(",")) + 2
+    assert kinds(store, decision).count("feedback.recorded") == 2
+    assert kinds(store, decision).count("review.resolved") == 1
+    assert store.verify()["ok"]
