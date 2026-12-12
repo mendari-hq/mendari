@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from mendari import settings
 from mendari.core.audit import ENGINE_SCHEMA, AuditStore
 from mendari.core.db import Baseline, found_layouts
 from mendari.errors import MendariError
@@ -82,6 +83,13 @@ def migrate_database(
     stores = _stores()
     found = found_layouts(target, [baseline for baseline, _ in stores])
     held = any(manifest is not None for manifest in found)
+    # Validate both halves before starting either migration. Opening a registry log
+    # permanently assigns its origin. A dry run must reject the same configuration.
+    if any(
+        baseline.name == "mendari-registry" and manifest is not None and manifest.version < 4
+        for (baseline, _), manifest in zip(stores, found, strict=True)
+    ):
+        settings.registry_log_settings()
     states = []
     for (baseline, opener), manifest in zip(stores, found, strict=True):
         version = manifest.version if manifest is not None else None
