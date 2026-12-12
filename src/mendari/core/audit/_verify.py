@@ -248,13 +248,7 @@ class _Verification(_Notes):
             extra = f", {', '.join(_WORKFLOW_RUN_COLUMNS)}" if has_runs else ""
             read = (*_DECISION_CHAINED, *_DECISION_MEASURED, *_DECISION_REVIEWED)
             columns = f"{', '.join(read)}, review_status, record, org{extra}"
-            # From a checkpoint, only the decisions the events read name (page by page, below).
-            decided = db.all(f"SELECT {columns} FROM decisions") if start is None else []
-            records = {row["id"]: _kept(row["record"]) for row in decided}
-            rows_of = {row["id"]: row for row in decided}
-            owners = {row["id"]: row["org"] for row in decided}
             subjects = _subject_orgs(db)
-            kept = db.all("SELECT id, decision_id, event, sealed FROM notes") if notes else []
             # The keys this database's deployments held (`_check_notes`), of the same snapshot.
             known = _known_keys(db) if notes else set()
             # An agent store's versions (LP-20e): each against its chained hash and newest state.
@@ -267,15 +261,10 @@ class _Verification(_Notes):
             states: dict[str, str] = {}
             prev = GENESIS
             expected = {row["seq"]: row["hash"] for row in recorded} if start is None else {}
-            # Each decision's events that make or settle it (`_DECISION_STATES`), and the `seq`
-            # of its `decision.created`, for the rows' own check after the chain's.
-            settled: dict[str, set[str]] = {}
-            created_at_seq: dict[str, int] = {}
-            # Each decision's latest outcome label (`outcome.recorded`), for the rows' own check.
-            observed: dict[str, Any] | None = {} if start is None else None
-            # Kept for the checks after the chain's, and only what they read: the events with a
-            # note and the erasures (`_check_notes`).
-            noted: list[dict[str, Any]] = []
+            # An erasure can follow a reference by many pages. Only its ID
+            # survives the first pass. Read the sealed bytes after the chain holds.
+            erased: set[str] = set()
+            noted = False
             seen_head = False
             last: dict[str, Any] | None = None
             # The stops' order (ADR-0037), from the stops in force at the start: none at the
@@ -292,20 +281,26 @@ class _Verification(_Notes):
                         return {**cut, "reason": "checkpoint"}, None
                     prev, page = start["hash"], page[1:]
                     last = {"seq": start["seq"], "hash": start["hash"]}
-                if start is not None:
-                    named = sorted({str(event["decision_id"]) for event in page} - rows_of.keys())
-                    _load_decisions(db, columns, named, records, rows_of, owners)
-                    if has_runs:
-                        parents = sorted(
-                            {
-                                parent_id
-                                for event in page
-                                if event["event"] == "decision.created"
-                                for parent_id in _after_ids(records.get(str(event["decision_id"])))
-                            }
-                            - rows_of.keys()
-                        )
-                        _load_decisions(db, columns, parents, records, rows_of, owners)
+                # Keep full records only for this event page. A direct parent can
+                # also be named by another event on the page. Its earlier creation
+                # must be checked independently of whether the row was loaded.
+                records: dict[str, Any] = {}
+                rows_of: dict[str, dict[str, Any]] = {}
+                owners: dict[str, str] = {}
+                named = sorted({str(event["decision_id"]) for event in page})
+                _load_decisions(db, columns, named, records, rows_of, owners)
+                created_at_seq: dict[str, int] = {}
+                if page and has_runs:
+                    parents = {
+                        parent_id
+                        for event in page
+                        if event["event"] == "decision.created"
+                        for parent_id in _after_ids(records.get(str(event["decision_id"])))
+                        if _bindable(db, parent_id)
+                    }
+                    _parents(db, parents, rows_of)
+                    if start is None:
+                        created_at_seq = _earlier(db, parents, int(page[0]["seq"]))
                 for event in page:
                     breaks = _chain_break(
                         event,
@@ -319,17 +314,19 @@ class _Verification(_Notes):
                         subjects,
                         has_runs=has_runs,
                         created=created_at_seq if start is None else None,
-                        observed=observed,
+                        full=start is None,
                     )
                     if breaks is not None:
                         return {"ok": False, "events": total, **breaks}, None
                     kind = str(event["event"])
-                    if kind in _DECISION_STATES:
-                        settled.setdefault(str(event["decision_id"]), set()).add(kind)
-                        if kind == "decision.created":
-                            created_at_seq.setdefault(str(event["decision_id"]), int(event["seq"]))
+                    if start is None and kind == "decision.created":
+                        created_at_seq.setdefault(str(event["decision_id"]), int(event["seq"]))
                     if notes and (kind == "note.erased" or '"note_ref":' in event["payload"]):
-                        noted.append(event)
+                        noted = True
+                        if kind == "note.erased":
+                            payload = _parsed(event["payload"])
+                            if isinstance(payload, dict):
+                                erased.add(str(payload.get("note_id")))
                     if graded_rounds is not None and kind in _WRITTEN_COMMITTED:
                         of_written.append(event)
                     if kind in _ORDERED:
@@ -343,6 +340,7 @@ class _Verification(_Notes):
                     seen_head = seen_head or event["hash"] == head
                     prev = event["hash"]
                     last = {"seq": event["seq"], "hash": event["hash"]}
+                del records, rows_of, owners, created_at_seq
             if start is not None and last is None:  # the checkpoint's event is gone
                 cut = {"ok": False, "events": 0, "broken_at": start["seq"]}
                 return {**cut, "reason": "checkpoint"}, None
@@ -357,45 +355,45 @@ class _Verification(_Notes):
                 check_log(db, said.get(LOG_ORIGIN), said.get(LOG_ROOT), first)
             except LogRefused:
                 log_holds = False
-        # Every store version's state is its newest event's, and none is unchained.
-        if start is None and any(states.get(i) != row["state"] for i, row in stored.items()):
-            return {"ok": False, "events": total, "reason": "store"}, None
-        if expected:  # a checkpoint's event is gone: the chain was cut short of it
-            cut = {"ok": False, "events": total, "broken_at": min(expected)}
-            return {**cut, "reason": "checkpoint"}, None
-        if head is not None and not seen_head:
-            return {"ok": False, "events": total, "reason": "statement"}, None
-        # The rows themselves, once the chain holds: a chain cut short reads as cut first.
-        if observed is not None:
-            found = _unsettled(rows_of, settled, created_at_seq, observed)
-            if found is not None:
-                return {"ok": False, "events": total, **found, "reason": "decision"}, None
-        if not log_holds:
-            return {"ok": False, "events": total, "reason": "log"}, None
-        since = {} if start is None else {"checkpoint": start}
-        checked: dict[str, Any] = {}
-        if order.findings:
-            checked["order"] = [finding.to_dict() for finding in order.findings]
-        if graded_rounds is not None and (of_written or any(graded_rounds[:2])):
-            from mendari.core.written import check_stored  # imports this module
+            # Every store version's state is its newest event's, and none is unchained.
+            if start is None and any(states.get(i) != row["state"] for i, row in stored.items()):
+                return {"ok": False, "events": total, "reason": "store"}, None
+            if expected:  # a checkpoint's event is gone: the chain was cut short of it
+                cut = {"ok": False, "events": total, "broken_at": min(expected)}
+                return {**cut, "reason": "checkpoint"}, None
+            if head is not None and not seen_head:
+                return {"ok": False, "events": total, "reason": "statement"}, None
+            # The rows themselves, once the chain holds: a chain cut short reads as cut first.
+            if start is None:
+                found = _unsettled(db)
+                if found is not None:
+                    return {"ok": False, "events": total, **found, "reason": "decision"}, None
+            if not log_holds:
+                return {"ok": False, "events": total, "reason": "log"}, None
+            since = {} if start is None else {"checkpoint": start}
+            checked: dict[str, Any] = {}
+            if order.findings:
+                checked["order"] = [finding.to_dict() for finding in order.findings]
+            if graded_rounds is not None and (of_written or any(graded_rounds[:2])):
+                from mendari.core.written import check_stored  # imports this module
 
-            broken, counts = check_stored(of_written, *graded_rounds)
-            if broken is not None:
-                failed = {"ok": False, "events": total, "reason": "written", "written": counts}
-                return ({**failed, "broken_at": broken} if broken else failed), None
-            checked["written"] = counts
-        if notes:
-            broken, counts, unopenable = self._check_notes(
-                noted, {row["id"]: row for row in kept}, known
-            )
-            if broken is not None:
-                failed = {"ok": False, "events": total, "broken_at": broken}
-                return {**failed, "notes": counts}, None
-            if unopenable:  # the chain holds; these notes cannot be checked with this ring
-                status = {"ok": False, "events": total, "notes": counts}
-                return {**status, "unopenable": unopenable}, None
-            checked["notes"] = counts
-        return {"ok": True, "events": total, "head": prev, **since, **checked}, last
+                broken, counts = check_stored(of_written, *graded_rounds)
+                if broken is not None:
+                    failed = {"ok": False, "events": total, "reason": "written", "written": counts}
+                    return ({**failed, "broken_at": broken} if broken else failed), None
+                checked["written"] = counts
+            if notes:
+                broken, counts, unopenable = self._check_notes(
+                    db, first, top if noted else None, erased, known
+                )
+                if broken is not None:
+                    failed = {"ok": False, "events": total, "broken_at": broken}
+                    return {**failed, "notes": counts}, None
+                if unopenable:  # the chain holds; these notes cannot be checked with this ring
+                    status = {"ok": False, "events": total, "notes": counts}
+                    return {**status, "unopenable": unopenable}, None
+                checked["notes"] = counts
+            return {"ok": True, "events": total, "head": prev, **since, **checked}, last
 
     def _written_rows(
         self, db: _Session
@@ -422,8 +420,10 @@ class _Verification(_Notes):
 
     def _check_notes(
         self,
-        events: list[dict[str, Any]],
-        kept: Mapping[str, Mapping[str, Any]],
+        db: _Session,
+        first: int | None,
+        top: int | None,
+        erased: set[str],
         known: set[str],
     ) -> tuple[int | None, dict[str, int], dict[str, int]]:
         """The `seq` of the first event whose note does not match its commitment (or None); how
@@ -441,13 +441,7 @@ class _Verification(_Notes):
         counts = {"checked": 0, "erased": 0, "unchecked": 0}
         unopenable: Counter[str] = Counter()
         missing = known - self.phi.ring_ids  # keys this database held that this ring lacks
-        payloads = [(event, _parsed(event["payload"])) for event in events]
-        erased = {
-            str(payload.get("note_id"))
-            for event, payload in payloads
-            if event["event"] == "note.erased" and isinstance(payload, dict)
-        }
-        for event, payload in payloads:
+        for event, payload, kept in _note_pages(db, first, top):
             if not isinstance(payload, dict):
                 return event["seq"], counts, dict(unopenable)
             ref = payload.get("note_ref")
@@ -606,11 +600,11 @@ def _chain_break(
     *,
     has_runs: bool = False,
     created: Mapping[str, int] | None = None,
-    observed: dict[str, Any] | None = None,
+    full: bool = False,
 ) -> dict[str, Any] | None:
     """Where `event`, following `prev`, breaks the chain (`broken_at`, with a `reason` but for
     its hash's own), or None. `expected` loses its checkpoint, `states` takes its state, and
-    `observed` (a full verification's) the label of a decision's latest `outcome.recorded`.
+    a full verification checks every outcome label even when a later one replaces it.
 
     Total: an event with a column that is not text (`_EVENT_TEXTS`) has no hash to match, and a
     payload this check reads that is not a JSON object with the fields it reads breaks the
@@ -628,7 +622,7 @@ def _chain_break(
     if expected.pop(seq, event["hash"]) != event["hash"]:
         return {"broken_at": seq, "reason": "checkpoint"}
     kind, decision_id = event["event"], event["decision_id"]
-    if not _reads_payload(kind, observed is not None) and '"org":' not in event["payload"]:
+    if not _reads_payload(kind, full) and '"org":' not in event["payload"]:
         return None
     payload = _parsed(event["payload"])
     if not isinstance(payload, dict):
@@ -651,11 +645,10 @@ def _chain_break(
         row = rows_of.get(decision_id)
         if row is None or not _review_as_chained(row, reviewed):
             return {"broken_at": seq, "reason": "decision"}
-    if kind == "outcome.recorded" and observed is not None:
+    if kind == "outcome.recorded" and full:
         label = payload.get("final_label")
         if not isinstance(label, str):
             return {"broken_at": seq, "reason": "payload"}
-        observed[decision_id] = label
     if kind in STORE_STATES:
         version_id = decision_id.partition(":")[2]
         row = stored.get(version_id)
@@ -713,7 +706,7 @@ def _review_as_chained(row: Mapping[str, Any], reviewed: tuple[Any, Any, Any]) -
     )
 
 
-# Decisions a verification from a checkpoint reads per query (`_verify`).
+# Maximum decision, workflow parent or sealed note references per query.
 _VERIFY_BATCH = 500
 # A decision row's columns that never change once written, each as its chained record holds it
 # (`_row_as_chained`): what lists, the review queue and statistics read instead of the record.
@@ -737,6 +730,88 @@ _WORKFLOW_RUN_COLUMNS = ("workflow_run_id", "after_ids", "agent_digest", "held_f
 _DECISION_STATES = ("decision.created", "review.resolved")
 
 
+def _bindable(db: _Session, name: str) -> bool:
+    """A malformed reference in JSON cannot match a stored text identifier."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return db.kind == "sqlite" or "\0" not in name
+
+
+def _batches(names: list[str]) -> Iterator[tuple[str, tuple[str, ...]]]:
+    for at in range(0, len(names), _VERIFY_BATCH):
+        group = tuple(names[at : at + _VERIFY_BATCH])
+        yield ", ".join("?" for _ in group), group
+
+
+def _parents(db: _Session, names: set[str], rows: dict[str, dict[str, Any]]) -> None:
+    """Only the link columns are needed for a parent from outside this page."""
+    for marks, batch in _batches(sorted(names - rows.keys())):
+        for row in db.all(
+            "SELECT id, agent_id, org, workflow_run_id, held_from "
+            f"FROM decisions WHERE id IN ({marks})",
+            batch,
+        ):
+            rows[row["id"]] = row
+
+
+def _earlier(db: _Session, names: set[str], before: int) -> dict[str, int]:
+    """Full walks require a creation earlier in chain order, even on the same page.
+
+    The caller adds the current page's creations as it validates them. Keep
+    event kinds inside aggregates so the index by subject and sequence serves
+    every batch instead of scanning all events of a given kind.
+    """
+    earlier = {}
+    for marks, batch in _batches(sorted(names)):
+        found = db.all(
+            "SELECT decision_id, MIN(CASE WHEN event='decision.created' THEN seq END) AS first_seq "
+            f"FROM audit_events WHERE decision_id IN ({marks}) AND seq < ? GROUP BY decision_id",
+            (*batch, before),
+        )
+        for row in found:
+            if row["first_seq"] is not None:
+                earlier[row["decision_id"]] = row["first_seq"]
+    return earlier
+
+
+def _note_pages(
+    db: _Session, first: int | None, top: int | None
+) -> Iterator[tuple[dict[str, Any], Any, dict[str, dict[str, Any]]]]:
+    """Read note events in sequence order, each with only its batch of stored notes."""
+    if top is None:
+        return
+    contains = "instr" if db.kind == "sqlite" else "strpos"
+    bound, values = _chain_bound(first, top)
+    while True:
+        events = db.all(
+            "SELECT seq, decision_id, event, payload FROM audit_events "
+            f"WHERE {bound} AND (event='note.erased' OR {contains}(payload, ?) > 0) "
+            "ORDER BY seq LIMIT ?",
+            (*values, '"note_ref":', _VERIFY_BATCH),
+        )
+        payloads = [(event, _parsed(event["payload"])) for event in events]
+        ids = set()
+        for _, payload in payloads:
+            ref = payload.get("note_ref") if isinstance(payload, dict) else None
+            if isinstance(ref, Mapping):
+                name = str(ref.get("id"))
+                if _bindable(db, name):
+                    ids.add(name)
+        kept = {}
+        for marks, batch in _batches(sorted(ids)):
+            for note in db.all(
+                f"SELECT id, decision_id, event, sealed FROM notes WHERE id IN ({marks})", batch
+            ):
+                kept[note["id"]] = note
+        for event, payload in payloads:
+            yield event, payload, kept
+        if len(events) < _VERIFY_BATCH:
+            return
+        bound, values = "seq > ? AND seq <= ?", (int(events[-1]["seq"]), top)
+
+
 def _load_decisions(
     db: _Session,
     columns: str,
@@ -746,10 +821,8 @@ def _load_decisions(
     owners: dict[str, str],
 ) -> None:
     """Batch-load `ids` into `records`, `rows_of` and `owners` (`_VERIFY_BATCH` per statement)."""
-    for at in range(0, len(ids), _VERIFY_BATCH):
-        batch = ids[at : at + _VERIFY_BATCH]
-        marks = ", ".join("?" for _ in batch)
-        for row in db.all(f"SELECT {columns} FROM decisions WHERE id IN ({marks})", tuple(batch)):
+    for marks, batch in _batches(ids):
+        for row in db.all(f"SELECT {columns} FROM decisions WHERE id IN ({marks})", batch):
             records[row["id"]] = _kept(row["record"])
             rows_of[row["id"]] = row
             owners[row["id"]] = row["org"]
@@ -956,34 +1029,68 @@ def _is_instant(value: Any) -> bool:
         return False
 
 
-def _unsettled(
-    rows: Mapping[str, Mapping[str, Any]],
-    settled: Mapping[str, set[str]],
-    created: Mapping[str, int],
-    observed: Mapping[str, str],
-) -> dict[str, Any] | None:
-    """What a full `verify` finds wrong with the decision rows themselves (None: nothing): a
-    row whose review or outcome no chained event accounts for (`_settled_as_chained`: a
-    decision that awaits review taken off the queue, or one that awaits none put on it, a
-    reviewer's label or an outcome on a row with none chained; `broken_at` its
-    `decision.created`, the earliest such), or rows that no `decision.created` chained
-    (`unchained`, how many: a decision added past the store). Each row's events are those read
-    (`settled`, and `observed`: the label of each decision's latest `outcome.recorded`), of the
-    same snapshot as the rows, so a decision made or resolved beside the verification is not
-    read at all."""
+def _settlement(db: _Session, names: list[str]) -> dict[str, dict[str, Any]]:
+    """The first creation, presence of a review, and only the last outcome's payload."""
+    found = {}
+    for marks, batch in _batches(names):
+        statements = db.all(
+            "SELECT s.decision_id, s.created, s.reviewed, last_outcome.payload FROM ("
+            "SELECT decision_id, "
+            "MIN(CASE WHEN event='decision.created' THEN seq END) AS created, "
+            "MAX(CASE WHEN event='review.resolved' THEN seq END) AS reviewed, "
+            "MAX(CASE WHEN event='outcome.recorded' THEN seq END) AS outcome_seq "
+            f"FROM audit_events WHERE decision_id IN ({marks}) GROUP BY decision_id"
+            ") s LEFT JOIN audit_events last_outcome ON last_outcome.seq=s.outcome_seq",
+            batch,
+        )
+        for row in statements:
+            found[row["decision_id"]] = row
+    return found
+
+
+def _unsettled(db: _Session) -> dict[str, Any] | None:
+    """Compare decision rows with their already verified events in the same snapshot.
+
+    The earliest inconsistent creation wins over any count of unchained rows,
+    regardless of the order in which the index returns them. SQLite permits
+    NULL in a text primary key. Use its rowid to visit even those rows and
+    preserve the previous one-entry-per-id count.
+    """
+    position = "rowid" if db.kind == "sqlite" else "id"
+    columns = ", ".join(("id", "outcome", "review_status", *_DECISION_REVIEWED))
+    where = ""
+    bound: tuple[Any, ...] = ()
+    first_broken: int | None = None
     unchained = 0
-    dropped: list[int] = []
-    for decision_id, row in rows.items():
-        events = settled.get(decision_id, set())
-        if "decision.created" not in events:
-            unchained += 1
-            continue
-        if decision_id in created and not _settled_as_chained(
-            row, "review.resolved" in events, observed.get(decision_id)
-        ):
-            dropped.append(created[decision_id])
-    if dropped:
-        return {"broken_at": min(dropped)}
+    missing_id = False
+    while True:
+        rows = db.all(
+            f"SELECT {columns}, {position} AS position FROM decisions "
+            f"{where} ORDER BY {position} LIMIT ?",
+            (*bound, _VERIFY_BATCH),
+        )
+        evidence = _settlement(db, [row["id"] for row in rows if isinstance(row["id"], str)])
+        for row in rows:
+            proof = evidence.get(row["id"])
+            if proof is None or proof["created"] is None:
+                if row["id"] is None:
+                    missing_id = True
+                else:
+                    unchained += 1
+                continue
+            # Every outcome payload, including a superseded label, has already
+            # been checked at its original position by _chain_break.
+            payload = proof["payload"]
+            label = None if payload is None else _parsed(payload)["final_label"]
+            if not _settled_as_chained(row, proof["reviewed"] is not None, label):
+                at = int(proof["created"])
+                first_broken = at if first_broken is None else min(first_broken, at)
+        if len(rows) < _VERIFY_BATCH:
+            break
+        where, bound = f"WHERE {position} > ?", (rows[-1]["position"],)
+    if first_broken is not None:
+        return {"broken_at": first_broken}
+    unchained += int(missing_id)
     return {"unchained": unchained} if unchained else None
 
 
