@@ -102,8 +102,8 @@ agent's schema, or a `Decision` from this input.
 | Branch | Facts the evaluator receives | What counts as a success |
 |---|---|---|
 | `policy` | The following tables of policy inputs and checked proposals | Exact agreement of the recomputed structural result with the observation |
-| `refused` | Refusal present, unreadable also present or absent, default priority, limitation and workflow facts, shadow flag, fallback presence | The pre-policy branch yields BLOCK, no recommendation, no rule or proposals, no pending review and the correct shadow state |
-| `unreadable` | Unreadable present without refusal, the same applicable defaults and caps | The pre-policy branch yields ABSTAIN, no recommendation, no rule or proposals, pending review and the correct shadow state |
+| `refused` | Counts of rejection and unreadable items, default priority, limitation and workflow facts, shadow flag, fallback and declared-action presence | The pre-policy branch yields BLOCK, no recommendation, no rule or proposals, no pending review and the correct shadow state |
+| `unreadable` | Positive unreadable count with zero rejections, the same applicable defaults and caps | The pre-policy branch yields ABSTAIN, no recommendation, no rule or proposals, pending review and the correct shadow state |
 
 The latter two are reported as `no_policy` with their branch and a separate consistency
 check. Refusal wins when both apply. Use the existing `lowered` behaviour for the workflow
@@ -129,11 +129,11 @@ label used by a rule, its threshold override and its answer. Derive ordinals fro
 order, with a separate stable order for facts first encountered at run time. Preserve the
 actual equality, ordering and truth tests the policy uses. For example an empty hold source
 is filtered before composing the hold. A nonempty origin list affects vouching separately.
-Never recover these distinctions by splitting the final hold string. Use the
-authenticated original record as the dictionary for values it already names. For
-instance, number answer keys and their probability keys in canonical key order for
-binding, with explicit permutations for iteration order. Give absent answers and
-other declaration-only symbols fresh positions. An explicit reference on a selected
+Never recover these distinctions by splitting the final hold string. A separate
+binding array maps names **already present** in the original record to these
+ordinals. For example the nth entry maps the nth canonical answer key to a question
+ordinal, with another such array for its probability keys. Declaration-only
+symbols need no name binding. An explicit reference on a selected
 recommendation links it to the primary label, even when the primary answer is absent.
 For a declaration-only value check its position and presence. Without the original
 agent a checker cannot independently establish its spelling.
@@ -190,8 +190,10 @@ In a local probe of 10,000 normalized vectors each, the first agreed with Python
 and the second with 3.12.12 and 3.13.8. This is evidence for the fixtures, no guarantee
 for a new interpreter. Require bit equality with the live reduction at capture and with
 the saved reduction in historical replay. A disagreement is an arithmetic failure.
-A candidate first runs the historical check, then applies the installed reducer on the
-same saved traversal. Report reducer drift separately, even when the outcome is unchanged.
+A candidate first runs the historical check. Then run the candidate kernel once with
+the recorded arithmetic profile and once with the target runtime's reducer on the
+same saved traversal. Report policy drift and runtime drift separately, even when
+only the mass changes. Include the source and target profiles in each difference.
 A different live order in a future process cannot be predicted from an anonymized name.
 A new ordering policy needs its own version, comparison on synthetic original names and
 an explicit limitation for unavailable original operands. Do not silently fix live order
@@ -306,7 +308,9 @@ candidate set from its built wheel and exercises both historical and candidate e
 on every set. A historical mismatch always fails. A candidate difference requires an
 exact, machine-readable entry in that release's changelog naming the set, case, fields,
 before and after structural values and rationale. Reject missing, stale, duplicate or
-wildcard entries. E6 expects **zero**. Keep the original expected results even after a
+wildcard entries. E6 expects **zero same-profile policy changes**. A cross-profile
+change such as the 3.11 example above must appear in the runtime comparison and
+the applicable upgrade notes. Keep the original expected results even after a
 documented change. A release comparison is conditional on the same checked facts.
 It cannot predict new inputs, a changed agent, a different provider draw or new external
 governance. Use the scan to report the actual affected records in an installation.
@@ -495,8 +499,8 @@ would break [ADR-0038](ADR-0038-one-statement-under-the-chains-lock.md).
    a fenced claimant. Resolve a cut commit by reading this row and its evidence before
    any retry. The row is a local witness, never the independent journal.
 4. **Confirm.** Outside the transaction append an idempotent `committed` result with
-   the witness and actual event hash where chained. A bounded worker finishes confirmations lost
-   to a crash. Require external confirmation before returning a new start permission,
+   the witness and actual event hash where chained. A bounded worker finishes
+   confirmations lost to a crash. Require external confirmation before returning a new start permission,
    release capability, or success on a destructive operation. Hold and revoke take
    effect locally at commit even while confirmation is pending. After an uncertain
    commit return a committed-or-unknown status with the operation id and no permission,
@@ -688,6 +692,10 @@ path, host, SQL, command or environment is taken from a journal entry.
    Apply restrictive changes in bounded, idempotent transactions under the hold.
    Key each application by source generation, operation and part and commit its
    evidence and completion together. Repeating a page after a cut changes nothing.
+   After sealing, the controller alone appends recovery operations to a fresh
+   generation in recovery mode, bound to both seals and the run id. No ordinary
+   writer may use that generation before cutover. A replacement controller
+   must verify this partial history too.
    Retain the denials and unresolved register through the next backup. Verify the
    restored state against an independent projection of required restrictions. No
    synthetic reconstruction of missing decisions or silent resurrection of a review.
@@ -699,7 +707,13 @@ path, host, SQL, command or environment is taken from a journal entry.
    public statements. Rebuild the new origin's leaves from that boundary, with fresh
    nonces and new trust history, checking sources, withdrawals and recalls. Never
    rerun the initial `_attest` over public events or append a duplicate publication.
-   If a lost withdrawal cannot be represented and proven, keep the registry and
+   For a version present in the restored prefix, match the journal's version and
+   digest tags to its checked row. Apply a missing deletion using `RegistryStore.delete`
+   or a missing recall by a fresh `recall_as_registry` with a fixed recovery reason.
+   The resulting source row and, when listed, its one public withdrawal are new
+   evidence. Never impersonate the original publisher. Absence of a required signing
+   authority or an unprovable source leaves the version quarantined. If a lost
+   public withdrawal cannot be represented and proven, keep the registry and
    dependent pulls closed. A locally denied version alone cannot satisfy a remote
    client's recalled-set check.
 6. **Verify and cut over.** Recheck full chains, order, access, erasure, effects and
@@ -785,8 +799,10 @@ The count budget limits a surge even when its time window is short. Use durable
 admission credits or an equivalent bound on acknowledged decisions since the last
 independently proven recoverable point. Stop admission early enough to cover all
 outstanding work. Refusals, latency and blocked time are reported so that refusing
-everything cannot win. Size this on the actual installation. No target is passed by
-relaxing a limit after seeing a drill.
+everything cannot win. Size this on the actual installation. Stopping new writes
+cannot make an unarchived suffix durable during an extended archive outage. Mark
+that interval unprotected and count a missed objective if disaster strikes then.
+No target is passed by relaxing a limit after seeing a drill.
 
 Measure with a witness outside the failed system. It records the UUID, acknowledgement
 time and digest of each successful decision and the expected restrictions. Count the
