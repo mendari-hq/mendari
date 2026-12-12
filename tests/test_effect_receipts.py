@@ -655,10 +655,11 @@ def outbound() -> set[str]:
 def test_every_outbound_call_is_listed_with_what_records_it_or_excluded_with_why() -> None:
     text = EFFECTS.read_text()
     listed, excluded = text.split("## Excluded, and why")
-    rows = re.compile(r"^\| `([a-z_/]+\.py)` \|", re.MULTILINE)
+    rows = re.compile(r"^\| `([a-z0-9_/]+\.py)` \|", re.MULTILINE)
     named_here, named_out = set(rows.findall(listed)), set(rows.findall(excluded))
     assert not named_here & named_out
     found = outbound()
+    assert "core/log/s3.py" in found & named_here
     assert sorted(found - (named_here | named_out)) == []  # a new call fails until it is listed
     assert sorted((named_here | named_out) - found) == []  # a listed one still makes its call
     assert "effects.md" in (ROOT / "mkdocs.yml").read_text()

@@ -1,0 +1,235 @@
+{
+  "date": "2026-12-12",
+  "revision": "747b4c6666b03444ab55c7e3c4ba734af244fbae",
+  "environment": "Darwin arm64, Python 3.12.12, Node 24.22.1, local SQLite, in-memory versioned bucket, four archive workers, no network",
+  "method": "tests/support/archive_trial.py with interleaved synthetic notices and a key introduction in the second batch. Bootstrap and publish all growing heads, then sign and publish one heartbeat with a fresh archive instance. Use a separate cold instance for an idle retry. Close the application database before directory recovery and verification in Python and TypeScript.",
+  "counts": "Top-level gets, lists, puts, read_bytes and publish_seconds include bootstrap and growth through the cold heartbeat. The heartbeat is a subset. Idle and restore are separate. Each get counts one call including misses. read_bytes sums returned object bodies, including repeats. puts counts accepted versions. bytes sums retained version bodies. No HTTP metadata, transport, role exchange or provider billing is simulated.",
+  "time": "Wall seconds on a shared machine without a scheduled archive cutoff. The database time includes signing. The independent verifier runs after reconstruction and Python verification. Load is the one-minute load average.",
+  "runs": [
+    {
+      "bytes": 2469073,
+      "db_seconds": 3.07,
+      "events": 10000,
+      "gets": 455,
+      "heads": 4,
+      "heartbeat": {
+        "gets": 123,
+        "lists": 4,
+        "puts": 4,
+        "read_bytes": 2414614,
+        "seconds": 0.033
+      },
+      "idle": {
+        "gets": 112,
+        "lists": 2,
+        "puts": 0,
+        "read_bytes": 2406949,
+        "seconds": 0.06
+      },
+      "independent": "valid: 10002 leaves, 4 heads, 4 organizations' streams",
+      "independent_verify_seconds": 7.38,
+      "lists": 14,
+      "load_after": 43.8369140625,
+      "load_before": 35.634765625,
+      "objects": 117,
+      "organizations": 4,
+      "publish_seconds": 2.19,
+      "puts": 121,
+      "read_bytes": 7897209,
+      "reconstruct_verify_seconds": 1.54,
+      "restore_gets": 105,
+      "restore_lists": 2,
+      "restore_read_bytes": 2392742
+    },
+    {
+      "bytes": 55539379,
+      "db_seconds": 14.9,
+      "events": 100000,
+      "gets": 25324,
+      "heads": 26,
+      "heartbeat": {
+        "gets": 1070,
+        "lists": 4,
+        "puts": 4,
+        "read_bytes": 24599089,
+        "seconds": 0.505
+      },
+      "idle": {
+        "gets": 1059,
+        "lists": 2,
+        "puts": 0,
+        "read_bytes": 24565781,
+        "seconds": 0.163
+      },
+      "independent": "valid: 100002 leaves, 26 heads, 64 organizations' streams",
+      "independent_verify_seconds": 45.93,
+      "lists": 80,
+      "load_after": 52.5693359375,
+      "load_before": 52.40673828125,
+      "objects": 2281,
+      "organizations": 64,
+      "publish_seconds": 16.09,
+      "puts": 2307,
+      "read_bytes": 413565246,
+      "reconstruct_verify_seconds": 4.48,
+      "restore_gets": 1030,
+      "restore_lists": 2,
+      "restore_read_bytes": 23982889
+    },
+    {
+      "bytes": 241925196,
+      "db_seconds": 249.77,
+      "events": 1000000,
+      "gets": 1081474,
+      "heads": 246,
+      "heartbeat": {
+        "gets": 8612,
+        "lists": 6,
+        "puts": 4,
+        "read_bytes": 239971934,
+        "seconds": 1.396
+      },
+      "idle": {
+        "gets": 8601,
+        "lists": 4,
+        "puts": 0,
+        "read_bytes": 239962292,
+        "seconds": 1.723
+      },
+      "independent": "valid: 1000002 leaves, 246 heads, 8 organizations' streams",
+      "independent_verify_seconds": 274.34,
+      "lists": 930,
+      "load_after": 62.7255859375,
+      "load_before": 54.685546875,
+      "objects": 9331,
+      "organizations": 8,
+      "publish_seconds": 257.76,
+      "puts": 9577,
+      "read_bytes": 29860317642,
+      "reconstruct_verify_seconds": 41.22,
+      "restore_gets": 8352,
+      "restore_lists": 4,
+      "restore_read_bytes": 238722502
+    }
+  ],
+  "preliminary": {
+    "publisher_revision": "06ad60bb48b5397ced307ec00fc0a1c59e555e43",
+    "method": "First pass on the same workload, before the final offline verifier deadline and receipt count checks. The trial script initially grouped restore counts in a nested object. GETs, listings, writes, object bytes and verifier results were identical to the final runs.",
+    "runs": [
+      {
+        "bytes": 2469073,
+        "db_seconds": 0.83,
+        "events": 10000,
+        "gets": 455,
+        "heads": 4,
+        "heartbeat": {
+          "gets": 123,
+          "lists": 4,
+          "puts": 4,
+          "read_bytes": 2414614,
+          "seconds": 0.153
+        },
+        "idle": {
+          "gets": 112,
+          "lists": 2,
+          "puts": 0,
+          "read_bytes": 2406949,
+          "seconds": 0.077
+        },
+        "independent": "valid: 10002 leaves, 4 heads, 4 organizations' streams",
+        "independent_verify_seconds": 5.53,
+        "lists": 14,
+        "load_after": 39.68212890625,
+        "load_before": 34.57568359375,
+        "objects": 117,
+        "organizations": 4,
+        "publish_seconds": 0.7,
+        "puts": 121,
+        "read_bytes": 7897209,
+        "reconstruct_verify_seconds": 0.41,
+        "restore": {
+          "gets": 105,
+          "lists": 2,
+          "puts": 0,
+          "read_bytes": 2392742
+        }
+      },
+      {
+        "bytes": 55539379,
+        "db_seconds": 15.59,
+        "events": 100000,
+        "gets": 25324,
+        "heads": 26,
+        "heartbeat": {
+          "gets": 1070,
+          "lists": 4,
+          "puts": 4,
+          "read_bytes": 24599089,
+          "seconds": 0.292
+        },
+        "idle": {
+          "gets": 1059,
+          "lists": 2,
+          "puts": 0,
+          "read_bytes": 24565781,
+          "seconds": 0.169
+        },
+        "independent": "valid: 100002 leaves, 26 heads, 64 organizations' streams",
+        "independent_verify_seconds": 13.14,
+        "lists": 80,
+        "load_after": 43.6103515625,
+        "load_before": 38.72802734375,
+        "objects": 2281,
+        "organizations": 64,
+        "publish_seconds": 17.72,
+        "puts": 2307,
+        "read_bytes": 413565246,
+        "reconstruct_verify_seconds": 3.84,
+        "restore": {
+          "gets": 1030,
+          "lists": 2,
+          "puts": 0,
+          "read_bytes": 23982889
+        }
+      },
+      {
+        "bytes": 241925196,
+        "db_seconds": 195.63,
+        "events": 1000000,
+        "gets": 1081474,
+        "heads": 246,
+        "heartbeat": {
+          "gets": 8612,
+          "lists": 6,
+          "puts": 4,
+          "read_bytes": 239971934,
+          "seconds": 3.543
+        },
+        "idle": {
+          "gets": 8601,
+          "lists": 4,
+          "puts": 0,
+          "read_bytes": 239962292,
+          "seconds": 3.387
+        },
+        "independent": "valid: 1000002 leaves, 246 heads, 8 organizations' streams",
+        "independent_verify_seconds": 375.52,
+        "lists": 930,
+        "load_after": 54.2353515625,
+        "load_before": 45.80322265625,
+        "objects": 9331,
+        "organizations": 8,
+        "publish_seconds": 484.03,
+        "puts": 9577,
+        "read_bytes": 29860317642,
+        "reconstruct_verify_seconds": 66.99,
+        "restore": {
+          "gets": 8352,
+          "lists": 4,
+          "puts": 0,
+          "read_bytes": 238722502
+        }
+      }
+    ]
+  }
+}

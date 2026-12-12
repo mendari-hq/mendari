@@ -670,10 +670,13 @@ All organizations of a deployment share one tree, as they share one chain.
     passed every check.
 - **In the hosted service:** the same tiles and heads, and each organization's entries apart
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
-  years, versioning on, in an account apart from the deployment's. Every scheduled run exports
-  the newest committed head, so every head served is in the store within the job's interval.
+  years, versioning on, in an account apart from the deployment's. Each successful scheduled run exports
+  committed heads in order, including heartbeats. A backlog or storage failure can extend
+  the gap. Measure it independently before claiming a bound.
   The owner selected AWS S3 Object Lock for the archive on 2026-12-12. Neon remains
-  the application database. The archive is phase 6 and has its own verification gates.
+  the application database. The phase 6 [archive procedure](../operations/log-export.md#hosted-archive-on-s3)
+  specifies bootstrap, progress receipts, retention, incident handling and recovery.
+  Live acceptance remains separate from synthetic verification.
   - **Who reads it** (spec §8.2). Public, and listable: `tile/` (hashes only), `heads/`,
     `checkpoint`, `log-keys.json` and the root entry. An organization's bundles are readable
     by that organization only, by credentials scoped to its prefix or, where the provider

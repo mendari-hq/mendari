@@ -46,6 +46,15 @@ def check_registry_time(head: Head, row: Mapping[str, Any]) -> None:
         raise LogRefused(log_format.TIME, head.size)
 
 
+@dataclass(frozen=True)
+class Anchor:
+    """The independent root, its checked introductions and the last protected note."""
+
+    root: TrustEntry
+    introductions: tuple[Introduction, ...] = ()
+    note: str | None = None
+
+
 def newest_head(store: AuditStore) -> str | None:
     """The newest committed head's note, None while no head was signed: the only way a head leaves
     the log. A head is signed before its write commits, and one whose write did not is no head."""

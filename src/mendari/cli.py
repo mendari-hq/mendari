@@ -2427,6 +2427,30 @@ LOG_ROTATE_S = 60.0
 LOG_ROTATE_PAUSE_S = 0.05
 
 
+def _archive_token(args: argparse.Namespace) -> str:
+    if not args.archive_token_stdin or sys.stdin.isatty():
+        raise MendariError("the hosted archive requires --archive-token-stdin and a fresh token")
+    token = sys.stdin.readline(20_002).rstrip("\r\n")
+    if not token or len(token) > 20_000:
+        raise MendariError("the hosted archive needs one fresh runtime identity")
+    return token
+
+
+def cmd_log_restore_archive(args: argparse.Namespace) -> int:
+    """A custodian's copy with every stream, checked against the configured public root."""
+    from mendari import settings
+    from mendari.core.log.archive_session import session
+
+    config = settings.archive_recovery_settings()
+    directory = Path(args.dir)
+    if directory.exists():
+        raise MendariError("archive recovery needs a new private directory")
+    with session(config, _archive_token(args), clock.monotonic() + 840) as archive:
+        report = archive.restore(directory)
+    print(f"Verified {report.leaves:,} leaves and {report.heads:,} heads in {directory}")
+    return 0
+
+
 def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     """The next key of the log introduced (ADR-0039, point 4, "A rotation", step 2): a leaf at the
     next batch whose note both keys sign, and the head over it signed by the next key. It turns
@@ -2453,13 +2477,22 @@ def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     target = _given_target(args.db)
     tables = ("hub_events", "hub_meta", "hub_log_leaves") if args.registry else None
     shown = _servers_database(target, used=False, tables=tables)
-    with RegistryStore(target) if args.registry else AuditStore(target) as store:
+    with contextlib.ExitStack() as opened:
+        store = opened.enter_context(RegistryStore(target) if args.registry else AuditStore(target))
+        ends = clock.monotonic() + LOG_ROTATE_S
+        anchor = None
+        if log.archive is not None:
+            from mendari.core.log.archive_session import session
+
+            archive = opened.enter_context(session(log.archive, _archive_token(args), ends))
+            anchor = archive.anchor
+        elif args.archive_token_stdin:
+            raise MendariError("an archive token requires a configured engine archive")
         integrator = (
             RegistryLog(store).integrator()
             if isinstance(store, RegistryStore)
-            else Integrator(store, log.key, log.next_key, origin=log.origin)
+            else Integrator(store, log.key, log.next_key, origin=log.origin, anchor=anchor)
         )
-        ends = clock.monotonic() + LOG_ROTATE_S
         while True:
             turn = integrator.turn(introduce=True)
             if turn.alert is not None:
@@ -5344,7 +5377,22 @@ def build_parser() -> argparse.ArgumentParser:
     rotate_log.add_argument(
         "--registry", action="store_true", help="rotate the registry log's key in this database"
     )
+    rotate_log.add_argument(
+        "--archive-token-stdin",
+        action="store_true",
+        help="read a fresh archive identity from stdin",
+    )
     rotate_log.set_defaults(handler=cmd_log_rotate_key)
+    restore_log = log_cmd.add_parser(
+        "restore-archive", help="verify and recover a private copy of the hosted log"
+    )
+    restore_log.add_argument("--dir", required=True, help="new directory for all private streams")
+    restore_log.add_argument(
+        "--archive-token-stdin",
+        action="store_true",
+        help="read a fresh archive identity from stdin",
+    )
+    restore_log.set_defaults(handler=cmd_log_restore_archive)
     reopen_log = log_cmd.add_parser(
         "reopen",
         help="a new log of a new name on a database restored from a backup",

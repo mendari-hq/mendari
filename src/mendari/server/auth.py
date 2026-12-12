@@ -408,7 +408,7 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         # theirs. A decision's receipt is whoever may read its audit record, or asked for the
         # decision (`receipt`, `Principal.may`); the head, the keys and the tiles (hashes) carry
         # no organization's rows.
-        ("GET", r"^/api/log/(stream\Z|tile/(org|entries)/)", "admin"),
+        ("GET", r"^/api/log/((stream|archive)\Z|tile/(org|entries)/)", "admin"),
         ("GET", r"^/api/log/receipts/[^/]+\Z", "receipt"),
         ("GET", r"^/api/log/", "read"),
         ("GET", r"^/api/", "read"),

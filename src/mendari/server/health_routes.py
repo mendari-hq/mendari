@@ -186,6 +186,7 @@ def health_details_for(
             # so in memberships mode only the operator's checks show it.
             "log": {
                 "signing": log_settings.key is not None,
+                **({"archiving": True} if log_settings.archive is not None else {}),
                 **(figures.log_lag or {}),
                 "alert_s": log_settings.lag_alert_s,
             },

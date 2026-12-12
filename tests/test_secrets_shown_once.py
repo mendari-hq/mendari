@@ -85,6 +85,8 @@ MADE: dict[tuple[str, str], str] = {
     ("core/audit/_notes.py", "_made_note"): "a note's salt",
     ("core/written.py", "record_grades"): "a salt",
     ("core/log/integrator.py", "_built"): "a nonce",
+    ("core/log/archive_session.py", "project"): "a nonce",
+    ("core/log/archive_store.py", "mapping"): "an id",
     # an answer's salt (ADR-0039, point 5): drawn once for a decision, served only in its
     # answer's receipt, kept nowhere; the commitment it salts holds no secret of the deployment
     ("server/log_routes.py", "answering_of"): "a salt",

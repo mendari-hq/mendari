@@ -114,6 +114,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "keys generate": (["--out", "{file}"], {}),
     "keys register": (["--namespace", "x", "--public-key", "{missing}", "--registry", DEAD], {}),
     "log rotate-key": (["--db", "{missing_db}"], {}),
+    "log restore-archive": (["--dir", "{missing}"], {}),
     "log reopen": (["--new-log", "--db", "{missing_db}"], {}),
     "log export": (["--dir", "{missing}", "--db", "{missing_db}"], {}),
     "log verify": (["--dir", "{missing}", "--entry", "{missing}"], {}),
