@@ -52,6 +52,8 @@ from mendari.retrying import (
 )
 
 _STORE_CALLS = {
+    "begin_upload": ("POST", "/api/store/uploads"),
+    "upload_part": ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"),
     "upload_archive": ("POST", "/api/store/versions"),
     "copy_agent": ("POST", "/api/store/copies"),
     "edit_version": ("POST", "/api/store/versions/{digest}/edits"),
@@ -647,6 +649,15 @@ class Client(RegistryClient):
             return replace(answer, unavailable=_fhir_omissions(answer.body))
         return answer
 
+    def _cds_path(self, service_id: str, assertion: Callable[[], str] | None) -> str:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*", service_id):
+            raise ValueError("a CDS service id is namespace.name")
+        if assertion is not None and (
+            "cookie" in self._http.headers or "authorization" in self._http.headers
+        ):
+            raise ValueError("a CDS assertion requires a client without another credential")
+        return f"/cds-services/{service_id}"
+
     def cds_invoke(
         self,
         service_id: str,
@@ -659,15 +670,9 @@ class Client(RegistryClient):
         service's audience, returning a new JWT and jti on every attempt.
         Keep Answer.key and the same request to resume an interrupted order hook.
         """
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*", service_id):
-            raise ValueError("a CDS service id is namespace.name")
-        if assertion is not None and (
-            "cookie" in self._http.headers or "authorization" in self._http.headers
-        ):
-            raise ValueError("a CDS assertion requires a client without another credential")
         answer = self._send(
             "POST",
-            f"/cds-services/{service_id}",
+            self._cds_path(service_id, assertion),
             json=dict(request),
             key=key,
             keyed=True,
@@ -835,6 +840,16 @@ class Client(RegistryClient):
                 retry_body=True,
             ),
         )
+
+    def begin_upload(self, size: int, sha256: str, *, key: str | None = None) -> Answer:
+        """Begin a multipart upload. A replay returns the original upload id and creation time."""
+        return self._store_write("begin_upload", key, {"size": size, "sha256": sha256})
+
+    def upload_part(self, upload_id: str, n: int, data: bytes, *, key: str | None = None) -> Answer:
+        """Retry a single part by key. Use a new key to replace that part."""
+        if not isinstance(data, bytes) or type(n) is not int or n < 0:
+            raise ValueError("supply a non-negative part number and the exact bytes")
+        return self._store_write("upload_part", key, data, upload_id=upload_id, n=str(n))
 
     def upload_archive(self, archive: bytes, *, key: str | None = None) -> Answer:
         """Submit one signed archive. Each attempt sends the identical bytes."""
@@ -1084,22 +1099,25 @@ class Client(RegistryClient):
         return self._ok("review", self._send("POST", path, json=body, key=key, keyed=True))
 
     def card_feedback(
-        self, service_id: str, items: Sequence[Mapping[str, Any]], *, key: str | None = None
+        self,
+        service_id: str,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        key: str | None = None,
+        assertion: Callable[[], str] | None = None,
     ) -> Answer:
-        """Send one batch of CDS Hooks observations and recover its accepted item count."""
-        if (
-            not service_id
-            or not service_id.isprintable()
-            or service_id in (".", "..")
-            or "/" in service_id
-            or "\\" in service_id
-        ):
-            raise ValueError("supply one CDS service id")
-        path = f"/cds-services/{quote(service_id, safe='')}/feedback"
+        """Send a batch of coded observations. A CDS signer signs the feedback URL on each try."""
+        path = self._cds_path(service_id, assertion) + "/feedback"
         return self._ok(
             "card_feedback",
             self._send(
-                "POST", path, json={"feedback": list(items)}, key=key, keyed=True, retry_body=True
+                "POST",
+                path,
+                json={"feedback": list(items)},
+                key=key,
+                keyed=True,
+                retry_body=True,
+                cds_assertion=assertion,
             ),
         )
 

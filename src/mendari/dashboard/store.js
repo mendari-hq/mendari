@@ -170,12 +170,12 @@ async function upload(file) {
       const data = new Uint8Array(await file.arrayBuffer());
       const digest = await crypto.subtle.digest("SHA-256", data);
       const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      const begun = await post("/api/store/uploads", { size: data.length, sha256 });
+      const begun = await storeWrite("POST", "/api/store/uploads", { size: data.length, sha256 });
       const uploadId = encodeURIComponent(begun.upload);
       progress.hidden = false;
       progress.value = 0;
       for (let n = 0, start = 0; start < data.length; n += 1, start += PART_BYTES) {
-        await send(`/api/store/uploads/${uploadId}/parts/${n}`, { method: "PUT", raw: data.slice(start, start + PART_BYTES) });
+        await storeWrite("PUT", `/api/store/uploads/${uploadId}/parts/${n}`, file.slice(start, start + PART_BYTES));
         progress.value = Math.min(1, (start + PART_BYTES) / data.length);
       }
       answer = await send(`/api/store/uploads/${uploadId}/complete`, { method: "POST" });

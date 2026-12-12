@@ -224,7 +224,9 @@ def test_expiry_cannot_duplicate_a_natural_observation(world: World) -> None:
 
 
 def test_maximum_batch_retains_one_ordered_reference_per_card(world: World) -> None:
-    cards = [*world.cards, *hooked(world.client, 47)]
+    # The first three hook instances were already sent by the fixture.
+    cards = hooked(world.client, 50)
+    assert cards[:3] == world.cards and len(set(cards)) == 50
     batch = [accepted(card) for card in cards]
     assert world.send(*batch, key=KEY).json() == {"recorded": 50}
     assert world.send(*batch, key=KEY).headers["Idempotent-Replayed"] == "true"
@@ -275,5 +277,16 @@ def test_registered_page_can_replay_feedback_with_a_fresh_credential(
             ).status_code
             == 401
         )
+        signed: list[str] = []
+
+        def issue() -> str:
+            signed.append(token(path=FEEDBACK))
+            return signed[-1]
+
+        transport = Dropping(http, {("POST", TEMPLATE): ["after"]})
+        with Client(PUBLIC_URL, transport=transport) as caller:
+            replay = caller.card_feedback(SERVICE, body["feedback"], key="fresh", assertion=issue)
+            assert replay.replayed and replay.body == {"recorded": 1}
+        assert len(set(signed)) == 2
     with AuditStore(db_target) as store:
         assert len(card_feedback(store)) == 1 and store.verify()["ok"]

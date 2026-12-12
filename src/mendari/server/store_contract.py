@@ -63,6 +63,10 @@ def _draft(source: str) -> Schema:
 
 
 def _answer(kind: str) -> Schema:
+    if kind == "store_upload.begun":
+        return _object(upload=_TEXT, size=_COUNT, sha256=_TEXT, created_at=_TEXT)
+    if kind == "store_upload.part":
+        return _object(upload=_TEXT, part=_COUNT, received=_COUNT)
     if kind == "store_key.added":
         return _object(key_id=_TEXT, added_by=_TEXT, added_at=_TEXT, revoked_at=_NULL)
     if kind == "store_key.revoked":
@@ -108,10 +112,10 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
     responses = operation["responses"]
     success = responses[str(route.status)]
     success["description"] = f"A retry returns {route.reason}. Read the store for current state."
-    if route.store_source == "upload":
+    if route.store_source == "upload" or route.result_kind == "store_upload.part":
         binary = {"schema": {"type": "string", "format": "binary"}}
         operation["requestBody"] = {
-            "description": "A signed archive. Resend its exact bytes with the original key.",
+            "description": "Resend the exact bytes of the archive or part with the original key.",
             "required": True,
             "content": {"application/octet-stream": binary, "application/gzip": binary},
         }

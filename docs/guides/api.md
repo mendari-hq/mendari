@@ -747,7 +747,22 @@ gets `409` for an existing digest. If the source changed before a copy finished
 the store before starting a new operation. Keys last 24 hours. Rotating the input
 hash key ends recovery. If an older server refuses the key (`400`), check the store
 before acting again. Never resend without the key to bypass that refusal.
-Archives sent in parts and registry pulls have separate workflows.
+
+### Retrying an upload in parts
+
+Start a large archive with `client.begin_upload(size, sha256, key=start_key)`.
+Save the returned `upload` id. For each zero-based part number, choose a
+separate key and call `client.upload_part(upload_id, n, data, key=part_key)`.
+Use the same bytes when retrying. An intentional replacement needs a new key.
+The HTTP routes accept the same `Idempotency-Key` header on
+`POST /api/store/uploads` and `PUT /api/store/uploads/{upload_id}/parts/{n}`.
+Send each part as `application/octet-stream`.
+
+The start receipt gives the original id, size, SHA-256 and creation time.
+The part receipt gives the total bytes received at that write. Replaying an
+earlier part leaves later replacements alone. A receipt can outlive the
+temporary upload. Replaying it never recreates an upload or restores bytes.
+Check the original completion result before starting a new upload.
 
 ### Retrying a store administration request
 

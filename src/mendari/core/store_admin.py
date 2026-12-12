@@ -12,11 +12,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from mendari.core import ids, tenancy
 from mendari.core.audit import AuditStore, _parsed, _sha, store_version_sha256
-from mendari.core.db import Session, Write
+from mendari.core.db import GUARD, Session, Write
 from mendari.core.idempotency import Claim, KeyRow, Replay, commit_reserved
 from mendari.log_format import event_hash
 
@@ -25,6 +27,8 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _KEY_ID = re.compile(r"ed25519:[0-9a-f]{16}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 CREATED = "store_version.created"
+BEGUN = "store_upload.begun"
+PART = "store_upload.part"
 _REFERENCES = {
     "store_key.added": {"key_id": _KEY_ID},
     "store_key.revoked": {"key_id": _KEY_ID},
@@ -55,6 +59,55 @@ def promotion_shown(row: Mapping[str, Any]) -> dict[str, Any]:
 def _binding(key: Claim | KeyRow, last: str, prior: str | None, answer: Mapping[str, Any]) -> str:
     owner = key.owner if isinstance(key, Claim) else key.claim
     return _sha(["store-admin/1", key.key_hash, key.fingerprint, owner, last, prior, answer])
+
+
+def commit_upload(
+    store: AuditStore,
+    db: Session,
+    claim: Claim | None,
+    writes: list[Write],
+    answer: dict[str, Any],
+) -> None:
+    """Upload state is temporary. Keep the exact receipt under the request's own guard."""
+    if claim is None:
+        db.commit_with(writes, "")
+        return
+    values = (
+        (str(answer["size"]), answer["sha256"], answer["created_at"])
+        if claim.result_kind == BEGUN
+        else (str(answer["part"]), str(answer["received"]))
+    )
+    refs = (answer["upload"], *values, _binding(claim, claim.result_kind, None, answer))
+    guarded = [replace(change, when=GUARD) for change in writes]
+    db.commit_with([*store.key_written(db, claim, refs), *guarded], "")
+    store.key_settled(db, claim, refs)
+
+
+def _upload(key: KeyRow) -> Replay | None:
+    """Replay metadata even after cleanup. No upload row or part is recreated."""
+    begun = key.result_kind == BEGUN
+    if len(key.ids) != (5 if begun else 4) or not _UUID.fullmatch(key.ids[0]):
+        return None
+    upload, first, second, *extra, digest = key.ids
+    if not re.fullmatch(r"0|[1-9][0-9]{0,18}", first):
+        return None
+    if begun:
+        if first == "0" or not _HASH.fullmatch(second):
+            return None
+        try:
+            stamp = datetime.fromisoformat(extra[0])
+        except ValueError:
+            return None
+        if stamp.tzinfo != UTC:
+            return None
+        answer = {"upload": upload, "size": int(first), "sha256": second, "created_at": extra[0]}
+    else:
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", second):
+            return None
+        answer = {"upload": upload, "part": int(first), "received": int(second)}
+    if _binding(key, key.result_kind, None, answer) != digest:
+        return None
+    return Replay(answer)
 
 
 def version_ids(hashed: str, fingerprint: str, target: str | None) -> tuple[str, ...]:
@@ -199,6 +252,8 @@ def _promotion(
 def replay(store: AuditStore, key: KeyRow) -> Replay | None:
     """Rebuild only an intact, scoped result. Never load an agent or read a file."""
     kind = key.result_kind
+    if kind in (BEGUN, PART) and tenancy.current() == key.org:
+        return _upload(key)
     if (
         tenancy.current() != key.org
         or kind not in _REFERENCES

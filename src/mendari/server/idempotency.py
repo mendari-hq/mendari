@@ -269,10 +269,12 @@ ROUTES: dict[tuple[str, str], Route] = {
         "in_write", "the promotion as retired", "store_version.retired", store_admin=True
     ),
     ("POST", "/api/store/pulls"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/uploads"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/uploads"): Route(
+        "in_write", "the original upload receipt", store_admin.BEGUN, 201, store_admin=True
+    ),
     ("POST", "/api/store/uploads/{upload_id}/complete"): Route("pending", _STORE_PENDING),
     ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"): Route(
-        "natural", "natural: the same bytes for the same part are answered as the first"
+        "in_write", "the received count at that write", store_admin.PART, store_admin=True
     ),
     ("POST", "/api/store/versions"): _admission("upload"),
     ("DELETE", "/api/store/versions/{digest}"): Route(
@@ -595,14 +597,15 @@ class Idempotency:
             except WorkflowRunRefused as error:
                 await _answer(path, 422, error)(scope, receive, send)
                 return
-        if route.store_source == "upload":
+        binary = route.store_source == "upload" or route.result_kind == store_admin.PART
+        if binary:
             media = headers.get("content-type", "").partition(";")[0].strip().lower()
             if len(headers.getlist("content-type")) > 1 or media not in (
                 "",
                 "application/octet-stream",
                 "application/gzip",
             ):
-                await _answer(path, 422, KeyRefused("send the signed archive as bytes"))(
+                await _answer(path, 422, KeyRefused("send the archive or part as bytes"))(
                     scope, receive, send
                 )
                 return
@@ -652,7 +655,7 @@ class Idempotency:
                     params,
                     semantic_query(request),
                     body,
-                    binary=route.store_source == "upload",
+                    binary=binary,
                     ordered_values=route.store_source is not None,
                 )
             except (ValueError, RecursionError):

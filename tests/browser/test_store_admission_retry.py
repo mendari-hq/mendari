@@ -20,6 +20,52 @@ from tests.test_auth import IDP
 pytestmark = pytest.mark.browser
 
 
+def test_multipart_retry_reuses_only_the_key_and_bytes_of_the_current_part(
+    site: Site, tmp_path: Path
+) -> None:
+    """Exercise two real part writes. Stop at the boundary before archive verification."""
+    page = site.window(person(site, sub="author", org=CLINIC_B, roles=["agent_author"]))
+    first = b"synthetic upload" * (3 * 1024 * 1024 // 16)
+    last = b"second part"
+    seen: list[tuple[str, str, bytes | None]] = []
+
+    def interrupt(route: Route) -> None:
+        request = route.request
+        if request.url.endswith("/complete"):
+            route.fulfill(status=422, json={"detail": "synthetic stop", "phi": {"findings": []}})
+            return
+        if request.method not in ("POST", "PUT"):
+            route.continue_()
+            return
+        headers = request.headers
+        assert headers["x-mendari-principal"] == person_id(IDP, "author")
+        assert headers["x-mendari-org"] == CLINIC_B
+        key = headers["idempotency-key"]
+        assert UUID(key).version == 4
+        seen.append((request.url, key, request.post_data_buffer))
+        if request.method == "PUT":
+            assert headers["content-type"] == "application/octet-stream"
+            assert request.post_data_buffer == (first if request.url.endswith("/0") else last)
+        result = route.fetch()
+        assert result.status == (201 if request.method == "POST" else 200)
+        if len(seen) % 2:
+            route.abort("failed")
+        else:
+            assert seen[-2] == seen[-1]
+            assert result.headers["idempotent-replayed"] == "true"
+            route.fulfill(response=result)
+        result.dispose()
+
+    page.route("**/api/store/uploads**", interrupt)
+    _upload(page, tmp_path, first + last)
+    assert len(seen) == 6 and len({key for _, key, _ in seen}) == 3
+    with site.store._db.snapshot() as db:
+        assert len(db.all("SELECT id FROM store_uploads")) == 1
+        assert [
+            bytes(row["data"]) for row in db.all("SELECT data FROM store_upload_parts ORDER BY n")
+        ] == [first, last]
+
+
 def test_the_browser_keeps_one_author_key_and_body_per_draft(site: Site, tmp_path: Path) -> None:
     archive = _signed(site, tmp_path, {"message": {"body": "Synthetic refill request"}})
     page = site.window(person(site, sub="author", org=CLINIC_B, roles=["agent_author"]))

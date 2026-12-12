@@ -135,6 +135,11 @@ are served as before; promotion is the rule for store versions only (owner decis
 
 ## Recovering a draft
 
+For [uploads in parts](../guides/api.md#retrying-an-upload-in-parts), the
+console uses one key for creation and a separate key for each part. The
+server preserves the original receipt for each step, including after cleanup.
+Ordinary clients without keys can still replace a part by sending it again.
+
 An author can [retry a direct upload, copy or edit](../guides/api.md#recovering-a-lost-draft-reply)
 with its original key. A committed retry recovers the creation record and leaves
 the upload quota unchanged. It does not restore withdrawn files, promote a version

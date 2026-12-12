@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
 from threading import Barrier
 from typing import Any
 
@@ -15,10 +17,13 @@ from mendari.client import Client
 from mendari.core import failpoints
 from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
+from tests.conftest import postgres_target
 from tests.support.registry import HTTPS
 from tests.test_client_contract import Dropping
+from tests.test_idempotency import pooled_database
+from tests.test_record_write import cut
 from tests.test_store_admin_retry import COMPLETE, HEADER, KEY, REPLAY, agents
-from tests.test_store_uploads import ORG_A, ORG_B, Store
+from tests.test_store_uploads import ORG_A, ORG_B, Store, store_world
 from tests.test_store_uploads import world as world
 
 UPLOADS = "/api/store/uploads"
@@ -63,7 +68,7 @@ def test_delayed_part_retries_cannot_replace_later_bytes_or_totals(world: Store)
     # These are different bytes even though both parse to the same JSON value.
     assert part(world, upload, "first-part", DATA + b" ").status_code == 422
     assert part(world, upload, "first-part", n=1).status_code == 422
-    assert begin(world, size=BODY["size"] + 1).status_code == 422
+    assert begin(world, size=len(DATA) + 21).status_code == 422
     with world.db._db.snapshot() as db:
         held = db.all("SELECT data FROM store_upload_parts WHERE upload_id=? ORDER BY n", (upload,))
         assert [bytes(row["data"]) for row in held] == [b"new", b"next"]
@@ -166,3 +171,65 @@ def test_the_client_repeats_the_exact_bytes_and_uses_one_key_per_part(world: Sto
         sent = client.upload_part(started.body["upload"], 0, DATA, key="part-zero")
         assert sent.replayed and sent.body["received"] == len(DATA)
     assert [item[2] for item in transport.sent] == ["open-upload"] * 2 + ["part-zero"] * 2
+
+
+@pytest.mark.parametrize("stage", ["begin", "part"])
+@pytest.mark.parametrize("pooled", [False, True])
+def test_lost_unchained_commit_receipt_resolves_from_the_original_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pooled: bool, stage: str
+) -> None:
+    target = pooled_database if pooled else postgres_target
+    with target() as url, contextmanager(store_world)(url, tmp_path, monkeypatch) as world:
+        upload = begin(world, None).json()["upload"] if stage == "part" else ""
+        pids: list[int] = []
+        lose = cut(completed=True, url=url, pids=pids)
+
+        def lost(name: str, info: Mapping[str, Any]) -> None:
+            if claimed() is not None and not info["session"].exclusive and not pids:
+                lose(name, info)
+
+        def attempt() -> Any:
+            return begin(world) if stage == "begin" else part(world, upload, KEY)
+
+        with failpoints.install({"db.commit.sent": lost}):
+            answer = attempt()
+        assert len(pids) == 1
+        assert answer.status_code == (201 if stage == "begin" else 200)
+        assert answer.headers[REPLAY] == "true"
+        assert attempt().json() == answer.json()
+        with world.db._db.snapshot() as db:
+            assert len(db.all("SELECT id FROM store_uploads")) == 1
+            assert len(db.all("SELECT n FROM store_upload_parts")) == int(stage == "part")
+
+
+@pytest.mark.parametrize("change", ["size", "digest", "date", "zone", "owner", "number", "total"])
+def test_result_evidence_is_required_even_after_the_upload_is_gone(
+    world: Store, change: str
+) -> None:
+    made = begin(world)
+    upload = made.json()["upload"]
+    is_part = change in ("number", "total")
+    if is_part:
+        assert part(world, upload, "piece").status_code == 200
+    agents(world).finish_upload(ORG_A, upload)
+    kind = "store_upload.part" if is_part else "store_upload.begun"
+    with world.db._db.session(exclusive=False) as db:
+        (row,) = db.all("SELECT ids FROM idempotency_keys WHERE result_kind=?", (kind,))
+        refs = row["ids"].split()
+        if change == "owner":
+            db.all("UPDATE idempotency_keys SET claim='unrelated' WHERE result_kind=?", (kind,))
+        else:
+            index, value = {
+                "size": (1, "0"),
+                "digest": (2, "incomplete"),
+                "date": (3, "unknown"),
+                "zone": (3, "2026-10-12T16:00:00"),
+                "number": (1, "-3"),
+                "total": (2, "0"),
+            }[change]
+            refs[index] = value
+            db.all("UPDATE idempotency_keys SET ids=? WHERE result_kind=?", (" ".join(refs), kind))
+    answer = part(world, upload, "piece") if is_part else begin(world)
+    assert answer.status_code == 410 and upload not in answer.text
+    with world.db._db.snapshot() as db:
+        assert not db.all("SELECT id FROM store_uploads")

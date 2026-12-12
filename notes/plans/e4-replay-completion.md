@@ -603,14 +603,16 @@ into a replay. Status below is the first successful status.
   and promotions too. Recheck the cached author trust against revocation at
   admission if the signature check happened before the reservation's final
   write. Keep byte-quota concurrency limits as documented.
-* **Uploads.** `add_part` locks the parent and upserts by upload and part
-  number. It permits replacement, and `received` is the total at that write.
-  Equal bytes converge, but a delayed PUT can overwrite a newer part and
-  even identical bytes can now return a different count. For
-  `PUT /api/store/uploads/{upload_id}/parts/{n}` keep unkeyed replacement.
-  Honor a header with I in the existing unchained transaction, saving the
-  original total with the upload reference. Test A/B/retry A including another
-  part between them. For finalization bind the verified size and digest, and
+* **Uploads.** Creation and each part now commit their key with the existing
+  unchained write. A keyed part binds the exact bytes. An unkeyed part can
+  still replace an earlier value. A delayed keyed retry returns its original
+  total even after replacement, another part, completion or cleanup. The
+  receipt commits to the upload id, result fields, writer and request. It
+  contains no part body. The direct and transaction-pooled Postgres tests
+  cover missing write counts. A Chromium trial dropped the start and both
+  part replies and verified one new key per step and identical retry bytes.
+
+  For finalization bind the verified size and digest, and
   claim consumption **by upload** as well as by caller key, so a second key or
   another dataset request cannot consume the same upload concurrently. Use
   an expiring owner on the upload under the existing parent lock. Exclude part

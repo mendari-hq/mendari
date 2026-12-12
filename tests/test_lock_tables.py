@@ -121,7 +121,10 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
         "commits it in its guard (`Claim.guard`), as do an evaluation report and a request "
         "to join. Outside the lock, `bind_evaluation` commits the resolved inputs and "
-        "`acknowledge` settles masked requests with the same guard. It and `reserve`, "
+        "`acknowledge` settles masked requests with the same guard. Multipart upload "
+        "creation and part replacement use a reservation in the unchained write, sent "
+        "with COMMIT after the upload lock. The key's row is never held during assembly. "
+        "The acknowledgement and `reserve`, "
         "`bind_part`, "
         "`take_over`, `release`, `partial`, `forget` (on a counter's session) and the retention "
         "job's `purge` (on the unchained pool) each send their one write, its parts' with it, "
@@ -439,9 +442,19 @@ def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None
         for table in tables:
             assert site in inventory.tables[table][OUTSIDE], (named, table)
     assert "idempotency_keys" in inventory.both_ways()
-    # Read without the outside writes' tables, the keys are written under the lock only, and
-    # the both-ways check would pass without a word on them: what it now refuses.
-    blind = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
+    # The same conditional reservation now guards multipart staging outside
+    # the chain and ordinary events within it. Verify the exact two upload sites.
+    staged = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
+    assert staged.tables["idempotency_keys"][OUTSIDE] == {
+        "mendari.core.agent_store:AgentStore.begin_upload",
+        "mendari.core.agent_store:AgentStore.add_part",
+    }
+    assert "idempotency_keys" in staged.both_ways()
+    # Without the dynamic table names only the explicitly carried decision
+    # writes are visible. The check would miss that both pools write keys.
+    blind = read_package(PACKAGE, spelled={})
+    for table in CARRIED[RECORD][0]:
+        blind.add(table, LOCKED, RECORD)
     assert "idempotency_keys" not in blind.both_ways()
     assert unlisted(inventory, set(BOTH_WAYS) - {"idempotency_keys"}) == ["idempotency_keys"]
 

@@ -1139,6 +1139,7 @@ class AgentStore:
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
         stale = (clock.utc_now() - timedelta(days=1)).isoformat()
+        claim = self.store.keyed(store_admin.BEGUN)
         # An unchained transaction (ADR-0038, point 5, release N+2: notes/plans/e3-completion.md,
         # batch 3c), alone with the organization's uploads (`alone`: their count is over rows no
         # row lock holds, so two begun at once would both find room), its name's lock waited
@@ -1162,9 +1163,12 @@ class AgentStore:
                 "SELECT COUNT(*) AS n FROM store_uploads WHERE org = ? AND created_at >= ?",
                 (org, stale),
             ),
+            *self.store.key_reads(claim),
         ]
         with self.store._db.unchained(reads, alone=f"store_uploads:{org}", after=1) as db:
-            dropped, pending = db.found
+            dropped, pending = db.found[:2]
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
                 raise StoreError(
                     f"this organization has {MAX_PENDING_UPLOADS} uploads under way: finish one",
@@ -1172,7 +1176,11 @@ class AgentStore:
                 )
             parts = _parts_of(db, dropped)
             upload_id, now = str(uuid.uuid4()), _now()
-            db.commit_with(
+            result = {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
+            store_admin.commit_upload(
+                self.store,
+                db,
+                claim,
                 [
                     *_dropped(dropped, parts),
                     Insert(
@@ -1181,9 +1189,9 @@ class AgentStore:
                         ((upload_id, org, by, size, sha256, now),),
                     ),
                 ],
-                "",
+                result,
             )
-        return {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
+        return result
 
     def _upload(self, db: Any, org: str, upload_id: str) -> Any:
         found = db.one(
@@ -1201,6 +1209,7 @@ class AgentStore:
             raise StoreError(f"a part's number is 0 to {MAX_PARTS - 1}")
         if not data:
             raise StoreError("a part holds at least one byte")
+        claim = self.store.keyed(store_admin.PART)
         # An unchained transaction (ADR-0038, point 5, release N+1): the upload's row locked
         # first (the parent, then its parts: one order), so the parts' size read after it is
         # the size its write adds to: no other part of it is written meanwhile. Release N took
@@ -1217,16 +1226,23 @@ class AgentStore:
                 "WHERE upload_id = ? AND n <> ?",
                 (upload_id, n),
             ),
+            *self.store.key_reads(claim),
         ]
         with self.store._db.unchained(reads) as db:
-            found, others = db.found
+            found, others = db.found[:2]
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if not found:
                 raise StoreError("no such upload under way in this organization", 404)
             received = int(others[0]["n"]) + len(data)
             if received > int(found[0]["size"]):
                 raise StoreError("the parts are larger than the archive's declared size", 413)
             # A part sent again replaces it: one upsert of its key.
-            db.commit_with(
+            result = {"upload": upload_id, "part": n, "received": received}
+            store_admin.commit_upload(
+                self.store,
+                db,
+                claim,
                 [
                     Insert(
                         "store_upload_parts",
@@ -1235,9 +1251,9 @@ class AgentStore:
                         "ON CONFLICT (upload_id, n) DO UPDATE SET data = excluded.data",
                     )
                 ],
-                "",
+                result,
             )
-        return {"upload": upload_id, "part": n, "received": received}
+        return result
 
     def uploaded(self, org: str, upload_id: str) -> bytes:
         """The archive an upload's parts make, joined in order and checked against its declared
