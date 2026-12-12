@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0032 offline timing evidence. The caller's existing errors stay unchanged."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+
+from mendari.core import clock
+from mendari.errors import ProviderError
+from mendari.providers import availability, deadline, http
+from mendari.providers.base import measuring
+
+
+@dataclass
+class Time:
+    now: float = 100.0
+
+    def wait(self, duration: float) -> None:
+        self.now += duration
+
+
+@pytest.fixture
+def tick(monkeypatch: pytest.MonkeyPatch) -> Iterator[Time]:
+    time = Time()
+    monkeypatch.setattr(deadline, "_STOP", None)
+    with clock.override(
+        utc=lambda: datetime(2026, 12, 12, tzinfo=UTC),
+        monotonic=lambda: time.now,
+        sleep=time.wait,
+    ):
+        yield time
+
+
+class Body(httpx.SyncByteStream):
+    def __init__(self, tick: Time, length: float, *, fail: bool = True, drain: float | None = None):
+        self.tick, self.length, self.fail, self.drain = tick, length, fail, drain
+
+    def __iter__(self) -> Iterator[bytes]:
+        if self.drain is not None:
+            deadline.stop_by(self.tick.now + self.drain)
+        self.tick.wait(self.length)
+        if self.fail:
+            raise httpx.ReadTimeout("synthetic timeout")
+        yield b'{"answer":42}'
+
+
+def send(response: httpx.Response, *, timeout: float = 1) -> object:
+    with httpx.Client(transport=httpx.MockTransport(lambda _: response)) as client:
+        return http.post_json(
+            client, "https://trial.invalid/agent", {}, headers={}, timeout_s=timeout, allowed=True
+        )
+
+
+@pytest.mark.parametrize(
+    ("duration", "timeout", "budget", "drain", "expected"),
+    [
+        (0.999, 1, 10, None, False),
+        (1, 1, 10, None, True),
+        (2, 1, 10, None, True),
+        (2, 30, 40, None, False),
+        (2, 1, 1, None, False),
+        (2, 1, 0.25, None, False),
+        (2, 1, 3, 1, False),
+        (2, 1, 3, 0.25, False),
+        (1, 1, 3, 1.001, True),
+        (1, 1, None, None, True),
+    ],
+)
+def test_only_a_started_full_attempt_that_ends_before_both_limits_qualifies(
+    tick: Time,
+    duration: float,
+    timeout: float,
+    budget: float | None,
+    drain: float | None,
+    expected: bool,
+) -> None:
+    with (
+        deadline.decision_deadline(budget),
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failed,
+    ):
+        send(httpx.Response(200, stream=Body(tick, duration, drain=drain)), timeout=timeout)
+    assert failed.value.code == "timeout"
+    assert seen.attempts == 1 and seen.started and seen.full_timeout is expected
+    assert not availability.observing()
+
+
+def test_late_body_without_transport_exception_and_decision_cut_have_distinct_causes(
+    tick: Time,
+) -> None:
+    for limit, eligible in ((5, True), (0.5, False)):
+        with (
+            deadline.decision_deadline(limit),
+            availability.observe() as seen,
+            pytest.raises(ProviderError) as failed,
+        ):
+            send(httpx.Response(200, stream=Body(tick, 1.1, fail=False)))
+        assert failed.value.code == "timeout" and seen.full_timeout is eligible
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_measured_run_cannot_update_or_inherit_live_timing(tick: Time, waits: bool) -> None:
+    with availability.observe() as outer:
+        with measuring(waits=waits):
+            with pytest.raises(ProviderError):
+                send(httpx.Response(200, stream=Body(tick, 2)))
+            with availability.observe() as inner, pytest.raises(ProviderError):
+                send(httpx.Response(200, stream=Body(tick, 2)))
+        assert outer.attempts == inner.attempts == 0
+        with availability.observe() as active, pytest.raises(ProviderError):
+            send(httpx.Response(200, stream=Body(tick, 2)))
+        assert active.full_timeout and outer.attempts == 0
+        assert send(httpx.Response(200, json={"answer": 42})) == {"answer": 42}
+    assert outer.attempts == 1 and outer.started and not outer.full_timeout
+
+
+@pytest.mark.parametrize("code", [401, 403, 404, 429, 500, 529])
+def test_status_is_not_a_timeout_even_after_a_full_wait(tick: Time, code: int) -> None:
+    def status(request: httpx.Request) -> httpx.Response:
+        tick.wait(2)
+        return httpx.Response(code)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(status)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as error,
+    ):
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert error.value.code != "timeout" and not seen.full_timeout
+    assert seen.attempts == 1 and seen.started
+    assert "trial.invalid" not in repr(seen)
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_timeout_before_response_requires_evidence_of_a_started_attempt(
+    tick: Time, started: bool
+) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        if started:
+            http._within(1, httpx.ReadTimeout)
+        tick.wait(2)
+        raise httpx.ReadTimeout("synthetic early error")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(fail)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failed,
+    ):
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert failed.value.code == "timeout" and seen.full_timeout is started
+    assert seen.started is started
+
+
+@pytest.mark.parametrize("last", ["ok", "timeout", "malformed", "truncated"])
+def test_retries_preserve_only_the_final_attempt_timeout(tick: Time, last: str) -> None:
+    attempted = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        attempted.append(tick.now)
+        if len(attempted) == 1:
+            tick.wait(1)
+            return httpx.Response(429, headers={"retry-after": "0"})
+        if last == "malformed":
+            return httpx.Response(200, content=b"missing")
+        return httpx.Response(200, stream=Body(tick, 0.1 if last == "ok" else 1, fail=last != "ok"))
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(answer)) as client,
+        availability.observe() as seen,
+        deadline.decision_deadline(1.5 if last == "truncated" else 5),
+    ):
+        try:
+            got = http.post_json(
+                client,
+                "https://trial.invalid/",
+                {},
+                headers={},
+                timeout_s=1,
+                retries=1,
+                allowed=True,
+            )
+        except ProviderError as failed:
+            assert failed.code == ("invalid_response" if last == "malformed" else "timeout")
+            assert last != "ok"
+        else:
+            assert last == "ok" and got == {"answer": 42}
+    assert seen.attempts == len(attempted) == 2
+    assert seen.full_timeout is (last == "timeout")
+
+
+def test_no_implicit_observation_or_preflight_sample(tick: Time) -> None:
+    assert not availability.observing()
+    assert send(httpx.Response(200, json={"a": 1})) == {"a": 1}
+    with (
+        availability.observe() as seen,
+        deadline.deadline_until(tick.now),
+        pytest.raises(ProviderError) as failed,
+    ):
+        send(httpx.Response(200, json={"a": 1}))
+    assert failed.value.code == "timeout"
+    assert seen.attempts == 0 and not seen.started and not seen.full_timeout
+
+
+@pytest.mark.parametrize("cause", ["pool", "lookup", "proxy", "reset"])
+def test_deployment_refusals_and_unrelated_failures_do_not_count_as_full_timeouts(
+    tick: Time, cause: str
+) -> None:
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        http._within(1, httpx.ReadTimeout)
+        tick.wait(2)
+        if cause == "pool":
+            raise httpx.PoolTimeout("unused")
+        if cause == "lookup":
+            raise httpx.ConnectTimeout("unused") from http.NoLookup()
+        if cause == "proxy":
+            raise httpx.ConnectTimeout("unused") from http.ProxyUnreachable("unused")
+        raise httpx.ReadError("unused")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(unavailable)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as error,
+    ):
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert error.value.code != "timeout" and not seen.full_timeout
+
+
+def test_time_waiting_before_an_attempt_begins_is_not_provider_time(tick: Time) -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        tick.wait(10)
+        http._within(1, httpx.ReadTimeout)
+        tick.wait(0.1)
+        raise httpx.ReadTimeout("unused")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(refused)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failure,
+    ):
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert failure.value.code == "timeout" and seen.started and not seen.full_timeout
