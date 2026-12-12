@@ -58,6 +58,12 @@ class Bucket:
                 name for name in self.objects if name.startswith("heads/") and name > (after or "")
             )[:limit]
 
+    def later_progress(self, after: str) -> bool:
+        assert self.checked
+        folder = after.rsplit("/", 1)[0] + "/"
+        with self.lock:
+            return any(name.startswith(folder) and name > after for name in self.objects)
+
     def create(self, path: str, data: bytes) -> Version:
         return self._put(path, data, None)
 
@@ -804,6 +810,42 @@ def test_a_one_page_budget_can_repair_history_before_a_heartbeat(
     result = _archive(bucket, root).publish(store, max_pages=1)
     assert result.heads == 1 and result.size == before.size and result.time != before.time
     assert first in bucket.objects and fmt.verify_log(writer.reconstruct(), root).heads == 4
+
+
+@pytest.mark.parametrize("budget", [1, None])
+@pytest.mark.parametrize("missing", [2, 3])
+def test_several_missing_receipts_cannot_hide_a_surviving_boundary(
+    store: AuditStore,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: int | None,
+    missing: int,
+) -> None:
+    class CutBeforeFinishing(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            item = super().create(path, data)
+            if path.startswith("private/progress/") and path.endswith(f"{missing + 1:020d}"):
+                raise Cut
+            return item
+
+    chained(store, 256 * (missing + 1) - 1, orgs=("only",))
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = CutBeforeFinishing()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    monkeypatch.setattr(archive_stage, "PAGE", 256)
+    with pytest.raises(Cut):
+        writer.publish(store)
+    paths = sorted(name for name in bucket.objects if name.startswith("private/progress/"))
+    assert len(paths) == missing + 1
+    for name in paths[:-1]:
+        del bucket.objects[name]
+    before = list(bucket.writes)
+    monkeypatch.setattr(archive_stage, "PAGE", 4096)
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
+        _archive(bucket, root).publish(store, max_pages=budget)
+    assert bucket.writes == before and "checkpoint" not in bucket.objects
 
 
 @pytest.mark.parametrize("limit", ["leaves", "streams"])

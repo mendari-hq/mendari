@@ -13,6 +13,7 @@ import re
 import socket
 import ssl
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
@@ -608,6 +609,46 @@ def test_heads_listing_is_one_bounded_ordered_page(aws: AWS, archive: S3Archive)
     }
     aws.reply(200, page([], after=third))
     assert archive.list_heads(after=third, limit=2) == []
+
+
+def test_a_later_progress_query_is_confined_to_one_head_and_one_key(
+    aws: AWS, archive: S3Archive
+) -> None:
+    folder = "private/progress/" + "f" * 64 + "/"
+    current = folder + f"{2:020d}"
+    later = folder + f"{4:020d}"
+    for names, expected in (([later], True), ([], False)):
+        listing = page(names, after=current).replace(b"/heads/", b"/" + folder.encode())
+        aws.reply(200, listing.replace(b"<MaxKeys>2", b"<MaxKeys>1"))
+        assert archive.later_progress(current) is expected
+        assert dict(aws.calls[-1].url.params) == {
+            "list-type": "2",
+            "prefix": f"{PREFIX}/{folder}",
+            "max-keys": "1",
+            "start-after": f"{PREFIX}/{current}",
+        }
+    with pytest.raises(ArchiveError, match="archive_invalid"):
+        archive.later_progress("private/progress/")
+    bad = page([current], after=current).replace(b"/heads/", b"/" + folder.encode())
+    aws.reply(200, bad.replace(b"<MaxKeys>2", b"<MaxKeys>1"))
+    with pytest.raises(ArchiveError, match="archive_invalid"):
+        archive.later_progress(current)
+
+
+def test_stream_expiry_is_reported_as_a_deadline_instead_of_a_size_failure(
+    aws: AWS, archive: S3Archive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def delayed() -> Iterator[bytes]:
+        aws.now += 60.0
+        yield b"x"
+
+    @contextmanager
+    def stream(*args: Any, **kwargs: Any) -> Iterator[httpx.Response]:
+        yield httpx.Response(200, content=delayed())
+
+    monkeypatch.setattr(archive._client, "stream", stream)
+    with pytest.raises(ArchiveError, match="archive_deadline"):
+        archive.get(BUNDLE, limit=100)
 
 
 @pytest.mark.parametrize(

@@ -50,6 +50,10 @@ class Metered(Bucket):
         self.lists += 1
         return super().list_heads(after=after, limit=limit)
 
+    def later_progress(self, after: str) -> bool:
+        self.lists += 1
+        return super().later_progress(after)
+
     def counts(self) -> dict[str, int]:
         return {
             "gets": self.gets,
