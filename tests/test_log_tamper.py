@@ -227,6 +227,66 @@ def test_upper_hashes_end_at_the_last_complete_subtree() -> None:
     assert asked == list(files)
 
 
+class ShortReads(io.BytesIO):
+    """A binary file whose read may return fewer bytes than requested before EOF."""
+
+    def __init__(self, data: bytes, width: int) -> None:
+        super().__init__(data)
+        self.width = width
+
+    def read(self, size: int | None = -1) -> bytes:
+        assert size is not None and size >= 0
+        return super().read(min(size, self.width))
+
+
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        ("log-keys.json", "malformed"),
+        ("log-keys.json", "too_large"),
+        ("checkpoint", "malformed"),
+        ("tile/0/000", "tiles"),
+        ("tile/1/000.p/1", "tiles"),
+    ],
+)
+def test_a_short_read_cannot_hide_trailing_bytes(path: str, code: str) -> None:
+    """The first read gives exactly a valid file. Only the next reveals the extra bytes."""
+    folder = LOGS / "honest-271"
+    files = directory(folder)
+    valid = files[path]
+    if code == "too_large":
+        valid = valid.ljust(lf.MAX_KEYS_BYTES)
+
+    def read(name: str) -> io.BytesIO:
+        if name == path:
+            return ShortReads(valid + b"\0", len(valid))
+        return io.BytesIO(files[name])
+
+    with pytest.raises(lf.LogRefused) as refused:
+        lf.verify_log(read, entry_of(expected(folder)["entry"]))
+    assert (refused.value.code, refused.value.at) == (code, None)
+
+
+def test_a_whole_export_can_be_read_seven_bytes_at_a_time() -> None:
+    folder = LOGS / "honest-271"
+    files = directory(folder)
+    entry = entry_of(expected(folder)["entry"])
+    assert lf.verify_log(lambda name: ShortReads(files[name], 7), entry) == lf.LogReport(271, 7, 3)
+
+
+@pytest.mark.parametrize("width", [1, 7])
+def test_short_reads_of_bundle_lengths_and_entries_stop_at_their_boundaries(width: int) -> None:
+    """Split even the u16 prefix, keep empty entries, and locate EOF in either field."""
+    entries = [b"", b"abcdefghij", b"last"]
+    hashes = [w.leaf_hash(entry) for entry in entries]
+    bundle = lf.entries_bundle(entries)
+    assert list(lf._bundle(ShortReads(bundle, width), 256, hashes)) == entries
+    for data, index in ((b"", 256), (bundle[:3], 257), (bundle[:-1], 258), (bundle + b"x", 256)):
+        with pytest.raises(lf.LogRefused) as refused:
+            list(lf._bundle(ShortReads(data, width), 256, hashes))
+        assert (refused.value.code, refused.value.at) == ("tiles", index)
+
+
 @pytest.mark.parametrize(
     ("path", "code", "at"),
     [
