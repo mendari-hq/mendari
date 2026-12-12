@@ -211,6 +211,48 @@ def test_check_diagnoses_both_stores_before_upgrading_either(
     assert (catalog(db_target), contents(db_target)) == before
 
 
+@pytest.mark.parametrize("kind", STORES)
+@pytest.mark.parametrize("shared_index", [False, True])
+def test_first_open_requires_an_empty_catalog_or_a_verified_peer(
+    db_target: str, kind: str, shared_index: bool
+) -> None:
+    execute(db_target, "CREATE TABLE unrelated_table (n INTEGER)")
+    if shared_index:
+        execute(db_target, "CREATE INDEX rate_limits_expiry ON unrelated_table (n)")
+    before = catalog(db_target), contents(db_target)
+    with pytest.raises(MendariError, match="layout") as refused:
+        STORES[kind](db_target).close()
+    assert "unrelated_table" not in str(refused.value)
+    assert (catalog(db_target), contents(db_target)) == before
+
+
+@pytest.mark.parametrize("kind", STORES)
+def test_new_peer_requires_the_existing_stores_entire_catalog(db_target: str, kind: str) -> None:
+    STORES[kind](db_target).close()
+    execute(db_target, f"DROP INDEX {BASELINES[kind].anchor}_prev_hash")
+    before = catalog(db_target), contents(db_target)
+    other = "engine" if kind == "registry" else "registry"
+    with pytest.raises(MendariError, match="missing"):
+        STORES[other](db_target).close()
+    assert (catalog(db_target), contents(db_target)) == before
+
+
+def test_mounted_migration_cannot_change_one_store_before_examining_the_other(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.server.app import create_app
+
+    _make(db_target, "engine", 4)
+    _make(db_target, "registry", 3)
+    execute(db_target, "DROP INDEX hub_events_prev_hash")
+    monkeypatch.setenv("MENDARI_MIGRATE", "on")
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    before = catalog(db_target), contents(db_target)
+    with pytest.raises(MendariError, match="hub_events_prev_hash"):
+        create_app(db_path=db_target)
+    assert (catalog(db_target), contents(db_target)) == before
+
+
 def test_an_old_mark_cannot_disguise_part_of_the_new_catalog(db_target: str) -> None:
     _make(db_target, "registry", 3)
     execute(db_target, "CREATE TABLE hub_log_walked (one INTEGER PRIMARY KEY)")

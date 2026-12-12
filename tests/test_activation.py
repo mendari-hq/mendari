@@ -611,6 +611,34 @@ def test_verify_the_actual_copy_and_destination_before_restoring(lab: Lab, damag
     assert not lab.serving()
 
 
+@pytest.mark.parametrize("change", ["transition_id", "intent", "run_id"])
+def test_a_complete_copy_and_its_checksum_must_belong_to_this_run(
+    lab: Lab, tmp_path: Path, change: str
+) -> None:
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other_plan = PLAN
+    if change == "transition_id":
+        other_plan = replace(PLAN, transition_id="another-transition")
+    elif change == "intent":
+        other_plan = replace(PLAN, repair_image="sha256:" + "d" * 64)
+    other = Lab.create(
+        other_dir, other_plan, replace(INITIAL, transition_id=other_plan.transition_id)
+    )
+    here = lab.acquire()
+    there = other.acquire(run_id="another-run") if change == "run_id" else other.acquire()
+    for _ in FORWARD[:4]:
+        lab.advance(here)
+        other.advance(there)
+    with other.transaction() as db:
+        copied = db.execute("SELECT backup, digest FROM targets").fetchone()
+    with lab.transaction() as db:
+        db.execute("UPDATE targets SET backup=?, digest=?", copied)
+    with pytest.raises(ActivationError):
+        lab.advance(here, Goal.RESTORE)
+    assert lab.effects == FORWARD[:4] and not lab.serving()
+
+
 def test_missing_backup_before_first_store_blocks_the_mutation(lab: Lab) -> None:
     lease = lab.acquire()
     for _ in FORWARD[:3]:
