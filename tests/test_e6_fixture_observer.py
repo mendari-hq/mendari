@@ -248,10 +248,14 @@ from mendari.errors import MendariError
 def test_probe():
     with pytest.raises(MendariError):
         AuditStore("missing.db", read_only=True)
+    with pytest.raises(ValueError):
+        AuditStore("../outside-trial.db", read_only=True)
 """,
     )
     assert run["returncode"] == 0
-    assert run["report"]["nodes"][PROBE]["steps"][0]["opened"] is False
+    attempts = run["report"]["nodes"][PROBE]["steps"]
+    assert [step["opened"] for step in attempts] == [False, False]
+    assert "outside-trial.db" not in json.dumps(attempts)
     with pytest.raises(ValueError):
         proof.reconcile(run, {PROBE: ()}, no_db=(PROBE,), exceptions=())
 
@@ -345,23 +349,49 @@ def test_real_child_import_of_identical_version_from_another_source(tmp_path: Pa
     other = tmp_path / "other" / "mendari"
     other.mkdir(parents=True)
     shutil.copyfile(mendari.__file__, other / "__init__.py")
-    child = (
-        """
+    child = """
 import sys
 from pathlib import Path
+from tests.support.e6_fixture_observer import ROOT, observe_child
 sys.path.insert(0, str(Path.cwd().parent / "other"))
 import mendari
-mendari.__path__.append(str(Path(sys.path[1]) / "mendari"))
+mendari.__path__.append(str(ROOT / "src/mendari"))
+with observe_child():
+    from mendari import AuditStore
+    AuditStore(":memory:").close()
 """
-        + CHILD
-    )
-    run = proof.capture(tmp_path, SAMPLE, child=child)
-    report = run["report"]["nodes"][FILE]["steps"][3]["child"]["report"]
+    run = proof.capture(tmp_path, PROBE_CHILD, child=child)
+    report = run["report"]["nodes"][PROBE]["steps"][0]["child"]["report"]
     assert report["version"] == mendari.__version__
     assert report["imports"]["mendari"] != "src/mendari/__init__.py"
     assert report["imports"]["mendari.core.db"] == "src/mendari/core/db.py"
     with pytest.raises(ValueError, match="source"):
-        checked(run)
+        proof.reconcile(
+            run,
+            {PROBE: (Child((Open("engine", ":memory:1"),)),)},
+            no_db=(),
+            exceptions=((PROBE, "absent"),),
+        )
+
+
+def test_successful_child_scope_followed_by_an_abrupt_zero_exit_is_incomplete(
+    tmp_path: Path,
+) -> None:
+    run = proof.capture(
+        tmp_path,
+        PROBE_CHILD,
+        child="""
+import os
+from tests.support.e6_fixture_observer import observe_child
+with observe_child():
+    pass
+os._exit(0)
+""",
+    )
+    child = run["report"]["nodes"][PROBE]["steps"][0]["child"]
+    assert run["returncode"] == child["returncode"] == 0 and child["report"]["complete"]
+    with pytest.raises(ValueError, match="incomplete"):
+        proof.reconcile(run, {PROBE: (Child(()),)}, no_db=(PROBE,), exceptions=())
 
 
 @pytest.mark.parametrize("exit_code", [0, 17])
