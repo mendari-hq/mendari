@@ -158,7 +158,25 @@ def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -
     assert len(paths["audit_events.payload"]) == 65
     assert len(paths["hub_events.payload"]) == 29
     assert len(paths) - 2 == 21
-    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1468
+    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1473
+
+
+def test_every_compatible_grading_path_is_required_in_the_reviewed_inventory() -> None:
+    pin = lifetime.parse((lifetime.TESTS / "pins/mendari-engine-5.json").read_bytes())
+    field = "written_rounds.report"
+    extra = {
+        key
+        for entry in pin["compatible"]
+        if entry.get("document") == field
+        for key in entry["keys"]
+    }
+    assert len(extra) == 5 and extra.isdisjoint(pin["documents"][field])
+    assert set(lifetime.paths()[field]["document"]) == set(pin["documents"][field]) | extra
+    for key in sorted(extra):
+        paths = lifetime.paths()
+        paths[field]["document"].remove(key)
+        with pytest.raises(ValueError, match=r"unclassified.*written_rounds\.report"):
+            lifetime.check_paths(paths)
 
 
 @pytest.mark.parametrize("change", ["missing", "duplicate", "kind", "extra", "wrong kind"])
@@ -211,6 +229,47 @@ def test_each_path_and_physical_field_resolves_to_a_content_or_storage_rule() ->
     assert not rules["hub_site_reports", "body"].evidence
     assert rules["notes", "id"].retention != rules["notes", "sealed"].retention
     assert rules["written_items", "id"].retention != rules["written_items", "body"].retention
+
+
+def test_the_record_writer_is_listed_for_every_table_it_inserts_into() -> None:
+    rules = lifetime.checked(lifetime.read())
+    assert {
+        table for (table, _), rule in rules.items() if "core/audit/_write.py" in rule.table.writers
+    } == {
+        "settings",
+        "decisions",
+        "notes",
+        "decision_inputs",
+        "usage_ledger",
+        "audit_events",
+    }
+
+
+def test_input_echoes_and_improvement_case_references_have_distinct_destinations() -> None:
+    rules = lifetime.checked(lifetime.read())
+    source = rules["decision_inputs", "ciphertext"]
+    assert {"notes.sealed", "store_datasets.data"} <= set(source.copies)
+    assert not source.column.references
+    assert "notes.sealed" not in rules["decision_inputs", "created_at"].copies
+    assert "notes.sealed" not in rules["decision_inputs", "details"].copies
+    assert "notes.sealed" in rules["decisions", "record"].copies  # Off/full source
+    assert "audit_events.payload" in rules["notes", "sealed"].column.references
+    body = rules["store_datasets", "data"]
+    references = {"store_proposals.case_id", "audit_events.payload"}
+    assert references <= set(body.copies)
+    assert body.column.references.keys() == references
+    dataset_id = rules["store_datasets", "id"]
+    assert "store_proposals.case_id" not in dataset_id.copies
+    assert "store_proposals.dataset_id" in dataset_id.column.references
+    assert "store_proposals.dataset_id" not in body.copies
+
+
+def test_a_reference_must_describe_a_listed_destination() -> None:
+    data = lifetime.read()
+    body = data["tables"]["store_datasets"]["columns"]["data"]
+    body["copies"].remove("store_proposals.case_id")
+    with pytest.raises(ValueError, match=r"reference.*store_datasets\.data"):
+        lifetime.checked(data)
 
 
 def test_a_known_body_variant_cannot_disappear_or_gain_a_catch_all() -> None:
