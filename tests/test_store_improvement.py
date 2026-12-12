@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from mendari.core import clock, tenancy
-from mendari.core.agent_store import AgentStore
+from mendari.core.agent_store import AgentStore, StoreError
 from mendari.evals.corrections import corrections_dataset, jsonl
 from mendari.evals.harness import REQUEST_PATIENCE_S
 from mendari.providers import base, deadline
@@ -116,9 +116,8 @@ def test_a_hashed_input_is_skipped_and_counted(world: Store) -> None:
     assert (len(records), skipped) == (2, 1)
 
 
-def test_known_gap_in_erasing_copies_of_reviewed_inputs(world: Store) -> None:
-    """Stage 0 of ADR-0041. Only the listed copies may survive today. Replace the
-    gap report with zero permitted copies when source-linked erasure lands."""
+def test_denied_copies_are_measured_separately_from_physical_erasure(world: Store) -> None:
+    """Source deletion denies use. The synthetic inspector still finds the old seal."""
     agents: AgentStore = world.client.app.state.agent_store  # type: ignore[attr-defined]
     mine = _corrected(world, labels=("front_desk", "billing"), bodies=tuple(BODIES[:2]))
     headers = _author_reader(world)
@@ -156,32 +155,32 @@ def test_known_gap_in_erasing_copies_of_reviewed_inputs(world: Store) -> None:
     assert world.db.verify(notes=True)["ok"]
     assert agents.dataset_records(ORG_B, control["id"]) == kept
 
-    # The discrepancy is inside the store. The HTTP response contains only case summaries.
-    surviving = agents.dataset_records(ORG_A, first["id"])
-    assert surviving == before
+    # A privileged fixture independently opens the original seal. User-facing
+    # denial and physical removal must never be counted as the same property.
+    with world.db._db.snapshot() as db:
+        row = db.one(
+            "SELECT data FROM store_datasets WHERE org = ? AND id = ?", (ORG_A, first["id"])
+        )
+    assert row
+    raw = world.db.phi.open("dataset", row["data"], first["id"])[0]
+    assert [json.loads(line) for line in raw.splitlines()] == before
+    with pytest.raises(StoreError) as caught:
+        agents.dataset_records(ORG_A, first["id"])
+    assert caught.value.status == 409
     proposed = world.client.get(
         f"/api/store/versions/{digest}/proposed-tests",
         params={"dataset": first["id"]},
         headers=headers,
     )
+    assert proposed.status_code == 409 and "cases" not in proposed.json()
     assert all(body not in proposed.text for body in BODIES)
-    for _ in range(4):
-        if pending["state"] in ("done", "failed"):
-            break
-        pending = world.client.post(
-            f"/api/store/jobs/{pending['id']}/advance", headers=headers
-        ).json()
-    copied = agents.add_dataset(
-        ORG_A, jsonl(before), by="author", name="second-copy", digest=digest, kind="improvement"
-    )
-    assert agents.dataset_records(ORG_A, copied["id"]) == before
-    gap = {
-        "readable": len(surviving),
-        "evaluated": (pending["state"], pending["done"]),
-        "proposed": len(proposed.json()["cases"]),
-        "copied": copied["cases"],
-    }
-    assert gap == {"readable": 2, "evaluated": ("done", 2), "proposed": 2, "copied": 2}
+    answer = world.client.post(f"/api/store/jobs/{pending['id']}/advance", headers=headers)
+    assert answer.json()["state"] == "failed" and answer.json()["done"] == 0
+    with pytest.raises(StoreError) as caught:
+        agents.add_dataset(
+            ORG_A, jsonl(before), by="author", name="second-copy", digest=digest, kind="improvement"
+        )
+    assert caught.value.status == 409
     assert world.db.verify(notes=True)["ok"]
 
 
