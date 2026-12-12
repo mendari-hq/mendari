@@ -216,6 +216,10 @@ class Answer:
 
     # The route selects the committed view and the location of the decision id.
     log_route: str = log_format.ROUTES[0]
+    # A settled job refusal's wait applies to the next step. Preserve
+    # the server's full delay, even when it exceeds the automatic deadline.
+    job_step_settled: bool = False
+    retry_after_s: int | None = None
 
     def _subject(self, route: str) -> str | None:
         body = self.body
@@ -489,6 +493,7 @@ class Client(RegistryClient):
         replayed = response.headers.get(REPLAYED_HEADER) == "true"
         replay = body.get("replay") if isinstance(body, dict) else None
         unavailable = replay.get("unavailable") if isinstance(replay, dict) else None
+        wait = response.headers.get("Retry-After", "").strip()
         return Answer(
             status=response.status_code,
             body=body,
@@ -497,6 +502,8 @@ class Client(RegistryClient):
             unavailable=dict(unavailable) if isinstance(unavailable, dict) else {},
             arrived=arrived,
             content=content,
+            job_step_settled=job_step and response.headers.get("Mendari-Job-Step") == "settled",
+            retry_after_s=int(wait) if re.fullmatch(r"[0-9]{1,10}", wait) else None,
         )
 
     @staticmethod
@@ -974,10 +981,13 @@ class Client(RegistryClient):
 
         A new call with a fresh key advances again. A settled refusal raises CallFailed.
         Only a person confirming a particular paid pause should set pay_again.
-        Supply the refusal's pause identifier to reject stale consent.
+        A payment confirmation requires the displayed pause identifier. If it
+        is missing, ask for current progress without consenting to repayment.
         """
         if type(pay_again) is not bool:
             raise ValueError("pay_again must be a boolean")
+        if pay_again and pause is None:
+            raise ValueError("payment confirmation requires the original pause identifier")
         if pause is not None and (
             not pay_again or not isinstance(pause, str) or not re.fullmatch("[0-9a-f]{64}", pause)
         ):

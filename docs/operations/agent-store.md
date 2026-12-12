@@ -86,7 +86,11 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
   the job atomically stores a pause marker so every later advance without `{"pay_again": true}`
   — a held console's 15 s follow-up, a second window, a reload, or a resend — receives the same
   refusal and decides nothing. Only an explicit press after showing that refusal can
-  authorize payment again. The last slice writes one evaluation
+  authorize payment again. The confirmation includes the displayed pause
+  identifier. When the server cannot save that identifier, the next click
+  checks current progress without authorizing another charge. An empty
+  slice preserves its prior pause even when an older client omits a key.
+  The last slice writes one evaluation
   report with its ledger (`eval.recorded`), the same bytes a single run would write; where the
   database was too busy for it then, the next call writes it, with nothing decided again. A
   remote variant needs the organization's evaluation quota (`eval_llm`) set and runs 200 cases

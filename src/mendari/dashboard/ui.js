@@ -215,12 +215,18 @@ async function answered(path, init, step = null, storeUntil = null, pendingUntil
     if (step) {
       step.settled = response.headers.get("Mendari-Job-Step") === "settled";
       step.wait = busySeconds(response, true);
-      if (step.settled || (step.confirm && response.status === 503)) return response;
+      if (step.settled) return response;
+      if (step.confirm && response.status === 503 && step.wait !== null) {
+        // A refused admission did no work. Use a fresh status poll without
+        // consent. A busy report save must retain its key and exact body.
+        const refusal = await response.clone().json().catch(() => null);
+        if (refusal?.error === "Overloaded") return response;
+      }
     }
     // A committed result can arrive after several in-progress replies.
     // Only a positive, bounded Retry-After extends the usual three tries.
     const pending = pendingUntil !== null && response.status === 409;
-    const wait = busySeconds(response, pending || storeUntil !== null);
+    const wait = busySeconds(response, pending || storeUntil !== null || step !== null);
     const late = wait !== null && Date.now() + wait * 1000 >= until;
     if (wait === null || late || (tried >= BUSY_TRIES && !(pending && wait > 0))) return response;
     await response.body?.cancel().catch(() => {});
@@ -341,6 +347,12 @@ const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
 // Whether a job has cases to decide or a report to write still: it has not ended.
 export const jobGoesOn = (job) => job?.state === "queued" || job?.state === "running";
 
+// A refusal without a durable marker can only prompt a fresh status check.
+export function confirmedPause(body) {
+  return body?.paid_again === true && typeof body.pause === "string" && /^[a-f0-9]{64}$/.test(body.pause)
+    ? body.pause : null;
+}
+
 export async function advanceJob(id, { waiting = () => {}, before = null, wanted = () => true, pausing = () => {}, payAgain = false } = {}) {
   const pause = async (seconds) => {
     pausing(true);
@@ -355,31 +367,40 @@ export async function advanceJob(id, { waiting = () => {}, before = null, wanted
     if (!wanted()) return null;
     // One key for this step, including transport recovery. A new poll or
     // slice never inherits consent, even after a confirmed press met a hold.
-    const step = { confirm: Boolean(consent), pauseId: typeof consent === "string" ? consent : null, wanted };
+    const pauseId = typeof consent === "string" && /^[a-f0-9]{64}$/.test(consent) ? consent : null;
+    const step = { confirm: pauseId !== null, pauseId, wanted };
     consent = false;
     const body = step.confirm ? JSON.stringify({ pay_again: true }) : "{}";
     let job;
+    const controller = new AbortController();
+    const patience = 330_000;
+    const timer = setTimeout(() => controller.abort(), patience);
     try {
       job = await keyedWrite(`/api/store/jobs/${encodeURIComponent(id)}/advance`, {
-        method: "POST", body, step, pendingUntil: Date.now() + 330_000,
+        method: "POST", body, step, signal: controller.signal, pendingUntil: Date.now() + patience,
       }, { lost: "The job reply was lost. Check progress before advancing again." });
     } catch (error) {
       if (!wanted()) return null;
+      if (controller.signal.aborted || error.name === "AbortError") {
+        throw new Error("The job reply was lost. Check progress before advancing again.");
+      }
       if (error.body?.paid_again) throw error;
-      // The original result is final, or a confirmed request was refused at
-      // admission. After the specified delay ask *without* consent on a new key.
+      // A settled refusal or explicit denial of admission permits a new
+      // poll. The loop cleared consent before the original send.
       if (error.status === 503 && (step.settled || (step.confirm && error.code === "Overloaded"))
         && step.wait !== null && busy < BUSY_TRIES - 1) {
         busy += 1;
         await pause(step.wait);
         continue;
       }
-      const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
+      const seconds = step.settled && error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
       if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
       waiting(seconds, null, "limit");
       await pause(seconds);
       waited += 1;
       continue;
+    } finally {
+      clearTimeout(timer);
     }
     if (!jobGoesOn(job)) return job;
     const seconds = Number(job.retry_after);
