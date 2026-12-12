@@ -541,6 +541,160 @@ def test_a_page_receipt_cannot_replace_the_objects_it_names(
     assert not bucket.list_heads() and "checkpoint" not in names
 
 
+@pytest.mark.parametrize("budget", [1, None])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "later-tile",
+        "later-bundle",
+        "later-version",
+        "later-content",
+        "later-receipt",
+        "later-binding",
+        "first-tile",
+        "first-content",
+        "first-binding",
+    ],
+)
+def test_a_receipt_gap_never_allows_rewriting_a_later_page(
+    store: AuditStore,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: int | None,
+    fault: str,
+) -> None:
+    class Interrupted(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            item = super().create(path, data)
+            if path.startswith("private/progress/") and path.endswith("02"):
+                raise Cut
+            return item
+
+    monkeypatch.setattr(archive_stage, "PAGE", 256)
+    chained(store, 255, orgs=("earlier",))
+    chained(store, 256, orgs=("later",))
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Interrupted()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    with pytest.raises(Cut):
+        writer.publish(store)
+    paths = bucket.objects
+    first, second = sorted(p for p in paths if p.startswith("private/progress/"))
+    original = paths.pop(first)
+    later = fmt.tile_path(0, 1, 256)
+    earlier = fmt.tile_path(0, 0, 256)
+    if fault == "later-tile":
+        del paths[later]
+    elif fault == "later-bundle":
+        del paths[next(p for p in paths if p.startswith("org/") and p.endswith("/000"))]
+    elif fault == "later-version":
+        paths[later][0] = replace(paths[later][0], version="different")
+    elif fault in ("later-content", "first-content", "later-receipt"):
+        key = {"later-content": later, "first-content": earlier, "later-receipt": second}[fault]
+        paths[key][0] = replace(paths[key][0], data=b"bad")
+    elif fault in ("first-binding", "later-binding"):
+        org = "earlier" if fault == "first-binding" else "later"
+        del paths["private/bind/" + writer._records.tag(org)]
+    elif fault == "first-tile":
+        del paths[earlier]
+
+    cold = _archive(bucket, root)
+    writes = len(bucket.writes)
+    if fault != "none":
+        with pytest.raises(hosted.ArchiveRefused):
+            cold.publish(store, max_pages=budget)
+        assert not bucket.list_heads() and "checkpoint" not in paths
+        assert cold.committed == hosted.Cursor()
+        assert set(bucket.writes[writes:]) <= {first}
+        return
+
+    result = cold.publish(store, max_pages=budget)
+    assert result.heads == 1 and result.size == 512
+    assert bucket.read(first) == original[0].data
+    assert bucket.writes[writes:].count(first) == 1
+    assert second not in bucket.writes[writes:]
+    assert fmt.verify_log(cold.reconstruct(), root).leaves == 512
+
+
+def test_a_rebuilt_page_stops_at_the_next_receipt_and_consumes_one_page(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    done = writer.publish(store)
+    chained(store, 768, orgs=("private-a",))
+    assert Integrator(store, NEXT).turn().signed
+    start = len(bucket.writes)
+    partial = hosted.Published(0, True, done.size, done.time)
+    with monkeypatch.context() as smaller:
+        smaller.setattr(archive_stage, "PAGE", 256)
+        assert writer.publish(store, max_pages=2) == partial
+    first, second = [p for p in bucket.writes[start:] if p.startswith("private/progress/")]
+    original = bucket.objects.pop(first)
+    writes = len(bucket.writes)
+    cold = _archive(bucket, root)
+    assert cold.publish(store, max_pages=1) == partial
+    assert cold.committed == writer.committed
+    assert bucket.writes[writes:] == [first]
+    assert bucket.read(first) == original[0].data
+    assert _archive(bucket, root).publish(store).heads == 1
+    assert second not in bucket.writes[writes:]
+    assert fmt.verify_log(cold.reconstruct(), root).leaves == done.size + 768
+
+
+@pytest.mark.parametrize("lost_data", [False, True])
+def test_a_completion_proves_the_unpublished_last_page_already_existed(
+    store: AuditStore, db_target: str, lost_data: bool
+) -> None:
+    class Completed(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            item = super().create(path, data)
+            if path.startswith("private/complete/"):
+                raise Cut
+            return item
+
+    root = _made(db_target, store)
+    bucket = Completed()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    with pytest.raises(Cut):
+        writer.publish(store)
+    first = next(p for p in bucket.writes if p.startswith("private/progress/"))
+    original = bucket.objects.pop(first)
+    if lost_data:
+        del bucket.objects[fmt.tile_path(0, 0, 255)]
+        writes = len(bucket.writes)
+        with pytest.raises(hosted.ArchiveRefused):
+            _archive(bucket, root).publish(store, max_pages=1)
+        assert len(bucket.writes) == writes
+    else:
+        assert _archive(bucket, root).publish(store, max_pages=1).heads == 1
+        assert bucket.read(first) == original[0].data
+
+
+def test_a_committed_receipt_alone_can_be_rebuilt_from_the_checked_page(
+    store: AuditStore, db_target: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    done = writer.publish(store)
+    first = next(p for p in bucket.writes if p.startswith("private/progress/"))
+    original = bucket.objects.pop(first)
+    writes = len(bucket.writes)
+    assert writer.publish(store) == hosted.Published(0, False, done.size, done.time)
+    assert bucket.read(first) == original[0].data
+    assert bucket.writes[writes:] == [first]
+    assert _archive(bucket, root).publish(store).heads == 0
+    assert bucket.writes[writes:] == [first]
+
+
 @pytest.mark.parametrize("heartbeat", [False, True])
 @pytest.mark.parametrize(
     "fault",
