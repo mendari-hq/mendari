@@ -11,7 +11,7 @@ from fastapi import Request
 
 from mendari.core import idempotency
 from mendari.core.canonical import canonical
-from mendari.errors import SmartError
+from mendari.errors import FhirError, SmartError
 from mendari.server import sessions
 from mendari.server.auth import Auth
 from mendari.standards.fhir import FhirAdapter, SiteCodes
@@ -84,11 +84,9 @@ class SmartWork:
         """Only references exactly recoverable from this launch and request may return."""
         kind = adapter.mapping.focus
         self.target = "omit"
-        if (
-            focus.get("resourceType") != kind
-            or focus.get("id") != resource_id
-            or not adapter.is_focus(focus, site_codes=site_codes)
-        ):
+        if focus.get("resourceType") != kind or focus.get("id") != resource_id:
+            raise FhirError("the EHR did not return the requested focus resource")
+        if not adapter.is_focus(focus, site_codes=site_codes):
             return
         relative = f"Patient/{patient}"
         subject = focus.get("subject")

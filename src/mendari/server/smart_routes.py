@@ -532,6 +532,12 @@ def decide_for(
     if kind != adapter.mapping.focus or not _ID.fullmatch(resource_id):
         takes = adapter.mapping.focus  # what it takes, never what was sent
         raise FhirError(f"this agent decides about a {takes}: name one as {takes}/<id>")
+    if work is not None:
+        # Even a failed EHR read may have reached the other server. Release the
+        # reservation with its id and launch binding, never forget that attempt.
+        claim = idempotency.claimed("decision")
+        assert claim is not None
+        claim.upstream = True
     focus = fhir.read(f"{kind}/{resource_id}")
     about = focus.get("id") if kind == "Patient" else _subject_id(focus)
     if about != patient_id:

@@ -136,7 +136,7 @@ class FhirRequest:
     versions: AgentStore | None
     secret: bytes = field(repr=False)
     form: Literal["json", "bundle"]
-    agent_id: str | None
+    agent_id: str | None = field(repr=False)
     body: dict[str, Any] = field(repr=False)
     smart: Request | None = field(repr=False)
 
@@ -214,7 +214,8 @@ class FhirRequest:
 
     def prepare(self, claim: Claim, row: KeyRow) -> None:
         """The route still runs under the ordinary decision claim (including its guard)."""
-        claim.upstream = len(row.ids) > 1  # a previous owner might already have called
+        # A previous SMART owner may have reached the EHR before mapping the input.
+        claim.upstream = len(row.ids) > 1 or (self.smart is not None and row.generation > 0)
         claim.decision_deadline = due(self.routes.deadline_s)
         claim.before_decision = partial(self._bind, row)
 
