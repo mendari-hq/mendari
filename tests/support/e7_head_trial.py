@@ -16,7 +16,7 @@ from mendari.core.canonical import canonical
 from mendari.core.db import db_now
 from tests.support.released import BASELINES, ddl, postgres
 
-Event = tuple[str, str, dict[str, str]]
+Event = tuple[str, str, dict[str, str | None]]
 TABLES = {"engine": "e7_engine", "registry": "e7_registry"}
 
 
@@ -105,6 +105,10 @@ def create(target: str) -> None:
             "CREATE TABLE e7_heads (store TEXT PRIMARY KEY NOT NULL, seq BIGINT NOT NULL, "
             "digest TEXT NOT NULL, stamp TEXT, n BIGINT NOT NULL)"
         )
+        db.execute(
+            "CREATE TABLE e7_calls (ticket TEXT PRIMARY KEY NOT NULL, "
+            "claimant TEXT NOT NULL, units INTEGER NOT NULL)"
+        )
         if db.pg:
             db.execute(_PG_FUNCTION)
         for store, table in TABLES.items():
@@ -123,6 +127,7 @@ def create(target: str) -> None:
                 )""")
             trigger = _PG_TRIGGER if db.pg else _SQLITE_TRIGGER
             db.execute(trigger.format(table=table, store=store))
+        db.execute("CREATE INDEX e7_hold ON e7_engine (seq) WHERE subject = 'hold:all'")
 
 
 class Writer:
@@ -138,6 +143,8 @@ class Writer:
         self.sent: list[str] = []
         self.ids: list[int] = []
         self.stamp = ""
+        self.held = False
+        self.claimant: str | None = None
 
     def close(self) -> None:
         self.conn.close()
@@ -155,6 +162,13 @@ class Writer:
         """Lock before the READ COMMITTED statement that takes the shared tip and clock."""
         table = TABLES[store]
         now = db_now("postgres" if self.pg else "sqlite")
+        # A single synthetic deployment hold and a single claim per metered call.
+        controls = ""
+        if store == "engine":
+            controls = (
+                ", (SELECT kind FROM e7_engine WHERE subject = 'hold:all' ORDER BY seq DESC "
+                "LIMIT 1), (SELECT claimant FROM e7_calls WHERE ticket = ?)"
+            )
         with self._pipeline():
             if self.pg:
                 self.execute("BEGIN ISOLATION LEVEL READ COMMITTED")
@@ -162,27 +176,40 @@ class Writer:
             else:
                 self.execute("BEGIN IMMEDIATE")
             opening = self.execute(
-                f"SELECT digest, stamp, {now}, EXISTS (SELECT 1 FROM {table} WHERE ticket = ?) "
-                "FROM e7_heads WHERE store = ?",
-                (key, store),
+                f"SELECT digest, stamp, {now}, EXISTS (SELECT 1 FROM {table} WHERE ticket = ?)"
+                f"{controls} FROM e7_heads WHERE store = ?",
+                (key, key, store) if controls else (key, store),
             )
         head = opening.fetchone()
         if head is None:
             raise MissingHead
         self.stamp = clock.chain_timestamp(head[1], head[2])
+        self.held = store == "engine" and head[4] not in (None, "automation.lifted")
+        self.claimant = head[5] if store == "engine" else None
         return head[0], bool(head[3])
 
-    def insert(self, store: str, key: str, rows: list[Row], *, allow: bool = True) -> Any:
+    def insert(
+        self, store: str, key: str, rows: list[Row], *, allow: bool = True, metered: bool = False
+    ) -> Any:
         """A single guarded statement. Identity is assigned in the supplied order."""
         columns = "subject, kind, body, stamp, prev_hash, digest, writer, ticket"
         values = ", ".join(
             f"({i}, ?, ?, ?, ?, ?, ?, CAST(? AS INTEGER), ?)" for i in range(len(rows))
         )
         params = [v for i, row in enumerate(rows) for v in (*row, key if i == 0 else None)]
+        insert = f"INSERT INTO {TABLES[store]} ({columns})"
+        staged = f"staged (pos, {columns}) AS (VALUES {values})"
+        statement = f"{insert} WITH {staged}"
+        if metered:
+            # One call costs one unit even if its claimant lost the right to append.
+            usage = "UPDATE e7_calls SET units = 1 WHERE ticket = ? AND units = 0"
+            if self.pg:
+                statement = f"WITH billed AS ({usage}), {staged} {insert}"
+                params.insert(0, key)
+            else:
+                self.execute(usage, (key,))
         return self.execute(
-            f"INSERT INTO {TABLES[store]} ({columns}) "
-            f"WITH staged (pos, {columns}) AS (VALUES {values}) "
-            f"SELECT {columns} FROM staged WHERE ? ORDER BY pos RETURNING seq",
+            f"{statement} SELECT {columns} FROM staged WHERE ? ORDER BY pos RETURNING seq",
             [*params, allow],
         )
 
@@ -194,15 +221,22 @@ class Writer:
         *,
         allow: bool = True,
         lose_ack: bool = False,
+        claimant: str | None = None,
     ) -> str:
         self.ids = []
         if not batch:
             return "skipped"
         try:
             prev, seen = self.begin(store, key)
+            if self.held and any(kind == "decision.created" for _, kind, _ in batch):
+                allow = False
+            if claimant is not None and claimant != self.claimant:
+                allow = False
             rows = linked(store, batch, prev, self.stamp)
             with self._pipeline():
-                result = self.insert(store, key, rows, allow=allow and not seen)
+                result = self.insert(
+                    store, key, rows, allow=allow and not seen, metered=claimant is not None
+                )
                 if not self.pg:  # SQLite must finish RETURNING before COMMIT.
                     returned = result.fetchall()
                 self.execute("COMMIT")
