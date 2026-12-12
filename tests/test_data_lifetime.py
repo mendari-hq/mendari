@@ -196,3 +196,25 @@ def test_dynamic_keys_are_scoped_and_bounded(table: str, key: str) -> None:
         lifetime.variant(rules, table, key + ".extra")
     with pytest.raises(ValueError, match="unclassified"):
         lifetime.variant(rules, "hub_meta", "phi_key_known:" + "a" * 16)
+
+
+def test_each_path_and_physical_field_resolves_to_a_content_or_storage_rule() -> None:
+    rules = lifetime.checked(lifetime.read())
+    for field, rule in rules.items():
+        assert rule.encoding and rule.max_bytes and rule.key, field
+        assert rule.copies and rule.table.unknowns, field
+    for field, variants in lifetime.paths().items():
+        table, column = field.split(".")
+        rule = rules[table, column]
+        assert rule.check == "content" and rule.paths == variants
+    assert not rules["hub_site_reports", "body"].evidence
+    assert rules["notes", "id"].retention != rules["notes", "sealed"].retention
+    assert rules["written_items", "id"].retention != rules["written_items", "body"].retention
+
+
+def test_a_known_body_variant_cannot_disappear_or_gain_a_catch_all() -> None:
+    data = lifetime.read()
+    variants = data["tables"]["store_datasets"]["columns"]["data"]["variants"]
+    variants["*"] = variants.pop("improvement/sealed")
+    with pytest.raises(ValueError, match="variant"):
+        lifetime.checked(data)

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import replace
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import clock, tenancy
@@ -20,11 +22,13 @@ from mendari.core.written import WrittenStore
 from mendari.errors import NoteError
 from mendari.evals import resolve_dataset, written
 from mendari.evals.store_jobs import JobStore
+from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
 from tests.support import data_lifetime as lifetime
 from tests.support.data_lifetime_scan import inspect_store, locations
+from tests.support.registry import triage_copy
 from tests.test_improvement_sources import MARKER, ORG_A, ORG_B, reviewed
 
 INPUT = "synthetic-iris-23"
@@ -333,6 +337,73 @@ def test_covered_limiter(tmp_path: Path) -> None:
         engine.rate_purge(111, batch=5)
         with engine._db.snapshot() as db:
             assert not db.all("SELECT * FROM rate_limits")
+
+
+def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
+    """A real second copy of the input, created two days later than the decision."""
+    path = tmp_path / "younger.sqlite"
+    now = datetime(2026, 7, 10, 12, tzinfo=UTC)
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        encrypted_store(path) as store,
+    ):
+        case = Decision(triage_agent, store=store)(message(INPUT))
+        now += timedelta(days=2)
+        store.resolve_review(
+            case.id, reviewer="reviewer", final_label="nurse", note=f"Echo {INPUT}"
+        )
+        assert inspect_store(path, store.phi, MARKERS) == {
+            "input": ["decision_inputs.ciphertext", "notes.sealed"]
+        }
+        result = store.purge(1, source="schedule")
+        assert (result["inputs"], result["notes"]) == (1, 0)
+        assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
+        read = store.get(case.id, reader="reviewer")
+        assert read and read["record"]["input"] is None
+        assert any(INPUT in (event.get("note") or "") for event in read["events"])
+        assert store.verify(notes=True)["ok"]
+        now += timedelta(days=2)
+        assert store.purge(1, source="schedule")["notes"] == 1
+        assert not inspect_store(path, store.phi, MARKERS)
+
+
+def test_covered_staging(tmp_path: Path) -> None:
+    """One file in three places. Completion and both orphan sweeps are independent."""
+    path = tmp_path / "staging.sqlite"
+    root = triage_copy(tmp_path, f"{ORG_A}/sample")
+    marker = "synthetic-violet-45"
+    content = marker.encode()
+    (root / "CHANGELOG.md").write_bytes(content)
+    body = archive.build(load_agent(root), Ed25519PrivateKey.generate())
+    assert content not in body
+    digest = hashlib.sha256(body).hexdigest()
+    with AuditStore(path) as store, RegistryStore(str(path)) as registry:
+        agents = AgentStore(store, scratch=tmp_path / "scratch")
+        made = agents.begin_upload(ORG_A, by="author", size=len(body), sha256=digest)
+        upload = made["upload"]
+        half = len(body) // 2
+        agents.add_part(ORG_A, upload, 0, body[:half])
+        with pytest.raises(ValueError, match="incomplete upload"):
+            inspect_store(path, store.phi, {"member": marker})
+        agents.add_part(ORG_A, upload, 1, body[half:])
+        assert agents.uploaded(ORG_A, upload) == body
+        # Actual pre-admission writes. Neither store has a referencing version yet.
+        registry._keep_archive(digest, body)
+        agents._keep_files({hashlib.sha256(content).hexdigest(): content})
+        expected = ["hub_archives.data", "store_files.data", "store_upload_parts.data"]
+        assert inspect_store(path, store.phi, {"member": marker}) == {"member": expected}
+        agents.finish_upload(ORG_A, upload)
+        assert inspect_store(path, store.phi, {"member": marker}) == {"member": expected[:2]}
+        assert registry.purge_archives()["removed"] == [digest]
+        assert inspect_store(path, store.phi, {"member": marker}) == {
+            "member": ["store_files.data"]
+        }
+        assert agents.purge(orphans=True) == 1
+        assert not inspect_store(path, store.phi, {"member": marker})
+        with store._db.snapshot() as db:
+            for table in ("store_uploads", "store_upload_parts", "store_files", "hub_archives"):
+                assert not db.all(f"SELECT * FROM {table}")
+        assert store.verify(notes=True)["ok"] and registry.verify()["ok"]
 
 
 def test_observations_name_only_exercised_dispositions() -> None:
