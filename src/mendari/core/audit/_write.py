@@ -94,6 +94,19 @@ class Written:
     created: str | None = None  # the hash its decision's `decision.created` was chained with
 
 
+@dataclass
+class RecordAttempt:
+    """May the caller still write this decision's usage separately?
+
+    Only before the write is submitted, or after a definite refusal. A lost COMMIT reply
+    need not mean rollback. Even a fenced claimant's write commits its usage (ADR-0037).
+    This is an in-memory handoff, never part of a record or its commitment.
+    """
+
+    pending: bool = True
+    confirmed: str | None = None  # the committed decision.created hash, when known
+
+
 @dataclass(frozen=True)
 class Answering:
     """What a decision's answer is committed to (ADR-0039, point 5; docs/spec/log.md section

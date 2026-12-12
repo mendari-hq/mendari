@@ -77,6 +77,15 @@ regexTarget = "match"
 regexes = ['''^JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"$''']
 
 [[allowlists]]
+description = """The synthetic registry benchmark dataclass annotates its signer with the \
+Ed25519PrivateKey class (commit c9413ab8). Only that exact parameter annotation matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/support/bench_data_registry\.py$''']
+regexTarget = "match"
+regexes = ['''^key: Ed25519PrivateKey\s*$''']
+
+[[allowlists]]
 description = """The _require_signer parameter in hub/registry.py uses the Python class \
 Ed25519PrivateKey as its type. Commit de2c5f95 contains the type name alone in this match."""
 targetRules = ["generic-api-key"]

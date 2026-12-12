@@ -484,6 +484,22 @@ organization the person acts for; no key or client reaches them.
 An upload whose files read as a person's details is refused (`422`) with the detector's report:
 kinds, files and lines, never the text.
 
+An improvement dataset depends on every reviewed source in its version. If an input is
+erased, purged or can no longer be verified, the entire version becomes unavailable.
+Building from stale cases, deciding a proposed test and rerunning or comparing the
+affected cases return `409`. A queued evaluation can end in `failed` without a report.
+Previously committed reports keep their original figures. Build a new version for the
+remaining eligible cases. The application blocks reuse, while previously encrypted
+copies still need separate cleanup.
+
+To evaluate reviewer corrections, set `dataset` to `{"id": "<dataset-id>"}` using the
+improvement dataset's id.
+The store refuses recognizable corrections and feedback exports in ordinary uploads,
+agent files and named datasets, including edits and versions already stored.
+Each attempted case on reviewed inputs is attributed to the person running the job.
+If an improvement step expires without confirmation, advancing it may repeat paid
+calls. Send `{"pay_again": true}` only when you accept that cost.
+
 The dashboard's Agent store view (LP-20j) does all of this for a person who signs in: copy,
 upload, edit, test, run jobs, compare, and, for `governance` and `admin`, promote.
 
