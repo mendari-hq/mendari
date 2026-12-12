@@ -35,6 +35,7 @@ import math
 import os
 import re
 from collections.abc import Hashable, Mapping
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -112,6 +113,11 @@ class LlmConfig(BaseModel):
     # Spec §14.3 (ADR-0024): ask each case this many times and never automate when the runs
     # disagree (`providers/repeat.py`). A repeated variant shares no call with another slot.
     repeat: int | None = Field(default=None, ge=MIN_RUNS, le=MAX_RUNS)
+
+
+# Keep the public request_body override and the credential hook independent of
+# transport internals. The destination belongs to one preparation on this caller.
+_ENDPOINT: ContextVar[tuple[LlmProvider, str] | None] = ContextVar("llm_endpoint", default=None)
 
 
 class LlmProvider(Provider):
@@ -223,8 +229,12 @@ class LlmProvider(Provider):
             raise ProviderError("not_configured", f"set {MODEL_ENV}; there is no default model")
         return self.model
 
-    def _token(self, base_url: str) -> str | None:
-        return bearer_token(base_url)
+    def _destination(self) -> str:
+        current = _ENDPOINT.get()
+        return current[1] if current is not None and current[0] is self else self.base_url
+
+    def _token(self) -> str | None:
+        return bearer_token(self._destination())
 
     def batch_key(self) -> Hashable | None:
         if not self.settings.batch or self.settings.repeat is not None:
@@ -273,15 +283,19 @@ class LlmProvider(Provider):
         # The model is called on the deployment's own account (ADR-0029, point 4): a key it has
         # not, or one its endpoint refuses, its credit or its rate limit, is the deployment's.
         account = key_setting(base_url)
-        with deadline.ours():  # the deployment's own key, read: never the model's time in a run
-            try:
-                token = self._token(base_url)
-            except ProviderError as missing:
-                raise account_refused(missing, account) from None
-        deadline.refuse_if_past()  # a credential fetch can take the rest of it
-        questions = {key: q for provider in batch for key, q in provider.questions.items()}
-        state = batch_state(inputs, [provider.settings.state_fields for provider in batch])
-        body = self.request_body(questions, state, base_url=base_url)
+        selected = _ENDPOINT.set((self, base_url))
+        try:
+            with deadline.ours():  # the deployment's own key, read: never the model's time in a run
+                try:
+                    token = self._token()
+                except ProviderError as missing:
+                    raise account_refused(missing, account) from None
+            deadline.refuse_if_past()  # a credential fetch can take the rest of it
+            questions = {key: q for provider in batch for key, q in provider.questions.items()}
+            state = batch_state(inputs, [provider.settings.state_fields for provider in batch])
+            body = self.request_body(questions, state)
+        finally:
+            _ENDPOINT.reset(selected)
         if len(json.dumps(body)) > MAX_REQUEST_CHARS:
             raise ProviderError("invalid_input", "request exceeds the size limit")
         deadline.refuse_if_past()
@@ -359,11 +373,7 @@ class LlmProvider(Provider):
         return outputs
 
     def request_body(
-        self,
-        questions: Mapping[str, Question],
-        state: Mapping[str, Any],
-        *,
-        base_url: str | None = None,
+        self, questions: Mapping[str, Question], state: Mapping[str, Any]
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.configured_model(),
@@ -385,7 +395,7 @@ class LlmProvider(Provider):
         if self.settings.temperature is not None:
             body["temperature"] = self.settings.temperature
         if self.settings.reasoning_effort is not None:
-            host = (urlparse(base_url or _base_url()).hostname or "").lower()
+            host = (urlparse(self._destination()).hostname or "").lower()
             if host == "api.openai.com":
                 body["reasoning_effort"] = self.settings.reasoning_effort
             elif host in ("ai-gateway.vercel.sh", "openrouter.ai"):
