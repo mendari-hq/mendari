@@ -569,7 +569,19 @@ def test_header_and_media_checks_precede_a_cached_result(world: World) -> None:
         assert rejected.status_code == status and REPLAY not in rejected.headers
         assert "Sample" not in rejected.text
     same(first, call.send(world), 201)
-    assert len(world.registry.sites()) == 1
+    expected = person_id(IDP, "acme-admin")
+    same(first, call.send(world, headers=[*sent, ("x-mendari-principal", expected)]), 201)
+    other = world.person("acme", sub="replacement")
+    changed = call.send(
+        world,
+        headers={
+            **other,
+            "Idempotency-Key": "synthetic-resend-canary",
+            "x-mendari-principal": expected,
+        },
+    )
+    assert changed.status_code == 409 and "Retry-After" not in changed.headers
+    assert expected not in changed.text and len(world.registry.sites()) == 1
 
 
 def test_issuing_and_reviewing_are_pinned_to_the_caller_on_replay(

@@ -122,6 +122,7 @@ def test_registry_inventory_and_schema_match(world: World) -> None:
         operation = doc["paths"][path][method.lower()]
         assert operation["security"] == [{"session": []}]
         assert sum(p["name"] == HEADER for p in operation["parameters"]) == 1
+        assert sum(p["name"] == "X-Mendari-Principal" for p in operation["parameters"]) == 1
         responses = operation["responses"]
         assert {"400", "409", "410", "422", "429", "503"} <= responses.keys()
         for code in ("409", "429", "503"):

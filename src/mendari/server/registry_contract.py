@@ -119,6 +119,18 @@ def describe(schema: Schema) -> None:
                     "description": "Reuse one printable ASCII key per write for up to one day.",
                 }
             )
+        parameters.append(
+            {
+                "in": "header",
+                "name": "X-Mendari-Principal",
+                "required": False,
+                "schema": {"type": "string"},
+                "description": (
+                    "With a key, pin this attempt to the opaque person id from /api/auth/me. "
+                    "A changed session identity returns 409. This grants no permission."
+                ),
+            }
+        )
         responses = op["responses"]
         success = responses[str(route.status)]
         success.setdefault("headers", {})["Idempotent-Replayed"] = {

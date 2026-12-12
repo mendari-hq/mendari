@@ -528,6 +528,18 @@ class Idempotency:
                     scope, receive, send
                 )
                 return
+        principal = principal_of(request)
+        # A browser's session cookie can change in another window while a reply
+        # is in flight. A resend must not become a fresh write for another user.
+        if (
+            route.registry
+            and "x-mendari-principal" in headers
+            and headers.getlist("x-mendari-principal") != [principal.id]
+        ):
+            await _answer(
+                path, 409, KeyConflict("The signed-in person changed. Reload before retrying.")
+            )(scope, receive, send)
+            return
         key_scope = _identity(request, route)
         if key_scope is None:
             # No valid person session: let the route return its ordinary sign-in refusal.
