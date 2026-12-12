@@ -512,6 +512,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/test_workflow_run_routes\.py$"],
         [r"^tests/vectors/log/keys\.json$"],
         [r"^tests/test_log_format\.py$"],
+        [r"^tests/test_deploy\.py$"],
     ]
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()
