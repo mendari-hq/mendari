@@ -173,7 +173,12 @@ def _tiles(tree: Tiles, start: int, end: int) -> dict[str, bytes]:
 
 
 def _page(
-    db: Session, target: Target, tree: Tiles, cursor: Cursor, tag: Callable[[str], str]
+    db: Session,
+    target: Target,
+    tree: Tiles,
+    cursor: Cursor,
+    tag: Callable[[str], str],
+    through: int | None,
 ) -> Page:
     origin = target.head.origin
     walk = Walk(cursor.seq, cursor.chained, cursor.time, newest=cursor.newest)
@@ -181,6 +186,12 @@ def _page(
     records: dict[str, list[tuple[int, bytes]]] = {}
     at = cursor.through
     end = min(at + PAGE, tree.size)
+    if through is not None:
+        # A surviving next receipt fixes the missing page's exact end. It
+        # can shorten this read, never enlarge the page or stream limits.
+        if not at < through <= end:
+            raise LogRefused(fmt.FORK)
+        end = through
     if at > end:
         raise LogRefused(fmt.ROLLED_BACK)
     while at < end:
@@ -223,6 +234,8 @@ def _page(
             streams[code] = replace(old, count=old.count + 1, last=at)
             records.setdefault(code, []).append((at, entry))
             at += 1
+    if through is not None and at != through:
+        raise LogRefused(fmt.FORK)
     if walk.newest is not None and target.head.time < walk.newest:
         raise LogRefused(fmt.TIME, at)
     result = Cursor(at, walk.seq, walk.chained, walk.time, walk.newest, streams)
@@ -236,6 +249,7 @@ def stage(
     pending: Target | None,
     cursor: Cursor,
     tag: Callable[[str], str],
+    through: int | None = None,
 ) -> Page | None:
     """Check the next page in one snapshot. There is no storage I/O in the snapshot."""
     with store._db.snapshot() as db:
@@ -247,4 +261,4 @@ def stage(
         target, tree = _signed(db, row, root, previous)
         if pending is not None and target != pending:
             raise LogRefused(fmt.FORK)
-        return _page(db, target, tree, cursor, tag)
+        return _page(db, target, tree, cursor, tag, through)

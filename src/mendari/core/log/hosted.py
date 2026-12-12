@@ -76,6 +76,16 @@ class Position:
     cursor: Cursor
 
 
+@dataclass
+class _Run:
+    store: AuditStore
+    remaining: int | None
+
+
+class _PageLimit(Exception):
+    """The next fresh or reconstructed page belongs to another invocation."""
+
+
 def _id(target: Target | None) -> str:
     return _START if target is None else digest(target.note.encode())
 
@@ -333,7 +343,12 @@ class Archive:
             raise ArchiveRefused("changed_object")
 
     def _resume(
-        self, target: Target | None, cursor: Cursor, *, live: Cursor | None = None
+        self,
+        target: Target | None,
+        cursor: Cursor,
+        number: int = 0,
+        *,
+        live: Cursor | None = None,
     ) -> tuple[int, Cursor]:
         """A receipt identifies what to check. It cannot stand in for the objects.
 
@@ -341,7 +356,6 @@ class Archive:
         objects the live checkpoint requires, including streams that stopped
         growing many heads ago. Keep one receipt at a time.
         """
-        number = 0
         if target is None:
             return number, cursor
         while cursor.through < target.head.size:
@@ -371,21 +385,76 @@ class Archive:
             number += 1
         return number, cursor
 
-    def _predecessor(self, held: Position) -> None:
+    def _stage(
+        self,
+        run: _Run,
+        previous: Target | None,
+        pending: Target | None,
+        cursor: Cursor,
+        number: int,
+        *,
+        live: Cursor | None = None,
+    ) -> tuple[Page | None, Cursor | None]:
+        """Distinguish fresh work from a hole before a later acknowledgement.
+
+        A following receipt, completion or committed cursor proves the page
+        already existed. Rebuild only the receipt, using the existing bindings
+        and protected bytes. Never issue a create for one of those objects.
+        """
+        if run.remaining is not None and run.remaining <= 0:
+            raise _PageLimit
+        known, through = live, None
+        if pending is not None and cursor.through < pending.head.size:
+            following = self._records.private(_progress(pending, number + 1))
+            if following is not None:
+                through = following["from"]
+                known = _cursor(following["cursor"])
+            elif live is None:
+                done = self._records.private(_complete(pending))
+                if done is not None:
+                    known = _cursor(done["cursor"])
+                    if done["pages"] == number:
+                        through = pending.head.size
+        self._time()
+        page = stage(run.store, self.root, previous, pending, cursor, self._records.tag, through)
+        self._time()
+        # A heartbeat also consumes a page. Rechecking an already complete
+        # pending head writes no page and leaves the budget intact.
+        if (
+            page is not None
+            and run.remaining is not None
+            and (page.cursor.through > cursor.through or number == 1)
+        ):
+            run.remaining -= 1
+        return page, known
+
+    def _predecessor(self, run: _Run, held: Position) -> None:
         """Check the entire recoverable prefix, even before a same-size heartbeat."""
         if held.previous is None:
             return
         cursor = Cursor()
+        previous = None
         for target in self._targets(held.previous):
-            _, cursor = self._resume(target, cursor, live=held.cursor)
-            if cursor.through != target.head.size:
-                raise ArchiveRefused("missing_receipt")
+            number = 0
+            while cursor.through < target.head.size:
+                number, cursor = self._resume(target, cursor, number, live=held.cursor)
+                if cursor.through < target.head.size:
+                    number += 1
+                    page, known = self._stage(
+                        run, previous, target, cursor, number, live=held.cursor
+                    )
+                    assert page is not None and known is not None
+                    cursor = self._page(page, cursor, number, known)
+            previous = target
         if cursor != held.cursor:
             raise ArchiveRefused(fmt.FORK)
 
-    def _bundle(self, code: str, before: Cursor, page: Page) -> tuple[Stream, dict[str, bytes]]:
+    def _bundle(
+        self, code: str, before: Cursor, page: Page, known: Cursor | None
+    ) -> tuple[Stream, dict[str, bytes]]:
         old = before.streams.get(code, Stream())
-        bundle = self._records.mapping(code, old.bundle)
+        expected = old.bundle if known is None else known.streams[code].bundle
+        bundle = self._records.mapping(code, expected)
         number, width = divmod(old.count, _WIDTH)
         entries: list[tuple[int, bytes]] = []
         if width:
@@ -404,26 +473,31 @@ class Archive:
                 tail = digest(part)
         return replace(page.cursor.streams[code], bundle=bundle, tail=tail), parts
 
-    def _write(self, pair: tuple[str, bytes]) -> tuple[str, str, str]:
-        path, data = pair
-        item = self._records.keep(path, data)
-        return path, digest(data), item.version
+    def _page(self, page: Page, before: Cursor, number: int, known: Cursor | None) -> Cursor:
+        def verified(pair: tuple[str, bytes]) -> tuple[str, str, str]:
+            path, data = pair
+            if known is None:
+                item = self._records.keep(path, data)
+            else:
+                item = self._records.required(path, len(data))
+                if item.data != data:
+                    raise ArchiveRefused("changed_object")
+            return path, digest(data), item.version
 
-    def _page(self, page: Page, before: Cursor, number: int) -> Cursor:
         streams = dict(page.cursor.streams)
         # Group the changes of a whole signing batch before writing. These smaller
         # windows limit the number of old tails held in memory, without producing
         # another retained partial bundle at every change of organization.
-        versions = self._map(self._write, sorted(page.tiles.items()))
+        versions = self._map(verified, sorted(page.tiles.items()))
         codes = list(page.records)
         for start in range(0, len(codes), 16):
             window = codes[start : start + 16]
-            results = self._map(lambda code: self._bundle(code, before, page), window)
+            results = self._map(lambda code: self._bundle(code, before, page, known), window)
             objects: dict[str, bytes] = {}
             for code, (stream, parts) in zip(window, results, strict=True):
                 streams[code] = stream
                 objects.update(parts)
-            versions.extend(self._map(self._write, sorted(objects.items())))
+            versions.extend(self._map(verified, sorted(objects.items())))
         cursor = replace(page.cursor, streams=streams)
         versions.sort()
         path = _progress(page.target, number)
@@ -431,12 +505,14 @@ class Archive:
         self._records.keep(path, self._records.seal(path, receipt))
         return cursor
 
-    def _finish(self, held: Position, target: Target, cursor: Cursor, pages: int) -> None:
+    def _finish(
+        self, run: _Run, held: Position, target: Target, cursor: Cursor, pages: int
+    ) -> None:
         records = self._records
         # Read back the predecessor and all newly staged evidence before making
         # the head public. Together they cover the new export and the old one
         # that must remain usable if any of the following writes is interrupted.
-        self._predecessor(held)
+        self._predecessor(run, held)
         if records.private(_prepared(held.previous)) != _intent(target):
             raise ArchiveRefused("missing_preparation")
         if self._resume(target, held.cursor) != (pages, cursor):
@@ -450,7 +526,8 @@ class Archive:
 
     def publish(self, store: AuditStore, *, max_pages: int | None = None) -> Published:
         """Finish earlier work first. Release each database snapshot before sending its page."""
-        heads = pages = size = 0
+        run = _Run(store, max_pages)
+        heads = size = 0
         time = None
         with _checked():
             try:
@@ -462,16 +539,10 @@ class Archive:
                     number, cursor = self._resume(held.pending, held.cursor)
                     pending = held.pending
                     while True:
-                        if max_pages is not None and pages >= max_pages:
-                            return Published(heads, True, size, time)
-                        self._time()
-                        page = stage(
-                            store, self.root, held.previous, pending, cursor, self._records.tag
-                        )
-                        self._time()
+                        page, known = self._stage(run, held.previous, pending, cursor, number + 1)
                         if page is None:
                             if not heads:
-                                self._predecessor(held)
+                                self._predecessor(run, held)
                             self._time()
                             return Published(heads, False, size, time)
                         if pending is None:
@@ -480,16 +551,18 @@ class Archive:
                             self._records.keep(path, self._records.seal(path, _intent(pending)))
                         if page.cursor.through > cursor.through:
                             number += 1
-                            pages += 1
-                            cursor = self._page(page, cursor, number)
+                            cursor = self._page(page, cursor, number, known)
+                            # Consume surviving receipts even if rebuilding the
+                            # gap just spent the last page in this invocation.
+                            number, cursor = self._resume(pending, cursor, number)
                         if cursor.through == pending.head.size:
-                            self._finish(held, pending, cursor, number)
+                            self._finish(run, held, pending, cursor, number)
                             self.committed = cursor
                             size, time = pending.head.size, pending.head.time
                             heads += 1
-                            if not number:  # a heartbeat also consumes a page budget
-                                pages += 1
                             break
+            except _PageLimit:
+                return Published(heads, True, size, time)
             except ArchiveError as error:
                 if str(error) != "archive_deadline":
                     raise
