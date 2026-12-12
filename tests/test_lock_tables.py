@@ -107,6 +107,13 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "rows `FOR UPDATE NOWAIT` in its opening and deletes them by key with its event: a row "
         "a sign-in holds ends it at once (`StoreBusy`), never waited for under the lock",
     ),
+    "hub_idempotency": (
+        "d",
+        "4",
+        "registry administration commits a key under the registry lock with every row "
+        "and event of the operation. Outside it, the unchained key purge sends its "
+        "delete with COMMIT in the same round trip",
+    ),
     "idempotency_keys": (
         "d",
         "4",
@@ -200,7 +207,7 @@ OUTSIDE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 # Of those, the write under the chain's lock, with the table it writes, so that the sites that
 # reach it are read as writing it there: a converted site's reservation, the guard of its one
-# write (ADR-0038), on the engine's keys (the registry's chained writes reserve none).
+# write (ADR-0038), on the engine or registry keys according to the owning store.
 RESERVATION = (f"{_IDEMPOTENCY}.reservation", "Insert(keys, ...)")
 PARENT_GUARD = ("mendari.core.idempotency:Claim._parent", "Update(keys, ...)")
 _LOG_BUILT = "mendari.core.log.integrator:Integrator._built"
@@ -230,7 +237,7 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ),
     **dict.fromkeys(OUTSIDE_KEYS, _KEYS_OUTSIDE),
     RESERVATION: (
-        "`idempotency_keys`, under the chain's lock: a route's key reserved by the guard of a "
+        "`idempotency_keys` or `hub_idempotency`, the key reserved by the guard of a "
         "converted site's one write (ADR-0037, ADR-0038), never written there otherwise"
     ),
     PARENT_GUARD: (
@@ -285,7 +292,7 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
 SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
     **_LOG_WRITES,
     **OUTSIDE_KEYS,
-    RESERVATION: ("idempotency_keys",),
+    RESERVATION: KEYS,
     PARENT_GUARD: ("idempotency_keys",),
 }
 # Writes a site commits that it is handed as values the reader cannot follow, by the site: the
@@ -356,6 +363,25 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
     for _tables, path, call in CARRIED.values():
         assert call in (PACKAGE / path).read_text(encoding="utf-8"), (path, call)
     assert "idempotency_keys" in CARRIED[RECORD][0]
+    registry = {
+        "RegistryStore": (
+            "claim",
+            "decide_claim",
+            "set_publisher_type",
+            "add_key",
+            "mint_token",
+            "revoke_token",
+            "review",
+            "recall",
+            "delete",
+        ),
+        "SiteStore": ("register_site", "decide_site", "add_site_key", "revoke_site_key"),
+    }
+    for store, methods in registry.items():
+        module = "registry" if store == "RegistryStore" else "sites"
+        for method in methods:
+            site = f"mendari.hub.{module}:{store}.{method}"
+            assert site in inventory.tables["hub_idempotency"][LOCKED], site
     assert {
         "mendari.core.audit._governance:_Governance.hold_automation",
         "mendari.core.audit._governance:_Governance.lift_hold",

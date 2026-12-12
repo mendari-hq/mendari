@@ -345,3 +345,82 @@ def test_registry_retry_through_transaction_pool(
             assert len(sent) == len(rows(app)) == 13
             assert _business(app) == before
             verified(app)
+
+
+def test_approval_does_not_read_or_verify_archive_bytes_under_the_lock(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = prepare(world, "decide_namespace", monkeypatch)
+    verified_before_lock: list[str] = []
+    genuine = registry._not_genuine
+    original = admin_keys.opened
+
+    def checked(*args: Any) -> str | None:
+        verified_before_lock.append("checked")
+        return genuine(*args)
+
+    def opening(db: Session, requests: Opening, key: admin_keys.Pending | None) -> Found:
+        verified_before_lock.append("locked")
+        if any(
+            isinstance(v, (bytes, memoryview))
+            for group in db.found
+            for r in group
+            for v in r.values()
+        ):
+            verified_before_lock.append("archive")
+        return original(db, requests, key)
+
+    monkeypatch.setattr(registry, "_not_genuine", checked)
+    monkeypatch.setattr(admin_keys, "opened", opening)
+    first = call.send(world)
+    same(first, call.send(world), 200)
+    assert verified_before_lock == ["checked", "locked"]
+    verified(world)
+
+
+def test_missing_preliminary_lookup_does_not_sign_a_second_recall(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = prepare(world, "recall_version", monkeypatch)
+    first = call.send(world)
+    assert first.status_code == 201
+    lookup = IdempotencyKeys.look_up
+    seen: list[str] = []
+
+    def stale(keys: IdempotencyKeys, scope: KeyScope, hashed: str) -> Any:
+        if not seen:
+            seen.append("miss")
+            return None
+        return lookup(keys, scope, hashed)
+
+    monkeypatch.setattr(IdempotencyKeys, "look_up", stale)
+    sign = registry.yank.sign
+
+    def signed_again(**kw: Any) -> dict[str, str]:
+        seen.append("signed again")
+        return sign(**kw)
+
+    monkeypatch.setattr(registry.yank, "sign", signed_again)
+    same(first, call.send(world), 201)
+    assert seen == ["miss"]
+
+
+def test_delete_preserves_bytes_if_another_live_record_still_names_them(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Archive signatures normally bind a single version. Simulate an imported duplicate
+    reference directly in this disposable store, then remove it before checking the chains."""
+    call = prepare(world, "delete_version", monkeypatch)
+    with world.registry._db.session(exclusive=True) as db:
+        db.all(
+            "INSERT INTO hub_versions (namespace, name, version, created_at, "
+            "archive_sha256, metadata) "
+            "SELECT namespace, name, '9.9.9', created_at, archive_sha256, metadata FROM hub_versions"
+        )
+    first = call.send(world)
+    same(first, call.send(world), 200)
+    with world.registry._db.session(exclusive=True) as db:
+        assert db.one("SELECT 1 FROM hub_archives") is not None
+        db.all("DELETE FROM hub_versions WHERE version = '9.9.9'")
+    assert world.events()[-1]["archive_removed"] is False
+    verified(world)
