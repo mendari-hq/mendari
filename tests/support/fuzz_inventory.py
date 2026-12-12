@@ -297,6 +297,8 @@ NO_INPUT: tuple[str, ...] = (
     "retrying.py",
     "client/__init__.py",
     "core/__init__.py",
+    "core/activation.py",  # typed rehearsal values constructed by the local controller
+    "core/activation_controller.py",  # steps over the checked transition and typed receivers
     "core/clock.py",
     "core/failpoints.py",
     "core/https_only.py",
