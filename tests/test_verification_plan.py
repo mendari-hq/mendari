@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
 
 import pytest
 
@@ -12,14 +12,14 @@ from tests.conftest import message
 from tests.test_verify_complete import ROUTINE, SCREENED
 
 
-def test_both_full_and_tail_checks_count_real_reads(tmp_path: Any, triage_agent: Agent) -> None:
+def test_both_full_and_tail_checks_count_real_reads(tmp_path: Path, triage_agent: Agent) -> None:
     from tests.support.verification_plan import measure
 
     with AuditStore(tmp_path / "new.db") as store:
         engine = Decision(triage_agent, providers=SCREENED, store=store)
         first = engine(message(ROUTINE))
         assert store.record_checkpoint()["ok"]
-        for i in range(8):
+        for _ in range(8):
             child = engine.decide(message(ROUTINE), after=[first.id])
             store.record_feedback(child.id, rating="up", reporter="author", note="synthetic")
         result = measure(store)
@@ -39,8 +39,7 @@ def test_both_full_and_tail_checks_count_real_reads(tmp_path: Any, triage_agent:
 def test_decision_batches_use_the_subject_index_at_every_width(ids: int) -> None:
     from tests.support.verification_plan import plans
 
-    with AuditStore(":memory:") as store:
-        with store._db.snapshot(long=True) as db:
-            found = plans(db, [f"subject-{n}" for n in range(ids)], 1000000)
+    with AuditStore(":memory:") as store, store._db.snapshot(long=True) as db:
+        found = plans(db, [f"subject-{n}" for n in range(ids)], 1000000)
     assert all(row["index"] and not row["scan_history"] for row in found.values())
     assert all(row["subjects"] == ids for row in found.values())
