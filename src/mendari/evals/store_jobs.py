@@ -290,13 +290,25 @@ class _Whole:
     prepared: _Prepared | None = field(default=None, repr=False)
 
 
+class _CaseMeter(Meter):
+    """Receiving the decision's tally is distinct from allocating a blank meter."""
+
+    reported = False
+
+    def add(self, other: Meter) -> None:
+        # Decision transfers its usage in the provider loop's finally block,
+        # including a local refusal that made no calls.
+        super().add(other)
+        self.reported = True
+
+
 @dataclass
 class _Attempts:
     """Per-call evidence that survives a failure to construct the slice."""
 
     results: list[DecisionResult] = field(default_factory=list, repr=False)
     reads: list[str] = field(default_factory=list, repr=False)
-    current: Meter | None = None
+    current: _CaseMeter | None = None
     remote: bool = False
 
     def usage(self) -> dict[str, Metered]:
@@ -769,10 +781,13 @@ class JobStore:
             )
         except Unavailable as refused:
             # A local decision can be interrupted before making any call.
-            # A meter with no sends is conclusive only for local work.
+            # Only a local decision that handed back its meter establishes
+            # a zero-send result. A missing report leaves the claim active.
             known = attempts.usage()
             billed = any(m.calls for m in known.values())
-            uncertain = attempts.remote and attempts.current is not None
+            uncertain = attempts.current is not None and (
+                attempts.remote or not attempts.current.reported
+            )
             if attempts.reads:
                 assert reader is not None
                 with last_step(), tenancy.acting_for(org), suppress(Unavailable):
@@ -1454,7 +1469,7 @@ class JobStore:
                 # again (ADR-0037, section 3): a service that deduplicates does it once.
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
                     attempts.remote = decision.is_remote
-                    attempts.current = run.measured = Meter()
+                    attempts.current = run.measured = _CaseMeter()
                     result = decision.decide(record["input"])
                     attempts.current = run.measured = None
                 if run.cut is not None or _drained():
