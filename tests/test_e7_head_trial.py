@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0041 trial B. Observe the disposable heads from outside both writers."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import datetime
+
+import psycopg
+import pytest
+
+from mendari.log_format import event_hash
+from tests.support import e7_head_trial as trial
+from tests.support import round_trips
+
+# Deliberately independent of the marks that the trial's writers read from the stores.
+MARK = {"engine": 5, "registry": 4}
+BATCH: dict[str, list[trial.Event]] = {
+    "engine": [
+        ("keys", "input_hash.epoch", {"key_id": "synthetic"}),
+        ("d-a", "decision.created", {"org": "a", "label": "é\x1f"}),
+    ],
+    "registry": [
+        ("namespace:a", "namespace.approved", {"org": "a", "namespace": "a"}),
+        ("a/first", "agent.published", {"agent": "a/first", "version": "1"}),
+        ("a/second", "agent.published", {"agent": "a/second", "version": "2"}),
+    ],
+}
+OTHER: dict[str, list[trial.Event]] = {
+    "engine": [("d-b", "decision.created", {"org": "b"})],
+    "registry": [("namespace:b", "namespace.claimed", {"org": "b"})],
+}
+History = list[tuple[str, list[trial.Event]]]
+Clients = tuple[trial.Writer, trial.Writer, trial.Writer]
+
+
+@pytest.fixture
+def clients(db_target: str) -> Iterator[Clients]:
+    trial.create(db_target)
+    with (
+        closing(trial.Writer(db_target)) as a,
+        closing(trial.Writer(db_target)) as b,
+        closing(trial.Writer(db_target)) as observer,
+    ):
+        yield a, b, observer
+
+
+def check(db: trial.Writer, store: str, history: History) -> list[int]:
+    """Rebuild every link from the intended inputs, using only assigned ids and times."""
+    events = db.execute(
+        f"SELECT seq, subject, kind, body, stamp, prev_hash, digest, writer, ticket "
+        f"FROM e7_{store} ORDER BY seq"
+    ).fetchall()
+    seqs: list[int] = []
+    prev, last = "0" * 64, None
+    for key, batch in history:
+        stamp = events[len(seqs)][4]
+        if last is not None:
+            assert datetime.fromisoformat(stamp) >= datetime.fromisoformat(last)
+        for i, (subject, kind, payload) in enumerate(batch):
+            row = events[len(seqs)]
+            seq = row[0]
+            assert seq > (seqs[-1] if seqs else 0)
+            body = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            fields = (prev, subject, kind, body, stamp)
+            digest = hashlib.sha256(b"\x1f".join(field.encode() for field in fields)).hexdigest()
+            assert digest == event_hash(*fields)
+            assert row == (
+                seq,
+                subject,
+                kind,
+                body,
+                stamp,
+                prev,
+                digest,
+                MARK[store],
+                key if i == 0 else None,
+            )
+            seqs.append(seq)
+            prev, last = digest, stamp
+    assert len(events) == len(seqs)
+    head = db.execute(
+        "SELECT seq, digest, stamp, n FROM e7_heads WHERE store = ?", (store,)
+    ).fetchone()
+    assert head is not None, "missing head"
+    assert head[:3] == (seqs[-1] if seqs else 0, prev, last), "stale head"
+    assert head[3] == len(events), "wrong count"
+    return seqs
+
+
+def test_interleaved_stores_and_writers_preserve_each_prefix(clients: Clients) -> None:
+    a, b, observer = clients
+    histories: dict[str, History] = {"engine": [], "registry": []}
+    for store in histories:
+        assert a.request(store, "empty", []) == "skipped"
+        assert check(observer, store, []) == []
+    counter = round_trips.install()
+    try:
+        for db, key, batches, allowed in [
+            (a, "first", BATCH, True),
+            (b, "guarded", OTHER, False),
+            (b, "guarded", OTHER, True),
+            (a, "again", BATCH, True),
+        ]:
+            for store, batch in batches.items():
+                db.sent.clear()
+                if isinstance(db.conn, sqlite3.Connection):
+                    before = db.conn.total_changes
+                with counter.measure() as measured:
+                    reply = db.request(store, key, batch, allow=allowed)
+                assert reply == ("accepted" if allowed else "skipped")
+                assert measured.round_trips == (2 if db.pg else 0)
+                assert db.sent == (["BEGIN", "SELECT"] if db.pg else ["BEGIN"]) + [
+                    "SELECT",
+                    "INSERT",
+                    "COMMIT",
+                ]
+                if isinstance(db.conn, sqlite3.Connection):
+                    assert db.conn.total_changes - before == (2 * len(batch) if allowed else 0)
+                if allowed:
+                    histories[store].append((key, batch))
+                for chain, history in histories.items():
+                    ids = check(observer, chain, history)
+                    if store == chain:
+                        assert db.ids == (ids[-len(batch) :] if allowed else [])
+    finally:
+        round_trips.uninstall()
+
+
+@pytest.mark.parametrize("store", MARK)
+def test_rollback_gap_lost_ack_and_reopen(clients: Clients, db_target: str, store: str) -> None:
+    a, b, observer = clients
+    one, many = OTHER[store], BATCH[store]
+    assert b.request(store, "one", one) == "accepted"
+    before = check(observer, store, [("one", one)])
+    prev, _ = a.begin(store, "two")
+    rows = trial.linked(store, many, prev, a.stamp)
+    staged = a.insert(store, "two", rows).fetchall()
+    assert len(staged) == len(many)
+    if a.pg:
+        # Separate from the two measured pipelines. One head update for the entire batch.
+        assert a.execute(
+            "SELECT n_tup_upd FROM pg_stat_xact_user_tables WHERE relid = 'e7_heads'::regclass"
+        ).fetchone() == (1,)
+    check(a, store, [("one", one), ("two", many)])
+    check(observer, store, [("one", one)])
+    a.execute("ROLLBACK")
+    assert check(observer, store, [("one", one)]) == before
+
+    # PostgreSQL burned the rolled-back identities. SQLite reuses them unless we reserve a gap.
+    if not a.pg:
+        a.execute("UPDATE sqlite_sequence SET seq = seq + 2 WHERE name = ?", (f"e7_{store}",))
+    with pytest.raises(trial.LostAck):
+        a.request(store, "two", many, lose_ack=True)
+    history = [("one", one), ("two", many)]
+    ids = check(observer, store, history)
+    assert ids[1] > before[0] + 1
+
+    # Even a correctly linked event must not fill an earlier hole.
+    prev, _ = a.begin(store, "late")
+    late = trial.linked(store, one, prev, a.stamp)[0]
+    override = "OVERRIDING SYSTEM VALUE" if a.pg else ""
+    with pytest.raises((sqlite3.IntegrityError, psycopg.IntegrityError), match="trial link"):
+        a.execute(
+            f"INSERT INTO e7_{store} (seq, subject, kind, body, stamp, prev_hash, digest, writer) "
+            f"{override} VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (ids[0] + 1, *late),
+        )
+    a.execute("ROLLBACK")
+    assert check(observer, store, history) == ids
+    assert b.request(store, "three", one) == "accepted"
+    history.append(("three", one))
+    continued = check(observer, store, history)
+    with closing(trial.Writer(db_target)) as reopened:
+        assert reopened.request(store, "two", many) == "accepted"
+        assert reopened.ids == []
+        assert check(observer, store, history) == continued
+        assert reopened.request(store, "four", one) == "accepted"
+        check(observer, store, [*history, ("four", one)])
+
+
+@pytest.mark.parametrize("store", MARK)
+def test_invalid_batch_rolls_back_and_next_writer_continues(clients: Clients, store: str) -> None:
+    a, b, observer = clients
+    one, many = OTHER[store], BATCH[store]
+    assert b.request(store, "one", one) == "accepted"
+    original = check(observer, store, [("one", one)])
+    for index, field, value, why in [
+        (0, "prev_hash", "f" * 64, "trial link"),
+        (1, "prev_hash", "e" * 64, "trial link"),
+        (1, "stamp", "2000-01-01T00:00:00.000+00:00", "trial link"),
+        (1, "stamp", "bad", "trial_time"),
+        (1, "writer", MARK[store] - 1, "trial_writer"),
+        (1, "writer", None, "trial_writer"),
+    ]:
+        prev, _ = a.begin(store, "two")
+        rows = trial.linked(store, many, prev, a.stamp)
+        rows[index] = rows[index]._replace(**{field: value})
+        with pytest.raises((sqlite3.IntegrityError, psycopg.IntegrityError), match=why):
+            a.insert(store, "two", rows)
+        a.execute("ROLLBACK")
+        assert check(observer, store, [("one", one)]) == original
+    prev, _ = a.begin(store, "two")
+    a.execute("DELETE FROM e7_heads WHERE store = ?", (store,))
+    with pytest.raises((sqlite3.IntegrityError, psycopg.IntegrityError), match="trial link"):
+        a.insert(store, "two", trial.linked(store, many, prev, a.stamp))
+    a.execute("ROLLBACK")
+    assert check(observer, store, [("one", one)]) == original
+    assert b.request(store, "two", many) == "accepted"
+    check(observer, store, [("one", one), ("two", many)])
+
+
+@pytest.mark.parametrize("store", MARK)
+def test_detect_bad_heads_and_distinguish_genesis(clients: Clients, store: str) -> None:
+    a, b, observer = clients
+    a.execute("DELETE FROM e7_heads WHERE store = ?", (store,))
+    with pytest.raises(trial.MissingHead):
+        b.request(store, "one", OTHER[store])
+    with pytest.raises(AssertionError, match="missing head"):
+        check(observer, store, [])
+    a.execute("INSERT INTO e7_heads VALUES (?, 0, ?, NULL, 0)", (store, "0" * 64))
+    check(observer, store, [])
+    assert b.request(store, "one", OTHER[store]) == "accepted"
+    history = [("one", OTHER[store])]
+    check(observer, store, history)
+    for change, why in [("n = n + 1", "wrong count"), ("seq = 0", "stale head")]:
+        a.execute("BEGIN")
+        a.execute(f"UPDATE e7_heads SET {change} WHERE store = ?", (store,))
+        with pytest.raises(AssertionError, match=why):
+            check(a, store, history)
+        a.execute("ROLLBACK")
+        check(observer, store, history)
+    assert b.request(store, "two", BATCH[store]) == "accepted"
+    check(observer, store, [*history, ("two", BATCH[store])])
