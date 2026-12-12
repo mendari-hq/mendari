@@ -87,6 +87,8 @@ def _template(path: str) -> str:
     parts = path.split("/")
     if path.startswith("/api/agents/"):
         return "/".join([*parts[:3], "{namespace}", "{name}", *parts[5:]])
+    if path.startswith("/api/audit/"):
+        return "/".join([*parts[:3], "{decision_id}", *parts[4:]])
     if path.startswith("/api/actions/"):
         return "/".join([*parts[:3], "{action_id}", *parts[4:]])
     if path.startswith("/api/holds/"):
@@ -825,3 +827,52 @@ def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
     ):
         client.lift("h-1")
     assert len(sent) == 13
+
+
+@pytest.mark.parametrize("lost", DROPS)
+def test_outcome_retry_reconstructs_the_event_and_preserves_a_later_correction(
+    served: tuple[TestClient, AuditStore], lost: str
+) -> None:
+    app, store = served
+    client, transport = through(app, outcome=lost.split(","))
+    with client:
+        decision = client.decide(AGENT, message(REFILL)).body["id"]
+        first = client.outcome(decision, "refill", source="ehr", key="first-outcome")
+        assert first.status == 200 and first.body["final_label"] == "refill"
+        later = client.outcome(decision, "appointment", source="ehr", key="correction")
+        assert later.status == 200
+        again = client.outcome(decision, "refill", source="ehr", key="first-outcome")
+        assert again.replayed and again.body["final_label"] == "refill"
+        assert again.body["id"] == decision and again.body["recorded_by"] == "open mode"
+        assert again.body["replay"] == {"complete": True, "unavailable": {}}
+    assert events_of(store, "outcome.recorded") == 2
+    last = store.get(decision)
+    assert last and last["observed_label"] == "appointment" and store.verify()["ok"]
+    assert sum(key == "first-outcome" for _, _, key in transport.sent) == len(lost.split(",")) + 2
+
+
+def test_keyed_outcome_binds_the_right_request_and_scoped_event(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    app, store = served
+    first = app.post(f"/api/agents/{AGENT}/decide", json=message(REFILL)).json()
+    second = app.post(f"/api/agents/{AGENT}/decide", json=message(REFILL)).json()
+    path = f"/api/audit/{first['id']}/outcome"
+    one = {"final_label": "refill", "source": "ehr"}
+    headers = {"Idempotency-Key": "one-outcome"}
+    assert app.post(path, json=one, headers=headers).status_code == 200
+    assert app.post(path, json={**one, "source": "other"}, headers=headers).status_code == 422
+    assert (
+        app.post(f"/api/audit/{second['id']}/outcome", json=one, headers=headers).status_code == 422
+    )
+    assert app.post(path, json=one, headers=headers).headers["Idempotent-Replayed"] == "true"
+    assert events_of(store, "outcome.recorded") == 1
+    with store._db.session(exclusive=False) as db:
+        row = db.one("SELECT ids FROM idempotency_keys WHERE result_kind = 'outcome'")
+        assert row and len(row["ids"].split()) == 3 and "refill" not in row["ids"]
+        db.all(
+            "UPDATE idempotency_keys SET ids = ? WHERE result_kind = 'outcome'",
+            (row["ids"][:-64] + "0" * 64,),
+        )
+    assert app.post(path, json=one, headers=headers).status_code == 410
+    assert events_of(store, "outcome.recorded") == 1
