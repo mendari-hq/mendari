@@ -8,10 +8,10 @@ is killed by a test or recorded as equivalent, and every function with no mutant
 
 mutmut (`[tool.mutmut]` in pyproject.toml) makes one small change at a time to the gate code,
 including the policy, its replay views and arithmetic, the manifest and workflow
-gates and the log verifier. Each such change is a mutant (`>=` for `>`, `or` for `and`, a constant or a string changed, an
-argument dropped). For each it runs the tests that reach the function it changed. A mutant
-they fail on is killed; one they pass survives, and is a change to the gate code that no test
-would notice.
+gates and the log verifier. A mutant can change an operator like `>` to `>=`, alter
+a constant or drop an argument. The tests that reach the changed function run for
+each mutant. A failing test kills it. A surviving mutant identifies a change the
+tests did not notice.
 
 **Where a verdict comes from.** mutmut reads a mutant's verdict from the exit code of the process
 it forks for the mutant's tests, and its own code raising in that process before any test runs
