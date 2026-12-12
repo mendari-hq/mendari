@@ -660,6 +660,21 @@ one, a missing log is a refusal. Preserve both signed notes if it reports a fork
 A client seeing a private fork for the first time needs a comparison with another
 client or an independent copy to discover it.
 
+A verified withdrawal applies to every matching build already loaded or cached
+for that registry, even if a later pull asks for a different version. A machine
+keeps this evidence in its registry pins. An organization keeps it in
+`store_pins` and commits a digest of the latest log pin to `settings` in the
+same transaction. A missing or mismatched copy holds automation and the
+approval view reports that the withdrawal state is unavailable. Preserve both
+tables when restoring a database. Restoring both from an older backup can
+also restore an older list. Compare the restored head with independent
+evidence and fetch current withdrawals before allowing automation again.
+
+The registry checks a head against the latest heartbeat of the preceding
+size as well as the newest event it covers. During a signing key change the
+hosted job saves progress through the final partial batch and can sign a
+heartbeat on the same turn. An idle registry needs no dummy publication.
+
 The public records cover listed versions. Only the publisher's own token can
 read its private namespace stream. An exact-version recall and a deletion each
 withdraw the version permanently. The public log commits to the withdrawal once

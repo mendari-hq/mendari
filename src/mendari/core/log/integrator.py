@@ -69,7 +69,7 @@ from mendari.core.db import (
 )
 from mendari.core.log import ENGINE, REGISTRY, Layout
 from mendari.core.log import walked as checkpoint
-from mendari.core.log.heads import Trusted, verifier_key
+from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
 from mendari.core.log.tiles import (
     Checked,
     Tiles,
@@ -112,6 +112,11 @@ def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
     """What a turn reads first, each read only where `held` (the log's lock, on Postgres). The tiles
     are the right edge of the stored tree and of the last head's: in each level the partial tile a
     root of that size is made of."""
+    heads = (
+        REGISTRY_HEAD
+        if layout is REGISTRY
+        else f"SELECT size, time, root, note FROM {layout.heads}"
+    )
     return (
         Read(
             f"SELECT {layout.key} AS name, value FROM {layout.settings} "
@@ -121,10 +126,7 @@ def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
             share=True,  # a migration raises the mark only once the turn is over
         ),
         Read(f"SELECT MAX(leaf) AS leaf FROM {layout.leaves} WHERE {held}"),
-        Read(
-            f"SELECT size, time, root, note FROM {layout.heads} WHERE {held} "
-            "ORDER BY size DESC, time DESC LIMIT 1"
-        ),
+        Read(f"{heads} WHERE {held} ORDER BY size DESC, time DESC LIMIT 1"),
         Read(
             "WITH levels(level) AS (VALUES (0), (1), (2), (3), (4), (5), (6)), "
             # Each MAX a select of its own: SQLite reads the whole index for one in an
@@ -510,6 +512,8 @@ class Integrator:
                 head.root,
             ]:
                 raise LogRefused(log_format.FORK, head.size)
+            if self._layout is REGISTRY:
+                check_registry_time(head, rows[0])
             if head.size > size or Tiles(head.size, stored.tile).root() != head.root:
                 raise LogRefused(log_format.TILES, head.size)
         outside = [] if self._known is None else [self._known]
@@ -629,10 +633,21 @@ class Integrator:
         # With a head, once the walk is a turn past the one stored: a process that starts walks no
         # more than about that many leaves.
         key = self._walk_key
-        if (
-            key is not None
-            and checked.size - saved >= CHECKED_A_TURN
-            and (head is not None or self._layout is REGISTRY)
+        # A registry rotation invalidates the old checkpoint's MAC. Save the final short
+        # piece of a cold walk too, even if the clock did not permit a new heartbeat.
+        # Ordinary appends by a warm signer still checkpoint at the normal interval.
+        finished_walk = (
+            self._layout is REGISTRY
+            and state.begun
+            and state.checked.size > saved
+            and (self._checked is None or self._checked.size < state.checked.size)
+        )
+        if key is not None and (
+            finished_walk
+            or (
+                checked.size - saved >= CHECKED_A_TURN
+                and (head is not None or self._layout is REGISTRY)
+            )
         ):
             writes.append(checkpoint.written(state.origin, checked, key))
             saved = checked.size

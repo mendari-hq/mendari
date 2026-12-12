@@ -1742,31 +1742,50 @@ class AgentStore:
         }
 
 
+LOG_PIN = "registry.log-pin."
+
+
+def _pin_prefix(org: str) -> str:
+    return LOG_PIN + hashlib.sha256(org.encode()).hexdigest() + "."
+
+
+def _pin_name(org: str, registry: str) -> str:
+    return _pin_prefix(org) + hashlib.sha256(registry.encode()).hexdigest()
+
+
+def _pin_hash(data: object) -> str:
+    if not isinstance(data, str):
+        raise HubError("this organization's registry log pin cannot be read")
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 @dataclass
 class _OrgWithdrawals:
-    """One indexed read for the loaded agent's own organization and registry.
+    """One statement, two indexed keys for this version's organization and registry.
     Keep just the last pin's hash and verdict. Consecutive writes can have the
     same timestamp, so only identical contents can reuse the signature check."""
 
     store: AuditStore
     org: str
-    _last: tuple[tuple[str, str, bytes], bool] | None = None
+    _last: tuple[tuple[str, str, str], bool] | None = None
 
     def __call__(self, registry: str, subject: str) -> bool:
         from mendari.hub.pull_log import PIN, unique_members, withdrawn
 
         with self.store._db.session(exclusive=False) as db:
             row = db.one(
-                "SELECT value FROM store_pins WHERE org = ? AND registry = ? AND name = ?",
-                (self.org, registry, PIN),
+                "SELECT (SELECT value FROM store_pins WHERE org = ? AND registry = ? "
+                "AND name = ?) AS pin, (SELECT value FROM settings WHERE name = ?) AS expected",
+                (self.org, registry, PIN, _pin_name(self.org, registry)),
             )
-        if row is None:
+        data, expected = row["pin"], row["expected"]
+        if data is None and expected is None:
             return False  # a legacy registry with no log
         try:
-            data = row["value"]
-            if not isinstance(data, str):
+            digest = _pin_hash(data)
+            if digest != expected:
                 raise ValueError
-            key = registry, subject, hashlib.sha256(data.encode()).digest()
+            key = registry, subject, digest
             last = self._last
             if last is not None and last[0] == key:
                 return last[1]
@@ -1786,7 +1805,13 @@ class OrgPins:
     state of its log. These pins outlive a server instance. From first use they are
     what a changed key is refused against. Per organization: one organization accepting a
     publisher's new key changes nothing for another. Outside the chain, as the command line's
-    pins are in a file; the version each was pinned for names its key in its own event."""
+    pins are in a file; the version each was pinned for names its key in its own event.
+
+    A logged registry also has a separate setting for this organization. It binds every
+    version from that registry to the latest pin, including its original root, head and
+    withdrawals. It commits with the pin. Losing or reverting a pin alone cannot turn a
+    logged version into an unlogged one, even on restart. A rollback of the whole database
+    requires independent recovery evidence."""
 
     where = "this organization's pinned keys (the deployment's database, table store_pins)"
 
@@ -1797,13 +1822,20 @@ class OrgPins:
         self._seen: dict[tuple[str, str], Any] | None = None
 
     def read(self) -> dict[str, Any]:
-        with self.store._db.session(exclusive=False) as db:
+        with self.store._db.snapshot() as db:
             rows = db.all("SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,))
-        self._seen = _pins_found(rows)
+            bindings = self._bindings()
+            hashes = db.all(bindings.sql, bindings.params)
+        self._seen = _pins_found(self.org, rows, hashes)
         pins: dict[str, Any] = {}
         for (registry, name), value in self._seen.items():
             pins.setdefault(registry, {})[name] = value
         return pins
+
+    def _bindings(self) -> Read:
+        return Read(
+            "SELECT name, value FROM settings WHERE name LIKE ?", (_pin_prefix(self.org) + "%",)
+        )
 
     def write(self, pins: Mapping[str, Any]) -> None:
         """Keep `pins` (`Pins.write`: every registry's, whole), writing what changed since the
@@ -1848,50 +1880,73 @@ class OrgPins:
         expected: Mapping[tuple[str, str], Any],
         wanted: Mapping[tuple[str, str], Any],
     ) -> bool:
+        from mendari.hub.pull_log import PIN
+
         held_rows = Read(
             "SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,), lock=True
         )
         now = _now()
         with (
             repeatable(),
-            self.store._db.unchained([held_rows], alone=f"store_pins:{self.org}") as db,
+            self.store._db.unchained(
+                [held_rows, self._bindings()], alone=f"store_pins:{self.org}"
+            ) as db,
         ):
-            (rows,) = db.found
-            stored = _pins_found(rows)
+            rows, bindings = db.found
+            stored = _pins_found(self.org, rows, bindings)
             if any(stored.get(key) != value for key, value in expected.items()):
                 return False
-            changed = [key for key, value in wanted.items() if stored.get(key) != value]
+            changed = {
+                key: _canonical(value) for key, value in wanted.items() if stored.get(key) != value
+            }
             if changed:
-                db.commit_with(
-                    [
-                        Insert(
-                            "store_pins",
-                            ("org", "registry", "name", "value", "pinned_by", "pinned_at"),
-                            tuple(
-                                (self.org, *key, _canonical(wanted[key]), self.by, now)
-                                for key in changed
-                            ),
-                            "ON CONFLICT (org, registry, name) DO UPDATE SET "
-                            "value = excluded.value, pinned_by = excluded.pinned_by, "
-                            "pinned_at = excluded.pinned_at",
-                        )
-                    ],
-                    "",
+                writes: list[Write] = [
+                    Insert(
+                        "store_pins",
+                        ("org", "registry", "name", "value", "pinned_by", "pinned_at"),
+                        tuple(
+                            (self.org, *key, data, self.by, now) for key, data in changed.items()
+                        ),
+                        "ON CONFLICT (org, registry, name) DO UPDATE SET "
+                        "value = excluded.value, pinned_by = excluded.pinned_by, "
+                        "pinned_at = excluded.pinned_at",
+                    )
+                ]
+                logged = tuple(
+                    (_pin_name(self.org, registry), _pin_hash(data))
+                    for (registry, name), data in changed.items()
+                    if name == PIN
                 )
+                if logged:
+                    writes.append(
+                        Insert(
+                            "settings",
+                            ("name", "value"),
+                            logged,
+                            "ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                        )
+                    )
+                db.commit_with(writes, "")
         return True
 
 
-def _pins_found(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], Any]:
+def _pins_found(
+    org: str, rows: Iterable[Mapping[str, Any]], bindings: Iterable[Mapping[str, Any]]
+) -> dict[tuple[str, str], Any]:
     """An organization's pins as `store_pins` holds them, by registry and name."""
-    from mendari.hub.pull_log import unique_members
+    from mendari.hub.pull_log import PIN, unique_members
 
     try:
-        return {
-            (str(row["registry"]), str(row["name"])): json.loads(
-                row["value"], object_pairs_hook=unique_members
-            )
-            for row in rows
-        }
+        pins = {}
+        found = {}
+        for row in rows:
+            registry, name = str(row["registry"]), str(row["name"])
+            if name == PIN:
+                found[_pin_name(org, registry)] = _pin_hash(row["value"])
+            pins[registry, name] = json.loads(row["value"], object_pairs_hook=unique_members)
+        if found != {row["name"]: row["value"] for row in bindings}:
+            raise ValueError
+        return pins
     except (ValueError, TypeError, RecursionError):
         raise HubError("this organization's pinned keys cannot be read") from None
 

@@ -26,6 +26,25 @@ if TYPE_CHECKING:  # the audit store reads the log's heads to verify it (`tiles.
 
 NEWEST_HEAD = ENGINE.newest
 
+# The registry serves individual heads to new clients with no prior checkpoint. The last
+# event and the latest heartbeat at the preceding size are independent lower bounds. Both
+# lookups seek backwards on an existing index. Check the same bounds before extending a head.
+REGISTRY_HEAD = (
+    "SELECT size, time, root, note, (SELECT e.created_at FROM hub_log_leaves l "
+    "JOIN hub_events e ON e.seq = l.seq WHERE l.leaf > 0 AND l.leaf < h.size "
+    "AND l.seq IS NOT NULL ORDER BY l.leaf DESC LIMIT 1) AS event_time, "
+    "(SELECT p.time FROM hub_log_heads p WHERE p.size < h.size "
+    "ORDER BY p.size DESC, p.time DESC LIMIT 1) AS previous_time FROM hub_log_heads h"
+)
+
+
+def check_registry_time(head: Head, row: Mapping[str, Any]) -> None:
+    event, previous = row["event_time"], row["previous_time"]
+    if (previous is not None and head.time < previous) or (
+        event is not None and head.time < log_format.ms(event)
+    ):
+        raise LogRefused(log_format.TIME, head.size)
+
 
 def newest_head(store: AuditStore) -> str | None:
     """The newest committed head's note, None while no head was signed: the only way a head leaves
