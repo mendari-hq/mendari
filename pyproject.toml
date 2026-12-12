@@ -38,6 +38,7 @@ dependencies = [
     "pyjwt[crypto]>=2.10.1,<3",
     "cryptography>=51.0.1", # imported directly (signing, PHI keys): the first release with no known advisory (OpenSSL 4.1.1)
     "google-re2>=1.1.20251105", # the bounded engine's patterns: RE2 never backtracks (core/patterns.py)
+    "botocore>=1.42,<2", # hosted archive only: STS web identity and S3 SigV4
 ]
 
 [project.scripts]

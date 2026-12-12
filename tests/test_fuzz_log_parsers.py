@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import strategies as st
 
 from mendari import log_format
-from mendari.core.log import identity
+from mendari.core.log import archive_store, identity, s3
 from mendari.hub import pull_log
 from mendari.log_format import LogRefused
 from tests.support.parser_cases import (
@@ -222,6 +222,29 @@ def test_the_registry_proof_envelope(data: bytes) -> None:
     proof = pull_log._proof(data, 123)
     assert len(proof) <= log_format.MAX_CONSISTENCY_HASHES
     assert all(len(item) == log_format.HASH_BYTES for item in proof)
+
+
+@fuzz(
+    st.binary(max_size=4096) | wild_text.map(lambda s: s.encode("utf-8", "surrogatepass")),
+    s3.ArchiveError,
+    examples=(b"<ListBucketResult/>", b"\x00", b"<not-a-list/>", b"<list"),
+)
+def test_archive_xml(data: bytes) -> None:
+    # Use the same exception boundary as the S3 operations.
+    tree = s3._boundary(s3._xml)(data, "ListBucketResult")
+    assert tree.tag == "ListBucketResult"
+
+
+@fuzz(st.binary(max_size=4096), archive_store.ArchiveRefused, examples=JSON_BYTES_FORMS)
+def test_archive_private_records(data: bytes) -> None:
+    from tests.test_hosted_archive import Bucket
+
+    records = archive_store.Records(Bucket(), ORIGIN, bytes(32), lambda: None)
+    original = {"value": base64.b64encode(data).decode()}
+    sealed = records.seal("private/a", original)
+    assert records.open("private/a", sealed) == original
+    records.open("private/b", sealed)
+    raise AssertionError("a record for one path passed at another")
 
 
 @fuzz(json_bytes, LogRefused, examples=JSON_BYTES_FORMS)

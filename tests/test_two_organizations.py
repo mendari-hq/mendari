@@ -1786,8 +1786,17 @@ def logged(world: World, x: Org) -> None:
             world.call(x, who, route, f"/api/log/receipts/{decision}", expect=(200, 202))
         # The stream holds the deployment's administrative events: its administrators' only.
         world.call(x, who, ("GET", "/api/log/stream"), "/api/log/stream", expect=403)
+        world.call(x, who, ("GET", "/api/log/archive"), "/api/log/archive", expect=403)
     admin = x.people["admin"]
     world.call(x, admin, ("GET", "/api/log/stream"), "/api/log/stream", expect=200)
+    # A pinned sweep sends the other organization's name. The binding accepts no parameters.
+    world.call(
+        x,
+        admin,
+        ("GET", "/api/log/archive"),
+        "/api/log/archive",
+        expect=422 if world.pinned else 200,
+    )
     head = world.call(x, viewer, ("GET", "/api/log/head"), "/api/log/head", expect=200)
     size = log_format.read_head(log_format.read_note(head.json()["note"]).text, "engine").size
     world.call(x, viewer, ("GET", "/api/log/keys"), "/api/log/keys", expect=200)

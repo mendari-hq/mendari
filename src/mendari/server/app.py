@@ -370,6 +370,12 @@ def create_app(
     # Likewise a malformed MENDARI_LOG_KEY, MENDARI_LOG_NEXT_KEY, MENDARI_LOG_BATCH_MS or
     # MENDARI_LOG_LAG_ALERT_S (ADR-0039).
     log_settings = settings.log_settings()
+    if log_settings.archive is not None and (
+        not os.environ.get("VERCEL")
+        or os.environ.get("VERCEL_ENV") != "production"
+        or not cron_secret
+    ):
+        raise MendariError("the hosted log archive requires Vercel production and CRON_SECRET")
     if registry_on:
         # Check the whole configured key set before startup can migrate either store.
         settings.registry_log_settings()
@@ -705,7 +711,20 @@ def create_app(
         releases=releases,
         log=log_answers,
     )
-    add_log_routes(app, receipts, asker=receipt_asker)
+
+    def archive_binding(org: str) -> dict[str, Any] | None:
+        if log_settings.archive is None:
+            return None
+        from mendari.core.log.archive_session import binding
+
+        return binding(store, log_settings.archive, org)
+
+    add_log_routes(
+        app,
+        receipts,
+        asker=receipt_asker,
+        archive_binding=archive_binding if auth.enabled else None,
+    )
     add_action_routes(app, store, decision_for=decision_for, releases=releases)
     add_agent_report_routes(
         app,

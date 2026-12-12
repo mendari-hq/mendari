@@ -826,3 +826,23 @@ def test_release_tokens_off_and_online_actions_with_no_outcome_need_attention() 
     assert shown.state == "attention"
     assert "a-1" in shown.detail and "a-2" in shown.detail and "and 2 more" in shown.detail
     assert found(healthy(effects=None))["effects"].state == "not_applicable"
+
+
+@pytest.mark.parametrize(
+    ("archived", "status", "fragment"),
+    [
+        (None, "attention", "no verified checkpoint"),
+        (run("failed", "unavailable", minutes=5), "attention", "archive could not be verified"),
+        (run("partial", "93:1234:7", minutes=5), "attention", "7 signed leaves"),
+        (run("ok", "100:1234:0", hours=2), "attention", "last hour"),
+        (run("ok", "100:1234:0", minutes=5), "ok", "archive covers 100 leaves"),
+        (run("ok", "bad", minutes=5), "attention", "no verified checkpoint"),
+    ],
+)
+def test_archive_coverage_is_distinct_from_the_signed_head(
+    archived: dict[str, Any] | None, status: str, fragment: str
+) -> None:
+    runs = {} if archived is None else {"archive": archived}
+    deployed = healthy(health=health(log={"signing": True, "archiving": True}), runs=runs)
+    check = found(deployed)["log"]
+    assert check.state == status and fragment in check.detail
