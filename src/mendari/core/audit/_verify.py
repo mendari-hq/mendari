@@ -441,9 +441,26 @@ class _Verification(_Notes):
         counts = {"checked": 0, "erased": 0, "unchecked": 0}
         unopenable: Counter[str] = Counter()
         missing = known - self.phi.ring_ids  # keys this database held that this ring lacks
-        for event, payload, kept in _note_pages(db, first, top):
+        for entries, kept in _note_pages(db, first, top):
+            broken = self._note_batch(entries, kept, erased, missing, counts, unopenable)
+            if broken is not None:
+                return broken, counts, dict(unopenable)
+            del entries, kept
+        return None, counts, dict(unopenable)
+
+    def _note_batch(
+        self,
+        entries: list[tuple[dict[str, Any], Any]],
+        kept: dict[str, dict[str, Any]],
+        erased: set[str],
+        missing: set[str],
+        counts: dict[str, int],
+        unopenable: Counter[str],
+    ) -> int | None:
+        """Keep note rows local to this batch, including the last row on every exit."""
+        for event, payload in entries:
             if not isinstance(payload, dict):
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             ref = payload.get("note_ref")
             if not isinstance(ref, Mapping):
                 continue
@@ -453,14 +470,14 @@ class _Verification(_Notes):
                 event["decision_id"],
                 event["event"],
             ):
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             if row["sealed"] is None:
                 if note_id not in erased:
-                    return event["seq"], counts, dict(unopenable)
+                    return int(event["seq"])
                 counts["erased"] += 1
                 continue
             if not isinstance(row["sealed"], str):
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             try:
                 body = self._note_body(row)
             except Unavailable:
@@ -470,28 +487,28 @@ class _Verification(_Notes):
                 # key id included, was altered.
                 named = token_key(row["sealed"])
                 if named not in missing:
-                    return event["seq"], counts, dict(unopenable)
+                    return int(event["seq"])
                 unopenable[named] += 1
                 continue
             except (ValueError, RecursionError):  # a note's JSON, altered past reading
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             if body is None:
                 if token_key(row["sealed"]) == "invalid":  # neither a note nor a sealed one
-                    return event["seq"], counts, dict(unopenable)
+                    return int(event["seq"])
                 counts["unchecked"] += 1
                 continue
             salt = _commitment_salt(body.get("salt")) if isinstance(body, Mapping) else None
             text = body.get("text") if isinstance(body, Mapping) else None
             if salt is None or not isinstance(text, str):
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             try:
                 said = _commitment(salt, text)
             except UnicodeEncodeError:  # a lone surrogate, which no note `_keep_note` kept holds
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             if said != ref.get("sha256"):
-                return event["seq"], counts, dict(unopenable)
+                return int(event["seq"])
             counts["checked"] += 1
-        return None, counts, dict(unopenable)
+        return None
 
 
 def _known_keys(db: _Session) -> set[str]:
@@ -763,11 +780,15 @@ def _earlier(db: _Session, names: set[str], before: int) -> dict[str, int]:
     event kinds inside aggregates so the index by subject and sequence serves
     every batch instead of scanning all events of a given kind.
     """
+    # Even with conditional MIN, SQLite statistics can favor a sequence
+    # prefix scan and a temporary grouping tree for a wide parent list.
+    index = " INDEXED BY audit_events_decision" if db.kind == "sqlite" else ""
     earlier = {}
     for marks, batch in _batches(sorted(names)):
         found = db.all(
             "SELECT decision_id, MIN(CASE WHEN event='decision.created' THEN seq END) AS first_seq "
-            f"FROM audit_events WHERE decision_id IN ({marks}) AND seq < ? GROUP BY decision_id",
+            f"FROM audit_events{index} WHERE decision_id IN ({marks}) "
+            "AND seq < ? GROUP BY decision_id",
             (*batch, before),
         )
         for row in found:
@@ -778,7 +799,7 @@ def _earlier(db: _Session, names: set[str], before: int) -> dict[str, int]:
 
 def _note_pages(
     db: _Session, first: int | None, top: int | None
-) -> Iterator[tuple[dict[str, Any], Any, dict[str, dict[str, Any]]]]:
+) -> Iterator[tuple[list[tuple[dict[str, Any], Any]], dict[str, dict[str, Any]]]]:
     """Read note events in sequence order, each with only its batch of stored notes."""
     if top is None:
         return
@@ -799,14 +820,15 @@ def _note_pages(
                 name = str(ref.get("id"))
                 if _bindable(db, name):
                     ids.add(name)
-        kept = {}
-        for marks, batch in _batches(sorted(ids)):
+        kept = {
+            note["id"]: note
+            for marks, batch in _batches(sorted(ids))
             for note in db.all(
                 f"SELECT id, decision_id, event, sealed FROM notes WHERE id IN ({marks})", batch
-            ):
-                kept[note["id"]] = note
-        for event, payload in payloads:
-            yield event, payload, kept
+            )
+        }
+        yield payloads, kept
+        del payloads, kept
         if len(events) < _VERIFY_BATCH:
             return
         bound, values = "seq > ? AND seq <= ?", (int(events[-1]["seq"]), top)
@@ -1058,6 +1080,8 @@ def _unsettled(db: _Session) -> dict[str, Any] | None:
     """
     position = "rowid" if db.kind == "sqlite" else "id"
     columns = ", ".join(("id", "outcome", "review_status", *_DECISION_REVIEWED))
+    if db.kind == "sqlite":
+        columns += ", typeof(id) AS id_type"
     where = ""
     bound: tuple[Any, ...] = ()
     first_broken: int | None = None
@@ -1070,12 +1094,30 @@ def _unsettled(db: _Session) -> dict[str, Any] | None:
             (*bound, _VERIFY_BATCH),
         )
         evidence = _settlement(db, [row["id"] for row in rows if isinstance(row["id"], str)])
+        # SQLite's byte-preserving reader gives the same Python ID to
+        # malformed TEXT and the matching BLOB. Count just the BLOB, as
+        # the former dictionary did. Ordinary rows need no extra query.
+        aliases: set[bytes] = set()
+        exceptional = [
+            row["id"]
+            for row in rows
+            if isinstance(row["id"], bytes) and row.get("id_type") == "text"
+        ]
+        if exceptional:
+            marks = ", ".join("?" for _ in exceptional)
+            aliases = {
+                match["id"]
+                for match in db.all(
+                    f"SELECT id FROM decisions WHERE id IN ({marks}) AND typeof(id)='blob'",
+                    tuple(exceptional),
+                )
+            }
         for row in rows:
             proof = evidence.get(row["id"])
             if proof is None or proof["created"] is None:
                 if row["id"] is None:
                     missing_id = True
-                else:
+                elif not aliases or row.get("id_type") != "text" or row["id"] not in aliases:
                     unchained += 1
                 continue
             # Every outcome payload, including a superseded label, has already

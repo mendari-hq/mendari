@@ -475,6 +475,8 @@ def _batches(data: Any, rows: int, compact: bool) -> bool:
 def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: bool) -> None:
     events = fixture["events"]
     if name == "tail":
+        if not 0 < fixture["checkpoint_events"] < events:
+            raise ValueError("empty checkpoint or suffix")
         expected = events - fixture["checkpoint_events"]
         if job["ok"] is True and job["verified_events"] == expected:
             return
@@ -488,13 +490,19 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
             return
         raise ValueError("incomplete tail")
     if name == "export":
-        if job["verified_leaves"] != fixture["leaves"]:
+        if not (
+            job["verified_leaves"] == fixture["leaves"]
+            and type(job["bytes"]) is int
+            and job["bytes"] > 0
+            and re.fullmatch(r"[0-9a-f]{64}", job["sha256"])
+            and job["streams"] == len(fixture["decisions_per_owner"]) + 1
+        ):
             raise ValueError("incomplete export")
         if typescript:
             node = job["typescript"]
             if not (
                 node["verified_leaves"] == fixture["leaves"]
-                and node["elapsed_ms"] > 0
+                and 0 < node["elapsed_ms"] <= job["wall_ms"]
                 and node["peak_rss_bytes"] > 0
             ):
                 raise ValueError("missing second verifier")

@@ -359,7 +359,7 @@ def test_accepted_evidence_requires_the_export_identity_and_a_real_tail() -> Non
         "checkpoint_events": 50000,
         "decisions_per_owner": {"one": 50000},
     }
-    complete = {
+    complete: bench.JSON = {
         "verified_leaves": 100002,
         "streams": 2,
         "bytes": 256,
