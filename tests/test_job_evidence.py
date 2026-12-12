@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from mendari import Decision
+from mendari import Agent, Decision
 from mendari.core import audit
 from mendari.core.agent_store import StoreError
 from mendari.core.decision import DecisionResult
@@ -122,6 +122,13 @@ def test_bad_progress_stops_before_another_read_or_paid_call(
     saved = _saved(sample, job)
     assert saved["claim"] is None and saved["claimed_until"] is None
     assert saved[field] == damage and not _reports(sample)
+    with sample.world.db._db.snapshot() as db:
+        usage = db.all(
+            "SELECT calls, priced_calls, input_tokens FROM usage_ledger "
+            "WHERE org=? AND purpose='evaluation'",
+            (ORG_A,),
+        )
+    assert usage == [{"calls": 1, "priced_calls": 1, "input_tokens": 5}]
     assert len(sent) == charged(sample) == 1
     assert attempts(sample, start) == [(sample.cases[-1], "first")]
     assert sample.world.db.verify(notes=True)["ok"]
@@ -132,6 +139,8 @@ def test_bad_progress_stops_before_another_read_or_paid_call(
     "damage",
     [
         "outcome",
+        "automation",
+        "abstention",
         "truth",
         "entry",
         "question",
@@ -167,6 +176,10 @@ def test_a_saved_prefix_must_be_a_ledger_of_the_actual_cases(
     header = json.loads(original["header"])
     if damage == "outcome":
         case["o"] = "UNKNOWN"
+    elif damage == "automation":
+        case.update(o="AUTO", r=None)
+    elif damage == "abstention":
+        case.update(o="ABSTAIN", r="billing")
     elif damage == "truth":
         case["q"]["destination"][0] = None
     elif damage == "entry":
@@ -210,9 +223,9 @@ def test_comparison_only_serves_figures_from_the_committed_result(sample: Sample
     expected = compare_jobs(jobs, ORG_A, a["id"], b["id"])
     for row in _reports(sample):
         report = json.loads(row["report"])
-        false = {"accuracy": 1.0, "n": 999}
-        report["comparison"] = {"baseline": false, "local": false, "findings": []}
-        report["figures"] = {"accuracy": false}
+        invented = {"accuracy": 1.0, "n": 999}
+        report["comparison"] = {"baseline": invented, "local": invented, "findings": []}
+        report["figures"] = {"accuracy": invented}
         with sample.world.db._db.session(exclusive=False) as db:
             db.all(
                 "UPDATE eval_reports SET report=? WHERE id=?", (audit._canonical(report), row["id"])
@@ -363,3 +376,36 @@ def test_even_finite_individual_costs_must_make_a_representable_total(
     start = reads(sample)
     assert jobs.advance(ORG_A, job, reader="reader")["state"] == "failed"
     assert not sent and not attempts(sample, start) and not _reports(sample)
+
+
+def test_a_later_slice_cannot_use_another_agent_with_the_same_settings(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent
+) -> None:
+    jobs = library(sample)
+    job = sample.create().json()["id"]
+    start = reads(sample)
+    sent = meter(monkeypatch)
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    assert jobs.advance(ORG_A, job, reader="first")["done"] == 1
+    assert sample.version != triage_agent.digest
+    jobs.decision_for = lambda a, p: Decision(triage_agent, origin_cap=False)
+    answer = jobs.advance(ORG_A, job, reader="next")
+    assert answer["state"] == "failed" and answer["done"] == 1
+    assert len(sent) == charged(sample) == 1
+    assert attempts(sample, start) == [(sample.cases[-1], "first")]
+    assert not _reports(sample)
+
+
+def test_an_incomplete_prefix_is_never_published_as_a_full_job(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = library(sample)
+    job = sample.create().json()["id"]
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    assert jobs.advance(ORG_A, job, reader="reader")["done"] == 1
+    saved = _saved(sample, job)
+    target = sample.agents.load(ORG_A, sample.version)
+    with pytest.raises(StoreError) as refused:
+        jobs._finish(ORG_A, saved, list(target.manifest.questions))
+    assert refused.value.status == 409
+    assert _saved(sample, job) == saved and not _reports(sample)
