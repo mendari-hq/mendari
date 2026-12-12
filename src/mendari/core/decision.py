@@ -1483,9 +1483,11 @@ class Decision:
                     store_input=store_input,
                     stops=stops,
                     answer=answering,
-                    attempt=progress,
+                    attempt=progress if result.usage else None,
                 )
             except StoreBusy:
+                if progress.confirmed is not None:
+                    return progress.confirmed
                 progress.pending = True  # also while waiting between attempts
                 raise
 

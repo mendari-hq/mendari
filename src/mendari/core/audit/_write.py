@@ -104,6 +104,7 @@ class RecordAttempt:
     """
 
     pending: bool = True
+    confirmed: str | None = None  # the committed decision.created hash, when known
 
 
 @dataclass(frozen=True)

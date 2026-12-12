@@ -56,7 +56,7 @@ from mendari.core.db import Session as _Session
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused, Unavailable
+from mendari.errors import InputRefused, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -386,7 +386,15 @@ class _Decisions(_Replays):
             written = (*claim.guard(), *guarded)
         if attempt is not None:
             attempt.pending = False  # the store now owns usage, including on ClaimFenced
-        db.commit_with(written, "")
+        try:
+            db.commit_with(written, "")
+        except Exception as error:
+            if attempt is not None and db.failed_before_commit(error):
+                attempt.pending = True
+            # A busy error *after* a confirmed commit cannot give its usage back to the
+            # caller, even on its last try. Finish the same guard and hash handling below.
+            if attempt is None or not db.committed or not isinstance(error, StoreBusy):
+                raise
         if claim is not None and not claim.in_write:
             if db.fenced:
                 claim.fenced = True
@@ -396,6 +404,8 @@ class _Decisions(_Replays):
         created = next(
             (row[5] for row in chained if row[0] == prepared[0].id and row[1] == CREATED), None
         )
+        if attempt is not None:
+            attempt.confirmed = created
         return Written(inserts=written, epoch=epoch, created=created)
 
     def _recorded_already(self, prepared: Prepared) -> str | None:
