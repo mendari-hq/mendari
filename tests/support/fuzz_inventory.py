@@ -153,6 +153,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/system_routes.py",
     "server/written_routes.py",
     "hub/registry.py",  # the registry's own routes, mounted under /registry in the fourth mode
+    "hub/log.py",  # registry proofs use the same tile paths and log documents as the engine
     # What those routes hand a caller's checked values to.
     "core/accounts.py",
     "core/agent_store.py",

@@ -81,12 +81,13 @@ from mendari.core.log.tiles import (
     walked,
 )
 from mendari.errors import MendariError
-from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused
+from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused, VerifierKey
 
 # What a turn may say is wrong, as an alert names it.
 ORDER = "log.order"
 UNTRUSTED = "log.untrusted"
 CLOCK = "log.clock"
+ROOT_NOTE = "log.root-introduction"
 
 MAX_EVENTS = 4_096  # in one turn: what its write holds SQLite's lock for
 # Leaves of the log walked in one turn, at most, before the integrator makes any (about 20 µs a
@@ -262,6 +263,7 @@ class Integrator:
         *,
         origin: str | _AsRead | None = AS_READ,
         exported: Callable[[], str | None] = lambda: None,
+        introduce_root: Callable[[VerifierKey, int], str] | None = None,
     ):
         self._db = store._db
         layout = REGISTRY if self._db.baseline.name == "mendari-registry" else ENGINE
@@ -278,6 +280,7 @@ class Integrator:
         self._named = origin
         self._seeds = [seed for seed in (key, next_key) if seed is not None]
         self._exported = exported
+        self._introduce_root = introduce_root
         self._published: str | None = None
         self._read_at: float | None = None
         self._known: Head | None = None  # the newest head this process saw committed
@@ -592,9 +595,15 @@ class Integrator:
             said = (head.size, head.time, head.root, note)
             writes.append(Insert(self._layout.heads, ("size", "time", "root", "note"), (said,)))
             if not state.rooted:
-                first = log_format.key_text(trusted.root.keys[0])
+                root_key = trusted.root.keys[0]
+                first = log_format.key_text(root_key)
+                roots = [(LOG_ROOT, first)]
+                if self._layout is REGISTRY and self._introduce_root is not None:
+                    # Bind the locally generated root at creation. Never ask an acceptance
+                    # signer to introduce a key read from a database it does not trust.
+                    roots.append((ROOT_NOTE, self._introduce_root(root_key, time)))
                 writes.append(
-                    Insert(self._layout.settings, (self._layout.key, "value"), ((LOG_ROOT, first),))
+                    Insert(self._layout.settings, (self._layout.key, "value"), tuple(roots))
                 )
         saved = state.saved
         # With a head, once the walk is a turn past the one stored: a process that starts walks no

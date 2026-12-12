@@ -1584,7 +1584,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
 # What the fourth way of running adds to the first three: sign-in with memberships, the agent
 # registry mounted under the engine, and an organization's agent store: every route there is.
 EVERYTHING = "memberships, registry and store"
-DOCUMENTED = {"off": 98, "hash": 98, "encrypt": 98, EVERYTHING: 186}
+DOCUMENTED = {"off": 98, "hash": 98, "encrypt": 98, EVERYTHING: 195}
 
 
 @pytest.mark.parametrize("mode", list(DOCUMENTED))

@@ -2361,20 +2361,32 @@ def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     the integrator until a turn introduced it: a turn that says `more` (this process has not
     walked the log to its tip) or that another integrator won is not done. Both keys are read from
     this environment's settings, as the server reads them; neither is printed."""
+    from mendari import settings
     from mendari.core.audit import AuditStore
     from mendari.core.log.integrator import Integrator
-    from mendari.settings import LOG_KEY, LOG_NEXT_KEY, log_settings
+    from mendari.hub.log import RegistryLog
+    from mendari.hub.registry import RegistryStore
 
-    log = log_settings()
+    if args.registry:
+        key, following = settings.REGISTRY_LOG_KEY, settings.REGISTRY_LOG_NEXT_KEY
+        log = settings.registry_log_settings()
+    else:
+        key, following = settings.LOG_KEY, settings.LOG_NEXT_KEY
+        log = settings.log_settings()
     if log.key is None or log.next_key is None:
         raise MendariError(
-            f"a rotation needs {LOG_KEY} (the key in force) and {LOG_NEXT_KEY} (the next one) set "
+            f"a rotation needs {key} (the key in force) and {following} (the next one) set "
             "here, as on every instance (docs/operations/incident-runbook.md, rotating a key)"
         )
     target = _given_target(args.db)
-    shown = _servers_database(target, used=False)  # never a database made by a typo
-    with AuditStore(target) as store:
-        integrator = Integrator(store, log.key, log.next_key, origin=log.origin)
+    tables = ("hub_events", "hub_meta", "hub_log_leaves") if args.registry else None
+    shown = _servers_database(target, used=False, tables=tables)
+    with RegistryStore(target) if args.registry else AuditStore(target) as store:
+        integrator = (
+            RegistryLog(store).integrator()
+            if isinstance(store, RegistryStore)
+            else Integrator(store, log.key, log.next_key, origin=log.origin)
+        )
         ends = clock.monotonic() + LOG_ROTATE_S
         while True:
             turn = integrator.turn(introduce=True)
@@ -2397,8 +2409,8 @@ def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     else:
         said = f"The next key of the log of {shown} is in force already: nothing was written."
     print(
-        f"{said}\n\nStep 3: on every instance, set {LOG_KEY} to the value of {LOG_NEXT_KEY}, "
-        f"remove {LOG_NEXT_KEY}, and restart. An instance that holds only the old key signs "
+        f"{said}\n\nStep 3: on every instance, set {key} to the value of {following}, "
+        f"remove {following}, and restart. An instance that holds only the old key signs "
         "nothing more (log.untrusted)."
     )
     return 0
@@ -5233,6 +5245,9 @@ def build_parser() -> argparse.ArgumentParser:
         "Refused where the log's key document has no room (256 introductions, 4 MiB).",
     )
     rotate_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    rotate_log.add_argument(
+        "--registry", action="store_true", help="rotate the registry log's key in this database"
+    )
     rotate_log.set_defaults(handler=cmd_log_rotate_key)
     reopen_log = log_cmd.add_parser(
         "reopen",

@@ -32,7 +32,7 @@ from typing import Any, Protocol
 
 from mendari.core import clock
 from mendari.core.audit import AuditStore
-from mendari.core.log.integrator import Integrator, Turn
+from mendari.core.log.integrator import ChainStore, Integrator, Turn
 from mendari.core.log.receipts import Signal
 from mendari.settings import LogSettings
 
@@ -57,6 +57,12 @@ class Turns(Protocol):
     def turn(self, *, heartbeat: bool = ..., introduce: bool = ...) -> Turn: ...
 
 
+class RunningStore(ChainStore, Protocol):
+    """The chain served by this runner and its unsigned backlog."""
+
+    def log_lag(self) -> dict[str, int]: ...
+
+
 class LogRunner:
     """The integrator's batches on a thread of its own (`start`, `stop`), or one at a time on the
     caller's (`step`). `stopping` says the server is stopping (its drain began): the thread ends
@@ -64,7 +70,7 @@ class LogRunner:
 
     def __init__(
         self,
-        store: AuditStore,
+        store: RunningStore,
         log: LogSettings,
         *,
         signal: Signal,
@@ -145,10 +151,11 @@ class LogRunner:
         if self._lag_read_at is not None and now - self._lag_read_at < LAG_READ_S:
             return
         self._lag_read_at = now
-        try:
-            self._store.log_alive()  # that this engine's integrator runs (`mendari log reopen`)
-        except Exception as error:  # written again in a minute: the runner goes on
-            logger.warning("the log's liveness was not written: %s", type(error).__name__)
+        if isinstance(self._store, AuditStore):
+            try:
+                self._store.log_alive()  # that this engine's integrator runs (`mendari log reopen`)
+            except Exception as error:  # written again in a minute: the runner goes on
+                logger.warning("the log's liveness was not written: %s", type(error).__name__)
         try:
             lag = self._store.log_lag()
         except Exception as error:  # read again in a minute: the runner goes on
@@ -212,13 +219,21 @@ class LogRunner:
             self._signal.wake()
 
 
-def run_scheduled(store: AuditStore, log: LogSettings) -> tuple[dict[str, Any], str | None]:
+def run_scheduled(
+    store: ChainStore,
+    log: LogSettings,
+    *,
+    integrator: Turns | None = None,
+    budget_s: float | None = None,
+) -> tuple[dict[str, Any], str | None]:
     """The hosted service's scheduled integration (`GET /api/internal/log`): turns until none says
     `more`, starting none past `LOG_RUN_S`; then, where no turn signed and none says `more`, a
     heartbeat, so that a head is never older than the schedule's interval. What it did: the leaves
     it made, whether a head was signed, whether more is left for the next run, and the alert a
     turn said (None: none); and why, in the specification's words."""
-    integrator = Integrator(store, log.key, log.next_key, origin=log.origin)
+    integrator = integrator or Integrator(store, log.key, log.next_key, origin=log.origin)
+    if budget_s is None:
+        budget_s = LOG_RUN_S
     started = clock.monotonic()
     leaves, signed, more = 0, False, False
     alert: str | None = None
@@ -229,7 +244,7 @@ def run_scheduled(store: AuditStore, log: LogSettings) -> tuple[dict[str, Any], 
         if turn.alert is not None:
             alert, why = turn.alert, turn.why
             break
-        if not more or clock.monotonic() - started >= LOG_RUN_S:
+        if not more or clock.monotonic() - started >= budget_s:
             break
     if not signed and not more and alert is None:
         beat = integrator.turn(heartbeat=True)

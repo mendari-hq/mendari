@@ -6,6 +6,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -13,13 +16,21 @@ from fastapi.testclient import TestClient
 
 from mendari import log_format as fmt
 from mendari import settings
+from mendari.cli import main
 from mendari.core.audit import AuditStore
+from mendari.core.log import integrator as integration
 from mendari.core.log.integrator import Integrator
 from mendari.errors import MendariError
 from mendari.hub import yank
+from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
+from mendari.server.app import create_app
 from tests.conftest import Registry
+from tests.conftest import hosted as as_hosted
+from tests.support.log_http import minis
+from tests.test_log_scheduled import CRON, SECRET
 from tests.test_registry_chain import NAME, NAMESPACE, TRIAGE
+from tests.test_registry_claims import Claimed
 
 ORIGIN = "registry.example/mendari/registry-log"
 SUBJECT = f"{TRIAGE.id}@{TRIAGE.version}"
@@ -33,6 +44,25 @@ def signing(monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, bytes]:
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(seed).decode())
     return seed, acceptance.public_key().public_bytes_raw()
+
+
+def _head(client: TestClient, root: fmt.TrustEntry) -> fmt.Head:
+    keys = fmt.checked_keys(client.get("/v1/log/keys").content, root)
+    answer = client.get("/v1/log/head")
+    assert answer.status_code == 200
+    return fmt.verify_head(answer.json()["note"], root, keys.introductions)
+
+
+def _leaves(response: Any) -> list[fmt.StreamLeaf]:
+    return [
+        fmt.StreamLeaf(
+            item["index"],
+            base64.b64decode(item["leaf"]),
+            item["payload"],
+            tuple(base64.b64decode(digest) for digest in item["proof"]),
+        )
+        for item in response.json()["leaves"]
+    ]
 
 
 def test_registry_signing_is_bound_to_its_own_origin_and_key(
@@ -131,3 +161,237 @@ def test_the_signed_publication_and_withdrawal_disclose_no_private_actor(
         assert set(public_yank) == {"agent", "version", "cause", "source_sha256"}
         assert public_yank["cause"] == "yank"
         assert registry.operator.verify()["ok"]
+
+
+def test_a_log_without_a_key_is_distinct_from_a_signer_not_caught_up(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with RegistryStore(db_target) as store, TestClient(create_registry_app(store=store)) as client:
+        for part in ("keys", "head", "root"):
+            assert client.get(f"/v1/log/{part}").status_code == 404
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(os.urandom(32)).decode())
+    with RegistryStore(db_target) as store, pytest.raises(MendariError, match=yank.KEY_ENV):
+        RegistryLog(store)
+
+
+def test_a_partial_registry_turn_never_signs_past_a_known_withdrawal(
+    db_target: str, signing: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even a one-event batch cannot expose a published prefix omitting the next withdrawal."""
+    from mendari.hub.registry import record_event
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(integration, "MAX_EVENTS", 1)
+    with RegistryStore(db_target) as store:
+        store.create_namespace("first", "community", "First")
+        with store._db.session(exclusive=True) as db:
+            record_event(
+                db,
+                "agent.yanked",
+                "first/a@1.0.0",
+                {
+                    "agent": "first/a",
+                    "version": "1.0.0",
+                    "cause": "delete",
+                    "source_sha256": "1" * 64,
+                },
+            )
+        log = RegistryLog(store)
+        writer = log.integrator()
+        with TestClient(create_registry_app(store=store)) as client:
+            for _ in range(2):
+                turn = writer.turn(heartbeat=True)
+                assert turn.more and turn.leaves == 1 and not turn.signed
+                assert client.get("/v1/log/head").status_code == 503
+                assert client.get("/v1/log/keys").status_code == 503
+            assert writer.turn().signed
+            root = fmt.root_entry(client.get("/v1/log/root").json()["note"], signing[1])
+            head = _head(client, root)
+            assert head.size == 3
+            recalled = client.get("/v1/log/recalls?size=3").json()["recalls"]
+            assert [item["version"] for item in recalled] == ["first/a@1.0.0"]
+
+
+def test_pending_claims_and_private_bundles_stay_private_until_approval(
+    signing: tuple[bytes, bytes], registry: Registry, db_target: str, tmp_path: Path
+) -> None:
+    claimed = Claimed(registry, db_target, tmp_path)
+    published = claimed.publish()
+    claimed.recall()
+    log = RegistryLog(registry.operator)
+    writer = log.integrator()
+    assert writer.turn().alert is None
+    client = registry.client
+    root = fmt.root_entry(client.get("/v1/log/root").json()["note"], signing[1])
+    before = _head(client, root)
+    assert before.recalls == fmt.recalls_hash([])
+    owner = {"authorization": f"Bearer {claimed.token}"}
+    other = {"authorization": f"Bearer {registry.token}"}
+    stream = client.get("/v1/log/stream", headers=owner)
+    own = _leaves(stream)
+    assert fmt.verify_stream(stream.json()["head"], root, claimed.name, own) == len(own)
+    decoded = [fmt.decoded(item.entry, "registry") for item in own]
+    assert any(
+        isinstance(leaf, fmt.EventLeaf) and leaf.kind == "agent.submitted" for leaf in decoded
+    )
+    for item in own:
+        path = f"/v1/log/entries/{item.index}"
+        assert client.get(path).status_code == client.get(path, headers=other).status_code == 404
+        assert client.get(path, headers=owner).json()["payload"] == item.payload
+    bundle = f"/v1/log/tile/entries/000.p/{before.size}"
+    assert client.get(bundle).status_code == client.get(bundle, headers=owner).status_code == 404
+    subject = f"{published['id']}@{published['version']}"
+    assert (
+        client.get("/v1/log/receipts", params={"version": subject, "size": before.size}).status_code
+        == 404
+    )
+    registry.operator.decide_claim(claimed.name, approve=True, by="private-reviewer")
+    assert writer.turn().alert is None
+    after = _head(client, root)
+    listed = client.get("/v1/log/recalls", params={"size": after.size}).json()["recalls"]
+    assert [item["version"] for item in listed] == [subject]
+    report = client.get(f"/v1/log/entries/{listed[0]['index']}")
+    assert report.status_code == 200
+    assert "private-reviewer" not in report.text and "token:" not in report.text
+    assert client.get("/v1/log/stream").status_code == 403
+    assert client.get("/v1/log/recalls", params={"size": before.size}).json()["recalls"] == []
+
+
+def test_the_hosted_job_signs_a_registry_heartbeat_and_stays_authenticated(
+    signing: tuple[bytes, bytes], db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    as_hosted(monkeypatch)
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    try:
+        with TestClient(app) as client:
+            registry = app.state.registry_store
+            registry.create_namespace("listed", "community", "Listed")
+            assert client.get("/api/internal/log").status_code == 401
+            assert client.get("/registry/v1/log/head").status_code == 503
+            result = client.get("/api/internal/log", headers=SECRET)
+            assert result.status_code == 200 and result.json()["registry"]["signed"]
+            root = fmt.root_entry(client.get("/registry/v1/log/root").json()["note"], signing[1])
+            first = fmt.verify_head(client.get("/registry/v1/log/head").json()["note"], root)
+            assert first.size == 2
+            assert client.get("/api/internal/log", headers=SECRET).json()["registry"]["signed"]
+            after = fmt.verify_head(client.get("/registry/v1/log/head").json()["note"], root)
+            assert after.root == first.root and after.time > first.time
+            assert app.state.registry_log.log_lag()["behind"] == 0
+    finally:
+        app.state.registry_store.close()
+
+
+def test_a_restart_and_key_rotation_keep_the_accepted_root_and_all_withdrawals(
+    db_target: str, signing: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.hub.registry import record_event
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(integration, "CHECKED_A_TURN", 2)
+    next_seed = base64.b64encode(os.urandom(32)).decode()
+    with RegistryStore(db_target) as store:
+        with store._db.session(exclusive=True) as db:
+            record_event(
+                db,
+                "agent.yanked",
+                "listed/a@1.0.0",
+                {
+                    "agent": "listed/a",
+                    "version": "1.0.0",
+                    "cause": "delete",
+                    "source_sha256": "1" * 64,
+                },
+            )
+        before = RegistryLog(store)
+        assert before.integrator().turn().signed
+        with before.snapshot() as view:
+            root = fmt.root_entry(before.root(view), signing[1])
+            previous = view.head
+            assert len(fmt.read_recalls(view.recalls()).recalls) == 1
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", next_seed)
+        rotation = RegistryLog(store)
+        assert rotation.integrator().turn(introduce=True).introduced
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", next_seed)
+        monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
+        restarted = RegistryLog(store)
+        writer = restarted.integrator()
+        for _ in range(4):
+            turn = writer.turn(heartbeat=True)
+            if not turn.more:
+                break
+        assert turn.alert is None and not turn.more
+        with restarted.snapshot() as view:
+            assert fmt.root_entry(restarted.root(view), signing[1]) == root
+            assert view.head.recalls == previous.recalls
+            assert view.head.size == previous.size + 1
+            assert len(view.trusted.introductions) == 1
+            fmt.verify_head(view.note, root, view.trusted.introductions)
+        with store._db.session(exclusive=False) as db:
+            assert db.one("SELECT 1 AS present FROM hub_log_walked")
+
+
+def test_a_validly_signed_head_that_hides_a_withdrawal_fails_the_whole_history_check(
+    db_target: str, signing: tuple[bytes, bytes]
+) -> None:
+    """The signer can lie about the set. The operator's walk of the leaves must catch it."""
+    from mendari.hub.registry import record_event
+
+    with RegistryStore(db_target) as store:
+        with store._db.session(exclusive=True) as db:
+            record_event(
+                db,
+                "agent.yanked",
+                "listed/v@2.0.0",
+                {
+                    "agent": "listed/v",
+                    "version": "2.0.0",
+                    "cause": "delete",
+                    "source_sha256": "2" * 64,
+                },
+            )
+        log = RegistryLog(store)
+        writer = log.integrator()
+        assert writer.turn().signed
+        with log.snapshot() as view:
+            old = view.head
+            lied = replace(old, recalls=fmt.recalls_hash([]))
+            assert lied != old
+            note = view.trusted.signed(lied, [signing[0]])
+            assert view.trusted.head(note) == lied
+        store.create_namespace("elsewhere", "community", "Elsewhere")
+        assert writer.turn().signed and store.verify()["ok"]
+        with store._db.session(exclusive=False) as db:
+            db.all("UPDATE hub_log_heads SET note = ? WHERE size = ?", (note, old.size))
+        result = store.verify()
+        assert not result["ok"] and "recalls" in result["problem"]
+
+
+def test_registry_rotation_selects_only_the_registry_in_a_shared_database(
+    db_target: str,
+    signing: tuple[bytes, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    next_key = base64.b64encode(os.urandom(32)).decode()
+    with RegistryStore(db_target) as store, AuditStore(db_target) as audit:
+        assert RegistryLog(store).integrator().turn().signed
+        assert Integrator(audit, os.urandom(32)).turn().signed
+        with store._db.snapshot() as db:
+            before = db.all("SELECT note FROM log_heads")
+        command = ["log", "rotate-key", "--registry", "--db", db_target]
+        assert main(command) == 1
+        assert "MENDARI_REGISTRY_LOG_NEXT_KEY" in capsys.readouterr().err
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", next_key)
+        assert main(command) == 0
+        shown = capsys.readouterr().out
+        assert "MENDARI_REGISTRY_LOG_KEY" in shown and next_key not in shown
+        assert base64.b64encode(signing[0]).decode() not in shown
+        assert main(command) == 0
+        assert "in force already" in capsys.readouterr().out
+        with store._db.snapshot() as db:
+            assert db.all("SELECT note FROM log_heads") == before
+            assert len(db.all("SELECT note FROM hub_log_heads")) == 2
+        assert store.verify()["ok"]

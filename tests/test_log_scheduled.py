@@ -181,14 +181,15 @@ def test_an_alert_that_cannot_be_sent_never_hides_the_run_s_failure(
     assert ("alert.unsent", {"outcome": "error", "reason": "ConnectionError"}) in said
 
 
-def test_vercel_calls_the_scheduled_integration_daily() -> None:
-    """At an hour of its own, as every other schedule there: the plan the hosted service runs
-    takes a job once a day."""
-    crons = json.loads((ROOT / "vercel.json").read_text())["crons"]
-    assert {"path": "/api/internal/log", "schedule": "30 10 * * *"} in crons
-    for cron in crons:
-        minute, hour, *every = cron["schedule"].split()
-        assert every == ["*", "*", "*"] and minute.isdigit() and hour.isdigit(), cron
+def test_vercel_schedules_a_heartbeat_even_with_the_largest_jitter() -> None:
+    """A 30 minute cadence and up to 15 minutes of jitter fit an hour between runs."""
+    config = json.loads((ROOT / "vercel.json").read_text())
+    assert "crons" not in config
+    assert config["schedules"]["integrate-logs"] == {
+        "path": "/api/internal/log",
+        "schedule": "*/30 * * * *",
+        "requestMethod": "GET",
+    }
 
 
 # -- the lag --------------------------------------------------------------------------------------

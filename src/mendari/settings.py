@@ -747,9 +747,8 @@ REGISTRY_LOG_NEXT_KEY = "MENDARI_REGISTRY_LOG_NEXT_KEY"
 REGISTRY_LOG_ORIGIN = "MENDARI_REGISTRY_LOG_ORIGIN"
 DEFAULT_LOG_BATCH_MS = 200
 DEFAULT_LOG_LAG_ALERT_S = 300
-# On the hosted service the log is integrated by a daily job (`vercel.json`): a lag of a day is its
-# schedule, so the bound is a day and an hour there unless set. A bound is at most two days.
-HOSTED_LOG_LAG_ALERT_S = 90_000
+# A half-hour hosted integration with up to 15 minutes of jitter leaves a margin of 15 minutes.
+HOSTED_LOG_LAG_ALERT_S = 3_600
 MOST_LOG_LAG_ALERT_S = 172_800
 # The host of a deployment no one reaches by an address of its own, in its log's origin.
 LOCAL_HOST = "localhost"
@@ -779,7 +778,7 @@ def log_settings() -> LogSettings:
       one only beside the first, and another than it;
     - the batch: whole milliseconds, 50 to 1,000 (default 200);
     - the lag's bound: whole seconds, 60 to 172,800 (default 300; on the hosted service, whose
-      daily job integrates the log, 90,000, a day and an hour);
+      half-hour schedule integrates the log, 3,600);
     - the log's name (`MENDARI_LOG_ORIGIN`), where it is set: a log's name (`log_origin`); set
       wherever the key is, since a key signs only the log it names (ADR-0039, point 12): a key
       without it, which would sign nothing while the deployment showed a key, stops the server."""

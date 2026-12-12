@@ -551,8 +551,13 @@ def create_app(
         if runs_log:
             log_runner.start()
         try:
+            # A mounted FastAPI app has no lifespan of its own.
+            if registry_app is not None:
+                registry_app.state.registry_log.start()
             yield
         finally:
+            if registry_app is not None:
+                registry_app.state.registry_log.stop()
             log_runner.stop()
 
     app = FastAPI(
@@ -969,6 +974,7 @@ def create_app(
         registry_store = RegistryStore(db_path, migrate_url=migrate_url, migrate=migrating)
         watch_store(registry_store)
         registry_app = create_registry_app(store=registry_store)
+        app.state.registry_log = registry_app.state.registry_log
         # The engine's body limit, innermost in the registry too (as above, and for the same
         # reason): the registry's own routes read through it directly. A declared length over
         # the limit never gets this far.

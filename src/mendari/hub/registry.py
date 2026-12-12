@@ -2146,16 +2146,26 @@ class RegistryStore(
         covers, with the first such file: a version a registry up to 0.3.1 accepted, which every
         client from 0.3.3 refuses. That reads the files of every archive, which `checkpoint` and
         `countersign` do not ask for; it says nothing of the chain."""
-        # A named long read (ADR-0029): the whole chain, every row and every archive.
-        with self._db.session(exclusive=False, long=True) as db:
+        from mendari.hub.log import check_history
+        from mendari.log_format import LogRefused
+
+        # Read the chain, the rows, the archives and the signed tree from the same snapshot.
+        log_problem = None
+        with self._db.snapshot(long=True) as db:
             events = db.all("SELECT * FROM hub_events ORDER BY seq")
             rows = {kind: db.all(f"SELECT * FROM {table}") for kind, (table, _) in ROWS.items()}
             held = {
                 str(r["archive_sha256"]): bytes(r["data"])
                 for r in db.all("SELECT archive_sha256, data FROM hub_archives")
             }
+            try:
+                check_history(db)
+            except LogRefused as refused:
+                log_problem = f"the registry log does not verify ({refused.code})"
         archives = {sha: hashlib.sha256(data).hexdigest() for sha, data in held.items()}
         checked = self._verified(events, rows, archives, head)
+        if checked["ok"] and log_problem:
+            checked = _broken(None, log_problem, events, checked["head"])
         if not nul_bytes:
             return checked
         return {**checked, "nul_bytes": _nul_byte_versions(rows["versions"], held)}
@@ -2876,11 +2886,19 @@ def _busy(error: StoreBusy) -> JSONResponse:
 
 
 def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
+    from mendari.hub.log import RegistryLog, add_log_routes
+
+    registry_log = RegistryLog(store)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        yield
-        if owned:
-            store.close()  # the Postgres pool, closed with the app rather than by the collector
+        registry_log.start()
+        try:
+            yield
+        finally:
+            registry_log.stop()
+            if owned:
+                store.close()
 
     pages: dict[str, Any] = (
         {} if owned else {"docs_url": None, "redoc_url": None, "openapi_url": None}
@@ -2894,6 +2912,7 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
         **pages,
         **FASTAPI_ARGUMENTS,
     )
+    app.state.registry_log = registry_log
     limiter = Limiter(store, registry_limit_settings())
     evaluation_page.hub_url()  # a Hub address that is not one stops the registry here, not later
     described = app.openapi
@@ -2970,6 +2989,12 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
                     # store it meets after is never answered as one that kept nothing.
                     with keeping():
                         response = await call_next(request)
+                    if (
+                        registry_log.config.key is not None
+                        and request.method in ("POST", "PUT", "PATCH", "DELETE")
+                        and 200 <= response.status_code < 300
+                    ):
+                        await run_in_threadpool(registry_log.after_write)
                 else:
                     response = _rate_limited(refused)
             except WritesRefused as error:  # a limit's bucket is a write
@@ -3032,6 +3057,8 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
         if not token:
             return PUBLIC
         return Viewer(namespace=publisher_namespace(token))
+
+    add_log_routes(app, registry_log, viewer_of)
 
     @app.get("/v1/chain/head")
     def chain_head() -> dict[str, Any]:

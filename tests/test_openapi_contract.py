@@ -4,7 +4,7 @@ something, by a caller who may use it (ADR-0031, section 3).
 
 Four deployments, each read from its own `app.openapi()`: open (98 operations), sign-in with
 roles from claims (98), memberships under PHI mode `encrypt` (113), and memberships with the
-registry, the agent store and the registry's reviewers (186). No request leaves the process.
+registry, the agent store and the registry's reviewers (195). No request leaves the process.
 
 **A seeded world** (`tests/support/contract_world.py`). An operation asked with made-up
 identifiers is refused at the door, and nothing of what it does is then held to anything. Each
@@ -106,7 +106,7 @@ OPEN_PLACES = 6
 # its operations; in the fullest, each operation the first does not have. The two between hold
 # the same routes under other callers.
 MARKED = ("open", "registry")
-OPERATIONS = {"open": 98, "claims": 98, "memberships": 113, "registry": 186}
+OPERATIONS = {"open": 98, "claims": 98, "memberships": 113, "registry": 195}
 # An agent's files are its source, not a caller's value in the rule's sense: the answer that
 # says why an edited version does not load names what is wrong in them, as a compiler does
 # (`tests/test_manifest_problems.py` holds those wordings, and the store looks for PHI in a
