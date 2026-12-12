@@ -1713,6 +1713,12 @@ Answers read from a `mock_file` cannot vary. They are asked once; the evidence s
 `repeat: asked once, canned answers cannot vary, so no agreement is claimed`; no cap is added
 and no agreement is reported.
 
+If the slot loses its live connection between runs and falls back to its
+`mock_file`, the fallback supplies the displayed answer and ends the repeat.
+The engine MUST retain any earlier disagreement or failure. Each missing
+confirmation counts against the requested run count. Actions proposed before
+the fallback remain subject to the same unanimity rule as the final proposal.
+
 **Proposed actions.** The runs of an `agent` variant MAY each propose actions (§13.6). The slot
 proposes each distinct one (a name with its arguments), in the order first proposed:
 
