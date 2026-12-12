@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
+from mendari.errors import NoOrganization
 
 FORMAT = "mendari.corrections/1"
 
@@ -38,6 +39,30 @@ def _reviewer(value: Any) -> str | None:
     return "reviewer:" + hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def correction(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One reviewed decision as a case, shared by the builder and the store's source check.
+    An abstention had no recommendation to override, so its null override projects to false."""
+    record = item["record"]
+    primary = record.get("primary")
+    if record.get("input") is None or not isinstance(primary, str):
+        return None
+    agent = record.get("agent") or {}
+    return {
+        "id": str(item["id"]),
+        "input": record["input"],
+        "labels": {primary: item["final_label"]},
+        "provenance": {
+            primary: {
+                "decision": str(item["id"]),
+                "reviewer": _reviewer(item.get("reviewer")),
+                "at": item.get("resolved_at"),
+                "overrode": bool(item.get("human_override")),
+                "digest": agent.get("digest"),
+            }
+        },
+    }
+
+
 def corrections_dataset(
     store: AuditStore,
     *,
@@ -49,6 +74,10 @@ def corrections_dataset(
     """(records, skipped) of `org`'s decisions of these agents that a reviewer resolved, newest
     first, `limit` in all. Each read of a kept input is chained for `reader` (as every read of
     one is). Never another organization's: the read acts for `org`."""
+    # A library caller may narrow an unscoped read. Never replace a signed-in scope
+    # (including a principal with no organization) with the explicit argument.
+    if not org or tenancy.current() not in (None, org):
+        raise NoOrganization()
     records: list[dict[str, Any]] = []
     skipped = 0
     with tenancy.acting_for(org):
@@ -56,28 +85,11 @@ def corrections_dataset(
             for item in store.labelled(agent_id=agent_id, limit=limit, reader=reader):
                 if item.get("final_label") is None:
                     continue  # an outcome alone is not a reviewer's correction
-                record = item["record"]
-                primary = record.get("primary")
-                if record.get("input") is None or not isinstance(primary, str):
+                projected = correction(item)
+                if projected is None:
                     skipped += 1
                     continue
-                agent = record.get("agent") or {}
-                records.append(
-                    {
-                        "id": str(item["id"]),
-                        "input": record["input"],
-                        "labels": {primary: item["final_label"]},
-                        "provenance": {
-                            primary: {
-                                "decision": str(item["id"]),
-                                "reviewer": _reviewer(item.get("reviewer")),
-                                "at": item.get("resolved_at"),
-                                "overrode": bool(item.get("human_override")),
-                                "digest": agent.get("digest"),
-                            }
-                        },
-                    }
-                )
+                records.append(projected)
                 if len(records) >= limit:
                     return records, skipped
     return records, skipped

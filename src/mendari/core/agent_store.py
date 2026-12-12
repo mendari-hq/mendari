@@ -47,13 +47,14 @@ import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
-from mendari.core import accounts, clock
+from mendari.core import _improvement, accounts, clock, tenancy
 from mendari.core.agent import (
     MANIFEST,
     Agent,
@@ -70,6 +71,7 @@ from mendari.core.db import (
     Session,
     Update,
     Write,
+    _dataset_bytes,
     read_back,
     repeatable,
 )
@@ -112,6 +114,42 @@ class StoreError(MendariError):
     def __init__(self, message: str, status: int = 422):
         self.status = status
         super().__init__(message)
+
+
+@dataclass(frozen=True)
+class CheckedDataset:
+    """One ready dataset in a single snapshot. Keep bodies out of repr and out of responses.
+    Only an improvement depends on a live source and carries a head for a committing writer."""
+
+    raw: bytes = field(repr=False)
+    name: str
+    kind: str
+    records: list[dict[str, Any]] = field(repr=False)
+    head: str | None
+
+
+_DATASET_UNAVAILABLE = "the dataset or its source evidence is unavailable"
+_DATASET_METADATA = (
+    "id, name, state, created_at, kind, agent_id, digest, sha256, cases, sealed, report, created_by"
+)
+
+
+def _dataset_org(org: str) -> str:
+    org = _org(org)
+    if tenancy.current() not in (None, org):
+        raise StoreError("no such dataset in this organization's store", 404)
+    return org
+
+
+@contextmanager
+def _dataset_evidence() -> Iterator[None]:
+    """No source details in a refusal. Preserve transient database errors and known statuses."""
+    try:
+        yield
+    except (Unavailable, StoreError):
+        raise
+    except (MendariError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        raise StoreError(_DATASET_UNAVAILABLE, 409) from None
 
 
 @dataclass(frozen=True)
@@ -1234,7 +1272,7 @@ class AgentStore:
         from mendari.evals import dataset_checks
         from mendari.evals.harness import load_dataset
 
-        org, by = _org(org), _actor(by)
+        org, by = _dataset_org(org), _actor(by)
         if not NAME_RE.fullmatch(name):
             raise StoreError("a dataset's name is lower-case letters, digits and hyphens")
         if kind not in ("upload", "improvement"):
@@ -1255,16 +1293,28 @@ class AgentStore:
             )
         if self.store.phi.mode == "off":
             self.store.refuse_plaintext()
-        row = self.version(org, digest)
-        if row["state"] == WITHDRAWN:
-            raise StoreError(f"version {digest} is {row['state']}", 409)
-        agent = self.load(org, digest)
+        if kind == "improvement" and len(raw) > _dataset_bytes():
+            raise StoreError("the improvement dataset is too large", 413)
+        with _dataset_evidence():
+            if kind == "improvement":
+                # Check explicit ids and ambiguous members before the general loader can
+                # normalize them or assign defaults. Stop at the route's case limit.
+                _improvement.check_document(raw, kind)
+            row = self.version(org, digest)
+            if row["state"] == WITHDRAWN:
+                raise StoreError(f"version {digest} is {row['state']}", 409)
+            agent = self.load(org, digest)
         try:
             data = load_dataset(f"{name}.jsonl", name=name, raw=raw, label=f"{name}.jsonl")
         except Unavailable:
             raise
         except MendariError as error:
+            if kind == "improvement":
+                raise StoreError(_DATASET_UNAVAILABLE, 409) from None
             raise StoreError(str(error)) from None
+        if kind == "upload":
+            with _dataset_evidence():
+                _improvement.check_document(raw, kind)
         report = dataset_checks.check(agent, data, training={})
         if not report.passed:
             raise StoreError("the dataset does not fit the agent: schema or label problems", 422)
@@ -1282,6 +1332,20 @@ class AgentStore:
         # own uploads and datasets in flight at once (docs/operations/agent-store.md).
         with self.store._db.session(exclusive=False) as db:
             self._refuse_over_bytes(db, org, size, self._org_shas(db, org))
+        head = None
+        if kind == "improvement":
+            if size > _dataset_bytes():
+                raise StoreError("the improvement dataset is too large", 413)
+            with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+                head = _improvement.sources(
+                    db,
+                    self.store.phi,
+                    org,
+                    digest,
+                    agent.id,
+                    data.records,
+                    sealed=self.store.phi.mode == "encrypt",
+                )
         quota = _quota_read(org, "store_datasets")
         reads = [*self.store._note_reads(), *([] if quota is None else [quota])]
         # What the store may keep (a protected database under `off`, a retired key under
@@ -1291,6 +1355,7 @@ class AgentStore:
             self.store._sealing_refused(db.found[:2])
             if quota is not None:
                 _refused_quota(db.found[2], "store_datasets")
+            self.check_dataset_head(db, head)
             payload = {"dataset": dataset_id, "sha256": data.sha256, "kind": kind,
                        "cases": len(data.records), "by": by}  # fmt: skip
             chained = self.store._bound(payload, org)
@@ -1332,10 +1397,11 @@ class AgentStore:
         return read_back(lambda: self.dataset(org, dataset_id))
 
     def _dataset_row(self, org: str, dataset_id: str) -> Any:
-        org = _org(org)
+        org = _dataset_org(org)
         with self.store._db.session(exclusive=False) as db:
             found = db.one(
-                "SELECT * FROM store_datasets WHERE id = ? AND org = ?", (dataset_id, org)
+                f"SELECT {_DATASET_METADATA} FROM store_datasets WHERE id = ? AND org = ?",
+                (dataset_id, org),
             )
         if found is None:
             raise StoreError("no such dataset in this organization's store", 404)
@@ -1348,25 +1414,76 @@ class AgentStore:
         return _dataset_shown(self._dataset_row(org, dataset_id))
 
     def datasets(self, org: str) -> list[dict[str, Any]]:
-        org = _org(org)
+        org = _dataset_org(org)
         with self.store._db.session(exclusive=False) as db:
             rows = db.all(
-                "SELECT * FROM store_datasets WHERE org = ? ORDER BY created_at DESC, id", (org,)
+                f"SELECT {_DATASET_METADATA} FROM store_datasets WHERE org = ? "
+                "ORDER BY created_at DESC, id",
+                (org,),
             )
         return [_dataset_shown(row) for row in rows]
 
+    def improvement_agent_ids(self, org: str, digest: str) -> list[str]:
+        """The agent and any copied-from agent whose reviewed decisions may supply cases."""
+        org = _dataset_org(org)
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            return _improvement.agent_ids(db, org, digest)
+
+    @staticmethod
+    def check_dataset_head(db: Session, head: str | None) -> None:
+        """Before appending in a converted exclusive session, fence a stale improvement read.
+        Every source erase, purge and rotation appends under this same lock. A different head,
+        even an unrelated append, requires fresh validation outside it. No extra SQL here."""
+        if head is not None and (
+            not db.exclusive or db.head_rows.get("audit_events", {}).get("hash") != head
+        ):
+            raise StoreError(_DATASET_UNAVAILABLE, 409)
+
+    def checked_dataset(self, org: str, dataset_id: str) -> CheckedDataset:
+        """Check a whole dataset and its sources at one cut. Never serve a partial version."""
+        org = _dataset_org(org)
+        with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
+            row = _improvement.stored(db, org, dataset_id)
+            if row is None:
+                raise StoreError("no such dataset in this organization's store", 404)
+            if (
+                row["state"] != "ready"
+                or row["sealed"] not in (0, 1)
+                or not isinstance(row["data"], str)
+                or not NAME_RE.fullmatch(row["name"])
+            ):
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            kind = row["kind"]
+            if kind == "improvement" and self.store.phi.mode == "hash":
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            text = row["data"]
+            if row["sealed"]:
+                text = self.store.phi.open("dataset", text, dataset_id)[0]
+            if not isinstance(text, str):
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            raw = text.encode("utf-8")
+            created = _improvement.committed(db, row, raw)
+            records = list(_improvement.cases(raw, kind))
+            if len(records) != row["cases"]:
+                raise StoreError(_DATASET_UNAVAILABLE, 409)
+            head = None
+            if kind == "improvement":
+                head = _improvement.sources(
+                    db,
+                    self.store.phi,
+                    org,
+                    row["digest"],
+                    row["agent_id"],
+                    records,
+                    sealed=bool(row["sealed"]),
+                    before=created,
+                )
+            return CheckedDataset(raw, row["name"], kind, records, head)
+
     def dataset_bytes(self, org: str, dataset_id: str) -> tuple[bytes, str]:
-        """A ready dataset's JSON Lines and its name, opened under the PHI policy: for a job
-        (`evals/store_jobs.py`), never a route."""
-        row = self._dataset_row(org, dataset_id)
-        if row["state"] != "ready":
-            raise StoreError(f"dataset {dataset_id} is {row['state']}", 409)
-        text = (
-            self.store.phi.open("dataset", str(row["data"]), dataset_id)[0]
-            if int(row["sealed"])
-            else str(row["data"])
-        )
-        return str(text).encode("utf-8"), str(row["name"])
+        """A ready dataset's original JSON Lines and name, for a job, never a route."""
+        checked = self.checked_dataset(org, dataset_id)
+        return checked.raw, checked.name
 
     # -- promotion (LP-20h) ---------------------------------------------------------------------
 
@@ -1591,8 +1708,7 @@ class AgentStore:
 
     def dataset_records(self, org: str, dataset_id: str) -> list[dict[str, Any]]:
         """A ready dataset's records, opened: for a job or a proposed test, never a route."""
-        raw, _ = self.dataset_bytes(org, dataset_id)
-        return [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        return self.checked_dataset(org, dataset_id).records
 
     def proposals(self, org: str, digest: str) -> dict[tuple[str, str], str]:
         """What `org`'s authors decided of the proposed tests for version `digest`: (dataset,
