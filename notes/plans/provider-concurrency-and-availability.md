@@ -6,14 +6,6 @@ The implementation, independent reviews and live trial are outstanding. This lea
 Mendari in research preview. See [the program](../engineering.md), [the remaining work](engineering-completion.md)
 and [the engineering standard](../../docs/engineering-standard.md).
 
-**Integration step.** Add the following entry between ADR-0031 and ADR-0033 in the
-`Decisions` list of `mkdocs.yml` when integrating these two documents.
-The navigation inventory in `tests/test_packaging.py` and the strict docs build require it.
-
-```yaml
-      - "ADR-0032: Provider concurrency and availability": decisions/ADR-0032-provider-concurrency-and-availability.md
-```
-
 ## 1. What was measured
 
 **Waiting dominates the synthetic case.** These are milliseconds, median / nearest-rank
