@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from mendari.core import ids, tenancy
+from mendari.core import ids, tenancy, upload_lease
 from mendari.core.audit import AuditStore, _parsed, _sha, store_version_sha256
 from mendari.core.db import GUARD, Session, Write
 from mendari.core.idempotency import Claim, KeyRow, Replay, commit_reserved
@@ -295,15 +295,17 @@ def commit_dataset(
     answer: dict[str, Any],
     *,
     skipped: int | None,
+    lease: upload_lease.Lease | None,
+    check: Callable[[Sequence[Write]], None],
 ) -> None:
     """The sealed data, usage, creation event and caller receipt have one outcome."""
     if claim is None:
-        db.commit_with(changes, "")
+        upload_lease.commit(db, claim, changes, (), lease, check)
         return
     before, expected = event["prev_hash"], event["hash"]
     proof = _binding(claim, expected, before, {"metadata": answer, "skipped": skipped})
     refs = (answer["id"], before, expected, str(skipped) if skipped is not None else "-", proof)
-    commit_reserved(claim, db, changes, result_ids=refs)
+    upload_lease.commit(db, claim, changes, refs, lease, check)
 
 
 def dataset_receipt(
@@ -356,16 +358,21 @@ def dataset_receipt(
 
 
 def commit_version(
-    db: Session, claim: Claim | None, event: Mapping[str, Any], changes: Sequence[Write]
+    db: Session,
+    claim: Claim | None,
+    event: Mapping[str, Any],
+    changes: Sequence[Write],
+    *,
+    lease: upload_lease.Lease | None = None,
 ) -> None:
     """The id is reserved before work. The event's exact link is known only here."""
     if claim is None:
-        db.commit_with(changes, "")
+        upload_lease.commit(db, claim, changes, (), lease)
         return
     ident = claim.ids[0]
     before, expected = event["prev_hash"], event["hash"]
     proof = _binding(claim, expected, before, {"version": ident})
-    commit_reserved(claim, db, changes, result_ids=(ident, before, expected, proof))
+    upload_lease.commit(db, claim, changes, (ident, before, expected, proof), lease)
 
 
 def created_version(store: AuditStore, key: KeyRow, source: str) -> dict[str, Any] | None:

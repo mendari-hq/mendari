@@ -137,8 +137,17 @@ are served as before; promotion is the rule for store versions only (owner decis
 
 For [uploads in parts](../guides/api.md#retrying-an-upload-in-parts), the
 console uses one key for creation and a separate key for each part. The
-server preserves the original receipt for each step, including after cleanup.
-Ordinary clients without keys can still replace a part by sending it again.
+server preserves the original receipt for each step and a separate one for
+completion, including after cleanup. Ordinary clients without keys can still
+replace a part by sending it again before another request begins completion.
+
+Before switching writers, stop all earlier instances and direct clients.
+Finish or discard pending uploads first. Earlier releases may have kept
+temporary bytes after creating a dataset. The new writer refuses to consume
+those older upload ids. Start a new upload after reconciling prior results.
+Temporary bytes expire after one day on the database clock. A failed cleanup
+after a confirmed result leaves the upload spent. A later upload sweeps
+those parts, and they no longer count against the pending limit.
 
 An author can [retry a direct upload, copy, edit or registry pull](../guides/api.md#recovering-a-lost-draft-reply)
 with its original key. A committed retry recovers the creation record and leaves

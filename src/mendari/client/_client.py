@@ -52,6 +52,8 @@ from mendari.retrying import (
 )
 
 _STORE_CALLS = {
+    "complete_upload": ("POST", "/api/store/uploads/{upload_id}/complete"),
+    "add_dataset": ("POST", "/api/store/datasets"),
     "build_improvement": ("POST", "/api/store/agents/{namespace}/{name}/improvement"),
     "create_job": ("POST", "/api/store/jobs"),
     "decide_proposed_test": (
@@ -857,6 +859,25 @@ class Client(RegistryClient):
         if not isinstance(data, bytes) or type(n) is not int or n < 0:
             raise ValueError("supply a non-negative part number and the exact bytes")
         return self._store_write("upload_part", key, data, upload_id=upload_id, n=str(n))
+
+    def complete_upload(self, upload_id: str, *, key: str | None = None) -> Answer:
+        """Check and admit the signed archive already uploaded in parts."""
+        return self._store_write("complete_upload", key, upload_id=upload_id)
+
+    def add_dataset(
+        self,
+        name: str,
+        version: str,
+        *,
+        content: str | None = None,
+        upload: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Keep one versioned JSON Lines dataset, given inline or as an upload id."""
+        if (content is None) == (upload is None):
+            raise ValueError("supply exactly one of content or upload")
+        data = {"content": content} if content is not None else {"upload": upload}
+        return self._store_write("add_dataset", key, {"name": name, "version": version, **data})
 
     def upload_archive(self, archive: bytes, *, key: str | None = None) -> Answer:
         """Submit one signed archive. Each attempt sends the identical bytes."""

@@ -801,6 +801,22 @@ earlier part leaves later replacements alone. A receipt can outlive the
 temporary upload. Replaying it never recreates an upload or restores bytes.
 Check the original completion result before starting a new upload.
 
+Use a fresh key for the final step. For a signed archive, call
+`client.complete_upload(upload_id, key=finish_key)`, or send
+`POST /api/store/uploads/{upload_id}/complete`. For a dataset, call
+`client.add_dataset(name, version, upload=upload_id, key=finish_key)`.
+For a small dataset you can use `content=json_lines` instead. Both
+forms use `POST /api/store/datasets`.
+
+Only one request can consume an upload. While another request is joining
+it, wait for `Retry-After` and resend the original request. A lost success
+can be recovered with the original key after the bytes have been removed.
+A permanent rejection uses up the upload too. A retry gives the recorded
+refusal status without repeating the detector report. A quota or temporary
+database refusal leaves the parts eligible for a later attempt until expiry.
+The dataset must fit the configured write limit after sealing, including
+the receipt and metadata. The total upload limit can be larger.
+
 ### Retrying an improvement dataset
 
 Use `client.build_improvement(agent_id, version, limit=1000, key=build_key)`

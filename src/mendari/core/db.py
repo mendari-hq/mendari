@@ -2514,6 +2514,10 @@ class Session(ABC):
         held[1].extend(rows)
         held[2].extend(laid)
 
+    def planned_bytes(self, writes: Sequence[Write]) -> int:
+        """The parameter bytes of this exact write, including every staged event."""
+        return self._planned(writes, "")[0].bytes
+
     def _planned(self, writes: Sequence[Write] | Writes, returning: str) -> tuple[Writes, str]:
         """The list a `commit_with` writes: `writes`, and, last, one insert of what the session
         laid out (`stage`), whose `seq`s it returns to fill the events laid out. In a guarded

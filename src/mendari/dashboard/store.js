@@ -19,7 +19,7 @@
 
 import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -178,26 +178,18 @@ async function upload(file) {
         await storeWrite("PUT", `/api/store/uploads/${uploadId}/parts/${n}`, file.slice(start, start + PART_BYTES));
         progress.value = Math.min(1, (start + PART_BYTES) / data.length);
       }
-      answer = await send(`/api/store/uploads/${uploadId}/complete`, { method: "POST" });
+      try {
+        answer = { ok: true, body: await draft(`/api/store/uploads/${uploadId}/complete`) };
+      } catch (error) {
+        if (!error.body?.phi) throw error;
+        answer = { ok: false, body: error.body };
+      }
     }
   } finally {
     progress.hidden = true;
   }
   result.innerHTML = uploadedHtml(answer);
   if (answer.ok) toast(answer.body.replay ? "Recovered the original upload" : `Uploaded: ${answer.body.agent_id}`);
-}
-
-// A request whose refusal is shown in the page (the PHI report), not only in a toast.
-async function send(url, { method, raw }) {
-  const response = await fetch(url, {
-    method,
-    body: raw,
-    headers: { "content-type": "application/octet-stream", ...OWN_REQUEST, ...orgPin() },
-    credentials: "same-origin",
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok && !body.phi) throw new Error(body.detail || `The server refused it (${response.status}).`);
-  return { ok: response.ok, body };
 }
 
 function uploadedHtml({ ok, body }) {

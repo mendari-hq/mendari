@@ -710,6 +710,8 @@ def commit_reserved(
     changes: Sequence[Write],
     *,
     result_ids: tuple[str, ...] | None = None,
+    required: Read | None = None,
+    check: Callable[[Sequence[Write]], None] | None = None,
 ) -> None:
     """Settle one pre-reserved operation and its whole effect under the same guard.
 
@@ -723,8 +725,18 @@ def commit_reserved(
     else:
         claim.answered_ids = result_ids
         guard = claim.bound_guard(result_ids, finished=True)
-    guarded = [replace(change, when=GUARD) for change in changes]
-    db.commit_with([guard, *guarded], "")
+    if required is not None:
+        if required.lock:
+            raise ValueError("a commit condition cannot request a row lock")
+        guard = replace(
+            guard,
+            where=f"{guard.where} AND EXISTS ({required.sql})",
+            where_params=(*guard.where_params, *required.params),
+        )
+    writes: list[Write] = [guard, *(replace(change, when=GUARD) for change in changes)]
+    if check is not None:
+        check(writes)
+    db.commit_with(writes, "")
     claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)
 
 

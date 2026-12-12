@@ -54,7 +54,15 @@ from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
-from mendari.core import _improvement, accounts, clock, idempotency, store_admin, tenancy
+from mendari.core import (
+    _improvement,
+    accounts,
+    clock,
+    idempotency,
+    store_admin,
+    tenancy,
+    upload_lease,
+)
 from mendari.core.agent import (
     MANIFEST,
     Agent,
@@ -558,6 +566,7 @@ class AgentStore:
         author_key: str | None = None,
         original_manifest: bytes | None = None,
         pull: PullReservation | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> Stored:
         """A new version of `org` that passed every check an upload, a copy or an edit passes,
         in this order, before staging files (LP-20f): no file reads as a person's details
@@ -626,6 +635,7 @@ class AgentStore:
             author_key=author_key,
             claim=claim,
             pull=pull,
+            lease=lease,
         )
 
     def admit_pulled(
@@ -773,6 +783,7 @@ class AgentStore:
         author_key: str | None = None,
         claim: idempotency.Claim | None = None,
         pull: PullReservation | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> Stored:
         by_sha = {item["sha256"]: kept[item["path"]] for item in listed}
         # Every check that can refuse it, on a reader, before any byte is written: a request
@@ -818,11 +829,18 @@ class AgentStore:
                     )
                 if pull is not None:
                     reads.append(pull.admission())
+                if lease is not None:
+                    if lease.org != org or source != "upload" or pull is not None:
+                        raise StoreError("the upload does not match this request", 409)
+                    reads.append(lease.read())
                 # Its digest, its parent, the day's upload quota and its files, each keyed, in
                 # the opening; the version, the day's usage and its event in one write sent with
                 # its COMMIT (ADR-0038).
                 with self.store._db.session(exclusive=True, reads=reads) as db:
                     found = db.found
+                    if lease is not None:
+                        lease.check(found[-1])
+                        found = found[:-1]
                     if pull is not None:
                         pull.check_author(found[-1])
                         found = found[:-1]
@@ -905,6 +923,7 @@ class AgentStore:
                                 "bytes = store_usage.bytes + excluded.bytes",
                             ),
                         ],
+                        lease=lease,
                     )
                 return Stored(
                     version_id,
@@ -1315,7 +1334,6 @@ class AgentStore:
             )
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
-        stale = (clock.utc_now() - timedelta(days=1)).isoformat()
         claim = self.store.keyed(store_admin.BEGUN)
         # An unchained transaction (ADR-0038, point 5, release N+2: notes/plans/e3-completion.md,
         # batch 3c), alone with the organization's uploads (`alone`: their count is over rows no
@@ -1327,19 +1345,8 @@ class AgentStore:
         # organization, its uploads, their parts), a lock it may wait for (`after`); its writes
         # its last step, sent with COMMIT.
         reads = [
-            Read(
-                "SELECT id FROM store_uploads WHERE created_at < ? "
-                f"ORDER BY id LIMIT {STALE_BATCH}",
-                (stale,),
-                lock=True,
-                # Passed over when held: a client still sending parts to its own stale upload
-                # holds that row, and must not keep every organization's new upload waiting.
-                skip=True,
-            ),
-            Read(
-                "SELECT COUNT(*) AS n FROM store_uploads WHERE org = ? AND created_at >= ?",
-                (org, stale),
-            ),
+            upload_lease.sweep(self.store, STALE_BATCH),
+            upload_lease.pending(self.store, org),
             *self.store.key_reads(claim),
         ]
         with self.store._db.unchained(reads, alone=f"store_uploads:{org}", after=1) as db:
@@ -1352,7 +1359,7 @@ class AgentStore:
                     429,
                 )
             parts = _parts_of(db, dropped)
-            upload_id, now = str(uuid.uuid4()), _now()
+            upload_id, now = upload_lease.new_id(), pending[0]["stamp"]
             result = {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
             store_admin.commit_upload(
                 self.store,
@@ -1394,7 +1401,8 @@ class AgentStore:
         # at most, and holds no lock of the chain's.
         reads = [
             Read(
-                "SELECT id, size, sha256 FROM store_uploads WHERE id = ? AND org = ?",
+                "SELECT u.id,u.size,u.sha256 FROM store_uploads u "
+                f"WHERE u.id=? AND u.org=? AND {upload_lease.lifetime(self.store)}",
                 (upload_id, org),
                 lock=True,
             ),
@@ -1403,13 +1411,18 @@ class AgentStore:
                 "WHERE upload_id = ? AND n <> ?",
                 (upload_id, n),
             ),
+            upload_lease.observe(self.store, org, upload_id),
             *self.store.key_reads(claim),
         ]
         with self.store._db.unchained(reads) as db:
             found, others = db.found[:2]
             if claim is not None:
                 claim.check_opening(db.found[-1][0])
-            if not found:
+            if (
+                not found
+                or not upload_lease.issued(upload_id)
+                or not upload_lease.available(db.found[2][0])
+            ):
                 raise StoreError("no such upload under way in this organization", 404)
             received = int(others[0]["n"]) + len(data)
             if received > int(found[0]["size"]):
@@ -1431,6 +1444,14 @@ class AgentStore:
                 result,
             )
         return result
+
+    def claim_upload(
+        self, org: str, upload_id: str, claim: idempotency.Claim | None
+    ) -> upload_lease.Lease:
+        lease = upload_lease.acquire(self.store, _org(org), upload_id, claim)
+        if lease is None:
+            raise StoreError("no such upload under way in this organization", 404)
+        return lease
 
     def uploaded(self, org: str, upload_id: str) -> bytes:
         """The archive an upload's parts make, joined in order and checked against its declared
@@ -1462,12 +1483,14 @@ class AgentStore:
                 (upload_id, org),
                 lock=True,
             ),
+            upload_lease.observe(self.store, org, upload_id),
         ]
         # An unchained transaction (ADR-0038, point 5, release N+1): the upload, then its
         # parts, locked in the opening, and removed by key with its COMMIT.
         with self.store._db.unchained(reads) as db:
-            found, parts = db.found
+            found, parts, observed = db.found
             if found:
+                upload_lease.available(observed[0])  # a live lease blocks cleanup
                 db.commit_with(_dropped(found, parts), "")
 
     # -- datasets (LP-20g) ------------------------------------------------------------------
@@ -1483,6 +1506,7 @@ class AgentStore:
         kind: str = "upload",
         selection_limit: int | None = None,
         skipped: int | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> dict[str, Any]:
         """One of `org`'s datasets (JSON Lines), checked exactly as a version is: the PHI
         detector (`PhiRejected`) and the dataset checks against version `digest` (kept and
@@ -1500,6 +1524,15 @@ class AgentStore:
             raise StoreError("a dataset's name is lower-case letters, digits and hyphens")
         if kind not in ("upload", "improvement"):
             raise ValueError("a dataset is an upload or an improvement dataset")
+        if kind == "upload" and len(raw) > _dataset_bytes():
+            raise StoreError("the dataset exceeds the write limit", 413)
+        if lease is not None and (
+            lease.org != org
+            or kind != "upload"
+            or len(raw) != lease.size
+            or hashlib.sha256(raw).hexdigest() != lease.digest
+        ):
+            raise StoreError("the upload does not match this dataset", 409)
         self.refuse_over_dataset_quota(org, len(raw))  # before the detector, load and checks
         # An improvement dataset (LP-20i) is the organization's own reviewed decisions: patients'
         # inputs by construction, so the PHI detector is not for it; it is always sealed where
@@ -1555,6 +1588,8 @@ class AgentStore:
             else text
         )
         size = len(kept.encode("utf-8"))
+        if size > _dataset_bytes():
+            raise StoreError("the sealed dataset exceeds the write limit", 413)
         # The byte quota with the size as kept, on a reader before the lock: its read scans the
         # organization's versions and every file (section 2.6), exact up to the organization's
         # own uploads and datasets in flight at once (docs/operations/agent-store.md).
@@ -1562,8 +1597,6 @@ class AgentStore:
             self._refuse_over_bytes(db, org, size, self._org_shas(db, org))
         head = None
         if kind == "improvement":
-            if size > _dataset_bytes():
-                raise StoreError("the improvement dataset is too large", 413)
             with _dataset_evidence(), self.store._db.snapshot() as db, db.text_as_found():
                 if claim is not None:
                     if selection_limit is None or skipped is None or len(claim.ids) != 3:
@@ -1582,10 +1615,14 @@ class AgentStore:
                 )
         quota = _quota_read(org, "store_datasets")
         reads = [*self.store._note_reads(), *([] if quota is None else [quota])]
+        if lease is not None:
+            reads.append(lease.read())
         # What the store may keep (a protected database under `off`, a retired key under
         # `encrypt`) and the day's dataset quota, keyed, in the opening; the dataset, the day's
         # usage and its event in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
+            if lease is not None:
+                lease.check(db.found[-1])
             self.store._sealing_refused(db.found[:2])
             if quota is not None:
                 _refused_quota(db.found[2], "store_datasets")
@@ -1617,6 +1654,11 @@ class AgentStore:
                       kept, int(self.store.phi.mode == "encrypt"), _canonical(report.data), by,
                       now, state, kind, size)  # fmt: skip
             answer = _dataset_shown(dict(zip(columns, values, strict=True)))
+
+            def size_check(writes: Sequence[Write]) -> None:
+                if db.planned_bytes(writes) > _dataset_bytes():
+                    raise StoreError("the dataset and its receipt exceed the write limit", 413)
+
             store_admin.commit_dataset(
                 db,
                 claim,
@@ -1634,6 +1676,8 @@ class AgentStore:
                 ],
                 answer,
                 skipped=skipped,
+                lease=lease,
+                check=size_check,
             )
         return answer
 

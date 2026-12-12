@@ -186,7 +186,8 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
             "required": True,
             "content": {"application/octet-stream": binary, "application/gzip": binary},
         }
-    schema = _draft(route.store_source) if route.store_source else _answer(route.result_kind)
+    source = "upload" if route.store_source == "complete" else route.store_source
+    schema = _draft(source) if source else _answer(route.result_kind)
     schema["properties"]["replay"] = _object(complete={"const": True}, unavailable=_object())
     success["content"]["application/json"]["schema"] = schema
     errors = dict(_ERRORS)
@@ -214,7 +215,9 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
                 }
             },
         }
-        if status == 422 and route.store_source is not None:
+        if status == 422 and (
+            route.store_source is not None or route.result_kind == "store_dataset.created"
+        ):
             error["content"]["application/json"]["schema"]["properties"]["phi"] = {
                 "type": "object",
                 "description": "Detector report with kinds, file names and locations only.",

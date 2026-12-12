@@ -180,6 +180,13 @@ def uploads(agents: AgentStore, moved: Clock) -> None:
     stale = agents.begin_upload(ORG, by="ada", size=len(data), sha256="a" * 64)
     agents.add_part(ORG, stale["upload"], 0, data[:40])
     moved.step(days=2)
+    # Upload leases and the sweep now use the database clock. Move only
+    # this temporary fixture's creation time to match the simulated age.
+    with agents.store._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE store_uploads SET created_at = ? WHERE id = ?",
+            ("2000-01-01T00:00:00.000+00:00", stale["upload"]),
+        )
     made = agents.begin_upload(ORG, by="ada", size=len(data), sha256="b" * 64)  # drops the stale
     agents.add_part(ORG, made["upload"], 0, data[:60])
     agents.add_part(ORG, made["upload"], 1, data[60:])

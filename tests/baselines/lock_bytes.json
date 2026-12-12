@@ -2,8 +2,8 @@
   "format": "mendari-lock-bytes/1",
   "about": "For each site of lock_ratchet.json, the most parameter bytes one of its sessions sent while it held the chain's lock (bytes) and the most parameters one statement of them carried (parameters), over the whole suite (tests/lock_ratchet.py). Written with lock_ratchet.json; a run over a figure fails (bytes: past BYTES_ROOM).",
   "sites": {
-    "mendari.core.agent_store:AgentStore._insert": {"bytes": 9711, "parameters": 39},
-    "mendari.core.agent_store:AgentStore.add_dataset": {"bytes": 188675, "parameters": 39},
+    "mendari.core.agent_store:AgentStore._insert": {"bytes": 9711, "parameters": 50},
+    "mendari.core.agent_store:AgentStore.add_dataset": {"bytes": 188675, "parameters": 51},
     "mendari.core.agent_store:AgentStore.add_key": {"bytes": 1035, "parameters": 28},
     "mendari.core.agent_store:AgentStore.decide_proposal": {"bytes": 1275, "parameters": 30},
     "mendari.core.agent_store:AgentStore.promote": {"bytes": 2144, "parameters": 51},

@@ -1,6 +1,6 @@
 # Multipart completion under engine /5
 
-Proposed implementation of the [upload section](e4-replay-completion.md)
+Implementation of the [upload section](e4-replay-completion.md)
 of ADR-0037. The two consumers are signed archive admission and dataset
 creation. Either can be retried with a caller key. Both must serialize use
 of the same upload, including when a caller omits the key.
@@ -24,7 +24,15 @@ even if housekeeping has yet to reach them.
 
 Every binary that can stage or consume an upload must use this protocol.
 Drain earlier writers first. An older binary can still ignore the internal
-row. No guarantee here survives an independent rollback of the database.
+row. A released writer could also consume an upload and leave its bytes
+behind after failed cleanup. Earlier releases issued version 4 UUIDs.
+The new writer uses a version 5 UUID under a fresh random namespace for
+each upload. The id remains opaque to clients. A pre-cutover upload is
+ineligible for parts or consumption. Let those bytes expire and start
+the upload again. The database clock supplies the creation time and
+one-day cutoff, including for the sweep. A spent marker remains until
+at least that cutoff. No guarantee here survives an independent rollback
+of the database.
 
 ## Order and evidence
 
@@ -41,7 +49,9 @@ row. No guarantee here survives an independent rollback of the database.
    order and rejects a live or consumed upload. An earlier keyed part
    receipt may still replay. Stale cleanup must skip active uploads.
 3. Join after that short transaction. Require contiguous ordinals, exact
-   length and digest. Keep provider, detector, signature and archive work
+   length and digest. Check the sealed dataset against the write budget,
+   including the full metadata, guarded writes and creation event, before
+   sending it. Keep provider, detector, signature and archive work
    and file storage outside the chain. Denied work cannot publish. A busy
    refusal leaves the parts available and may release only its own lease.
 4. At the final locked opening take the exact upload and its owner without
@@ -74,3 +84,15 @@ cleanup. Verify scoped counts, complete audit history and zero repeated
 publication. Measure the additional unchained trips and the exact write
 shape, rows and parameter bytes of a full upload on SQLite, PostgreSQL
 and transaction-mode PgBouncer. Keep the unchanged statement limit.
+
+## Local results
+
+The SQLite, direct Postgres and transaction-pooled selection passed
+128 checks. Lost commit counts were exercised at acquisition, publication
+with and without a caller key, and terminal rejection. The tested draft
+write reached 50 parameters and the dataset write 51. Each remained one
+statement under the chain lock. The independent stored hash and actual
+size were checked again before publication. The byte-limit test measured
+the complete write and then refused it with a limit one byte lower. The
+browser selection included a three-MiB part followed by a short final
+part and a dropped response after every successful stage.

@@ -123,7 +123,9 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "to join. Outside the lock, `bind_evaluation` commits the resolved inputs and "
         "`acknowledge` settles masked requests with the same guard. Multipart upload "
         "creation and part replacement use a reservation in the unchained write, sent "
-        "with COMMIT after the upload lock. The key's row is never held during assembly. "
+        "with COMMIT after the upload lock. Assembly holds neither the upload lock nor the "
+        "key row. The final write locks the upload and its separate internal lease NOWAIT "
+        "in the opening and commits the receipt, spent marker and business rows together. "
         "The acknowledgement and `reserve`, "
         "`bind_part`, "
         "`take_over`, `release`, `partial`, `forget` (on a counter's session) and the retention "
@@ -448,17 +450,21 @@ def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None
     # The same conditional reservation now guards multipart staging outside
     # the chain and ordinary events within it. Verify the exact two upload sites.
     staged = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
-    assert staged.tables["idempotency_keys"][OUTSIDE] == {
+    internal = {
+        "mendari.core.upload_lease:acquire",
+        "mendari.core.upload_lease:Lease.reject",
+        "mendari.core.upload_lease:Lease.release",
+    }
+    assert staged.tables["idempotency_keys"][OUTSIDE] == internal | {
         "mendari.core.agent_store:AgentStore.begin_upload",
         "mendari.core.agent_store:AgentStore.add_part",
     }
     assert "idempotency_keys" in staged.both_ways()
-    # Without the dynamic table names only the explicitly carried decision
-    # writes are visible. The check would miss that both pools write keys.
+    # Without the dynamic names only the internal lease writes are visible
+    # outside the chain. Every caller-key reservation should disappear.
     blind = read_package(PACKAGE, spelled={})
-    for table in CARRIED[RECORD][0]:
-        blind.add(table, LOCKED, RECORD)
-    assert "idempotency_keys" not in blind.both_ways()
+    assert blind.tables["idempotency_keys"][OUTSIDE] == internal
+    assert f"{_IDEMPOTENCY}.reserve" not in blind.tables["idempotency_keys"][OUTSIDE]
     assert unlisted(inventory, set(BOTH_WAYS) - {"idempotency_keys"}) == ["idempotency_keys"]
 
 

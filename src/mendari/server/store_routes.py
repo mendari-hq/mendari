@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
-from mendari.core import idempotency, store_admin
+from mendari.core import idempotency, store_admin, upload_lease
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.audit import _sha
@@ -42,6 +42,7 @@ from mendari.errors import (
     EvaluationUnrecorded,
     HubError,
     MendariError,
+    StoreBusy,
     Unavailable,
     job_held,
     job_short,
@@ -225,6 +226,7 @@ def add_store_routes(
         author_key: str | None = None,
         original_manifest: bytes | None = None,
         expect_version: tuple[str, str] | None = None,
+        lease: upload_lease.Lease | None = None,
     ) -> JSONResponse:
         """Every check a new version passes, then the version as the uploader may see it."""
         try:
@@ -240,6 +242,7 @@ def add_store_routes(
                 author_key=author_key,
                 original_manifest=original_manifest,
                 expect_version=expect_version,
+                lease=lease,
             )
         except PhiRejected as error:
             security_log.event(
@@ -267,6 +270,12 @@ def add_store_routes(
         request: Request, source: str, key: idempotency.KeyRow
     ) -> idempotency.Replay | None:
         person(request)
+        if source == "complete":
+            if upload_lease.refused(key):
+                return idempotency.Replay(
+                    {"detail": "The original archive was refused. Begin a new upload."}
+                )
+            source = "upload"
         row = store.replay_version(key, source)
         return idempotency.Replay(_detail(row)) if row is not None else None
 
@@ -356,7 +365,9 @@ def add_store_routes(
         body = await request.body()
         return await run_in_threadpool(checked_archive, org, by, body)
 
-    def checked_archive(org: str, by: str, data: bytes) -> JSONResponse:
+    def checked_archive(
+        org: str, by: str, data: bytes, lease: upload_lease.Lease | None = None
+    ) -> JSONResponse:
         from mendari import settings
         from mendari.hub import archive
 
@@ -383,6 +394,7 @@ def add_store_routes(
             source="upload",
             expect_digest=str(verified.manifest.get("digest")),
             author_key=verified.key_id,
+            lease=lease,
         )
 
     @app.post("/api/store/uploads", status_code=201, tags=[TAG], summary="Begin an archive")
@@ -419,24 +431,71 @@ def add_store_routes(
         whole, to be finished again."""
         by, org = person(request)
         try:
-            data = store.uploaded(org, upload_id)
+            store.refuse_before_adding(org)
         except StoreError as error:
-            if error.status != 404:  # parts that make no archive: gone, as a refused one is
-                finished(org, upload_id)
+            raise _refused(error) from None
+        return consume(
+            org,
+            upload_id,
+            store_admin.CREATED,
+            lambda data, lease: checked_archive(org, by, data, lease),
+        )
+
+    def upload_target(org: str, upload_id: str) -> str:
+        return upload_lease.target(store.store, org, upload_id)
+
+    def dataset_target(org: str, raw: bytes) -> str:
+        try:
+            body = DatasetRequest.model_validate(json.loads(raw))
+        except (ValueError, RecursionError):
+            return _sha(["store-dataset/1", "invalid"])
+        if body.upload is not None:
+            return upload_target(org, body.upload)
+        # Exact inline contents are in the request fingerprint.
+        return _sha(["store-dataset/1", "inline", body.name, body.version])
+
+    app.state.upload_target = upload_target
+    app.state.dataset_target = dataset_target
+
+    def consume(
+        org: str,
+        upload_id: str,
+        kind: str,
+        make: Callable[[bytes, upload_lease.Lease], JSONResponse],
+    ) -> JSONResponse:
+        """Either consumer must own the upload until the one guarded publication."""
+        claim = idempotency.claimed(kind)
+        try:
+            lease = store.claim_upload(org, upload_id, claim)
+        except StoreError as error:
             raise _refused(error) from None
         try:
-            answer = checked_archive(org, by, data)
-        except Unavailable:
-            raise  # nothing kept: its parts are all there, and the same request is sent again
-        except BaseException:
-            finished(org, upload_id)  # refused: gone, whatever the check found
+            try:
+                data = store.uploaded(org, upload_id)
+                answer = make(data, lease)
+            except StoreError as error:
+                raise _refused(error) from None
+            if answer.status_code != 201:
+                # A detector returns a report only to the first caller.
+                lease.reject(claim, answer.status_code)
+        except HTTPException as refusal:
+            if refusal.status_code in (404, 409, 413, 422):
+                lease.reject(claim, refusal.status_code)
+                finished(org, upload_id)
+            else:
+                lease.release()
+            raise
+        except StoreBusy:
+            # A busy transaction committed nothing. Never release an uncertain
+            # write, or an upload someone else already took over.
+            if claim is None or not claim.unconfirmed:
+                lease.release()
             raise
         finished(org, upload_id)
         return answer
 
     def finished(org: str, upload_id: str) -> None:
-        """An upload removed once its archive was checked. A busy store leaves it to the drop of
-        uploads a day old: the version, or the refusal, is the answer all the same."""
+        """Cleanup is optional after the durable consumption marker."""
         with suppress(Unavailable):
             store.finish_upload(org, upload_id)
 
@@ -652,34 +711,32 @@ def add_store_routes(
             store.refuse_over_dataset_quota(org)
         except StoreError as error:
             raise _refused(error) from None
-        joined = False
-        try:
-            # The size again, with the content's bytes, before it is parsed. An upload's parts
-            # stay until the dataset is kept or refused: a busy store that keeps it from being
-            # made leaves them whole, to be sent again (ADR-0029).
-            if upload is None:
-                raw = str(body.content).encode("utf-8")
-            else:
-                raw, joined = store.uploaded(org, upload), True
-            made = store.add_dataset(org, raw, by=by, name=body.name, digest=body.version)
-        except Unavailable:
-            raise
-        except PhiRejected as error:
-            if upload is not None:
-                finished(org, upload)
-            security_log.event(
-                "store.dataset.refused", outcome="refused", reason="phi", actor=by, org=org,
-                count=len(error.report["findings"]),
-            )  # fmt: skip
-            return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
-        except StoreError as error:
-            if upload is not None and (joined or error.status != 404):
-                finished(org, upload)  # refused: gone, whatever the check found
-            raise _refused(error) from None
+
+        def make(raw: bytes, lease: upload_lease.Lease | None = None) -> JSONResponse:
+            try:
+                made = store.add_dataset(
+                    org, raw, by=by, name=body.name, digest=body.version, lease=lease
+                )
+            except PhiRejected as error:
+                security_log.event(
+                    "store.dataset.refused",
+                    outcome="refused",
+                    reason="phi",
+                    actor=by,
+                    org=org,
+                    count=len(error.report["findings"]),
+                )
+                return JSONResponse(
+                    identified({"detail": str(error), "phi": error.report}), status_code=422
+                )
+            except StoreError as error:
+                raise _refused(error) from None
+            security_log.event("store.dataset.created", actor=by, org=org, ids=[made["id"]])
+            return JSONResponse(made, status_code=201)
+
         if upload is not None:
-            finished(org, upload)
-        security_log.event("store.dataset.created", actor=by, org=org, ids=[made["id"]])
-        return JSONResponse(made, status_code=201)
+            return consume(org, upload, store_admin.DATASET, make)
+        return make(str(body.content).encode("utf-8"))
 
     @app.get("/api/store/datasets/{dataset_id}", tags=[TAG], summary="One dataset")
     def store_dataset(request: Request, dataset_id: str) -> dict[str, Any]:
@@ -1123,6 +1180,10 @@ def add_store_routes(
 
     def replay_admin(request: Request, key: idempotency.KeyRow) -> idempotency.Replay | None:
         person(request)
+        if key.result_kind == store_admin.DATASET and upload_lease.refused(key):
+            return idempotency.Replay(
+                {"detail": "The original dataset upload was refused. Begin a new upload."}
+            )
         if key.result_kind == store_admin.PROPOSAL:
             case_reader(request, "deciding a proposed test")
         if key.result_kind == store_admin.IMPROVEMENT:

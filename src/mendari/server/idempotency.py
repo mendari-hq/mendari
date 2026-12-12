@@ -56,7 +56,7 @@ from starlette.requests import Request
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from mendari.core import actions, idempotency, store_admin, telemetry, tenancy
+from mendari.core import actions, idempotency, store_admin, telemetry, tenancy, upload_lease
 from mendari.core.idempotency import (
     Claim,
     Created,
@@ -259,7 +259,13 @@ ROUTES: dict[tuple[str, str], Route] = {
         store_admin=True,
     ),
     ("POST", "/api/store/copies"): _admission("copy"),
-    ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/datasets"): Route(
+        "keyed",
+        "the original dataset receipt and checks",
+        store_admin.DATASET,
+        201,
+        store_admin=True,
+    ),
     ("POST", "/api/store/jobs"): Route(
         "keyed", "the job as first queued", store_admin.JOB, 201, store_admin=True
     ),
@@ -284,7 +290,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/uploads"): Route(
         "in_write", "the original upload receipt", store_admin.BEGUN, 201, store_admin=True
     ),
-    ("POST", "/api/store/uploads/{upload_id}/complete"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/uploads/{upload_id}/complete"): _admission("complete"),
     ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"): Route(
         "in_write", "the received count at that write", store_admin.PART, store_admin=True
     ),
@@ -709,6 +715,8 @@ class Idempotency:
             )
         elif route.store_admin:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
+            if route.result_kind == store_admin.DATASET:
+                keyed.work_target = partial(request.app.state.dataset_target, key_scope.org, body)
             if route.result_kind == store_admin.JOB:
                 keyed.work_target = partial(request.app.state.store_job_target, key_scope.org, body)
             elif route.result_kind == store_admin.IMPROVEMENT:
@@ -726,6 +734,10 @@ class Idempotency:
             if route.store_source == "copy":
                 keyed.work_target = partial(
                     request.app.state.store_copy_target, key_scope.org, body
+                )
+            elif route.store_source == "complete":
+                keyed.work_target = partial(
+                    request.app.state.upload_target, key_scope.org, params["upload_id"]
                 )
             elif route.store_source == "hub":
                 keyed.work_target = lambda: request.app.state.store_pull_registry
@@ -1068,7 +1080,16 @@ class _Keyed:
             self.request_replay is not None
             and row.route == self.name
             and row.result_kind == self.route.result_kind
-            and row.status == self.route.status
+            and (
+                row.status == self.route.status
+                or (
+                    (
+                        self.route.result_kind == store_admin.DATASET
+                        or self.route.store_source == "complete"
+                    )
+                    and upload_lease.refused(row)
+                )
+            )
             and row.parts == 1
             and row.org == self.scope.org
             and row.principal == self.scope.principal
@@ -1088,6 +1109,9 @@ class _Keyed:
             if self.route.result_kind == "card_feedback":
                 what = "card feedback"
             return _answer(self.path, 410, KeyGone(f"the {what} result cannot be verified"))
+        if row.status is not None and row.status != self.route.status:
+            self._said("replayed")
+            return JSONResponse(identified(replay.body), row.status, {REPLAYED_HEADER: "true"})
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:
