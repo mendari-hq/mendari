@@ -517,8 +517,8 @@ def test_incomplete_read_evidence_blocks_figures_but_keeps_measured_calls(
     sent = meter(monkeypatch)
     chain = type(sample.world.db).chain_input_reads
 
-    def missing(self: Any, org: str, ids: list[str], *, reader: str) -> int:
-        return chain(self, org, ids[:-1], reader=reader)
+    def missing(self: Any, org: str, ids: list[str], *, reader: str, **kw: Any) -> int:
+        return chain(self, org, ids[:-1], reader=reader, **kw)
 
     monkeypatch.setattr(type(sample.world.db), "chain_input_reads", missing)
     if work == "job":

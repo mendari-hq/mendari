@@ -125,6 +125,7 @@ from mendari.core.db import (
     Session,
     Update,
     Write,
+    WriteAttempt,
     Writes,
     last_step,
     retried,
@@ -351,23 +352,41 @@ def _interrupted(
 
 
 @dataclass
-class _ProgressOwner:
+class _ProgressOwner(WriteAttempt):
     """Remember where the measured calls went before an unexpected exit.
 
     The job writer owns them from the point it may have sent COMMIT. An
-    independent ledger write takes ownership before it is attempted. Neither
+    independent ledger write takes ownership at the same boundary. Neither
     a lost acknowledgement nor a later report failure permits a second write.
     """
 
-    writer: Session | None = field(default=None, repr=False)
     separate: bool = False
     reads_submitted: int = 0
 
     def unsubmitted(self, error: BaseException) -> bool:
-        db = self.writer
-        if self.separate or (db is not None and (db.committed or db.commit_started)):
-            return False
-        return db is None or not isinstance(error, Exception) or db.failed_before_commit(error)
+        return not self.separate and super().unsubmitted(error)
+
+    def count(
+        self, store: AuditStore, usage: Mapping[str, Metered], until: Callable[[], float]
+    ) -> int:
+        # This is a fresh transaction after a known refusal. A cut before
+        # its submission still belongs to the worker. Once it returns the
+        # caller has either kept the usage or reported its exact loss.
+        self.writer = None
+        unkept = counted(store, usage, until, attempt=self)
+        self.separate = True
+        return unkept
+
+    def record_reads(self, store: AuditStore, org: str, batch: list[str], *, reader: str) -> int:
+        attempt = WriteAttempt()
+        try:
+            n = store.chain_input_reads(org, batch, reader=reader, _attempt=attempt)
+        except (Exception, CancelledError) as failure:
+            if not attempt.unsubmitted(failure):
+                self.reads_submitted += len(batch)
+            raise
+        self.reads_submitted += len(batch)
+        return n
 
 
 @dataclass(frozen=True)
@@ -869,7 +888,7 @@ class JobStore:
                 raise _busy_step(refused, done, total) from None
             raise
         except MendariError as error:
-            if attempts.results or attempts.current is not None:
+            if attempts.results or attempts.current is not None or attempts.under_way is not None:
                 # Take the same guarded terminal path as a source denial.
                 # Losing that write must preserve the charge and paid pause.
                 part = _Slice(
@@ -1050,10 +1069,8 @@ class JobStore:
                         # Each batch commits separately. A refusal of a later batch
                         # may retry only that batch, within the one save deadline.
                         for i, batch in enumerate(self.store.input_read_batches(part.attempted)):
-                            # A lost result cannot justify issuing this batch again.
-                            owner.reads_submitted += len(batch)
                             chained = retried(
-                                partial(self.store.chain_input_reads, org, batch, reader=reader),
+                                partial(owner.record_reads, self.store, org, batch, reader=reader),
                                 until=instant,
                                 first_s=0.0 if i else RECORD_FIRST_S,
                             )
@@ -1081,7 +1098,9 @@ class JobStore:
                             return shown
                 except StoreError as invalid:
                     # A fenced save may already have paid usage. Do not count it twice.
-                    if step is not None and step.claim.unconfirmed:
+                    if (step is not None and step.claim.unconfirmed) or not owner.unsubmitted(
+                        invalid
+                    ):
                         raise
                     return self._fail(
                         org,
@@ -1095,12 +1114,13 @@ class JobStore:
                     )
             except StoreBusy as busy:
                 # No progress committed. Settle the pause and its receipt together.
-                if step is not None and step.claim.unconfirmed:
+                if (step is not None and step.claim.unconfirmed) or (
+                    owner.writer is not None and owner.writer.committed
+                ):
                     raise
                 paid = part.uncertain or any(metered.calls for metered in part.usage.values())
-                owner.separate = True
                 with tenancy.acting_for(org):
-                    unkept = counted(self.store, part.usage, instant)
+                    unkept = owner.count(self.store, part.usage, instant)
                 unrecorded = EvaluationUnrecorded(
                     busy.wait,
                     calls_unkept=unkept,
@@ -1134,9 +1154,8 @@ class JobStore:
                 raise unrecorded from None
         if whole is None:
             if step is None:
-                owner.separate = True
                 with tenancy.acting_for(org):
-                    unkept = counted(self.store, part.usage, instant)
+                    unkept = owner.count(self.store, part.usage, instant)
                 if unkept and facts:
                     facts = replace(facts, unkept=unkept)
                     refusal = end_refusal(kept=kept, kept_now=0, unkept=unkept)
@@ -1362,10 +1381,9 @@ class JobStore:
             if step.claim.unconfirmed:
                 raise PartlyDone("connection") from None
             if usage:
-                if owner is not None:
-                    owner.separate = True
+                assert owner is not None
                 with tenancy.acting_for(org):
-                    unkept = counted(self.store, usage, lambda: engine_clock.monotonic())
+                    unkept = owner.count(self.store, usage, engine_clock.monotonic)
                 if unkept and step.end is not None and step.original is not None:
                     facts = replace(step.end, unkept=unkept)
                     raise _refusal(facts, step.original, int(step.original["done"])) from None

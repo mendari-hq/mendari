@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 from mendari import __version__
 from mendari.core import clock
 from mendari.core.agent import Agent, not_json
-from mendari.core.db import retried, within
+from mendari.core.db import WriteAttempt, retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.core.idempotency import Claim
 from mendari.core.nesting import TOO_DEEP, too_deep
@@ -387,6 +387,8 @@ def counted(
     store: AuditStore | None,
     usage: Mapping[str, Metered],
     until: Callable[[], float] | None = None,
+    *,
+    attempt: WriteAttempt | None = None,
 ) -> int:
     """Write what the remote calls of a run that is not kept used (`usage`) to `store`'s usage
     ledger (None: none to write to), for the organization it runs for, its waits ending by
@@ -397,7 +399,10 @@ def counted(
     if store is not None:
         try:
             with within(least if until is None else max(until(), least)):
-                store.add_usage("evaluation", usage)
+                if attempt is None:
+                    store.add_usage("evaluation", usage)
+                else:
+                    store.add_usage("evaluation", usage, _attempt=attempt)
             unkept = 0
         except Unavailable:
             pass
