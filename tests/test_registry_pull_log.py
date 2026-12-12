@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from mendari.errors import HubError
 from mendari.hub import acceptance, archive, yank
 from mendari.hub import client as hub
 from mendari.hub.client import RegistryClient, fetch, pinned_in, pull
+from tests.conftest import postgres_target
 from tests.support.registry import TRIAGE
 
 URL = "https://registry.example"
@@ -632,17 +634,21 @@ def test_the_log_is_read_with_a_size_and_a_total_time_limit(
         assert len(sent) == 2
 
 
-@pytest.mark.parametrize("org", [False, True], ids=["cli", "organization"])
+@pytest.mark.parametrize("backend", ["cli", "sqlite", "postgres"])
 @pytest.mark.parametrize("legacy", [False, True], ids=["same head", "legacy fallback"])
 def test_another_client_keeping_a_withdrawal_during_the_last_read_prevents_success(
     recorded: Recording,
     tmp_path: Path,
-    org: bool,
+    backend: str,
     legacy: bool,
 ) -> None:
     """The losing client must check even a no-op against durable state. A second pull made
     inside the last HTTP read also proves no lock is held over it."""
-    with AuditStore(str(tmp_path / "audit.sqlite")) as store:
+    org = backend != "cli"
+    target = (
+        postgres_target() if backend == "postgres" else nullcontext(str(tmp_path / "audit.sqlite"))
+    )
+    with target as database, AuditStore(database) as store:
 
         def download() -> None:
             with recorded.client() as client:
@@ -686,3 +692,372 @@ def test_cli_reports_the_refusal_and_never_marks_the_agent(
     assert cli.main(["pull", SUBJECT]) != 0
     assert "stale at 3" in capsys.readouterr().err
     assert not cached().exists()
+
+
+def test_a_racing_heartbeat_cannot_erase_evidence_seen_only_once(recorded: Recording) -> None:
+    """The other pull advances K between the read of the pins and the fork's write.
+    Retain K *and* the evidence. A fresh read alone would get the honest history."""
+    with recorded.client() as client:
+        ours = recorded.record()
+        fetch(SUBJECT, client)
+        original = recorded.entries.copy()
+        theirs = recorded.fork()
+        recorded.entries = original
+        newer = recorded.record(when=NOW + 1)
+
+        def advance() -> None:
+            with recorded.client() as other:
+                fetch(SUBJECT, other)
+            recorded.override[HEAD] = once
+
+        def once() -> httpx.Response:
+            recorded.override.pop(HEAD)
+            return httpx.Response(200, json={"origin": ORIGIN, "note": theirs})
+
+        recorded.before[HEAD] = advance
+        with pytest.raises(HubError, match="fork"):
+            pull(SUBJECT, client)
+        assert pins()["@log"]["note"] == newer
+        assert pins()["@log"]["evidence"]["heads"] == [ours, theirs]
+        recorded.calls.clear()
+        with pytest.raises(HubError, match="fork"):
+            fetch(TRIAGE.id, client)
+        assert recorded.calls == []
+
+
+def test_an_unsigned_log_or_a_changed_shipped_root_cannot_reset_trust(
+    recorded: Recording, tmp_path: Path
+) -> None:
+    with recorded.client() as client:
+        recorded.override[KEY] = 404
+        with pytest.raises(HubError, match="log"):
+            fetch(SUBJECT, client)
+        recorded.override.clear()
+        fetch(SUBJECT, client)
+        before = pins()
+        recorded.key = fmt.public_of(ORIGIN, Ed25519PrivateKey.generate())
+        shipped = recorded.shipped(tmp_path / "changed.json")
+        with pytest.raises(HubError, match="root"):
+            pull(SUBJECT, client, registry_keys=shipped)
+        assert pins() == before
+
+
+def test_signed_bad_heartbeat_cannot_follow_a_kept_head(recorded: Recording) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        before = pins()
+        recorded.served[HEAD]["origin"] = "another"
+        with pytest.raises(HubError, match="origin"):
+            fetch(SUBJECT, client)
+        recorded.served[HEAD]["origin"] = ORIGIN
+        note = recorded.served[HEAD]["note"]
+        recorded.served[HEAD]["note"] = note.replace(f"time {NOW}", f"time {NOW + 1}")
+        with pytest.raises(HubError, match="signature at 3"):
+            pull(TRIAGE.id, client)
+        assert before == pins()
+
+
+def test_a_legacy_unsigned_pull_cannot_race_the_first_acceptance_key(recorded: Recording) -> None:
+    recorded.override.update({HEAD: 404, KEYS: 404, KEY: 404})
+
+    def first() -> None:
+        recorded.override.pop(KEY)
+        with recorded.client() as client:
+            fetch(SUBJECT, client)
+        recorded.override[KEY] = 404
+
+    recorded.before[ARCHIVE] = first
+    with recorded.client() as client, pytest.raises(HubError, match="publishes none"):
+        pull(SUBJECT, client)
+    assert not cached().exists()
+
+
+def test_a_bad_state_never_downgrades_to_first_use(recorded: Recording) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        good = pins()
+        recorded.calls.clear()
+        path = hub.config_dir() / "trusted_keys.json"
+        log = good["@log"]
+        for bad in (
+            None,
+            {},
+            {"note": "damaged"},
+            {**log, "note": None},
+            {**log, "rolled_back": "no"},
+            {**log, "uncovered": []},
+            {**log, "introductions": [{}]},
+            {**log, "other": True},
+            {**log, "note": log["note"].replace(f"time {NOW}", f"time {NOW + 1}")},
+        ):
+            path.write_text(json.dumps({URL: {**good, "@log": bad}}))
+            with pytest.raises(HubError, match="state"):
+                pull(SUBJECT, client)
+        path.write_text(
+            '{"https://registry.example":' + json.dumps(good) + ',"https://registry.example":{}}'
+        )
+        with pytest.raises(HubError, match="cannot be read"):
+            fetch(SUBJECT, client)
+        assert not recorded.calls
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],
+        {"keys": 5},
+        {"keys": [None]},
+        {"keys": [{"public_pem": 7, "key_id": {}}]},
+        {"keys": [{"key_id": "no pem"}]},
+    ],
+)
+def test_hostile_namespace_documents_fail_closed(recorded: Recording, answer: Any) -> None:
+    recorded.override[PUBLISHER] = answer
+    with recorded.client() as client, pytest.raises(HubError):
+        fetch(SUBJECT, client)
+    assert ARCHIVE not in recorded.calls
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError])
+def test_log_network_failures_have_no_fallback_or_response_text(
+    recorded: Recording,
+    error: type[httpx.HTTPError],
+) -> None:
+    def fail() -> None:
+        raise error("never print")
+
+    recorded.before[RECALLS] = fail
+    with recorded.client() as client, pytest.raises(HubError, match="log") as refused:
+        fetch(SUBJECT, client)
+    assert "never print" not in str(refused.value)
+    assert pins()["@log"]["note"] == recorded.served[HEAD]["note"]
+
+
+def test_log_proof_has_a_cap_and_every_member_is_a_hash(recorded: Recording) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        recorded.add("agent.accepted", {"agent": TRIAGE.id})
+        recorded.record()
+        for malformed in (b"{", {"proof": [b64(b"short")]}, {"proof": "wrong"}, {"proof": [2]}):
+            recorded.override[PROOF] = malformed
+            with pytest.raises(HubError, match="consistency"):
+                pull(SUBJECT, client)
+        recorded.override[PROOF] = {"proof": ["!"] * 65}
+        with pytest.raises(HubError, match="too_large at 4"):
+            fetch(SUBJECT, client)
+        recorded.override.clear()
+        assert fetch(SUBJECT, client).accepted
+        recorded.add("agent.accepted", {"agent": TRIAGE.id})
+        recorded.record()
+        assert fetch(SUBJECT, client).accepted
+        assert pins()["@log"]["uncovered"] == [[3, NOW], [5, NOW]]
+
+
+def test_the_last_check_rejects_a_head_that_aged_during_the_download(
+    recorded: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def later() -> None:
+        monkeypatch.setattr(clock, "epoch_ms", lambda: NOW + fmt.MAX_HEAD_AGE_MS + 1)
+
+    recorded.before[ARCHIVE] = later
+    with recorded.client() as client, pytest.raises(HubError, match="stale at 3"):
+        pull(SUBJECT, client)
+    assert not cached().exists()
+    assert pins()["@log"]["note"] == recorded.served[HEAD]["note"]
+
+
+def test_concurrent_first_heads_are_compared_before_retrying_the_network(
+    recorded: Recording,
+) -> None:
+    """A second client saw another root at our very first size. A network retry by itself
+    would lose the only response with the conflicting root."""
+    ours = recorded.record()
+    original = recorded.entries.copy()
+    theirs = recorded.fork()
+    recorded.entries = original
+    recorded.record()
+
+    def first() -> None:
+        with recorded.client() as other:
+            fetch(SUBJECT, other)
+        recorded.override[HEAD] = once
+
+    def once() -> httpx.Response:
+        recorded.override.pop(HEAD)
+        return httpx.Response(200, json={"origin": ORIGIN, "note": theirs})
+
+    recorded.before[HEAD] = first
+    with recorded.client() as client, pytest.raises(HubError, match="fork"):
+        fetch(SUBJECT, client)
+    assert pins()["@log"]["evidence"]["heads"] == [ours, theirs]
+
+
+def test_a_racing_rotation_cannot_hide_two_signed_introductions(recorded: Recording) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        theirs = recorded.rotate()
+        alternate = recorded.served[KEYS]
+        recorded.entries.pop()
+        ours = recorded.rotate()
+
+        def race() -> None:
+            with recorded.client() as other:
+                fetch(SUBJECT, other)
+            recorded.override[KEYS] = once
+
+        def once() -> httpx.Response:
+            recorded.override.pop(KEYS)
+            return httpx.Response(200, json=alternate)
+
+        recorded.before[KEYS] = race
+        with pytest.raises(HubError, match="fork"):
+            fetch(SUBJECT, client)
+        assert pins()["@log"]["evidence"]["lists"] == [[ours], [theirs]]
+
+
+def test_a_new_publisher_pin_does_not_overwrite_another_pulls_log(
+    recorded: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        extra = Ed25519PrivateKey.generate().public_key()
+        recorded.served[PUBLISHER]["keys"].append(
+            {"key_id": archive.key_id(extra), "public_pem": archive.public_pem(extra).decode()}
+        )
+        write = hub._compare_pins
+
+        def while_writing(url: str, old: Any, changes: Any) -> bool:
+            if NS in changes:
+                recorded.withdraw()
+                with recorded.client() as other, pytest.raises(HubError, match="recalled"):
+                    fetch(SUBJECT, other)
+            return write(url, old, changes)
+
+        monkeypatch.setattr(hub, "_compare_pins", while_writing)
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client, accept_new_key=True)
+        assert pins()["@log"]["note"] == recorded.served[HEAD]["note"]
+        assert archive.key_id(extra) in pins()[NS]
+
+
+def test_a_legacy_cache_hit_rechecks_absence_before_marking_it(recorded: Recording) -> None:
+    recorded.override = {KEYS: 404, HEAD: 404}
+    with recorded.client() as client:
+        pull(SUBJECT, client)
+        before = (cached() / MARKER).read_bytes()
+
+        def first() -> None:
+            recorded.override.clear()
+            recorded.withdraw()
+            with recorded.client() as other, pytest.raises(HubError, match="recalled"):
+                fetch(SUBJECT, other)
+            recorded.override = {KEYS: 404, HEAD: 404}
+
+        recorded.before[HEAD] = first
+        with pytest.raises(HubError, match="log"):
+            pull(SUBJECT, client)
+        assert (cached() / MARKER).read_bytes() == before
+
+
+def test_a_locked_or_unwritable_file_cannot_lose_the_saved_head(
+    recorded: Recording,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        previous = pins()
+        path = hub.config_dir() / "trusted_keys.json"
+        monkeypatch.setattr(hub, "_PIN_WAIT_S", 0)
+        with hub._pin_lock(path), pytest.raises(HubError, match="locked"):
+            fetch(SUBJECT, client)
+
+        def full(*args: Any) -> None:
+            raise OSError("no space left")
+
+        recorded.record(when=NOW + 1)
+        monkeypatch.setattr(hub, "_write_private", full)
+        with pytest.raises(HubError, match="saved"):
+            fetch(SUBJECT, client)
+        assert previous == pins()
+
+
+def test_changed_pins_are_retried_a_bounded_number_of_times(
+    recorded: Recording,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        recorded.calls.clear()
+        monkeypatch.setattr(hub, "_compare_pins", lambda *_: False)
+        with pytest.raises(HubError, match="changed repeatedly"):
+            fetch(SUBJECT, client)
+        assert recorded.calls.count(HEAD) == hub._PULL_TRIES
+
+
+def test_logged_metadata_cannot_resurrect_a_recalled_version(recorded: Recording) -> None:
+    recorded.served[VERSION]["yank"] = {"reason": "withdrawn"}
+    with recorded.client() as client, pytest.raises(HubError, match="recalled"):
+        pull(SUBJECT, client)
+    assert ARCHIVE not in recorded.calls
+
+
+def test_no_unbounded_decompression_or_duplicate_member_in_metadata(
+    recorded: Recording,
+) -> None:
+    recorded.override[KEYS] = lambda: httpx.Response(
+        200, headers={"content-encoding": "gzip"}, content=iter([b"never inflate"])
+    )
+    with recorded.client() as client:
+        with pytest.raises(HubError, match="encoding"):
+            fetch(SUBJECT, client)
+        recorded.override.clear()
+        recorded.override[VERSION] = (
+            b'{"digest":"another",' + json.dumps(recorded.served[VERSION]).encode()[1:]
+        )
+        with pytest.raises(HubError, match="JSON"):
+            pull(SUBJECT, client)
+    assert not cached().exists()
+
+
+def test_the_published_digest_is_not_taken_from_the_counter_signature(recorded: Recording) -> None:
+    wrong = "sha256:" + ZERO
+    recorded.offer(recorded.served[ARCHIVE], digest=wrong)
+    recorded.payload["digest"] = wrong
+    recorded.entries = recorded.entries[:1]
+    recorded.previous = ZERO
+    recorded.add(fmt.AGENT_PUBLISHED, recorded.payload)
+    recorded.record()
+    with recorded.client() as client, pytest.raises(HubError, match="artifact at 1"):
+        fetch(SUBJECT, client)
+
+
+def test_another_download_with_the_same_signed_files_is_an_artifact_error(
+    recorded: Recording,
+) -> None:
+    replacement = bytearray(recorded.served[ARCHIVE])
+    replacement[4] ^= 1
+    recorded.override[ARCHIVE] = bytes(replacement)
+    with recorded.client() as client, pytest.raises(HubError, match="artifact at 1"):
+        pull(SUBJECT, client)
+    assert not cached().exists()
+
+
+def test_a_false_publication_receipt_preempts_a_failing_archive_endpoint(
+    recorded: Recording,
+) -> None:
+    receipt = recorded.receipts[3, NOW]
+    receipt["event"] = {"payload": "{}"}
+    recorded.override[ARCHIVE] = 503
+    with recorded.client() as client, pytest.raises(HubError, match="event_hash at 1"):
+        fetch(SUBJECT, client)
+    assert ARCHIVE not in recorded.calls
+    assert pins()["@log"]["note"] == receipt["head"]
+
+
+def test_an_organization_does_not_read_a_broken_pin_as_a_new_log(store: AuditStore) -> None:
+    held = OrgPins(store, "north", "user:test")
+    held.write({URL: {"@log": {"note": "to be corrupted"}}})
+    with store._db.session(exclusive=True) as db:
+        db.all("UPDATE store_pins SET value = ? WHERE name = '@log'", ('{"note":',))
+    with pytest.raises(HubError, match="cannot be read"):
+        held.read()

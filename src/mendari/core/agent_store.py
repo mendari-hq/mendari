@@ -1739,8 +1739,8 @@ class AgentStore:
 
 class OrgPins:
     """The registry keys one organization pinned (`hub/client.py` `Pins`), in the engine's
-    database (`store_pins`): a namespace's key ids and each registry's own key id, pinned on
-    first use when its organization first verified an agent from that registry, and from then on
+    database (`store_pins`): a namespace's key ids, each registry's own key id and the
+    state of its log. These pins outlive a server instance. From first use they are
     what a changed key is refused against. Per organization: one organization accepting a
     publisher's new key changes nothing for another. Outside the chain, as the command line's
     pins are in a file; the version each was pinned for names its key in its own event."""
@@ -1781,8 +1781,30 @@ class OrgPins:
             self.read()
         base = self._seen
         assert base is not None  # `read` sets it
-        if all(base.get(key) == value for key, value in wanted.items()):
-            return
+        expected = {key: base.get(key) for key in wanted}
+        if not self._compare(expected, wanted):
+            raise StoreBusy(
+                "row", "this organization's pinned keys changed while they were checked"
+            )
+        self._seen = {**base, **wanted}
+
+    def compare_and_set(
+        self, registry: str, expected: Mapping[str, Any], changes: Mapping[str, Any]
+    ) -> bool:
+        """Compare specific pins, even a missing pin (None) and even for a read-only step.
+        A registry pull may make several other reads while fetching a proof. Its comparison
+        must use the snapshot that went into that proof, never the last read on this object."""
+        assert changes.keys() <= expected.keys()
+        return self._compare(
+            {(registry, name): value for name, value in expected.items()},
+            {(registry, name): value for name, value in changes.items()},
+        )
+
+    def _compare(
+        self,
+        expected: Mapping[tuple[str, str], Any],
+        wanted: Mapping[tuple[str, str], Any],
+    ) -> bool:
         held_rows = Read(
             "SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,), lock=True
         )
@@ -1793,12 +1815,9 @@ class OrgPins:
         ):
             (rows,) = db.found
             stored = _pins_found(rows)
+            if any(stored.get(key) != value for key, value in expected.items()):
+                return False
             changed = [key for key, value in wanted.items() if stored.get(key) != value]
-            if any(stored.get(key) != base.get(key) for key in changed):
-                raise StoreBusy(
-                    "row",
-                    "this organization's pinned keys changed while they were checked",
-                )
             if changed:
                 db.commit_with(
                     [
@@ -1816,12 +1835,22 @@ class OrgPins:
                     ],
                     "",
                 )
-        self._seen = {**stored, **{key: wanted[key] for key in changed}}
+        return True
 
 
 def _pins_found(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], Any]:
     """An organization's pins as `store_pins` holds them, by registry and name."""
-    return {(str(row["registry"]), str(row["name"])): json.loads(row["value"]) for row in rows}
+    from mendari.hub.pull_log import unique_members
+
+    try:
+        return {
+            (str(row["registry"]), str(row["name"])): json.loads(
+                row["value"], object_pairs_hook=unique_members
+            )
+            for row in rows
+        }
+    except (ValueError, TypeError, RecursionError):
+        raise HubError("this organization's pinned keys cannot be read") from None
 
 
 class _FilesGone(Exception):

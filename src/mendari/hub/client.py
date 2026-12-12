@@ -14,8 +14,14 @@ must be an agent id and a semantic version before any cache path is built, the p
 inside the cache, and the signed manifest must name that id and version. A compromised registry
 can refuse service, never delete or write outside the cache.
 
-A recalled version (a signed `mendari.yank/1` record, `hub/yank.py`) is never the latest: a
-pull names it by its exact version, and `recall_of` says what its record says and whether its
+Every pull and fetch from a logged registry also checks section 10.6 of the log specification
+(`hub/pull_log.py`). Even a cache hit uses the original archive and a locally computed digest.
+A withdrawal refuses that version. The last head, introductions and any evidence of a fork
+are pinned under `@log`. Only a registry with no trusted log and explicit 404 answers on
+both log keys and head gets the legacy path with a warning.
+
+A recalled version (a signed `mendari.yank/1` record, `hub/yank.py`) is never the latest. For
+a legacy registry an exact version still pulls. `recall_of` shows the record and whether the
 signature holds with a key this machine pinned (the namespace's, or the registry's own, pinned
 on first use like them). A record that does not verify is still a recall: it only stops
 automation, the safe direction.
@@ -58,8 +64,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import sys
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -77,10 +86,12 @@ from mendari.core.https_only import is_https_or_local
 from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
 from mendari.core.spec import is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
-from mendari.hub import archive
+from mendari.hub import acceptance, archive, pull_log
 from mendari.retrying import READ_WITHIN, Retrying, read_within
 
 TIMEOUT = 60.0
+# A version listing (including its cards) and a namespace are read before any archive.
+MAX_LISTING_BYTES = 16 * 1024 * 1024
 # httpx's timeout bounds each read of an answer, never the whole: an archive's read is held to
 # the client's timeout and the time the largest archive (`archive.MAX_ARCHIVE_BYTES`) takes at
 # this rate (256 KiB/s, 2 Mbit/s: a slow link, not a working registry's), 460 s at the defaults,
@@ -130,6 +141,8 @@ def _write_private(path: Path, data: dict[str, Any]) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(staged, 0o600)
         os.replace(staged, path)
     except BaseException:
@@ -143,14 +156,16 @@ def _pins_path() -> Path:
 
 class Pins(Protocol):
     """Where pinned keys are kept, when it is not this machine's file: every registry's pins,
-    by its address, read and written whole (`{address: {namespace: [key ids], "@registry": key
-    id}}`). `where` says where that is, for a refusal that tells a person what to clear."""
+    by address. Compare and change only the pins a step used, including the absence of a
+    pin (None). `where` tells a person where to find them after a refusal."""
 
     where: str
 
     def read(self) -> dict[str, Any]: ...
 
-    def write(self, pins: Mapping[str, Any]) -> None: ...
+    def compare_and_set(
+        self, registry: str, expected: Mapping[str, Any], changes: Mapping[str, Any]
+    ) -> bool: ...
 
 
 _PINS: ContextVar[Pins | None] = ContextVar("mendari_hub_pins", default=None)
@@ -180,12 +195,67 @@ def _pins_where() -> str:
     return str(_pins_path()) if held is None else held.where
 
 
-def _write_pins(pins: dict[str, Any]) -> None:
-    held = _PINS.get()
-    if held is None:
-        _write_private(_pins_path(), pins)
+_PIN_WAIT_S = 10.0
+
+
+@contextmanager
+def _pin_lock(path: Path) -> Iterator[int]:
+    """Lock a stable inode, never the file replaced at each write. No HTTP inside."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if sys.platform == "win32":  # pragma: no cover - Windows has no directory flock
+        descriptor = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
     else:
-        held.write(pins)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        until = time.monotonic() + _PIN_WAIT_S
+        while True:
+            try:
+                if sys.platform == "win32":  # pragma: no cover - Windows
+                    import msvcrt
+
+                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (BlockingIOError, PermissionError):
+                if time.monotonic() >= until:
+                    raise HubError("registry pin state is locked") from None
+                clock.sleep(0.01)
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _compare_pins(url: str, expected: Mapping[str, Any], changes: Mapping[str, Any]) -> bool:
+    """A durable comparison even without a write. Never replace another writer's pins
+    with a snapshot read before a network request, for this registry or any other."""
+    assert changes.keys() <= expected.keys()
+    address = _pin_url(url)
+    held = _PINS.get()
+    if held is not None:
+        return held.compare_and_set(address, expected, changes)
+    path = _pins_path()
+    try:
+        with _pin_lock(path) as directory:
+            pins = _read_pins()
+            mine = _pins_of(pins, url)
+            if any(mine.get(name) != value for name, value in expected.items()):
+                return False
+            if any(mine.get(name) != value for name, value in changes.items()):
+                pins[address] = {**mine, **changes}
+                _write_private(path, pins)
+                if sys.platform != "win32":
+                    os.fsync(directory)
+            return True
+    except OSError:
+        raise HubError(f"the pinned keys in {path} cannot be locked or saved") from None
+
+
+def _pin(url: str, name: str, previous: Any, value: Any) -> None:
+    if not _compare_pins(url, {name: previous}, {name: value}):
+        raise HubError("the registry's pinned keys changed during verification, please try again")
 
 
 def _read_pins() -> dict[str, Any]:
@@ -203,7 +273,7 @@ def _read_pins() -> dict[str, Any]:
     except (OSError, UnicodeDecodeError):
         text = ""
     try:
-        pins = json.loads(text)
+        pins = json.loads(text, object_pairs_hook=pull_log.unique_members)
     except (ValueError, RecursionError):
         pins = None
     if not isinstance(pins, dict) or not all(isinstance(held, dict) for held in pins.values()):
@@ -235,7 +305,10 @@ def _pin_url(url: str) -> str:
 
 def _pins_of(pins: dict[str, Any], url: str) -> dict[str, Any]:
     """This registry's pins, filed under its address (`_pin_url`)."""
-    return dict(pins.get(_pin_url(url), {}))
+    mine = dict(pins.get(_pin_url(url), {}))
+    if _REGISTRY_PIN in mine and not isinstance(mine[_REGISTRY_PIN], str):
+        raise HubError("the registry's pinned key cannot be read")
+    return mine
 
 
 def login(url: str, token: str | None) -> dict[str, Any]:
@@ -359,11 +432,67 @@ class RegistryClient:
         )
         return self._json(response)
 
+    def _bounded(
+        self,
+        path: str,
+        cap: int,
+        what: str,
+        *,
+        params: Mapping[str, str | int] | None = None,
+        bound_s: float | None = None,
+    ) -> httpx.Response:
+        """Read a pull's inputs within a byte cap and a total time bound. Request identity
+        encoding so no decompressor can allocate an unbounded chunk before the cap is tested.
+        An error from a log route is identified by its status alone, its body never read."""
+        limit = self._timeout if bound_s is None else bound_s
+        deadline = clock.monotonic() + limit
+        with self._http.stream(
+            "GET",
+            path,
+            params=params,
+            headers={"accept-encoding": "identity"},
+            extensions={READ_WITHIN: limit},
+        ) as response:
+            status = response.status_code
+            if clock.monotonic() > deadline:
+                raise HubError(f"the registry's {what} took longer than {limit:g} s")
+            if what == "log" and status != 200:
+                return httpx.Response(status, request=response.request)
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise HubError(f"the registry's {what} has an unexpected content encoding")
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                if len(data) + len(chunk) > cap:
+                    raise HubError(f"the registry's {what} is larger than {cap} bytes (too_large)")
+                if clock.monotonic() > deadline:
+                    raise HubError(f"the registry's {what} took longer than {limit:g} s")
+                data += chunk
+            return httpx.Response(status, content=bytes(data), request=response.request)
+
+    def _listing(self, path: str, *, missing: bool = False) -> dict[str, Any]:
+        response = self._bounded(path, MAX_LISTING_BYTES, "listing")
+        if missing and response.status_code == 404:
+            return {}
+        value = self._json(response)
+        if response.status_code != 200 or not isinstance(value, dict) or not value:
+            raise HubError("the registry's listing is not a JSON object with fields")
+        return value
+
+    def log_read(self, route: str, cap: int, **params: str | int) -> tuple[int, bytes]:
+        """A log route's status and original JSON bytes. Never relay response text."""
+        try:
+            response = self._bounded(f"/v1/log/{route}", cap, "log", params=params)
+        except httpx.TimeoutException:
+            raise HubError("registry log refused: too_slow") from None
+        except httpx.HTTPError:
+            raise HubError("the registry's log could not be read") from None
+        return response.status_code, response.content
+
     def _json(self, response: httpx.Response) -> Any:
         if response.status_code >= 400:
             try:
                 body = response.json()
-            except ValueError:
+            except (ValueError, RecursionError):
                 body = None
             # A proxy's or a hostile registry's error page need not be an object.
             detail = body.get("detail") if isinstance(body, dict) else None
@@ -376,8 +505,8 @@ class RegistryClient:
                 )
             raise HubError(message, status if status in (404, 409, 410) else 422)
         try:
-            return response.json()
-        except ValueError:  # a captive portal's or a proxy's page: said so, never a traceback
+            return response.json(object_pairs_hook=pull_log.unique_members)
+        except (ValueError, RecursionError):  # a captive portal or a proxy's page
             raise HubError(
                 f"the registry at {_shown_url(self.url)} answered with something that is not "
                 "JSON: check the registry's address"
@@ -392,16 +521,16 @@ class RegistryClient:
             ) from None
 
     def namespace(self, namespace: str) -> dict[str, Any]:
-        return dict(self._get(f"/v1/namespaces/{namespace}"))
+        return self._listing(f"/v1/namespaces/{namespace}")
 
     def agent(self, namespace: str, name: str) -> dict[str, Any]:
         """An agent as the registry lists it: its versions, the recalled ones apart, and its
         newest version that is not recalled (`latest`, null when every version is)."""
-        return dict(self._get(f"/v1/agents/{namespace}/{name}"))
+        return self._listing(f"/v1/agents/{namespace}/{name}")
 
     def version(self, namespace: str, name: str, version: str | None = None) -> dict[str, Any]:
         if version:
-            return dict(self._get(f"/v1/agents/{namespace}/{name}/{version}"))
+            return self._listing(f"/v1/agents/{namespace}/{name}/{version}")
         latest = self.agent(namespace, name).get("latest")
         if not isinstance(latest, dict):
             raise HubError(
@@ -413,10 +542,7 @@ class RegistryClient:
 
     def registry_key(self) -> dict[str, Any] | None:
         """The registry's own public key (which signs the recalls it makes), or None."""
-        response = self._http.get("/v1/registry-key")
-        if response.status_code == 404:
-            return None
-        return dict(self._json(response))
+        return self._listing("/v1/registry-key", missing=True) or None
 
     def yank(
         self,
@@ -455,21 +581,11 @@ class RegistryClient:
         more in memory, nor hold it for longer by sending a byte at a time."""
         path = f"/v1/agents/{namespace}/{name}/{version}/archive"
         bound_s = self._timeout + archive.MAX_ARCHIVE_BYTES / ARCHIVE_FLOOR_BYTES_PER_S
-        deadline = clock.monotonic() + bound_s
-        with self._http.stream("GET", path, extensions={READ_WITHIN: bound_s}) as response:
-            data = bytearray()  # a refusal's body too, within the same cap and time
-            for chunk in response.iter_bytes():
-                data += chunk
-                if len(data) > archive.MAX_ARCHIVE_BYTES:
-                    raise HubError(
-                        f"the registry's archive is larger than {archive.MAX_ARCHIVE_BYTES} bytes"
-                    )
-                if clock.monotonic() > deadline:
-                    raise HubError(f"the registry's archive took longer than {bound_s:g} s")
-            if response.status_code >= 400:
-                status, request = response.status_code, response.request
-                self._json(httpx.Response(status, content=bytes(data), request=request))
-        return bytes(data)
+        response = self._bounded(path, archive.MAX_ARCHIVE_BYTES, "archive", bound_s=bound_s)
+        if response.status_code != 200:
+            self._json(response)
+            raise HubError(f"the registry answered HTTP {response.status_code}")
+        return response.content
 
     def search(self, **filters: Any) -> list[dict[str, Any]]:
         return list(self._get("/v1/search", **filters))
@@ -573,98 +689,11 @@ def pull(
     accept_new_key: bool = False,
     registry_keys: Path | None = None,
 ) -> Agent:
-    """Download, verify and cache an agent (`namespace/name[@version]`); a verified copy in the
-    cache is used as is. `registry_keys` is the file of registry keys trusted without first use
-    (the one shipped with this package unless given)."""
-    agent_id, version, meta = _named(ref, client)
-    namespace = agent_id.split("/")[0]
-    target = _cached_at(agents_cache(), agent_id, version)
-    deleted = meta.get("deleted")
-    if isinstance(deleted, Mapping):
-        # Deleted by the registry: never served, and the copy cached before is removed.
-        if target.exists():
-            shutil.rmtree(target)
-        raise HubError(
-            f"{agent_id}@{version} was deleted from the registry: {deleted.get('reason')}", 410
-        )
-    # The registry's key is pinned on first contact, before any recall it signs is read; and the
-    # version's counter-signature is checked before the archive is fetched or a cached copy used.
-    accepted = _accepted(client, agent_id, meta, registry_keys)
-    if pulled_record(target).get("archive_sha256") == meta["archive_sha256"]:
-        agent = load_agent(target, origin="hub")
-        if agent.digest == meta["digest"]:
-            # Cached: what the registry says of it now (a recall since) is written beside it.
-            _write_origin(target, client, namespace, meta, accepted)
-            return agent
-    verified = _verified(client, agent_id, version, meta, accepted, accept_new_key)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
-        staged = Path(scratch) / "agent"
-        # On the engine it will run on: an agent it refuses is never cached, nor marked verified.
-        agent = archive.extract(verified, staged, origin="hub")
-        if accepted and agent.digest != meta["digest"]:
-            raise HubError("the agent is not the build the registry counter-signed")
-        marked = {**meta, "archive_sha256": verified.sha256}
-        _write_origin(staged, client, namespace, marked, accepted)
-        if target.exists():
-            shutil.rmtree(target)
-        staged.rename(target)
-    return load_agent(target, origin="hub")
-
-
-# What the registry's record of a version must hold for anything to be checked against it.
-_RECORDED = ("key_id", "archive_sha256", "digest")
-
-
-def _named(ref: str, client: RegistryClient) -> tuple[str, str, dict[str, Any]]:
-    """The agent and version `ref` names (`namespace/name[@version]`; the newest that is not
-    recalled without one) and the registry's record of it. Refused unless what the registry
-    answers is that agent's own version, with the key, archive and digest everything else is
-    checked against."""
-    agent_id, _, wanted = ref.partition("@")
-    if not is_agent_id(agent_id) or (wanted and not is_version(wanted)):
-        raise HubError(f"{ref!r} is not namespace/name[@version]")
-    namespace, name = agent_id.split("/")
-    meta = client.version(namespace, name, wanted or None)
-    version = meta.get("version")
-    if not is_version(version) or (wanted and version != wanted):
-        raise HubError(f"the registry answered a version that is not one of {agent_id}")
-    if not all(isinstance(meta.get(field), str) and meta[field] for field in _RECORDED):
-        raise HubError(f"the registry's record of {agent_id}@{version} is incomplete")
-    return agent_id, str(version), meta
-
-
-def _verified(
-    client: RegistryClient,
-    agent_id: str,
-    version: str,
-    meta: Mapping[str, Any],
-    accepted: bool | None,
-    accept_new_key: bool,
-) -> archive.Verified:
-    """A version's archive, downloaded and checked: its SHA-256 is the one the registry
-    recorded, every file matches the signed manifest, the signature is by a key of its
-    namespace this machine trusts, and it is the agent and version the registry named (and,
-    where the registry counter-signed, signed by the key it counter-signed)."""
-    namespace, name = agent_id.split("/")
-    # Signed when the registry received it (it takes nothing from a revoked key): a key revoked
-    # since still verifies it, one revoked before does not.
-    keys = _trusted_keys(
-        client,
-        namespace,
-        meta["key_id"],
-        signed_at=meta.get("published_at"),
-        accept_new_key=accept_new_key,
-    )
-    data = client.archive(namespace, name, version)
-    if hashlib.sha256(data).hexdigest() != meta["archive_sha256"]:
-        raise HubError("the downloaded archive is not the one the registry recorded")
-    verified = archive.verify(data, keys)
-    if (verified.manifest.get("id"), verified.manifest.get("version")) != (agent_id, version):
-        raise HubError(f"the archive is not {agent_id}@{version}, which the registry named")
-    if accepted and verified.key_id != meta["key_id"]:
-        raise HubError("the archive is not signed by the key the registry counter-signed")
-    return verified
+    """Verify and cache a version. A logged pull checks the original archive on every pull,
+    even when the cache marker names the same version and digest."""
+    result = _download(ref, client, accept_new_key, registry_keys, cache=True)
+    assert isinstance(result, Agent)
+    return result
 
 
 @dataclass(frozen=True)
@@ -689,23 +718,161 @@ def fetch(
     accept_new_key: bool = False,
     registry_keys: Path | None = None,
 ) -> Fetched:
-    """Download and verify a version (`namespace/name[@version]`) as `pull` does, by the same
-    checks in the same order, and write nothing: for a caller that keeps what it verified
-    somewhere other than this machine's cache (an organization's agent store). A version the
-    registry deleted is refused (410), as `pull` refuses it; a recalled one is the caller's to
-    refuse, from `meta` (`recall_of`). The caller still loads the agent on the engine it will
-    run on and checks its digest against the signed manifest's and the registry's."""
-    agent_id, version, meta = _named(ref, client)
+    """Verify as for `pull`, without using the machine's cache. Logged withdrawals refuse
+    the fetch itself. For a legacy registry the caller still checks the recall in `meta`."""
+    result = _download(ref, client, accept_new_key, registry_keys, cache=False)
+    assert isinstance(result, Fetched)
+    return result
+
+
+_RECORDED = ("key_id", "archive_sha256", "digest")
+# Section 10.6, including the registry's additional '+' suffix form.
+_REGISTRY_VERSION = re.compile(r"(?=.{1,64}\Z)[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
+_PULL_TRIES = 5
+
+
+def _download(
+    ref: str,
+    client: RegistryClient,
+    accept_new_key: bool,
+    registry_keys: Path | None,
+    *,
+    cache: bool,
+) -> Agent | Fetched:
+    """Check all caller inputs before a sticky fork, and a sticky fork before any request.
+    A concurrent change calls for a new head *and* a fresh proof against the new pins."""
+    if not isinstance(ref, str):
+        raise HubError("a registry reference is namespace/name[@version]")
+    agent_id, at, wanted = ref.partition("@")
+    if (
+        not is_agent_id(agent_id)
+        or any(len(part) > 63 for part in agent_id.split("/"))
+        or (at and not _REGISTRY_VERSION.fullmatch(wanted))
+    ):
+        raise HubError(f"{ref!r} is not namespace/name[@version]")
+    max_age = pull_log.max_age_ms()
+    mode = countersignature_mode()
+    authorities = acceptance.authorities(registry_keys)
+    pending = None
+    for _ in range(_PULL_TRIES):
+        pins = _pins_of(_read_pins(), client.url)
+        log = pull_log.PullLog(client, pins, _compare_pins, max_age)
+        try:
+            if pending is not None:
+                log.resume(pending)
+            return _attempt(
+                client, agent_id, wanted, log, authorities, mode, accept_new_key, cache=cache
+            )
+        except pull_log.Moved as moved:
+            pending = moved.with_traceback(None)
+    raise HubError("the registry log state changed repeatedly during verification, try again")
+
+
+def _attempt(
+    client: RegistryClient,
+    agent_id: str,
+    wanted: str,
+    log: pull_log.PullLog,
+    authorities: Mapping[str, acceptance.Authority],
+    mode: str,
+    accept_new_key: bool,
+    *,
+    cache: bool,
+) -> Agent | Fetched:
+    namespace, name = agent_id.split("/")
+    meta = client.version(namespace, name, wanted or None)
+    version = meta.get("version") if isinstance(meta, dict) else None
+    if (
+        not isinstance(version, str)
+        or not _REGISTRY_VERSION.fullmatch(version)
+        or (wanted and version != wanted)
+    ):
+        raise HubError(f"the registry answered a version that is not one of {agent_id}")
+    subject = f"{agent_id}@{version}"
+    if not all(isinstance(meta.get(field), str) and meta[field] for field in _RECORDED):
+        raise HubError(f"the registry's record of {subject} is incomplete")
+    target = _cached_at(agents_cache(), agent_id, version) if cache else None
+    authority = _authority(client, subject, mode, authorities)
+    log.read(subject, authority)
     deleted = meta.get("deleted")
     if isinstance(deleted, Mapping):
-        raise HubError(
-            f"{agent_id}@{version} was deleted from the registry: {deleted.get('reason')}", 410
-        )
-    accepted = _accepted(client, agent_id, meta, registry_keys)
-    verified = _verified(client, agent_id, version, meta, accepted, accept_new_key)
+        if target is not None and target.exists():
+            shutil.rmtree(target)
+        raise HubError(f"{subject} was deleted from the registry: {deleted.get('reason')}", 410)
+    accepted = _accepted(agent_id, meta, authority)
+    logged = log.transcript is not None
+    if logged and meta.get("yank") is not None:
+        raise HubError("the registry reports this version as recalled")
+    if (
+        not logged
+        and target is not None
+        and pulled_record(target).get("archive_sha256") == meta["archive_sha256"]
+    ):
+        agent = load_agent(target, origin="hub")
+        if agent.digest == meta["digest"]:
+            log.finish(b"", agent.digest)
+            _write_origin(target, client, namespace, meta, accepted)
+            return agent
+
+    verified, data = _verified(client, agent_id, version, meta, accepted, accept_new_key, log)
     marked = {**meta, "archive_sha256": verified.sha256}
-    origin = origin_record(client, agent_id.split("/")[0], marked, accepted)
+    if target is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    if logged or target is not None:
+        # Load the signed files themselves. Neither the registry, the signed manifest nor a
+        # cache marker supplies the digest for the log. A fetch stages outside the cache.
+        with tempfile.TemporaryDirectory(dir=target.parent if target else None) as scratch:
+            staged = Path(scratch) / "agent"
+            agent = archive.extract(verified, staged, origin="hub")
+            log.finish(data, agent.digest)
+            if accepted and agent.digest != meta["digest"]:
+                raise HubError("the agent is not the build the registry counter-signed")
+            if target is not None:
+                _write_origin(staged, client, namespace, marked, accepted)
+                if target.exists():
+                    shutil.rmtree(target)
+                staged.rename(target)
+                return load_agent(target, origin="hub")
+    else:
+        log.finish(data, "")
+    origin = origin_record(client, namespace, marked, accepted)
     return Fetched(agent_id, version, dict(meta), verified, accepted, origin)
+
+
+def _verified(
+    client: RegistryClient,
+    agent_id: str,
+    version: str,
+    meta: Mapping[str, Any],
+    accepted: bool | None,
+    accept_new_key: bool,
+    log: pull_log.PullLog,
+) -> tuple[archive.Verified, bytes]:
+    """A version's archive, downloaded and checked: its SHA-256 is the one the registry
+    recorded, every file matches the signed manifest, the signature is by a key of its
+    namespace this machine trusts, and it is the agent and version the registry named (and,
+    where the registry counter-signed, signed by the key it counter-signed)."""
+    namespace, name = agent_id.split("/")
+    # Signed when the registry received it (it takes nothing from a revoked key): a key revoked
+    # since still verifies it, one revoked before does not.
+    keys = _trusted_keys(
+        client,
+        namespace,
+        meta["key_id"],
+        signed_at=meta.get("published_at"),
+        accept_new_key=accept_new_key,
+    )
+    data = client.archive(namespace, name, version)
+    downloaded = hashlib.sha256(data).hexdigest()
+    if downloaded != meta["archive_sha256"]:
+        log.check_archive(downloaded)
+        raise HubError("the downloaded archive is not the one the registry recorded")
+    verified = archive.verify(data, keys)
+    if (verified.manifest.get("id"), verified.manifest.get("version")) != (agent_id, version):
+        raise HubError(f"the archive is not {agent_id}@{version}, which the registry named")
+    if accepted and verified.key_id != meta["key_id"]:
+        raise HubError("the archive is not signed by the key the registry counter-signed")
+    return verified, data
 
 
 def _cached_at(cache: Path, agent_id: str, version: str) -> Path:
@@ -858,28 +1025,19 @@ def _published_key(
     mine = _pins_of(pins, client.url)
     pinned = mine.get(_REGISTRY_PIN)
     if pinned is None:
-        pins[_pin_url(client.url)] = {**mine, _REGISTRY_PIN: published["key_id"]}
-        _write_pins(pins)
+        _pin(client.url, _REGISTRY_PIN, None, published["key_id"])
     elif pinned != published["key_id"]:
         return published, key, None
     return published, key, key
 
 
-def _accepted(
-    client: RegistryClient, agent_id: str, meta: Mapping[str, Any], registry_keys: Path | None
-) -> bool | None:
-    """Check the registry's counter-signature on the version `meta` describes (LP-19i,
-    `hub/acceptance.py`). True: the registry's key is trusted (shipped with this package, or
-    pinned for this registry) and its record verifies and names exactly this agent, version,
-    digest, archive and publisher key. None: the registry publishes no key and none was ever
-    pinned for it, so nothing is counter-signed. Anything else is refused: a record that is
-    missing, does not verify or names something else, and a registry whose key is gone, is
-    not a key, or changed since it was pinned (as a changed host key is)."""
+def _authority(
+    client: RegistryClient, version: str, mode: str, authorities: Mapping[str, acceptance.Authority]
+) -> acceptance.Authority | None:
+    """Trust the registry's key by its pin or by a matching shipped public key. Only that
+    same shipped record can supply the log root. Never select one by hostname or id alone."""
     from mendari.core.checkpoint import public_text
-    from mendari.hub import acceptance
 
-    version = f"{agent_id}@{meta.get('version')}"
-    mode = countersignature_mode()  # a value that is not one fails here, before any trust
     published, presented, key = _published_key(client)
     if published is None:
         if _pins_of(_read_pins(), client.url).get(_REGISTRY_PIN) is None:
@@ -895,9 +1053,9 @@ def _accepted(
         )
     if presented is None:
         raise HubError(f"{version} is refused: the registry's signing key is not a key")
-    shipped = acceptance.shipped_keys(registry_keys).get(str(published["key_id"]))
-    if shipped is not None and public_text(shipped) == public_text(presented):
-        key = presented  # a shipped key is trusted without first use, whatever was pinned
+    shipped = authorities.get(str(published["key_id"]))
+    if shipped is not None and public_text(shipped.key) == public_text(presented):
+        return shipped  # trusted without first use, whatever was pinned
     elif mode == "shipped":
         raise HubError(
             f"{version} is refused: the registry's signing key is not one shipped with this "
@@ -909,6 +1067,16 @@ def _accepted(
             "pinned for it. If its operator confirms the new key, remove the registry's "
             f"'{_REGISTRY_PIN}' entry from {_pins_where()} and pull again"
         )
+    return acceptance.Authority(key)
+
+
+def _accepted(
+    agent_id: str, meta: Mapping[str, Any], authority: acceptance.Authority | None
+) -> bool | None:
+    """The existing counter-signature check still precedes any cache or archive use."""
+    if authority is None:
+        return None
+    version = f"{agent_id}@{meta.get('version')}"
     checked = meta.get("checked")
     record = checked.get("accepted") if isinstance(checked, Mapping) else None
     if record is None:
@@ -916,7 +1084,7 @@ def _accepted(
             f"{version} is not counter-signed by the registry, which has a signing key: "
             "refused (its operator counter-signs with `mendari registry countersign`)"
         )
-    problem = acceptance.problem(record, key, str(published["key_id"]))
+    problem = acceptance.problem(record, authority.key, archive.key_id(authority.key))
     if problem is None:
         problem = acceptance.names_problem(
             record,
@@ -967,11 +1135,23 @@ def _trusted_keys(
     is such a key."""
     from mendari.hub import yank
 
-    listed = client.namespace(namespace)["keys"]
-    found = {k["key_id"]: archive.load_public_key(k["public_pem"].encode()) for k in listed}
-    for key_id, key in found.items():
-        if archive.key_id(key) != key_id:
+    listed = client.namespace(namespace).get("keys")
+    if not isinstance(listed, list):
+        raise HubError("the registry did not list the publisher's keys")
+    found = {}
+    for item in listed:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("key_id"), str)
+            or not isinstance(item.get("public_pem"), str)
+            or not item["public_pem"].isascii()
+            or item["key_id"] in found
+        ):
+            raise HubError("the registry listed a malformed or duplicate publisher key")
+        key = archive.load_public_key(item["public_pem"].encode())
+        if archive.key_id(key) != item["key_id"]:
             raise HubError("the registry listed a key under the wrong id")
+        found[item["key_id"]] = key
     revoked = {k["key_id"]: _revoked_at(k) for k in listed}
     when = yank.at({"at": signed_at}) if isinstance(signed_at, str) else None
     untrusted = {
@@ -987,11 +1167,13 @@ def _trusted_keys(
         )
     pins = _read_pins()
     mine = _pins_of(pins, client.url)
-    pinned = set(mine.get(namespace, []))
+    held = mine.get(namespace, [])
+    if not isinstance(held, list) or not all(isinstance(item, str) for item in held):
+        raise HubError("the publisher's pinned keys cannot be read")
+    pinned = set(held)
     if not pinned or accept_new_key:
         pinned |= set(found)
-        pins[_pin_url(client.url)] = {**mine, namespace: sorted(pinned)}
-        _write_pins(pins)
+        _pin(client.url, namespace, mine.get(namespace), sorted(pinned))
     elif signer not in pinned:
         raise HubError(
             f"{namespace} is signed by {signer}, which this machine has not seen before; "

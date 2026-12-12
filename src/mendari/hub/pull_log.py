@@ -1,0 +1,322 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A registry pull's log (docs/spec/log.md sections 7.4, 10.3 and 10.6).
+
+The verifier takes a whole pull. The network can stop between any two steps. Keep the
+introductions before asking for the head and the head before asking for the recalled list,
+including on a refusal. Check the entire transcript with the original state, the original
+archive bytes and the locally computed digest before returning anything. Compare the saved
+state again at that point, even on an unchanged head or a registry with no log.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from mendari import log_format as fmt
+from mendari.core import clock
+from mendari.errors import HubError
+from mendari.hub import acceptance
+
+if TYPE_CHECKING:
+    from mendari.hub.client import RegistryClient
+
+_LOG = logging.getLogger(__name__)
+PIN = "@log"  # never a namespace
+AGE_ENV = "MENDARI_REGISTRY_MAX_HEAD_AGE_S"
+_NOTE_CAP = fmt.MAX_HEAD_LINE_BYTES + 1024  # note, origin and JSON wrapping
+_PROOF_CAP = (fmt.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
+Compare = Callable[[str, Mapping[str, Any], Mapping[str, Any]], bool]
+
+
+class Moved(Exception):
+    """Another pull changed the snapshot. Retry, but never discard proof of a fork."""
+
+    def __init__(self, outcome: fmt.Outcome | None = None, keys: bytes | None = None) -> None:
+        self.outcome, self.keys = outcome, keys
+
+
+def unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A duplicate member must not hide a log, a pinned key or a revocation."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def max_age_ms() -> int:
+    seconds = os.environ.get(AGE_ENV)
+    if seconds is None:
+        return fmt.MAX_HEAD_AGE_MS
+    value = seconds.strip()
+    if value.isascii() and value.isdigit() and len(value) <= 5:
+        age = int(value) * 1000
+        if fmt.MIN_HEAD_AGE_MS <= age <= fmt.MAX_HEAD_AGE_MS:
+            return age
+    raise HubError(f"{AGE_ENV} is a whole number of seconds from 300 to 21600")
+
+
+def _shown(state: fmt.Client) -> dict[str, Any]:
+    evidence = state.evidence
+    # No export on a pull. Section 10.3 permits keeping the ends of U in this case.
+    waiting = state.uncovered
+    if len(waiting) > 2:
+        waiting = (waiting[0], waiting[-1])
+    return {
+        "root": {
+            "origin": state.entry.origin,
+            "keys": [fmt.key_text(key) for key in state.entry.keys],
+        },
+        "note": state.note,
+        "introductions": [intro.note for intro in state.introductions],
+        "rolled_back": state.rolled_back,
+        "uncovered": [list(item) for item in waiting],
+        "evidence": None
+        if evidence is None
+        else {
+            "heads": list(evidence.heads),
+            "proof": [base64.b64encode(value).decode() for value in evidence.proof],
+            "held": list(evidence.held),
+            "lists": [list(side) for side in evidence.lists],
+        },
+    }
+
+
+def _kept(saved: Any) -> fmt.Client:
+    """Never read a broken pin as an empty log. A kept fork preempts every network call."""
+    try:
+        root = acceptance.log_root(saved["root"])
+        if saved["evidence"] is not None:
+            raise HubError("registry log refused: fork")
+        note = saved["note"]
+        notes = saved["introductions"]
+        if (
+            not isinstance(note, str)
+            or not isinstance(notes, list)
+            or len(notes) > fmt.MAX_INTRODUCTIONS
+        ):
+            raise ValueError
+        introductions = tuple(fmt.read_introduction(value) for value in notes)
+        entries = [root]
+        for introduction in introductions:
+            entries.append(fmt.introduced(entries[-1], introduction))
+        # K may predate an introduction we accepted alongside a subsequently refused head.
+        # Section 10.3 permits verification of our own note under a prefix of I.
+        head = None
+        if note:
+            for entry in reversed(entries):
+                try:
+                    head = fmt.verify_head(note, entry)
+                    break
+                except fmt.LogRefused:
+                    continue
+            if head is None:
+                raise ValueError
+        waiting = tuple((size, when) for size, when in saved["uncovered"])
+        if (
+            type(saved["rolled_back"]) is not bool
+            or any(type(n) is not int for item in waiting for n in item)
+            or (head is None and (waiting or saved["rolled_back"]))
+            or (head and (not waiting or waiting[-1][0] != head.size))
+            or (waiting and waiting[0][0] < 1)
+            or (len(waiting) > 1 and waiting[0][0] >= waiting[-1][0])
+        ):
+            raise ValueError
+        state = fmt.Client(
+            root, note, head, introductions, waiting, rolled_back=saved["rolled_back"]
+        )
+        if _shown(state) != saved:
+            raise ValueError
+        return state
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise HubError("the registry log's pinned state cannot be read") from None
+
+
+def _note(data: bytes, *, origin: str | None = None) -> str:
+    value = fmt.parsed(data)
+    fields = {"note"} if origin is None else {"origin", "note"}
+    if not isinstance(value, dict) or set(value) != fields or not isinstance(value["note"], str):
+        raise fmt.LogRefused(fmt.MALFORMED)
+    if origin is not None and value["origin"] != origin:
+        raise fmt.LogRefused(fmt.ORIGIN)
+    return value["note"]
+
+
+def _proof(data: bytes, size: int) -> tuple[bytes, ...]:
+    """A bad unsigned proof cannot be evidence. Only canonical, 32-byte hashes reach the
+    verifier, which distinguishes a proven fork from a proof that simply fails."""
+    try:
+        body = fmt.parsed(data)
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"proof"}
+            or not isinstance(body["proof"], list)
+        ):
+            raise ValueError
+        if len(body["proof"]) > fmt.MAX_CONSISTENCY_HASHES:
+            raise fmt.LogRefused(fmt.TOO_LARGE, size)
+        result = []
+        for text in body["proof"]:
+            value = base64.b64decode(text, validate=True)
+            if len(value) != fmt.HASH_BYTES or base64.b64encode(value).decode() != text:
+                raise ValueError
+            result.append(value)
+        return tuple(result)
+    except fmt.LogRefused as error:
+        if error.code == fmt.TOO_LARGE:
+            raise
+        raise fmt.LogRefused(fmt.CONSISTENCY, size) from None
+    except (ValueError, TypeError):
+        raise fmt.LogRefused(fmt.CONSISTENCY, size) from None
+
+
+class PullLog:
+    """One attempt, at the pin snapshot taken before its first HTTP request."""
+
+    def __init__(
+        self, registry: RegistryClient, pins: Mapping[str, Any], compare: Compare, max_age: int
+    ) -> None:
+        self.registry = registry
+        self.compare = compare
+        self.max_age = max_age
+        self.before = _kept(pins[PIN]) if PIN in pins else None
+        self.expected = {PIN: pins.get(PIN)}
+        self.transcript: fmt.Pull | None = None
+        self.publication: fmt.Proved | None = None
+
+    def _get(self, name: str, cap: int, **params: str | int) -> bytes:
+        status, data = self.registry.log_read(name, cap, **params)
+        if status != 200:
+            raise HubError(f"the registry log's {name} answered HTTP {status}")
+        return data
+
+    def _keep(self, outcome: fmt.Outcome, keys: bytes | None = None) -> fmt.Client:
+        shown = _shown(outcome.client)
+        if shown != self.expected[PIN]:
+            if not self.compare(self.registry.url, self.expected, {PIN: shown}):
+                raise Moved(outcome, keys)
+            self.expected[PIN] = shown
+        if outcome.code is not None:
+            raise HubError(f"registry log refused: {fmt.LogRefused(outcome.code, outcome.at)}")
+        return outcome.client
+
+    def _between(self, state: fmt.Client, head: fmt.Head) -> tuple[bytes, ...]:
+        if state.head is None or head.size == state.head.size:
+            return ()
+        start, end = sorted((state.head.size, head.size))
+        data = self._get("proof/consistency", _PROOF_CAP, **{"from": start, "to": end})
+        return _proof(data, head.size)
+
+    def _resume(self, moved: Moved) -> None:
+        """Compare a losing writer's signed material against the winner before re-fetching.
+        The registry need never show it again. A head read earlier is no longer the newest,
+        so compare it as such, with a new proof if needed, without reporting rollback."""
+        outcome = moved.outcome
+        if outcome is None:
+            return  # the last, read-only comparison lost: the state had already been saved
+        previous = outcome.client
+        if self.before is None or self.before.entry != previous.entry:
+            raise HubError("the registry log's pinned root changed during verification")
+        if previous.evidence is not None:
+            state = replace(self.before, evidence=previous.evidence)
+            self._keep(fmt.Outcome(state, fmt.FORK, outcome.at))
+        elif moved.keys is not None:
+            self.before = self._keep(fmt._prepared(self.before, moved.keys), moved.keys)
+        elif previous.head is not None:
+            proof = self._between(self.before, previous.head)
+            self.before = self._keep(
+                fmt.client_head(self.before, previous.note, clock.epoch_ms(), proof=proof)
+            )
+
+    def resume(self, moved: Moved) -> None:
+        try:
+            self._resume(moved)
+        except fmt.LogRefused as error:
+            raise HubError(f"registry log refused: {error}") from None
+
+    def read(self, subject: str, authority: acceptance.Authority | None) -> None:
+        """Read the material of a pull, before the archive or any cached copy is used."""
+        try:
+            self._read(subject, authority)
+        except fmt.LogRefused as error:
+            raise HubError(f"registry log refused: {error}") from None
+
+    def _read(self, subject: str, authority: acceptance.Authority | None) -> None:
+        shipped = authority.log if authority else None
+        status, keys = self.registry.log_read("keys", fmt.MAX_KEYS_BYTES)
+        if status == 404:
+            head_status, _ = self.registry.log_read("head", _NOTE_CAP)
+            if head_status == 404 and self.before is None and shipped is None:
+                if authority is None:
+                    self.expected["@registry"] = None
+                _LOG.warning("This registry serves no log. Its withdrawals cannot be verified.")
+                return
+            raise HubError(f"registry log unavailable (keys HTTP 404, head HTTP {head_status})")
+        if status != 200:
+            raise HubError(f"the registry log's keys answered HTTP {status}")
+        if authority is None:
+            raise HubError("a registry log needs a trusted registry signing key")
+        if self.before is None:
+            root = shipped or fmt.root_entry(
+                _note(self._get("root", _NOTE_CAP)), authority.key.public_bytes_raw()
+            )
+            self.before = fmt.Client(root)
+        elif shipped is not None and shipped != self.before.entry:
+            raise HubError("the shipped registry log root differs from the pinned one")
+
+        # These are the verifier's own intermediate steps. A later HTTP failure cannot
+        # undo a key rotation, a fork or a larger tree that already covers a recall.
+        state = self._keep(fmt._prepared(self.before, keys), keys)
+        note = _note(self._get("head", _NOTE_CAP), origin=state.entry.origin)
+        head = fmt.verify_head(note, state.entry, state.introductions)
+        now = clock.epoch_ms()
+        fmt.check_clock(head, now)
+        if now - head.time > self.max_age:
+            raise fmt.LogRefused(fmt.STALE, head.size)
+        proof = self._between(state, head)
+        kept = self._keep(fmt.client_head(state, note, now, proof=proof, newest=True))
+        if kept.head is not None and head.size < kept.head.size:
+            raise fmt.LogRefused(fmt.ROLLED_BACK, head.size)
+        recalls = self._get("recalls", fmt.MAX_RECALLS_BYTES, size=head.size)
+        pull = fmt.Pull(subject, note, proof, recalls, b"", b"", "", keys)
+        fmt._check_not_recalled(pull, head)
+        receipt = self._get(
+            "receipts", fmt.MAX_RECEIPT_BYTES, version=subject, size=head.size, time=head.time
+        )
+        # Section 10.6 step 5 precedes the download. Reject even if the archive endpoint
+        # is down or the publisher listing that follows would otherwise be pinned.
+        held = fmt.read_receipt(receipt)
+        if held.payload is None:
+            raise fmt.LogRefused(fmt.MALFORMED)
+        if held.note != note:
+            raise fmt.LogRefused(fmt.INCLUSION, held.index)
+        self.publication = fmt.verify_receipt(receipt, state.entry, state.introductions)
+        self.transcript = replace(pull, receipt=receipt)
+
+    def check_archive(self, downloaded: str) -> None:
+        """A download already refused by its metadata is never unpacked. Say when it also
+        differs from the signed publication, before any local digest can be computed."""
+        if self.publication is not None:
+            payload = self.publication.payload
+            if payload is None or payload.get("archive_sha256") != downloaded:
+                raise HubError(f"registry log refused: artifact at {self.publication.index}")
+
+    def finish(self, data: bytes, digest: str) -> None:
+        """The complete pull, checked at the time the archive is ready. Also compare a
+        no-op with durable state: another pull may have learned of a log, fork or withdrawal."""
+        if self.transcript is not None:
+            assert self.before is not None
+            outcome = fmt.verify_pull(
+                self.before,
+                replace(self.transcript, archive=data, digest=digest),
+                clock.epoch_ms(),
+                max_age=self.max_age,
+            )
+            if outcome.code is not None:
+                raise HubError(f"registry log refused: {fmt.LogRefused(outcome.code, outcome.at)}")
+        if not self.compare(self.registry.url, self.expected, {}):
+            raise Moved

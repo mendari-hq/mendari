@@ -640,10 +640,10 @@ DEADLINES = {
     "hub/client.py": [
         (
             "                if clock.monotonic() > deadline:\n"
-            "                    raise HubError(f\"the registry's archive took longer than "
-            '{bound_s:g} s")\n',
+            "                    raise HubError(f\"the registry's {what} took longer than "
+            '{limit:g} s")\n',
             "",
-            "RegistryClient.archive",
+            "RegistryClient._bounded",
         )
     ],
     "standards/fhir_client.py": [

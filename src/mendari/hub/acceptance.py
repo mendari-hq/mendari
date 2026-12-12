@@ -18,8 +18,13 @@ publisher key (`hub/client.py`).
 
 The keys a client trusts without first use ship in `registry_keys.json`, beside this module:
 
-    {"format": "mendari.registry-keys/1",
-     "keys": [{"key_id": "ed25519:<16 hex>", "public_key": "<base64, 32 bytes>"}]}
+    {"format": "mendari.registry-keys/2",
+     "keys": [{"key_id": "ed25519:<16 hex>", "public_key": "<base64, 32 bytes>",
+               "log": {"origin": "<origin>", "keys": ["<verifier key>", ...]}}]}
+
+`log` is optional, a registry root at size 1 (docs/spec/log.md section 7.4). At release add
+the independently verified public verifier strings under the acceptance key they belong to.
+Without it (including every /1 file), a log's root needs that key's signed introduction.
 
 Public keys only, never a hostname: whichever registry presents one of them and signs with it
 is trusted. It ships the Mendari registry's key, made by its owner on 2026-11-15.
@@ -32,19 +37,22 @@ import binascii
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from mendari import log_format as fmt
 from mendari.core.checkpoint import key_id as raw_key_id
 from mendari.core.checkpoint import load_public
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import yank
 
 FORMAT = "mendari.registry-acceptance/1"
-KEYS_FORMAT = "mendari.registry-keys/1"
+KEYS_FORMAT = "mendari.registry-keys/2"
+_OLD_KEYS_FORMAT = "mendari.registry-keys/1"
 KEYS_FILE = Path(__file__).with_name("registry_keys.json")
 # What an acceptance names: the version, exactly (`NAMED`), then who signed it and when.
 NAMED = ("agent", "version", "digest", "archive_sha256", "publisher_key_id")
@@ -125,31 +133,68 @@ def names_problem(record: Mapping[str, Any], **named: Any) -> str | None:
     return f"it names another {' and '.join(other)}".replace("_", " ") if other else None
 
 
-def shipped_keys(path: Path | None = None) -> dict[str, Ed25519PublicKey]:
-    """The registry keys shipped with this package (`registry_keys.json`, or the file at
-    `path`), by id: each trusted without first use. Read strictly: a file that is not one, or a
-    key filed under an id that is not its own, is refused whole rather than trusted in part."""
+@dataclass(frozen=True)
+class Authority:
+    """One registry's acceptance key and the log root shipped for that key, if any."""
+
+    key: Ed25519PublicKey
+    log: fmt.TrustEntry | None = None
+
+
+def log_root(value: Any) -> fmt.TrustEntry:
+    """A registry log root as shipped or pinned. Other kinds and later entries cannot be set."""
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"origin", "keys"}
+        or not isinstance(value["origin"], str)
+        or not isinstance(value["keys"], list)
+    ):
+        raise ValueError
+    return fmt.trust_entry(value["origin"], fmt.REGISTRY_LOG, 1, value["keys"])
+
+
+def authorities(path: Path | None = None) -> dict[str, Authority]:
+    """Read /1 or /2 whole. No duplicate members, extra fields, misfiled or repeated keys.
+    The log entry is trusted only with the acceptance key in the very same record."""
     source = path or KEYS_FILE
     try:
-        listing = json.loads(source.read_text(encoding="utf-8"))
+        listing = fmt.parsed(source.read_bytes())
     except (OSError, ValueError):
         raise HubError(f"the registry keys file {source.name} cannot be read") from None
-    keys = listing.get("keys") if isinstance(listing, dict) else None
-    if not isinstance(listing, dict) or set(listing) != {"format", "keys"}:
-        raise HubError(f"{source.name} is not a {KEYS_FORMAT} file")
-    if listing["format"] != KEYS_FORMAT or not isinstance(keys, list):
-        raise HubError(f"{source.name} is not a {KEYS_FORMAT} file")
-    found: dict[str, Ed25519PublicKey] = {}
-    for entry in keys:
-        if not isinstance(entry, dict) or set(entry) != {"key_id", "public_key"}:
-            raise HubError(f"{source.name}: a key is its key_id and public_key, nothing else")
+    if (
+        not isinstance(listing, dict)
+        or set(listing) != {"format", "keys"}
+        or listing["format"] not in (_OLD_KEYS_FORMAT, KEYS_FORMAT)
+        or not isinstance(listing["keys"], list)
+    ):
+        raise HubError(f"{source.name} is not a {KEYS_FORMAT} or {_OLD_KEYS_FORMAT} file")
+    found: dict[str, Authority] = {}
+    for entry in listing["keys"]:
+        fields = {"key_id", "public_key"}
+        if not isinstance(entry, dict) or not fields <= set(entry):
+            raise HubError(f"{source.name}: each key needs its key_id and public_key")
+        log = None
+        if "log" in entry and listing["format"] == KEYS_FORMAT:
+            fields.add("log")
+            try:
+                log = log_root(entry["log"])
+            except ValueError:
+                raise HubError(f"{source.name}: invalid registry log root") from None
+        if set(entry) != fields or not isinstance(entry["public_key"], str):
+            raise HubError(f"{source.name}: invalid registry key fields")
         try:
-            key = load_public(str(entry["public_key"]))
+            key = load_public(entry["public_key"])
         except Unavailable:
             raise
         except MendariError:
             raise HubError(f"{source.name}: a public key is 32 bytes in base64") from None
-        if raw_key_id(key) != entry["key_id"] or entry["key_id"] in found:
+        key_id = raw_key_id(key)
+        if key_id != entry["key_id"] or key_id in found:
             raise HubError(f"{source.name}: a key is filed once, under its own id")
-        found[str(entry["key_id"])] = key
+        found[key_id] = Authority(key, log)
     return found
+
+
+def shipped_keys(path: Path | None = None) -> dict[str, Ed25519PublicKey]:
+    """The acceptance keys shipped with this package, by id (both list versions)."""
+    return {key_id: authority.key for key_id, authority in authorities(path).items()}
