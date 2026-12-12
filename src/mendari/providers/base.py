@@ -565,6 +565,8 @@ class Provider(ABC):
     type: ClassVar[str]
     # Remote providers make network calls: they are metered, rate-limited and parallelised.
     remote: bool = False
+    # Only leaves that can separate request preparation, transport and parsing opt in.
+    can_overlap: bool = False
     # Whether its output may propose actions (spec §13.6): an `agent` variant's may.
     proposes: bool = False
 

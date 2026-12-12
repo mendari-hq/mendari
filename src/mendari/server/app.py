@@ -59,8 +59,8 @@ from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
+from mendari.providers import draws, provider_allow_list
 from mendari.providers import http as provider_http
-from mendari.providers import provider_allow_list
 from mendari.server import api_docs, evaluation_replay, security_log, sessions
 from mendari.server.action_routes import add_action_routes
 from mendari.server.agent_routes import (
@@ -360,7 +360,8 @@ def create_app(
     work_share = settings.max_decisions_per_org(most_work, threads)
     # Each pool the remote calls go out through holds one connection for every call the slots
     # admit at once, so that no call waits for one: a wait there is the deployment's (ADR-0029).
-    provider_http.size_pools(most_calls(most_work, threads))
+    width = settings.provider_draw_width()
+    provider_http.size_pools(most_calls(most_work, threads, width))
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
     stop = Stop(settings.drain_s())  # likewise
     security_log.configure()
@@ -522,6 +523,9 @@ def create_app(
     )
     # Every served agent, found and built once, here, and never in a request
     # (`server/serving.py`).
+    draw_pool = (
+        draws.Dispatcher(most_work or threads, status_org=status_org) if width == 2 else None
+    )
     serving = start_serving(
         store=store,
         agents_paths=agents_paths,
@@ -536,6 +540,7 @@ def create_app(
         validation=validation,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        draw_pool=draw_pool,
     )
     agents, served_here = serving.agents, serving.served_here
     agent_or_404, decision_for = serving.agent_or_404, serving.decision_for
@@ -575,6 +580,8 @@ def create_app(
                 registry_app.state.registry_log.start()
             yield
         finally:
+            if draw_pool is not None:
+                draw_pool.close()
             if registry_app is not None:
                 registry_app.state.registry_log.stop()
             log_runner.stop()
