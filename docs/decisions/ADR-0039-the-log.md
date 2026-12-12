@@ -800,6 +800,24 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 
 ### 10. The registry the same
 
+**The opening and visibility decision (2026-12-12).** Two independent design reviews
+examined existing publications, recalls, deletions, claims and clients. The registry keeps
+the old head as its bridge and appends the public statements defined in spec §10.6 in
+the migration transaction, under the new writer fence. Replaying from genesis would
+break the bridge rule. Old immutable chains can also contain non-monotonic times and
+withdrawals of versions no new leaf can name, even after the operator deletes a version.
+The original hash chain and earlier signed checkpoints remain verifiable.
+
+Private submissions and recalls retain their audit details. Only the public statements
+of listed versions enter the pull protocol. A deletion also withdraws a version, exactly
+once. A pending version and its recall stay private until approval. The registry checks
+the original chained record and its immutable row before issuing an opening or approval
+statement. A statement binds that row by `source_sha256`, never by a new `row` member
+that could vouch for a change to it. Integration may take several turns, but a signed
+head offered for a pull must cover the withdrawals visible when it is made. A receipt
+names the particular heartbeat as well as its size. No change to the leaf encoding,
+the proof algorithms, or either verifier's acceptance rules is needed.
+
 - **The registry's chain gets its own log:** leaves `mendari.registry-log-leaf/1` whose stream
   is the namespace (a publisher proves its namespace's history is complete): the stream key
   spec §4 computes from the payload's `namespace` or `agent`, or a `namespace:` subject, never
@@ -814,9 +832,9 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   is no version in the spec's form would make every client refuse the list for good: releases up to
   0.4.2 took a version in another script's digits, so the log opens only where no such version is
   left to recall (the plan, phase 4), and a log that holds such a recall is refused (spec §10.4
-  step 6). `agent.yanked` is a public
-  kind: its payload is the recall record the registry already serves with the version
-  (`yank`). The list is served beside the head (`GET /v1/log/recalls`).
+  step 6). `agent.yanked` is the public withdrawal statement of §10.6. Its source
+  is the private recall or deletion. The list is served beside the head
+  (`GET /v1/log/recalls`).
 - **What the client checks on every pull:** the registry's key document, where it serves one,
   before the head, so that the first pull after a key is replaced passes; the head's signatures
   against the entry it trusts for that registry; its age, at most 6 hours by default

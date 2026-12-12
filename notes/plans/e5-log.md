@@ -630,12 +630,13 @@ operator deletes it (`mendari registry delete`; a deletion is listed as a recall
 After it, `recall`, and every other write that chains an event about a version, refuses a
 subject in another form.
 
-**To settle before this phase: what was chained before the log opened.** Spec §10.6 takes the
-recalled set from `agent.yanked` **leaves** and the published event from an `agent.published`
-leaf. Versions published or recalled before the bridge have neither: as written, a pull of one
-published before has no receipt, and one recalled before is in no head's `recalls`. Nothing here
-says which is meant (the registry's whole chain made leaves at the opening, or a rule for what
-the bridge covers).
+**Settled after two independent design reviews, 2026-12-12.** Keep the actual old head as
+the bridge. In the same migration transaction, re-attest listed versions and withdrawals
+by the minimal, chained public statements of spec §10.6. Keep an actor, claim and private
+row evidence in the private event. Only approval makes a pending namespace's statements
+public. Test the old and new paths, the two orders of approval against withdrawal,
+concurrent migrations, and a withdrawal past the first integration batch. No signed head
+may omit a known withdrawal. See ADR-0039 point 10 for the alternatives and limits.
 
 **Tests:**
 

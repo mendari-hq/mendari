@@ -1032,6 +1032,43 @@ last leaf so shown.
 
 ### 10.6 A registry pull
 
+**Opening an existing registry.** The bridge (§5.2) names the actual last event of the
+previous chain. Its old events stay byte for byte as written. In the same migration, the
+registry appends a public `agent.published` statement for each listed, non-deleted version
+and one public `agent.yanked` statement for each listed version withdrawn by recall or
+deletion. The statements attest the existing rows at the opening. They do not claim the
+original event was a leaf or issue a new publisher signature. A tombstone for an old version
+outside the grammar below stays behind the bridge. An invalid version without a matching
+tombstone prevents migration. No first signed head may leave out a prior withdrawal.
+
+**What is public.** The private events of a submission and a recall are `agent.submitted`
+and `agent.recalled`. The existing `agent.deleted` keeps the private deletion record. A
+public statement is itself chained with its exact payload before it is served. A publication
+names only `agent`, `version`, `digest`, `archive_sha256` and `source_sha256` (the hash of
+the immutable version row). A withdrawal names only `agent`, `version`, `cause` (`yank`
+or `delete`) and `source_sha256` (the hash of the corresponding row). Each has the version
+as subject. A withdrawal withdraws the version for good. Deletion after a recall adds no
+second withdrawal. Where both already exist when the statement is made, the recall wins.
+No public statement contains an actor, a claim, a token id, or a row projection.
+
+The registry chains these statements in the transaction that makes a listed version
+available or withdraws it. A pending or refused namespace has no public statements.
+Approval publishes the statements of the versions it lists, with any withdrawals, in
+the same transaction. A client never receives an intermediate signed head that omits
+a committed withdrawal visible to the signing turn. A configured signer whose log has
+yet to cover such a withdrawal answers unavailable, including during initial catch-up.
+Public hash tiles expose no entry. A bundle containing private entries is never public.
+
+**Reading one head.** `GET /v1/log/keys` serves §7.4's key document, `/v1/log/root`
+serves the acceptance key's root introduction as `{"note": "..."}`, and `/v1/log/head`
+serves `{"origin": "...", "note": "..."}`. The consistency proof at
+`/v1/log/proof/consistency?from=<size>&to=<size>` is `{"proof": [...]}` with each
+hash in base64. A receipt request may also give `time=<unix milliseconds>` to select
+the exact head of that size, including after a heartbeat. An unknown pair is refused.
+The client checks the note byte for byte. A registry without a log may answer 404 for
+both keys and head. A client with no previous trust in that log warns and continues
+only on this explicit absence. A previously seen log cannot disappear silently.
+
 The registry's log is a log as above (§5.4 leaves). Its head has the `recalls` line:
 
     recalls = b64(H(framed(text("mendari.recalls/1")) || u32(n)
