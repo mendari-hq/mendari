@@ -70,3 +70,24 @@ def test_a_wide_parent_set_still_uses_the_subject_index_after_statistics(
             for before in range(97, 157, 6):
                 ancestry = plans(db, ids, before)["ancestors"]
                 assert ancestry["index"] and not ancestry["spill"] and not ancestry["scan_history"]
+
+
+def test_postgres_plans_do_not_rescan_history_per_batch() -> None:
+    from tests.conftest import postgres_target
+    from tests.support.verification_plan import plans
+
+    # Only a plan control, separate from the scale fixture. A broad subject
+    # sample on a freshly written table used to scan every event in each batch.
+    with postgres_target() as url, AuditStore(url) as store:
+        for n in range(20):
+            entries = [
+                (f"subject-{i}", {"version": "trial", "org": "synthetic"})
+                for i in range(n * 500, (n + 1) * 500)
+            ]
+            with store._db.session(exclusive=True) as writer:
+                store._append_many(writer, "notice.acknowledged", entries)
+        with store._db.snapshot(long=True) as db:
+            observed = plans(db, [f"subject-{i}" for i in range(500)], 10_001)
+        for item in observed.values():
+            assert item["index"] and not item["scan_history"] and not item["spill"], item
+            assert item["rows_touched"] <= 1000
