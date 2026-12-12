@@ -32,6 +32,7 @@ from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
 from mendari.server.errors import log_busy
 from mendari.server.fhir_contract import FhirDecision, FhirDecisionReplay
+from mendari.server.fhir_replay import original_work
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import (
@@ -203,10 +204,10 @@ def add_decide_routes(
             answering = answering_of(request, outputs=False)
             after_ids = links(request)
             is_shadow = shadow_mode(request)
-            decided: tuple[DecisionResult, dict[str, Any]] = decision_for(
-                f"{namespace}/{name}"
-            ).decide_fhir(payload, shadow=is_shadow, after=after_ids, answering=answering)
-            return decided
+            with original_work():
+                return decision_for(f"{namespace}/{name}").decide_fhir(
+                    payload, shadow=is_shadow, after=after_ids, answering=answering
+                )
 
         result, task = await on_a_thread(decided_now)
         receipt = await log.receipt_member(request, result)

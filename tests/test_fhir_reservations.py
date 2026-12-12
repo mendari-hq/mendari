@@ -628,3 +628,57 @@ def test_the_reserved_connection_is_the_one_the_provider_actually_uses(
         ]
         assert credential not in json.dumps(rows(store)) + first.text + replay.text
         assert "agent.test" not in json.dumps(rows(store))
+
+
+def test_promotion_between_version_check_and_execution_does_not_decide_the_replacement(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from mendari.core.agent import load_agent
+    from mendari.server import app as app_module
+    from mendari.server.serving import Serving, start_serving
+
+    folder = tmp_path / "new-version"
+    shutil.copytree(TRIAGE_DIR, folder)
+    manifest = folder / "agent.yaml"
+    manifest.write_text(manifest.read_text().replace("version: 1.0.0", "version: 2.0.0", 1))
+    earlier = load_agent(TRIAGE_DIR)
+
+    def raced(**kwargs: Any) -> Serving:
+        current = start_serving(**kwargs)
+        # The first lookup sees version one. The real decision_for already serves two.
+        return replace(current, agent_or_404=lambda _: earlier)
+
+    monkeypatch.setattr(app_module, "start_serving", raced)
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[folder])) as client,
+        AuditStore(db_target) as store,
+    ):
+        refusal = client.post(OPERATION, headers=KEY, json=payload(OPERATION))
+        outcome_of(refusal, 409)
+        assert "retry-after" not in refusal.headers
+        assert decided(store) == 0 and not rows(store)
+
+
+@pytest.mark.parametrize("path", [JSON, OPERATION])
+def test_the_original_agent_missing_on_takeover_requires_reconciliation(
+    db_target: str, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as first,
+        failpoints.install({"decision.record.before": failpoints.fail(lambda: StoreBusy("lock"))}),
+    ):
+        outcome_of(first.post(path, headers=KEY, json=payload(path)), 503)
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR])) as replacement,
+        AuditStore(db_target) as store,
+    ):
+        monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+        [before] = rows(store)
+        answer = replacement.post(path, headers=KEY, json=payload(path))
+        assert "reconcile" in outcome_of(answer, 409)[0]["diagnostics"].lower()
+        assert "retry-after" not in answer.headers and REPLAYED not in answer.headers
+        [after] = rows(store)
+        assert before["ids"] == after["ids"] and after["state"] == "released"
+        assert decided(store) == 0

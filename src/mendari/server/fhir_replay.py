@@ -16,8 +16,8 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import Any, Literal
@@ -38,7 +38,7 @@ from mendari.core.log.receipts import Receipts
 from mendari.core.site_codes import SiteCodeMaps
 from mendari.core.spec import Outcome, Priority
 from mendari.core.text import well_formed
-from mendari.errors import AgentValidationError, FhirError
+from mendari.errors import AgentNotFoundError, AgentValidationError, FhirError
 from mendari.providers import ENDPOINT_ENVS, Answer, ProviderInfo
 from mendari.providers.deadline import due
 from mendari.server.errors import operation_outcome
@@ -56,6 +56,23 @@ MEDIA = "application/fhir+json"
 # already in the decision record, including its redactions.
 _KIND = re.compile(r"fhir/1/([0-9]|10)/([0-9]|10)")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_CHANGED = (
+    "The reserved decision's inputs or configuration changed. "
+    "Reconcile the earlier request before deciding again."
+)
+
+
+@contextmanager
+def original_work() -> Iterator[bool]:
+    """A previously bound request must still resolve its agent, version and mapping."""
+    claim = idempotency.claimed("decision")
+    resuming = claim is not None and len(claim.ids) > 1
+    try:
+        yield claim is not None
+    except (AgentNotFoundError, AgentValidationError, FhirError):
+        if resuming:
+            raise HTTPException(409, _CHANGED) from None
+        raise
 
 
 @dataclass(frozen=True)
@@ -219,11 +236,7 @@ class FhirRequest:
         )
         if len(row.ids) > 1:
             if row.result_kind != kind or row.ids[1] != work:
-                raise HTTPException(
-                    409,
-                    "the reserved decision's inputs or configuration changed. "
-                    "Reconcile the earlier request before deciding again.",
-                )
+                raise HTTPException(409, _CHANGED)
             return
         references = (work, self._reference(row, kind, work))
         if not claim.keys.bind_decision(row, kind, references):
