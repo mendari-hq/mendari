@@ -1242,3 +1242,29 @@ and 1,058. Each form keeps the single statement under the lock. The two
 new shapes are the key alone and the key with its connection and events.
 The 19 Chromium checks included lost replies, truncated JSON and busy
 resends. The connection check remains a fresh probe.
+
+### Signed-in store administration and SMART integration, 2026-12-12
+
+Author key registration and revocation, promotion, retirement and draft
+withdrawal commit a single-use request key with the operation. The result
+binds the original administrative projection and the event reference. The
+read of a replacement checks the retirement and promotion in event order.
+Current identity, access and organization are required on every retry.
+A successful replay only refreshes the original organization's serving cache.
+
+The combined targeted run on SQLite and Postgres passed 274 checks. In
+the new in-write forms the job measured the following maximum parameter
+bytes and counts. Registering a key took 1,035 bytes and 28 parameters,
+revoking one took 884 and 24, promoting a version took 2,144 and 51,
+retiring it took 1,108 and 28, and withdrawing it took 964 and 25.
+Each adds the 15 fields of the key row. All previously measured forms
+remain covered. Three additional SMART decision write combinations carry
+the key alongside the decision and its event, with optional inputs and
+first-use settings. Statement and row ceilings are unchanged.
+
+The dashboard holds the action's key, principal, organization and request
+body through a lost or truncated answer. The combined browser selection
+passed 28 checks. The separate SMART path holds the launch through a lost
+reply and refuses a replaced launch. Six two-instance exercises confirmed
+the first reservation survives the interrupted request, the successor
+uses that decision id and a second lost reply adds no new decision.
