@@ -3,8 +3,9 @@
 ## Status
 
 Proposed, 2026-12-12. This is the provider work reserved by
-[ADR-0031](ADR-0031-instruments-clock-simulation-and-telemetry.md). The design and the
-trial values below await review. Neither feature is enabled by this record. The measurements
+[ADR-0031](ADR-0031-instruments-clock-simulation-and-telemetry.md). Independent review
+approved characterization first, then a repeat-only trial after the accounting and
+consensus checks. Speculative checks and breaker activation remain deferred. The measurements
 in `notes/plans/provider-concurrency-and-availability.md` use synthetic inputs and in-process
 fakes. A trial with a live upstream still needs the owner's approval.
 
@@ -96,6 +97,11 @@ a route thread or a second work slot. Keep the slot and its organization share u
 started work has ended. If no helper is ready, run that pair serially before either draw
 starts. Never enqueue a backlog or abandon a billable call at a future's timeout.
 
+The first experiment keeps the primary and checker in separate phases.
+Even with speculative dispatch disabled, an existing batched request can
+already include a later member's selected fields. Document that distinction
+and require separate approval for any new disclosure to a checker.
+
 ### 3. Preserve identity, accounting and the evidence for the decision
 
 Use [ADR-0037](ADR-0037-the-retry-contract.md)'s existing key bytes. Allocate each
@@ -120,6 +126,15 @@ fails with the primary's code and contributes no answer, action, text or signal.
 identifies an existing difference for priced but invalid LLM answers that must be resolved
 explicitly before rollout. A change to evaluation accounting would need its own review.
 
+Account for the send even if a later batch member owns its only valid answer
+and that member's primary fails preflight. An early canned return also keeps
+the cost of any earlier live draw. Test both with a local contribution present.
+When an unexpected exception escapes before recording, settle the known
+unrecorded usage once. After recording has begun, use committed evidence or
+a conclusive rollback. An uncertain commit must never be charged a second time
+on the assumption that it failed. Keep a bounded record of any unresolved
+settlement and preserve the existing claim and recovery rules.
+
 For fixed inputs, admission decisions and indexed replies, completion order changes none
 of the following.
 
@@ -133,7 +148,10 @@ of the following.
   Keep composite provenance, the checker's caps and nested checks, and the existing
   distinction between a checker that can propose and one that cannot. A failed checker
   records `<member>:<code>` per question. A checker able to propose that failed leaves
-  every primary proposal disputed. No composite member supplies written output.
+  every primary proposal disputed. When both can propose, agreement requires
+  the same proposal on every applicable draw, with no refusal or dispute by
+  either member. The union carried for a reviewer is insufficient proof.
+  The rule applies to reads and drafts too. No composite member supplies written output.
 - **Decision.** Preserve evidence and reason order, `Checked` counts and canned flags.
   Calibration, repeat and check caps precede the action and workflow caps. Holds and
   approvals are still checked at record time. Only the final result determines drafts,
@@ -143,11 +161,12 @@ of the following.
 ### 4. Open a circuit on repeated full timeouts
 
 Keep a bounded table in the serving process. Partition by verified organization,
-provider type, resolved origin and configured model or service identity. Resolve an
+provider type, resolved origin, effective configured attempt timeout and
+configured model or service identity. Resolve an
 organization's connection before choosing a key. Use the requested LLM model, or the
 agent id and service id (slot and variant if unnamed). Keep only opaque keys. A change
 of response model, reported version or token leaves the circuit unchanged. Failures
-cannot open a circuit for a different organization, model or origin. Deployment
+cannot open a circuit for a different organization, model, timeout or origin. Deployment
 budgets remain shared.
 
 Consult the circuit before the daily count. Pin the admission for that upstream for the

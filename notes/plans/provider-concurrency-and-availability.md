@@ -112,6 +112,30 @@ table, event kind, payload key, error code, writer mark or signed format.
 
 ## 3. Freeze the behaviour and separate accounting
 
+**Independent review, 2026-12-12.** Characterize serial runs first. The
+original serial path could release a read or draft proposed on only one
+checker draw. Fourteen of twenty initial cases failed on either the
+disposition or its explanation. After requiring both members' agreement,
+the twenty cases and the direct refused-proposal test passed. Repeated
+authorization stays held and a review override denies the proposal.
+The broader action, quota and policy selection passed 587 tests. See
+`tests/test_caps_together.py`.
+
+Keep repeat-only dispatch conditional on one accounting owner per actual
+send. Independently test a priced call whose only valid batch member is
+never consumed, a live answer followed by a canned fallback, and failures
+after one or more calls before or during recording. Preserve usage under
+each provider's original grouping and mark any unpriced total unknown.
+On exceptional exits distinguish confirmed rollback, confirmed commit
+and an unknown outcome. Do not blindly add usage after a recording error.
+Prove every helper has settled before the route's slot can be returned.
+
+Checker speculation requires separate approval and a benefit beyond
+repeat-only overlap. Observe timeout classifications before enabling a
+breaker. Use a dedicated eligible multi-draw workload, with individual
+logical call, HTTP attempt, token and cost ceilings. The ordinary demo
+load test uses a single ineligible call.
+
 Start each step with its failing test. Preserve the old path as the comparison at width
 one. Keep existing serial assertions, including the one-call failed-primary test in
 `tests/test_second_signal.py`. Add enabled cases beside them. Test helpers live under
@@ -141,8 +165,9 @@ one. Keep existing serial assertions, including the one-call failed-primary test
    `Checked.extra_calls`. Keep the existing accounting path for local and canned
    outputs, which can have values without a send.
 4. **Prove the correction from section 1 separately.** For a shared LLM batch,
-   `answer_batch` assigns usage to its first successful member. If none succeeds,
-   account once at the sender using validated usage. Exercise invalid JSON (unpriced),
+   `answer_batch` assigns usage to its first successful member. If no result
+   consumes that share, account once at the sender using validated usage.
+   Exercise invalid JSON (unpriced),
    valid usage plus bad probabilities (priced), mixed member validity and cached shares.
    Compare decision, `result.usage` and `usage_ledger`, including the case where a
    speculative checker succeeds and its primary times out. Expect the primary's error,
@@ -256,10 +281,13 @@ attained the expected bounds. A load test is still required.
 2. **Partition and bound the table.** In a new `providers/availability.py`, key an
    app-owned table by a process-keyed digest of length-framed fields. Use the verified
    organization (`DEFAULT_ORG` only in open mode when unset), provider type,
-   `origin_of` of the resolved endpoint and the ADR's configured identity. Denied or
+   `origin_of` of the resolved endpoint, effective configured attempt timeout
+   and the ADR's configured identity. Denied or
    malformed endpoints keep their own errors. Never retain raw URLs, paths, tokens,
    payloads, exceptions or response ids. Same-origin routes with the same service
-   identity share health. Test distinct aliases, services, organizations, ports and a
+   identity and timeout share health. A two-second synthetic response must
+   remain available to a 30-second configuration when the one-second
+   configuration has timed out. Test distinct aliases, services, organizations, ports and a
    changed connection. Bound the table to 1,024 entries. Reclaim idle closed entries
    after 60 s and inactive expired open entries after a further 60 s. Never evict
    an in-flight entry or a live probe. At capacity, let an untracked key use normal
