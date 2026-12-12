@@ -59,7 +59,8 @@ def prepare(
     params: tuple[str, ...] = (key.scope.org, key.scope.principal, key.key_hash, SCHEMA_ROW)
     if holder is not None:
         lookup += (
-            ", (SELECT status FROM hub_claims WHERE org = ? AND namespace = ?) AS retry_holder"
+            ", (SELECT c.status FROM hub_claims c JOIN hub_namespaces n ON n.name = c.namespace "
+            "WHERE c.org = ? AND c.namespace = ?) AS retry_holder"
         )
         params += (key.scope.org, holder)
     slot = opening.named.get(join)

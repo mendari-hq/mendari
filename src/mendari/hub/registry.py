@@ -1231,7 +1231,8 @@ class RegistryStore(
         it, checked again in that session (`_still_owned`)."""
         key = archive.load_public_key(public_pem.encode())
         key_id = archive.key_id(key)
-        self.namespace(namespace, REVIEWER)
+        if idempotency.claimed() is None:  # a keyed writer checks the held namespace at open
+            self.namespace(namespace, REVIEWER)
         opening = _token_read(Opening(), token)
         if most is not None:
             opening.read(
@@ -1347,7 +1348,8 @@ class RegistryStore(
         not expired) for `namespace`; with `day_most`, refused (429) when `org` minted that
         many in the last 24 hours. Both are counted in the write's own exclusive session, so
         requests at once cannot all pass the count."""
-        self.namespace(namespace, REVIEWER)
+        if idempotency.claimed() is None:  # a keyed writer checks the held namespace at open
+            self.namespace(namespace, REVIEWER)
         if isinstance(days, bool) or not 1 <= days <= MAX_TOKEN_DAYS:
             raise HubError(f"a token lives 1 to {MAX_TOKEN_DAYS} days")
         org, owner = _label(org, "the organization", 200), _label(owner, "the owner", 200)
@@ -1935,6 +1937,20 @@ class RegistryStore(
             "superseded": sum(1 for report in listed if report["superseded_by"] is not None),
         }
 
+    def _version_to_change(self, namespace: str, name: str, version: str) -> dict[str, Any]:
+        """A keyed writer needs only the immutable target before the lock. Its
+        complete reviewer view comes from the committed event's boundary."""
+        if idempotency.claimed() is None:
+            return self.version(namespace, name, version, REVIEWER)
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT * FROM hub_versions WHERE namespace = ? AND name = ? AND version = ?",
+                (namespace, name, version),
+            )
+        if row is None:
+            raise HubError("no such agent version", 404)
+        return _version_row(row, listed=False)
+
     def _at_transition(
         self,
         reference: tuple[str, str],
@@ -1967,7 +1983,7 @@ class RegistryStore(
         may differ from the one the publisher declared) and a short note. The newest review of a
         version is the one shown; each is chained."""
         publications.require_version(namespace, name, version)
-        found = self.version(namespace, name, version, REVIEWER)
+        found = self._version_to_change(namespace, name, version)
         review_id = secrets.token_hex(8)
         reviewed: dict[str, Any] = {
             "id": review_id,
@@ -2044,7 +2060,7 @@ class RegistryStore(
         signature holds with a key of the namespace's (`signer: publisher`) or the registry's
         own (`signer: registry`). A version is recalled once (409)."""
         publications.require_version(namespace, name, version)
-        found = self.version(namespace, name, version, REVIEWER)
+        found = self._version_to_change(namespace, name, version)
         expected = {
             "agent": f"{namespace}/{name}",
             "version": version,
@@ -2169,7 +2185,7 @@ class RegistryStore(
         published again. The archive's bytes go when no version that is not deleted needs
         them."""
         publications.require_version(namespace, name, version)
-        found = self.version(namespace, name, version, REVIEWER)
+        found = self._version_to_change(namespace, name, version)
         deleted_at = _now_ms()
         sha = found["archive_sha256"]
         opening = _withdrawal_read(Opening(), namespace, name, version)
