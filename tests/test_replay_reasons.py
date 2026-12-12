@@ -353,3 +353,45 @@ def test_native_runtime_drift_is_reported_even_when_only_low_bits_change(decisiv
     assert not result.candidate_differences and result.exit_code == 1
     assert "rules[0].mass" in result.runtime_differences
     assert ("outcome" in result.runtime_differences) == decisive
+
+
+@pytest.mark.parametrize("cap", ["provider", "hold", "input", "workflow", "action"])
+def test_the_first_cap_that_changes_a_decision_is_distinct_from_information(cap: str) -> None:
+    case = independent()
+    facts = case["facts"]
+    p = facts["evaluation"]
+    if cap == "provider":
+        p["caps"] = [{"kind": "repeat", "group": 0}, {"kind": "check", "group": 1}]
+    elif cap == "hold":
+        p["holds"] = ["operator"]
+    elif cap == "input":
+        facts["limits"] = [0, 1]
+    elif cap == "workflow":
+        facts.update(after=[0], upstream=[{"position": 0, "state": "waits", "version": "same"}])
+    else:
+        facts["declares_actions"] = True
+        p["proposals"] = member()["facts"]["evaluation"]["proposals"]
+        p["proposals"][0]["allow_auto"] = False
+    case["observed"] = replay.evaluate(grammar.Facts.model_validate(facts), case["arithmetic"])
+    assert replay.verify(wire(case)).status == "same"
+    p["rules"][0]["outcome"] = "HUMAN_REVIEW"
+    result = replay.verify(wire(case))
+    assert result.status == "changed" and result.differences == ("reasons",)
+    assert [i for i, r in enumerate(case["observed"]["reasons"]) if r.get("changed")] == [1]
+
+
+@pytest.mark.parametrize("cause", ["operator", "quota", "origin"])
+def test_hold_reason_keeps_the_closed_source_without_any_rendered_text(cause: str) -> None:
+    case = independent()
+    p = case["facts"]["evaluation"]
+    p["holds"] = ["operator"]
+    case["observed"] = replay.evaluate(
+        grammar.Facts.model_validate(case["facts"]), case["arithmetic"]
+    )
+    if cause == "operator":
+        p["holds"] = ["unavailable"]
+    elif cause == "quota":
+        p["quota"] = True
+    else:
+        p["origin"] = ["withdrawn"]
+    assert replay.verify(wire(case)).differences == ("reasons",)
