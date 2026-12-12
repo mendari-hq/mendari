@@ -10,9 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from mendari import Decision, load_agent
+from mendari import log_format as fmt
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore, OrgPins
 from mendari.core.audit import AuditStore
@@ -28,9 +30,16 @@ from tests.test_registry_acceptance import _client
 from tests.test_registry_log import manual_turns, signing  # noqa: F401
 from tests.test_registry_pull_log import (
     HEAD,
+    KEY,
+    KEYS,
+    NOW,
     OTHER,
+    PUBLISHER,
+    RECALLS,
     SUBJECT,
+    URL,
     VERSION,
+    ZERO,
     Recording,
     cached,
     pins,
@@ -152,7 +161,7 @@ def test_a_cache_lock_timeout_cannot_leave_the_withdrawn_version_usable(
         before = (cached() / MARKER).read_bytes()
         alternate.withdraw()
         with hub._cache_lock(cached()):
-            with pytest.raises(HubError, match=r"locked|recalled"):
+            with pytest.raises(HubError, match=r"cache.*locked"):
                 pull(SUBJECT, client)
             assert (cached() / MARKER).read_bytes() == before
             assert pins()["@log"]["note"] == alternate.served[HEAD]["note"]
@@ -175,6 +184,8 @@ def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
         south = approved(agents.load("south", digest))
         assert north.decide(BILL).outcome is south.decide(BILL).outcome is Outcome.AUTO
         alternate.withdraw()
+        with pinned_in(OrgPins(store, "north", "author")), pytest.raises(HubError, match="fetch"):
+            pull(SUBJECT, client)
         with (
             pinned_in(OrgPins(store, "north", "author")),
             pytest.raises(HubError, match="recalled"),
@@ -191,6 +202,9 @@ def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
         assert pulled_record(cached())["yank"] is None
         held(machine)
         assert south.vouched() and approved(restarted.load("south", digest)).vouched()
+        with store._db.session(exclusive=True) as db:
+            db.all("UPDATE store_pins SET value = 'null' WHERE org = 'north' AND name = '@log'")
+        assert not north.vouched() and south.vouched()
 
 
 @pytest.mark.parametrize("existing", [True, False])
@@ -217,3 +231,204 @@ def test_failure_loading_the_published_build_rolls_back_the_whole_copy(
         else:
             assert not cached().exists()
         assert pull(SUBJECT, client).digest == alternate.payload["digest"]
+
+
+def test_a_replacement_cannot_lend_its_recall_or_counter_signature(
+    alternate: Recording, recorded: Recording, tmp_path: Path
+) -> None:
+    # A legacy installation that gains a log follows that registry, even when
+    # another registry publishes the same files. Neither can speak for the other.
+    alternate.override.update({KEYS: 404, HEAD: 404, KEY: 404})
+    with alternate.client() as client:
+        original = approved(pull(SUBJECT, client))
+        before = original.agent.pulled
+        assert original.vouched() and before["accepted"] is None
+        for other in (
+            recorded,
+            Recording(load_agent(shutil.copytree(cached(), tmp_path / "copy"))),
+        ):
+            with other.client(OTHER if other is recorded else "https://mirror.example") as mirror:
+                replacement = approved(pull(SUBJECT, mirror))
+                other.withdraw()
+                with pytest.raises(HubError, match="recalled"):
+                    pull(SUBJECT, mirror)
+                held(replacement)
+                assert original.agent.pulled == before
+                assert original.decide(BILL).outcome is Outcome.AUTO
+        alternate.override.clear()
+        alternate.withdraw()
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+        held(original)
+
+
+def test_an_interrupted_list_write_is_not_clearance(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even if the list write fails, the new commitment has reached the disk."""
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        alternate.withdraw()
+        write = hub._write_private
+
+        def before_list(path: Path, data: dict[str, Any]) -> None:
+            if "withdrawals" in data[URL]["@log"]:
+                raise OSError("full")
+            write(path, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", before_list)
+            with pytest.raises(HubError, match="cannot be locked or saved"):
+                pull(SUBJECT, client)
+        assert pins()["@log"]["note"] == alternate.served[HEAD]["note"]
+        assert pulled_record(cached())["yank"] is None
+        assert not decision.vouched()
+        assert (
+            approved(load_agent(cached(), origin="hub")).decide(BILL).outcome
+            is Outcome.HUMAN_REVIEW
+        )
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+        held(decision)
+
+
+def test_a_pin_cannot_forget_a_withdrawal_on_rotation_or_a_later_signed_omission(
+    alternate: Recording,
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        alternate.withdraw()
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+        alternate.rotate()
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+        held(decision)
+        # A larger, consistent tree with a dishonest new commitment. Neither
+        # omission nor changing the event bound to an existing name is an extension.
+        alternate.add("agent.accepted", {"agent": TRIAGE.id})
+        alternate.listed.clear()
+        alternate.record()
+        with pytest.raises(HubError, match="recalls at"):
+            pull(SUBJECT, client)
+        assert pulled_record(cached())["yank"] is None
+        held(decision)
+        held(approved(load_agent(cached(), origin="hub")))
+
+
+def test_a_later_pull_resolves_an_interrupted_head_before_replacing_it(
+    alternate: Recording,
+) -> None:
+    """A signed set may change again while someone is still reading the first."""
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        alternate.withdraw()
+        first = alternate.served[RECALLS]
+        alternate.override[RECALLS] = 503
+        with pytest.raises(HubError, match="503"):
+            fetch(SUBJECT, client)
+        assert not decision.vouched()
+        alternate.add("agent.accepted", {"agent": TRIAGE.id})
+        alternate.listed.append(fmt.Recall("elsewhere/other@1.0.1+test", 4, alternate.previous))
+        alternate.record(when=NOW + 1)
+
+        def old_list() -> httpx.Response:
+            del alternate.override[RECALLS]
+            return httpx.Response(200, json=first)
+
+        alternate.override[RECALLS] = old_list
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+        # Only the two fields the note commits to survive, and just one cumulative set.
+        kept = pins()["@log"]["withdrawals"]
+        assert kept == {
+            "note": alternate.served[HEAD]["note"],
+            "entries": [[item.version, item.event_hash] for item in alternate.listed],
+        }
+        held(decision)
+
+
+@pytest.mark.parametrize(
+    "damage", ["event", "shape", "signature", "lost", "another root", "limit", "null"]
+)
+def test_unreadable_or_replaced_pins_never_clear_a_logged_copy(
+    alternate: Recording, recorded: Recording, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        alternate.withdraw()
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+    held(decision)
+    path = hub._pins_path()
+    saved = pins()
+    proof = saved["@log"]["withdrawals"]
+    if damage == "lost":
+        path.unlink()
+    elif damage == "limit":
+        monkeypatch.setattr(hub, "_OFFLINE_PIN_BYTES", 1)
+        path.write_bytes(path.read_bytes() + b" ")
+    else:
+        if damage == "event":
+            proof["entries"][0][1] = ZERO
+        elif damage == "shape":
+            proof["entries"] = None
+        elif damage == "signature":
+            proof["note"] += "invalid"
+        elif damage == "null":
+            saved["@log"] = None
+        else:
+            with recorded.client(OTHER) as other:
+                fetch(SUBJECT, other)
+            saved = json.loads(path.read_text())[OTHER]
+        hub._write_private(path, {URL: saved})
+    assert not decision.vouched()
+    assert approved(load_agent(cached(), origin="hub")).decide(BILL).outcome is Outcome.HUMAN_REVIEW
+    if damage in ("event", "shape", "signature"):
+        alternate.calls.clear()
+        with alternate.client() as client, pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert alternate.calls == []
+
+
+def test_a_cached_marker_must_still_name_the_loaded_digest_and_registry(
+    alternate: Recording,
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+    good = decision.agent.pulled
+    for change in ({"digest": "sha256:" + ZERO}, {"registry": "https://["}, {"log_root": 1}):
+        hub._write_private(cached() / MARKER, {**good, **change})
+        assert decision.agent.pulled == good
+        assert not approved(load_agent(cached(), origin="hub")).vouched()
+    (cached() / MARKER).unlink()
+    assert not approved(load_agent(cached(), origin="hub")).vouched()
+
+
+def test_a_legacy_hit_cannot_transfer_publisher_trust_to_another_registry(
+    alternate: Recording,
+) -> None:
+    alternate.override = {KEYS: 404, HEAD: 404}
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+        original = agent.pulled
+    alternate.override[PUBLISHER] = {"keys": []}
+    with alternate.client(OTHER) as other, pytest.raises(HubError, match="not trusted"):
+        pull(SUBJECT, other)
+    assert pulled_record(cached()) == original
+
+
+def test_an_unsigned_list_cannot_hold_an_approved_copy(alternate: Recording) -> None:
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+        before = pins()
+        alternate.served[RECALLS]["recalls"].append(
+            {"version": SUBJECT, "event_hash": ZERO, "index": 1}
+        )
+        with pytest.raises(HubError, match="recalls at"):
+            pull(SUBJECT, client)
+    assert pins() == before and agent.pulled["yank"] is None
+    assert approved(agent).decide(BILL).outcome is Outcome.AUTO

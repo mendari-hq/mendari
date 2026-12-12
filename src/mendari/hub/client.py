@@ -17,9 +17,9 @@ can refuse service, never delete or write outside the cache.
 Every pull and fetch from a logged registry also checks section 10.6 of the log specification
 (`hub/pull_log.py`). Even a cache hit uses the original archive and a locally computed digest.
 A withdrawal refuses that version. A pull also marks this registry's cached copy recalled
-or removes it on a confirmed deletion. The last head, introductions and any evidence of a
-fork are pinned under `@log`. Only a registry with no trusted log and explicit 404 answers
-on both log keys and head gets the legacy path with a warning.
+or removes it on a confirmed deletion. The last head, introductions, authenticated withdrawals
+and any evidence of a fork are pinned under `@log`. Only a registry with no trusted log
+and explicit 404 answers on both log keys and head gets the legacy path with a warning.
 
 A recalled version (a signed `mendari.yank/1` record, `hub/yank.py`) is never the latest. For
 a legacy registry an exact version still pulls. `recall_of` shows the record and whether the
@@ -71,8 +71,9 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -288,9 +289,18 @@ def _read_pins() -> dict[str, Any]:
     held = _PINS.get()
     if held is not None:
         return held.read()
-    path = _pins_path()
+    return _machine_pins(_pins_path())
+
+
+def _machine_pins(path: Path, limit: int = -1) -> dict[str, Any]:
+    """Read exactly this machine file, even inside another caller's `pinned_in`."""
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            if 0 <= limit < size:
+                raise HubError("the registry pin file is too large to check offline")
+            data = source.read(size + 1)
+            text = data.decode("utf-8") if len(data) == size else ""
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError):
@@ -332,6 +342,78 @@ def _pins_of(pins: dict[str, Any], url: str) -> dict[str, Any]:
     if _REGISTRY_PIN in mine and not isinstance(mine[_REGISTRY_PIN], str):
         raise HubError("the registry's pinned key cannot be read")
     return mine
+
+
+def _same_registry(source: object, current: object) -> bool:
+    return (
+        isinstance(source, str)
+        and isinstance(current, str)
+        and is_https_or_local(source)
+        and is_https_or_local(current)
+        and _pin_url(source) == _pin_url(current)
+    )
+
+
+def refreshed_origin(
+    original: dict[str, Any], marker: Mapping[str, Any], digest: str
+) -> dict[str, Any]:
+    """Never adopt another build's provenance, even at the same cache coordinate."""
+    if (
+        _same_registry(original.get("registry"), marker.get("registry"))
+        and original.get("digest") == marker.get("digest") == digest
+        and original.get("archive_sha256") == marker.get("archive_sha256")
+        and original.get("key_id") == marker.get("key_id")
+        and original.get("log_root") in (None, marker.get("log_root"))
+    ):
+        if isinstance(marker.get("yank"), Mapping):
+            original["yank"] = marker["yank"]
+        if marker.get("accepted") is True:
+            original["accepted"] = True
+    return original
+
+
+# One machine file, bounded even when it holds pins for many registries. The hot
+# path stats it once. Atomic replacement invalidates the answer across processes.
+_OFFLINE_PIN_BYTES = 64 * 1024 * 1024
+
+
+@lru_cache(maxsize=128)
+def _machine_withdrawn(
+    path: Path, registry: str, subject: str, root: str | None, identity: tuple[int, ...]
+) -> bool:
+    pins = _pins_of(_machine_pins(path, _OFFLINE_PIN_BYTES), registry)
+    if pull_log.PIN in pins and pins[pull_log.PIN] is None:
+        raise HubError("the registry log pin cannot be read")
+    return pull_log.withdrawn(pins.get(pull_log.PIN), subject, root)
+
+
+def withdrawn(agent: Agent, origin: Mapping[str, Any]) -> bool:
+    """Read the pin bound at load, never the current request's or a replacement's.
+    No cache lock, directory walk or network lookup is needed for a decision."""
+    if agent.cache_pins is None and agent.registry_pin is None:
+        return False  # a caller-supplied agent, outside the cache and the store
+    registry, root = origin.get("registry"), origin.get("log_root")
+    if (
+        not isinstance(registry, str)
+        or not is_https_or_local(registry)
+        or origin.get("digest", agent.digest) != agent.digest
+        or (root is not None and not isinstance(root, str))
+    ):
+        raise HubError("the agent's registry or digest cannot be verified")
+    try:
+        address = _pin_url(registry)
+        if agent.registry_pin is not None:
+            return pull_log.withdrawn(agent.registry_pin(address), agent.ref, root)
+        path = agent.cache_pins
+        assert path is not None
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return pull_log.withdrawn(None, agent.ref, root)
+        identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        return _machine_withdrawn(path, address, agent.ref, root, identity)
+    except (OSError, ValueError):
+        raise HubError("the registry withdrawal state cannot be read") from None
 
 
 def login(url: str, token: str | None) -> dict[str, Any]:
@@ -713,7 +795,10 @@ def pull(
     registry_keys: Path | None = None,
 ) -> Agent:
     """Verify and cache a version. A logged pull checks the original archive on every pull,
-    even when the cache marker names the same version and digest."""
+    even when the cache marker names the same version and digest. A scoped pin store uses
+    `fetch`: its trust and withdrawals must never change the shared machine cache."""
+    if _PINS.get() is not None:
+        raise HubError("use fetch with scoped registry pins, outside the machine cache")
     result = _download(ref, client, accept_new_key, registry_keys, cache=True)
     assert isinstance(result, Agent)
     return result
@@ -840,12 +925,18 @@ def _attempt(
         raise HubError("the registry reports this version as recalled")
     if not logged and target is not None and target.is_dir():
         with _cache_lock(target):
-            if pulled_record(target).get("archive_sha256") == meta["archive_sha256"]:
+            marker = pulled_record(target)
+            if marker.get("archive_sha256") == meta["archive_sha256"]:
                 agent = load_agent(target, origin="hub")
-                if agent.digest == meta["digest"]:
+                if (
+                    agent.digest == meta["digest"] == marker.get("digest")
+                    and marker.get("key_id") == meta["key_id"]
+                    and marker.get("log_root") is None
+                    and _same_registry(marker.get("registry"), client.url)
+                ):
                     log.recheck()
-                    _write_origin(target, client, namespace, meta, accepted)
-                    return agent
+                    updated = _write_origin(target, client, namespace, meta, accepted)
+                    return replace(agent, origin_record=updated)
 
     verified, data = _verified(client, agent_id, version, meta, accepted, accept_new_key, log)
     marked = {**meta, "archive_sha256": verified.sha256}
@@ -862,7 +953,7 @@ def _attempt(
                 if accepted and agent.digest != meta["digest"]:
                     raise HubError("the agent is not the build the registry counter-signed")
                 if target is not None:
-                    _write_origin(staged, client, namespace, marked, accepted)
+                    _write_origin(staged, client, namespace, marked, accepted, log.root)
                     return _publish(staged, target)
     else:
         log.recheck()
@@ -881,7 +972,7 @@ def _publish(staged: Path, target: Path) -> Agent:
         staged.rename(target)
         return load_agent(target, origin="hub")
     except BaseException:
-        if not staged.exists():
+        if not staged.exists() and target.exists():
             target.rename(staged)
         if previous.exists():
             previous.rename(target)
@@ -940,8 +1031,10 @@ def _withdraw_cached(
         if authority is None:
             log.recheck()
         origin = pulled_record(target)
-        source = origin.get("registry")
-        if not isinstance(source, str) or _pin_url(source) != _pin_url(client.url):
+        if not _same_registry(origin.get("registry"), client.url) or origin.get("log_root") not in (
+            None,
+            log.root,
+        ):
             return
         # The signed list attests neither a reason nor a severity. Hold immediately,
         # before any optional publisher lookup, without discarding a previous reason.
@@ -1012,10 +1105,17 @@ def _write_origin(
     namespace: str,
     meta: Mapping[str, Any],
     accepted: bool | None = None,
-) -> None:
+    log_root: str | None = None,
+) -> dict[str, Any]:
     """The verified marker (`core/origin.py` `pulled_record`), which holds `origin_record`.
     Written whole, then moved in."""
-    _write_private(root / MARKER, origin_record(client, namespace, meta, accepted))
+    record = origin_record(client, namespace, meta, accepted)
+    if log_root is not None:
+        # A cache may be moved apart from its pin file. A store keeps both in
+        # the same database and retains the existing store_versions.pulled shape.
+        record["log_root"] = log_root
+    _write_private(root / MARKER, record)
+    return record
 
 
 def origin_record(

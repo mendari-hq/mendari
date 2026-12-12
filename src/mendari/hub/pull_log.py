@@ -2,8 +2,9 @@
 """A registry pull's log (docs/spec/log.md sections 7.4, 10.3 and 10.6).
 
 The verifier takes a whole pull. The network can stop between any two steps. Keep the
-introductions before asking for the head and the head before asking for the recalled list,
-including on a refusal. Check the entire transcript with the original state, the original
+introductions before asking for the head and the head before asking for the recalled list.
+Keep the entire authenticated set with that registry's pin before any cache work, including
+on a refusal. Check the entire transcript with the original state, the original
 archive bytes and the locally computed digest before returning anything. Compare the saved
 state again at that point, even on an unchanged head or a registry with no log.
 """
@@ -14,7 +15,7 @@ import base64
 import logging
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from mendari import log_format as fmt
@@ -64,13 +65,26 @@ def max_age_ms() -> int:
     raise HubError(f"{AGE_ENV} is a whole number of seconds from 300 to 21600")
 
 
-def _shown(state: fmt.Client) -> dict[str, Any]:
+@dataclass(frozen=True)
+class _Withdrawals:
+    """One cumulative set, in the order committed to by the signed note. Section 10.6
+    commits to the version and event hash, never the index, reason or severity."""
+
+    note: str
+    commitment: bytes
+    versions: dict[str, str]
+
+
+_EMPTY = _Withdrawals("", fmt.recalls_hash(()), {})
+
+
+def _shown(state: fmt.Client, known: _Withdrawals) -> dict[str, Any]:
     evidence = state.evidence
     # No export on a pull. Section 10.3 permits keeping the ends of U in this case.
     waiting = state.uncovered
     if len(waiting) > 2:
         waiting = (waiting[0], waiting[-1])
-    return {
+    saved: dict[str, Any] = {
         "root": {
             "origin": state.entry.origin,
             "keys": [fmt.key_text(key) for key in state.entry.keys],
@@ -88,9 +102,53 @@ def _shown(state: fmt.Client) -> dict[str, Any]:
             "lists": [list(side) for side in evidence.lists],
         },
     }
+    if known.versions:
+        # JSON object keys may be sorted when saving pins. Preserve the signed order.
+        saved["withdrawals"] = {
+            "note": known.note,
+            "entries": [list(pair) for pair in known.versions.items()],
+        }
+    return saved
 
 
-def _kept(saved: Any) -> fmt.Client:
+def _kept_head(note: str, entries: list[fmt.TrustEntry]) -> fmt.Head:
+    # A kept note may predate introductions accepted alongside a subsequently refused
+    # head. Section 10.3 permits verifying our own notes under a prefix of I.
+    for entry in reversed(entries):
+        try:
+            return fmt.verify_head(note, entry)
+        except fmt.LogRefused:
+            continue
+    raise ValueError
+
+
+def _withdrawals(saved: Any, head: fmt.Head | None, entries: list[fmt.TrustEntry]) -> _Withdrawals:
+    """Recheck the signed set, even while a later accepted head awaits its own list."""
+    note, pairs = saved["note"], saved["entries"]
+    if (
+        not isinstance(note, str)
+        or not isinstance(pairs, list)
+        or len(pairs) > fmt.MAX_RECALLS_BYTES // 64
+    ):
+        raise ValueError
+    signed = _kept_head(note, entries)
+    # Use the verifier's field checks. The index is deliberately absent from the pin.
+    recalls = [
+        fmt._read_recall({"version": version, "event_hash": event, "index": fmt.Number("0")})
+        for version, event in pairs
+    ]
+    commitment = fmt.recalls_hash(recalls)
+    if (
+        head is None
+        or signed.size > head.size
+        or (signed.size == head.size and (signed.root, signed.recalls) != (head.root, head.recalls))
+        or signed.recalls != commitment
+    ):
+        raise ValueError
+    return _Withdrawals(note, commitment, dict(pairs))
+
+
+def _kept(saved: Any) -> tuple[fmt.Client, _Withdrawals]:
     """Never read a broken pin as an empty log. A kept fork preempts every network call."""
     try:
         root = acceptance.log_root(saved["root"])
@@ -108,18 +166,7 @@ def _kept(saved: Any) -> fmt.Client:
         entries = [root]
         for introduction in introductions:
             entries.append(fmt.introduced(entries[-1], introduction))
-        # K may predate an introduction we accepted alongside a subsequently refused head.
-        # Section 10.3 permits verification of our own note under a prefix of I.
-        head = None
-        if note:
-            for entry in reversed(entries):
-                try:
-                    head = fmt.verify_head(note, entry)
-                    break
-                except fmt.LogRefused:
-                    continue
-            if head is None:
-                raise ValueError
+        head = _kept_head(note, entries) if note else None
         waiting = tuple((size, when) for size, when in saved["uncovered"])
         if (
             type(saved["rolled_back"]) is not bool
@@ -133,11 +180,29 @@ def _kept(saved: Any) -> fmt.Client:
         state = fmt.Client(
             root, note, head, introductions, waiting, rolled_back=saved["rolled_back"]
         )
-        if _shown(state) != saved:
+        known = (
+            _withdrawals(saved["withdrawals"], head, entries) if "withdrawals" in saved else _EMPTY
+        )
+        if _shown(state, known) != saved:
             raise ValueError
-        return state
+        return state, known
     except (AttributeError, KeyError, TypeError, ValueError):
         raise HubError("the registry log's pinned state cannot be read") from None
+
+
+def withdrawn(saved: Any, subject: str, root: object) -> bool:
+    """A local decision uses the same authenticated state as a pull. An interrupted
+    update cannot turn a missing list into clearance, or erase the previous set."""
+    if saved is None and root is None:
+        return False  # no log known for a legacy copy
+    state, known = _kept(saved)
+    if root is not None and (state.head is None or fmt.entry_hash(state.entry).hex() != root):
+        raise HubError("the agent's registry log pin is missing or changed")
+    if subject in known.versions:
+        return True
+    if state.head is not None and state.head.recalls != known.commitment:
+        raise HubError("the registry's signed withdrawal list is unavailable")
+    return False
 
 
 def _note(data: bytes, *, origin: str | None = None) -> str:
@@ -187,7 +252,11 @@ class PullLog:
         self.registry = registry
         self.compare = compare
         self.max_age = max_age
-        self.before = _kept(pins[PIN]) if PIN in pins else None
+        self.before: fmt.Client | None = None
+        self.known = _EMPTY
+        if PIN in pins:
+            self.before, self.known = _kept(pins[PIN])
+        self.current = self.before
         self.expected = {PIN: pins.get(PIN)}
         self.transcript: fmt.Pull | None = None
         self.publication: fmt.Proved | None = None
@@ -199,14 +268,51 @@ class PullLog:
         return data
 
     def _keep(self, outcome: fmt.Outcome, keys: bytes | None = None) -> fmt.Client:
-        shown = _shown(outcome.client)
+        head = outcome.client.head
+        if (
+            outcome.code is None
+            and self.current is not None
+            and self.current.head is not None
+            and head is not None
+            and self.current.head.recalls != head.recalls
+            and self.current.head.recalls != self.known.commitment
+        ):
+            # Another process may still be reading the list of the head we started
+            # from. Resolve that one outstanding commitment before superseding it.
+            self._recalls(self.current)
+        shown = _shown(outcome.client, self.known)
         if shown != self.expected[PIN]:
             if not self.compare(self.registry.url, self.expected, {PIN: shown}):
                 raise Moved(outcome, keys)
             self.expected[PIN] = shown
+        self.current = outcome.client
         if outcome.code is not None:
             raise HubError(f"registry log refused: {fmt.LogRefused(outcome.code, outcome.at)}")
         return outcome.client
+
+    def _recalls(self, state: fmt.Client) -> bytes:
+        """Section 10.6 step 4, for every version, before the requested one is used.
+        A new commitment may only add withdrawals. A failed write leaves the signed
+        head pending and the previous set intact, never an empty replacement."""
+        head = state.head
+        assert head is not None
+        data = self._get("recalls", fmt.MAX_RECALLS_BYTES, size=head.size)
+        listed = fmt.read_recalls(data)
+        commitment = fmt.recalls_hash(listed.recalls)
+        if (listed.origin, listed.size, commitment) != (head.origin, head.size, head.recalls):
+            raise fmt.LogRefused(fmt.RECALLS, head.size)
+        if commitment != self.known.commitment:
+            versions = {recall.version: recall.event_hash for recall in listed.recalls}
+            if not self.known.versions.items() <= versions.items():
+                raise fmt.LogRefused(fmt.RECALLS, head.size)
+            self.known = _Withdrawals(state.note, commitment, versions)
+            self._keep(fmt.Outcome(state))
+        return data
+
+    @property
+    def root(self) -> str | None:
+        """Stable through signing-key introductions, specific to this log and origin."""
+        return fmt.entry_hash(self.before.entry).hex() if self.before is not None else None
 
     def _between(self, state: fmt.Client, head: fmt.Head) -> tuple[bytes, ...]:
         if state.head is None or head.size == state.head.size:
@@ -287,9 +393,10 @@ class PullLog:
         kept = self._keep(fmt.client_head(state, note, now, proof=proof, newest=True))
         if kept.head is not None and head.size < kept.head.size:
             raise fmt.LogRefused(fmt.ROLLED_BACK, head.size)
-        recalls = self._get("recalls", fmt.MAX_RECALLS_BYTES, size=head.size)
+        recalls = self._recalls(kept)
         pull = fmt.Pull(subject, note, proof, recalls, b"", b"", "", keys)
-        fmt._check_not_recalled(pull, head)
+        if subject in self.known.versions:
+            raise fmt.LogRefused(fmt.RECALLED)
         receipt = self._get(
             "receipts", fmt.MAX_RECEIPT_BYTES, version=subject, size=head.size, time=head.time
         )
