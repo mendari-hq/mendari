@@ -849,6 +849,8 @@ def registry_log_settings() -> LogSettings:
             raise MendariError(f"{REGISTRY_LOG_KEY} requires {REGISTRY_LOG_ORIGIN}")
         for name in (LOG_KEY, LOG_NEXT_KEY, "MENDARI_REGISTRY_SIGNING_KEY"):
             other = _log_seed(name)
+            if name == "MENDARI_REGISTRY_SIGNING_KEY" and other is None:
+                raise MendariError(f"{REGISTRY_LOG_KEY} requires {name}")
             if other is not None and other in (key, following):
                 raise MendariError(f"the registry log needs a different signing key from {name}")
     return LogSettings(

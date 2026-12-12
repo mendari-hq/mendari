@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from mendari import log_format as fmt
 from mendari.core import clock
 from mendari.errors import HubError, MendariError
@@ -95,9 +97,17 @@ def _verify_bridge(data: bytes, note: str, head: fmt.Head, expected: str) -> Non
 
 
 def verify(
-    client: RegistryClient, *, ref: str, checkpoint: Path, previous: Path | None = None
+    client: RegistryClient,
+    *,
+    ref: str,
+    checkpoint: Path,
+    accepted: Path | None = None,
+    previous: Path | None = None,
+    idle: bool = False,
 ) -> dict[str, Any]:
     """Check the original acceptance key, initial root and a real version at one signed head."""
+    if idle and previous is None:
+        raise CheckFailed("an idle heartbeat check needs a previous signed report")
     if not fmt._VERSION.fullmatch(ref):
         raise CheckFailed("give a listed namespace/name@version")
     statement = _document(checkpoint)
@@ -117,12 +127,32 @@ def verify(
     pins = _Fresh()
     with pinned_in(pins):
         pulled = fetch(ref, client)
+    # A registry can change between our initial key read and the pull. The pull's
+    # own trust-on-first-use policy must never substitute a new acceptance key.
+    checked_version = pulled.meta.get("checked")
+    record = checked_version.get("accepted") if isinstance(checked_version, dict) else None
+    if (
+        acceptance.problem(record, authority.key, statement["key_id"])
+        or f"{pulled.agent_id}@{pulled.version}" != ref
+        or acceptance.names_problem(
+            record,
+            agent=pulled.agent_id,
+            version=pulled.version,
+            digest=pulled.meta.get("digest"),
+            archive_sha256=pulled.verified.sha256,
+            publisher_key_id=pulled.verified.key_id,
+        )
+    ):
+        raise CheckFailed("the pulled version does not match the original acceptance key")
+    if accepted is not None and _document(accepted) != record:
+        raise CheckFailed("the pulled version differs from the earlier acceptance")
     (held,) = pins.pins.values()
     state, _ = pull_log._kept(held.get(pull_log.PIN))
     head = state.head
     if not pulled.accepted or state.entry != root or head is None:
         raise CheckFailed("the pull did not establish the expected signed history")
     _verify_bridge(_get(client, "entries/0"), state.note, head, statement["head"])
+    progress = "initial"
     if previous is not None:
         old_note = _document(previous)["note"]
         old = fmt.verify_head(old_note, root, state.introductions)
@@ -136,12 +166,17 @@ def verify(
         checked = fmt.client_head(prior, state.note, clock.epoch_ms(), proof=proof, newest=True)
         if checked.code is not None or checked.client.head != head:
             raise CheckFailed("the new head does not extend the previous signed history")
+        progress = "heartbeat" if old.size == head.size else "extension"
+        if idle and progress != "heartbeat":
+            raise CheckFailed("the tree grew. Check an idle heartbeat in a quiet interval")
     return {
         "origin": root.origin,
         "root": fmt.entry_hash(root).hex(),
         "bridge": statement["head"],
         "ref": ref,
         "archive_sha256": pulled.verified.sha256,
+        "compared_archive": accepted is not None,
+        "progress": progress,
         "log_size": head.size,
         "signed_ms": head.time,
         "note": state.note,
@@ -153,17 +188,35 @@ def main() -> int:
     parser.add_argument("--registry", required=True)
     parser.add_argument("--ref", required=True, help="a listed namespace/name@version")
     parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--accepted", type=Path, help="require the pre-upgrade acceptance record")
     parser.add_argument("--previous", type=Path, help="also require a newer, consistent head")
+    parser.add_argument(
+        "--idle", action="store_true", help="require a heartbeat over the same tree"
+    )
     args = parser.parse_args()
     try:
         with RegistryClient(args.registry) as client:
             report = verify(
-                client, ref=args.ref, checkpoint=args.checkpoint, previous=args.previous
+                client,
+                ref=args.ref,
+                checkpoint=args.checkpoint,
+                accepted=args.accepted,
+                previous=args.previous,
+                idle=args.idle,
             )
     except (CheckFailed, fmt.LogRefused) as refused:
         print(f"Registry upgrade check failed ({refused})", file=sys.stderr)
         return 1
-    except (MendariError, OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+    except (
+        MendariError,
+        httpx.InvalidURL,
+        httpx.HTTPError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ) as exc:
         # Never echo a remote response, local path, credentials or a malformed URL.
         print(f"Registry upgrade check failed ({type(exc).__name__})", file=sys.stderr)
         return 1

@@ -189,7 +189,8 @@ Migration = Callable[["Session", int], AfterDDL | None]
 # The rows a store's schema begins with: statements (each ended by its `;`) for the version an open
 # found (None: an empty database), run once its tables are there, with the fence, in the transaction
 # that makes or raises the mark (`connect`). One script on Postgres: no round trip of their own.
-FirstRows = Callable[[int | None], Sequence[str]]
+Initial = tuple[str | None, ...]
+FirstRows = Callable[["Session", int | None, Initial | None], Sequence[str]]
 
 # What an open says of a store a pre-release Mendari made: its anchor table without a mark.
 PRE_RELEASE = (
@@ -1169,10 +1170,23 @@ def _schema_opening(
         baseline.anchor,
         *(name for name in names if name not in (baseline.table, baseline.anchor)),
     ]
-    reads: Statements = [
-        (_SCHEMA_CATALOG, (asked,)),
-        (_SCHEMA_MARK, (baseline.table, baseline.table, baseline.key, SCHEMA_ROW)),
-    ]
+    mark_sql = _SCHEMA_MARK
+    mark_params: tuple[Any, ...] = (baseline.table, baseline.table, baseline.key, SCHEMA_ROW)
+    if baseline.initial_reads:
+        # A current store needs none of its first-open evidence. When the
+        # store is new or old, the other tables may not exist. Resolve them
+        # at execution just as we do for the mark. No database value becomes
+        # SQL: both arrays come from the application's immutable baseline.
+        mark_sql = (
+            "WITH prior AS MATERIALIZED (" + _SCHEMA_MARK + ") "
+            "SELECT marked, ARRAY(SELECT CASE WHEN to_regclass(relation) IS NOT NULL "
+            "THEN query_to_xml(statement, false, false, '')::text END "
+            "FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS extra(relation, statement, n) "
+            "WHERE strpos(COALESCE(marked, ''), %s::text) = 0 ORDER BY n) AS initial FROM prior"
+        )
+        tables, queries = zip(*baseline.initial_reads, strict=True)
+        mark_params += (list(tables), list(queries), f"<value>{baseline.mark}</value>")
+    reads: Statements = [(_SCHEMA_CATALOG, (asked,)), (mark_sql, mark_params)]
     trips: list[tuple[Statements, float | None]] = (
         [(parts + reads, _client_s(waits + reads_s))]
         if waits and reads_s
@@ -1205,10 +1219,12 @@ def _schema_opening(
             raise StoreBusy("statement")
         stage[0] = "schema"
     found = cursors[-2].fetchall()
+    metadata = cursors[-1].fetchone()
     return SchemaRead(
         columned=frozenset(str(row["relname"]) for row in found if row["columned"]),
         relations=frozenset(str(row["relname"]) for row in found if row["relation"]),
-        marked=_mark_of(cursors[-1].fetchone()["marked"]),
+        marked=_mark_of(metadata["marked"]),
+        initial=tuple(_mark_of(value) for value in metadata.get("initial", ())),
     )
 
 
@@ -1311,6 +1327,10 @@ class Baseline:
     table: str
     key: str
     missing: str
+    # Optional bounded, single-value reads needed only on the first open or an
+    # upgrade. Each names its table and a fixed query supplied by that store.
+    # Postgres includes them in the opening round trip alongside the mark.
+    initial_reads: tuple[tuple[str, str], ...] = ()
 
     @property
     def mark(self) -> str:
@@ -1329,6 +1349,7 @@ class SchemaRead:
     columned: frozenset[str]
     relations: frozenset[str]
     marked: str | None
+    initial: Initial = ()
 
 
 def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = None) -> int | None:
@@ -1495,7 +1516,7 @@ def _open_schema(
     migration: Migration,
     *,
     migrate: bool,
-    first_rows: FirstRows = lambda found: (),
+    first_rows: FirstRows = lambda db, found, initial: (),
     bound_waits: Callable[[], None] = lambda: None,
     read: SchemaRead | None = None,
 ) -> tuple[int | None, WritesRefused | None]:
@@ -1513,6 +1534,7 @@ def _open_schema(
     transaction writing a row of it (a rate bucket's, a session's: a frozen instance holds one
     until the idle bound) and queued every later write of the table behind its own wait."""
     found = check_baseline(db, baseline, read)
+    initial = read.initial if read is not None else None
     after = None
     if found is not None and found < baseline.version:
         if not migrate:
@@ -1527,7 +1549,7 @@ def _open_schema(
                 *(sql + ";" for sql in after.add_columns),
                 *statements,
                 *_fence_statements(kind, baseline),
-                *first_rows(found),
+                *first_rows(db, found, initial),
             ]
         )
         after.finish(db)
@@ -1535,7 +1557,7 @@ def _open_schema(
         run_ddl(statements)
     if found is None or found < baseline.version:
         if after is None:
-            run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
+            run_ddl([*_fence_statements(kind, baseline), *first_rows(db, found, initial)])
         _mark(db, baseline, found)
     return found, None
 
@@ -3153,7 +3175,7 @@ class SqliteBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
-        first_rows: FirstRows = lambda found: (),
+        first_rows: FirstRows = lambda db, found, initial: (),
         bounds: Bounds | None = None,
     ):
         self.path = path
@@ -3735,7 +3757,7 @@ class PostgresBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
-        first_rows: FirstRows = lambda found: (),
+        first_rows: FirstRows = lambda db, found, initial: (),
         bounds: Bounds | None = None,
     ):
         self.lock_key = lock_key
@@ -4266,7 +4288,7 @@ def connect(
     migrate_url: str | None = None,
     read_only: bool = False,
     migrate: bool = False,
-    first_rows: FirstRows = lambda found: (),
+    first_rows: FirstRows = lambda db, found, initial: (),
     bounds: Bounds | None = None,
     times_lock: bool = False,
 ) -> Backend:
@@ -4359,10 +4381,18 @@ def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None)
     for, and refused as it refuses (a pre-release store, a mark no Mendari writes, a newer
     schema). A SQLite file that is not there is an error, never made; one that is is read as
     `_read_file` reads it. Its waits are `bounds` (default: the deployment's)."""
+    with schema_snapshot(target, bounds) as db:
+        return check_baseline(db, baseline)
+
+
+@contextmanager
+def schema_snapshot(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
+    """Read store marks and permanent identities together, without creating files or tables."""
     bounds = bounds or _bounds()
     if target.startswith(("postgres://", "postgresql://")):
         with reading(target, bounds) as db:
-            return check_baseline(db, baseline)
+            yield db
+        return
     if "://" in target:
         raise MendariError(
             "the database is neither a SQLite path nor a postgres:// or postgresql:// URL "
@@ -4376,7 +4406,7 @@ def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None)
     with _read_file(target, bounds.sqlite_busy_s) as local:
         local.execute("BEGIN")  # one snapshot: the mark and the anchor together
         try:
-            return check_baseline(SqliteSession(local), baseline)
+            yield SqliteSession(local)
         finally:
             local.execute("ROLLBACK")
 
