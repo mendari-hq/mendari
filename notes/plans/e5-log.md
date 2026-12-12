@@ -672,6 +672,33 @@ for loss, early replacement, a second organization, restart, interrupted
 directory moves and the approval view. The two signed time bounds and the
 idle final turn after a key change are in `tests/test_registry_log.py`.
 
+The next independent review covered legacy machine copies and restoration
+of the machine pin file alone. Each normalized registry now has a separate
+local checkpoint. Its steady state holds the address digest, public root
+fingerprint and digest of the exact accepted pin. A log change under the
+existing pin lock first saves the predecessor digest, successor state and
+any consistency proof alongside the new binding. The client replaces the
+pin file, then finalizes the small checkpoint. Each replacement syncs the
+file and, on systems that support it, its directory. No HTTP is performed
+while this lock is held. Ordinary publisher updates keep their single write.
+
+Only the exact predecessor can be advanced, after checking key history,
+signed heads, the consistency proof and the old withdrawal set. A pin
+already equal to the successor needs only finalization. Recovery preserves
+other registry and publisher entries. An interrupted write, missing companion
+or stale pin holds decisions. The offline verdict is cached by both files'
+identities and the loaded build's registry and subject. A reader rechecks
+both file identities after a cache miss. Losing or restoring both files
+together remains outside this local check.
+
+The tests cut each file replacement and directory sync while advancing
+the head and withdrawal list, restart in a separate process, and restore an
+old pin beside a current checkpoint. They cover a retained fork, rollback,
+key introduction, a changed consistency proof and a version with different
+capitalization on a case-insensitive volume. The migration command checks
+the configured signing identities before either store changes. A lost
+signing turn reports more work until another turn confirms progress.
+
 **Acceptance:** `mendari pull` refuses each tampered registry; the registry migrates on
 Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
 
