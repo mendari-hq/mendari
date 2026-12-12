@@ -412,8 +412,8 @@ class JobStore:
         """A name and a stored id both have to resolve to the verified job input.
 
         Verify the original creation commitment independently of the mutable
-        reference. Once a slice has results, its header also binds the version
-        and dataset that produced them.
+        reference. The progress and comparison checks use this same target
+        and dataset to verify the saved header and case lines.
         """
         with _dataset_evidence():
             job = self._shown(row)
@@ -1014,7 +1014,7 @@ class JobStore:
             variants = _job_evidence.variants(row, target)
             decision = self.decision_for(target, variants)
             with _dataset_evidence():
-                _job_evidence.check_dispatch(decision, data, variants, previous)
+                _job_evidence.check_dispatch(decision, target, data, variants, previous)
         case_s = decision.deadline_s or 0.0
         started = self.clock()
         results: list[DecisionResult] = []

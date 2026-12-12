@@ -95,9 +95,17 @@ def lines(row: Mapping[str, Any], order: Sequence[str]) -> list[dict[str, Any]]:
 
 
 def check_dispatch(
-    decision: Decision, data: Dataset, chosen: Mapping[str, str], previous: ledger.Ledger | None
+    decision: Decision,
+    target: Agent,
+    data: Dataset,
+    chosen: Mapping[str, str],
+    previous: ledger.Ledger | None,
 ) -> None:
     """A later slice cannot silently run under different deployment settings."""
+    actual = decision.agent
+    _require(
+        (actual.id, actual.version, actual.digest) == (target.id, target.version, target.digest)
+    )
     providers = decision.provider_info
     _require(all(providers[slot].variant == name for slot, name in chosen.items()))
     if previous is not None:
@@ -162,10 +170,14 @@ def _case(case: Mapping[str, Any], record: Mapping[str, Any], header: Mapping[st
     _require(
         set(case) == {"c", "o", "r", "q", "k", "u", "a"}
         and case["o"] in OUTCOMES
+        and (case["o"] != "AUTO" or case["r"] is not None)
+        and (case["o"] != "ABSTAIN" or case["r"] is None)
         and (case["r"] is None or case["r"] in header["questions"][header["primary"]])
         and (cost is None or (finite_number(cost) is not None and cost >= 0))
         and all(_count(value) for value in tokens)
-        and {q: e[0] for q, e in case["q"].items() if e[0] is not None} == labels
+    )
+    _require(
+        {q: e[0] for q, e in case["q"].items() if e[0] is not None} == labels
         and case["k"]
         == [i for i, (q, label) in enumerate(header["critical"]) if labels.get(q) == label]
         and case["a"]
