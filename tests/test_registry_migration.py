@@ -233,6 +233,8 @@ def test_only_a_genuine_old_deletion_leaves_an_invalid_version_behind_the_bridge
         "version-row",
         "withdrawal-row",
         "missing-yank",
+        "missing-event",
+        "disconnected",
         "wrong-kind",
         "wrong-subject",
         "wrong-agent",
@@ -266,6 +268,15 @@ def test_an_altered_source_never_becomes_a_public_statement(
             db.all("UPDATE hub_yanks SET created_at = 'changed'")
         elif damage == "missing-yank":
             db.all("DELETE FROM hub_yanks")
+        elif damage == "missing-event":
+            db.all("DELETE FROM hub_events WHERE event IN ('agent.recalled', 'agent.yanked')")
+            rehash(db_target)
+        elif damage == "disconnected":
+            db.all(
+                "UPDATE hub_events SET prev_hash = ? "
+                "WHERE event IN ('agent.recalled', 'agent.yanked')",
+                ("3" * 64,),
+            )
         elif damage == "removed-claim":
             db.all("DELETE FROM hub_claims")
         else:
@@ -378,16 +389,18 @@ def test_migration_fails_closed_on_unusable_legacy_evidence(
     assert (catalog(db_target), contents(db_target)) == before
 
 
-@pytest.mark.parametrize("damage", ["row", "source", "digest", "cause"])
+@pytest.mark.parametrize("damage", ["row", "source", "digest", "cause", "ignored-recall"])
 def test_a_public_statement_cannot_change_the_original_evidence_even_on_a_rehashed_chain(
     registry: Registry, db_target: str, damage: str
 ) -> None:
     """A public event cannot vouch for a change to the row its private record identifies."""
     assert registry.publish().status_code == 201
     store = registry.operator
+    if damage == "ignored-recall":
+        store.recall(NAMESPACE, NAME, TRIAGE.version, recall_of(registry), by="publisher")
     store.delete(NAMESPACE, NAME, TRIAGE.version, reason="removed", by="operator")
     with store._db.session(exclusive=True) as db:
-        kind = "agent.yanked" if damage == "cause" else "agent.published"
+        kind = "agent.yanked" if damage in ("cause", "ignored-recall") else "agent.published"
         event = db.one("SELECT seq, payload FROM hub_events WHERE event = ?", (kind,))
         assert event is not None
         payload = json.loads(event["payload"])
@@ -397,6 +410,9 @@ def test_a_public_statement_cannot_change_the_original_evidence_even_on_a_rehash
             payload["row"] = {"kind": "versions", "key": SUBJECT, "sha256": _row_sha(changed)}
         elif damage == "cause":
             payload["cause"] = "yank"
+        elif damage == "ignored-recall":
+            (deletion,) = db.all("SELECT * FROM hub_deletions")
+            payload.update(cause="delete", source_sha256=_row_sha(deletion))
         elif damage == "digest":
             payload["digest"] = "sha256:" + "0" * 64
         else:
@@ -498,3 +514,65 @@ def test_approval_reads_the_namespace_through_the_subject_index(db_target: str) 
         else:
             plan = db.all("EXPLAIN QUERY PLAN " + read.sql, read.params)
         assert any("hub_events_subject" in row[-1] for row in plan), plan
+
+
+@pytest.mark.parametrize("table", ["versions", "yanks"])
+def test_a_rehashed_row_still_needs_the_right_digest_and_a_recall_of_this_version(
+    registry: Registry, db_target: str, table: str
+) -> None:
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    store.recall(NAMESPACE, NAME, TRIAGE.version, recall_of(registry), by="publisher")
+    as_released(store, db_target)
+    column, event = (
+        ("metadata", "agent.published") if table == "versions" else ("record", "agent.yanked")
+    )
+    with store._db.session(exclusive=True) as db:
+        (row,) = db.all(f"SELECT * FROM hub_{table}")
+        (entry,) = db.all("SELECT payload FROM hub_events WHERE event = ?", (event,))
+        body = json.loads(entry["payload"])
+        held = json.loads(row[column])
+        if table == "versions":
+            held["digest"] = body["digest"] = "not-a-digest"
+        else:
+            held["version"] = "9.9.9"
+        row[column] = json.dumps(held, sort_keys=True)
+        body["row"]["sha256"] = _row_sha(row)
+        db.all(f"UPDATE hub_{table} SET {column} = ?", (row[column],))
+        db.all("UPDATE hub_events SET payload = ? WHERE event = ?", (_canonical(body), event))
+    rehash(db_target)
+    assert store.verify()["ok"]  # the old chain's unkeyed hashes agree
+    with pytest.raises(MendariError, match="original chained records"):
+        RegistryStore(db_target, migrate=True)
+    assert mark_of(db_target, "registry") == "mendari-registry/3"
+
+
+def test_a_second_private_source_cannot_replace_the_original(
+    registry: Registry, db_target: str, tmp_path: Path
+) -> None:
+    from mendari.hub.registry import record_event
+
+    claim = Claimed(registry, db_target, tmp_path)
+    claim.publish()
+    store = registry.operator
+    with store._db.session(exclusive=True) as db:
+        (entry,) = db.all("SELECT * FROM hub_events WHERE event = 'agent.submitted'")
+        record_event(
+            db,
+            "agent.submitted",
+            entry["subject"],
+            json.loads(entry["payload"]),
+            row=("versions", "namespace = ?", ("acme",)),
+        )
+    assert not store.verify()["ok"]
+    with pytest.raises(HubError, match="original chained records"):
+        store.decide_claim("acme", approve=True, by="reviewer")
+    assert not statements(store)
+
+
+def test_future_migrations_do_not_reopen_the_registry_log(db_target: str) -> None:
+    from mendari.hub.registry import _first_rows, _migrate
+
+    with RegistryStore(db_target) as store, store._db.snapshot() as db:
+        assert _migrate(db, 4) is None
+        assert _first_rows(4) == []

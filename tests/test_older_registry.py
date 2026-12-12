@@ -80,7 +80,8 @@ def test_a_registry_written_by_the_release_migrates_and_fences_the_running_write
 def test_a_real_legacy_version_can_be_deleted_by_the_older_release_then_migrated(
     db_target: str, tmp_path: Path
 ) -> None:
-    number = "\u0661.2.3"
+    number = "\U0001d7d9" * 60 + ".2.3"  # Four-byte digits in the first part, 64 characters in all.
+    assert len(f"acme/legacy@{number}".encode()) == 256  # too long for a leaf, too
     legacy = triage_copy(tmp_path, "acme/legacy", manifest=lambda data: data.update(version=number))
     with older_engine(installed("0.4.1"), tmp_path / "legacy") as old:
         assert old.step("registry_open", target=db_target).ok
