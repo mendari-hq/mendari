@@ -82,6 +82,8 @@ class Column(_Contract):
     variants: dict[str, str] | None = None
     lifetime: str | None = None
     copies: list[str] | None = None
+    # Destinations that receive only a reference or commitment from this field.
+    references: dict[str, str] = Field(default_factory=dict)
     proofs: list[str] = Field(default_factory=list)
 
 
@@ -358,6 +360,8 @@ def checked(data: dict[str, Any]) -> dict[Key, Rule]:
             )
             if not entry.copies or column.copies == [] or len(copies) != len(set(copies)):
                 raise ValueError(f"missing or repeated destinations for {field}")
+            if not column.references.keys() <= set(copies):
+                raise ValueError(f"reference without a destination for {field}")
             for target in copies:
                 if target.startswith("@") and target[1:] in book.media:
                     used_media.add(target[1:])
