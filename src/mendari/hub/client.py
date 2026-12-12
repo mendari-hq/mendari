@@ -68,7 +68,6 @@ import re
 import shutil
 import sys
 import tempfile
-import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -207,7 +206,7 @@ def _pin_lock(path: Path) -> Iterator[int]:
     else:
         descriptor = os.open(path.parent, os.O_RDONLY)
     try:
-        until = time.monotonic() + _PIN_WAIT_S
+        until = clock.monotonic() + _PIN_WAIT_S
         while True:
             try:
                 if sys.platform == "win32":  # pragma: no cover - Windows
@@ -220,7 +219,7 @@ def _pin_lock(path: Path) -> Iterator[int]:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except (BlockingIOError, PermissionError):
-                if time.monotonic() >= until:
+                if clock.monotonic() >= until:
                     raise HubError("registry pin state is locked") from None
                 clock.sleep(0.01)
         yield descriptor

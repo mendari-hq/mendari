@@ -42,12 +42,19 @@ bundles to public storage. Private bundles hold the entries the organization
 can prove against the public tiles. The deployment's own stream, bridge and
 key leaves require an operator-only bundle for full verification.
 
-Assign a random 128-bit bundle ID once per origin and organization. Persist its
-binding atomically outside the chain in the existing settings namespace, with
-an authenticated binding to the origin and organization, and reject a reassigned
-or colliding ID. Reads use a role scoped to that exact prefix. The engine
-discloses only the caller's binding under the same administrator permission as
-its stream. An auditor collecting every bundle verifies the result with the
+Assign a random 128-bit bundle ID once per origin and organization. The authority
+is the independent store. A database writer could otherwise remove or roll back
+an authenticated local binding. Keep a private, create-only mapping indexed by
+a domain-separated keyed digest of the origin and organization. Reserve its
+reverse mapping first, also create-only. A writer that loses a race takes the
+winner after verifying both directions. A collision gets another random ID.
+Use a durable key independent of the rotating signing key, and refuse a missing
+or mismatched mapping after the first export of the stream. Reads use a role
+scoped to that exact prefix. An authenticated administrator can read only the
+binding and signed-size bundle count of their current organization. Register
+this check before the general log reader permission. Refuse open mode and
+unbound requests, accept no organization or prefix from the browser, and
+return no-store responses. An auditor collecting every bundle verifies the result with the
 independent verifiers. A tenant holding just its own stream cannot attest the
 other streams or a deployment-wide history.
 
@@ -57,28 +64,51 @@ other streams or a deployment-wide history.
    Bootstrap only from a local signing key bound to that origin or a separately
    configured root. A row cannot introduce its own trust anchor. The first
    public root is immutable. Refuse the wrong origin, root or truncated history.
-2. Read the latest locked checkpoint, its keys, and any later immutable head
-   objects. A crash after writing a head but before advancing the checkpoint
-   leaves that head binding. Validate signatures, monotonic time and size,
-   consistency and introduction history. Refuse an inaccessible store once it
-   is configured. The integrator must see this floor before it signs, including
-   a cold start and a job following a restore.
+2. Read the latest locked checkpoint, its keys and the unique preparation that
+   follows it, if one exists. A crash between the first key introduction and
+   the first checkpoint must not lose that introduction. Validate signatures,
+   monotonic time and size, consistency and introduction history against the
+   external root. Refuse an inaccessible store once it is configured. The
+   signer checks the externally accepted prefix of keys and the prepared or
+   committed head before signing, including a cold start, rotation from the
+   command line and a job following a restore. Follow every prepared successor
+   from a stale checkpoint, cross-check later public heads and fail closed on
+   missing or unreachable objects. A reopened origin needs a fresh prefix.
 3. Read committed heads and the corresponding tiles and stream entries from
    one database snapshot. Recompute leaf hashes and check inclusion, stream
-   membership, origin and consistency before publishing. Stage bounded pieces,
+   membership, origin and consistency before publishing. Compare every changed
+   tile level against the computed tree. A paired change of entry and leaf hash
+   can otherwise escape a root check that reads a stored parent. Check `org_n`
+   against the stream walk, since that index is unsigned. Stage bounded pieces,
    release the database snapshot, and only then perform network writes. Never
    wait for a network operation under the chain lock.
-4. Write changed tiles and private bundles first, cut to the signed size. A
+4. Before publishing any part of the snapshot, create a private, immutable
+   preparation at a key determined solely by the predecessor checkpoint's
+   digest (a distinguished start for the first). It binds exactly the next
+   signed head in size and time order, its key history, and its predecessor.
+   Bind progress pages to this target, the object hashes and the version IDs.
+   Only the first conditional
+   create can win. On collision, verify and finish that exact preparation before
+   attempting the next. Do not move past a prepared head the database no longer
+   contains. This makes a crash or concurrent stale worker recoverable before
+   a public tile or introduction can claim a name.
+5. Write changed tiles and private bundles first, cut to the signed size. A
    repeated immutable name must hold identical bytes and retain its protection.
    Write the verified key document before the first head that needs it. Append
    the committed head notes in order, then advance the checkpoint last. A stale
-   worker cannot move either mutable object backwards. A crash at every boundary
+   worker cannot move either mutable object backwards. Require SHA-256 on PUT.
+   Verify the version, checksum, COMPLIANCE mode and retention from each version's
+   metadata, including a retry. Check for six calendar years from creation and
+   an unexpired deadline. Before year six, renew retention on objects needed to
+   verify later heads. A crash at every boundary
    must leave the last complete checkpoint usable and a retry able to finish.
-5. The scheduled integration and export share a time budget. Limit every read
+6. The scheduled integration and export share a time budget. Limit every read
    and write in size and elapsed time, including credentials and retries. A
    partial run reports its position and resumes. Expose counts and fixed error
    codes only. A storage fault must not change a decision. A configured archive
-   the signer cannot check stops signing and raises an alert.
+   the signer cannot check stops signing and raises an alert. Reserve budget
+   for export and alerting before integration. Report signed and archived lag
+   separately. Never begin another operation after its deadline.
 
 ## Acceptance
 

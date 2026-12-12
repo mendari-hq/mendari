@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import strategies as st
 
 from mendari import log_format
+from mendari.hub import pull_log
 from mendari.log_format import LogRefused
 from tests.support.parser_cases import (
     JSON_BYTES_FORMS,
@@ -145,6 +146,28 @@ NOTE_FORMS = (
     HEAD, INTRODUCTION, "", "\n\n", "\n\n\n", LONE, "x" * 17_000, HEAD + "— a b\n", HEAD[:-1],
     HEAD + "\n" + HEAD, HEAD.replace("\n2\n", "\n" + "9" * 5000 + "\n"),
 )  # fmt: skip
+
+
+@fuzz(
+    documents({"origin": ORIGIN, "note": HEAD}),
+    LogRefused,
+    examples=(*JSON_BYTES_FORMS, encoded({"origin": ORIGIN, "note": HEAD})),
+)
+def test_the_registry_head_envelope(data: bytes) -> None:
+    note = pull_log._note(data, origin=ORIGIN)
+    assert isinstance(note, str)
+    assert log_format.parsed(data) == {"origin": ORIGIN, "note": note}
+
+
+@fuzz(
+    documents({"proof": [base64.b64encode(bytes(32)).decode()]}),
+    LogRefused,
+    examples=(*JSON_BYTES_FORMS, encoded({"proof": []})),
+)
+def test_the_registry_proof_envelope(data: bytes) -> None:
+    proof = pull_log._proof(data, 123)
+    assert len(proof) <= log_format.MAX_CONSISTENCY_HASHES
+    assert all(len(item) == log_format.HASH_BYTES for item in proof)
 
 
 @fuzz(json_bytes, LogRefused, examples=JSON_BYTES_FORMS)

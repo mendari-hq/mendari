@@ -46,6 +46,7 @@ FUZZED: dict[str, str] = {
     "release_format.py": CORE,
     # What a verifier of a log is given: heads, receipts, keys, tiles, an answer (ADR-0039).
     "log_format.py": LOG,
+    "hub/pull_log.py": LOG,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,

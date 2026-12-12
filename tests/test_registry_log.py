@@ -20,8 +20,9 @@ from mendari.cli import main
 from mendari.core.audit import AuditStore
 from mendari.core.log import integrator as integration
 from mendari.core.log.integrator import Integrator
-from mendari.errors import MendariError
+from mendari.errors import HubError, MendariError
 from mendari.hub import yank
+from mendari.hub.client import agents_cache, fetch, pull
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
 from mendari.server.app import create_app
@@ -29,6 +30,7 @@ from tests.conftest import Registry
 from tests.conftest import hosted as as_hosted
 from tests.support.log_http import minis
 from tests.test_log_scheduled import CRON, SECRET
+from tests.test_registry_acceptance import _client
 from tests.test_registry_chain import NAME, NAMESPACE, TRIAGE
 from tests.test_registry_claims import Claimed
 
@@ -395,3 +397,37 @@ def test_registry_rotation_selects_only_the_registry_in_a_shared_database(
             assert db.all("SELECT note FROM log_heads") == before
             assert len(db.all("SELECT note FROM hub_log_heads")) == 2
         assert store.verify()["ok"]
+
+
+def test_a_real_pull_a_cached_pull_and_a_store_fetch_follow_one_signed_registry(
+    signing: tuple[bytes, bytes], registry: Registry
+) -> None:
+    """Neither a cached archive nor a stale registry response can revive a withdrawn version."""
+    assert registry.publish().status_code == 201
+    writer = RegistryLog(registry.operator).integrator()
+    assert writer.turn().alert is None
+    asked: list[str] = []
+    target = agents_cache() / TRIAGE.id / TRIAGE.version
+    with _client(registry, seen=asked) as client:
+        assert pull(SUBJECT, client).digest == TRIAGE.digest
+        assert target.is_dir()
+        assert pull(SUBJECT, client).digest == TRIAGE.digest
+        assert fetch(SUBJECT, client).verified.sha256
+        assert len([path for path in asked if path.startswith("/v1/log/receipts?")]) == 3
+        registry.operator.create_namespace("other", "community", "Other")
+        assert writer.turn().alert is None
+        assert pull(SUBJECT, client).digest == TRIAGE.digest
+        assert any(path.startswith("/v1/log/proof/consistency?") for path in asked)
+        registry.operator.recall_as_registry(
+            NAMESPACE, NAME, TRIAGE.version, reason="withdrawn", severity="high", by="operator"
+        )
+        assert writer.turn().alert is None
+        for read in (pull, fetch):
+            with pytest.raises(HubError, match="recalled"):
+                read(SUBJECT, client)
+        registry.operator.delete(NAMESPACE, NAME, TRIAGE.version, reason="removed", by="operator")
+        assert writer.turn().alert is None
+        with pytest.raises(HubError, match="deleted") as withdrawn:
+            pull(SUBJECT, client)
+        assert withdrawn.value.status == 410
+        assert not target.exists()
