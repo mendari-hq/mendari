@@ -270,6 +270,9 @@ if __name__ == "__main__":
     cli.add_argument("--shape", choices=SHAPES)
     args = cli.parse_args()
     for choice in (args.shape,) if args.shape else SHAPES:
-        print(
-            json.dumps(run(choice, args.rounds, delay_ms=args.delay_ms), sort_keys=True), flush=True
-        )
+        # The local application emits one operational line per request.
+        # Keep the actual formatting cost without mixing any per-request
+        # metadata into the aggregate evidence on this command's stdout.
+        with open(os.devnull, "w", encoding="utf-8") as sink, contextlib.redirect_stdout(sink):
+            observation = run(choice, args.rounds, delay_ms=args.delay_ms)
+        print(json.dumps(observation, sort_keys=True, allow_nan=False), flush=True)
