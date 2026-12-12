@@ -23,6 +23,8 @@ from mendari.core.text import plain
 from mendari.errors import (
     AccountRefused,
     AgentValidationError,
+    EvaluationChanged,
+    EvaluationDeadline,
     Exhausted,
     ProviderError,
     Stopping,
@@ -186,6 +188,10 @@ class Run:
     # (`Provider.sending`): a call that was not made, or that the account refused, which the
     # case's meter counts all the same, and which is no call the case paid for (`paid_calls`).
     cut_counted: bool = False
+    # A keyed evaluation can lose a whole worker's result to an exception.
+    # Capture its sends on the deciding thread, before that result is needed.
+    measured: Meter | None = field(default=None, repr=False, compare=False)
+    current: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def mark(self, cause: Unavailable) -> None:
@@ -230,6 +236,10 @@ class Run:
         its figures are the agent's."""
         if self.cut is None and stopping():
             self.mark(Stopping())
+        if self.cut is None and deadline.work_past():
+            self.mark(EvaluationDeadline())
+        if self.cut is None and self.current is not None and not self.current():
+            self.mark(EvaluationChanged())
         return self.cut
 
 
@@ -391,9 +401,7 @@ def refuse_if_cut() -> None:
     run = RUN.get()
     if run is None:
         return
-    if run.cut is None and stopping():
-        run.mark(Stopping())
-    if run.cut is not None or run.abandoned:
+    if run.cut_short() is not None or run.abandoned:
         raise ProviderError("unavailable", RUN_CUT)
 
 

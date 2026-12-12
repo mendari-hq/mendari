@@ -623,11 +623,12 @@ keeps what it would have been.
 - **The key's form.** It derives from the decision, not from a new UUID:
   `mendari-up1-` + base64url(SHA-256(`mendari-upstream-key/1`, then the length-prefixed fields:
   scope, slot, purpose, run, draw)), cut to 43 characters.
-  - **scope:** the decision's id, or `eval:<job id>:<case>` for a stored evaluation job's
-    case (its place in the job's dataset, whose digest the job holds; a run of `mendari eval`
-    or `POST .../evals` is never resumed, one cut short is started over, so its cases keep
-    their decisions' ids), or `check:<id>` for a connection's check (an id drawn for each
-    check).
+  - A decision uses its id as its **scope**. A stored evaluation job uses
+    `eval:<job id>:<case>` and a keyed `POST .../evals` uses `eval:<run id>:<case>`.
+    The case index starts at zero in the bound dataset. A synchronous run cut short
+    starts over from case zero with the same scopes. The command `mendari eval` and
+    an unkeyed HTTP run use each case's own decision id. A connection check uses
+    `check:<id>` with a fresh id per check.
   - **slot:** the provider's.
   - **purpose:** `answer`, or `check` for a second signal.
   - **run:** the repeat's index, from 0.
@@ -880,7 +881,7 @@ chain's lock after its release, which is why "every effect online" is rejected (
 | `POST`/`DELETE /api/governance…`, `/api/registry-approvals…`, `POST /api/notice/acknowledge` | keyed, in the one write | As recorded |
 | `PUT`/`DELETE /api/connections/{ns}/{name}` | keyed | The original connection revision or the original empty deletion acknowledgement |
 | `POST /api/connections/{ns}/{name}/check` | excluded | Each probe intentionally contacts the service again. Its response is transient. |
-| `POST /api/agents/{ns}/{name}/evals` | keyed; the run id drawn at reservation; lease is the evaluation's bound | The report's id and summary |
+| `POST /api/agents/{ns}/{name}/evals` | The reservation draws a run id and binds the resolved inputs before provider work. The lease covers the whole run. | The original report and comparison, with figures from that report |
 | `POST /api/store/…` (agents' improvement, copies, datasets, jobs, a job's `advance`, keys, promotions, a promotion's `retire`, uploads, an upload's `complete`, versions, a version's `edits`, `tests`, proposed tests, pulls); `DELETE /api/store/keys/{id}`, `…/versions/{digest}` | keyed (`advance` today runs a second slice when sent twice) | The object as recorded |
 | `PUT /api/store/uploads/{id}/parts/{n}` | keyed; natural: the same bytes for the same part are answered as the first | As recorded |
 | `POST /api/auth/access-requests`, `…/{id}`, `POST`/`DELETE /api/auth/invitations…`, `…/accept`, `POST /api/auth/keys`, `…/rotate`, `DELETE /api/auth/keys/{id}`, `DELETE /api/auth/members/{id}`, `PUT …/roles`, `POST /api/auth/clients`, `…/keys`, `DELETE /api/auth/clients/{id}` | keyed | As recorded; an invitation's link and a key's secret `shown_once` |

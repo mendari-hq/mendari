@@ -5,7 +5,7 @@ import { leaderboardView, wireLeaderboard } from "./leaderboard.js";
 import { providerWords, remoteModels } from "./manifest.js";
 import { reportView } from "./report.js";
 import { views, wire } from "./router.js";
-import { $, announce, api, emptyState, esc, may, agentPath, reducedMotion, slotText, state, time, toastError, whileBusy } from "./ui.js";
+import { $, announce, api, emptyState, esc, may, agentPath, orgPin, reducedMotion, slotText, state, time, toastError, whileBusy } from "./ui.js";
 import { roundsPanel } from "./written.js";
 
 const evalsState = { reports: [] };
@@ -116,13 +116,15 @@ async function showRunTab(body, empty) {
     picker.disabled = true;
     await whileBusy(button, "Running…", async () => {
       try {
-        const report = await api(`${agentPath()}/evals`, { method: "POST", body: JSON.stringify({ dataset: dataset.name }) });
-        if (state.agentId === runAgentId) evalsState.reports.unshift(report);
+        const report = await evaluate(dataset.name);
+        if (state.agentId === runAgentId && !evalsState.reports.some((r) => r.run.id === report.run.id)) {
+          evalsState.reports.unshift(report);
+        }
         if (!box.isConnected || state.agentId !== runAgentId) return;
         box.innerHTML = reportView(report);
         wire(box);
       } catch (error) {
-        if (box.isConnected) box.innerHTML = empty("The run did not finish. Choose a dataset and try again.");
+        if (box.isConnected) box.innerHTML = empty(esc(error.message));
         toastError(error.message);
       } finally {
         stopProgress();
@@ -130,6 +132,31 @@ async function showRunTab(body, empty) {
       }
     });
   });
+}
+
+// A click starts a new measurement. Recover a lost reply or a cut JSON body once,
+// with the same key, person, organization and dataset, never after a refusal.
+async function evaluate(dataset) {
+  const path = `${agentPath()}/evals`;
+  const key = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const headers = {
+    "content-type": "application/json", ...orgPin(),
+    "idempotency-key": key, "x-mendari-principal": state.me?.id ?? "open",
+  };
+  const request = { method: "POST", headers, body: JSON.stringify({ dataset }) };
+  const until = Date.now() + 300000;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const report = await api(path, request);
+      if (report?.run?.id) return report;
+    } catch (error) {
+      if (!(error instanceof TypeError) || error.status) throw error;
+    }
+    if (attempt || Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
+    if (Date.now() >= until) break;
+  }
+  throw new Error("The evaluation reply was lost. Check History before starting a new run.");
 }
 
 // A run is one request that returns when every record is done, so progress can't be a percentage:
@@ -169,7 +196,7 @@ function confirmRun(dataset, remote) {
       <h2 id="confirm-title">Run this evaluation?</h2>
       <p>It runs all <b>${dataset.n}</b> records of <b>${esc(dataset.name)}</b> through the deployed configuration, which calls these remote models for each record:</p>
       <ul>${remote.map((r) => `<li>${r}</li>`).join("")}</ul>
-      <p class="muted">These are real, metered calls. The report is saved to this deployment's history.</p>
+      <p class="muted">These are real, metered calls. A retry after an interrupted run may pay for calls again. Completed reports appear in History.</p>
       <div class="row mt-4"><span class="grow"></span><button value="cancel" autofocus>Cancel</button><button value="run" class="primary">Run ${dataset.n} records</button></div>
     </form>`;
     document.body.append(dialog);

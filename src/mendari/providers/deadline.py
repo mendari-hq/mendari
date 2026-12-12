@@ -65,6 +65,9 @@ from mendari.core import clock, patterns
 from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
+# An entire synchronous evaluation's absolute deadline. Unlike the agent's
+# own clock below, neither a database wait nor a rate limit can move it.
+_WORK_END: ContextVar[float | None] = ContextVar("evaluation_deadline", default=None)
 PASSED = "the decision's deadline passed"
 # When this process stops (`stop_by`), an instant of `time.monotonic`; None while it serves.
 _STOP: float | None = None
@@ -141,10 +144,29 @@ def decision_deadline(seconds: float | None) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def work_deadline(instant: float) -> Iterator[None]:
+    """Also clamp each case's remote calls to the time left for the whole run."""
+    outer = _WORK_END.get()
+    token = _WORK_END.set(instant if outer is None else min(outer, instant))
+    try:
+        yield
+    finally:
+        _WORK_END.reset(token)
+
+
+def work_past() -> bool:
+    end = _WORK_END.get()
+    return end is not None and _now() >= end
+
+
 def remaining() -> float | None:
     """Seconds left before the deadline (0 or less once it has passed), or None outside one: the
     process's stop when that comes first."""
     deadline = _DEADLINE.get()
+    end = _WORK_END.get()
+    if end is not None:
+        deadline = end if deadline is None else min(end, deadline)
     return None if deadline is None else within_stop(deadline) - _now()
 
 

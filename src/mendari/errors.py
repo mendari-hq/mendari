@@ -503,6 +503,8 @@ class PartlyDone(Unavailable):
 # a failure Mendari knows for certain arose on its own side.
 CutReason = Literal[
     "stop",
+    "evaluation_deadline",
+    "evaluation_changed",
     "budget_exhausted",
     "quota_exhausted",
     "connections",
@@ -620,6 +622,21 @@ class Cut(Unavailable):
     def advice_of(self, work: FigureWork) -> str:
         """What to do, said of `work`."""
         return voiced(self._advice, work)
+
+
+class EvaluationDeadline(Cut):
+    """The synchronous evaluation ran out of time across cases, including local waits."""
+
+    reason: CutReason = "evaluation_deadline"
+    _advice = "the evaluation reached its time limit. Ask for fewer cases with `limit`"
+
+
+class EvaluationChanged(Cut):
+    """An endpoint changed while the synchronous evaluation was running."""
+
+    status = 409
+    reason: CutReason = "evaluation_changed"
+    _advice = "a provider setting changed. Reconcile earlier calls before starting a new run"
 
 
 class Stopping(Cut):

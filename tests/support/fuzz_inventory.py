@@ -187,6 +187,7 @@ OWN: tuple[str, ...] = (
     "hub/admin_approval.py",  # candidate rows from the registry's own opening
     "hub/admin_keys.py",  # the middleware's typed claim and the database clock
     "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
+    "server/evaluation_replay.py",  # stored key bindings and the chosen evaluation configuration
     "core/audit/__init__.py",
     "core/audit/_fhir_replay.py",  # scoped immutable rows and previously validated events
     "core/audit/_accounts.py",

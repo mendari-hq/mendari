@@ -41,6 +41,7 @@ from mendari.release_format import CHECKS, ReleaseRefused, Trusted
 from mendari.retrying import (
     DEADLINE_S,
     HEADER,
+    KEYED_DEADLINE_S,
     MAX_ANSWER_BYTES,
     READ_KEYED_BYTES,
     AnswerTooLarge,
@@ -63,6 +64,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     **REGISTRY_OPERATIONS,
     **{route: name for name, route in _STORE_ADMIN_CALLS.items()},
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
+    ("POST", "/api/agents/{namespace}/{name}/evals"): "evaluate",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
     ("POST", "/api/smart/decide"): "smart_decide",
@@ -296,7 +298,7 @@ class Client(RegistryClient):
         organization: str | None = None,
         joining_only: bool = False,
         transport: httpx.BaseTransport | None = None,
-        deadline_s: float = DEADLINE_S,
+        deadline_s: float | None = None,
         timeout_s: float = 60.0,
         audience: str | None = None,
         pinned: Trusted | None = None,
@@ -339,7 +341,9 @@ class Client(RegistryClient):
                 headers=headers,
                 timeout=timeout_s,
                 follow_redirects=False,
-                transport=Retrying(transport, deadline_s=deadline_s),
+                transport=Retrying(
+                    transport, deadline_s=DEADLINE_S if deadline_s is None else deadline_s
+                ),
             ),
             timeout_s,
             _monotonic_now,
@@ -350,6 +354,8 @@ class Client(RegistryClient):
         self.log_heads = LogHeads(log_state)
         self._log_clock = log_clock or _wall_ms
         self._timeout_s = timeout_s
+        # The default covers a lost evaluation lease and another entire run.
+        self._evaluation_deadline_s = 2 * DEADLINE_S if deadline_s is None else deadline_s
         self._export_transport = export_transport
 
     def __enter__(self) -> Client:
@@ -382,6 +388,7 @@ class Client(RegistryClient):
         retry_body: bool = False,
         fhir_headers: Mapping[str, str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
+        evaluation: bool = False,
     ) -> Answer:
         if self._joining_only and OPERATIONS.get((method, path)) not in (
             "request_access",
@@ -389,17 +396,28 @@ class Client(RegistryClient):
         ):
             raise ValueError("a joining session can only request access or accept an invitation")
         headers = dict(fhir_headers or {})
-        if fhir_headers is not None and key is not None and not key.strip():
+        if (
+            (evaluation or retry_body or fhir_headers is not None)
+            and key is not None
+            and not key.strip()
+        ):
             raise ValueError("the idempotency key cannot be empty")
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        extensions = (
+        extensions: dict[str, Any] = (
             {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
             if keyed
-            and (retry_body or fhir_headers is not None or path.startswith("/api/registry/"))
+            and (
+                evaluation
+                or retry_body
+                or fhir_headers is not None
+                or path.startswith("/api/registry/")
+            )
             else {}
         )
+        if evaluation:
+            extensions[KEYED_DEADLINE_S] = self._evaluation_deadline_s
         with self._http.stream(
             method,
             path,
@@ -463,6 +481,31 @@ class Client(RegistryClient):
         path = f"/api/agents/{self._agent(agent_id)}/decide"
         answer = self._ok("decide", self._send("POST", path, json=dict(case), key=key, keyed=True))
         return self._kept_pending(answer)
+
+    def evaluate(
+        self,
+        agent_id: str,
+        dataset: str,
+        *,
+        limit: int | None = None,
+        providers: Mapping[str, str] | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Run one synchronous evaluation. A committed retry returns its saved comparison.
+
+        The default retry deadline is 600 seconds. A refusal with `paid_again`
+        raises CallFailed without a retry. A lost request that never committed
+        can restart the whole run and pay for direct model calls again.
+        """
+        path = f"/api/agents/{self._agent(agent_id)}/evals"
+        body: dict[str, Any] = {"dataset": dataset}
+        if limit is not None:
+            body["limit"] = limit
+        if providers is not None:
+            body["providers"] = dict(providers)
+        return self._ok(
+            "evaluate", self._send("POST", path, json=body, key=key, keyed=True, evaluation=True)
+        )
 
     def decide_fhir(
         self,
@@ -701,7 +744,10 @@ class Client(RegistryClient):
             body["token"] = token
         if allow_origin:
             body["allow_origin"] = True
-        return self._ok("set_connection", self._send("PUT", path, json=body, key=key, keyed=True))
+        return self._ok(
+            "set_connection",
+            self._send("PUT", path, json=body, key=key, keyed=True, retry_body=True),
+        )
 
     def _store_write(
         self, operation: str, key: str | None, body: dict[str, Any] | None = None, **params: str

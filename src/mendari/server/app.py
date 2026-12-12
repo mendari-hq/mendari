@@ -61,13 +61,14 @@ from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
 from mendari.providers import http as provider_http
 from mendari.providers import provider_allow_list
-from mendari.server import api_docs, security_log, sessions
+from mendari.server import api_docs, evaluation_replay, security_log, sessions
 from mendari.server.action_routes import add_action_routes
 from mendari.server.agent_routes import (
     add_agent_report_routes,
     add_agent_routes,
     add_eval_routes,
     declared_actions,
+    evaluation_answer,
     jobs_on_a_model,
 )
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
@@ -743,12 +744,12 @@ def create_app(
     add_eval_routes(
         app,
         store,
-        agent_or_404=agent_or_404,
         decision_for=decision_for,
         dataset_for=serving.dataset_for,
         budget=budget,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        connections=connection_store if connections_on else None,
         jobs_served=jobs_on_a_model(store_on=store_on, org_limits=org_limits),
     )
 
@@ -897,13 +898,15 @@ def create_app(
     keys = store.idempotency
     key_secret = idempotency.derived_key(phi.hash_key)
     # A decision's lease: its deadline, its record's first try, its read back and the client's
-    # margin (ADR-0037, section 2, point 5); any other keyed route's is a minute.
+    # margin (ADR-0037, section 2, point 5). An evaluation bounds the entire run.
     decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
     decision_routes = {
         f"{method} {path}"
         for (method, path), route in ROUTES.items()
         if route.policy == "keyed" and route.result_kind == "decision"
     }
+    leases = dict.fromkeys(decision_routes, decision_lease_s)
+    leases[f"POST {evaluation_replay.PATH}"] = evaluation_replay.LEASE_S
     app.add_middleware(
         Idempotency,
         keys=keys,
@@ -918,6 +921,7 @@ def create_app(
             deadline_s,
         ),
         replays={
+            "evaluation": lambda row: evaluation_answer(store, row),
             "decision": decision_replay(
                 store, NOTICE, tokens=releases is not None, receipts=receipts
             ),
@@ -961,8 +965,8 @@ def create_app(
             "start": effect_replay(store, actions.STARTED),
             "receipt": effect_replay(store, actions.EFFECTED),
         },
-        lease_s=lambda name: decision_lease_s if name in decision_routes else 60.0,
-        ids=lambda kind: (str(engine_ids.uuid4()),) if kind == "decision" else (),
+        lease_s=lambda name: leases.get(name, 60.0),
+        ids=lambda kind: (str(engine_ids.uuid4()),) if kind in ("decision", "evaluation") else (),
         routes=lambda: app.router.routes,
     )
     # Innermost, so the route reads through it directly: Starlette's `@app.middleware("http")`

@@ -175,8 +175,9 @@ and 43 characters) is derived from the decision, the slot, the run of a repeated
 ask, so a retry of the call, of the decision's record or of the request that made it sends the
 same key: a service that does its work once a key may answer a retry from what it did
 (ADR-0037, section 3). A stored evaluation job's case keeps its key when the job decides the case
-again; a run of `mendari eval` cut short is started over, with new keys, and each connection
-check is a new check.
+again. A [keyed synchronous evaluation](api.md#retrying-an-evaluation) restarts from the first
+case with the original per-case keys, including distinct keys for repeats and checks.
+A run of `mendari eval` cut short is started over with new keys. Each connection check is new.
 
 **Do the work once a key.** Mendari keeps its own promise of one decision per request, but only
 your service can keep "one model call per decision": a decision taken over from an instance that

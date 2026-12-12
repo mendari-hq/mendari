@@ -13,6 +13,9 @@
   progress, until its deadline (`DEADLINE_S`, longer than the longest lease), never after any
   other `4xx`. A resend is answered from the first: `Answer.replayed`, and what the replay does
   not carry (`Answer.unavailable`), as data, never as an error.
+- **Evaluations.** `evaluate(agent_id, dataset, limit=20)` recovers a committed report and
+  comparison on a resend. Its default retry deadline is ten minutes. A refusal marked
+  `paid_again` raises `CallFailed` and needs a deliberate retry.
 - **FHIR decisions.** `decide_fhir(agent_id, data)` returns the JSON decision and Task
   with the decision's receipt. `fhir_decide(agent_id, bundle, version=..., focus=...)`
   sends Parameters and returns a collection Bundle. Its OperationOutcome issues describe
