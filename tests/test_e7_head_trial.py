@@ -241,3 +241,45 @@ def test_detect_bad_heads_and_distinguish_genesis(clients: Clients, store: str) 
         check(observer, store, history)
     assert b.request(store, "two", BATCH[store]) == "accepted"
     check(observer, store, [*history, ("two", BATCH[store])])
+
+
+def test_stop_during_keyed_call_and_usage_after_claim_loss(clients: Clients) -> None:
+    a, b, observer = clients
+    batch = BATCH["engine"]
+    hold: list[trial.Event] = [("hold:all", "automation.held", {"org": None})]
+    lift: list[trial.Event] = [("hold:all", "automation.lifted", {"org": None})]
+    a.begin("engine", "in-flight")
+    assert not a.held
+    a.execute("ROLLBACK")  # Provider work would happen outside this transaction.
+    assert b.request("engine", "hold", hold) == "accepted"
+    history = [("hold", hold)]
+    cut = check(observer, "engine", history)
+    assert a.request("engine", "in-flight", batch) == "skipped"
+    assert a.held and not a.ids
+    assert check(observer, "engine", history) == cut
+    assert b.request("engine", "lift", lift) == "accepted"
+    history.append(("lift", lift))
+    cut = check(observer, "engine", history)
+
+    # One metered call. A different writer now owns its claim.
+    a.execute("INSERT INTO e7_calls VALUES ('metered', 'a', 0)")
+    b.execute("UPDATE e7_calls SET claimant = 'b' WHERE ticket = 'metered'")
+    a.sent.clear()
+    counter = round_trips.install()
+    try:
+        with counter.measure() as measured:
+            assert a.request("engine", "metered", batch, claimant="a") == "skipped"
+        assert measured.round_trips == (2 if a.pg else 0)
+    finally:
+        round_trips.uninstall()
+    assert not a.held and not a.ids
+    writes = a.sent[3:-1] if a.pg else a.sent[2:-1]
+    assert writes == (["WITH"] if a.pg else ["UPDATE", "INSERT"])
+    assert observer.execute("SELECT * FROM e7_calls").fetchall() == [("metered", "b", 1)]
+    assert check(observer, "engine", history) == cut
+    assert b.request("engine", "metered", batch, claimant="b") == "accepted"
+    history.append(("metered", batch))
+    check(observer, "engine", history)
+    assert observer.execute("SELECT * FROM e7_calls").fetchall() == [("metered", "b", 1)]
+    assert a.request("engine", "in-flight", batch) == "accepted"
+    check(observer, "engine", [*history, ("in-flight", batch)])
