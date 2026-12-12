@@ -261,7 +261,6 @@ def _inventories(folder: Path) -> Document:
             released.mark_of(str(target), kind) != mark
             or held["mark"] != mark
             or sorted(held["kinds"]) != listed
-            or held["compatible"]
             or catalog != _canonical(held["schema"])
         ):
             raise ValueError(f"unclassified {kind} inventory or catalog")
@@ -272,6 +271,10 @@ def _inventories(folder: Path) -> Document:
             "kinds": held["kinds"],
             "values": held["values"],
         }
+        # A compatible field declaration is still a change to the observation.
+        # The separate checker requires both its exact text and the new pin digest.
+        if held["compatible"]:
+            data[kind]["compatible"] = held["compatible"]
     return data
 
 

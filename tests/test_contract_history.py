@@ -131,7 +131,15 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     assert saved["events"]["registry"]["mark"] == "mendari-registry/3"
     assert candidate["events"]["registry"]["mark"] == "mendari-registry/4"
     assert saved["events"]["engine"]["mark"] == "mendari-engine/5"
-    assert saved["events"]["engine"] == candidate["events"]["engine"]
+    initial, now = saved["events"]["engine"], candidate["events"]["engine"]
+    assert not ({"compatible"} & initial.keys())
+    assert set(now) == set(initial) | {"compatible"}
+    for key in initial.keys() - {"pin_sha256"}:
+        assert initial[key] == now[key]
+    assert initial["pin_sha256"] != now["pin_sha256"]
+    (change,) = now["compatible"]
+    assert change["document"] == "written_rounds.report"
+    assert len(change["keys"]) == 5
     assert len(candidate["events"]["registry"]["kinds"]) == 29
     assert len(saved["events"]["registry"]["kinds"]) == 27
     assert len(saved["events"]["engine"]["kinds"]) == 65
