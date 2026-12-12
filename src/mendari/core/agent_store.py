@@ -155,7 +155,7 @@ def _dataset_evidence() -> Iterator[None]:
         yield
     except (Unavailable, StoreError):
         raise
-    except (MendariError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+    except (MendariError, ValueError, LookupError, TypeError, RecursionError, OverflowError):
         raise StoreError(_DATASET_UNAVAILABLE, 409) from None
 
 
@@ -1408,16 +1408,22 @@ class AgentStore:
             )
         return read_back(lambda: self.dataset(org, dataset_id))
 
-    def _dataset_row(self, org: str, dataset_id: str) -> Any:
+    def _dataset_row(self, org: str, dataset_id: str, *, kind_only: bool = False) -> Any:
         org = _dataset_org(org)
+        columns = "kind" if kind_only else _DATASET_METADATA
         with self.store._db.session(exclusive=False) as db:
             found = db.one(
-                f"SELECT {_DATASET_METADATA} FROM store_datasets WHERE id = ? AND org = ?",
+                f"SELECT {columns} FROM store_datasets WHERE id = ? AND org = ?",
                 (dataset_id, org),
             )
         if found is None:
             raise StoreError("no such dataset in this organization's store", 404)
         return found
+
+    def dataset_kind(self, org: str, dataset_id: str) -> str:
+        """Choose the required permission without loading a possibly damaged check report.
+        A consumer must still verify the dataset and all its evidence before use."""
+        return str(self._dataset_row(org, dataset_id, kind_only=True)["kind"])
 
     def dataset(self, org: str, dataset_id: str) -> dict[str, Any]:
         """One of `org`'s datasets as its uploader may see it: its name, SHA-256, how many cases,

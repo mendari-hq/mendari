@@ -413,12 +413,7 @@ def test_a_misclassified_reference_cannot_dispatch_a_reviewed_case(
     before = reads(sample)
     if change == "route":
         # A stale route lookup is not permission to use the signed-in person's name.
-        metadata = AgentStore.dataset
-
-        def ordinary(self: AgentStore, org: str, ident: str) -> dict[str, Any]:
-            return {**metadata(self, org, ident), "kind": "upload"}
-
-        monkeypatch.setattr(AgentStore, "dataset", ordinary)
+        monkeypatch.setattr(AgentStore, "dataset_kind", lambda *args: "upload")
         reply = sample.world.client.post(
             f"/api/store/jobs/{job}/advance", headers=sample.world.as_(ORG_A, "agent_author")
         )
@@ -511,3 +506,31 @@ def test_postgres_losing_the_first_read_reply_after_commit_keeps_each_batch_once
         ]
         assert observed == [item["id"] for item in data.records]
         assert sum(row["calls"] for row in charges) == len(sent) and store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("work", ["job", "proposal"])
+def test_incomplete_read_evidence_blocks_figures_but_keeps_measured_calls(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """An audit write can skip a decision it no longer finds for this owner."""
+    before = reads(sample)
+    sent = meter(monkeypatch)
+    chain = type(sample.world.db).chain_input_reads
+
+    def missing(self: Any, org: str, ids: list[str], *, reader: str) -> int:
+        return chain(self, org, ids[:-1], reader=reader)
+
+    monkeypatch.setattr(type(sample.world.db), "chain_input_reads", missing)
+    if work == "job":
+        reply = sample.run(sample.create().json()["id"])
+        assert reply.json()["state"] == "failed" and reply.json()["report_id"] is None
+    else:
+        reply = sample.world.client.get(
+            f"/api/store/versions/{sample.version}/proposed-tests",
+            params={"dataset": sample.dataset},
+            headers=sample.headers,
+        )
+        assert reply.status_code == 409 and "cases" not in reply.json()
+    assert len(attempts(sample, before)) == len(sample.cases) - 1
+    assert len(sent) == charged(sample) == len(sample.cases)
+    assert sample.world.db.verify(notes=True)["ok"]

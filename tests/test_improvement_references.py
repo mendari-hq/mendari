@@ -185,8 +185,14 @@ def test_legitimate_named_evaluation_and_an_old_extra_key_still_work(
         for i in range(3)
     ]
     agent = _version(tmp_path, jsonl(records))
-    stored = sample.agents.admit(ORG_A, files_of(agent.root), source="upload", by="author")
+    files = files_of(agent.root)
+    # The file check must leave unrelated text, non-case JSON and ordinary
+    # validation errors alone even when a file mentions a marker's key.
+    files["notes.txt"] = b'notes\n{"format":"example"}\n{incomplete\n'
+    stored = sample.agents.admit(ORG_A, files, source="upload", by="author")
     jobs = _jobs(sample, agent)
+    with pytest.raises(StoreError, match="declares no dataset"):
+        jobs.create(ORG_A, by="author", digest=stored.digest, dataset={"name": "missing"})
     job = jobs.create(ORG_A, by="author", digest=stored.digest, dataset={"name": "improvement"})
     with sample.world.db._db.session(exclusive=False) as db:
         db.all(
@@ -402,3 +408,22 @@ def test_invalid_reference_types_and_headers_never_display_compared_figures(
         "/api/store/comparisons", params={"draft": job, "current": job}, headers=sample.headers
     )
     assert reply.status_code == 409 and "changed" not in reply.json()
+
+
+def test_a_missing_or_unreadable_ledger_is_never_replaced_with_the_report(
+    sample: Sample,
+) -> None:
+    job = sample.run(sample.create().json()["id"]).json()
+    # SQLite permits a non-text value even in a TEXT column.
+    damaged: list[bytes | None] = [None]
+    if sample.world.db.backend == "sqlite":
+        damaged.append(b"damaged")
+    for value in damaged:
+        with sample.world.db._db.session(exclusive=False) as db:
+            db.all("UPDATE eval_reports SET ledger=? WHERE id=?", (value, job["report_id"]))
+        reply = sample.world.client.get(
+            "/api/store/comparisons",
+            params={"draft": job["id"], "current": job["id"]},
+            headers=sample.headers,
+        )
+        assert reply.status_code == 409 and "figures_current" not in reply.json()

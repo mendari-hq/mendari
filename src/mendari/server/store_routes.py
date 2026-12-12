@@ -834,7 +834,7 @@ def add_store_routes(
         if not dataset or "id" not in dataset:
             return False
         try:
-            return store.dataset(org, str(dataset["id"])).get("kind") == "improvement"
+            return store.dataset_kind(org, str(dataset["id"])) == "improvement"
         except StoreError:
             return False  # the job's own lookup refuses it, with why
 
@@ -899,7 +899,11 @@ def add_store_routes(
             # Every attempted case is an authorized read, even if no figure can be shown.
             try:
                 with repeatable():
-                    store.store.chain_input_reads(org, attempted, reader=reader)
+                    chained = store.store.chain_input_reads(org, attempted, reader=reader)
+                    if chained != len(attempted):
+                        raise StoreError(
+                            "the proposed tests' input reads could not be verified", 409
+                        )
             finally:
                 # Proposals have no report write to carry usage. Settle each
                 # attempted run once, including an interrupted or denied one.
@@ -980,7 +984,7 @@ def add_store_routes(
         _, org = person(request)
         owned(org, digest, states=(DRAFT, "promoted", "retired"))
         try:
-            if store.dataset(org, dataset).get("kind") != "improvement":
+            if store.dataset_kind(org, dataset) != "improvement":
                 raise HTTPException(422, "proposed tests come from an improvement dataset")
             results = proposed_results(org, digest, dataset, reader=reader)
         except StoreError as error:
