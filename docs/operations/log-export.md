@@ -166,8 +166,10 @@ invocation must verify its historical data.
 If the archive is missing several final page receipts, the writer checks
 that all remaining pages can be reconstructed under the current limits
 before saving a replacement. An incompatible page division stops recovery.
-Keep the original files and use the page and stream limits that produced
-the archive.
+Keep the original files. Start with the page and stream limits that
+produced the archive. Once a repair writes a receipt, keep the same
+limits through completion, including when resuming after an interruption.
+A different split can need an intermediate bundle that was never stored.
 
 The **Signed log** check reports both signing and independent coverage. A
 partial run is unfinished. A missed hour or failed archive requires investigation.
