@@ -28,6 +28,7 @@ class Trial:
     mirror: bool = False
     observe: bool = False
     score: bool = False
+    wire: bool = False
 
     @property
     def controlled(self) -> bool:
@@ -65,6 +66,20 @@ class Plan:
         while (at := first + n / (self.rate / self.clients)) < self.end:
             yield at
             n += 1
+
+
+def intended_worker(trial: Trial, org: str, n: int) -> int | None:
+    from tests.support import load_job as job
+
+    if not trial.controlled:
+        return None
+    pattern = PATTERNS[trial.routing][int(org == job.ORG_B)]
+    return int(pattern[n % len(pattern)]) ^ trial.mirror
+
+
+def _composition(pairs: Iterator[tuple[int | None, bool | None]]) -> dict[str, dict[str, int]]:
+    counts = Counter(pairs)
+    return {str(w): {"keyed": counts[(w, True)], "unkeyed": counts[(w, False)]} for w in range(2)}
 
 
 def _coverage(
@@ -108,7 +123,6 @@ def audit_stream(
     """
     from tests.support import load_job as job
 
-    pattern = PATTERNS[trial.routing][int(org == job.ORG_B)] if trial.controlled else ""
     planned = [list(plan.due(c)) for c in range(plan.clients)]
     received: list[dict[int, job.Answer]] = [{} for _ in planned]
     counts = Counter(planned=sum(map(len, planned)), confirmed=0, duplicates=0, unexpected=0)
@@ -123,7 +137,7 @@ def audit_stream(
         received[c][n] = a
         due = planned[c][n]
         keyed = n % 2 == 0
-        expected = int(pattern[n % len(pattern)]) ^ trial.mirror if pattern else a.worker
+        expected = intended_worker(trial, org, n) if trial.controlled else a.worker
         wrong = {
             "wrong_stream": a.org != org or a.intended != due,
             "wrong_key": a.keyed != keyed or a.confirmed_keyed is not keyed,
@@ -167,4 +181,16 @@ def audit_stream(
         for name, (start, end) in intervals.items()
     }
     unique = {id(a) for group in received for a in group.values()}
-    return {**counts, "clients": clients, "outside": outside}, unique
+    return {
+        **counts,
+        "clients": clients,
+        "outside": outside,
+        "expected_by_worker": _composition(
+            (intended_worker(trial, org, n), n % 2 == 0)
+            for times in planned
+            for n in range(len(times))
+        )
+        if trial.controlled
+        else None,
+        "observed_by_worker": _composition((a.confirmed_worker, a.confirmed_keyed) for a in rows),
+    }, unique

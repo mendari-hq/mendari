@@ -301,3 +301,57 @@ def test_combined_wait_percentiles_sum_checkout_and_dispatch_per_response() -> N
     w = str(rows[B][100].worker)
     assert b["by_worker"][w]["by_key"]["keyed"]["timing"]["combined_wait_ms"]["p99"] == 9
     assert b["by_key"]["unkeyed"]["timing"]["combined_wait_ms"]["p99"] == 10
+
+
+@pytest.mark.parametrize(("org", "n"), [(B, 0), (A, 45), (A, -1)])
+def test_missing_samples_in_warmup_gap_and_drain_are_visible(org: str, n: int) -> None:
+    from tests.support import load_observer as spy
+
+    rows = experiment()
+    for name, group in rows.items():
+        header = json.dumps(
+            ["auth" if name == X else "admitted", "other", 0, 0, *(0 for _ in spy.PARTS)]
+        )
+        for a in group:
+            a.timing = header
+    rows[org][n].timing = "invalid"
+    result = report_for(rows, observe=True)
+    assert result["schedule"][org]["outside_invalid_samples"] == 1
+    assert any(f"{org} harness" in f for f in result["failures"])
+
+
+def test_observed_composition_cannot_be_copied_from_requested_placement() -> None:
+    rows = experiment()
+    a = rows[A][0]
+    a.confirmed_worker, a.confirmed_keyed = 1, False
+    result = report_for(rows)
+    schedule = result["schedule"][A]
+    assert schedule["wrong_worker"] == schedule["wrong_key"] == 1
+    assert schedule["observed_by_worker"]["1"]["unkeyed"] == 17
+    assert schedule["expected_by_worker"]["1"]["unkeyed"] == 16
+    assert schedule["observed_by_worker"]["0"]["keyed"] == 53
+    assert schedule["expected_by_worker"]["0"]["keyed"] == 54
+
+
+def test_dropped_offer_is_visible_in_its_exact_planned_cell() -> None:
+    rows = experiment()
+    del rows[A][0]
+    result = report_for(rows)
+    cell = result["phases"]["beside"][A]["by_worker"]["0"]["by_key"]["keyed"]
+    assert cell["planned_due"] == 16 and cell["sent"] == 15
+    assert result["phases"]["beside"][A]["planned_due"] == 40
+
+
+def test_invalid_run_still_attributes_outcomes_to_the_answering_worker() -> None:
+    rows = experiment()
+    first = rows[A][0]
+    first.confirmed_worker = 1
+    first.confirmed_keyed = False
+    first.status, first.retry_after, first.decision = 503, "1", None
+    result = report_for(rows)
+    busy = result["phases"]["beside"][A]
+    assert result["failures"]
+    assert busy["first"]["requested_worker"] == 0 and busy["first"]["worker"] == 1
+    assert busy["first"]["requested_keyed"] and not busy["first"]["keyed"]
+    assert busy["by_worker"]["1"]["by_key"]["unkeyed"]["statuses"]["503"] == 1
+    assert "503" not in busy["by_worker"]["0"]["by_key"]["keyed"]["statuses"]

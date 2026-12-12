@@ -18,7 +18,14 @@ def install(
     from mendari.server import security_log
     from tests.support.e3_latency_routing import ROUTE_HEADER
 
-    if meter == "on":
+    if meter == "wire":
+        from tests.support import e3_latency_wire, round_trips
+
+        counter = round_trips.installed()
+        if counter is None:
+            raise RuntimeError("the session listener must be installed before the wire meter")
+        e3_latency_wire.install(path, counter, patch)
+    elif meter == "on":
         from tests.support import load_observer
 
         load_observer.install(path, patch)

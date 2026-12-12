@@ -78,7 +78,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import astuple, dataclass, field
 from multiprocessing.connection import Connection, Listener
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import psycopg
@@ -521,7 +521,7 @@ def servers(run: Run, count: int) -> Iterator[Run]:
                     str(SERVER.with_name("e3_latency_server.py")),
                     str(run.tree),
                     str(len(run.ports)),
-                    "on" if run.trial.observe else "off",
+                    "wire" if run.trial.wire else "on" if run.trial.observe else "off",
                     DECIDE,
                 ]
             process = subprocess.Popen(
@@ -1282,6 +1282,14 @@ def overload(
     return found
 
 
+class TrialError(RuntimeError):
+    """A failed fixture precondition. Persist its stage without the underlying exception."""
+
+    def __init__(self, stage: Literal["priming", "stopped writer"], reason: str = "") -> None:
+        self.stage = stage
+        super().__init__(f"{stage} harness: {reason or 'could not confirm the trial'}")
+
+
 def prime(run: Run, keys: dict[str, str]) -> tuple[set[str], list[dict[str, Any]]]:
     """One serial unkeyed success per tenant and worker, drained before any clock starts."""
     from mendari.server.capacity import cds_slots
@@ -1311,15 +1319,15 @@ def prime(run: Run, keys: dict[str, str]) -> tuple[set[str], list[dict[str, Any]
                     or row.confirmed_keyed is not False
                     or (org == ORG_B and not row.mixed)
                 ):
-                    raise RuntimeError("routing priming: missing, repeated or misrouted success")
+                    raise TrialError("priming", "missing, repeated or misrouted success")
                 ids.add(decision)
         except (OSError, http.client.HTTPException, ValueError, AttributeError):
-            raise RuntimeError("routing priming: incomplete response") from None
+            raise TrialError("priming", "incomplete response") from None
         finally:
             connection.close()
     snapshots = [s["limits"] for s in run.take()]
     if len(ids) != 4 or len(snapshots) != 2 or snapshots[0] != snapshots[1]:
-        raise RuntimeError("routing priming: worker limits or counts differ")
+        raise TrialError("priming", "worker limits or counts differ")
     for limits in snapshots:
         total, share = limits["total"], limits["per_org"]
         shared = total - cds_slots(total) if total else None
@@ -1330,7 +1338,7 @@ def prime(run: Run, keys: dict[str, str]) -> tuple[set[str], list[dict[str, Any]
             or "effective_share" not in limits
             or limits["effective_share"] != effective
         ):
-            raise RuntimeError("routing priming: no drained mixed-tenant share")
+            raise TrialError("priming", "no drained mixed-tenant share")
     return ids, snapshots
 
 
@@ -1398,7 +1406,7 @@ def orgs(
             )
             watch = pooler_watch(target, upstream, run)
             sleep_until(alone)
-            run.take()
+            warm = run.take()
             if watch is not None:
                 watch.start()
             sleep_until(beside + phase_s)
@@ -1413,6 +1421,8 @@ def orgs(
             b.collect()
             strangers.collect()
             a.collect()
+            # A session crossing the last boundary reports its hold only after it ends.
+            drained = run.take() if trial else []
         held_stopped = [r - g for server in during_stop for (g, r, _) in server["sessions"]["held"]]
         phases = {
             "alone": (alone, strangers_at),
@@ -1480,9 +1490,12 @@ def orgs(
     if trial:
         holds = [
             (g, r)
-            for server in (*before_stop, *during_stop)
+            for server in (*warm, *before_stop, *during_stop, *drained)
             for g, r, _ in server["sessions"]["held"]
         ]
+        found["longest_hold_stopped_s"] = max(
+            (r - g for g, r in holds if g < stopped_until and r > stopped), default=0.0
+        )
         found["delay_ms"] = shape.delay_ms
         found["lock_share"] = {
             name: lock_share_by_second(holds, start, end - start)
@@ -1541,6 +1554,8 @@ def stopped_writer(run: Run) -> Iterator[float]:
         assert child.stdout is not None
         line = child.stdout.readline().strip()
         if line != "stopping":
+            if run.trial:
+                raise TrialError("stopped writer", "no stop announcement")
             raise RuntimeError(f"the stopped writer said {line!r} ({child.poll()})")
         if run.diagnostics or run.trial:
             # The child prints just BEFORE raising SIGSTOP. Measure only from the
@@ -1550,12 +1565,16 @@ def stopped_writer(run: Run) -> Iterator[float]:
                 if pid and os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP:
                     break
                 if pid or time.perf_counter() - started >= STOPPING_S:
+                    if run.trial:
+                        raise TrialError("stopped writer", "no kernel stop confirmation")
                     raise RuntimeError("the harness could not confirm the stopped writer")
                 time.sleep(0.001)
         yield time.perf_counter() - started
         if run.diagnostics or run.trial:
             pid, _ = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
             if pid:
+                if run.trial:
+                    raise TrialError("stopped writer", "exited or resumed early")
                 raise RuntimeError("the writer did not stay stopped through the interval")
             run.stop_confirmed = True
     finally:
@@ -1584,6 +1603,9 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         lines.append("")
         if trial := found.get("diagnostics"):
             lines += [f"Diagnostic routing `{trial['routing']}`", ""]
+            if trial.get("aborted"):
+                lines.extend([*found["failures"], ""])
+                continue
             if bound := trial.get("isolation"):
                 lines += [f"B's 1.20 bound and first arrival `{json.dumps(bound)}`", ""]
         for statement, said in found.get("not_yet_held", {}).items():
@@ -1629,12 +1651,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--mirror", action="store_true", help="swap controlled worker numbers")
     parser.add_argument("--observe", action="store_true", help="time the routing experiment")
+    parser.add_argument("--wire", action="store_true", help="observe database costs by caller")
     parser.add_argument("--score", action="store_true", help="enforce experiment verdict too")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
     args.trial = None
-    if args.routing or args.mirror or args.observe or args.score:
+    if args.routing or args.mirror or args.observe or args.score or args.wire:
         if args.diagnostics:
             parser.error("use --diagnostics alone for the original trial")
         if SHAPES[args.shape].processes != 2 or args.part != ["orgs"]:
@@ -1643,7 +1666,9 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--mirror needs controlled --routing")
         if not all(math.isfinite(n) and n > 0 for n in (args.seconds, args.factor)):
             parser.error("routing experiments need a positive duration and offer")
-        args.trial = Trial(args.routing or "natural", args.mirror, args.observe, args.score)
+        args.trial = Trial(
+            args.routing or "natural", args.mirror, args.observe or args.wire, args.score, args.wire
+        )
     if args.diagnostics:
         if args.diagnostics != "natural" and SHAPES[args.shape].processes != 2:
             parser.error("controlled routing needs --shape two or two-5ms")
@@ -1676,7 +1701,25 @@ def main(argv: list[str] | None = None) -> int:
         logs = Path(folder)
         for part in args.part or ["overload", "orgs"]:
             measure: Callable[..., dict[str, Any]] = overload if part == "overload" else orgs
-            report["parts"][part] = measure(args, baseline, target, upstream, logs)
+            try:
+                report["parts"][part] = measure(args, baseline, target, upstream, logs)
+            except TrialError as error:
+                if not args.trial:
+                    raise
+                report["parts"][part] = {
+                    "shape": args.shape,
+                    "target": target,
+                    "delay_ms": SHAPES[args.shape].delay_ms,
+                    "failures": [str(error)],
+                    "diagnostics": {
+                        "aborted": error.stage,
+                        "routing": args.trial.routing,
+                        "mirrored": args.trial.mirror,
+                        "observed": args.trial.observe,
+                        "wire": args.trial.wire,
+                        "scored": args.trial.score,
+                    },
+                }
             load.append(round(os.getloadavg()[0], 1))
             print(json.dumps({part: report["parts"][part]}, indent=1, default=str), flush=True)
     report["minutes"] = round((time.monotonic() - started) / 60, 2)

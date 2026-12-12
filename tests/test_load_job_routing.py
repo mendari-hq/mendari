@@ -267,7 +267,19 @@ def test_driver_with_synthetic_interleaved_offers(
         "connections": {"most_total": 0, "most": {}, "pools": {}},
     }
     run = job.Run(tmp_path, "", "", "trial", {}, tmp_path, ports=[10, 11])
-    monkeypatch.setattr(run, "take", lambda: [taken, taken])
+    reads = 0
+
+    def snapshots() -> list[dict[str, Any]]:
+        nonlocal reads
+        reads += 1
+        held = []
+        if reads == 1:  # a hold that ended while collecting the warm counter
+            held = [(tick - 0.1, tick + 0.002, "private-site")]
+        if reads == 4:  # a hold crossing the stop boundary, reported only after drain
+            held = [(tick - 0.010, tick + 0.003, "private-site")]
+        return [{**taken, "sessions": {"queued": [], "held": held}}, taken]
+
+    monkeypatch.setattr(run, "take", snapshots)
     ids = set()
     primed: list[float] = []
     began: list[float] = []
@@ -398,3 +410,152 @@ def test_driver_with_synthetic_interleaved_offers(
     assert result["delay_ms"] == job.SHAPES[shape].delay_ms
     assert set(result["lock_share"]) == set(job.PHASES)
     assert all(len(shares) == phase for shares in result["lock_share"].values())
+    assert reads == 4 and result["lock_share"]["stopped"][-1] == 0.01
+    assert result["lock_share"]["alone"][0] == 0.002
+    assert result["longest_hold_stopped_s"] == pytest.approx(0.013)
+
+
+def test_only_the_new_driver_installs_the_worker_label_at_the_fixture_seam(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tests.support import e3_latency_server, load_server
+
+    captured: list[list[str]] = []
+    observed: list[tuple[str, int, str]] = []
+
+    def fake_install(path: str, worker: int, meter: str) -> dict[str, Any]:
+        observed.append((path, worker, meter))
+        return {}
+
+    def fake_serve(port: str, db: str, control: str, key: str, log: str, observe: str) -> None:
+        load_server._observe(observe)
+
+    class Inline:
+        def __init__(self, target: Any):
+            self.start = target
+
+        def join(self, _: int) -> None: ...
+
+    class Process:
+        def __init__(self, args: list[str], **_: Any):
+            captured.append(args)
+
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, _: int) -> int:
+            return 0
+
+    stub = SimpleNamespace(close=lambda: None)
+    listener = SimpleNamespace(accept=lambda: stub, address=("", 1), close=lambda: None)
+    monkeypatch.setattr(job, "Listener", lambda *args, **kwargs: listener)
+    monkeypatch.setattr(job, "threading", SimpleNamespace(Thread=Inline))
+    monkeypatch.setattr(job, "subprocess", SimpleNamespace(Popen=Process))
+    monkeypatch.setattr(job, "_wait_up", lambda *_: None)
+    monkeypatch.setattr(job.bench, "_free_port", lambda: 10 + len(captured))
+    monkeypatch.setattr(job.secrets, "token_bytes", lambda _: b"fake")
+    monkeypatch.setattr(job.sys, "path", job.sys.path.copy())
+    monkeypatch.setattr(e3_latency_server, "install", fake_install)
+    monkeypatch.setattr(load_server, "serve", fake_serve)
+    for trial, meter in (
+        (None, None),
+        (Trial("skewed"), "off"),
+        (Trial("skewed", observe=True), "on"),
+        (Trial("skewed", observe=True, wire=True), "wire"),
+    ):
+        captured.clear()
+        observed.clear()
+        run = job.Run(job.ROOT, "", "", "trial", {}, tmp_path, trial=trial)
+        with job.servers(run, 2):
+            assert run.ports == [10, 11]
+        for command in captured:
+            if trial:
+                assert command[2].endswith("e3_latency_server.py")
+                e3_latency_server.main(*command[3:])
+            else:
+                assert command[2] == str(job.SERVER) and command[4] == "serve"
+        assert observed == ([(job.DECIDE, w, meter) for w in (0, 1)] if meter else [])
+
+
+def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def aborted(*_: Any) -> None:
+        raise job.TrialError("priming") from ValueError("private-details")
+
+    monkeypatch.setattr(job, "orgs", aborted)
+    monkeypatch.setattr(job, "_commit", lambda _: "unit")
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "unused")
+    path = tmp_path / "failed.json"
+    summary = tmp_path / "failed.md"
+    result = job.main(
+        [
+            "--part",
+            "orgs",
+            "--shape",
+            "two-5ms",
+            "--routing",
+            "balanced",
+            "--mirror",
+            "--json",
+            str(path),
+            "--summary",
+            str(summary),
+        ]
+    )
+    body = json.loads(path.read_text())
+    assert result == 1 and "private" not in path.read_text() + summary.read_text()
+    assert "priming" in body["failures"][0] and "FAILED" in summary.read_text()
+    assert body["parts"]["orgs"]["diagnostics"]["aborted"] == "priming"
+    assert body["parts"]["orgs"]["diagnostics"]["mirrored"]
+
+
+def test_no_recorded_prime_can_earn_progress_again_or_hide_a_missing_stop() -> None:
+    from tests.support.e3_latency_routing import Plan
+
+    phases = {"alone": (0.0, 1.0), X: (1.0, 2.0), "beside": (2.0, 3.0), "stopped": (3.0, 4.0)}
+    offers = {A: Plan(2, 4, 2, 1), B: Plan(0, 4, 2, 1), X: Plan(1, 2, 2, 1)}
+    recorded = {"p0", "p1", "p2"}  # p3 missing
+    rows: dict[str, tuple[float, list[job.Answer]]] = {}
+    for org, plan in offers.items():
+        answers = []
+        for n, due in enumerate(plan.due(0)):
+            decision = None if org == X else f"{org}-{n}"
+            if decision:
+                recorded.add(decision)
+            answers.append(
+                job.Answer(
+                    org,
+                    due,
+                    due,
+                    0.010,
+                    401 if org == X else 200,
+                    decision=decision,
+                    ordinal=n,
+                    keyed=n % 2 == 0,
+                    worker=int(org == B),
+                    confirmed_worker=int(org == B),
+                    confirmed_keyed=n % 2 == 0,
+                    mixed=True,
+                )
+            )
+        rows[org] = (plan.rate, answers)
+    rows[A][1][0].decision = "p0"
+    found: dict[str, Any] = {"failures": []}
+    job._diagnose(
+        found,
+        "segregated",
+        [{"limits": {}}] * 2,
+        phases,
+        rows,
+        recorded,
+        experiment=Trial("segregated"),
+        plans=offers,
+        priming=({"p0", "p1", "p2", "p3"}, [{}, {}]),
+        stop_confirmed=False,
+    )
+    assert found["diagnostics"]["phases"]["beside"][A]["successes"] == 1
+    assert any("priming harness" in f for f in found["failures"])
+    assert any("stopped harness" in f for f in found["failures"])

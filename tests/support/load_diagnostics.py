@@ -12,7 +12,7 @@ from typing import Any
 
 from tests.support import load_job as job
 from tests.support import load_observer as observer
-from tests.support.e3_latency_routing import Plan, Trial, audit_stream
+from tests.support.e3_latency_routing import Plan, Trial, audit_stream, intended_worker
 
 P99_MISS = "beside B p99 must be within 1.20 times B alone"
 FIRST_MISS = "beside B first must succeed within 1.20 times B alone p99"
@@ -75,6 +75,13 @@ def _timing(rows: Sequence[_Row], detailed: bool = False) -> dict[str, Any]:
     }
     extra: dict[str, Any] = {}
     if detailed:
+        if all("wire" in s for _, s in measured):
+            from tests.support.e3_latency_wire import summarize
+
+            extra["wire"] = summarize(
+                [s["wire"] for _, s in measured],
+                [s["wire"] for a, s in measured if a.took >= cutoff],
+            )
         waits = [_wait(s) for _, s in measured]
         extra["combined_wait_ms"] = {
             f"p{p}": round(job.percentile(waits, p / 100), 4) for p in (50, 95, 99)
@@ -100,8 +107,12 @@ def _timing(rows: Sequence[_Row], detailed: bool = False) -> dict[str, Any]:
             },
         },
         "tail_count": len(tail),
-        "tail_by_worker": dict(sorted(Counter(str(a.worker) for a, _ in tail).items())),
-        "tail_keyed": sum(a.keyed for a, _ in tail),
+        "tail_by_worker": dict(
+            sorted(
+                Counter(str(a.confirmed_worker if detailed else a.worker) for a, _ in tail).items()
+            )
+        ),
+        "tail_keyed": sum(bool(a.confirmed_keyed) if detailed else a.keyed for a, _ in tail),
         "tail_elapsed_mean_ms": round(statistics.fmean(a.took for a, _ in tail) * 1000, 4),
         "tail_mean_ms": {key: round(statistics.fmean(s[key] for _, s in tail), 4) for key in parts},
     }
@@ -186,11 +197,47 @@ def _outcomes(
             in_flight_at_start=sum(a.sent < start < a.sent + a.took for a in stream),
         )
         if first:
-            result["first"]["carry_in"] = first.intended < start
+            result["first"].update(
+                carry_in=first.intended < start,
+                requested_worker=first.worker,
+                requested_keyed=first.keyed,
+                worker=first.confirmed_worker,
+                keyed=first.confirmed_keyed,
+            )
             if observation:
                 result["first"]["combined_wait_ms"] = round(_wait(observation), 4)
                 result["first"]["ms"] = observation["ms"]
+                if "wire" in observation:
+                    result["first"]["wire"] = observation["wire"]
     return result
+
+
+def observation(a: job.Answer, trial: Trial | None) -> dict[str, Any] | None:
+    """A missing meter, caller or key path cannot count as a zero-cost sample."""
+    if trial is not None and not trial.observe:
+        return None
+    if trial and trial.wire:
+        from tests.support.e3_latency_wire import decode
+
+        sample = decode(a.timing, a.took)
+        if sample is None:
+            return None
+        sites = sample["wire"]["sites"]
+        if a.status in (200, 401) and not sites.get("credential", {}).get("trips"):
+            return None
+        if a.status == 200 and (
+            not sites.get("record", {}).get("trips")
+            or not sample["wire"]["provider_attempts"]
+            or any(
+                bool(sites.get(k, {}).get("trips")) != a.keyed for k in ("lookup", "reservation")
+            )
+        ):
+            return None
+    else:
+        sample = observer.decode(a.timing, a.took)
+    if sample is not None and a.status == 200 and sample["stage"] != "admitted":
+        return None
+    return sample
 
 
 def _interval(
@@ -205,6 +252,7 @@ def _interval(
     workers: int,
     failures: list[str],
     trial: Trial | None,
+    plan: Plan | None,
 ) -> dict[str, Any]:
     label = f"{phase} {org}"
     seconds = end - start
@@ -239,13 +287,7 @@ def _interval(
         if a.status == 200 and a.decision and owners.get(a.decision) is a:
             owners.pop(a.decision)
             useful = a.decision in recorded
-        sample = observer.decode(a.timing, a.took) if trial is None or trial.observe else None
-        if (
-            a.org != org
-            or not 0 <= a.worker < workers
-            or (sample is not None and a.status == 200 and sample["stage"] != "admitted")
-        ):
-            sample = None
+        sample = observation(a, trial) if a.org == org and 0 <= a.worker < workers else None
         rows.append(_Row(a, sample, useful))
     result = _outcomes(rows, stream, start, end, org, trial)
     if invalid := result["invalid_samples"]:
@@ -261,7 +303,9 @@ def _interval(
 
     def group(worker: int | None = None, keyed: bool | None = None) -> dict[str, Any]:
         def selected(a: job.Answer) -> bool:
-            return (worker is None or a.worker == worker) and (keyed is None or a.keyed == keyed)
+            w = a.confirmed_worker if trial else a.worker
+            k = a.confirmed_keyed if trial else a.keyed
+            return (worker is None or w == worker) and (keyed is None or k == keyed)
 
         chosen = [r for r in rows if selected(r.answer)]
         if trial is None:
@@ -278,10 +322,30 @@ def _interval(
         by_worker={str(w): group(w) for w in range(workers)},
     )
     if trial is not None:
+        assert plan is not None
+        planned = Counter(
+            (intended_worker(trial, org, n), n % 2 == 0)
+            for c in range(plan.clients)
+            for n, at in enumerate(plan.due(c))
+            if start <= at < end
+        )
+        result["planned_due"] = planned.total()
+        for key, keyed in (("keyed", True), ("unkeyed", False)):
+            result["by_key"][key]["planned_due"] = sum(
+                v for (_, k), v in planned.items() if k == keyed
+            )
         result["due_lag_p99_ms"] = job.percentile(lag, 0.99) / 1e6 if lag else None
         result["sent_lag_p99_ms"] = job.percentile(sent_lag, 0.99) / 1e6 if sent_lag else None
         for w in range(workers):
-            result["by_worker"][str(w)]["by_key"] = by_key(w)
+            worker = result["by_worker"][str(w)]
+            worker["by_key"] = by_key(w)
+            worker["planned_due"] = (
+                planned[w, True] + planned[w, False] if trial.controlled else None
+            )
+            for key, keyed in (("keyed", True), ("unkeyed", False)):
+                worker["by_key"][key]["planned_due"] = (
+                    planned[w, keyed] if trial.controlled else None
+                )
     return result
 
 
@@ -353,13 +417,30 @@ def assess(
         if workers != 2 or regime != trial.routing or not plans:
             raise ValueError("the routing experiment needs its two workers and offer plan")
         result.update(
-            schedule={}, mirrored=trial.mirror, observed=trial.observe, scored=trial.score
+            schedule={},
+            mirrored=trial.mirror,
+            observed=trial.observe,
+            scored=trial.score,
+            wire=trial.wire,
         )
         for org in (job.ORG_A, job.ORG_B, job.STRANGERS):
             intervals = {name: phases[name] for name, orgs in expected.items() if org in orgs}
-            summary, unique = audit_stream(
-                org, plans[org], streams.get(org, (0.0, []))[1], intervals, trial, failures
+            rate, rows = streams.get(org, (0.0, []))
+            summary, unique = audit_stream(org, plans[org], rows, intervals, trial, failures)
+            if rate != plans[org].rate:
+                failures.append(f"{org} harness: different offered rate")
+            outside = [
+                a for a in rows if not any(lo <= a.sent < hi for lo, hi in intervals.values())
+            ]
+            invalid = sum(observation(a, trial) is None for a in outside) if trial.observe else 0
+            summary["outside_invalid_samples"] = invalid
+            if invalid:
+                failures.append(f"{org} harness: {invalid} invalid samples outside the phases")
+            summary["outside_unrecorded"] = sum(
+                a.status == 200 and a.decision not in recorded for a in outside
             )
+            if summary["outside_unrecorded"]:
+                failures.append(f"{org} harness: unrecorded answers outside the phases")
             result["schedule"][org] = summary
             eligible.update(unique)
     # A later answer for a prime, warm-up or another stream's decision earns no progress.
@@ -383,6 +464,7 @@ def assess(
                 workers,
                 failures,
                 trial,
+                plans[org] if plans else None,
             )
             for org in orgs
         }
