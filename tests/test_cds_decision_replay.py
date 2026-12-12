@@ -990,3 +990,41 @@ def test_a_refused_record_and_a_rule_outside_show_use_their_own_card_words(
         else:
             assert card["indicator"] == "critical" and "emergency" in card["summary"].lower()
     assert decided(store) == 2 and store.verify()["ok"]
+
+
+def test_profile_refusal_replays_without_resource_ids_in_reasons(db_target: str) -> None:
+    from tests.support.chart_fixture import SERVICE
+    from tests.test_cds_unreadable import patient_view
+    from tests.test_decide_op import load
+
+    given = [entry["resource"] for entry in load("invalid/chart.json")["entry"]]
+    marker = "synthetic-finding-canary"
+    next(r for r in given if r["resourceType"] == "Condition")["id"] = marker
+    body = patient_view(given)
+    app = create_app(db_path=db_target, agents_paths=[CHART_DIR], fhir_validation="enforce")
+    with TestClient(app) as client:
+        first = client.post(SERVICE, json=body, headers=KEY)
+        assert first.status_code == 200, first.text
+        replay = client.post(SERVICE, json=body, headers=KEY)
+        assert replay.headers[REPLAYED] == "true"
+        for response in (first, replay):
+            [card] = response.json()["cards"]
+            assert cds_hooks.REFUSED_DETAIL in card["detail"]
+            task = card["suggestions"][0]["actions"][0]["resource"]
+            assert marker not in json.dumps(task["note"]) + card["detail"]
+        assert replay.json() == first.json()
+
+
+def test_orders_replay_from_stable_targets_without_reindexing_the_chart_per_card(
+    served: tuple[TestClient, AuditStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.standards.fhir import FhirAdapter
+
+    client, _ = served
+    request = orders(3)
+    first = client.post(ORDERS_SERVICE, json=request)
+    assert first.status_code == 200 and len(first.json()["cards"]) == 3
+    monkeypatch.setattr(FhirAdapter, "index", forbidden)
+    replay = client.post(ORDERS_SERVICE, json=request)
+    assert replay.headers[REPLAYED] == "true" and replay.json() == first.json()
