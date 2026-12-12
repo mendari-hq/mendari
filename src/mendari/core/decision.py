@@ -1472,7 +1472,7 @@ class Decision:
         instant = None if until is None else partial(within_stop, until)
         progress = attempt or RecordAttempt()
 
-        def write() -> str:
+        def write() -> str | DecisionUnrecorded:
             # An opaque failure from record cannot prove rollback. The store knows when it
             # is still preparing. StoreBusy, by contract, means this try committed nothing.
             progress.pending = False
@@ -1485,6 +1485,10 @@ class Decision:
                     answer=answering,
                     attempt=progress if result.usage else None,
                 )
+            except DecisionUnrecorded as settled:
+                # Its usage already has a disposition. Carry it past retried(), which
+                # would otherwise try this StoreBusy subclass like a rolled-back attempt.
+                return settled
             except StoreBusy:
                 if progress.confirmed is not None:
                     return progress.confirmed
@@ -1494,8 +1498,8 @@ class Decision:
         for rebuilt in range(MAX_REBUILDS + 1):
             try:
                 committed = retried(write, until=instant, first_s=RECORD_FIRST_S)
-                progress.pending = False
-                return replace(result, answer_salt=answering.salt, event_hash=committed)
+                if isinstance(committed, DecisionUnrecorded):
+                    raise committed
             except StopsMoved as moved:
                 if rebuild is None or rebuilt == MAX_REBUILDS:
                     # Stops kept moving under it (a risk approval replaced again and again):
@@ -1511,6 +1515,9 @@ class Decision:
             except StoreBusy as busy:
                 progress.pending = False
                 self._unrecorded(store, result, busy.wait, until)
+            else:
+                progress.pending = False
+                return replace(result, answer_salt=answering.salt, event_hash=committed)
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _unrecorded(
