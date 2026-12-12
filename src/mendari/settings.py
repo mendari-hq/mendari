@@ -844,16 +844,18 @@ def registry_log_settings() -> LogSettings:
             f"{REGISTRY_LOG_NEXT_KEY}: set only beside {REGISTRY_LOG_KEY}, and to another key"
         )
     named = os.environ.get(REGISTRY_LOG_ORIGIN, "").strip()
+    # The counter-signing key is independent even before log signing is enabled.
+    acceptance = _log_seed("MENDARI_REGISTRY_SIGNING_KEY")
     if key is not None:
         if not named:
             raise MendariError(f"{REGISTRY_LOG_KEY} requires {REGISTRY_LOG_ORIGIN}")
-        acceptance = _log_seed("MENDARI_REGISTRY_SIGNING_KEY")
         if acceptance is None:
             raise MendariError(f"{REGISTRY_LOG_KEY} requires MENDARI_REGISTRY_SIGNING_KEY")
         if acceptance in (key, following):
             raise MendariError(
                 "the registry log needs a different key from MENDARI_REGISTRY_SIGNING_KEY"
             )
+    if acceptance is not None:
         for name in (LOG_KEY, LOG_NEXT_KEY):
             other = _log_seed(name)
             if other is not None and other in (key, following, acceptance):

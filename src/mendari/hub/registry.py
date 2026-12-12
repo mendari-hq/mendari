@@ -2429,35 +2429,34 @@ def _migrate(db: Session, found: int) -> AfterDDL | None:
     return AfterDDL(_attest, additions)
 
 
-def registry_opening(db: Session, initial: Initial | None = None) -> tuple[str, str | None]:
+def registry_opening(db: Session, initial: Initial | None = None) -> list[tuple[str, str]]:
     """Bind the first signer selected at migration, without inventing a signed head."""
     config = settings.registry_log_settings()
     origin = config.origin or settings.registry_log_origin()
-    commitment = public = None
+    rows = [("log.origin", origin)]
+    signer = _signing_key("establish the registry identity")
+    public = None if signer is None else signer.public_key().public_bytes_raw()
+    if signer is not None:
+        rows.append((identity.ACCEPTANCE, yank.registry_public(signer)["public_key"]))
     if config.key is not None:
-        signer = _signing_key("introduce the registry log")
-        if signer is None:
+        if signer is None or public is None:
             raise MendariError(f"{settings.REGISTRY_LOG_KEY} requires {yank.KEY_ENV}")
-        public = signer.public_key().public_bytes_raw()
         first = verifier_key(origin, config.key)
         if not acceptance.permits_root(signer.public_key(), first):
             raise MendariError("the initial registry log differs from its shipped identity")
-        commitment = identity.expected(first, public)
-    if config.origin is not None:
+        rows.append((identity.EXPECTED, identity.expected(first, public)))
+    if config.origin is not None or public is not None:
         identity.separate(
             db, REGISTRY, origin, (config.key, config.next_key), initial=initial, acceptance=public
         )
-    return origin, commitment
+    return rows
 
 
 def _first_rows(db: Session, found: int | None, initial: Initial | None) -> list[str]:
     """The registry's public signing commitments. The first head sets `log.root`."""
     if found is not None and found >= 4:
         return []
-    origin, expected = registry_opening(db, initial)
-    rows = [("log.origin", origin)]
-    if expected is not None:
-        rows.append((identity.EXPECTED, expected))
+    rows = registry_opening(db, initial)
     escaped = [(key, value.replace("'", "''")) for key, value in rows]
     values = ", ".join(f"('{key}', '{value}')" for key, value in escaped)
     return [

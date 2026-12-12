@@ -25,6 +25,7 @@ from mendari.errors import MendariError
 
 EXPECTED = "log.expected"
 INTRODUCTION = "log.root-introduction"
+ACCEPTANCE = "log.acceptance"
 _ORIGIN = "log.origin"
 _ROOT = "log.root"
 _LIMIT = fmt.MAX_INTRODUCTIONS + 1
@@ -42,7 +43,8 @@ def opening_reads(peer: Layout) -> tuple[tuple[str, str], ...]:
             peer.settings,
             f"SELECT COALESCE(json_object_agg({peer.key}, value)::text, '{{}}') AS value "
             f"FROM {peer.settings} WHERE {peer.key} IN "
-            f"('{SCHEMA_ROW}', '{_ORIGIN}', '{_ROOT}', '{EXPECTED}', '{INTRODUCTION}')",
+            f"('{SCHEMA_ROW}', '{_ORIGIN}', '{_ROOT}', '{EXPECTED}', '{INTRODUCTION}', "
+            f"'{ACCEPTANCE}')",
         ),
         (
             peer.heads,
@@ -66,6 +68,8 @@ def expected(key: fmt.VerifierKey, acceptance: bytes) -> str:
 
 def registered(value: str) -> tuple[fmt.VerifierKey, bytes]:
     """Read a first-key commitment without treating it as a signed root."""
+    if not isinstance(value, str) or len(value) > fmt.MAX_NOTE_BYTES:
+        raise fmt.LogRefused(fmt.KEYS)
     try:
         named, signer = json.loads(value)
         key = fmt.read_key(named)
@@ -77,13 +81,34 @@ def registered(value: str) -> tuple[fmt.VerifierKey, bytes]:
     raise fmt.LogRefused(fmt.KEYS)
 
 
+def acceptance_key(meta: Mapping[str, str]) -> bytes | None:
+    """The public counter-signing key can predate log activation."""
+    if ACCEPTANCE not in meta:
+        return None
+    value = meta[ACCEPTANCE]
+    if not isinstance(value, str) or len(value) != 44:
+        raise fmt.LogRefused(fmt.KEYS)
+    try:
+        raw = base64.b64decode(value, validate=True)
+        if len(raw) == 32 and base64.b64encode(raw).decode() == value:
+            return raw
+    except (TypeError, ValueError):
+        pass
+    raise fmt.LogRefused(fmt.KEYS)
+
+
 def bound(meta: Mapping[str, str]) -> tuple[fmt.VerifierKey, bytes] | None:
     """Validate the public pair and its signed introduction as one identity."""
+    prior = acceptance_key(meta)
+    if (_ROOT in meta) != (INTRODUCTION in meta):
+        raise fmt.LogRefused(fmt.KEYS)
     if EXPECTED not in meta:
         if INTRODUCTION in meta:
             raise fmt.LogRefused(fmt.KEYS)
         return None
     first, signer = registered(meta[EXPECTED])
+    if prior is not None and prior != signer:
+        raise fmt.LogRefused(fmt.KEYS)
     if first.name != meta.get(_ORIGIN) or (_ROOT in meta and fmt.key_text(first) != meta[_ROOT]):
         raise fmt.LogRefused(fmt.KEYS)
     if INTRODUCTION in meta and (
@@ -126,10 +151,14 @@ def _history(
             trusted.head(newest)
             used.update(key.public for key in trusted.root.keys)
             used.update(step.key.public for step in trusted.introductions)
-        pair = bound(meta)
-        if pair is not None:
-            key, acceptance = pair
-            used.update((key.public, acceptance))
+        if peer is REGISTRY:
+            prior = acceptance_key(meta)
+            if prior is not None:
+                used.add(prior)
+            pair = bound(meta)
+            if pair is not None:
+                key, acceptance = pair
+                used.update((key.public, acceptance))
     except fmt.LogRefused:
         raise IdentityError(
             f"the stored {peer.kind} log key history could not be verified"
@@ -157,8 +186,8 @@ def _peer(db: Session, peer: Layout, initial: Initial | None) -> _Peer | None:
             row["name"]: row["value"]
             for row in db.all(
                 f"SELECT {peer.key} AS name, value FROM {peer.settings} "
-                f"WHERE {peer.key} IN (?, ?, ?, ?, ?)",
-                (SCHEMA_ROW, _ORIGIN, _ROOT, EXPECTED, INTRODUCTION),
+                f"WHERE {peer.key} IN (?, ?, ?, ?, ?, ?)",
+                (SCHEMA_ROW, _ORIGIN, _ROOT, EXPECTED, INTRODUCTION, ACCEPTANCE),
             )
         }
     mark = meta.get(SCHEMA_ROW)

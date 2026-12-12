@@ -119,7 +119,11 @@ def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
         else f"SELECT size, time, root, note FROM {layout.heads}"
     )
     settings = (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT)
-    names = (*settings, identity.EXPECTED, ROOT_NOTE) if layout is REGISTRY else settings
+    names = (
+        (*settings, identity.EXPECTED, ROOT_NOTE, identity.ACCEPTANCE)
+        if layout is REGISTRY
+        else settings
+    )
     marks = ", ".join("?" for _ in names)
     return (
         Read(
@@ -447,13 +451,19 @@ class Integrator:
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
         signing = self._signing(state, heartbeat, introduce)
         if signing.time is not None:
-            pair = identity.bound(said)
+            pair = None
+            if self._layout is REGISTRY:
+                if self._introduce_root is None or self._acceptance_key is None:
+                    raise LogRefused(log_format.KEYS)
+                pair = identity.bound(said)
+                if identity.acceptance_key(said) not in (None, self._acceptance_key):
+                    raise LogRefused(log_format.KEYS)
             if pair is not None:
                 first, signer = pair
                 if (
                     state.trusted is None
                     or state.trusted.root.keys != (first,)
-                    or self._acceptance_key not in (None, signer)
+                    or self._acceptance_key != signer
                 ):
                     raise LogRefused(log_format.KEYS)
             if not state.rooted or signing.introduce:

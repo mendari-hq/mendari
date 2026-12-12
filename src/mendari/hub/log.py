@@ -89,8 +89,8 @@ def check_history(db: Session) -> None:
     meta = {
         row["key"]: row["value"]
         for row in db.all(
-            "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?)",
-            (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED),
+            "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?, ?)",
+            (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED, identity.ACCEPTANCE),
         )
     }
     last = db.one("SELECT MAX(leaf) AS leaf FROM hub_log_leaves")
@@ -362,9 +362,9 @@ class RegistryLog:
     def root(self, view: Snapshot) -> str:
         if self._acceptance is None:
             raise HubError(_NO_LOG, 404)
-        # A directly driven integrator may have signed its first head without a root note.
-        # Introduce only the key that is still locally configured, never a replacement row.
-        note = view.introduction or self._signed_root(view.trusted.root.keys[0], view.head.time)
+        note = view.introduction
+        if not note:
+            raise fmt.LogRefused(fmt.KEYS)
         public = self._acceptance.public_key().public_bytes_raw()
         if fmt.root_entry(note, public) != view.trusted.root:
             raise fmt.LogRefused(fmt.KEYS)
@@ -428,8 +428,8 @@ class RegistryLog:
             meta = {
                 row["key"]: row["value"]
                 for row in db.all(
-                    "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?)",
-                    (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED),
+                    "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?, ?)",
+                    (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED, identity.ACCEPTANCE),
                 )
             }
             if meta.get(LOG_ORIGIN) != self.config.origin:

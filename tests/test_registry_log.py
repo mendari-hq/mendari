@@ -129,7 +129,9 @@ def test_registry_and_engine_share_a_database_without_sharing_a_log(
     with AuditStore(db_target) as audit, RegistryStore(db_target) as registry:
         registry.create_namespace("publisher", "community", "Publisher")
         assert Integrator(audit, os.urandom(32)).turn().signed
-        assert Integrator(registry, seed, origin=ORIGIN).turn().signed
+        # A log key alone cannot introduce itself on a registry.
+        assert Integrator(registry, seed, origin=ORIGIN).turn().alert == "log.untrusted"
+        assert RegistryLog(registry).integrator().turn().signed
         with registry._db.session(exclusive=False) as db:
             engine = db.one("SELECT note FROM log_heads")
             hub = db.one("SELECT note FROM hub_log_heads")
@@ -144,9 +146,9 @@ def test_registry_and_engine_share_a_database_without_sharing_a_log(
 def test_the_signed_publication_and_withdrawal_disclose_no_private_actor(
     signing: tuple[bytes, bytes], registry: Registry
 ) -> None:
-    seed, public = signing
+    _, public = signing
     assert registry.publish().status_code == 201
-    signer = Integrator(registry.operator, seed, origin=ORIGIN)
+    signer = RegistryLog(registry.operator).integrator()
     assert signer.turn().alert is None
     with TestClient(create_registry_app(store=registry.operator)) as client:
         root = fmt.root_entry(client.get("/v1/log/root").json()["note"], public)

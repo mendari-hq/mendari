@@ -836,10 +836,15 @@ the bridge retain their original bytes.
   fresh one always exists.
 - **Separate identities in a shared database.** Opening either log with a configured
   identity checks the other log's name, first public key and introductions. A
-  registry that opens with a signing key records its chosen public log key and
-  public acceptance key as `log.expected`. This records intent only. If the
+  registry records the public acceptance key as `log.acceptance` when configured,
+  even while log signing is off. This key must also differ from both the current
+  and next engine key. With log signing configured the registry records its
+  chosen public log key and public acceptance key as `log.expected`. This
+  records intent only. If the
   registry enables signing later, its first signed head commits that pair
-  in the same transaction as its root introduction. The first
+  in the same transaction as its root introduction. Once rooted, the registry
+  requires both the original pair and the signed `log.root-introduction`.
+  A reader cannot recreate missing evidence with its current keys. The first
   head and its introduction still require the configured signers. A shipped
   root must match the original key, including when the first signing turn runs
   in a later process. Check the other store again before the first signature
