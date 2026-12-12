@@ -17,7 +17,7 @@ from tests.support.registry import HTTPS
 from tests.test_improvement_accounting import meter, reads
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
-from tests.test_job_advance_recovery import interrupt_at
+from tests.test_job_advance_recovery import interrupt_at, phase_of
 from tests.test_job_advance_replay import PAID, WAIT, advance, job, reports, stored, usage
 from tests.test_store_admin_retry import KEY
 from tests.test_store_uploads import ORG_A, Store
@@ -271,37 +271,117 @@ def test_the_first_possible_remote_send_requires_a_durable_claim(
     assert len(seen) == 1 and not usage(world)
 
 
-def test_a_refused_remote_marker_starts_no_work_and_can_be_retried(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fault", ["before", "lost-count", "superseded"])
+def test_an_unconfirmed_initial_claim_never_authorizes_dispatch(
+    world: Store, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     job_id = job(world, 1)
+    with world.db._db.snapshot() as opened:
+        session = type(opened)
+    commit = session.commit_with
+    seen: list[str] = []
+
+    def cut(self: Any, writes: Any, returning: str) -> Any:
+        if phase_of(writes) != "claim" or seen:
+            return commit(self, writes, returning)
+        seen.append("claim")
+        if fault == "before":
+            raise StoreBusy("statement")
+        answer = commit(self, writes, returning)
+        assert self.committed
+        self.counts = None
+        return answer
+
+    release = JobStore._release
+
+    def supersede(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        with world.db._db.session(exclusive=False) as db:
+            db.all("UPDATE store_jobs SET claim='successor' WHERE id=?", (job_id,))
+        return release(self, *args, **kwargs)
+
     with monkeypatch.context() as patch:
         patch.setattr(Decision, "is_remote", property(lambda self: True))
         patch.setattr(Decision, "decide", lambda *a, **kw: pytest.fail("premature dispatch"))
-        patch.setattr(JobStore, "_protect_dispatch", busy)
+        patch.setattr(session, "commit_with", cut)
+        if fault == "superseded":
+            patch.setattr(JobStore, "_release", supersede)
         response = advance(world, job_id, None)
+    assert seen == ["claim"]
     assert response.status_code == 503 and not response.json().get("paid_again")
-    assert usage(world) == 0 and stored(world, job_id)["claim"] is None
-    assert advance(world, job_id, "retry").json()["state"] == "done"
+    assert usage(world) == 0
+    if fault == "superseded":
+        assert stored(world, job_id)["claim"] == "successor"
+        assert advance(world, job_id, "poll").json()["held_s"] > 0
+    else:
+        assert stored(world, job_id)["claim"] is None
+        assert advance(world, job_id, "retry").json()["state"] == "done"
 
 
-@pytest.mark.parametrize("whole", [False, True])
-def test_a_custom_slice_reporting_a_charge_survives_a_refused_remote_marker(
-    world: Store, monkeypatch: pytest.MonkeyPatch, whole: bool
+@pytest.mark.parametrize("next_key", [None, "later"])
+@pytest.mark.parametrize("point", ["returned", "partial", "slice"])
+def test_an_unkeyed_custom_charge_is_protected_even_if_no_later_marker_can_commit(
+    world: Store, monkeypatch: pytest.MonkeyPatch, point: str, next_key: str | None
 ) -> None:
-    job_id = job(world, 1)
+    from mendari.evals import _job_steps
+    from mendari.providers.base import RUN
+
+    job_id = job(world, 2)
+    with world.db._db.snapshot() as opened:
+        session = type(opened)
+    commit = session.commit_with
+    dispatches: list[str] = []
+    sent = meter(monkeypatch)
+    decide = Decision.decide
+
+    def unavailable(self: Any, writes: Any, returning: str) -> Any:
+        if phase_of(writes) == "release":
+            raise StoreBusy("statement")
+        return commit(self, writes, returning)
+
+    def interrupted(*args: Any, **kw: Any) -> Any:
+        if sent:
+            raise StoreBusy("row")
+        dispatches.append(stored(world, job_id)["claim"])
+        if point == "returned":
+            return decide(*args, **kw)
+        if point == "slice":
+            return dropped()
+        current = RUN.get()
+        assert current and current.measured
+        current.measured.call("llm")
+        current.measured.answered("llm", 7, 3, 0.001)
+        raise StoreBusy("row")
+
     with monkeypatch.context() as patch:
-        if whole:
-            meter(patch)
+        patch.setattr(session, "commit_with", unavailable)
+        if point == "slice":
+            patch.setattr(JobStore, "_slice", interrupted)
         else:
-            patch.setattr(JobStore, "_slice", dropped)
-        patch.setattr(JobStore, "_protect_dispatch", busy)
+            patch.setattr(Decision, "decide", interrupted)
         response = advance(world, job_id, None)
+    assert len(dispatches) == 1 and dispatches[0].startswith(_job_steps.ACTIVE)
     assert response.status_code == 503 and "retry-after" not in response.headers
     assert usage(world) == 1 and reports(world) == 0
-    pause = advance(world, job_id, "later")
-    assert pause.status_code == 503 and pause.json()["paid_again"] and pause.json()["pause"]
-    assert usage(world) == 1 and reports(world) == 0
+    expire(world, job_id)
+    pause = advance(world, job_id, next_key)
+    assert pause.status_code == 503 and pause.json()["paid_again"]
+    assert usage(world) == 1 and reports(world) == 0 and stored(world, job_id)["done"] == 0
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_a_local_busy_interruption_never_requires_repayment(
+    world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    from mendari.providers.rules import RulesProvider
+
+    ident = job(world, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(RulesProvider, "answer", busy)
+        first = advance(world, ident, key)
+    assert first.status_code == 503 and not first.json().get("paid_again")
+    assert stored(world, ident)["claim"] is None
+    assert advance(world, ident, "retry").json()["state"] == "done"
+    assert not usage(world) and reports(world) == 1
 
 
 @pytest.mark.parametrize("key", [None, KEY])

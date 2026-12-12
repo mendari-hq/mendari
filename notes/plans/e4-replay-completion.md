@@ -687,6 +687,18 @@ from running after the previous response was lost.
    unchained transaction, retaining the job's own claim checks. On replay use
    the step's original fields, even if `_finish` cleared the lines.
 
+Current-mark implementation detail. The first job transaction prefixes the
+claim before any decision, for both forms of advance. A provider can report
+usage for the first time in a returned result or partial meter. Waiting to
+protect such a claim until a second transaction would allow expiry to repeat
+that work if the protection and pause both failed. The marker uses the same
+row, statement and lease. When an unkeyed claim loses its update count,
+no case starts. A locked comparison releases only that exact claim and
+restores an earlier pause when present. An interrupted local decision with
+no sends can retry after a confirmed release. A crash before that release
+can conservatively require consent, including for a local job. Old writers
+do not enforce this marker and must drain before relying on the guarantee.
+
 Run `test_store_uploads.py`, `test_store_rows.py`, `test_store_promotion.py`,
 `test_store_improvement.py`, `test_hub_routes.py`, `test_registry_pull_log.py`,
 `test_store_jobs.py`, `test_job_claim.py`, `test_job_held.py`, `test_job_steps.py`

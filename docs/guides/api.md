@@ -943,8 +943,11 @@ controls require it. If the refusal lacks a pause identifier, ask for
 progress without payment consent first. Keep both the pin and the body
 unchanged on a resend. For compatibility an unpinned HTTP confirmation
 binds at reservation. Never retry such a confirmation automatically.
-An interrupted claim can require a new
-confirmation because a direct model call may already have been paid for.
+Every new job claim, including one requested without a key, covers possible
+paid work before the first case runs. If the worker disappears and the claim
+expires, the next poll asks for confirmation even if the worker never reported
+a charge. A worker that confirms a local interruption with no sends can
+release its claim for a normal retry. Any earlier unpaid progress stays saved.
 
 The job claim still lasts at most 290 seconds. The key lease includes
 additional time to save, recover a commit and receive the answer. The

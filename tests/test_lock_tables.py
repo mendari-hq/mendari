@@ -150,7 +150,7 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
     "store_jobs": (
         "b",
         "3b",
-        "a job's claim, remote marker, ordinary save, release, failure and attachment each "
+        "a job's protected claim, ordinary save, release, failure and attachment each "
         "lock the job's row in an unchained opening. Under the chain lock, `_keep` "
         "(protected progress) and `_finish` (the report) lock that row `FOR UPDATE NOWAIT` "
         "in their opening, so a "
