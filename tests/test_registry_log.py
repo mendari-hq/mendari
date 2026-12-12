@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from mendari import log_format as fmt
 from mendari import settings
 from mendari.cli import main
+from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.log import integrator as integration
 from mendari.core.log.integrator import Integrator
@@ -46,6 +47,12 @@ def signing(monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, bytes]:
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(seed).decode())
     return seed, acceptance.public_key().public_bytes_raw()
+
+
+@pytest.fixture
+def manual_turns(monkeypatch: pytest.MonkeyPatch, signing: tuple[bytes, bytes]) -> None:
+    """Use explicit turns so a background signature cannot race an assertion."""
+    monkeypatch.setattr(RegistryLog, "start", lambda self: None)
 
 
 def _head(client: TestClient, root: fmt.TrustEntry) -> fmt.Head:
@@ -118,6 +125,7 @@ def test_registry_and_engine_share_a_database_without_sharing_a_log(
         assert registry.verify()["ok"] and audit.verify()["ok"]
 
 
+@pytest.mark.usefixtures("manual_turns")
 def test_the_signed_publication_and_withdrawal_disclose_no_private_actor(
     signing: tuple[bytes, bytes], registry: Registry
 ) -> None:
@@ -177,44 +185,59 @@ def test_a_log_without_a_key_is_distinct_from_a_signer_not_caught_up(
         RegistryLog(store)
 
 
+@pytest.mark.usefixtures("manual_turns")
+def test_signing_refuses_a_withdrawal_list_too_large_to_serve(
+    signing: tuple[bytes, bytes], registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    log = RegistryLog(store)
+    writer = log.integrator()
+    assert writer.turn().signed
+    with log.snapshot() as before:
+        first = before.head.size
+        limit = len(before.recalls())
+    store.delete(NAMESPACE, NAME, TRIAGE.version, reason="gone", by="operator")
+    with monkeypatch.context() as patch:
+        patch.setattr(fmt, "MAX_RECALLS_BYTES", limit)
+        blocked = writer.turn()
+        assert not blocked.signed and blocked.alert == "log.untrusted"
+        assert registry.client.get("/v1/log/head").status_code == 503
+        with log.snapshot(first) as kept:
+            assert len(kept.recalls()) == limit
+    assert writer.turn().signed
+    with log.snapshot() as latest:
+        assert [item.version for item in fmt.read_recalls(latest.recalls()).recalls] == [SUBJECT]
+
+
+@pytest.mark.usefixtures("manual_turns")
 def test_a_partial_registry_turn_never_signs_past_a_known_withdrawal(
-    db_target: str, signing: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+    signing: tuple[bytes, bytes],
+    registry: Registry,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Even a one-event batch cannot expose a published prefix omitting the next withdrawal."""
-    from mendari.hub.registry import record_event
-
-    monkeypatch.setenv("VERCEL", "1")
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    store.delete(NAMESPACE, NAME, TRIAGE.version, reason="gone", by="operator")
+    count = store.head()["events"]
+    client = registry.client
     monkeypatch.setattr(integration, "MAX_EVENTS", 1)
-    with RegistryStore(db_target) as store:
-        store.create_namespace("first", "community", "First")
-        with store._db.session(exclusive=True) as db:
-            record_event(
-                db,
-                "agent.yanked",
-                "first/a@1.0.0",
-                {
-                    "agent": "first/a",
-                    "version": "1.0.0",
-                    "cause": "delete",
-                    "source_sha256": "1" * 64,
-                },
-            )
-        log = RegistryLog(store)
-        writer = log.integrator()
-        with TestClient(create_registry_app(store=store)) as client:
-            for _ in range(2):
-                turn = writer.turn(heartbeat=True)
-                assert turn.more and turn.leaves == 1 and not turn.signed
-                assert client.get("/v1/log/head").status_code == 503
-                assert client.get("/v1/log/keys").status_code == 503
-            assert writer.turn().signed
-            root = fmt.root_entry(client.get("/v1/log/root").json()["note"], signing[1])
-            head = _head(client, root)
-            assert head.size == 3
-            recalled = client.get("/v1/log/recalls?size=3").json()["recalls"]
-            assert [item["version"] for item in recalled] == ["first/a@1.0.0"]
+    writer = RegistryLog(store).integrator()
+    for _ in range(count):
+        turn = writer.turn(heartbeat=True)
+        assert turn.more and turn.leaves == 1 and not turn.signed
+        assert client.get("/v1/log/head").status_code == 503
+        assert client.get("/v1/log/keys").status_code == 503
+    assert writer.turn().signed
+    root = fmt.root_entry(client.get("/v1/log/root").json()["note"], signing[1])
+    head = _head(client, root)
+    assert head.size == count + 1
+    recalled = client.get("/v1/log/recalls", params={"size": head.size}).json()["recalls"]
+    assert [item["version"] for item in recalled] == [SUBJECT]
 
 
+@pytest.mark.usefixtures("manual_turns")
 def test_pending_claims_and_private_bundles_stay_private_until_approval(
     signing: tuple[bytes, bytes], registry: Registry, db_target: str, tmp_path: Path
 ) -> None:
@@ -286,55 +309,46 @@ def test_the_hosted_job_signs_a_registry_heartbeat_and_stays_authenticated(
         app.state.registry_store.close()
 
 
+@pytest.mark.usefixtures("manual_turns")
 def test_a_restart_and_key_rotation_keep_the_accepted_root_and_all_withdrawals(
-    db_target: str, signing: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+    signing: tuple[bytes, bytes],
+    registry: Registry,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from mendari.hub.registry import record_event
-
-    monkeypatch.setenv("VERCEL", "1")
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    store.delete(NAMESPACE, NAME, TRIAGE.version, reason="gone", by="operator")
     monkeypatch.setattr(integration, "CHECKED_A_TURN", 2)
     next_seed = base64.b64encode(os.urandom(32)).decode()
-    with RegistryStore(db_target) as store:
-        with store._db.session(exclusive=True) as db:
-            record_event(
-                db,
-                "agent.yanked",
-                "listed/a@1.0.0",
-                {
-                    "agent": "listed/a",
-                    "version": "1.0.0",
-                    "cause": "delete",
-                    "source_sha256": "1" * 64,
-                },
-            )
-        before = RegistryLog(store)
-        assert before.integrator().turn().signed
-        with before.snapshot() as view:
-            root = fmt.root_entry(before.root(view), signing[1])
-            previous = view.head
-            assert len(fmt.read_recalls(view.recalls()).recalls) == 1
-        monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", next_seed)
-        rotation = RegistryLog(store)
-        assert rotation.integrator().turn(introduce=True).introduced
-        monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", next_seed)
-        monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
-        restarted = RegistryLog(store)
-        writer = restarted.integrator()
-        for _ in range(4):
-            turn = writer.turn(heartbeat=True)
-            if not turn.more:
-                break
-        assert turn.alert is None and not turn.more
-        with restarted.snapshot() as view:
-            assert fmt.root_entry(restarted.root(view), signing[1]) == root
-            assert view.head.recalls == previous.recalls
-            assert view.head.size == previous.size + 1
-            assert len(view.trusted.introductions) == 1
-            fmt.verify_head(view.note, root, view.trusted.introductions)
-        with store._db.session(exclusive=False) as db:
-            assert db.one("SELECT 1 AS present FROM hub_log_walked")
+    before = RegistryLog(store)
+    assert before.integrator().turn().signed
+    with before.snapshot() as view:
+        root = fmt.root_entry(before.root(view), signing[1])
+        previous = view.head
+        assert len(fmt.read_recalls(view.recalls()).recalls) == 1
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", next_seed)
+    rotation = RegistryLog(store)
+    assert rotation.integrator().turn(introduce=True).introduced
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", next_seed)
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
+    restarted = RegistryLog(store)
+    writer = restarted.integrator()
+    for _ in range(20):
+        turn = writer.turn(heartbeat=True)
+        if not turn.more:
+            break
+    assert turn.alert is None and not turn.more
+    with restarted.snapshot() as view:
+        assert fmt.root_entry(restarted.root(view), signing[1]) == root
+        assert view.head.recalls == previous.recalls
+        assert view.head.size == previous.size + 1
+        assert len(view.trusted.introductions) == 1
+        fmt.verify_head(view.note, root, view.trusted.introductions)
+    with store._db.session(exclusive=False) as db:
+        assert db.one("SELECT 1 AS present FROM hub_log_walked")
 
 
+@pytest.mark.usefixtures("manual_turns")
 def test_a_validly_signed_head_that_hides_a_withdrawal_fails_the_whole_history_check(
     signing: tuple[bytes, bytes], registry: Registry
 ) -> None:
@@ -387,6 +401,7 @@ def test_registry_rotation_selects_only_the_registry_in_a_shared_database(
         assert store.verify()["ok"]
 
 
+@pytest.mark.usefixtures("manual_turns")
 def test_a_real_pull_a_cached_pull_and_a_store_fetch_follow_one_signed_registry(
     signing: tuple[bytes, bytes], registry: Registry
 ) -> None:
@@ -419,3 +434,90 @@ def test_a_real_pull_a_cached_pull_and_a_store_fetch_follow_one_signed_registry(
             pull(SUBJECT, client)
         assert withdrawn.value.status == 410
         assert not target.exists()
+
+
+@pytest.mark.usefixtures("manual_turns")
+@pytest.mark.parametrize("operation", ["delete", "recall"])
+def test_a_listed_withdrawal_needs_its_public_statement_before_signing_or_serving(
+    signing: tuple[bytes, bytes], registry: Registry, operation: str
+) -> None:
+    """Incomplete storage must not leave an old signed publication usable as current."""
+    from tests.test_registry_statements import recall_of
+
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    log = RegistryLog(store)
+    writer = log.integrator()
+    assert writer.turn().alert is None
+    with log.snapshot() as before:
+        size = before.head.size
+    # Suspend the background integrator so this test controls the next signing attempt.
+    app: Any = registry.client.app
+    app.state.registry_log.stop()
+    if operation == "delete":
+        store.delete(NAMESPACE, NAME, TRIAGE.version, reason="removed", by="operator")
+    else:
+        store.recall(NAMESPACE, NAME, TRIAGE.version, recall_of(registry), by="publisher")
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM hub_events WHERE event = 'agent.yanked'")
+    assert not store.verify()["ok"]
+    assert registry.client.get("/v1/log/head").status_code == 503
+    turn = writer.turn(heartbeat=True)
+    assert not turn.signed and turn.alert == "log.untrusted"
+    with store._db.snapshot() as db:
+        assert db.one("SELECT MAX(size) AS size FROM hub_log_heads") == {"size": size}
+
+
+def test_an_idle_registry_refreshes_an_old_head_on_its_first_turn_after_restart(
+    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with RegistryStore(db_target) as store:
+        now = clock.epoch_ms()
+        monkeypatch.setattr(clock, "epoch_ms", lambda: now - fmt.MAX_HEAD_AGE_MS - 1)
+        assert RegistryLog(store).integrator().turn().signed
+        monkeypatch.setattr(clock, "epoch_ms", lambda: now)
+        log = RegistryLog(store)
+        assert log._runner.step()[0].signed
+        with log.snapshot() as current:
+            assert (current.head.size, current.head.time) == (1, now)
+        assert not log._runner.step()[0].signed
+
+
+def test_short_hosted_runs_resume_a_walk_under_the_new_key(
+    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every invocation gets a fresh process and time for just one turn."""
+    new_key = base64.b64encode(os.urandom(32)).decode()
+    with RegistryStore(db_target) as store:
+        for index in range(12):
+            store.create_namespace(f"namespace-{index}", "community", "Synthetic")
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", new_key)
+        log = RegistryLog(store)
+        assert log.integrator().turn(introduce=True).introduced
+        monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", new_key)
+        monkeypatch.setattr(integration, "CHECKED_A_TURN", 3)
+        store.create_namespace("newer", "community", "Synthetic")
+        original = Integrator.turn
+        elapsed = 0.0
+        source = clock.monotonic
+
+        def slow(self: Integrator, **options: bool) -> integration.Turn:
+            nonlocal elapsed
+            result = original(self, **options)
+            elapsed += 5.0
+            return result
+
+        monkeypatch.setattr(Integrator, "turn", slow)
+        monkeypatch.setattr(clock, "monotonic", lambda: source() + elapsed)
+        runs = []
+        for _ in range(8):
+            result, _ = RegistryLog(store).scheduled(1.0)
+            runs.append(result)
+            assert result["alert"] is None
+            if not result["more"]:
+                break
+        assert 2 < len(runs) < 8 and runs[-1]["signed"]
+        assert store.verify()["ok"]
+        with RegistryLog(store).snapshot() as view:
+            assert view.head.size == 15  # bridge, 13 namespaces, and the key

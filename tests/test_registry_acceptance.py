@@ -542,13 +542,34 @@ def _plant(db_target: str, namespace: str, version: str = "9.9.9") -> None:
 
 def _restart_chain(db_target: str) -> None:
     """Rewrite the unkeyed chain whole, as a writer of the database can: every event deleted,
-    then every row it covers chained anew, one event each, so `verify` passes with the planted
-    rows in it and no event of the chain before is left."""
+    then every row it covers chained anew, including the public statements. The planted
+    rows are in the new chain and no event of the chain before is left."""
     with RegistryStore(db_target) as store, store._db.session(exclusive=True) as db:
         db.all("DELETE FROM hub_events")
         for kind, (table, name) in registry_module.ROWS.items():
             for row in db.all(f"SELECT * FROM {table}"):
                 written = {"kind": kind, "key": name(row), "sha256": registry_module._row_sha(row)}
+                if kind == "versions":
+                    # The /4 verifier requires each listed row's private and public records.
+                    # Keep the archive mismatch as the independent check exercised below.
+                    metadata = json.loads(row["metadata"])
+                    statement = registry_module.publications.publication(row, metadata["digest"])
+                    payload = {
+                        "agent": statement.payload["agent"],
+                        "version": row["version"],
+                        "digest": metadata["digest"],
+                        "archive_sha256": row["archive_sha256"],
+                        "listed": True,
+                        "org": None,
+                        "by": "operator",
+                        "row": written,
+                        "key_id": metadata["key_id"],
+                    }
+                    registry_module.record_event(db, "agent.submitted", name(row), payload)
+                    registry_module.record_event(
+                        db, statement.kind, statement.subject, statement.payload
+                    )
+                    continue
                 # A kind the registry chains: `record_event` takes no other, and an outsider
                 # writing the rows by hand would choose any it likes.
                 registry_module.record_event(db, "namespace.created", "registry", {"row": written})

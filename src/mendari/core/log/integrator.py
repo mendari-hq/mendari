@@ -405,11 +405,31 @@ class Integrator:
         if checked is None or checked.size < size:
             checked = walked(db, origin, stored, size, checked, CHECKED_A_TURN, layout=self._layout)
             if checked.size < size:
+                # A hosted registry can exhaust a scheduled run rechecking a prefix after
+                # rotation. Save authenticated progress independently of publishing a head.
+                if self._layout is REGISTRY and self._walk_key is not None:
+                    progress = checkpoint.written(origin, checked, self._walk_key)
+                    return _Built(
+                        [progress], None, Turn(more=True), checked=checked, saved=checked.size
+                    )
                 return _Built([], None, Turn(more=True), checked=checked, saved=saved)
         if begun and Tiles(size, stored.tile).root() != checked.tree.root():
             raise LogRefused(log_format.TILES, size)
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
-        return self._built(state, self._signing(state, heartbeat, introduce))
+        signing = self._signing(state, heartbeat, introduce)
+        if self._layout is REGISTRY and signing.time is not None:
+            from mendari.hub.publications import withdrawals_match
+
+            if not withdrawals_match(db, set(state.walk.recalls)):
+                # A writer may have committed after the opening read. Retry that case with
+                # the new events. Never sign when the chain itself lacks the withdrawal.
+                later = db.one(
+                    "SELECT 1 AS pending FROM hub_events WHERE seq > ? LIMIT 1", (state.walk.seq,)
+                )
+                if later:
+                    raise _Lost
+                raise LogRefused(log_format.RECALLS, state.size)
+        return self._built(state, signing)
 
     # -- what was read, checked ----------------------------------------------------------------
 
@@ -587,7 +607,7 @@ class Integrator:
                 checked.size,
                 checked.tree.root(),
                 time,
-                walk.recall_hash(checked.size),
+                walk.recall_hash(checked.size, signing_for=state.origin),
             )
             note = trusted.signed(head, self._seeds)
             if failpoints.ENABLED:
@@ -609,7 +629,11 @@ class Integrator:
         # With a head, once the walk is a turn past the one stored: a process that starts walks no
         # more than about that many leaves.
         key = self._walk_key
-        if head is not None and key is not None and checked.size - saved >= CHECKED_A_TURN:
+        if (
+            key is not None
+            and checked.size - saved >= CHECKED_A_TURN
+            and (head is not None or self._layout is REGISTRY)
+        ):
             writes.append(checkpoint.written(state.origin, checked, key))
             saved = checked.size
         turn = Turn(

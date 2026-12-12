@@ -174,6 +174,7 @@ class Evidence:
 
     bridge: int | None
     sources: dict[tuple[str, str], Row] = field(default_factory=dict)
+    statements: set[tuple[str, str]] = field(default_factory=set)
 
     def payload(self, event: Row) -> Row:
         payload = _object(event["payload"])
@@ -195,6 +196,9 @@ class Evidence:
             self.sources[table, subject] = payload
         elif not before and kind in ("agent.published", "agent.yanked"):
             check_event(kind, subject, payload, None)
+            if (kind, subject) in self.statements:
+                raise _mismatch()
+            self.statements.add((kind, subject))
             same: tuple[str, ...] = ("agent", "version")
             if kind == "agent.published":
                 table = "versions"
@@ -215,6 +219,55 @@ class Evidence:
             ):
                 raise _mismatch()
         return payload
+
+    def complete(self, rows: Mapping[str, list[dict[str, Any]]]) -> bool:
+        """A private row must have its public counterpart, and only while listed.
+
+        A deleted version can have been public before it was deleted or never listed
+        at all before the opening. Its withdrawal is mandatory in either case.
+        """
+        if self.bridge is None:
+            return True
+        hidden = {r["namespace"] for r in rows["claims"] if r["status"] != "approved"}
+        deleted = {_key(r) for r in rows["deletions"]}
+        withdrawn = deleted | {_key(r) for r in rows["yanks"]}
+        left = self.statements.copy()
+        for row in rows["versions"]:
+            key = _key(row)
+            if key[0] in hidden:
+                continue
+            if not valid(*key):
+                if key not in deleted:
+                    return False
+                continue
+            name = _subject(key)
+            publication = ("agent.published", name)
+            if key not in deleted and publication not in left:
+                return False
+            left.discard(publication)
+            if key in withdrawn:
+                withdrawal = ("agent.yanked", name)
+                if withdrawal not in left:
+                    return False
+                left.remove(withdrawal)
+        return not left
+
+
+def withdrawals_match(db: Session, observed: set[str]) -> bool:
+    """Independently compare the walked public set with the listed source rows.
+
+    Read the two kinds and claim status in one statement, even on READ COMMITTED.
+    Historical tombstones can cover versions the current grammar cannot name.
+    """
+    rows = db.all(
+        "WITH withdrawals AS ("
+        "SELECT namespace, name, version FROM hub_yanks UNION "
+        "SELECT namespace, name, version FROM hub_deletions) "
+        "SELECT w.namespace, w.name, w.version FROM withdrawals w "
+        "WHERE NOT EXISTS (SELECT 1 FROM hub_claims c "
+        "WHERE c.namespace = w.namespace AND c.status <> 'approved')"
+    )
+    return {_subject(_key(row)) for row in rows if valid(*_key(row))} == observed
 
 
 def _check_row(payload: Row, kind: str, key: str, row: Row) -> None:

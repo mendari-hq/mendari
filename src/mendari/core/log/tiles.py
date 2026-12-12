@@ -132,6 +132,26 @@ def entry_of(origin: str, row: Mapping[str, Any], layout: Layout = ENGINE) -> by
 _EVENT_ONLY = ("org", "org_prev", "nonce")
 
 
+def recall_document(origin: str, size: int, items: Sequence[log_format.Recall]) -> bytes:
+    """The exact document a pull needs. Refuse an unservable head before signing it."""
+    document = json.dumps(
+        {
+            "format": log_format.RECALLS_FORMAT,
+            "origin": origin,
+            "size": size,
+            "recalls": [
+                {"version": item.version, "index": item.index, "event_hash": item.event_hash}
+                for item in items
+            ],
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode()
+    if len(document) > log_format.MAX_RECALLS_BYTES:
+        raise LogRefused(log_format.TOO_LARGE, size)
+    return document
+
+
 @dataclass
 class Walk:
     """The chain as the leaves so far have it: the last event (its `seq`, its hash, and its time in
@@ -168,13 +188,16 @@ class Walk:
             recalls=dict(self.recalls),
         )
 
-    def recall_hash(self, size: int) -> bytes | None:
+    def recall_hash(self, size: int, *, signing_for: str | None = None) -> bytes | None:
         """The commitment to withdrawals strictly before this head, in UTF-8 order (§10.6)."""
         if self.layout is ENGINE:
             return None
-        return log_format.recalls_hash(
-            [self.recalls[name] for name in sorted(self.recalls) if self.recalls[name].index < size]
-        )
+        items = [
+            self.recalls[name] for name in sorted(self.recalls) if self.recalls[name].index < size
+        ]
+        if signing_for is not None:
+            recall_document(signing_for, size, items)
+        return log_format.recalls_hash(items)
 
     def follow(self, index: int, event: Mapping[str, Any], org: str) -> int:
         """`event`, in the stream `org`, is the leaf at `index`: the leaf before it in its stream.

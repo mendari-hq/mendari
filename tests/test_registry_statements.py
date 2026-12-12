@@ -233,6 +233,25 @@ def test_deletion_during_recall_is_seen_again_under_the_lock(
     assert store.verify()["ok"]
 
 
+def test_revocation_during_signature_check_precedes_the_recall(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert registry.publish().status_code == 201
+    record = recall_of(registry)
+    store = registry.operator
+    original = yank.problem
+
+    def checked(*args: Any, **kwargs: Any) -> str | None:
+        store.revoke_key(NAMESPACE, record["key_id"], by="operator", reason="rotated")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(yank, "problem", checked)
+    with pytest.raises(HubError, match="key"):
+        store.recall(NAMESPACE, NAME, TRIAGE.version, record, by="publisher")
+    assert [item[0] for item in events(store)][-1] == "key.revoked"
+    assert store.recalled() == [] and store.verify()["ok"]
+
+
 @pytest.mark.parametrize("operation", ["publish", "delete", "recall", "approve"])
 def test_a_failed_statement_rolls_back_its_private_write(
     registry: Registry,

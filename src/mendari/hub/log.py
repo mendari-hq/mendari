@@ -25,8 +25,9 @@ from fastapi.responses import JSONResponse
 
 from mendari import log_format as fmt
 from mendari import settings
+from mendari.core import clock
 from mendari.core.audit import LAG_COUNTED, LOG_ORIGIN, LOG_ROOT, lag_of
-from mendari.core.db import Session, db_now
+from mendari.core.db import Session, db_now, within
 from mendari.core.log import REGISTRY
 from mendari.core.log.heads import Trusted, verifier_key
 from mendari.core.log.integrator import ROOT_NOTE, Integrator
@@ -38,7 +39,7 @@ from mendari.core.log.receipts import (
     tiles_at,
 )
 from mendari.core.log.runner import LogRunner, run_scheduled
-from mendari.core.log.tiles import Tiles, entry_of, stored_tiles, stream_of, walked
+from mendari.core.log.tiles import Tiles, entry_of, recall_document, stored_tiles, stream_of, walked
 from mendari.errors import HubError, MendariError
 from mendari.hub import publications, yank
 
@@ -210,17 +211,7 @@ class Snapshot:
         )
         if fmt.recalls_hash(items) != self.head.recalls:
             raise fmt.LogRefused(fmt.RECALLS, self.head.size)
-        document = _document(
-            {
-                "format": fmt.RECALLS_FORMAT,
-                "origin": self.head.origin,
-                "size": self.head.size,
-                "recalls": [
-                    {"version": item.version, "index": item.index, "event_hash": item.event_hash}
-                    for item in items
-                ],
-            }
-        )
+        document = recall_document(self.head.origin, self.head.size, items)
         fmt.read_recalls(document)
         return document
 
@@ -314,7 +305,12 @@ class RegistryLog:
             raise MendariError(f"{settings.REGISTRY_LOG_KEY} requires {yank.KEY_ENV}")
         self._writer = self.integrator()
         self._runner = LogRunner(
-            self, self.config, integrator=self._writer, signal=Signal(), alert=self._alert
+            self,
+            self.config,
+            integrator=self._writer,
+            signal=Signal(),
+            alert=self._alert,
+            heartbeat_on_start=True,
         )
         self._turning = threading.Lock()
         self._hosted = bool(os.environ.get("VERCEL"))
@@ -383,7 +379,8 @@ class RegistryLog:
             return
         try:
             # Keep a checked prefix across calls to the same warm instance.
-            turn = self._writer.turn()
+            with within(clock.monotonic() + 2):
+                turn = self._writer.turn()
             if turn.alert is not None:
                 self._alert(turn.alert, turn.why or turn.alert)
         except Exception as error:
@@ -414,7 +411,8 @@ class RegistryLog:
             # Heartbeat proofs for an exact historical note stay addressable.
             if size is None and db.one(
                 f"SELECT 1 AS pending FROM hub_events WHERE seq > ({_LAST_SEQ}) "
-                "AND event = 'agent.yanked' LIMIT 1",
+                "AND event IN ('agent.yanked', 'agent.recalled', 'agent.deleted', "
+                "'namespace.approved') LIMIT 1",
                 (newest["size"],),
             ):
                 raise HubError(_PENDING, 503)

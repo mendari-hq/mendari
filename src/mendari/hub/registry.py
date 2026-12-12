@@ -2034,9 +2034,15 @@ class RegistryStore(
         stored = {field: record[field] for field in (*yank.FIELDS, "signature")}
         opening = _token_read(Opening(), token)  # the publisher's token that sent it, if any
         _withdrawal_read(opening, namespace, name, version)
+        if record["signer"] == "publisher":
+            opening.read(
+                "revoked", "SELECT key_id FROM hub_key_revocations WHERE key_id = ?", (key_id,)
+            )
         with self._db.session(exclusive=True, reads=opening.reads) as db:
             held = found_in(db, opening)
             _still_owned(held, token, namespace)
+            if held.rows("revoked"):
+                raise HubError("the publisher key was revoked before the recall", 409)
             state = held.row("withdrawal")
             assert state is not None
             if state["deleted"]:
@@ -2326,6 +2332,8 @@ class RegistryStore(
                     events,
                     prev,
                 )
+        if not evidence.complete(rows):
+            return _broken(None, "the registry's public statements are incomplete", events, prev)
         if any(sha != data for sha, data in archives.items()):
             return _broken(None, "an archive is not the bytes its name hashes", events, prev)
         gone = {ROWS["deletions"][1](row) for row in rows["deletions"]}
