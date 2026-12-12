@@ -37,6 +37,9 @@ Compare = Callable[[str, Mapping[str, Any], Mapping[str, Any]], bool]
 class Withdrawn(HubError):
     """The head commits to a list that withdraws this version."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, 409)
+
 
 class Moved(Exception):
     """Another pull changed the snapshot. Retry, but never discard proof of a fork."""
@@ -376,8 +379,8 @@ class PullLog:
         except fmt.LogRefused as error:
             raise HubError(f"registry log refused: {error}") from None
 
-    def read(self, subject: str, authority: acceptance.Authority | None) -> None:
-        """Read the material of a pull, before the archive or any cached copy is used."""
+    def read(self, subject: str | None, authority: acceptance.Authority | None) -> None:
+        """Verify the signed list, then the publication if a version is available."""
         try:
             self._read(subject, authority)
         except fmt.LogRefused as error:
@@ -385,7 +388,7 @@ class PullLog:
                 raise Withdrawn("registry log refused: recalled") from None
             raise HubError(f"registry log refused: {error}") from None
 
-    def _read(self, subject: str, authority: acceptance.Authority | None) -> None:
+    def _read(self, subject: str | None, authority: acceptance.Authority | None) -> None:
         shipped = authority.log if authority else None
         status, keys = self.registry.log_read("keys", fmt.MAX_KEYS_BYTES)
         if status == 404:
@@ -422,6 +425,8 @@ class PullLog:
         if kept.head is not None and head.size < kept.head.size:
             raise fmt.LogRefused(fmt.ROLLED_BACK, head.size)
         recalls = self._recalls(kept)
+        if subject is None:
+            return
         pull = fmt.Pull(subject, note, proof, recalls, b"", b"", "", keys)
         if subject in self.known.versions:
             raise fmt.LogRefused(fmt.RECALLED)

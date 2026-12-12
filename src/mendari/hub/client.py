@@ -482,6 +482,10 @@ def _registry_write(request: httpx.Request) -> bool:
     return "/v1/" in path and not path.endswith(_ONCE)
 
 
+class _NoLatest(HubError):
+    """An existing agent has no available version. Its signed list can still advance."""
+
+
 class RegistryClient:
     def __init__(
         self,
@@ -638,7 +642,7 @@ class RegistryClient:
             return self._listing(f"/v1/agents/{namespace}/{name}/{version}")
         latest = self.agent(namespace, name).get("latest")
         if not isinstance(latest, dict):
-            raise HubError(
+            raise _NoLatest(
                 f"every version of {namespace}/{name} is recalled: pull an exact version to "
                 "read why",
                 404,
@@ -888,7 +892,14 @@ def _attempt(
     cache: bool,
 ) -> Agent | Fetched:
     namespace, name = agent_id.split("/")
-    meta = client.version(namespace, name, wanted or None)
+    try:
+        meta = client.version(namespace, name, wanted or None)
+    except _NoLatest:
+        # An unsigned empty listing cannot withdraw a build. Verify the actual list
+        # before returning the original 404, even though there is no archive to pull.
+        log.read(None, _authority(client, agent_id, mode, authorities))
+        log.recheck()
+        raise
     version = meta.get("version") if isinstance(meta, dict) else None
     if (
         not isinstance(version, str)
