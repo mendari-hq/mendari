@@ -8,13 +8,14 @@ and its children. Nothing else is served across origins.
 - **A preflight** (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) from a registered
   origin is answered here, before the guard (it carries no credential): `204`, with
   `Access-Control-Allow-Origin` that origin, `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
-  `Access-Control-Allow-Headers: authorization, content-type`, `Access-Control-Max-Age: 600`.
+  `Access-Control-Allow-Headers: authorization, content-type, idempotency-key`,
+  `Access-Control-Max-Age: 600`.
   It is answered in either mode and from any machine: it carries no credential and returns no
   data, and the call that follows meets the guard (in open mode, from this machine only).
 - **Every other answer to a registered origin** there, a refusal included, carries
   `Access-Control-Allow-Origin` that origin, so the page can read why it was refused, and
-  `Access-Control-Expose-Headers: Retry-After`, so it can read when to try again after a `429`
-  or a `503` (ADR-0029): a page reads no other header than the safelisted ones unless told.
+  `Access-Control-Expose-Headers: Retry-After, Idempotent-Replayed`, so it can identify a replay
+  and read when to try again after a `429` or a `503`.
 - **Never `Access-Control-Allow-Credentials`**: a browser sends no cookie with such a request, and
   could not read the answer of one that did. A CDS client sends its own token instead.
 - **Any other origin gets no CORS header**, and goes on to the guard as before: another site's
@@ -40,8 +41,8 @@ from mendari.server.auth import CDS_PATH
 from mendari.server.origin import origin_of
 
 ALLOW_METHODS = "GET, POST, OPTIONS"
-ALLOW_HEADERS = "authorization, content-type"
-EXPOSE_HEADERS = "Retry-After"  # when to try again: not a header a page may read unless told
+ALLOW_HEADERS = "authorization, content-type, idempotency-key"
+EXPOSE_HEADERS = "Retry-After, Idempotent-Replayed"
 MAX_AGE = "600"  # seconds a browser may keep a preflight's answer
 
 

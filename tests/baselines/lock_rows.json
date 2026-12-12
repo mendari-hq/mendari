@@ -29,7 +29,7 @@
     "mendari.core.audit._decisions:_Decisions.chain_input_reads": 11,
     "mendari.core.audit._decisions:_Decisions.record": 2,
     "mendari.core.audit._decisions:_Decisions.reveal_inputs": 15,
-    "mendari.core.audit._feedback:_Feedback.record_card_feedback": 9,
+    "mendari.core.audit._feedback:_Feedback.record_card_feedback": 106,
     "mendari.core.audit._feedback:_Feedback.record_feedback": 9,
     "mendari.core.audit._governance:_Governance.acknowledge_notice": 7,
     "mendari.core.audit._governance:_Governance.approve_automation": 7,

@@ -147,7 +147,9 @@ directly. For that, list the page's origin in the client's `origins`. Then, on
 
 - The browser's preflight from that origin is answered before anything else, with `204`:
   `Access-Control-Allow-Origin` that origin, `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
-  `Access-Control-Allow-Headers: authorization, content-type`, `Access-Control-Max-Age: 600`.
+  `Access-Control-Allow-Headers: authorization, content-type, idempotency-key`,
+  `Access-Control-Max-Age: 600`.
+- The page can read `Retry-After` and `Idempotent-Replayed` on the response.
 - Every answer to that origin names it in `Access-Control-Allow-Origin`, a refusal included, so
   the page can read why. Every answer there carries `Vary: Origin`.
 - `Access-Control-Allow-Credentials` is never sent. The page sends the EHR's token, never a
@@ -351,6 +353,18 @@ When the clinician acts on a card, the EHR may send CDS Hooks 2.0 feedback to
 ```
 
 - 1 to 50 cards in one request, each once. The answer is `{"recorded": <n>}`.
+  This counts the accepted items, including observations already recorded.
+  For a given card and service, the same outcome at the same UTC instant counts
+  once. Equivalent time zones, comments and display text do not change the
+  observation. Conflicting codes for that observation return `409` for the entire
+  batch. A different instant or outcome records a new observation.
+- An optional `Idempotency-Key` also binds the full request for one day. Retry
+  with the same caller, key and body, including item order and comments. A CDS
+  client needs a fresh token for each attempt. A committed retry returns the
+  original count and `Idempotent-Replayed: true`. A different body under the
+  same key returns `422`. Unverifiable evidence returns `410`. A busy store
+  can return `503` with `Retry-After`. The observation check still applies
+  after the key expires.
 - `accepted` names the card's one suggestion. `overridden` names one of the card's reasons, or
   none. Anything the card did not offer, a field CDS Hooks 2.0 does not define (a Coding is
   `system`, `code` and `display`), or an `outcomeTimestamp` with no time in UTC is a `422`.

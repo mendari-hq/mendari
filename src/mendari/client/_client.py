@@ -65,6 +65,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     **{route: name for name, route in _STORE_ADMIN_CALLS.items()},
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/evals"): "evaluate",
+    ("POST", "/cds-services/{service_id}/feedback"): "card_feedback",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
     ("POST", "/api/smart/decide"): "smart_decide",
@@ -1000,6 +1001,26 @@ class Client(RegistryClient):
             "release_actions": list(release_actions),
         }
         return self._ok("review", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def card_feedback(
+        self, service_id: str, items: Sequence[Mapping[str, Any]], *, key: str | None = None
+    ) -> Answer:
+        """Send one batch of CDS Hooks observations and recover its accepted item count."""
+        if (
+            not service_id
+            or not service_id.isprintable()
+            or service_id in (".", "..")
+            or "/" in service_id
+            or "\\" in service_id
+        ):
+            raise ValueError("supply one CDS service id")
+        path = f"/cds-services/{quote(service_id, safe='')}/feedback"
+        return self._ok(
+            "card_feedback",
+            self._send(
+                "POST", path, json={"feedback": list(items)}, key=key, keyed=True, retry_body=True
+            ),
+        )
 
     def feedback(
         self,

@@ -174,7 +174,9 @@ ROUTES: dict[tuple[str, str], Route] = {
         "in_write", "the receipt as first recorded, from its `action.effected`", "receipt"
     ),
     ("POST", "/cds-services/{service_id}/feedback"): Route(
-        "natural", "natural, for each item: its card, outcome and time, as recorded"
+        "in_write",
+        "the ordered coded observations, including earlier matching events",
+        "card_feedback",
     ),
     # Holds, reviews, outcomes, feedback, erasure, labelling.
     ("POST", "/api/holds"): Route(
@@ -537,7 +539,7 @@ class Idempotency:
             "set_connection",
             "clear_connection",
         )
-        contextual = administrative or route.result_kind == "evaluation"
+        contextual = administrative or route.result_kind in ("evaluation", "card_feedback")
         try:
             if len(headers.getlist(HEADER)) != 1:
                 raise KeyRefused("send a single Idempotency-Key header")
@@ -643,6 +645,10 @@ class Idempotency:
             )
         elif route.store_admin:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
+        elif route.result_kind == "card_feedback":
+            keyed.request_replay = partial(
+                request.app.state.card_feedback_replay, params["service_id"], body
+            )
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -954,13 +960,11 @@ class _Keyed:
                 )
         if replay is None:
             self._said("conflict")  # insufficient evidence, no confirmed erasure
-            what = (
-                "registry"
-                if self.route.registry
-                else "agent store"
-                if self.route.store_admin
-                else "connection"
-            )
+            what = "registry" if self.route.registry else "agent store"
+            if self.route.result_kind == "set_connection":
+                what = "connection"
+            if self.route.result_kind == "card_feedback":
+                what = "card feedback"
             return _answer(self.path, 410, KeyGone(f"the {what} result cannot be verified"))
         return self._reply(row, replay)
 
@@ -1024,6 +1028,8 @@ class _Keyed:
         headers = {REPLAYED_HEADER: "true"}
         if status == 204:
             return Response(status_code=204, headers=headers)
+        if self.route.result_kind == "card_feedback":
+            return JSONResponse(replay.body, status, headers=headers)
         return JSONResponse(replay.replayed(), status, headers=headers)
 
     def given_back(self, claim: Claim) -> None:

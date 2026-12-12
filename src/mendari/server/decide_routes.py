@@ -23,8 +23,17 @@ from mendari.core import actions, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision, DecisionResult
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.releases import Releases
-from mendari.errors import AgentNotFoundError, AuthError, StoreBusy, Unavailable, WritesRefused
+from mendari.errors import (
+    AgentNotFoundError,
+    AuthError,
+    ReviewError,
+    StoreBusy,
+    Unavailable,
+    UnknownCard,
+    WritesRefused,
+)
 from mendari.server import security_log
 from mendari.server.action_routes import asked_with_token, decided_with_tokens
 from mendari.server.asgi import on_a_thread
@@ -414,6 +423,32 @@ def add_cds_routes(
         org = caller.org if caller.org is not None else tenancy.DEFAULT_ORG
         return cds_hooks.CardLinks(public_url=public, launch=found is not None and found.org == org)
 
+    def feedback_agent(service_id: str) -> Agent | None:
+        return next(
+            (
+                p
+                for p in served_here().values()
+                if p.manifest.cds_hooks is not None and cds_hooks.service_id(p) == service_id
+            ),
+            None,
+        )
+
+    def feedback_replay(service_id: str, content: bytes, key: KeyRow) -> Replay | None:
+        agent = feedback_agent(service_id)
+        if agent is None:
+            raise HTTPException(404, "no such CDS service")
+        try:
+            body = cds_hooks.CardFeedback.model_validate_json(content)
+            return store.replay_card_feedback(
+                key, agent.id, service_id, [item.chained() for item in body.feedback]
+            )
+        except UnknownCard as missing:
+            raise HTTPException(404, str(missing)) from None
+        except (ReviewError, ValueError):
+            return None
+
+    app.state.card_feedback_replay = feedback_replay
+
     @app.post(
         "/cds-services/{service_id}/feedback",
         tags=["FHIR and CDS Hooks"],
@@ -427,15 +462,11 @@ def add_cds_routes(
         offer is a `422`; a card that is not a decision of this service's agent in your
         organization, or, with sign-in on (and for a CDS client's token), not one you asked
         for, is one `404` for them all, and nothing is recorded. Not counted against the daily
-        cap: it decides nothing."""
-        agent = next(
-            (
-                p
-                for p in served_here().values()
-                if p.manifest.cds_hooks is not None and cds_hooks.service_id(p) == service_id
-            ),
-            None,
-        )
+        cap: it decides nothing. A repeated outcome at the same UTC instant
+        on the same card counts once. Changed codes at that instant refuse
+        the batch with 409. An optional Idempotency-Key also binds the full
+        request and recovers its original recorded count."""
+        agent = feedback_agent(service_id)
         if agent is None:  # an agent with no hook makes no card
             raise AgentNotFoundError(f"no CDS service {service_id!r}")
         items = [item.chained() for item in body.feedback]

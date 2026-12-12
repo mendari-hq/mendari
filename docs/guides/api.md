@@ -159,6 +159,13 @@ service in your organization, or, with sign-in on, not one your own credential a
 `404` for all of them. It needs the decide scope and counts against the decide rate limit, not
 the daily cap.
 
+Retry a delivery with the same card, outcome, instant and codes to recover the
+accepted count without recording that observation twice. Conflicting codes
+for one observation refuse the whole batch with `409`. For an exact request
+retry, pass `Idempotency-Key` or call `client.card_feedback(service_id, items, key=key)`.
+Keep the entire body unchanged and supply a fresh CDS token on each delivery.
+See [card feedback](connecting-an-ehr.md#card-feedback) for the retry rules.
+
 <!-- check: skip placeholder: the card's uuid is one a hook gave your EHR -->
 ```bash
 curl -s -X POST "$MENDARI/cds-services/mendari.portal-message-agent/feedback" \
@@ -240,6 +247,7 @@ new key for each press of **Decide**. It reuses that key if the reply is lost.
 A trusted process that already owns a launch can use the Python client. Keep the cookie
 in that process. The browser's cookie is HttpOnly. Never send an EHR access token here.
 
+<!-- check: skip placeholder: cookie and launch_id come from an active SMART launch in your EHR -->
 ```python
 from mendari.client import Client, new_key
 

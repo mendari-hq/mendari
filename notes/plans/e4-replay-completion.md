@@ -466,23 +466,31 @@ the real templates, with one row per pending operation.
 
 ### Two related writes already classified as natural
 
-* `POST /cds-services/{service_id}/feedback` needs **both** natural item
-  deduplication and I for a supplied header. `CardFeedback` validates 1–50
-  distinct cards in one body. `_Feedback.record_card_feedback` checks service
-  agent, organization and original requester, then appends every item.
-  Keep the all-or-none checks even for repeats. In the same opening look up
-  each identity by organization, service, card decision, outcome and normalized
-  UTC `outcomeTimestamp`. Compare the allowed suggestion ids and override
-  codes from `FeedbackItem.chained()`. A different code under the same
-  identity conflicts and rolls back the batch. A different time is new
-  feedback. Ignore comment, extension and display for natural equality and
-  never retain them. Use an indexed projection of those identities with
-  the event locator, backfilled from `card.feedback` (collapse identical old
-  duplicates, flag conflicting legacy items without rewriting history).
-  Guard new identities, events and the optional header key together. Return the accepted
-  count including equivalent items so an exact repeat gives the first count.
-  Test overlapping concurrent batches, mixed owners, one invalid item and a
-  replay after a later rating. A deduplicated batch adds zero events.
+* `POST /cds-services/{service_id}/feedback` now combines natural observation
+  identity with an optional supplied key. The service, organization, original
+  requester and all 1–50 distinct cards are checked before accepting a batch.
+  Match card, service, outcome and UTC instant. Compare only the suggestion
+  ids and override codes for natural equality. A different code conflicts
+  and refuses the batch. A different instant is a new observation. Comments,
+  displays and extensions are never retained. The supplied key also binds
+  the complete request. The answer counts accepted items, including repeats.
+
+  At engine /5 a snapshot pages through the selected cards' histories, 128
+  events at a time. The first identical event survives a legacy duplicate.
+  Any disagreement refuses a new claim. The locked opening compares each
+  card's latest sequence across all event kinds. A change repeats the read
+  outside the lock, at most four passes under one five-second budget.
+  The key holds ordered indexed predecessors and a digest of the event
+  hashes. New events and any key commit in one write, including a key alone
+  when every item already exists. A prior release still appends duplicates.
+  Drain all older writers before relying on this guarantee. Long histories
+  cost linear work, so keep the proposed indexed projection for a separately
+  reviewed migration if measurements justify it.
+
+  The maximum batch test on SQLite and PostgreSQL observed 365 parameters,
+  24,975 parameter bytes and 106 returned rows. The keyed evaluation report
+  with two measured provider types needed 44 parameters. Both sites retained
+  one statement under the writer lock.
 * `POST /api/notice/acknowledge` already chains once per person and version,
   even across organizations. The route returns true for a person even when
   the store returns false, and false for a non-person. Keep this natural rule.
