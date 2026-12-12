@@ -23,7 +23,7 @@
     "client": {"lines": 91.65, "branches": 81.89},
     "core": {"lines": 97.2, "branches": 93.72},
     "evals": {"lines": 96.71, "branches": 92.21},
-    "hub": {"lines": 95.42, "branches": 90.52},
+    "hub": {"lines": 96.04, "branches": 91.7},
     "mendari": {"lines": 97.2, "branches": 94.65},
     "providers": {"lines": 96.75, "branches": 92.22},
     "sandbox": {"lines": 90.08, "branches": 77.31},
