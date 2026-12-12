@@ -3,15 +3,18 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from mendari import Decision
+from mendari.core import tenancy
 from mendari.core.agent_store import AgentStore, CheckedDataset, StoreError
 from mendari.core.decision import DecisionResult
-from mendari.errors import StoreBusy
+from mendari.errors import EvaluationUnrecorded, JobPaused, StoreBusy
+from mendari.evals.corrections import jsonl
 from mendari.evals.store_jobs import JobStore
 from mendari.providers.base import Metered, waiting_run
 from tests.test_improvement_consumers import Sample
@@ -175,3 +178,218 @@ def test_an_acknowledged_write_followed_by_busy_cannot_count_the_same_usage_agai
     assert cut and reply.status_code == 200
     assert reply.json()["state"] == ("failed" if denied else "done")
     assert len(sent) == charged(sample) == (1 if denied else len(sample.cases))
+
+
+def library(sample: Sample) -> JobStore:
+    return JobStore(
+        sample.agents, served=dict, decision_for=lambda a, p: Decision(a, origin_cap=False)
+    )
+
+
+def attempts(sample: Sample, before: int) -> list[tuple[str, str]]:
+    with sample.world.db._db.snapshot() as db:
+        rows = db.all(
+            "SELECT decision_id, payload FROM audit_events WHERE event='input.read' ORDER BY seq"
+        )
+    return [(row["decision_id"], json.loads(row["payload"])["reader"]) for row in rows[before:]]
+
+
+@pytest.mark.parametrize("reader", [None, "", "    ", "someone-else"])
+def test_an_unattributed_or_misattributed_library_call_cannot_take_a_reviewed_slice(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, reader: str | None
+) -> None:
+    jobs = library(sample)
+    job = sample.create().json()
+    sent = meter(monkeypatch)
+    before = reads(sample)
+    actor = "reviewer" if reader == "someone-else" else None
+    with tenancy.acting_for(ORG_A, requester=actor), pytest.raises(StoreError) as refused:
+        jobs.advance(ORG_A, job["id"], reader=reader, pay_again=True)
+    assert refused.value.status == 403
+    assert jobs.job(ORG_A, job["id"]) == job
+    assert not sent and not charged(sample) and not attempts(sample, before)
+    assert jobs.advance(ORG_A, job["id"], reader="reviewer")["state"] == "done"
+    assert {who for _, who in attempts(sample, before)} == {"reviewer"}
+
+
+def test_a_scoped_library_run_without_reader_accounts_for_a_cut_attempt_and_pauses(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = sample.create().json()["id"]
+    before = reads(sample)
+
+    def cut(n: int) -> None:
+        run = waiting_run()
+        assert run
+        run.mark(StoreBusy("lock"))
+
+    sent = meter(monkeypatch, after=cut)
+    with tenancy.acting_for(ORG_A, requester="library-reader"):
+        with pytest.raises(EvaluationUnrecorded) as refused:
+            library(sample).advance(ORG_A, job)
+        assert refused.value.paid_again
+        with pytest.raises(JobPaused):
+            library(sample).advance(ORG_A, job)
+    assert len(sent) == charged(sample) == 1
+    assert attempts(sample, before) == [(sample.cases[-1], "library-reader")]
+
+
+def test_reader_omitted_and_both_terminal_save_and_pause_lost_still_need_payment_consent(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = sample.create().json()["id"]
+    before = reads(sample)
+    sent = meter(monkeypatch)
+    refresh = AgentStore.refresh_dataset
+
+    def deny(self: AgentStore, org: str, ident: str, checked: CheckedDataset) -> CheckedDataset:
+        if sent:
+            raise StoreError("reviewed source unavailable", 409)
+        return refresh(self, org, ident, checked)
+
+    def busy(*args: Any, **kw: Any) -> None:
+        raise StoreBusy("row")
+
+    with tenancy.acting_for(ORG_A, requester="library-reader"):
+        with monkeypatch.context() as patch:
+            patch.setattr(AgentStore, "refresh_dataset", deny)
+            patch.setattr(JobStore, "_fail", busy)
+            patch.setattr(JobStore, "_release", lambda *a, **kw: None)
+            with pytest.raises(EvaluationUnrecorded) as refused:
+                library(sample).advance(ORG_A, job)
+            assert refused.value.paid_again
+        with sample.world.db._db.session(exclusive=False) as db:
+            db.all(
+                "UPDATE store_jobs SET claimed_until=? WHERE id=?",
+                ("2021-01-01T00:00:00+00:00", job),
+            )
+        for _ in range(2):
+            with pytest.raises(JobPaused):
+                library(sample).advance(ORG_A, job)
+        assert len(sent) == charged(sample) == 1
+        assert attempts(sample, before) == [(sample.cases[-1], "library-reader")]
+        assert library(sample).advance(ORG_A, job, pay_again=True)["state"] == "done"
+    assert len(sent) == charged(sample) == 1 + len(sample.cases)
+    assert len(attempts(sample, before)) == len(sent)
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+def test_ordinary_jobs_do_not_become_improvements_when_the_caller_supplies_a_reader(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An ordinary case id can be the same as a decision id without being its input.
+    cases = [{"id": sample.cases[0], "input": {"message": {"body": "synthetic"}}}]
+    ordinary = sample.agents.add_dataset(
+        ORG_A, jsonl(cases), name="improvement", digest=sample.version, by="author"
+    )
+    jobs = library(sample)
+    job = jobs.create(ORG_A, by="author", digest=sample.version, dataset={"id": ordinary["id"]})
+    before = reads(sample)
+    sent = meter(monkeypatch)
+    assert jobs.advance(ORG_A, job["id"], reader="reader")["state"] == "done"
+    assert len(sent) == charged(sample) == 1 and not attempts(sample, before)
+
+
+@pytest.mark.parametrize("fault", ["after-first", "before-second", "after-second"])
+def test_an_attempted_read_is_chained_once_across_late_replies_and_batch_retries(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from mendari.core.audit import _decisions
+
+    job = sample.create().json()["id"]
+    before = reads(sample)
+    sent = meter(monkeypatch)
+    monkeypatch.setattr(_decisions, "_APPEND_BATCH", 2)
+    with sample.world.db._db.snapshot() as opened:
+        kind = type(opened)
+    complete = kind.commit_with
+    batches: list[list[str]] = []
+
+    def interrupt(self: Any, *args: Any, **kw: Any) -> Any:
+        staged = self.staged.get("audit_events")
+        if not staged or staged[2][0]["event"] != "input.read":
+            return complete(self, *args, **kw)
+        batches.append([item["decision_id"] for item in staged[2]])
+        if fault == "before-second" and len(batches) == 2:
+            raise StoreBusy("lock")
+        result = complete(self, *args, **kw)
+        if len(batches) == {"after-first": 1, "after-second": 2}.get(fault):
+            assert self.committed
+            raise StoreBusy("connection")
+        return result
+
+    monkeypatch.setattr(kind, "commit_with", interrupt)
+    assert sample.run(job).json()["state"] == "done"
+    expected = list(reversed(sample.cases))
+    assert [key for key, _ in attempts(sample, before)] == expected
+    assert batches == [expected[:2]] + [expected[2:]] * (2 if fault == "before-second" else 1)
+    assert charged(sample) == len(sent) == len(sample.cases)
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("erase_at", [1, 3])
+def test_proposal_denial_reports_the_exact_calls_the_usage_ledger_could_not_keep(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, erase_at: int
+) -> None:
+    before = reads(sample)
+    sent = meter(monkeypatch, after=lambda n: sample.erase() if n == erase_at else None)
+    writes = []
+
+    def busy(*args: Any, **kwargs: Any) -> None:
+        writes.append(1)
+        raise StoreBusy("statement")
+
+    monkeypatch.setattr(type(sample.world.db), "add_usage", busy)
+    reply = sample.world.client.get(
+        f"/api/store/versions/{sample.version}/proposed-tests",
+        params={"dataset": sample.dataset},
+        headers=sample.headers,
+    )
+    assert reply.status_code == 503 and reply.json()["error"] == "EvaluationUnrecorded"
+    assert f"({erase_at} call" in reply.json()["detail"] and "cases" not in reply.json()
+    assert writes == [1] and charged(sample) == 0
+    assert len(sent) == len(attempts(sample, before)) == erase_at
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("erase_at", [1, 3])
+def test_denial_after_supersession_reports_every_whole_lost_case_and_only_its_own_usage(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, erase_at: int
+) -> None:
+    job = sample.create().json()["id"]
+    before = reads(sample)
+
+    def replace_claim(n: int) -> None:
+        if n == erase_at:
+            with sample.world.db._db.session(exclusive=False) as db:
+                db.all("UPDATE store_jobs SET claim='successor' WHERE id=?", (job,))
+            sample.erase()
+
+    sent = meter(monkeypatch, after=replace_claim)
+    answer = sample.run(job).json()
+    assert answer["lost"] == erase_at and answer["held"] and answer["state"] == "running"
+    assert sample.run(job).json()["held"]
+    with sample.world.db._db.snapshot() as db:
+        row = db.one("SELECT * FROM store_jobs WHERE id=?", (job,))
+        assert row and row["claim"] == "successor" and row["claimed_until"]
+        assert row["done"] == 0 and row["lines"] == "[]" and row["error"] is None
+        assert not db.all("SELECT id FROM eval_reports")
+    assert len(sent) == len(attempts(sample, before)) == charged(sample) == erase_at
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+def test_an_expired_old_reviewed_claim_needs_consent_even_without_a_prefix(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = sample.create().json()["id"]
+    with sample.world.db._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE store_jobs SET state='running', claim=?, claimed_until=? WHERE id=?",
+            ("a" * 32, "2021-01-01T00:00:00+00:00", job),
+        )
+    sent = meter(monkeypatch)
+    with pytest.raises(JobPaused):
+        library(sample).advance(ORG_A, job, reader="reviewer")
+    assert not sent
+    assert library(sample).advance(ORG_A, job, reader="reviewer", pay_again=True)["state"] == "done"
+    assert len(sent) == charged(sample) == len(sample.cases)
