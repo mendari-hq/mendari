@@ -400,12 +400,14 @@ def test_a_stored_override_and_the_effective_policy_must_agree(
     assert replay.document(wire(value)).status == "invalid"
 
 
-@pytest.mark.parametrize("change", ["self", "unrelated", "earlier", "duplicate"])
+@pytest.mark.parametrize(
+    "change", ["self", "uppercase", "empty", "unrelated", "earlier", "duplicate"]
+)
 def test_a_detached_workflow_must_describe_a_possible_ancestry(
     record: dict[str, Any], change: str
 ) -> None:
     value = copy.deepcopy(record)
-    ids = [f"1234567{i}-0000-4000-8000-000000000000" for i in range(3)]
+    ids = [f"abcd567{i}-0000-4000-8000-000000000000" for i in range(3)]
     link: dict[str, Any] = {
         "id": ids[0],
         "after": [ids[-1]],
@@ -418,6 +420,10 @@ def test_a_detached_workflow_must_describe_a_possible_ancestry(
     assert replay.document(wire(value)).status == "same"
     if change == "self":
         value["id"] = ids[1]
+    elif change == "uppercase":
+        value["id"] = ids[1].upper()
+    elif change == "empty":
+        value["id"] = ""
     elif change == "unrelated":
         link["id"] = ids[1]
     elif change == "earlier":
@@ -483,8 +489,49 @@ def test_no_provider_bindings_or_errors_belong_to_a_pre_policy_record(
     checked = replay.document(wire(value), candidate=True)
     assert checked.status == "no_policy"
     assert checked.public()["branch"] == "unreadable"
+    for key in ("approved_by", "reference"):
+        value["governance"] = {
+            "approved_by": "synthetic",
+            "reference": "synthetic",
+            "allow_auto": True,
+            key: "  ",
+        }
+        assert replay.document(wire(value)).status == "invalid"
+    value["governance"] = None
     value["errors"] = {"question": "timeout"}
     assert replay.document(wire(value)).status == "invalid"
     value["errors"] = {}
     original["bindings"] = {"questions": [{"question": 1, "labels": []}], "outputs": [0]}
     assert replay.document(wire(value)).status == replay.verify(wire(original)).status == "invalid"
+
+
+def test_a_supplied_detached_binding_names_every_visible_question_and_label() -> None:
+    value = member()
+    projection = {"questions": [{"question": 0, "labels": [0, 1]}], "outputs": [0]}
+    value["bindings"] = projection
+    assert replay.verify(wire(value)).status == "same"
+    for links in ([], [{"question": 0, "labels": [0]}], [{"question": 0, "labels": [1]}]):
+        value["bindings"] = {**projection, "questions": links}
+        assert replay.verify(wire(value)).status == "invalid"
+
+
+def test_a_broken_output_stops_the_stream_without_claiming_an_extra_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari import cli
+
+    stream = tmp_path / "members.jsonl"
+    stream.write_bytes((wire(member()) + b"\n") * 3)
+    emitted = []
+    calls = []
+
+    def broken(line: str) -> None:
+        calls.append(line)
+        if len(calls) == 2:
+            raise OSError("synthetic write error")
+        emitted.append(json.loads(line))
+
+    monkeypatch.setattr(cli, "print", broken, raising=False)
+    assert cli.main(["audit", "replay", "--records", str(stream)]) == 2
+    assert len(calls) == 2 and len(emitted) == 1
+    assert emitted[0]["row"] == 1 and emitted[0]["status"] == "same"
