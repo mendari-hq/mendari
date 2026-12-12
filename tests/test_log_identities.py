@@ -346,3 +346,33 @@ def test_an_unsigned_registry_keeps_its_acceptance_identity_apart_from_the_engin
     with RegistryStore(db_target) as store:
         assert RegistryLog(store).integrator().turn().signed
         assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("damage", ["log.expected", "log.root-introduction", "signer"])
+def test_rotation_retry_requires_the_same_evidence_as_a_new_signature(
+    db_target: str,
+    signer: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    damage: str,
+) -> None:
+    from mendari.cli import main
+
+    command = ["log", "rotate-key", "--registry", "--db", db_target]
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+        _set(monkeypatch, "MENDARI_REGISTRY_LOG_NEXT_KEY", os.urandom(32))
+        assert main(command) == 0
+        assert main(command) == 0
+        assert "in force already" in capsys.readouterr().out
+        if damage == "signer":
+            _set(monkeypatch, yank.KEY_ENV, os.urandom(32))
+        else:
+            with direct(db_target) as db:
+                db.all("DELETE FROM hub_meta WHERE key = ?", (damage,))
+        before = contents(db_target)
+        assert main(command) == 1
+        shown = capsys.readouterr()
+        assert "log.untrusted" in shown.err and "Step 3" not in shown.out
+        assert RegistryLog(store).integrator().turn().alert == "log.untrusted"
+        assert contents(db_target) == before
