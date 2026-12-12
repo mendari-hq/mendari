@@ -793,6 +793,20 @@ def test_an_archive_or_a_signature_that_does_not_verify_adds_nothing(
     lite.nothing_was_added()
 
 
+def test_a_verified_signed_withdrawal_has_the_same_conflict_status_as_a_recall(
+    lite: Adopting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.hub.pull_log import Withdrawn
+
+    def withdrawn(*args: Any, **kwargs: Any) -> None:
+        raise Withdrawn("registry log refused: recalled")
+
+    monkeypatch.setattr(hub_routes, "fetch", withdrawn)
+    answer = lite.pull(f"{ACME}@1.0.0")
+    assert answer.status_code == 409 and "recalled" in answer.json()["detail"]
+    lite.nothing_was_added()
+
+
 def test_a_recalled_or_deleted_version_is_not_added(lite: Adopting) -> None:
     agent = lite.publish()
     token, key = lite.publisher("acme")

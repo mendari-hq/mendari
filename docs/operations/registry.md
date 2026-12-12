@@ -661,7 +661,9 @@ A client seeing a private fork for the first time needs a comparison with anothe
 client or an independent copy to discover it.
 
 A verified withdrawal applies to every matching build already loaded or cached
-for that registry, even if a later pull asks for a different version. A machine
+for that registry, even if a later pull asks for a different version. A pull
+without a version still checks the signed list when every version is recalled.
+The empty listing alone cannot establish a withdrawal. A machine
 keeps this evidence in its registry pins. An organization keeps it in
 `store_pins` and commits a digest of the latest log pin to `settings` in the
 same transaction. A missing or mismatched copy holds automation and the
