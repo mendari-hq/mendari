@@ -483,8 +483,9 @@ def test_an_idle_registry_refreshes_an_old_head_on_its_first_turn_after_restart(
         assert not log._runner.step()[0].signed
 
 
+@pytest.mark.parametrize("idle", [True, False])
 def test_short_hosted_runs_resume_a_walk_under_the_new_key(
-    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
+    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch, idle: bool
 ) -> None:
     """Every invocation gets a fresh process and time for just one turn."""
     new_key = base64.b64encode(os.urandom(32)).decode()
@@ -497,7 +498,11 @@ def test_short_hosted_runs_resume_a_walk_under_the_new_key(
         monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
         monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", new_key)
         monkeypatch.setattr(integration, "CHECKED_A_TURN", 3)
-        store.create_namespace("newer", "community", "Synthetic")
+        if not idle:
+            store.create_namespace("newer", "community", "Synthetic")
+        with RegistryLog(store).snapshot() as before:
+            now = max(before.head.time, clock.epoch_ms()) + 1_000
+        monkeypatch.setattr(clock, "epoch_ms", lambda: now)
         original = Integrator.turn
         elapsed = 0.0
         source = clock.monotonic
@@ -520,7 +525,11 @@ def test_short_hosted_runs_resume_a_walk_under_the_new_key(
         assert 2 < len(runs) < 8 and runs[-1]["signed"]
         assert store.verify()["ok"]
         with RegistryLog(store).snapshot() as view:
-            assert view.head.size == 15  # bridge, 13 namespaces, and the key
+            assert view.head.size == (14 if idle else 15)
+            assert view.head.time == now
+        with store._db.session(exclusive=False) as db:
+            walked = db.one("SELECT walk FROM hub_log_walked")
+            assert json.loads(walked["walk"])["size"] >= 14
 
 
 @pytest.mark.usefixtures("manual_turns")
@@ -554,6 +563,40 @@ def test_a_publisher_stream_never_contains_the_reporting_sites_private_evidence(
         assert client.get(entry, headers=headers).status_code == 404
         assert client.get(entry).status_code == 404
     assert store.verify()["ok"]
+
+
+@pytest.mark.usefixtures("manual_turns")
+def test_a_larger_head_must_follow_the_prior_sizes_latest_heartbeat(
+    signing: tuple[bytes, bytes], registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = registry.operator
+    assert registry.publish().status_code == 201
+    log = RegistryLog(store)
+    writer = log.integrator()
+    assert writer.turn().signed
+    with log.snapshot() as initial:
+        now = initial.head.time + 10_000
+    monkeypatch.setattr(clock, "epoch_ms", lambda: now)
+    assert writer.turn(heartbeat=True).signed
+    store.create_namespace("newer", "community", "Synthetic")
+    assert writer.turn().signed
+    with log.snapshot() as view:
+        event = view.db.one("SELECT created_at FROM hub_events ORDER BY seq DESC LIMIT 1")
+        assert event and fmt.ms(event["created_at"]) < now
+        bad = replace(view.head, time=now - 1)
+        note = view.trusted.signed(bad, [signing[0]])
+    with store._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE hub_log_heads SET note = ?, time = ? WHERE size = ?", (note, bad.time, bad.size)
+        )
+    assert not store.verify()["ok"]
+    for path in ("/v1/log/head", f"/v1/log/recalls?size={bad.size}"):
+        response = registry.client.get(path)
+        assert response.status_code == 503 and response.json()["error"] == fmt.TIME
+    # The preceding size is still good, including the heartbeat.
+    with log.snapshot(initial.head.size, now) as prior:
+        assert prior.head.time == now
+    assert RegistryLog(store).integrator().turn(heartbeat=True).alert == "log.untrusted"
 
 
 @pytest.mark.usefixtures("manual_turns")

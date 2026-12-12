@@ -1210,14 +1210,29 @@ def read_entries(data: bytes, first: int, hashes: Sequence[bytes]) -> list[bytes
     return list(_bundle(io.BytesIO(data), first, hashes))
 
 
+def _read_up_to(source: IO[bytes], limit: int) -> bytes:
+    """Read up to the limit or EOF. A short nonempty read can still have bytes after it."""
+    data = bytearray()
+    while len(data) < limit:
+        chunk = source.read(limit - len(data))
+        if len(chunk) == limit:  # A complete field needs no copy.
+            return chunk
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
 def _bundle(data: IO[bytes], first: int, hashes: Iterable[bytes]) -> Iterator[bytes]:
     """Read only the entries a tile calls for. Even a bad length is bounded by the u16
     framing, and a leaf's own cap is checked only after all bundles hold (10.4, step 6)."""
     for index, expected in enumerate(hashes, first):
-        prefix = data.read(2)
+        prefix = _read_up_to(data, 2)
+        if len(prefix) != 2:
+            raise LogRefused(TILES, index)
         size = int.from_bytes(prefix)
-        entry = data.read(size)
-        if len(prefix) != 2 or len(entry) != size or leaf_hash(entry) != expected:
+        entry = _read_up_to(data, size)
+        if len(entry) != size or leaf_hash(entry) != expected:
             raise LogRefused(TILES, index)
         yield entry
     if data.read(1):
@@ -1740,7 +1755,7 @@ def _replayed(source: IO[bytes], kind: str, verified: bytes) -> Iterator[Head]:
 def _tile(read: Callable[[str], IO[bytes]], level: int, number: int, width: int) -> bytes:
     length = width * HASH_BYTES
     with _opened(read, tile_path(level, number, width), TILES, None) as source:
-        data = source.read(length + 1)
+        data = _read_up_to(source, length + 1)
     if len(data) != length:
         raise LogRefused(TILES)
     return data
@@ -1909,11 +1924,11 @@ def _check_heads(
 
 def _verify_export(read: Callable[[str], IO[bytes]], entry: TrustEntry) -> LogReport:
     with _opened(read, "log-keys.json", MALFORMED, None) as keys:
-        introductions = checked_keys(keys.read(MAX_KEYS_BYTES + 1), entry).introductions
+        introductions = checked_keys(_read_up_to(keys, MAX_KEYS_BYTES + 1), entry).introductions
     with _opened(read, "heads.jsonl", MALFORMED, None) as source:
         last, note, count, verified = _exported_heads(source, entry, introductions)
         with _opened(read, "checkpoint", MALFORMED, None) as checkpoint:
-            if checkpoint.read(len(note) + 1) != note:
+            if _read_up_to(checkpoint, len(note) + 1) != note:
                 raise LogRefused(MALFORMED)
         hashes = _checked_tree(read, last, _replayed(source, entry.kind, verified))
         streams: dict[str, int] = {}

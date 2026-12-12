@@ -227,6 +227,7 @@ def run_scheduled(
     *,
     integrator: Turns | None = None,
     budget_s: float | None = None,
+    heartbeat_on_turn: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
     """The hosted service's scheduled integration (`GET /api/internal/log`): turns until none says
     `more`, starting none past `LOG_RUN_S`; then, where no turn signed and none says `more`, a
@@ -241,12 +242,14 @@ def run_scheduled(
     alert: str | None = None
     why: str | None = None
     while more and clock.monotonic() < until:
-        turn = integrator.turn()
+        # A hosted registry may have time for only one turn per cold start. Request a
+        # heartbeat in that same turn. A partial walk or unsigned batch still defers it.
+        turn = integrator.turn(heartbeat=True) if heartbeat_on_turn else integrator.turn()
         leaves, signed, more = leaves + turn.leaves, signed or turn.signed, turn.more
         if turn.alert is not None:
             alert, why = turn.alert, turn.why
             break
-    if not signed and not more and alert is None:
+    if not signed and not more and alert is None and not heartbeat_on_turn:
         if clock.monotonic() >= until:
             more = True
         else:

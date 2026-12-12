@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from mendari import Decision, load_agent
 from mendari import log_format as fmt
@@ -25,6 +27,8 @@ from mendari.hub import client as hub
 from mendari.hub import pull_log
 from mendari.hub.client import fetch, pinned_in, pull
 from mendari.hub.log import RegistryLog
+from mendari.server.auth import Auth
+from mendari.server.governance_routes import add_governance_routes
 from tests.conftest import Registry
 from tests.support.registry import BILL, TRIAGE, outside_agent
 from tests.test_registry_acceptance import _client
@@ -224,6 +228,107 @@ def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
                     (b"{}",),
                 )
             assert not north.vouched() and south.vouched()
+
+
+@pytest.mark.parametrize("damage", ["missing", "earlier", "all pins"])
+def test_losing_a_scoped_pin_does_not_clear_a_withdrawal_on_restart(
+    alternate: Recording, store: AuditStore, tmp_path: Path, damage: str
+) -> None:
+    agents = AgentStore(store, scratch=tmp_path / "before")
+    with alternate.client() as client:
+        for org in ("north", "south"):
+            with pinned_in(OrgPins(store, org, "author")):
+                fetched = fetch(SUBJECT, client)
+                agents.admit_pulled(org, fetched, by="author")
+        digest = fetched.meta["digest"]
+        north = approved(agents.load("north", digest))
+        south = approved(agents.load("south", digest))
+        assert north.vouched() and south.vouched()
+        alternate.withdraw()
+        with (
+            pinned_in(OrgPins(store, "north", "author")),
+            pytest.raises(HubError, match="recalled"),
+        ):
+            fetch(SUBJECT, client)
+        held(north)
+        assert south.vouched()
+    with store._db.session(exclusive=True) as db:
+        if damage == "earlier":
+            # A valid list signed before the withdrawal. Its signature alone is insufficient.
+            db.all(
+                "UPDATE store_pins SET value = (SELECT value FROM store_pins "
+                "WHERE org = 'south' AND name = '@log') WHERE org = 'north' AND name = '@log'"
+            )
+        elif damage == "missing":
+            db.all("DELETE FROM store_pins WHERE org = 'north' AND name = '@log'")
+        else:
+            db.all("DELETE FROM store_pins WHERE org = 'north'")
+    restarted = AgentStore(store, scratch=tmp_path / "after")
+    for decision in (north, approved(restarted.load("north", digest))):
+        assert not decision.vouched()
+        assert decision.decide(BILL).outcome is Outcome.HUMAN_REVIEW
+    assert south.vouched() and approved(restarted.load("south", digest)).vouched()
+    with pytest.raises(HubError, match="pin"):
+        OrgPins(store, "north", "author").read()
+
+
+def test_governance_reports_a_withdrawal_learned_without_replacing_cached_files(
+    alternate: Recording, store: AuditStore
+) -> None:
+    with alternate.client() as registry:
+        agent = pull(SUBJECT, registry)
+        app = FastAPI()
+        add_governance_routes(
+            app,
+            Auth(None, store),
+            store,
+            agents={agent.id: agent},
+            agent_or_404=lambda _: agent,
+            promoted_here=dict,
+            forget_holds=lambda: None,
+        )
+        with TestClient(app) as client:
+            path = "/api/registry-approvals"
+            params = {"agent_id": agent.id}
+            assert client.get(path, params=params).json()["recalled"] is False
+            alternate.withdraw()
+            with pytest.raises(HubError, match="recalled"):
+                fetch(SUBJECT, registry)
+            held(approved(agent))
+            assert agent.pulled["yank"] is None
+            assert client.get(path, params=params).json()["recalled"] is True
+            (hub.config_dir() / "trusted_keys.json").unlink()
+            assert client.get(path, params=params).status_code == 503
+
+
+@pytest.mark.parametrize("rename", ["previous", "agent"])
+def test_an_interrupt_at_either_rename_preserves_the_original_cache(
+    alternate: Recording, recorded: Recording, rename: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with recorded.client() as client:
+        pull(SUBJECT, client)
+    before = pulled_record(cached())
+    original = Path.rename
+    interrupted = False
+
+    def interrupt(source: Path, destination: Path) -> Path:
+        nonlocal interrupted
+        result = original(source, destination)
+        if not interrupted and (
+            (rename == "previous" and source == cached())
+            or (rename == "agent" and destination == cached())
+        ):
+            interrupted = True
+            raise KeyboardInterrupt
+        return result
+
+    with alternate.client(OTHER) as client, monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            pull(SUBJECT, client)
+    assert interrupted
+    assert pulled_record(cached()) == before
+    assert load_agent(cached(), origin="hub").digest == TRIAGE.digest
 
 
 @pytest.mark.parametrize("existing", [True, False])
