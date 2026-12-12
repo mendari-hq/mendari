@@ -1930,6 +1930,14 @@ def _verify_export(read: Callable[[str], IO[bytes]], entry: TrustEntry) -> LogRe
     return LogReport(last.size, count, len(streams))
 
 
+def _mapped(files: Mapping[str, bytes], name: str) -> io.BytesIO:
+    """A missing file must stay missing, even in a mapping with a default factory."""
+    data = files.get(name)
+    if data is None:
+        raise KeyError
+    return io.BytesIO(data)
+
+
 def verify_log(
     files: Mapping[str, bytes] | Callable[[str], IO[bytes]], entry: TrustEntry
 ) -> LogReport:
@@ -1938,7 +1946,7 @@ def verify_log(
     Only heads.jsonl needs to be seekable. The verifier closes each file. It keeps a tile
     per level, one entry at a time, the keys and one place per stream and recalled version."""
     if isinstance(files, Mapping):
-        return _verify_export(lambda name: io.BytesIO(files[name]), entry)
+        return _verify_export(lambda name: _mapped(files, name), entry)
     return _verify_export(files, entry)
 
 

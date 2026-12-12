@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,14 @@ def refused_at(base: str, files: dict[str, bytes]) -> tuple[str, int | None]:
     with pytest.raises(lf.LogRefused) as refused:
         lf.verify_log(files, entry_of(expected(LOGS / base)["entry"]))
     return refused.value.code, refused.value.at
+
+
+def test_a_default_factory_cannot_supply_a_missing_checkpoint() -> None:
+    files = directory(LOGS / "honest-271")
+    checkpoint = files.pop("checkpoint")
+    supplied = defaultdict(lambda: checkpoint, files)
+    assert refused_at("honest-271", supplied) == ("malformed", None)
+    assert "checkpoint" not in supplied
 
 
 @pytest.mark.parametrize("base", BASES)
