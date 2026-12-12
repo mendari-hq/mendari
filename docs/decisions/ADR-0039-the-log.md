@@ -4,8 +4,12 @@
 Accepted, 2026-12-09, by the owner. Proposed on 2026-12-08, revised the same day after two
 independent design reviews (one of cryptographic and protocol soundness, one of cost, yield and
 fit), and again after a focused re-check of those fixes. The format, its two verifiers and its
-vectors are built (point 9; spec §13), and no engine writes a log yet; what building them settled is
-written into the points it changes (introductions, on 2026-12-10: point 4). Drafted for wave E5 of
+vectors are built (point 9; spec §13), and the engine's log (`mendari-engine/5`: its tables, tiles,
+heads and integrator, and `audit verify`'s checks) is built in wave E5's phase 2a and released in
+0.5.0; what building them settled is written into the points it changes (introductions, on 2026-12-10:
+point 4; the organization's size, point 1; the integrator's memory, its fence and its losers'
+reads, point 4, after phase 2a's two reviews; on 2026-12-10, in phase 2b, how the integrator runs,
+alerts and is rotated, point 4, and a new log on a restored database, point 12). Drafted for wave E5 of
 the engineering program (`notes/engineering.md`, "E5. The log"; statement 6 of
 `docs/engineering-standard.md`) from `main` at release 0.4.0 (`1edf103e`), and its round trips,
 marks and pools checked again at 0.4.2 (`9c3d441a`): unchanged. Its specification is
@@ -105,8 +109,11 @@ Every chained event becomes one leaf, in the order of its `seq`. A leaf's entry 
   a chain id and an event kind, all made by the store. The payload is not in the leaf; it is
   bound by `event_hash`, the chain's own hash, so the tree and the chain prove the same events.
   A `decision.created` leaf is 222 bytes with the organization `default` (measured; 220.8 on
-  average over the demo's 888 events), 251 with a 36-character organization id, and 278 at
-  most (an organization id is at most 63 characters, `core/accounts.py`).
+  average over the demo's 888 events), 251 with a 36-character organization id, and about 470
+  at most: an organization's id is at most 255 bytes of UTF-8 (`core/tenancy.py`,
+  `MAX_ORG_BYTES`), refused where it comes in (an account, a sign-in's claim, a SMART
+  registration) and again by the chain (`_chainable`), so no event a leaf cannot hold is ever
+  chained.
 - **A nonce.** 16 random bytes per leaf, drawn when the leaf is made and kept with it
   (`log_leaves`). Siblings in someone else's proof are leaf hashes; without the nonce a leaf
   hash of a guessable event (an outcome at a known minute) could be confirmed by guessing.
@@ -218,9 +225,12 @@ All organizations of a deployment share one tree, as they share one chain.
     waits for nothing and holds back no decision) and reads the new events, the last head and
     the right edge of the tiles; it then builds and signs in memory and sends its write with
     its `COMMIT` in one round trip. Three round trips with the pool's check, in the unit of
-    `tests/baselines/round_trips.json` (estimated; recorded as `log.integrate`). An integrator
-    that does not get the try-lock does nothing this turn. So one integration runs at a time
-    in a deployment, however many processes or function instances race.
+    `tests/baselines/round_trips.json` (recorded as `log.integrate`). An integrator that does
+    not get the try-lock does nothing this turn, and reads nothing either: each read of the
+    opening is conditioned on the lock (`set_config('mendari.log_turn', ...)`), so a loser's
+    round trip returns empty rows. So one integration runs at a time in a deployment, however
+    many processes or function instances race. A turn after one that found nothing first peeks,
+    on a reader with no transaction id, at whether anything changed, and stops there if not.
   - **On SQLite**, where `unchained` is the database's one write lock, which every chained
     write also takes: the read is a snapshot (no lock), building and signing happen outside
     any transaction, and the write is a short `BEGIN IMMEDIATE` that first checks that the
@@ -230,7 +240,57 @@ All organizations of a deployment share one tree, as they share one chain.
     time than the heartbeat's at a larger size; with the head in the guard the second writer
     starts again and computes its time from the first's head. A batch is at most
     4,096 events, so a catch-up after the signer was down holds that lock only for its writes;
-    how long, at 1, 100 and 4,096 events, is measured by the plan's `bench_log.py`.
+    how long, at 1, 100 and 4,096 events, is measured by the plan's `bench_log.py`: 0.5, 2.1
+    and 12.8 ms (p50; measured at a million leaves, load about 2, 2026-12-11; "What it costs").
+  - **Built from what it walked, never from what it reads back.** An integrator walks the log
+    once from the bridge (leaf 0), at most 65,536 leaves a turn (`CHECKED_A_TURN`), recomputing
+    each leaf, its event's hash and the tiles, and checking each tile it rebuilds against the
+    stored one; it then keeps, in memory, the right edge of the tree, each organization's last
+    leaf and the keys introduced. Every later turn builds its leaves, `org_prev`, tiles and head
+    from that memory alone, and holds the stored root at its size to the one it remembers. A
+    row altered after it was walked, a stream's last leaf, a key leaf or a tile, is so never
+    built upon: the stored root no longer matches and the turn refuses (`log.untrusted`). The
+    walk costs about 20 µs a leaf, 21.5 s for a million leaves on Postgres (measured, load
+    about 10), once for each process that starts, from the checkpoint below.
+  - **The checkpoint of the walk** (`core/log/walked.py`, added on 2026-12-10, before any log
+    was written). A site that restarts, and a hosted scheduled integration, which is a new
+    process each run, would otherwise walk from leaf 0 every time: minutes at ten million
+    leaves before anything is signed. So the integrator stores what it holds in memory at a
+    size N (the last event, each stream's last leaf, the keys' leaves, the right edge of the
+    tree, the origin and N) in one row, `log_walked`, as canonical bytes
+    (`mendari.log-walked/1`) under an HMAC-SHA256 whose key is derived from the log's key's
+    seed by HKDF-SHA256 with a label of its own: the log's key never signs it, a key does one
+    job. It is written in the same write as a head, once the walk is `CHECKED_A_TURN` leaves
+    past the one stored, so it adds no round trip and a process that starts walks at most
+    about that many leaves before a turn that signs. A process takes the stored one where its
+    MAC holds under the key it holds, it names this log's origin, N is no more than the log's
+    size and the stored tiles hold its right edge at N, and walks from N; otherwise, or with
+    no key, it walks from leaf 0 as before.
+    - **What it lets whoever writes the database, holding no key, do: nothing but cost.** They
+      cannot make or alter one (the MAC covers every byte, the origin among them). Deleting or
+      altering it costs a walk from leaf 0. An older one of this log replayed is what an
+      honest walk held at its size M, and is taken only where the stored tiles hold its right
+      edge at M: that edge is the walked tree's (the hash resisting collisions), so its streams,
+      keys and last event are that tree's, every head signed after it extends that tree, and
+      the walk from M checks every later leaf against its event, the leaf before it and the
+      stored tiles, as a walk from leaf 0 does, and ends with the same memory. What lies left
+      of the edge below M (the full tiles, the leaf rows) is not read again: an alteration
+      there after the walk is `mendari audit verify`'s to find, not the integrator's, and a
+      process that resumes signs on over it (its heads verify once it is undone), where a walk
+      from leaf 0 would have stopped (`log.untrusted`). It costs the leaves
+      from M walked again, about 20 µs each, and nothing else. One from another database under
+      the same key names another origin (each log has its own by default, point 12), or, with
+      one origin set for both, a right edge the stored tiles do not hold (each leaf has a nonce
+      of its own, so another history hashes otherwise); one of a size past the log is not
+      taken: each costs a walk from leaf 0.
+    - **After a rotation** the key the process holds is another: the MAC of the checkpoint
+      before it no longer holds, and the next process walks from leaf 0 once, then writes its
+      own. A keyless deployment signs nothing and writes none, so it walks from leaf 0 before
+      its first head, as without a checkpoint.
+  - **Fenced by the mark.** The opening reads the schema mark `FOR SHARE` on Postgres (in the
+    guard on SQLite), and judges it as every open does (`WriterFenced`, `NotMigrated`): a newer
+    release's migration, which takes that row for update, waits for a running turn and then
+    fences every later one; an older integrator never writes into a newer log.
   - **The race rests on `log_leaves.leaf`**, unique and written in the same transaction: a
     second writer of the same indices rolls back whole; and, on SQLite, on the guard above.
     `log_heads` is keyed by `(size, time)`. The **previous committed head** is the one of
@@ -284,12 +344,73 @@ All organizations of a deployment share one tree, as they share one chain.
     the alert is what an operator needs (spec §12).
 - **When it runs.**
   - At a site and under `mendari serve`: a background thread every `MENDARI_LOG_BATCH_MS`
-    (proposed default 200; 50 to 1,000, settled by the plan's measurement of commit-to-head p50
-    and p99 at 50, 200 and 1,000 ms).
+    (default 200; 50 to 1,000). **Settled by measurement** (`scripts/bench_log.py head`,
+    2026-12-11, "What it costs"): at 200 ms a decision's commit is under a signed head in 116 to
+    122 ms (p50) and 222 to 232 ms (p99) with the database 0, 1 and 5 ms away, at no cost in
+    decisions a second against 1,000 ms; 50 ms brings p99 to 71 to 82 ms but takes 3 to 4% of
+    the decisions a second where the database is near (0 and 1 ms), and 1,000 ms makes p99 a
+    second for under 1% more. The default stays 200.
   - In the hosted service, which has no long-running process: a scheduled job, and a caller
     that sends `Prefer: wait` (point 5). Nothing else: no decision reads the log or waits for
     it, and no read is added to a decision's path. A receipt there can stay pending for up to
     the job's interval, which the platform's plan sets (Not decided here).
+  - **As built (phase 2b, 2026-12-10).** The thread (`core/log/runner.py`, `LogRunner`) is the
+    app's: made by `create_app`, started by the app's lifespan (so by `mendari serve` and any
+    ASGI server that runs a lifespan) only where `MENDARI_LOG_KEY` is set, never on Vercel
+    (`VERCEL` set), one a process. Without a key a server runs no integrator (the narrowest
+    reading of "the tree is built and nothing signed": no head is signed either way, a thread
+    turning every batch for no receipt would only add load and race the turns an operator or a
+    test drives, and the first turns with a key make every leaf, 4,096 a turn). It starts a
+    turn `MENDARI_LOG_BATCH_MS` after the last one ended, so turns never overlap, and the next
+    at once while a turn says `more`; after a turn that signed it tells the app's `log_signal`,
+    which a `Prefer: wait` request waits on. It signs a heartbeat when it has signed no head for
+    an hour (`HEARTBEAT_S`), so while a server runs no head is more than an hour old, inside the
+    day the daily job promises. It stops when the stop signal begins the drain (no turn starts
+    after it; the one under way ends, its write committed whole or not at all) and at the
+    lifespan's end, waited for at most 5 s. A turn that raises (a database that does not answer,
+    a fence) is logged by its error's type and tried again at the next batch: nothing ends the
+    thread but the stop.
+  - **The hosted job** is `GET /api/internal/log` (`CRON_SECRET`, as the other scheduled routes,
+    and its first read the store's mark): turns until none says `more`, for at most 240 s of the
+    function's 300 (`LOG_RUN_S`), then a heartbeat; its run recorded for the System view (`log`),
+    and what a turn says alerted as at a site. `vercel.json` calls it daily at 10:30 UTC, the
+    cadence of every other schedule there (each once a day, as the plan the hosted service runs
+    takes a job): a hosted receipt can stay pending up to a day, short of a `Prefer: wait`
+    caller.
+  - **Alerts** (`MENDARI_ALERT_WEBHOOK`, critical, recorded and sent again as every alert, and
+    a security log line with the specification's code, never more): `log.order`,
+    `log.untrusted` and `log.clock` as a turn says them, and `log.lagging` when the oldest event
+    no signed head covers was chained more than `MENDARI_LOG_LAG_ALERT_S` ago (300 by default,
+    60 to 86,400; read once a minute, with the lag `/api/health` shows). Each once an episode:
+    sent when it begins, and not again until a turn that ran did not say it (for the lag, until
+    it fell under the bound), so a log that stays untrusted pages once, not five times a second.
+  - **As built, after phase 2b's reviews (2026-12-10).**
+    - A turn that raises, a batch that raises whole and a lag read that raises are each logged
+      and tried again; none ends the thread. The lag is read after every batch, whatever its
+      turns did, so turns that always raise still page `log.lagging` once the oldest unsigned
+      event passes the bound.
+    - The runner tells the signal after a batch that signed a head, and also after one whose
+      turns saw a committed head newer than any it told of, so that where two engines share a
+      database the waiters of the one that lost the race wake up as well (`Turn.seen`).
+    - The runner writes `log.alive` (a `settings` row, outside the chain's lock, in a short
+      transaction of its own) once a minute with the lag. `mendari log reopen` uses it (point 12).
+    - The hosted job is listed among the System view's jobs (`log`) where it runs (Vercel with
+      `CRON_SECRET`). A run that raises is alerted (`log.failed`, critical) before the error is
+      recorded. Since that job runs once a day, the hosted default of `MENDARI_LOG_LAG_ALERT_S`
+      is 90,000 s (25 hours), and the bound's maximum is 172,800 s (48 hours); a site's default
+      stays 300 s.
+  - **As built, after phase 2b's re-check (2026-12-11): one clock.** The chain's events are
+    stamped by the database's clock, so the lag is that clock's time now (read in the statement
+    that reads the lag) less the oldest unsigned event's, and `log.alive` is stamped with it and
+    compared with it, read in the reopening's own first statement: an engine whose clock is off
+    by minutes neither reports the log minutes behind (or never behind) nor lets a reopening
+    through beside it. The comparison itself is made in Python on the two times the database
+    gave. An engine's own clock still matters where a client compares with it, a head's time,
+    and there `log.clock` holds a head that would be more than five minutes ahead of it, so a
+    database clock far ahead of the engine's shows as `log.clock`, not as lag.
+    - A scheduled integration that raises records its failed run first and then sends
+      `log.failed`; an alert that cannot be sent is logged (`alert.unsent`, its error's type)
+      and the run's own error is what the job raises.
 - **The signer down.** Decisions go on: the integrator is not on their path. Readiness stays
   ready; `/api/health` details and the System view say how far the log is behind (events and
   seconds), and an alert fires past `MENDARI_LOG_LAG_ALERT_S` (300 by default). When the
@@ -348,6 +469,17 @@ All organizations of a deployment share one tree, as they share one chain.
   the environment until E7 moves every key to a key manager. The engine holds it, so a
   compromised engine can sign anything; only heads exported out of its reach bind it (point
   6).
+- **A rotation** (`mendari log rotate-key`, phase 2b) in three steps, as the release key's: set
+  `MENDARI_LOG_NEXT_KEY` (a new seed) on every instance beside the key in force and restart them,
+  so each holds both and signs with whichever is in force; run the command, which reads both from
+  its environment as the server does and turns an integrator with the introduction asked for
+  until a turn says it introduced it, or that the next key is in force already (a turn that says
+  `more`, or lost its race, is not done: it turns again, for at most a minute); then set
+  `MENDARI_LOG_KEY` to the next key, remove `MENDARI_LOG_NEXT_KEY` and restart. The introduction
+  is the last leaf of the next batch and is signed by both keys; one the key document has no room
+  for (256 introductions, 4 MiB, spec §7.4) is refused and nothing is written. An instance that
+  holds only the old key once the new one is in force signs nothing (`log.untrusted`): the first
+  step is what keeps the log signing through the rotation.
 - **The daily checkpoint stays** (`mendari.checkpoint/1`), for the verifiers released before
   this record. The daily job also signs a head when no leaf came, so a head is never more than
   a day old.
@@ -366,6 +498,21 @@ All organizations of a deployment share one tree, as they share one chain.
 - **Who may fetch a receipt.** Whoever may read the decision's audit record
   (`GET /api/audit/{decision_id}`, permission `read`, its organization's), which already shows
   every chained payload, `requested_by` included. A receipt shows nothing that route does not.
+  - **As built, after phase 2b's reviews (2026-12-10).** The narrowest reading that lets a
+    caller that cannot read the trail fetch its own receipt: the route takes the permission
+    `receipt`, which every role that reads holds, and which a key scoped to deciding (`decide`)
+    holds too. Such a caller gets the receipt of a decision its key requested (`requested_by`)
+    and nothing more: no `?event=` (an effect receipt's event is read by those who read the
+    trail), and the same `404` for another key's decision as for none. EHR launches and CDS
+    clients hold credentials that are read only on `/api/smart/` and `/cds-services`, so they
+    cannot be given the route: their organization's readers fetch the receipt (spec §9.1).
+  - **The stream and the organization bundles are administrators' only** (`admin`), since they
+    serve every leaf of the organization with its payload, its administrative events among them
+    (its keys, people, approvals and holds), which a reader of its trail is not shown
+    (`/api/audit/administrative` is `admin`'s); the tiles, heads, keys and consistency proofs,
+    which hold hashes only, stay `read`'s. A `404`
+    says whether the decision is unknown (`no such decision or event`) or was chained before
+    the log was opened (`see log.reopened and mendari audit verify`).
 - **It is pending at first.** The answer is never held back for the log. Its receipt says
   `pending` and names the event (`subject`, the decision's id, and `event_hash`, which the
   record's write computes), and carries the answer's salt and a URL. `GET` on the URL answers
@@ -385,6 +532,45 @@ All organizations of a deployment share one tree, as they share one chain.
   it runs the integrator itself under the try-lock, and where another holds it, polls. At most
   one integration is in flight in a process, so `Prefer: wait` callers never crowd the
   2-connection `unchained` pool.
+  - **As built, after phase 2b's reviews (2026-12-10).** The three decide routes are `async`:
+    the decision is made on the thread pool as before, and the wait is on the event loop
+    (`Signal.changed`), after the request's model work slot is given back, so a waiting caller
+    holds neither a slot nor a pool thread. The wait is waited only where this process signs:
+    its runner is running and the drain has not begun. With no key, on Vercel, or in the drain
+    the answer carries the pending receipt at once; a hosted request integrates nothing (see the
+    phase 3 note below). A read
+    of the log that fails while waiting (`Unavailable`, `LogRefused`) answers the pending
+    receipt, never an error, as does an `Idempotency-Key` replay whose read fails: the decision
+    is recorded, and the answer says so.
+  - **As built, after phase 2b's re-check (2026-12-11).** The same holds for the two reads
+    other than the log's made after the record on an answer's path. `/decide` signs its
+    released actions' tokens from where each was proposed on the chain (`release_points`), a
+    read after the commit: the record's write does not return `seq` (above), and making it
+    return it would add work under the chain's lock, so the points are still read after it,
+    tried again while busy as a read that answers kept work is (ADR-0029, `read_back`). Where
+    that read still fails, the answer is given with its receipt and salt, and each released
+    action whose token was not issued carries `release: null`; asking for the action again
+    (`/actions`, the same name and arguments) judges the stops now and gives a fresh token, as
+    after a replay's `not_replayed`. `POST /fhir/$decide` reads its Provenance back the same
+    way; where that fails, its Bundle is answered without the Provenance, with an
+    `OperationOutcome` issue (`information`, `incomplete`) naming
+    `/fhir/Provenance?target=Task/{id}`. Neither changes the view: `release` is removed from
+    it, and `$decide` has none. Before, either read's failure was a `503 PartlyDone` that lost
+    the answer, its salt and the decision's id. The other routes (`/fhir/decide`, SMART, CDS
+    Hooks) read nothing after the record but the log. The log's name a pending receipt carries is read when
+    the app is made, and refreshed by each read of the log, so no answer reads the database
+    for it.
+  - **Phase 3 (2026-12-11): a hosted `Prefer: wait` stays pending.** A function of the hosted
+    service answers the pending receipt at once, and integrates nothing for a request, for three
+    reasons. A cold instance holds no walk of the log: before it signs it walks from the stored
+    walk, up to `CHECKED_A_TURN` (65,536) leaves behind the tip, which a five-second wait does not
+    cover. Each instance would take the log's lock and a turn's reads on the `unchained` pool,
+    two connections that ADR-0038's budget gives no request, so many waiting callers on many
+    instances would spend what the one scheduled integration is given. And the hosted service
+    has no export yet (phase 6): an instance that integrated for a request would sign with
+    nothing outside the database to hold it to (point 4's rollback window, unbounded there). The
+    scheduled run integrates (`GET /api/internal/log`) and a caller fetches the full receipt
+    from `url`; at a site, whose runner signs, the request waits as above.
 - **What a full receipt holds:** the leaf's entry and index, its inclusion proof, the head, and
   the `decision.created` payload, which under every PHI mode holds only digests and ids. 2,073
   bytes at ten million leaves (measured: an Ed25519 head, a 31-byte origin, the organization
@@ -437,6 +623,50 @@ All organizations of a deployment share one tree, as they share one chain.
   (spec §10.4). As an option, the guide shows how to send the jobs container's output, which
   prints each head line, to the host's system log (compose logging driver `journald` or
   `syslog`).
+  - **As built (phase 3, 2026-12-11).** The engine runs as another user than the jobs and
+    cannot write `backups/`, and the jobs container (the database's image) has no Python: so
+    `jobs.sh log` posts the folder's last line of `heads.jsonl` and its `log-keys.json` to the
+    engine (`POST /api/internal/log/export`, the jobs' secret), which reads its newest head,
+    keys, tiles and bundles in one snapshot, checks before anything that the head extends that
+    line's and that every entry it sends hashes to its tile (`core/log/export.py`), and answers
+    a tar of what the folder lacks (each level's tiles from the one the last size ended in,
+    the bundles from the last one) with a `result` line. The jobs write it in the spec's order
+    (§8.2), refusing a file that is there with other bytes, and say each appended head's line;
+    a refusal is said, alerted by the engine once an episode (`log.export`), and turns the jobs
+    container unhealthy (`.log-status`) until an export passes. The line the jobs sent, once
+    it verifies by the log's keys, is the head the server's integrator holds the log to
+    (point 4: `exported`), so an engine restarted on a database rolled back behind the export
+    signs nothing over it once the next minute's export has run. After a restore (point 12)
+    the folder holds another log's heads: the engine says so (`another-log`) and the jobs keep
+    it beside, as `backups/log-before-<time>`, and begin a new one. `mendari log export --dir`
+    writes the same folder from a command line, `mendari log verify --dir` checks one with
+    `mendari.log_format` alone, and `mendari log head` prints the newest head (or, `--entry`,
+    the root trust entry both verifiers take).
+  - **After phase 3's two reviews (2026-12-11).** The log's name and its first key are read from
+    the database, so a database-only writer could rename the log and sign with a key of its own,
+    and the export would have set the folder aside as after a restore. The export now holds the
+    database's name to the one the engine is configured with (`MENDARI_LOG_ORIGIN`, outside the
+    database): another is `origin`, refused and alerted like any refusal; a folder of another
+    log's is set apart only beside a database named as configured (a restore, once the name
+    `mendari log reopen` printed is set, as `mendari-site restore` does), and said on the jobs'
+    error output; with no name configured it is refused. The folder reaches the disk in the format's order (`sync` after the tiles and
+    keys, after the line, after `checkpoint`), and what a crash or a full disk leaves (a torn last
+    line, a file cut short) is said as such, with the runbook's repair, never as a refused export,
+    and never cut by the jobs. The export's lock names its holder: one gone with its container is
+    taken at once, any other only past twice the export's patience. The off-machine copy the
+    guide shows refuses a `heads.jsonl` that does not extend the copy's. The client keeps a log
+    under one trust entry per state file (another is `another_entry`, and changes nothing),
+    refuses a receipt or a pending receipt of another decision or log, keeps a replay's first
+    commitment, bounds what it keeps (1,000 pending receipts; with no export, two waiting heads)
+    and what it reads of an export (each file's cap, `https://` only), and never loses an answer
+    the engine recorded: what goes wrong keeping its receipt is `Answer.log_failure`. After the
+    re-check of those fixes: a receipt refused for what the engine sent, or dropped past the cap
+    (`Answer.log_dropped`), refuses that decision's later checks, never lets them pass without
+    it; nothing is kept under an entry before a head verifies by it (the first `decide` checks
+    the head); every read of the log stops at its cap and at the client's timeout in all; clients
+    sharing the file ask a step again when another kept a head between its proof and the step;
+    and the off-machine copy installs nothing before the night's folder, staged beside it, has
+    passed every check.
 - **In the hosted service:** the same tiles and heads, and each organization's entries apart
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
   years, versioning on, in an account apart from the deployment's. Every scheduled run exports
@@ -628,14 +858,101 @@ See the section of that name below.
 ### 12. Migration and marks (ADR-0028)
 
 - **The engine's mark rises to `mendari-engine/5`.** It changes tables (new: `log_leaves` with
-  leaf, seq, org, org_prev and nonce; `log_tiles`; `log_heads`; a `settings` row
-  `log.origin`) and a payload (`decision.created` gains `answer_sha256`). The pin
-  (`tests/pins/mendari-engine-5.json`) records both; no event kind changes (a key leaf is the
-  log's own, not a chained event).
+  leaf, seq, org, org_prev and nonce; `log_tiles`; `log_heads`; `log_walked`, the checkpoint of
+  the walk, point 4; a `settings` row `log.origin`) and a payload (`decision.created` gains
+  `answer_sha256`). The pin (`tests/pins/mendari-engine-5.json`) records both. One event kind is
+  added, `log.reopened` (below, phase 2b, before any release held `/5`); a key leaf is the log's
+  own, not a chained event.
 - **The registry's mark rises to `mendari-registry/4`** (its own log tables and settings).
 - **The migration** (`mendari migrate`, a named step, ADR-0038's DDL exemption) creates the
   tables, fixes the origin, and writes the bridge from the chain's head as it reads it in the
   same exclusive session. The integrator starts at the first event after it.
+  - **The origin** is `MENDARI_LOG_ORIGIN` where it is set, else `<host>/mendari/log/<8 hex>`
+    of `MENDARI_PUBLIC_URL` (of `localhost` without it), the 8 lowercase hexadecimal digits
+    drawn at random by the migration (added on 2026-12-10): two databases migrated with the same
+    settings, a staging made from a backup of production taken before the log and production,
+    never share a log's name by default, nor so a head, a receipt or a checkpoint of the walk.
+    A copy restored from a backup taken after the log opened keeps the origin with the rest of
+    the database: it must never be given that log's key (incident runbook, Starting over).
+  - **An organization's id no leaf can hold** (added on 2026-12-10): past 255 bytes of UTF-8,
+    or holding U+0000 or a lone surrogate (spec §5.1, `log_format.leaf_text`, which
+    `tenancy.fits` applies where an id comes in). Claims mode took any id before this
+    release. The events chained before the migration never become leaves (they are behind the
+    bridge), but every event chained about such an organization after it (a review's
+    resolution, feedback, a retention purge, a key's revocation) would be refused by the chain,
+    which could then never record them. The migration counts the events that name one and
+    refuses, naming how many and how long the first id is, never the id, and changes nothing
+    (docs/operations/upgrades.md says what to do).
+- **A new log on a restored database** (`mendari log reopen`, added in phase 2b, 2026-12-10). A
+  database restored from a backup goes back with its log: the heads signed after the backup cover
+  events the restored chain no longer holds, so a head signed again at one of their sizes is a
+  second head of one log (the incident runbook). The command opens a log of a new name on it as
+  the migration opens one, on a database at `/5`:
+  - in one exclusive session under the chain's lock, and on Postgres the log's own lock as well,
+    tried and never waited for (as built: waiting for it under the chain's lock would wait for an
+    integrator's turn, which holds it outside that lock, invariant W), so that a turn under way
+    refuses the command at once, run as it is with the engines stopped (on SQLite the turn's
+    write finds the origin changed and drops what it built): every row of the log goes
+    (leaves, tiles, heads, the checkpoint of the walk, the first key written down), the new
+    origin is fixed, the bridge names the chain's last event, and `log.reopened` is chained
+    after it, the deployment's own event (the old origin, its leaves, the newest head's size, the
+    new origin, who), so it is the new log's first event leaf and the new log says which it
+    replaced;
+  - as built, eleven statements under the lock, each its own round trip (on Postgres the log's
+    own lock tried; the name and size read; the four tables and two settings deleted; the new name
+    and the bridge written; the chain's head read and `log.reopened` inserted), listed in
+    `LOCK_EXEMPTIONS` as the migration's are. The design said three; one list of writes
+    (ADR-0038, point 2) cannot delete a table's rows by a predicate and write a row of that table
+    again, and this operator's command, run with the engines stopped, holds no request's lock,
+    so the plain statements were kept rather than a list built around that rule;
+  - refused without its confirmation (`--new-log`), for the origin in force (the new one is
+    `MENDARI_LOG_ORIGIN` where set, else a default drawn anew, as the migration draws one), and
+    on a database whose log is not open (an older mark: migrate it);
+  - nothing chained is rewritten: every event before the new bridge stays in the chain, and
+    `audit verify` checks it as before; the old log is then what was exported of it and the
+    event that names it;
+  - the key may stay: each head names its log, and a key's name is its log's origin, so nothing
+    the new log signs verifies as the old one's (a key that may have leaked is rotated apart);
+  - a running integrator holds the old log in memory and refuses the new one (`log.untrusted`,
+    `rolled_back`) until it restarts, so the command is run with the engines stopped, as a
+    restore leaves them.
+  - **As built, after phase 2b's reviews (2026-12-10).**
+    - **The log's name is held outside the database too.** An engine with a key signs only the
+      log its `MENDARI_LOG_ORIGIN` names: where the database names another, or the setting is
+      unset, a turn writes nothing and says `log.untrusted`, and decisions go on. Otherwise
+      whoever writes the database alone could rename its log (by `reopen`, or by hand) and have
+      the key sign it under a name of their choosing once the engines restarted. What it does
+      not close: a database-only writer who keeps the name and wipes the log back to an earlier
+      size still gets a fresh engine to sign a new history under the honest name; that is the
+      rollback window point 4 states ("What it leaves"), closed only by a head held outside
+      the database. The installer writes the name with the key (`mendari-site upgrade` adds
+      both where an older `.env` lacks them, before the new version migrates), the reopening
+      prints the line to set, and a site's restore records it in `.env`.
+    - **As built, after phase 2b's re-check (2026-12-11): a key without a name stops the
+      server.** The reviews' reading (the setting's absence stops signing, not the server) left
+      a deployment with the key and no name signing nothing while its health said `signing`
+      and the System view `ok`. `settings.log_settings` now refuses `MENDARI_LOG_KEY` without
+      `MENDARI_LOG_ORIGIN`, saying to set the name before the upgrade that opens the log (its
+      migration names the log from it), or, for a log already open, to the name its database
+      holds. The integrator's own refusal of a log named otherwise stays, for a caller that
+      builds one without the settings. The hosted deployment sets both before the release that
+      opens its log.
+    - **No log is opened twice under one name** (the same re-check). A name `.env` keeps
+      outlives a rollback across the log's migration (a restore under the version before, which
+      opens no log), and the next upgrade would open a second log under that name and key: two
+      histories one key signs. So `mendari migrate --check` (`python -m mendari.install`) says
+      when this version opens the log (no engine store yet, or one before `/5`), the site's
+      upgrade then draws the name anew before the migration (`added --fresh-origin`), and a
+      restore that leaves a database with no log takes the name out of `.env`, so that a newer
+      engine refuses to start on it until an upgrade names a new log.
+    - **Refused beside a running engine.** The command is refused while `log.alive` is within
+      180 s (`ALIVE_S`), unless `--engines-stopped` says every engine is stopped (a restore
+      stops them first, and so says it).
+    - **`log_leaves.org_n`**, an organization's place in its own stream, is written by the
+      integrator with the leaf (and kept in the walk's checkpoint) so that an organization's
+      bundles are read by place through an index (`log_leaves_org_n`), not counted and skipped.
+      It is a serving index: nothing checked rests on it, a bundle whose places do not match is
+      refused (`tiles`), and `audit verify` does not check it.
 - **Only additions.** Nothing chained is rewritten; every event before the bridge hashes as
   before; `audit verify` keeps its checks and adds one: each leaf against its event (`seq`,
   `time`, `subject`, `kind`, `prev_hash`, `hash`, and `org` against the stream key of its
@@ -643,7 +960,7 @@ See the section of that name below.
   registry's).
 - **Older engines** are fenced by the mark (`WriterFenced`), as for every raise. The
   fence is tested against each release the suite runs (`tests/support/older.py`, `RELEASES`),
-  0.4.0 and 0.4.1 among them, and 0.4.2 once it joins them with the next release. Going back past the raise is a restore of the backup the upgrade made, as
+  0.4.0, 0.4.1 and 0.4.2 among them (0.4.2 joined them with 0.5.0). Going back past the raise is a restore of the backup the upgrade made, as
   for every raise.
 - **Older verifiers.** A 0.4.x release refuses to open a `/5` database (a mark naming a newer
   schema, `core/db.py`), so its `audit verify` never reads one. What stays checkable with a
@@ -677,9 +994,9 @@ Each was settled for this revision; each names what it was chosen over.
 3. **Hosted heads go to a write-once object store** with a compliance-mode retention lock of 6
    years and versioning; the provider is open, and nothing in phases 0 to 3 depends on it
    (point 6). Over: a store chosen now, or retention left open.
-4. **The hosted integrator runs from a scheduled job and for `Prefer: wait` callers only**,
-   single-flight on a log-only `pg_try_advisory_xact_lock`; a receipt may stay pending up to
-   the job's interval; no read is added to a decision's path (point 4). Over: the request whose
+4. **The hosted integrator runs from a scheduled job**, single-flight on a log-only
+   `pg_try_advisory_xact_lock`; a `Prefer: wait` caller is answered the pending receipt at once
+   (phase 3: point 5's note), and a receipt may stay pending up to the job's interval; no read is added to a decision's path (point 4). Over: the request whose
    commit finds an old head integrating, which costs every decision a read and can make one
    wait.
 5. **Requiring a receipt before automating is out of E5** (point 13). Over: a policy hold while
@@ -716,14 +1033,38 @@ Each was settled for this revision; each names what it was chosen over.
 | Log rows, SQLite | 77 B a leaf (`log_leaves` 41.1, its `(org, leaf)` index 22.5, its `seq` index 13.5): 332 B a decision; tiles 32.1 B a leaf: 138 B a decision. 470 B in all, 17% of `audit_events`' 2,843 B of pages a decision | measured (200,000 rows) and computed |
 | Log rows, Postgres | 161 B a leaf with its indexes (heap 84.5): 694 B a decision; tiles 34.0 B a leaf (8,716 B a full tile, stored out of line): 147 B a decision | measured (500,000 rows; 2,000 tiles) |
 | Answer | 352 B with a pending receipt; 2,073 B with a full one at ten million leaves | measured |
-| A batch, Postgres | 3 round trips on the `unchained` pool, one signature (34 µs Ed25519; with ML-DSA-65 also 411 µs) | round trips estimated, recorded as `log.integrate`; signatures measured |
+| A batch, Postgres | 3 round trips on the `unchained` pool, one signature (34 µs Ed25519; with ML-DSA-65 also 411 µs) | round trips recorded as `log.integrate` (`tests/baselines/round_trips.json`); signatures measured |
+| An integrator's start | its walk from the checkpoint of the walk, at most about 65,536 leaves: at a million leaves (the checkpoint 16,960 behind) the first head in 0.25 s on Postgres and 0.27 s on SQLite, against 14.6 s and 13.4 s from leaf 0 (about 20 µs a leaf); from leaf 0 once after a rotation, or with no checkpoint it can take | measured 2026-12-10 (load 3 to 8) |
+| The migration to `/5` | a read of the chain for organizations' ids past 255 bytes, in its transaction: 5.9 s a million events on Postgres (a pattern over each payload), 1.0 s on SQLite | measured 2026-12-10 (compact payloads; load 3 to 8) |
+| An idle turn | one read on a reader, no transaction id | `tests/test_log_integrator.py` |
+
+**As built, measured (0.5.0; `scripts/bench_log.py` and `scripts/bench_chain.py`, 2026-12-11).**
+Each figure is measured on the shared development machine (10 cores, Postgres 16 in its own
+container, SQLite 3.50.4), with the machine's one-minute load as the run began and ended; a
+run that loads the machine itself (eight callers and a server) raises it. Every run began
+under 3.
+
+| Item | Measured | Load |
+|---|---|---|
+| Commit to signed head, Postgres, 8 callers 60 s, one server (p50 / p99) | database 0 ms away: 42 / 79 ms at a batch of 50 ms, 121 / 232 ms at 200, 541 / 1,043 ms at 1,000; 1 ms: 38 / 71, 116 / 222, 538 / 1,035; 5 ms: 45 / 82, 122 / 230, 534 / 1,035. Every decision under a head; decisions a second 184, 192, 194 (0 ms), 166, 172, 173 (1 ms), 58 at each batch (5 ms) | 1.6 rising to 7.2 |
+| Decisions a second and p50, the integrator running (200 ms) in every server | `bench_chain.py --check tests/baselines/bench_chain.json`: holds, with it and without it; a decision's round trips 19, 1 under the lock, unchanged. One process, 8 callers, direct: 190 and 41.3 ms (0 ms), 174 and 45.0 ms (1 ms), 57.5 and 136 ms (5 ms), against 194 and 40.9, 178 and 44.2, 57.0 and 136 without it; two processes: 322, 215 and 70 a second, against 327, 216 and 70 | 2.7 to 5.8 (on), 2.7 to 6.0 (off) |
+| A turn of the integrator, a million leaves (p50 / p99) | Postgres: 3.4 / 9.3 ms for 1 event, 7.0 / 10.7 ms for 100, 159 / 193 ms for 4,096. SQLite: 64.7 / 70.2 ms, 70.3 / 83.4 ms, 135 / 141 ms, of which its write holds the database's write lock 0.49 / 5.0 ms, 2.1 / 15.3 ms and 12.8 / 13.1 ms. Of those SQLite turns about 62 ms was its read of the tiles' sizes, which walked all of `log_leaves`' index (`MAX(leaf)` in a compound subquery is not SQLite's indexed `MAX`). Each `MAX` is now a select of its own, and SQLite's turn is 0.93 / 2.2 ms, 3.3 / 4.0 ms and 70 / 86 ms (measured again at load 4 to 5; write lock 0.16, 1.0 and 12.3 ms p50); `tests/test_log_integrator.py` holds a turn's reads to the same work at any size of the log | 2.1 to 2.2; SQLite after the fix 4 to 5 |
+| A log of a million leaves made in full batches | 245 turns: 25.7 s on SQLite, 38.7 s on Postgres | 1.8 to 2.8 |
+| The signer down 60 s, 8 callers on | Postgres: 23,814 events (11,907 decisions) under no head, the oldest 60.2 s old; a new integrator covers them in 1.03 s, 6 turns. SQLite: 48,214 events, 60.3 s, 0.88 s, 12 turns | 2.4 to 5.7 |
+| Log rows, as built, a million leaves | SQLite: `log_leaves` 122.4 B a leaf with its four indexes (heap 48.8 at 200,000 leaves: `leaf BIGINT PRIMARY KEY` is not the rowid, so it has an index of its own, as `seq` and the two of `org`), tiles 34.3 B a leaf: 675 B a decision. Postgres: 201.3 B a leaf with its indexes (heap 93.1), tiles 35.0 B a leaf as the batches left them, 41.1 after `VACUUM FULL`: 1,018 B a decision. The design's tables above were smaller | 2.0 to 2.9 |
+| Log rows at ten million leaves, Postgres (`store --bytes-only`) | `log_leaves` 2.01 GB, 201.1 B a leaf (heap 0.93 GB); tiles 344 MB as the batches left them, 34.4 B a leaf, 410 MB after `VACUUM FULL`: the same a leaf as at a million. Made in 2,442 turns, 409 s (40.9 µs a leaf) | 2.3 to 3.3 |
+| `log_tiles` at one event a batch (5,000 turns of one event, from an empty log) | SQLite: 50.0 B a leaf (pages reused). Postgres: 3,886 B a leaf as left, the partial tile's replaced versions (8 KB, out of line) not yet vacuumed 25 s on; 49.1 B after `VACUUM FULL`. A site at one event a batch relies on autovacuum to reuse that space | 2.0 to 2.4 |
+| Answer | a pending receipt 350 B (compact JSON); a full receipt 1,422 B at 22,116 leaves (11 hashes of proof) | |
+| Export growth | 229.1 MB a million events with the organization `default` (7,834 files), in 10.6 s from SQLite and 15.4 s from Postgres | 2.2 to 2.6 |
+| Verifying an export of a million events | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
+| One receipt checked, pending receipt and answer with it | Python 0.198 ms (p99 0.213); TypeScript in Node 0.408 ms (p99 0.629); TypeScript in Chromium 153 0.2 ms (p99 0.6, the page's clock in steps of 0.1 ms); 200 runs each after 20 | 2.8 |
 
 **At ten million events:**
 
 | Item | Size | How known |
 |---|---|---|
-| Tiles in the database | 321 MB (SQLite); 341 MB (Postgres) | computed; measured per tile |
-| `log_leaves` | 0.77 GB (SQLite); 1.61 GB (Postgres), with its indexes | measured per row, scaled |
+| Tiles in the database | 321 MB (SQLite); 344 MB on Postgres as the batches left them, 410 MB after `VACUUM FULL` | computed (SQLite: 343 MB scaled from a million as built); measured on Postgres at ten million, 2026-12-11 |
+| `log_leaves` | 1.22 GB (SQLite); 2.01 GB (Postgres), with its indexes (the design's tables: 0.77 and 1.61 GB) | SQLite scaled from a million as built (estimated); Postgres measured at ten million, 2026-12-11 |
 | Tiles in the export | 321 MB | computed |
 | Entry bundles in the export | 2.24 GB with the organization `default`; 2.53 GB with 36-character organization ids | computed from the leaf sizes, 2 bytes of length each |
 | A site's `backups/log/` | about 2.56 GB, so a site sizes its disk for it | computed |

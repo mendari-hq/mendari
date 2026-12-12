@@ -68,6 +68,9 @@ FUZZED: dict[str, str] = {
     "server/limits.py": SERVER_HUB,
     "server/security_log.py": SERVER_HUB,
     "server/audit_routes.py": SERVER_HUB,
+    # `Prefer: wait`, `Mendari-Answer-Salt` and a tile's name in a log route's path (ADR-0039).
+    "server/log_routes.py": SERVER_HUB,
+    "core/log/receipts.py": SERVER_HUB,
     "server/sessions.py": SERVER_HUB,
     "server/cors.py": SERVER_HUB,
     "server/recalls.py": SERVER_HUB,
@@ -120,6 +123,7 @@ AFTER: dict[str, str] = {
     "server/idempotency.py": "core/idempotency.py",  # a caller's key and a keyed body
     "core/releases.py": "release_format.py",  # a release token's claims, once verified
     "client/_releases.py": "release_format.py",  # a deployment's key set and its tokens
+    "client/_logs.py": "log_format.py",  # an engine's heads, receipts and export, and its state
     "hub/sites.py": "hub/site_signing.py",  # a site's signed records
     "hub/site_evidence.py": "hub/site_reports.py",  # what is computed from its reports
     "hub/regression.py": "hub/evaluations.py",  # and from evaluation records
@@ -181,6 +185,8 @@ OWN: tuple[str, ...] = (
     "core/audit/_feedback.py",
     "core/audit/_governance.py",
     "core/audit/_health.py",
+    # the log's lag and its reopening (ADR-0039): the chain's and the log's own rows
+    "core/audit/_log.py",
     "core/audit/_machines.py",
     "core/audit/_notes.py",
     "core/audit/_operations.py",
@@ -201,6 +207,15 @@ OWN: tuple[str, ...] = (
     "core/audit/_workflow_runs.py",
     "core/audit/_write.py",  # a record's rows and the read its lock carries (ADR-0033)
     "core/db.py",
+    # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
+    # introductions `log_format.py` reads
+    "core/log/__init__.py",
+    "core/log/export.py",  # the folder's last head and keys, which `log_format.py` reads
+    "core/log/heads.py",
+    "core/log/integrator.py",
+    "core/log/runner.py",  # the integrator's batches: what a turn says, and the lag
+    "core/log/tiles.py",
+    "core/log/walked.py",
     "core/migration.py",
     "core/packet.py",
     "core/phi_detect.py",  # scans a version's files for what looks like PHI: texts, by line

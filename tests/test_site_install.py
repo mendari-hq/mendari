@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,6 +37,7 @@ from mendari.server.app import create_app
 from mendari.standards.fhir_client import GuardedHttp
 from tests.conftest import DASHBOARD, ROOT, member
 from tests.test_auth import CLIENT, IDP, FakeIdp, sign_in
+from tests.test_log_commands import origin_of
 
 PUBLIC = "https://mendari.stmarys.example"
 ADA = "ada@stmarys.example"
@@ -91,6 +93,7 @@ def test_installing_twice_generates_each_secret_once_and_writes_the_same_setting
         "MENDARI_INPUT_HASH_KEY",
         "MENDARI_CHECKPOINT_KEY",
         "MENDARI_RELEASE_KEY",
+        "MENDARI_LOG_KEY",
     ):
         assert len(base64.b64decode(secrets[name], validate=True)) == 32, name
     assert len(secrets["POSTGRES_PASSWORD"]) == 48 and len(secrets["CRON_SECRET"]) >= 32
@@ -314,7 +317,145 @@ def test_a_run_cut_short_leaves_the_file_as_it_was(
     assert sorted(p.name for p in tmp_path.iterdir()) == [install.SETTINGS, "tls"]  # no stray file
 
 
-@pytest.mark.parametrize("lost", list(install.GENERATED))
+def test_the_logs_key_is_made_for_a_site_installed_before_it(tmp_path: Path) -> None:
+    """A site installed by a release before the log's key (ADR-0039) holds every other secret:
+    its next install makes the key, and nothing else, and the server signs its log from then on.
+    A key that was lost is made again the same way: the log's first key is in its database
+    (`log.root`), so a new one signs nothing (`log.untrusted`, alerted), and its line is put back
+    from the copy the site keeps."""
+    made = run(tmp_path)
+    path = tmp_path / install.SETTINGS
+    older = "".join(
+        line
+        for line in settings_file(tmp_path).splitlines(keepends=True)
+        if not line.startswith("MENDARI_LOG_KEY=")
+    )
+    path.write_text(older, encoding="utf-8")
+    again = run(tmp_path)
+    assert again.generated == ("MENDARI_LOG_KEY",)
+    assert len(base64.b64decode(again.values["MENDARI_LOG_KEY"], validate=True)) == 32
+    assert again.values["MENDARI_LOG_KEY"] != made.values["MENDARI_LOG_KEY"]
+    kept = set(install.GENERATED) - {"MENDARI_LOG_KEY"}
+    assert {name: again.values[name] for name in kept} == {name: made.values[name] for name in kept}
+
+
+def test_an_install_names_the_log_beside_its_key_once(tmp_path: Path) -> None:
+    """The log's name is drawn with the key, from the public address's host, and kept by every
+    install after: an engine signs only the log its MENDARI_LOG_ORIGIN names (ADR-0039)."""
+    made = run(tmp_path).values
+    assert re.fullmatch(
+        r"log\.mendari\.stmarys\.example/mendari/log/[0-9a-f]{8}", made["MENDARI_LOG_ORIGIN"]
+    )
+    assert run(tmp_path).values["MENDARI_LOG_ORIGIN"] == made["MENDARI_LOG_ORIGIN"]
+
+
+def test_an_upgrade_adds_the_log_s_key_and_name_with_nothing_else_changed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mendari-site upgrade` runs `added` before the new version reads the settings or
+    migrates: an .env from 0.4.x (no log key, no log name) gains both, every other line as it
+    was, and the database the new version opens is the log of that name, signed with that key.
+    Run again, it adds nothing and leaves the file as it is."""
+    run(tmp_path)
+    path = tmp_path / install.SETTINGS
+    older = "".join(
+        line
+        for line in settings_file(tmp_path).splitlines(keepends=True)
+        if not line.startswith(("MENDARI_LOG_KEY=", "MENDARI_LOG_ORIGIN="))
+    )
+    path.write_text(older, encoding="utf-8")
+    assert install.main(["added", "--dir", str(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    now = install.parse(settings_file(tmp_path))
+    assert "added MENDARI_LOG_KEY (the key that signs the log over the audit trail): generated" in (
+        said
+    )
+    assert f"added MENDARI_LOG_ORIGIN (the log's name): {now['MENDARI_LOG_ORIGIN']}" in said
+    assert now["MENDARI_LOG_KEY"] not in said  # a secret is never printed
+    assert len(base64.b64decode(now["MENDARI_LOG_KEY"], validate=True)) == 32
+    before = install.parse(older)
+    assert {k: v for k, v in now.items() if k not in before} == {
+        "MENDARI_LOG_KEY": now["MENDARI_LOG_KEY"],
+        "MENDARI_LOG_ORIGIN": now["MENDARI_LOG_ORIGIN"],
+    }
+    assert {k: now[k] for k in before} == before
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # The new version, on these settings: the log it opens is the one .env names, and it signs.
+    for name in ("MENDARI_LOG_KEY", "MENDARI_LOG_ORIGIN", "MENDARI_PUBLIC_URL"):
+        monkeypatch.setenv(name, now[name])
+    from mendari.settings import log_settings
+
+    assert log_settings().origin == now["MENDARI_LOG_ORIGIN"]
+    target = str(tmp_path / "mendari.db")
+    AuditStore(target).close()
+    assert origin_of(target) == now["MENDARI_LOG_ORIGIN"]
+    # Again: nothing to add, nothing written.
+    written = path.read_bytes()
+    assert install.main(["added", "--dir", str(tmp_path)]) == 0
+    assert "nothing to add" in capsys.readouterr().out
+    assert path.read_bytes() == written
+
+
+def test_an_upgrade_whose_migration_opens_the_log_draws_its_name_anew(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A name .env holds may have named a log of this site before (an upgrade rolled back across
+    its migration by a restore): where the migration is about to open the log, `mendari-site
+    upgrade` runs `added --fresh-origin`, which draws a new name over it, nothing else changed,
+    so that no log is opened under a name a previous log of the site used."""
+    run(tmp_path)
+    before = install.parse(settings_file(tmp_path))
+    capsys.readouterr()
+    assert install.main(["added", "--dir", str(tmp_path), "--fresh-origin"]) == 0
+    said = capsys.readouterr().out
+    now = install.parse(settings_file(tmp_path))
+    assert now["MENDARI_LOG_ORIGIN"] != before["MENDARI_LOG_ORIGIN"]
+    assert re.fullmatch(
+        r"log\.mendari\.stmarys\.example/mendari/log/[0-9a-f]{8}", now["MENDARI_LOG_ORIGIN"]
+    )
+    assert now == {**before, "MENDARI_LOG_ORIGIN": now["MENDARI_LOG_ORIGIN"]}
+    assert f"MENDARI_LOG_ORIGIN (the log's name, drawn anew): {now['MENDARI_LOG_ORIGIN']}" in said
+    assert now["MENDARI_LOG_KEY"] not in said
+    assert stat.S_IMODE((tmp_path / install.SETTINGS).stat().st_mode) == 0o600
+
+
+def test_migrate_check_says_when_the_migration_opens_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the upgrade reads to know a log is about to be opened: a database without the
+    engine's store, or one before `mendari-engine/5`, is told so; one whose log is open is not."""
+    from tests.support.released import downgrade
+
+    target = tmp_path / "mendari.db"
+    monkeypatch.setenv("DATABASE_URL", str(target))
+    install.migrate(check=True)
+    assert install.LOG_OPENS in capsys.readouterr().out  # no database yet
+    AuditStore(str(target)).close()
+    install.migrate(check=True)
+    assert install.LOG_OPENS not in capsys.readouterr().out
+    downgrade(str(target), "engine", to=4)
+    install.migrate(check=True)
+    said = capsys.readouterr().out
+    assert "would be migrated to /5" in said and install.LOG_OPENS in said
+
+
+def test_a_restore_records_the_new_log_s_name_and_only_a_log_s_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mendari-site restore` records the name `mendari log reopen` printed, with nothing else
+    changed; a text that is no log's name is refused and nothing is written."""
+    run(tmp_path)
+    before = install.parse(settings_file(tmp_path))
+    assert install.main(["log-origin", "--dir", str(tmp_path), "--origin", "a.example/log/2"]) == 0
+    now = install.parse(settings_file(tmp_path))
+    assert now == {**before, "MENDARI_LOG_ORIGIN": "a.example/log/2"}
+    written = settings_file(tmp_path)
+    capsys.readouterr()
+    assert install.main(["log-origin", "--dir", str(tmp_path), "--origin", "no name"]) != 0
+    assert settings_file(tmp_path) == written
+
+
+@pytest.mark.parametrize("lost", sorted(set(install.GENERATED) - set(install.ADDED_LATER)))
 def test_a_secret_that_was_lost_is_never_made_again(tmp_path: Path, lost: str) -> None:
     """A new database password would not open the database, nor a new key what the old one
     sealed: a settings file that lost one of its secrets stops the install, as it is."""
@@ -847,7 +988,7 @@ def test_the_commands(
     again[again.index(str(answers))] = "-"
     assert install.main(again) == 0
     assert capsys.readouterr().out.strip() == (
-        "The settings are written: /opt/mendari/.env. No secret was generated: the 7 this "
+        "The settings are written: /opt/mendari/.env. No secret was generated: the 8 this "
         "deployment has are kept as they were."
     )
     assert settings_file(site) == written
@@ -925,3 +1066,29 @@ def test_an_error_that_is_not_mendaris_own_is_one_line_without_the_librarys_text
     monkeypatch.setattr(install, "migrate", interrupted)
     assert install.main(["migrate"]) == 130
     assert capsys.readouterr().err.strip() == "interrupted"
+
+
+def test_an_identity_provider_that_trickles_its_answer_is_not_reachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check that the identity provider answers reads its answer within its timeout (8 s)
+    in all, not each read: one that sends a byte a second is unreachable at the 9th of 20, on a
+    clock moved by hand."""
+    from mendari import retrying
+
+    now = [0.0]
+    sent: list[int] = []
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+
+    def trickle() -> Any:
+        for _ in range(20):
+            now[0] += 1.0
+            sent.append(1)
+            yield b" "
+
+    def slow(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", slow)
+    assert install.reachable("https://idp.example.org") is False
+    assert len(sent) == 9

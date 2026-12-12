@@ -283,3 +283,154 @@ def test_a_request_cut_while_its_thread_runs_ends_with_its_thread(
         release.set()
     assert (waiting, held_while, held_after) == (True, 1, 0)
     assert sent == []
+
+
+def test_a_body_trickled_past_its_bound_is_a_408_and_holds_no_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request's body arrives within its bound (`guard.body_within_s`: the decision deadline,
+    120 s by default, or the body limit at 256 KiB/s if that is longer), or is a `408`: a client
+    that sends a byte a little inside each read cannot hold the slot it took for work that calls
+    a model. On the engine's clock moved by hand, a byte every 30 s: once the 4th has come
+    (120 s), no further part is asked for, the decision is never made and the slot is given
+    back."""
+    from datetime import UTC, datetime
+
+    from mendari.core import clock
+
+    app = one_slot(tmp_path, monkeypatch)
+    body = json.dumps(message("a refill please")).encode()
+    now = [0.0]
+    received: list[int] = []
+    answered: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        now[0] += 30.0
+        received.append(1)
+        part = body[len(received) - 1 : len(received)]
+        return {"type": "http.request", "body": part, "more_body": len(received) < len(body)}
+
+    async def send(sent: dict[str, Any]) -> None:
+        answered.append(sent)
+
+    with clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0], process_wide=True):
+        run_async(app(get_scope(DECIDE, "POST", body), receive, send))
+    assert answered[0]["status"] == 408
+    assert len(received) == 4
+    assert app.state.model_work.held() == 0
+
+
+def test_a_body_that_stops_arriving_is_a_408_at_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client that sends part of a body, then nothing, is answered once the bound has passed
+    (here made 0.2 s), not waited for while it holds its slot."""
+    from mendari.server import app as app_module
+
+    monkeypatch.setattr(app_module, "body_within_s", lambda limit: 0.2)
+    app = one_slot(tmp_path, monkeypatch)
+    answered: list[dict[str, Any]] = []
+    first = [True]
+
+    async def receive() -> dict[str, Any]:
+        if first[0]:
+            first[0] = False
+            return {"type": "http.request", "body": b"{", "more_body": True}
+        await asyncio.Event().wait()  # never more
+        raise AssertionError
+
+    async def send(sent: dict[str, Any]) -> None:
+        answered.append(sent)
+
+    async def run() -> None:
+        await asyncio.wait_for(app(get_scope(DECIDE, "POST", b"{}"), receive, send), timeout=10)
+
+    run_async(run())
+    assert answered[0]["status"] == 408
+    assert (b"connection", b"close") in answered[0]["headers"]  # the body's rest is never read
+    assert app.state.model_work.held() == 0
+
+
+def capped_app(route: Any, methods: list[str]) -> Any:
+    """`route` served at `/route` behind `BodyCap` alone (64 bytes, within 1 s), its errors
+    answered as Starlette does (`ExceptionMiddleware`)."""
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.routing import Route
+
+    from mendari.server.guard import BodyCap
+
+    return Starlette(
+        routes=[Route("/route", route, methods=methods)],
+        middleware=[Middleware(BodyCap, limit=64, within_s=1.0)],
+    )
+
+
+def test_a_stream_begun_before_its_body_is_read_ends_as_the_client_gone_not_an_error() -> None:
+    """A route that streams its answer without reading its body meets the body's time in
+    Starlette's wait for the client's going (ASGI 2.3, as uvicorn reports it): past it, once
+    the answer has begun, the body is the client gone (`http.disconnect`), never a `408` raised
+    after the status was sent (a `RuntimeError`, "response already started"). On the engine's
+    clock moved by hand, a byte of the body every 0.1 s."""
+    from datetime import UTC, datetime
+
+    from starlette.requests import Request
+    from starlette.responses import StreamingResponse
+
+    from mendari.core import clock
+
+    now = [0.0]
+    answered: list[dict[str, Any]] = []
+
+    async def lines() -> Any:
+        for line in range(30):
+            yield f"{line}\n".encode()
+            await asyncio.sleep(0.01)
+
+    async def route(request: Request) -> StreamingResponse:
+        return StreamingResponse(lines())
+
+    async def receive() -> dict[str, Any]:
+        now[0] += 0.1
+        await asyncio.sleep(0)
+        return {"type": "http.request", "body": b"x", "more_body": True}
+
+    async def send(message: dict[str, Any]) -> None:
+        answered.append(message)
+
+    scope = {**get_scope("/route", "POST"), "asgi": {"version": "3.0", "spec_version": "2.3"}}
+    app = capped_app(route, ["POST"])
+    with clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0], process_wide=True):
+        run_async(asyncio.wait_for(app(scope, receive, send), timeout=10))
+    assert [m["status"] for m in answered if m["type"] == "http.response.start"] == [200]
+    assert now[0] < 2.0  # the client gone at the body's time (1 s), before its size (64 bytes)
+
+
+def test_each_part_of_a_body_is_waited_for_in_the_route_s_own_task() -> None:
+    """Each part of a body is waited for in the task that reads it (`asyncio.timeout`), not in
+    a task of its own for each part (`asyncio.wait_for` on Python 3.11: a task's cost a part,
+    and a part taken just as the request is cut could be lost)."""
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+
+    tasks: list[bool] = []
+    reading: list[asyncio.Task[Any] | None] = []
+
+    async def route(request: Request) -> JSONResponse:
+        reading.append(asyncio.current_task())
+        return JSONResponse({"size": len(await request.body())})
+
+    parts = [b"{", b"}"]
+
+    async def receive() -> dict[str, Any]:
+        tasks.append(asyncio.current_task() is reading[0])
+        return {"type": "http.request", "body": parts.pop(0), "more_body": bool(parts)}
+
+    answered: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        answered.append(message)
+
+    run_async(capped_app(route, ["POST"])(get_scope("/route", "POST", b"{}"), receive, send))
+    assert answered[0]["status"] == 200
+    assert tasks == [True, True]

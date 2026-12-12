@@ -32,8 +32,8 @@ crash pass whether or not the ten took the chain's lock (an exclusive session th
 show it as well (the server's word that the second waits for a row or a name, not the chain's
 lock).
 
-The side-by-side cases, 0.4.0 beside this tree's eight sites of batch 3b and 0.4.1 beside its
-two of batch 3c, on one Postgres database, are `tests/test_older_releases.py`'s (`-m older`)."""
+0.4.0 and 0.4.1 ran beside the releases that moved these sites out of the lock: since
+`mendari-engine/5` neither opens a database this tree does (`tests/test_older_releases.py`)."""
 
 from __future__ import annotations
 

@@ -31,6 +31,7 @@ from mendari import retrying
 from mendari.client import (
     OPERATIONS,
     Answer,
+    AnswerTooLarge,
     CallFailed,
     Client,
     ReleaseDowngraded,
@@ -752,10 +753,10 @@ def test_a_failed_call_is_an_error_naming_its_status_and_reason(
 # -- what the client stands on ---------------------------------------------------------------------
 
 
-def test_the_client_imports_only_the_retry_policy_and_the_release_format() -> None:
+def test_the_client_imports_only_the_retry_policy_and_the_release_and_log_formats() -> None:
     import sys
 
-    allowed = {"mendari.retrying", "mendari.release_format", "mendari.client"}
+    allowed = {"mendari.retrying", "mendari.release_format", "mendari.log_format", "mendari.client"}
     for path in sorted((ROOT / "src" / "mendari" / "client").glob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
@@ -772,3 +773,55 @@ def test_the_client_imports_only_the_retry_policy_and_the_release_format() -> No
                 else:
                     root = name.split(".")[0]
                     assert root in sys.stdlib_module_names | {"__future__", "httpx"}, name
+
+
+def test_an_answer_past_its_cap_is_refused_as_it_comes_never_held_whole() -> None:
+    """Whatever answers at the engine's address cannot fill the runner's memory within the
+    timeout: an answer is read as it comes and no further than `MAX_ANSWER_BYTES` (16 MiB, far
+    above any of the engine's), past it `AnswerTooLarge`. Of 64 parts of 1 MiB, the 17th is
+    the last taken."""
+    taken: list[int] = []
+
+    def endless() -> Iterator[bytes]:
+        for _ in range(64):
+            taken.append(1)
+            yield b" " * 2**20
+
+    def huge(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=endless())
+
+    with (
+        Client(URL, transport=httpx.MockTransport(huge)) as client,
+        pytest.raises(AnswerTooLarge, match="16777216 bytes at most"),
+    ):
+        client.lift("h-1")
+    assert len(taken) == 17
+    assert client_module.MAX_ANSWER_BYTES == 16 * 2**20
+
+
+def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpx's timeout bounds each read, never the whole answer: an engine (or what answers at
+    its address) that sends a byte a little inside it is cut off once the body has taken longer
+    than the client's timeout (60 s) in all. On the client's clock moved by hand, a byte every
+    5 s: the answer of 100 bytes would take 500 s; it ends at the 13th."""
+    now = [0.0]
+    sent: list[int] = []
+    monkeypatch.setattr(client_module, "_monotonic", lambda: now[0])
+
+    def trickle() -> Iterator[bytes]:
+        for byte in b"{}".ljust(100):
+            now[0] += 5.0
+            sent.append(1)
+            yield bytes([byte])
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    with (
+        Client(URL, transport=httpx.MockTransport(slow)) as client,
+        pytest.raises(httpx.ReadTimeout, match="took longer than 60 s"),
+    ):
+        client.lift("h-1")
+    assert len(sent) == 13

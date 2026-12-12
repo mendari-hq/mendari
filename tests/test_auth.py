@@ -52,6 +52,7 @@ from tests.conftest import (
     launched,
     message,
     run_async,
+    security_lines,
     signed_in,
     without_request_id,
 )
@@ -193,7 +194,15 @@ def test_signing_in_starts_a_session_with_the_mapped_role(app: TestClient, idp: 
         "kind": "user",
         "name": "Nurse Kim",
         "roles": ["reviewer"],
-        "permissions": ["decide", "discover", "outcome", "read", "read_input", "review"],
+        "permissions": [
+            "decide",
+            "discover",
+            "outcome",
+            "read",
+            "read_input",
+            "receipt",
+            "review",
+        ],
         "org": "default",
         "actor": f"{IDP}|u1",  # no verified email: the subject, qualified by its issuer
     }
@@ -482,8 +491,12 @@ PUBLIC = {
     ("GET", "/api/internal/retention"),
     ("GET", "/api/internal/monitor"),
     ("GET", "/api/internal/checkpoint"),
+    # The log's integration where no thread runs (ADR-0039): the same secret.
+    ("GET", "/api/internal/log"),
     # A backup reported by the schedule that made it: the same secret, checked there.
     ("POST", "/api/internal/backup"),
+    # The log's export to the one-machine install's backups (ADR-0039, point 6): the same.
+    ("POST", "/api/internal/log/export"),
     # The signed daily checkpoint (LP-21k): a hash and a day, published.
     ("GET", "/api/audit/checkpoint"),
 }
@@ -588,13 +601,15 @@ WRITTEN_GRADING = {
 
 # What each role may do (server/auth.py PERMISSIONS), written out as the oracle.
 ROLE_PERMISSIONS = {  # every role also lists the agents (`discover`, ADR-0004 as amended)
-    "viewer": {"read", "discover"},
-    "reviewer": {"read", "discover", "read_input", "decide", "review", "outcome"},
-    "service": {"read", "discover", "decide", "outcome"},
-    "governance": {"read", "discover", "approve", "promote"},
+    # Every role that reads fetches receipts (`receipt`, ADR-0039, point 5).
+    "viewer": {"read", "discover", "receipt"},
+    "reviewer": {"read", "discover", "read_input", "decide", "review", "outcome", "receipt"},
+    "service": {"read", "discover", "decide", "outcome", "receipt"},
+    "governance": {"read", "discover", "approve", "promote", "receipt"},
     "admin": {
         "read",
         "discover",
+        "receipt",
         "read_input",
         "decide",
         "review",
@@ -640,6 +655,8 @@ ROUTE_SCOPE = {
     # Deciding implies listing the agents to decide with (`discover`, ADR-0004 as amended).
     ("GET", "/api/agents"): DECIDE,
     ("GET", "/cds-services"): DECIDE,
+    # Deciding fetches its own decisions' receipts (`receipt`, ADR-0039, point 5).
+    ("GET", "/api/log/receipts/{decision_id}"): DECIDE,
 }
 SCOPED_KEYS = [
     ("viewer", "system/*.rs"),
@@ -791,9 +808,14 @@ def test_every_route_principal_role_and_scope_gets_what_it_should(
     assert set(ROUTE_SCOPE) <= set(routes)
     assert {r: needed(*r) for r in routes if needed(*r)} == ROUTE_SCOPE
     lists = {("GET", "/api/agents"), ("GET", "/cds-services")}
+    receipts = {("GET", "/api/log/receipts/{decision_id}")}
     for route, scope in ROUTE_SCOPE.items():  # a scope stands for the route's own permission
         implied = (
-            "discover" if route in lists else next(iter(parse(scope).permissions - {"discover"}))
+            "discover"
+            if route in lists
+            else "receipt"
+            if route in receipts
+            else next(iter(parse(scope).permissions - {"discover", "receipt"}))
         )
         assert permission_for(*route) == implied, route
     assert {role: set(p) for role, p in auth_module.PERMISSIONS.items()} == ROLE_PERMISSIONS
@@ -1399,6 +1421,38 @@ def test_an_empty_organization_is_never_one_to_act_for(
         assert store.query() == []  # nothing written into `default`
 
 
+@pytest.mark.parametrize(
+    "unfit",
+    ["\N{CJK UNIFIED IDEOGRAPH-75C5}" * 86, "clinic\x00a"],  # 258 bytes; 8 bytes holding U+0000
+    ids=["past 255 bytes", "U+0000"],
+)
+def test_an_organization_no_leaf_of_the_log_can_name_is_never_one_to_act_for(
+    idp: FakeIdp,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    unfit: str,
+) -> None:
+    """Past 255 bytes of UTF-8, or holding U+0000 (ADR-0039, point 1): one event of it could never
+    be a leaf, and no event after it. The claim refuses the sign-in, and no credential is minted
+    for one."""
+    monkeypatch.setenv("MENDARI_OIDC_ORG_CLAIM", "org")
+    client = signing_in_with(idp, tmp_path, monkeypatch)
+    long = "\N{CJK UNIFIED IDEOGRAPH-75C5}" * 86
+    capsys.readouterr()
+    refused = sign_in(client, idp, roles=["admin"], org=unfit)
+    assert refused.status_code == 403 and "or holds U+0000" in refused.text
+    lines = security_lines(capsys.readouterr().out)
+    said = [line["reason"] for line in lines if line["event"] == "auth.signin.refused"]
+    assert said == ["organization_unfit"]
+    assert sign_in(client, idp, roles=["admin"], org=long[:85]).status_code == 302  # 255 bytes
+    with AuditStore(tmp_path / "a.db") as store:
+        # Nor is a credential minted for one: its creation chains nothing a leaf cannot hold.
+        with pytest.raises(ValueError, match="255 bytes"):
+            store.create_api_key(name="k", role="service", org=unfit, created_by="ops")
+        assert all(row["org"] != unfit for row in store.query())
+
+
 def test_claims_mode_reads_its_own_organizations_credential_history(
     idp: FakeIdp, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1620,7 +1674,7 @@ def test_a_scoped_key_reaches_only_what_its_scopes_name(app: TestClient, idp: Fa
     me = app.get("/api/auth/me", headers=machine).json()["principal"]
     assert me["kind"] == "key" and me["roles"] == ["service"]
     assert me["scope"] == f"{DECIDE} system/Task.r"
-    assert me["permissions"] == ["decide", "discover", "read"]  # the role's, narrowed
+    assert me["permissions"] == ["decide", "discover", "read", "receipt"]  # the role's, narrowed
     assert me["expires_at"] == made.json()["expires_at"]
 
 
@@ -1644,7 +1698,13 @@ def test_an_unscoped_key_keeps_its_role(app: TestClient, idp: FakeIdp) -> None:
     machine = {"authorization": f"Bearer {key_for(app, idp)}"}
     assert app.get("/api/audit", headers=machine).status_code == 200
     me = app.get("/api/auth/me", headers=machine).json()["principal"]
-    assert me["scope"] is None and me["permissions"] == ["decide", "discover", "outcome", "read"]
+    assert me["scope"] is None and me["permissions"] == [
+        "decide",
+        "discover",
+        "outcome",
+        "read",
+        "receipt",
+    ]
 
 
 def test_keys_list_scope_expiry_and_who_revoked_them_never_the_key(

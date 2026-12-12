@@ -30,7 +30,16 @@ import futures`), are read from its imports (`_aliases`), never assumed: `t.slee
 `f.result(5)`) is a queue's, a thread's or a future's (a dict's `get` and a string's `join`
 take no constant of that kind);
 - `advisory lock`: a statement's text that takes a Postgres advisory lock and waits for it
-  (`pg_advisory_lock(`, `pg_advisory_xact_lock(`; a `pg_try_` one never waits).
+  (`pg_advisory_lock(`, `pg_advisory_xact_lock(`; a `pg_try_` one never waits);
+- `client`: an HTTP client the package builds (`httpx.Client(...)`, `httpx.AsyncClient(...)`,
+  by those names or one bound to them), and a call of httpx's module functions
+  (`httpx.get(...)`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request`, `stream`),
+  which read an answer whole on a client of their own: httpx's timeout bounds each read of it,
+  never the whole;
+- `stream`: an answer read as it comes (`iter_bytes()`, `iter_raw()`, `iter_text()`,
+  `iter_lines()` and their `aiter_` forms, httpx's): a client's timeout bounds each read, never
+  the whole, so a host that sends a byte a little inside it holds the reader for as long as it
+  likes.
 
 **What bounds one, structurally** (`bounded`):
 
@@ -53,6 +62,17 @@ take no constant of that kind);
   `child.wait()`);
 - a **wait after a kill**: the statement before the wait kills or terminates the object waited
   on (a killed process is reaped at once);
+- for `client`: an `httpx.Client` built as the first argument of a call of `read_within`
+  (`mendari/retrying.py`), which holds each try of its every request, from when it is sent to
+  the last byte of its answer, to its bound in all; an `httpx.AsyncClient` never is
+  (`read_within` holds a client that reads as it is called, and the package builds none that
+  waits on an event loop), nor a module function of httpx (it builds a client of its own:
+  `retrying`'s `get_within` and `post_within` are its bounded forms);
+- for `stream`: the read is the iterable of a `for` (or `async for`) loop whose body holds an
+  `if` that compares a monotonic clock's reading (a call of `monotonic`, `_monotonic` or
+  `perf_counter`, by any receiver: the engine's `clock.monotonic()`, a client's own) and
+  raises: the whole answer is held to a deadline, checked as each part arrives. A read that is
+  not a loop's (`b"".join(response.iter_bytes())`) is never bounded by its form;
 - for `advisory lock`: the function that builds the statement also builds the transaction's
   bounds (a call of `limits(...)` or `begin(...)`, `core/db.py`'s `Bounds`, whose
   `lock_timeout` the test checks is sent), so the lock is waited for the lock's bound at most;
@@ -81,6 +101,8 @@ KINDS = (
     "subprocess",
     "sleep",
     "advisory lock",
+    "stream",
+    "client",
 )
 # The one file a sleep may be in: the clock the simulator replaces.
 CLOCK = "core/clock.py"
@@ -91,12 +113,25 @@ _TIME_CALLS = frozenset({"min", "max", "float", "int", "abs", "round"})
 # what `core/db.py`'s `_connection_wait` gives for a bound of 0, the operator's off switch).
 _ENDLESS = frozenset({"inf", "infinity", "TIMEOUT_MAX", "maxsize"})
 # The modules whose calls wait, by the canonical name a module's imports resolve to.
-_WATCHED_MODULES = ("time", "subprocess", "concurrent", "asyncio")
+_WATCHED_MODULES = ("time", "subprocess", "concurrent", "asyncio", "httpx")
 _SLEEPS = frozenset({"time.sleep"})
 _SUBPROCESS = frozenset(
     f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output")
 )
 _FUTURES_WAITS = frozenset({"concurrent.futures.wait", "asyncio.wait"})
+# HTTP clients, and httpx's functions that read an answer whole on a client of their own.
+_HTTP_CLIENTS = frozenset({"httpx.Client", "httpx.AsyncClient"})
+_HTTP_CALLS = frozenset(
+    f"httpx.{name}"
+    for name in ("get", "post", "put", "patch", "delete", "head", "options", "request", "stream")
+)
+# An answer read as it comes (httpx's), and the calls that read a monotonic clock.
+_STREAM_READS = frozenset(
+    prefix + name
+    for prefix in ("", "a")
+    for name in ("iter_bytes", "iter_raw", "iter_text", "iter_lines")
+)
+_MONOTONIC_READS = frozenset({"monotonic", "_monotonic", "perf_counter"})
 
 
 @dataclass(frozen=True, order=True)
@@ -142,6 +177,8 @@ class _Module:
     contextvars: frozenset[str]
     nones: frozenset[str]
     endless: frozenset[str]
+    # The calls that are the first argument of a call of `read_within` (`id`s of their nodes).
+    held: frozenset[int] = frozenset()
 
 
 def read_source(source: str, path: str, contextvars: frozenset[str] = frozenset()) -> list[Site]:
@@ -153,6 +190,7 @@ def read_source(source: str, path: str, contextvars: frozenset[str] = frozenset(
         contextvars=contextvars | _bound_to_contextvar(tree),
         nones=_set_to_none(tree),
         endless=_endless_functions(tree),
+        held=_held_within(tree),
     )
     sites: list[Site] = []
     for function, node, scope in _calls_and_strings(tree):
@@ -198,7 +236,7 @@ def _aliases(tree: ast.Module) -> dict[str, str]:
         ):
             for alias in node.names:
                 found[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-    watched = _SLEEPS | _SUBPROCESS | _FUTURES_WAITS
+    watched = _SLEEPS | _SUBPROCESS | _FUTURES_WAITS | _HTTP_CLIENTS | _HTTP_CALLS
     for node in ast.walk(tree):
         value, targets = _assigned(node)
         if value is not None and _canonical(_dotted(value), found) in watched:
@@ -423,6 +461,12 @@ def _judge(
     if canonical in _SUBPROCESS:
         yield "subprocess", text, timed(keywords.get("timeout"))
         return
+    if canonical in _HTTP_CLIENTS:
+        yield "client", text, canonical == "httpx.Client" and id(node) in module.held
+        return
+    if canonical in _HTTP_CALLS:
+        yield "client", text, False
+        return
     if canonical in _FUTURES_WAITS:  # (fs, timeout=None, ...): before any object's `wait`
         given = keywords.get("timeout") or (node.args[1] if len(node.args) > 1 else None)
         yield "futures", text, timed(given)
@@ -460,6 +504,8 @@ def _judge(
         yield name, text, timed(given)
     elif name == "communicate":
         yield "subprocess", text, timed(keywords.get("timeout"))
+    elif name in _STREAM_READS:
+        yield "stream", text, _read_to_a_deadline(scope, node)
 
 
 def _a_context_variable(receiver: str, contextvars: frozenset[str]) -> bool:
@@ -656,6 +702,49 @@ def _after_a_kill(scope: _Scope, receiver: str) -> bool:
         and isinstance(before.value.func, ast.Attribute)
         and before.value.func.attr in _KILLS
         and ast.unparse(before.value.func.value) == receiver
+    )
+
+
+def _held_within(tree: ast.Module) -> frozenset[int]:
+    """The calls each the first argument of a call of `read_within` (their nodes' `id`s)."""
+    return frozenset(
+        id(call.args[0])
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and _name_of(call.func) == "read_within" and call.args
+    )
+
+
+def _read_to_a_deadline(scope: _Scope, read: ast.Call) -> bool:
+    """Whether a stream's read is the iterable of a loop whose body holds an `if` that compares
+    a monotonic clock's reading and raises."""
+    if scope.function is None:
+        return False
+    loops = [
+        inner
+        for inner in ast.walk(scope.function)
+        if isinstance(inner, ast.For | ast.AsyncFor) and inner.iter is read
+    ]
+    return any(
+        isinstance(inner, ast.If)
+        and _compares_a_clock(inner.test)
+        and any(
+            isinstance(statement, ast.Raise) for body in inner.body for statement in ast.walk(body)
+        )
+        for loop in loops
+        for statement in loop.body
+        for inner in ast.walk(statement)
+    )
+
+
+def _compares_a_clock(test: ast.expr) -> bool:
+    """Whether a test holds a comparison one of whose sides calls a monotonic clock."""
+    return any(
+        isinstance(compare, ast.Compare)
+        and any(
+            isinstance(call, ast.Call) and _name_of(call.func) in _MONOTONIC_READS
+            for call in ast.walk(compare)
+        )
+        for compare in ast.walk(test)
     )
 
 

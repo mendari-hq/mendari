@@ -78,9 +78,14 @@ from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
 from mendari.core.spec import is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import archive
-from mendari.retrying import Retrying
+from mendari.retrying import READ_WITHIN, Retrying, read_within
 
 TIMEOUT = 60.0
+# httpx's timeout bounds each read of an answer, never the whole: an archive's read is held to
+# the client's timeout and the time the largest archive (`archive.MAX_ARCHIVE_BYTES`) takes at
+# this rate (256 KiB/s, 2 Mbit/s: a slow link, not a working registry's), 460 s at the defaults,
+# so a registry that sends a byte a little inside each read's timeout cannot hold a pull for hours.
+ARCHIVE_FLOOR_BYTES_PER_S = 256 * 1024
 # What a pull asks of the registry's counter-signature (LP-19i): `optional` (unless set) pulls
 # from a registry that has never shown this machine a key; `required` refuses one, so every
 # pull is counter-signed by a shipped or pinned key; `shipped` also refuses a key that is not
@@ -309,6 +314,7 @@ class RegistryClient:
         timeout: float = TIMEOUT,
     ):
         self.url = url.rstrip("/")
+        self._timeout = timeout
         if not is_https_or_local(self.url):
             # Before any request: a token is never sent in clear, nor to an address that
             # carries credentials of its own.
@@ -324,12 +330,18 @@ class RegistryClient:
         # (a signed record's nonce, an archive's digest), and does not replay a resend yet: it
         # refuses it, never doing it twice. A refusal after a lost answer therefore says the
         # write may already be done (`_json`).
-        self._http = httpx.Client(
-            base_url=self.url,
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-            transport=Retrying(_Watched(transport), keys=_registry_write),
+        # Every answer read within the timeout in all, not each read (an archive within its own
+        # bound, `archive`).
+        self._http = read_within(
+            httpx.Client(
+                base_url=self.url,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=False,
+                transport=Retrying(_Watched(transport), keys=_registry_write),
+            ),
+            timeout,
+            clock.monotonic,
         )
 
     def __enter__(self) -> RegistryClient:
@@ -438,19 +450,25 @@ class RegistryClient:
 
     def archive(self, namespace: str, name: str, version: str) -> bytes:
         """The archive's bytes, read as they come and refused past `archive.MAX_ARCHIVE_BYTES`
-        (what `archive.verify` takes): a registry cannot make a pull hold more in memory."""
+        (what `archive.verify` takes) or once the whole read has taken longer than the client's
+        timeout and that size at `ARCHIVE_FLOOR_BYTES_PER_S`: a registry cannot make a pull hold
+        more in memory, nor hold it for longer by sending a byte at a time."""
         path = f"/v1/agents/{namespace}/{name}/{version}/archive"
-        with self._http.stream("GET", path) as response:
-            if response.status_code >= 400:
-                response.read()
-                self._json(response)
-            data = bytearray()
+        bound_s = self._timeout + archive.MAX_ARCHIVE_BYTES / ARCHIVE_FLOOR_BYTES_PER_S
+        deadline = clock.monotonic() + bound_s
+        with self._http.stream("GET", path, extensions={READ_WITHIN: bound_s}) as response:
+            data = bytearray()  # a refusal's body too, within the same cap and time
             for chunk in response.iter_bytes():
                 data += chunk
                 if len(data) > archive.MAX_ARCHIVE_BYTES:
                     raise HubError(
                         f"the registry's archive is larger than {archive.MAX_ARCHIVE_BYTES} bytes"
                     )
+                if clock.monotonic() > deadline:
+                    raise HubError(f"the registry's archive took longer than {bound_s:g} s")
+            if response.status_code >= 400:
+                status, request = response.status_code, response.request
+                self._json(httpx.Response(status, content=bytes(data), request=request))
         return bytes(data)
 
     def search(self, **filters: Any) -> list[dict[str, Any]]:
@@ -536,10 +554,14 @@ class RegistryClient:
     def push(self, agent: Agent, key: Ed25519PrivateKey) -> dict[str, Any]:
         namespace, name = agent.id.split("/")
         data = archive.build(agent, key)
+        # Sent and answered within the client's timeout and the archive at the slow link's rate:
+        # each try is held to its bound in all, its upload included (`read_within`).
+        bound_s = self._timeout + len(data) / ARCHIVE_FLOOR_BYTES_PER_S
         response = self._http.put(
             f"/v1/agents/{namespace}/{name}/{agent.version}",
             content=data,
             headers={"content-type": "application/octet-stream"},
+            extensions={READ_WITHIN: bound_s},
         )
         return dict(self._json(response))
 

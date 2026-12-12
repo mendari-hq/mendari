@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.4.2"
+version = "0.5.0"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -124,7 +124,7 @@ markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about half a minute: manifest loading, decisions, policy (uv run pytest -m core -n 2; the list is CORE in tests/conftest.py)",
-    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0 and 0.4.1, from PyPI, against this tree (uv run pytest -m older)",
+    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",
@@ -245,7 +245,7 @@ layers = [
     "_health",
     """_review | _feedback | _reports | _retention | _rotation | _verify | _sessions | \
     _governance | _operations | _machines | _accounts | _administrative_events | _statistics | \
-    _workflow_runs""",
+    _workflow_runs | _log""",
     "_decisions",
     "_replay",
     "_write",
@@ -311,11 +311,11 @@ forbidden_modules = [
     "mendari.standards",
 ]
 
-# A runner's client (ADR-0037, section 7) stands on the retry policy and the release format
-# alone, which import nothing of Mendari themselves: a runner installs Mendari for it and reaches
-# no store, server or setting through it.
+# A runner's client (ADR-0037, section 7) stands on the retry policy, the release format and the
+# log's format (ADR-0039) alone, which import nothing of Mendari themselves: a runner installs
+# Mendari for it and reaches no store, server or setting through it.
 [[tool.importlinter.contracts]]
-name = "The client imports only the retry policy and the release format"
+name = "The client imports only the retry policy, the release format and the log's format"
 type = "forbidden"
 source_modules = ["mendari.client"]
 forbidden_modules = [

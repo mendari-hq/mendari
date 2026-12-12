@@ -30,7 +30,7 @@ with real patient data until its external security review is done.
 | `mendari-site` | The one command: `install`, `status`, `start`, `stop`, `upgrade`, `rollback`, `backup`, `restore`, `verify`, `hold`, `holds`, `lift`, `logs`, `forget`. `./mendari-site help` lists them. |
 | `docker-compose.yml` | The five services: `postgres`, `migrate` (runs once at each start: the one step that migrates the database), `engine`, `proxy` and `jobs`. Use `mendari-site`, not this file by hand. |
 | `proxy.conf` | The front: TLS with the certificate in `tls/`, http redirected to https, a limit per address on sign-in, and a log that never holds a query string. |
-| `jobs.sh` | The daily jobs, in order: retention, the audit trail's checkpoint, the drift check (called until every organization is checked: six calls that start organizations at most, and a minute between calls while another run holds the rest, five minutes in all at most), a backup. A job that fails is said, never passed over. |
+| `jobs.sh` | Every minute, the signed log's export to `backups/log/` (below). Once a day, in order: retention, the audit trail's checkpoint, the drift check (called until every organization is checked: six calls that start organizations at most, and a minute between calls while another run holds the rest, five minutes in all at most), the log's export, a backup. A job that fails is said, never passed over. |
 
 ## What an install adds
 
@@ -38,9 +38,28 @@ with real patient data until its external security review is done.
 |---|---|
 | `.env` | Every setting and every generated secret, readable by its owner only. Keep a copy where your organization keeps its secrets. |
 | `tls/` | `fullchain.pem` and `privkey.pem`: your certificate and its key, which you put there. With `--self-signed`, a trial certificate and a note that says so. |
-| `backups/` | A backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade: going back across that migration is its restore. Copy them off this machine. |
+| `backups/` | A backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade: going back across that migration is its restore. And `backups/log/`, the signed log's export, which only grows. Copy them off this machine. |
 
 Git ignores all three.
+
+## The signed log's export
+
+Every minute the jobs write the engine's newest signed head, the tiles and entries behind it and
+the log's keys to `backups/log/`, once the engine has checked that the head extends the last one
+written there ([ADR-0039](../../docs/decisions/ADR-0039-the-log.md), point 6). `heads.jsonl` is
+only appended to, and a file written never changes, so whoever can write only the database
+cannot rewrite what the folder holds. Each head appended is a line of the jobs' output
+(`./mendari-site logs jobs`). Anyone given the folder and the log's trust entry
+(`mendari log head --entry`) checks it on another machine, with no database:
+
+```bash
+mendari log verify --dir backups/log --entry entry.json
+```
+
+A refused export writes nothing, is alerted, and turns the jobs container unhealthy until one
+passes: follow the incident runbook. The folder grows by about 2.6 GB per ten million events;
+copy it off the machine with the backups. [The log's export](../../docs/operations/log-export.md)
+says what it holds, how it grows, and how to send its head lines to the host's system log.
 
 ## The other ways to run
 

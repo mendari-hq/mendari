@@ -6,7 +6,7 @@ chain, the stops' order with it, and says what it found (`server/scheduled_route
 A finding on an event written before `mendari-engine/4` is `legacy`, a race a chain written
 before this wave can hold: one security log line (`audit.order`, outcome `ok`, reason
 `legacy`, the decisions' ids and a count), and no alert. A finding since (planted here by
-moving where `legacy` ends, `_order.ORDERED_FROM`, as a legacy one is: this engine writes at
+moving where `legacy` ends, `_order.ORDERED_FROM`, as a legacy one is: this engine writes past
 `/4`) is an error: the same line with outcome
 `error`, and one critical `audit_order` alert to MENDARI_ALERT_WEBHOOK. A webhook that is not
 usable posts nothing and says so. Either way the checkpoint is recorded: an order finding never
@@ -24,7 +24,7 @@ import pytest
 
 from mendari import Decision
 from mendari import alerts as alerts_module
-from mendari.core.audit import _order
+from mendari.core.audit import ENGINE_SCHEMA, _order
 from mendari.errors import MendariError
 from mendari.server import scheduled_routes
 from tests.conftest import encrypted_store, message, security_lines
@@ -43,7 +43,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         posted.append(json.loads(kwargs["content"]))
         return httpx.Response(204, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     return posted
 
 
@@ -72,9 +72,9 @@ def test_a_legacy_finding_is_logged_once_and_alerts_nobody(
     capsys: pytest.CaptureFixture[str],
     sent: list[dict[str, Any]],
 ) -> None:
-    # This engine writes at the mark the order is held from (ADR-0037): legacy is planted by
+    # This engine writes past the mark the order is held from (ADR-0037): legacy is planted by
     # moving where it ends past this engine's writes.
-    monkeypatch.setattr(_order, "ORDERED_FROM", _order.ORDERED_FROM + 1)
+    monkeypatch.setattr(_order, "ORDERED_FROM", ENGINE_SCHEMA.version + 1)
     client = serving(tmp_path, monkeypatch)
     decided = past_a_hold(tmp_path)
     answer, (line,) = checkpoint(client, capsys)

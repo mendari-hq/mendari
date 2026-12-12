@@ -35,6 +35,7 @@ action is the runner's effect, and Mendari records what it is told of it:
 
 | Module | Why it is not one of Mendari's effects |
 |---|---|
+| `retrying.py` | `get_within` and `post_within`, which make the call of the module that calls them (each in its own row): the client they build is that call's |
 | `install.py` | The one-machine installer's check that the address it was given answers, once, on the operator's machine, before anything is deployed |
 | `client/_client.py` | The runner's client (`mendari.client`, ADR-0037, section 7): it calls this engine on a runner's behalf, in the runner's process, and runs no effect of its own; the effect is the runner's callable, which the action's start and receipt record |
 | `sandbox/cds_client.py` | A synthetic CDS client, a test harness that calls this engine, never a patient's system |

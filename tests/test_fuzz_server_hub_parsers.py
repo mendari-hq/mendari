@@ -26,6 +26,7 @@ from starlette.datastructures import Headers
 
 from mendari import AuditStore, agent_kit, mcp
 from mendari.core import agent as agents
+from mendari.core.log import receipts as log_receipts
 from mendari.errors import (
     AgentValidationError,
     ClientError,
@@ -47,6 +48,7 @@ from mendari.server import (
     cds_clients,
     cors,
     limits,
+    log_routes,
     recalls,
     scopes,
     security_log,
@@ -98,6 +100,30 @@ def test_shadow_and_links(case: tuple[bytes, bytes]) -> None:
     request = request_with([(b"x-mendari-shadow", case[0]), (b"x-mendari-after", case[0])], case[1])
     assert isinstance(shared.links(request), list)
     assert shared.shadow_mode(request) in (True, False)
+
+
+@fuzz(
+    header_bytes,
+    HTTPException,
+    examples=(b"wait=5", b"respond-async, wait=2;x=1", b"wait=0x1", b"wait=" + b"9" * 400, b"\xff"),
+)
+def test_log_headers(value: bytes) -> None:
+    """`Prefer: wait` and `Mendari-Answer-Salt` as a caller sends them (ADR-0039): a wait of 1
+    to 5 seconds or none, and a salt of 32 bytes or `400`."""
+    request = request_with([(b"prefer", value), (b"mendari-answer-salt", value)])
+    assert log_routes.preferred_wait(request) in (None, 1, 2, 3, 4, 5)
+    assert len(log_routes.answering_of(request, outputs=False).salt) == 32
+
+
+@fuzz(
+    wild_text,
+    examples=("000.p/5", "x001/x234/067", "x000/005", "005.p/256", "000.p/0", "1", "x1/005"),
+)
+def test_tile_named(path: str) -> None:
+    """A tile's `<N>[.p/<W>]` in a log route's path: its number and a width of 1 to 256, or none."""
+    named = log_receipts.tile_named(path)
+    assert named is None or (named[0] >= 0 and 1 <= named[1] <= 256)
+    assert log_receipts.checked_hash(path) in (True, False)
 
 
 @fuzz(url_like, examples=URL_FORMS)

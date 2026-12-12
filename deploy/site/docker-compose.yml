@@ -175,10 +175,11 @@ services:
     logging: *logging
 
   jobs:
-    # Once a day: delete kept inputs past their retention, verify the audit trail and record
-    # its checkpoint, check every agent for drift, then back the database up (jobs.sh). In the
-    # database's own image, for a pg_dump of its version. A run that fails marks this container
-    # unhealthy until one passes.
+    # Every minute: the signed log's export to ./backups/log (ADR-0039). Once a day: delete kept
+    # inputs past their retention, verify the audit trail and record its checkpoint, check every
+    # agent for drift, export the log, then back the database up (jobs.sh). In the database's
+    # own image, for a pg_dump of its version. A run or an export that fails marks this
+    # container unhealthy until one passes.
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     # The backups belong to whoever installed: they are in ./backups, to be copied off the machine.
     user: "${SITE_UID:-0}:${SITE_GID:-0}"
@@ -200,7 +201,7 @@ services:
       engine:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "[ \"$$(cat /backups/.jobs-status 2>/dev/null)\" != failed ]"]
+      test: ["CMD-SHELL", "[ \"$$(cat /backups/.jobs-status 2>/dev/null)\" != failed ] && [ \"$$(cat /backups/.log-status 2>/dev/null)\" != failed ]"]
       interval: 60s
       timeout: 5s
       retries: 1

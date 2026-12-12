@@ -28,6 +28,15 @@ is tried once), so that what it used is written in a session of its own
 holds every one of its calls, priced. The refused record itself sends nothing in that scenario:
 its figures are the decision's other sessions and the usage's.
 
+`log.integrate` is no request: one turn of the log's integrator (ADR-0039) over a decision's
+events, as every turn with something to do is.
+`log.receipt` is a reader's request for a decision's full receipt, once a turn signed a head
+over it. `decide.prefer_wait` is a decision asked with `Prefer: wait=5` where this process signs:
+the decision's round trips and its wait's reads of the receipt, one before the head and one after.
+The head is signed by a turn the test steps while the request waits (the runner's thread is held
+idle, so no batch races the count), and that turn's sessions are counted apart: they are
+`log.integrate`'s.
+
 A figure that rose fails with its name: a round trip was added. A figure that fell fails too,
 and says what to write in the baseline, so that a gain is kept. A later change that means to
 lower a figure edits the baseline and nothing here. The counts are a warm server's: the least
@@ -52,10 +61,12 @@ write the baseline from a run, in one process (with the database's URL set as we
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -71,6 +82,8 @@ from fastapi.testclient import TestClient
 from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.core.db import Insert
+from mendari.core.log.integrator import Integrator, Turn
+from mendari.core.log.runner import LogRunner
 from mendari.errors import StoreBusy
 from mendari.providers.agent import AgentProvider
 from mendari.server.app import create_app
@@ -411,6 +424,11 @@ SCENARIOS = [
     Scenario("health", sign_in=True, phi="encrypt"),
 ]
 
+INTEGRATE = "log.integrate"
+LOG_RECEIPT = "log.receipt"
+PREFER_WAIT = "decide.prefer_wait"
+NAMES = [*(scenario.name for scenario in SCENARIOS), INTEGRATE, LOG_RECEIPT, PREFER_WAIT]
+
 # Linked decisions compared with the unlinked decision of the same shape (ADR-0030).
 COMPARED = {
     "decide-after/open/off/AUTO": "decide/open/off/AUTO",
@@ -716,8 +734,7 @@ def baseline() -> dict[str, Any]:
 
 def write_baseline(held: dict[str, Any]) -> None:
     """The file as it is kept: a scenario a line, in the order they run here."""
-    order = [scenario.name for scenario in SCENARIOS]
-    names = sorted(held["scenarios"], key=lambda name: order.index(name) if name in order else -1)
+    names = sorted(held["scenarios"], key=lambda name: NAMES.index(name) if name in NAMES else -1)
     lines = [f"    {json.dumps(name)}: {json.dumps(held['scenarios'][name])}" for name in names]
     head = {key: value for key, value in held.items() if key != "scenarios"}
     text = (
@@ -769,6 +786,125 @@ def test_a_request_costs_what_the_baseline_says(
         if scenario.outcome in PAID:  # every call the stub answered is in the ledger, priced
             with encrypted_store(target) as store:
                 assert ledger_counts(store.usage_ledger()) == (len(calls), len(calls))
+    hold_to_the_baseline(scenario.name, taken, request)
+
+
+def test_a_turn_of_the_integrator_costs_what_the_baseline_says(
+    target: str,
+    trips: RoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Three round trips: the pool's check of its connection, the opening with everything the turn
+    reads (the streams' last leaves are in the integrator's memory, walked once from leaf 0), and
+    the write with its `COMMIT`. A turn after one with nothing to do is one read, on a reader."""
+    taken = []
+    with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
+        integrator = Integrator(store, bytes(range(32)))
+        for n in range(WARM + TAKEN):
+            server.decide(example(ROUTINE))
+            with trips.measure() as measured:
+                said = integrator.turn()
+            assert said.signed and said.leaves
+            if n >= WARM:
+                taken.append(measured)
+        with trips.measure() as idle:
+            assert integrator.turn() == Turn()
+    assert idle.round_trips <= min(measured.round_trips for measured in taken)
+    hold_to_the_baseline(INTEGRATE, taken, request)
+
+
+def test_a_readers_receipt_costs_what_the_baseline_says(
+    target: str,
+    trips: RoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A decision's full receipt as a reader fetches it (`GET /api/log/receipts/{decision_id}`,
+    ADR-0039): one read session: the decision's event with its leaf, the
+    newest head and the tiles on the proof's way; nothing under the chain's lock."""
+    taken = []
+    with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
+        decided = [server.decide(example(ROUTINE))["id"] for _ in range(WARM + TAKEN)]
+        integrator = Integrator(store, bytes(range(32)))
+        while integrator.turn().more:
+            pass
+        for n, decision_id in enumerate(decided):
+            with trips.measure() as measured:
+                answer = server.client.get(f"/api/log/receipts/{decision_id}")
+            assert answer.status_code == 200 and "status" not in answer.json(), answer.text
+            if n >= WARM:
+                taken.append(measured)
+    hold_to_the_baseline(LOG_RECEIPT, taken, request)
+
+
+LOG_KEY = bytes(range(32))
+LOG_ORIGIN = "round-trips.example.org/mendari/log"
+
+
+def held_idle(runner: Any) -> None:
+    """The runner's thread, running and signing nothing: it waits for its stop (`LogRunner`)."""
+    runner._ended.wait()
+    runner._over = True
+    runner._signal.wake()
+
+
+def apart(measured: Measured, prefix: str) -> Measured:
+    """What was measured, less the sessions whose site starts with `prefix`."""
+    kept = [session for session in measured.sessions if not session.site.startswith(prefix)]
+    dropped = sum(s.round_trips for s in measured.sessions if s.site.startswith(prefix))
+    return Measured(
+        sessions=kept,
+        round_trips=measured.round_trips - dropped,
+        outside=measured.outside,
+        connections=measured.connections,
+    )
+
+
+def test_a_decision_that_waits_for_its_receipt_costs_what_the_baseline_says(
+    target: str,
+    trips: RoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """The decision's own round trips, as `decide/open/off/AUTO`'s, and its wait's two reads of the
+    receipt in one session each: pending before the head, full after it. Nothing more under the
+    chain's lock: the wait is after the record, its slot given back."""
+    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(LOG_KEY).decode())
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", LOG_ORIGIN)
+    monkeypatch.setattr(LogRunner, "_run", held_idle)
+    taken = []
+    with served(target, monkeypatch, SCENARIOS[0]) as server, AuditStore(target) as store:
+        app: Any = server.client.app
+        signal, integrator = app.state.log_signal, Integrator(store, LOG_KEY)
+        assert app.state.log_runner.running
+        for n in range(WARM + TAKEN):
+            answered: list[Any] = []
+
+            def ask(answered: list[Any] = answered) -> None:
+                waits = {"prefer": "wait=5"}
+                answered.append(server.client.post(DECIDE, json=example(ROUTINE), headers=waits))
+
+            with trips.measure() as measured:
+                asking = threading.Thread(target=ask)
+                asking.start()
+                ends = time.monotonic() + 60
+                while not signal._waiting and asking.is_alive() and time.monotonic() < ends:
+                    time.sleep(0.005)  # until the request's first read found it pending
+                assert integrator.turn().signed
+                signal.notify()
+                asking.join(30)
+            (answer,) = answered
+            assert answer.status_code == 200, answer.text
+            receipt = answer.json()["receipt"]
+            assert "status" not in receipt and receipt["answer"]["salt"], receipt
+            if n >= WARM:
+                taken.append(apart(measured, "mendari.core.log.integrator:"))
+    hold_to_the_baseline(PREFER_WAIT, taken, request)
+
+
+def hold_to_the_baseline(name: str, taken: list[Measured], request: pytest.FixtureRequest) -> None:
+    """The least of what was measured is what the baseline says, or is written to it (`UPDATE`)."""
     warm = min(taken, key=lambda measured: measured.round_trips)
     assert warm.outside == 0, "a round trip outside any session of the backend"
     now = figures(warm)
@@ -776,10 +912,10 @@ def test_a_request_costs_what_the_baseline_says(
         assert not os.environ.get("PYTEST_XDIST_WORKER"), "write the baseline with -n0"
         if "direct" in request.node.callspec.id:
             held = baseline()
-            held["scenarios"][scenario.name] = now
+            held["scenarios"][name] = now
             write_baseline(held)
         return
-    said = moved(scenario.name, baseline()["scenarios"].get(scenario.name), now)
+    said = moved(name, baseline()["scenarios"].get(name), now)
     sessions = "\n".join(f"    {line}" for line in warm.lines())
     each = [measured.round_trips for measured in taken]
     assert not said, "\n".join(
@@ -789,7 +925,7 @@ def test_a_request_costs_what_the_baseline_says(
 
 def test_the_baseline_names_the_scenarios_run_here_and_no_other() -> None:
     held = baseline()["scenarios"]
-    assert sorted(held) == sorted(scenario.name for scenario in SCENARIOS)
+    assert sorted(held) == sorted(NAMES)
     for name, kept in held.items():
         assert sorted(kept) == sorted(FIGURES), name
         assert all(type(value) is int and value >= 0 for value in kept.values()), name

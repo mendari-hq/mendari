@@ -5,6 +5,7 @@ chain ids and `settings` rows the store writes, and its limits."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Sequence
 from typing import Literal
@@ -14,6 +15,9 @@ from mendari.core.db import Session as _Session
 from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
 from mendari.core.spec import Outcome
+from mendari.errors import MendariError
+from mendari.log_format import MAX_TEXT_BYTES, leaf_text
+from mendari.settings import log_origin
 
 Rating = Literal["up", "down"]
 
@@ -80,12 +84,21 @@ FIRST_ADMIN_BY = "first-administrator setting"
 # `detail` is a fixed code, never a message or a count of anyone's data; a run that left part of
 # its work (`partial`, the monitor's: ADR-0028) says how much of the deployment's own work is
 # left (`left:<n>`, organizations not monitored yet).
-RUN_JOBS = ("retention", "checkpoint", "monitor", "backup", "audit.verify", "ehr.check")
+RUN_JOBS = ("retention", "checkpoint", "monitor", "backup", "audit.verify", "ehr.check", "log")
 RUN_OUTCOMES = ("ok", "partial", "failed")
 # The scheduled monitor's day (`monitor_days`, ADR-0028): how many days it keeps, and the
 # `settings` row (+ the day) that says the organizations a day left were reported, once.
 MONITOR_KEPT_DAYS = 7
 MONITOR_REPORTED = "monitor_reported:"
+# The log (ADR-0039, `core/log/`): its origin, fixed when it is opened, and the verifier key it was
+# first signed with, written with its first head; and when an engine's integrator last ran
+# (`log.alive`, once a minute), which `mendari log reopen` refuses beside.
+LOG_ORIGIN = "log.origin"
+# The engine's mark whose migration opens the log (ADR-0039, point 12): a store made, or brought
+# from before it, opens its log under `settings.log_origin`'s name (`_first_rows`).
+LOG_OPENED_AT = 5
+LOG_ROOT = "log.root"
+LOG_ALIVE = "log.alive"
 # What a CDS Hooks card's feedback chains (LP-23f, `record_card_feedback`).
 CARD_FEEDBACK = "card.feedback"
 # Each kind of event by what it is about. On a decision: the kinds the FHIR export reads
@@ -246,6 +259,7 @@ DEPLOYMENT_KINDS = frozenset(
     {
         "deployment.recorded",
         "input_hash.epoch",
+        "log.reopened",
         "phi.rotated",
         "retention.purged",
         "sessions.ended",
@@ -253,7 +267,7 @@ DEPLOYMENT_KINDS = frozenset(
     }
 )
 
-# The engine's schema at its mark, `mendari-engine/4` (`core/db.py`): the first release's, the
+# The engine's schema at its mark, `mendari-engine/5` (`core/db.py`): the first release's, the
 # baseline, with its migrations (`_migrate`). Refused at open when made by a pre-release
 # Mendari. One chain runs through `audit_events` (`_append_many` reads its head over every
 # row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
@@ -784,6 +798,36 @@ CREATE INDEX IF NOT EXISTS written_assignments_user
     ON written_assignments (user_id, org, created_at);
 CREATE INDEX IF NOT EXISTS written_assignments_round
     ON written_assignments (round_id, item_id);
+CREATE TABLE IF NOT EXISTS log_leaves (
+    leaf          BIGINT PRIMARY KEY,
+    seq           BIGINT UNIQUE,
+    org           TEXT,
+    org_prev      BIGINT,
+    org_n         BIGINT,
+    nonce         {blob},
+    introduction  TEXT
+);
+CREATE INDEX IF NOT EXISTS log_leaves_org ON log_leaves (org, leaf);
+CREATE INDEX IF NOT EXISTS log_leaves_org_n ON log_leaves (org, org_n);
+CREATE TABLE IF NOT EXISTS log_tiles (
+    level   INTEGER NOT NULL,
+    idx     BIGINT NOT NULL,
+    width   INTEGER NOT NULL,
+    hashes  {blob} NOT NULL,
+    PRIMARY KEY (level, idx)
+);
+CREATE TABLE IF NOT EXISTS log_heads (
+    size  BIGINT NOT NULL,
+    time  BIGINT NOT NULL,
+    root  {blob} NOT NULL,
+    note  TEXT NOT NULL,
+    PRIMARY KEY (size, time)
+);
+CREATE TABLE IF NOT EXISTS log_walked (
+    one   INTEGER PRIMARY KEY CHECK (one = 1),
+    walk  {blob} NOT NULL,
+    mac   {blob} NOT NULL
+);
 CREATE TABLE IF NOT EXISTS monitor_days (
     day         TEXT NOT NULL,
     org         TEXT NOT NULL,
@@ -860,10 +904,24 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # lease and the ids its effects take, outside the chain; a part a row for a request with several
 # effects. No answer is stored. Expired rows are purged by the retention job, in batches.
 
+# The `log_` tables (ADR-0039, docs/spec/log.md, `core/log/`): the signed log over the chain,
+# outside its lock, written by the integrator alone once the log is opened (`_first_rows`).
+# `log_leaves` is a leaf a row, what its entry holds that its event does not: leaf 0 the bridge
+# (`seq` the chain's last event when the log was opened, 0 for none); an event's leaf its `seq`, its
+# stream (`org`, empty for the deployment's own), the leaf before it there (`org_prev`, 0 for none),
+# its place there (`org_n`, from 0: its record in the organization's bundles, an index for serving
+# them that nothing checked rests on) and its `nonce`; a key's leaf its `introduction`, the signed
+# note, and no `seq`. `log_tiles` is
+# the tree, 256 hashes wide and 8 levels high a tile: a full one never changes, and a partial one
+# is one row, replaced by the write that widens it. `log_heads` is each signed head, with the note
+# as it is served. `log_walked` is one row: what an integrator checked of the log, at a size,
+# under a MAC of a key derived from the log's key (`core/log/walked.py`), so that a process that
+# starts walks the log from there and not from its leaf 0.
+
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
     name="mendari-engine",
-    version=4,
+    version=5,
     anchor="audit_events",
     table="settings",
     key="name",
@@ -915,7 +973,11 @@ def _migrate(db: _Session, found: int) -> None:
     `agent_digest` and `held_from` on `decisions`. `decisions_workflow_run` is new: the schema
     makes it.
     3 to 4: idempotency keys (ADR-0037): `idempotency_keys` and `idempotency_parts` are new, and
-    the schema makes them; nothing is altered. The raise fences every release before it."""
+    the schema makes them; nothing is altered. The raise fences every release before it.
+    4 to 5: the log (ADR-0039): `log_leaves`, `log_tiles`, `log_heads` and `log_walked` are new,
+    and the schema makes them; nothing is altered. `_first_rows` opens the log on the chain as it
+    then is. A chain that names an organization no leaf can hold is refused first
+    (`_refuse_unleafable`)."""
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
     if found < 3:
@@ -932,3 +994,72 @@ def _migrate(db: _Session, found: int) -> None:
             db.all("ALTER TABLE decisions ADD COLUMN after_ids TEXT")
             db.all("ALTER TABLE decisions ADD COLUMN agent_digest TEXT")
             db.all("ALTER TABLE decisions ADD COLUMN held_from TEXT")
+    if found < 5:
+        _refuse_unleafable(db)
+
+
+# The events that may name an organization no leaf of the log can hold (spec section 5.1: past
+# `MAX_TEXT_BYTES` bytes of UTF-8, or holding U+0000, or no UTF-8 at all), by `seq`, each with its
+# payload, which `_refuse_unleafable` reads and decides on. A payload is canonical JSON written
+# ASCII-only (`core/canonical.py`), so each character of a text takes at least as many units (a
+# character, or `\` and the one after it) as its UTF-8 bytes (`\u00e9`, six units, for two bytes):
+# an `org` past the bound is a string of 256 units or more. U+0000 is written `\u0000` and a
+# surrogate `\ud800` to `\udfff`, so a payload holding either text anywhere is read too (an emoji,
+# a surrogate pair, is read and passes). On Postgres a pattern finds them, not a parse: its JSON
+# refuses a text holding `\u0000`, and it repeats a group 255 times at most (so 128, twice). On
+# SQLite, whose JSON takes it, the top-level `org`'s bytes, and a pattern for the rest.
+_UNLEAFABLE = {
+    "sqlite": (
+        "SELECT seq, payload FROM audit_events WHERE (json_valid(payload) "
+        "AND json_type(payload, '$.org') = 'text' "
+        f"AND length(CAST(json_extract(payload, '$.org') AS BLOB)) > {MAX_TEXT_BYTES}) "
+        "OR payload GLOB '*\\u0000*' OR payload GLOB '*\\ud[89a-f]*' ORDER BY seq"
+    ),
+    "postgres": (
+        "SELECT seq, payload FROM audit_events "
+        'WHERE payload ~ \'"org":"(?:(?:[^"\\\\]|\\\\.){128}){2}\' '
+        "OR payload ~ '\\\\u(0000|d[89a-f])' ORDER BY seq"
+    ),
+}
+
+
+def _refuse_unleafable(db: _Session) -> None:
+    """Refuses (`MendariError`) a chain that names an organization no leaf of the log can hold
+    (`log_format.leaf_text`): claims mode took any id before the log. The events chained before
+    the log opens never become leaves (the bridge names the last of them), but every event this
+    release chains about such an organization later would be refused (`_chain._chainable`): a
+    review's resolution, feedback, a retention purge, a key's revocation, which the chain could
+    then never record. The operator is told how many there are and how long the first one is,
+    never what it is: an organization's id is no one else's to read."""
+    lengths = []
+    for row in db.all(_UNLEAFABLE[db.kind]):
+        try:
+            org = json.loads(row["payload"]).get("org")
+        except (ValueError, AttributeError, RecursionError):  # never a leaf: `log.untrusted`
+            continue
+        if isinstance(org, str) and not leaf_text(org):
+            lengths.append(len(org.encode("utf-8", "surrogatepass")))
+    if not lengths:
+        return
+    raise MendariError(
+        f"This database's audit chain holds {len(lengths)} events whose organization's id no leaf "
+        f"of the signed log can hold: longer than {MAX_TEXT_BYTES} bytes of UTF-8, or holding "
+        f"U+0000 or a lone surrogate (the first is {lengths[0]} bytes). Every event this release "
+        "would chain about one of those organizations later (a review, a retention purge, a key's "
+        "revocation) would be refused, so nothing was migrated. Keep running the release you "
+        "have, and see docs/operations/upgrades.md (an organization's id the log cannot hold)."
+    )
+
+
+def _first_rows(found: int | None) -> list[str]:
+    """What opens the log (ADR-0039, point 12) in the transaction that makes the schema or brings it
+    from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
+    bridge, leaf 0, which names the chain's last event (0: an empty chain). An older release chains
+    nothing after it: the fence is raised in the same transaction."""
+    if found is not None and found >= LOG_OPENED_AT:
+        return []
+    origin = log_origin().replace("'", "''")
+    return [
+        f" INSERT INTO settings (name, value) VALUES ('{LOG_ORIGIN}', '{origin}');",
+        " INSERT INTO log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM audit_events;",
+    ]

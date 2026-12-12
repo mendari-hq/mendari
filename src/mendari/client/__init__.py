@@ -21,13 +21,23 @@
   runner's own `effect(effect_key=<action id>)` and sends the receipt. The client calls only that
   callable, in the runner's process: Mendari's server runs no effect (ADR-0023).
 
-It imports nothing of Mendari but `mendari.retrying` and `mendari.release_format`, which stand
-alone too (`pyproject.toml`'s import contracts), on httpx and pyca/cryptography.
+- **The engine's log** (ADR-0039, point 6; docs/spec/log.md section 10.3): given the log's trust
+  entry (`LogTrust`, configuration only, never the engine's word), `log_head` and `check_export`
+  check its heads and its export, and keep, per origin, the last head, the introductions, the
+  heads no export covers yet and the evidence of a fork (`LogHeads`,
+  `~/.config/mendari/log-heads.json`, its owner's alone); `SplitView` is two histories of one
+  log. `decide` keeps an answer's pending receipt and its commitment, never the answer, until
+  `log_receipt` checks the full one against it; `check_answer` checks an answer by its receipt.
+
+It imports nothing of Mendari but `mendari.retrying`, `mendari.release_format` and
+`mendari.log_format`, which stand alone too (`pyproject.toml`'s import contracts), on httpx and
+pyca/cryptography.
 """
 
 from __future__ import annotations
 
-from mendari.client._client import OPERATIONS, Answer, CallFailed, Client, Ran
+from mendari.client._client import OPERATIONS, Answer, AnswerTooLarge, CallFailed, Client, Ran
+from mendari.client._logs import ExportChecked, LogCheckFailed, LogHeads, LogTrust, SplitView
 from mendari.client._releases import ReleaseDowngraded, Releases, entry_of
 from mendari.release_format import ReleaseRefused, Trusted
 from mendari.retrying import DEADLINE_S, new_key
@@ -36,12 +46,18 @@ __all__ = [
     "DEADLINE_S",
     "OPERATIONS",
     "Answer",
+    "AnswerTooLarge",
     "CallFailed",
     "Client",
+    "ExportChecked",
+    "LogCheckFailed",
+    "LogHeads",
+    "LogTrust",
     "Ran",
     "ReleaseDowngraded",
     "ReleaseRefused",
     "Releases",
+    "SplitView",
     "Trusted",
     "entry_of",
     "new_key",

@@ -16,7 +16,11 @@ from __future__ import annotations
 
 import ast
 import json
+import socket
+import threading
+import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -26,6 +30,7 @@ from mendari import retrying
 from mendari.hub.client import RegistryClient
 from mendari.retrying import LONGEST_WAIT_S, TRIES, Retrying, retry_after_s
 from tests.conftest import ROOT
+from tests.support.timing import time_bound
 
 PACKAGE = ROOT / "src" / "mendari"
 
@@ -218,3 +223,88 @@ def test_the_registry_client_gives_each_write_a_key_and_asks_a_lost_answer_again
     assert len(writes) == 3 and writes[0] is not None and writes[0] == writes[1]
     assert writes[2] is None  # the ticket's
     assert len(waited) == 1  # one backoff, then the resend
+
+
+@contextmanager
+def answering_slowly(steps: list[tuple[float, bytes]]) -> Iterator[str]:
+    """A server on this machine whose one connection is answered by `steps`, each sent after
+    its pause, then nothing more until the test ends; its address."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(10)
+    done = threading.Event()
+
+    def serve() -> None:
+        try:
+            connection, _ = listener.accept()
+        except OSError:
+            return
+        with connection:
+            try:
+                connection.settimeout(10)
+                connection.recv(65536)  # the request
+                for pause, data in steps:
+                    if done.wait(pause):
+                        return
+                    connection.sendall(data)
+                done.wait(30)
+            except OSError:
+                return
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        done.set()
+        listener.close()
+        thread.join(timeout=10)
+
+
+def test_headers_trickled_a_byte_at_a_time_end_at_the_whole_answer_s_bound() -> None:
+    """The bound holds from when a request is sent, its status line and headers included: a
+    server that sends them a byte every 0.2 s, inside each read's timeout (10 s), is cut at the
+    request's bound of 1 s, not read whole after 10 s."""
+    head = b"HTTP/1.1 200 OK\r\nx-pad: " + b"x" * 20 + b"\r\ncontent-length: 2\r\n\r\n{}"
+    with answering_slowly([(0.2, bytes([byte])) for byte in head]) as url:
+        started = time.monotonic()
+        with pytest.raises(httpx.ReadTimeout):
+            retrying.get_within(url, timeout=10, extensions={retrying.READ_WITHIN: 1.0})
+        took = time.monotonic() - started
+    assert 1.0 <= took < time_bound(5.0), took
+
+
+def test_a_read_still_waiting_ends_at_the_bound_not_at_its_own_timeout() -> None:
+    """A read under way when the bound passes ends then: a server that sends its headers and a
+    byte of its body, then nothing, is cut at the request's bound of 1 s, not at the read's own
+    timeout (10 s)."""
+    head = b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\n{"
+    with answering_slowly([(0.0, head)]) as url:
+        started = time.monotonic()
+        with pytest.raises(httpx.ReadTimeout):
+            retrying.get_within(url, timeout=10, extensions={retrying.READ_WITHIN: 1.0})
+        took = time.monotonic() - started
+    assert 1.0 <= took < time_bound(5.0), took
+
+
+def test_each_try_begins_its_bound_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`Retrying` begins the bound again at each try: a busy server's `Retry-After` is waited
+    out, and the next try has its whole bound, from when it is sent. On a clock moved by hand
+    (each pause moves it), the first try's bound ends at 10 s, the second's 2 s later."""
+    now = [0.0]
+    until: list[float] = []
+
+    def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(retrying, "_pause", pause)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        reading = retrying._READING.get()
+        assert reading is not None
+        until.append(reading.until)
+        return busy("2") if len(until) == 1 else httpx.Response(200, json={})
+
+    transport = Retrying(httpx.MockTransport(answer))
+    with retrying.read_within(httpx.Client(transport=transport), 10, lambda: now[0]) as held:
+        assert held.get("https://mendari.example.org/").status_code == 200
+    assert until == [10.0, 12.0]

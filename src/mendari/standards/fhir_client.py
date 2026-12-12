@@ -10,7 +10,8 @@ that guards against server-side request forgery:
   accepted only for loopback hosts and single-label hostnames (a compose service such as
   `http://fhir:8080`), and only when listed.
 - **Paths stay under the server's base URL**; `next` links must too.
-- **No redirects**, a timeout, a response size cap, and JSON only.
+- **No redirects**, a timeout for each step and one for the whole answer (`ANSWER_S`; a Bulk
+  file's grows with its size), a response size cap, and JSON only.
 - **A request carries the trace it is made in**, where there is one (W3C `traceparent`), and
   nothing else it was not given.
 - **Errors say what failed, never what the server answered**, and never include the token.
@@ -32,12 +33,22 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from mendari.core import failpoints
+from mendari.core import clock, failpoints
 from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import FhirError, MendariError, ReadReason
+from mendari.retrying import READ_WITHIN, read_within
 
 MAX_BYTES = 5 * 1024 * 1024
 TIMEOUT = 10.0
+# httpx's timeout (`TIMEOUT`) bounds each step of a request, a read of the answer among them,
+# never the whole: a server that sends a byte a little inside it would hold the caller for as
+# long as it likes. So an answer (at most `MAX_BYTES`, 5 MiB) arrives whole within `ANSWER_S`,
+# six steps' timeout and a floor of about 87 KB/s for the largest, or is a `timeout`.
+ANSWER_S = 60.0
+# A Bulk NDJSON file may hold far more (a GiB: `standards/bulk.py`) and come slowly from a busy
+# server, so its download may take `ANSWER_S` and its `max_bytes` at this rate (256 KiB/s,
+# 2 Mbit/s: a slow link, not a working server's; about 69 minutes for a GiB).
+DOWNLOAD_FLOOR_BYTES_PER_S = 256 * 1024
 MAX_PAGES = 10  # a search's `next` links followed at most this many times
 _JSON_TYPES = ("application/fhir+json", "application/json")
 
@@ -86,12 +97,17 @@ class GuardedHttp:
         transport: httpx.BaseTransport | None = None,
     ):
         self.allowed = allowed_servers() if allowed is None else frozenset(allowed)
-        self._client = httpx.Client(
-            timeout=TIMEOUT,
-            follow_redirects=False,
-            transport=transport,
-            # Each request carries the trace it is made in, where there is one (`traceparent`).
-            event_hooks={"request": [_traced]},
+        # Each request carries the trace it is made in, where there is one (`traceparent`), and
+        # each answer is read within `ANSWER_S` in all (a Bulk file within its own).
+        self._client = read_within(
+            httpx.Client(
+                timeout=TIMEOUT,
+                follow_redirects=False,
+                transport=transport,
+                event_hooks={"request": [_traced]},
+            ),
+            ANSWER_S,
+            clock.monotonic,
         )
 
     def __enter__(self) -> GuardedHttp:
@@ -134,9 +150,11 @@ class GuardedHttp:
     def raw(
         self, method: str, url: str, headers: Mapping[str, str] | None = None, **kwargs: Any
     ) -> tuple[int, httpx.Headers, bytes]:
-        """Status, headers and body (capped), for protocols that answer 202 or put their result
-        in a header (Bulk export). Redirects are refused, as everywhere."""
+        """Status, headers and body (capped, and arrived within `ANSWER_S`), for protocols that
+        answer 202 or put their result in a header (Bulk export). Redirects are refused, as
+        everywhere."""
         self.check(url)
+        deadline = clock.monotonic() + ANSWER_S
         try:
             if failpoints.ENABLED:
                 failpoints.hit("upstream.fhir.before")
@@ -148,6 +166,8 @@ class GuardedHttp:
                     body += chunk
                     if len(body) > MAX_BYTES:
                         raise _too_large()
+                    if clock.monotonic() > deadline:
+                        raise _late()
                 if failpoints.ENABLED:
                     failpoints.hit("upstream.fhir.after")
                 return response.status_code, response.headers, bytes(body)
@@ -157,13 +177,17 @@ class GuardedHttp:
     def download(
         self, url: str, path: Path, *, headers: Mapping[str, str] | None, max_bytes: int
     ) -> int:
-        """Stream a file (Bulk NDJSON) to `path`, up to `max_bytes`; return its size."""
+        """Stream a file (Bulk NDJSON) to `path`, up to `max_bytes` and within `ANSWER_S` and
+        `max_bytes` at `DOWNLOAD_FLOOR_BYTES_PER_S`; return its size."""
         self.check(url)
+        bound_s = ANSWER_S + max_bytes / DOWNLOAD_FLOOR_BYTES_PER_S
+        deadline = clock.monotonic() + bound_s
         size = 0
         try:
             if failpoints.ENABLED:
                 failpoints.hit("upstream.fhir.before")
-            with self._client.stream("GET", url, headers=headers) as response:
+            within = {READ_WITHIN: bound_s}
+            with self._client.stream("GET", url, headers=headers, extensions=within) as response:
                 if response.is_redirect or not response.is_success:
                     status = response.status_code
                     raise FhirError(
@@ -176,6 +200,10 @@ class GuardedHttp:
                             raise FhirError(
                                 f"the download is larger than {max_bytes} bytes",
                                 reason="too_large",
+                            )
+                        if clock.monotonic() > deadline:
+                            raise FhirError(
+                                f"the download took longer than {bound_s:g} s", reason="timeout"
                             )
                         out.write(chunk)
             if failpoints.ENABLED:
@@ -194,6 +222,7 @@ class GuardedHttp:
         self.check(url)
         stop: Callable[[], bool] | None = kwargs.pop("stop", None)
         cap = min(MAX_BYTES, kwargs.pop("max_bytes", MAX_BYTES))
+        deadline = clock.monotonic() + ANSWER_S  # what bounds an answer given no `stop`, too
         try:
             if failpoints.ENABLED:
                 failpoints.hit("upstream.fhir.before")
@@ -202,8 +231,8 @@ class GuardedHttp:
                     raise _redirected(response.status_code)
                 body = bytearray()
                 for chunk in response.iter_bytes():
-                    if stop is not None and stop():
-                        raise FhirError("the answer did not arrive in time", reason="timeout")
+                    if (stop is not None and stop()) or clock.monotonic() > deadline:
+                        raise _late()
                     body += chunk
                     if len(body) > cap:
                         raise _too_large(cap)
@@ -368,6 +397,10 @@ def _network_reason(error: httpx.HTTPError) -> ReadReason:
 
 def _redirected(status: int) -> FhirError:
     return FhirError(f"the server redirected (HTTP {status})", reason="http_status")
+
+
+def _late() -> FhirError:
+    return FhirError("the answer did not arrive in time", reason="timeout")
 
 
 def _too_large(cap: int | None = None) -> FhirError:

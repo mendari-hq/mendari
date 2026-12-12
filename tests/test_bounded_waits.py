@@ -2,8 +2,9 @@
 """No wait without a limit (ADR-0029; docs/engineering-standard.md, statement 5;
 notes/plans/e3-completion.md, batch 8): every wait the package's source makes (a pool's
 connection, a queue's get, an event's or a condition's wait, a lock's acquire, a thread's join,
-a future's result, an advisory lock, a sleep outside `core/clock.py`, a subprocess's wait) is
-bounded by its form, as `tests/support/waits.py` reads it, or listed here with why.
+a future's result, an advisory lock, a sleep outside `core/clock.py`, a subprocess's wait, an
+answer read as it comes, an HTTP client that reads answers whole) is bounded by its form, as
+`tests/support/waits.py` reads it, or listed here with why.
 
 A site is named by its file, function, kind and call's text, never by its line: one that moves
 keeps its record, one whose call changes is found again. A listed site no longer found fails, so
@@ -96,6 +97,11 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "the client's pause between tries (`mendari.client`), of a length given: a "
         "`Retry-After` of at most `LONGEST_WAIT_S`, or the backoff, within its deadline",
     ),
+    ("client/_logs.py", "LogHeads._locked", "sleep", "time.sleep(LOCK_STEP_S)"): (
+        1,
+        "the client's wait for another process's lock on its state file of the log's heads, "
+        "`LOCK_STEP_S` at a time, until `LOCK_WAIT_S` (10 s) has passed: then `state`",
+    ),
     ("sandbox/fhir_workflow.py", "wait_for", "sleep", "time.sleep(3)"): (
         1,
         "the sandbox's worker (docker compose's demo, not the engine) polling for its FHIR "
@@ -105,10 +111,47 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
         1,
         "the sandbox's worker between its batches, its interval given",
     ),
+    ("core/log/receipts.py", "Signal.changed", "wait", "waiting[1].wait()"): (
+        1,
+        "a `Prefer: wait` caller's wait for a signed head, on the event loop: inside "
+        "`asyncio.wait_for` with the caller's timeout (at most 5 s, its deadline's)",
+    ),
     ("server/guard.py", "to_its_threads_end", "futures", "asyncio.wait((task,))"): (
         1,
         "a request cancelled while its work runs on a thread: the work's end is waited for, "
         "and that work's every wait is bounded (this list); the thread cannot be stopped",
+    ),
+    (
+        "providers/http.py",
+        "_shared_client",
+        "client",
+        "_ORIGINAL_CLIENT(follow_redirects=False, limits=httpx.Limits("
+        "max_connections=_POOLED_SIZE, max_keepalive_connections=32))",
+    ): (
+        1,
+        "the providers' pooled client: read only by `_post_once`'s stream, which checks the "
+        "attempt's end and the decision's deadline as each part arrives (a `stream` site, "
+        "bounded by its form), and every step of its connections through `Budgeted`",
+    ),
+    (
+        "providers/http.py",
+        "_posted",
+        "client",
+        "httpx.Client(timeout=timeout, follow_redirects=False)",
+    ): (
+        1,
+        "a provider's own client where the pooled one is replaced (tests): read only by "
+        "`_post_once`'s stream, as the pooled one",
+    ),
+    (
+        "providers/reach.py",
+        "public_client",
+        "client",
+        "httpx.Client(transport=transport, follow_redirects=False, trust_env=False)",
+    ): (
+        1,
+        "an agent's service reached on the public internet: read only by `_post_once`'s "
+        "stream, as the providers' pooled client",
     ),
     ("standards/bulk.py", "_wait", "sleep", "sleep(pause)"): (
         1,
@@ -139,7 +182,7 @@ def test_every_wait_in_the_package_is_bounded_or_listed_with_why() -> None:
     assert all(reason.strip() for _, reason in LISTED.values())
     # The walk finds what it should: the pool's connection, an advisory lock, the timer's waits.
     kinds = {site.kind for site in sites}
-    assert {"connection", "advisory lock", "wait", "acquire", "sleep"} <= kinds
+    assert {"connection", "advisory lock", "wait", "acquire", "sleep", "stream", "client"} <= kinds
     assert not [site for site in sites if site.kind == "sleep" and site.path == CLOCK]
 
 
@@ -504,3 +547,220 @@ def test_the_forms_the_review_found_are_judged_by_what_they_wait_for() -> None:
     )
     held = [site for site in sites if site.function == "bounded"]
     assert len(held) == 10 and all(site.bounded for site in held), held
+
+
+STREAMS = """
+import time
+
+from mendari.core import clock
+
+
+def no_deadline(response):
+    for chunk in response.iter_bytes():
+        pass
+
+
+def a_check_that_does_not_raise(response, deadline):
+    for chunk in response.iter_raw():
+        if clock.monotonic() > deadline:
+            break
+
+
+def a_check_before_the_loop(response, deadline):
+    if clock.monotonic() > deadline:
+        raise TimeoutError
+    for line in response.iter_lines():
+        pass
+
+
+def a_check_of_something_else(response, cap):
+    taken = 0
+    for chunk in response.iter_bytes():
+        taken += len(chunk)
+        if taken > cap:
+            raise ValueError
+
+
+def joined(response):
+    return b"".join(response.iter_bytes())
+
+
+async def awaited(response):
+    async for chunk in response.aiter_bytes():
+        pass
+
+
+def bounded(response, deadline, stop):
+    for chunk in response.iter_bytes():
+        if clock.monotonic() > deadline:
+            raise TimeoutError
+    for text in response.iter_text():
+        if (stop is not None and stop()) or time.monotonic() > deadline:
+            raise TimeoutError("late")
+    for chunk in response.iter_raw():
+        if len(chunk) > 5:
+            raise ValueError
+        elif _monotonic() - deadline > 0:
+            raise TimeoutError
+
+
+async def bounded_async(response, deadline):
+    async for chunk in response.aiter_bytes():
+        if clock.monotonic() > deadline:
+            raise TimeoutError
+"""
+
+
+def test_an_answer_read_as_it_comes_is_bounded_only_by_a_deadline_checked_in_its_loop() -> None:
+    """httpx's timeout bounds each read, never the whole answer (a host that sends a byte a
+    little inside it holds the reader as long as it likes): a stream's read passes only as a
+    loop whose body compares a monotonic clock and raises. A loop with no such check, a check
+    that does not raise, one before the loop, one of the size alone, and a read joined whole
+    are each found unbounded; the bounded forms beside them are not."""
+    sites = [site for site in read_source(STREAMS, "streams.py") if site.kind == "stream"]
+    loose = sorted(site.function for site in sites if not site.bounded)
+    assert loose == sorted(
+        [
+            "no_deadline",
+            "a_check_that_does_not_raise",
+            "a_check_before_the_loop",
+            "a_check_of_something_else",
+            "joined",
+            "awaited",
+        ]
+    )
+    held = [site for site in sites if site.function in ("bounded", "bounded_async")]
+    assert len(held) == 4 and all(site.bounded for site in held), held
+
+
+# The deadline check of each answer the package reads as it comes, as its source writes it, and
+# what it was before (the E5 re-check's three readers): with that, the reader is found unbounded.
+# `_send`'s was a decision's `stop` alone, which a read given none does not have.
+DEADLINES = {
+    "hub/client.py": [
+        (
+            "                if clock.monotonic() > deadline:\n"
+            "                    raise HubError(f\"the registry's archive took longer than "
+            '{bound_s:g} s")\n',
+            "",
+            "RegistryClient.archive",
+        )
+    ],
+    "standards/fhir_client.py": [
+        (
+            "                    if clock.monotonic() > deadline:\n"
+            "                        raise _late()\n",
+            "",
+            "GuardedHttp.raw",
+        ),
+        (
+            "                        if clock.monotonic() > deadline:\n"
+            "                            raise FhirError(\n"
+            '                                f"the download took longer than {bound_s:g} s", '
+            'reason="timeout"\n'
+            "                            )\n",
+            "",
+            "GuardedHttp.download",
+        ),
+        (
+            "                    if (stop is not None and stop()) or "
+            "clock.monotonic() > deadline:\n"
+            "                        raise _late()\n",
+            "                    if stop is not None and stop():\n"
+            "                        raise _late()\n",
+            "GuardedHttp._send",
+        ),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "check", "before", "function"),
+    [(path, *entry) for path, entries in DEADLINES.items() for entry in entries],
+)
+def test_each_answer_read_as_it_comes_is_held_by_its_deadline(
+    path: str, check: str, before: str, function: str
+) -> None:
+    source = (PACKAGE / path).read_text(encoding="utf-8")
+    assert source.count(check) == 1
+    streams = {
+        site.function: site.bounded for site in read_source(source, path) if site.kind == "stream"
+    }
+    assert streams[function]
+    without = read_source(source.replace(check, before), path)
+    assert [site.bounded for site in without if site.function == function] == [False]
+
+
+CLIENTS = """
+import httpx
+import httpx as h
+from httpx import Client, post
+
+from mendari.retrying import read_within
+
+_Made = httpx.Client
+
+
+def unbounded(transport, hooks):
+    httpx.Client(timeout=5)
+    h.AsyncClient(timeout=5, transport=transport)
+    Client(event_hooks={"response": [print]})
+    _Made(timeout=5)
+    httpx.get("https://example.org", timeout=5)
+    post("https://example.org", timeout=5)
+    httpx.stream("GET", "https://example.org")
+    read_within(h.AsyncClient(timeout=5), 5)
+    httpx.Client(timeout=5, event_hooks=hooks(read_within))
+    read_within(hooks, httpx.Client(timeout=5))
+
+
+def bounded(transport, hooks):
+    read_within(httpx.Client(timeout=5), 5)
+    read_within(Client(event_hooks={"request": [print]}), 5, hooks)
+    read_within(_Made(transport=transport), 60)
+"""
+
+
+def test_a_client_reads_its_answers_within_a_bound_only_built_through_read_within() -> None:
+    """httpx's timeout bounds each read of an answer, never the whole: a client the package
+    builds passes only as the first argument of `read_within`, by any name it is built under (an
+    alias, an import of the class, a name bound to it); an `httpx.AsyncClient` never does, nor
+    a client merely near a call of `read_within`, nor httpx's module functions, which build a
+    client of their own."""
+    sites = [site for site in read_source(CLIENTS, "clients.py") if site.kind == "client"]
+    loose = [site.function for site in sites if not site.bounded]
+    assert loose == ["unbounded"] * 10
+    held = [site for site in sites if site.function == "bounded"]
+    assert len(held) == 3 and all(site.bounded for site in held), held
+
+
+@pytest.mark.parametrize(
+    ("path", "function"),
+    [
+        ("alerts.py", "_post"),
+        ("install.py", "reachable"),
+        ("hub/client.py", "RegistryClient.__init__"),
+        ("client/_client.py", "Client.__init__"),
+        ("standards/fhir_client.py", "GuardedHttp.__init__"),
+        ("server/recalls.py", "fetch_yanks"),
+    ],
+)
+def test_each_client_without_its_hook_is_found(path: str, function: str) -> None:
+    """Each of the package's clients (or its call of `retrying`'s bounded `get_within` or
+    `post_within`), with `read_within` taken out or httpx's own function put back, is found."""
+    source = (PACKAGE / path).read_text(encoding="utf-8")
+    loose = (
+        source.replace("post_within(", "httpx.post(").replace("get_within(", "httpx.get(")
+        if function in ("_post", "reachable")
+        else source.replace("read_within(", "list(")
+    )
+    assert loose != source
+    judged = {
+        site.function: site.bounded for site in read_source(loose, path) if site.kind == "client"
+    }
+    assert judged[function] is False
+    assert all(
+        site.bounded
+        for site in read_source(source, path)
+        if site.kind == "client" and site.function == function
+    )

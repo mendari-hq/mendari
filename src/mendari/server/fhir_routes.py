@@ -31,7 +31,7 @@ from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.db import read_back
 from mendari.core.decision import Decision
-from mendari.errors import AgentNotFoundError
+from mendari.errors import AgentNotFoundError, Unavailable
 from mendari.server.asgi import Handled
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, read_body
 from mendari.server.backend_services import DISCOVERY_PATH, BackendSettings
@@ -252,8 +252,11 @@ def add_fhir_routes(
         `GuidanceResponse`, is the decision; act on `outputParameters.outcome`, never on
         `status`. Then a RequestGroup and the Task (under BLOCK and ABSTAIN, the agent's fallback),
         the answers as Parameters, an OperationOutcome when there are findings, and the audit
-        trail's Provenance. The definition: `/fhir/OperationDefinition/decide`. Errors are
-        OperationOutcomes.
+        trail's Provenance, read back once the decision is recorded. A database still busy then
+        never holds the answer back: the Bundle comes without the Provenance, and an
+        OperationOutcome issue (`information`, `incomplete`) says so and where to read it
+        (`GET /fhir/Provenance?target=Task/{id}`). The definition:
+        `/fhir/OperationDefinition/decide`. Errors are OperationOutcomes.
 
         Pass `?after=<id>` or header `X-Mendari-After` (at most 16) to link into an existing
         workflow run (`422` malformed/empty/full, `404` unknown/other org/other agent, `409` two
@@ -274,7 +277,12 @@ def add_fhir_routes(
         result, task = decision.decide_fhir(
             request.data, focus=focus, shadow=is_shadow, after=after_ids
         )
-        record = read_back(lambda: store.get(result.id))  # recorded: answered from it
+        try:
+            record = read_back(lambda: store.get(result.id))  # recorded: answered from it
+        except Unavailable:
+            # Recorded, so answered all the same (ADR-0039, point 5): without its Provenance.
+            bundle = decide_op.response(result, task, agent, None, request.data)
+            return JSONResponse(bundle, media_type="application/fhir+json")
         if record is None:  # every decision this server makes is recorded
             raise RuntimeError(f"decision {result.id} is not in the audit trail")
         created = next(e for e in record["events"] if e["event"] == "decision.created")

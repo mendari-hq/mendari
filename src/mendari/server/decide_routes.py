@@ -22,15 +22,17 @@ from pydantic import BaseModel, Field
 from mendari.core import actions, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
-from mendari.core.decision import Decision
+from mendari.core.decision import Decision, DecisionResult
 from mendari.core.releases import Releases
 from mendari.errors import AgentNotFoundError, AuthError, StoreBusy, Unavailable, WritesRefused
 from mendari.server import security_log
 from mendari.server.action_routes import asked_with_token, decided_with_tokens
+from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
 from mendari.server.errors import log_busy
 from mendari.server.limits import DailyCap, Limiter
+from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import (
     NOTICE,
     AfterQuery,
@@ -72,10 +74,12 @@ def add_decide_routes(
     decision_for: Callable[[str], Decision],
     store: AuditStore | None = None,
     releases: Releases | None = None,
+    log: LogAnswers,
 ) -> None:
     """Mount an agent's decide routes. `agent_or_404` and `decision_for` are
     `server/serving.py`'s: a served agent, and its Decision. `releases` signs a released
-    action's token (ADR-0037, section 4; None: tokens are off), from where `store` chained it."""
+    action's token (ADR-0037, section 4; None: tokens are off), from where `store` chained it.
+    `log` gives each answer its receipt (ADR-0039, point 5: `server/log_routes.py`)."""
 
     @app.post(
         "/api/agents/{namespace}/{name}/decide",
@@ -83,7 +87,7 @@ def add_decide_routes(
         summary="Make a decision",
         responses={200: {"model": DecisionAnswer}},
     )
-    def decide(
+    async def decide(
         request: Request,
         namespace: str,
         name: str,
@@ -119,23 +123,43 @@ def add_decide_routes(
         written outputs (spec §15) wrote one, `written` says where each stands, by name: `held`
         when the decision waits for a person, and then `outputs` carries the text as that
         person's draft (the review queue keeps it for them); `not_released` with an automated
-        or a blocked decision, which returns none of what the agent wrote and keeps none."""
-        after_ids = links(request)
-        is_shadow = shadow_mode(request)
-        decided = decision_for(f"{namespace}/{name}").decide(
-            payload, shadow=is_shadow, after=after_ids
-        )
-        drafts = decided.drafts()
-        answer = decided.to_dict()
-        decided_with_tokens(releases, request, store, answer, gov=decided.approval_id)
-        return {**answer, **({"outputs": drafts} if drafts else {}), **NOTICE}
+        or a blocked decision, which returns none of what the agent wrote and keeps none.
+
+        Where this deployment signs release tokens, each released action carries its token
+        (`release`, ADR-0037), signed once the decision is recorded. A database busy then never
+        holds the answer back: that action's `release` is `null`, its token not issued, and
+        asking for the action again (`POST …/actions`, the same name and arguments) gives a
+        fresh one, as after a replay's `not_replayed`.
+
+        The answer's `receipt` proves it was logged (ADR-0039; docs/spec/log.md section 9): pending,
+        with the answer's salt, until a signed head covers its leaf (`GET` its `url` then);
+        `Prefer: wait=<1 to 5>` waits that long at most for the full one. Send your own salt as
+        `Mendari-Answer-Salt` (32 random bytes, base64url, no padding; anything else is `400`):
+        with it, `answer_sha256` in the receipt's payload proves this answer, bytes as received."""
+
+        def decided_now() -> tuple[dict[str, Any], DecisionResult]:
+            answering = answering_of(request, outputs=True)
+            after_ids = links(request)
+            is_shadow = shadow_mode(request)
+            decided = decision_for(f"{namespace}/{name}").decide(
+                payload, shadow=is_shadow, after=after_ids, answering=answering
+            )
+            drafts = decided.drafts()
+            answer = decided.to_dict()
+            decided_with_tokens(releases, request, store, answer, gov=decided.approval_id)
+            return {**answer, **({"outputs": drafts} if drafts else {}), **NOTICE}, decided
+
+        # The decision on a thread of the pool, as a blocking route runs; its receipt after it,
+        # on the event loop, where a wait for the log holds no thread (`LogAnswers`).
+        body, decided = await on_a_thread(decided_now)
+        return {**body, "receipt": await log.receipt_member(request, decided)}
 
     @app.post(
         "/api/agents/{namespace}/{name}/fhir/decide",
         tags=["FHIR and CDS Hooks"],
         summary="Make a decision from FHIR",
     )
-    def decide_fhir(
+    async def decide_fhir(
         request: Request,
         namespace: str,
         name: str,
@@ -164,13 +188,23 @@ def add_decide_routes(
         decision is ABSTAIN with the reason (`undecodable`, `not_fetched`). This route never reads
         a link, so a reference the record does not hold is `not_fetched` too (spec §9.4).
         `decision.data_coverage` says what the mapping looked for and found, as counts and the
-        agent's own codes."""
-        after_ids = links(request)
-        is_shadow = shadow_mode(request)
-        result, task = decision_for(f"{namespace}/{name}").decide_fhir(
-            payload, shadow=is_shadow, after=after_ids
-        )
-        return {"decision": result.to_dict(), "task": task, **NOTICE}
+        agent's own codes.
+
+        The answer's `receipt`, `Prefer: wait` and `Mendari-Answer-Salt` are as `…/decide`'s: the
+        answer's `decision` is what `answer_sha256` commits to."""
+
+        def decided_now() -> tuple[DecisionResult, dict[str, Any]]:
+            answering = answering_of(request, outputs=False)
+            after_ids = links(request)
+            is_shadow = shadow_mode(request)
+            decided: tuple[DecisionResult, dict[str, Any]] = decision_for(
+                f"{namespace}/{name}"
+            ).decide_fhir(payload, shadow=is_shadow, after=after_ids, answering=answering)
+            return decided
+
+        result, task = await on_a_thread(decided_now)
+        receipt = await log.receipt_member(request, result)
+        return {"decision": result.to_dict(), "task": task, **NOTICE, "receipt": receipt}
 
     @app.post(
         "/api/agents/{namespace}/{name}/actions",

@@ -22,7 +22,10 @@ ms and 76).
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import TypeVar
 
+import anyio.lowlevel
+from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # What a middleware does with one HTTP request: `(app, scope, receive, send)`, `app` the one
@@ -43,3 +46,16 @@ class Handled:
             await self.app(scope, receive, send)
             return
         await self.handle(self.app, scope, receive, send)
+
+
+_T = TypeVar("_T")
+
+
+async def on_a_thread(work: Callable[[], _T]) -> _T:
+    """`work` on the thread pool, as a sync route's body runs, then a checkpoint: a request
+    cancelled while the thread ran (`guard.to_its_threads_end`) ends there, before it answers,
+    as a sync route's did. An async route that awaits a thread uses this, never
+    `run_in_threadpool` alone."""
+    done = await run_in_threadpool(work)
+    await anyio.lowlevel.checkpoint()
+    return done

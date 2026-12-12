@@ -32,9 +32,10 @@ from pydantic import BaseModel, Field
 from mendari import release_format
 from mendari.core import actions, clock, idempotency, tenancy
 from mendari.core.audit import AuditStore
+from mendari.core.db import read_back
 from mendari.core.decision import Decision, release_gov
 from mendari.core.releases import KEY_SET_MAX_AGE_S, Released, Releases
-from mendari.errors import AgentNotFoundError, AuthError, TokenRefused
+from mendari.errors import AgentNotFoundError, AuthError, TokenRefused, Unavailable
 from mendari.release_format import ReleaseRefused
 from mendari.server.shared import principal_of
 
@@ -117,14 +118,25 @@ def decided_with_tokens(
 ) -> None:
     """A decision's answer (`/decide`), its released actions given their tokens, in place: each
     from its proposal's place on the chain, read once the record committed (one read, only
-    where tokens are on and an action was released), and the risk approval it was decided
-    under (`gov`) where automation released it (`release_gov`, as `/actions` names it)."""
+    where tokens are on and an action was released, tried again while the store is busy as a
+    read that answers kept work is, `read_back`), and the risk approval it was decided under
+    (`gov`) where automation released it (`release_gov`, as `/actions` names it).
+
+    The decision is recorded by then, so a read that still fails never holds its answer back
+    (ADR-0039, point 5): each released action is answered with `release: null`, its token not
+    issued, and the caller asks for it again (`/actions`), as after a replay's `not_replayed`."""
     listed = answer.get("actions")
     if releases is None or store is None or not isinstance(listed, list):
         return
-    if not any(item.get("disposition") == "released" and "check" in item for item in listed):
+    tokened = [item for item in listed if item.get("disposition") == "released" and "check" in item]
+    if not tokened:
         return
-    points = store.release_points(str(answer["id"]))
+    try:
+        points = read_back(lambda: store.release_points(str(answer["id"])))
+    except Unavailable:
+        for item in tokened:
+            item["release"] = None  # not issued: ask for the action again for a fresh one
+        return
     reasons = {str(item.get("id")): item.get("reason") for item in listed}
 
     def released_at(action_id: str) -> Released | None:

@@ -9,8 +9,8 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Iterator
-from datetime import datetime, timedelta
+from collections.abc import Iterator, MutableMapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ import uvicorn
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
 from mendari.cli import main
+from mendari.core import clock
 from mendari.core.agent import Agent, PatternsRefused, load_agent
 from mendari.core.decision import Decision
 from mendari.core.origin import ORIGIN_FORMAT, pulled_record
@@ -116,6 +117,30 @@ def test_push_then_pull_verifies_and_caches(hub: Hub, tmp_path: Path) -> None:
     assert (pulled.id, pulled.version, pulled.digest) == (agent.id, agent.version, agent.digest)
     assert pulled.root == client.agents_cache() / "site-a" / "inbox" / SHIPPED
     assert resolve_agent("site-a/inbox").digest == agent.digest  # the cache is on the search path
+
+
+def test_a_push_is_held_to_the_timeout_and_its_archive_at_a_slow_link_s_rate(
+    tmp_path: Path,
+) -> None:
+    """Each try of a request is held to its bound in all, its upload included (`read_within`):
+    a push's is the client's timeout and its archive at `ARCHIVE_FLOOR_BYTES_PER_S`, so a large
+    archive on a slow link is still sent, never cut at the timeout alone."""
+    from mendari.retrying import READ_WITHIN
+
+    agent = copy_agent(tmp_path, "site-a/inbox")
+    key = archive.Ed25519PrivateKey.generate()
+    bounds: list[tuple[float, int]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bounds.append((request.extensions[READ_WITHIN], len(request.read())))
+        return httpx.Response(201, json={"digest": agent.digest})
+
+    with RegistryClient(
+        "https://registry.example", "ohr_token", transport=httpx.MockTransport(answer)
+    ) as registry:
+        registry.push(agent, key)
+    [(bound_s, size)] = bounds
+    assert bound_s == client.TIMEOUT + size / client.ARCHIVE_FLOOR_BYTES_PER_S
 
 
 def test_a_cached_copy_is_used_as_it_is_and_fetched_again_once_it_is_not_the_registrys(
@@ -861,6 +886,67 @@ def test_an_archive_larger_than_any_archive_is_refused_as_it_arrives(
         assert hub.archive("site-a", "inbox", "1.0.0") == b"x" * 1024
 
 
+def test_an_archive_trickled_a_byte_at_a_time_is_cut_off_at_its_total_bound() -> None:
+    """httpx's timeout bounds each read, not the answer: a registry that sends a byte a little
+    inside it, without end, is stopped once the archive's whole read has taken longer than its
+    bound, the client's timeout (60 s) and the time the largest archive (100 MiB) takes at the
+    floor rate (256 KiB/s): 460 s. On a clock moved by hand, each byte 30 s after the last."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def trickle() -> Iterator[bytes]:
+        for _ in range(100):  # 3,000 s in all
+            now[0] += 30.0
+            sent.append(1)
+            yield b"\0"
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    with (
+        clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0]),
+        RegistryClient("https://registry.example", transport=httpx.MockTransport(slow)) as hub,
+        pytest.raises(HubError, match="took longer than 460 s"),
+    ):
+        hub.archive("site-a", "inbox", "1.0.0")
+    assert len(sent) == 16  # the first byte past 460 s (480 s), and no further
+
+
+@pytest.mark.parametrize(
+    ("call", "body"),
+    [
+        (lambda hub: hub.search(q="inbox"), b"[]"),
+        (lambda hub: hub.request_ticket({}), b"{}"),
+    ],
+    ids=["a read", "a write"],
+)
+def test_a_registry_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
+    call: Any, body: bytes
+) -> None:
+    """Every answer the registry's client reads whole, a read's and a write's, is read within
+    the client's timeout (60 s) in all, not each read: on a clock moved by hand, a byte every
+    5 s, an answer of 100 bytes (500 s) ends at the 13th."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def trickle() -> Iterator[bytes]:
+        for byte in body.ljust(100):
+            now[0] += 5.0
+            sent.append(1)
+            yield bytes([byte])
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=trickle())
+
+    with (
+        clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: now[0]),
+        RegistryClient("https://registry.example", transport=httpx.MockTransport(slow)) as hub,
+        pytest.raises(httpx.ReadTimeout, match="took longer than 60 s"),
+    ):
+        call(hub)
+    assert len(sent) == 13
+
+
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
@@ -924,3 +1010,74 @@ def test_a_write_refused_after_its_answer_was_lost_says_it_may_be_done(
         with pytest.raises(HubError) as plain:
             hub.add_key("site-a", b"a public key")
         assert "may already be done" not in str(plain.value)
+
+
+def test_a_registry_on_its_own_answers_a_body_that_stops_arriving_with_a_408(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry served on its own (`mendari registry serve`) reads a body within its bound
+    (its largest body, an archive, at `guard.BODY_FLOOR_BYTES_PER_S`: 400 s), as the engine
+    does: a publisher that sends part of an archive, then nothing, is answered `408` once it has
+    passed (here made 0.2 s), never waited for, and the connection is closed after it."""
+    import asyncio
+
+    from mendari.hub import registry as registry_module
+    from tests.conftest import run_async
+
+    monkeypatch.setattr(registry_module, "BODY_FLOOR_BYTES_PER_S", archive.MAX_ARCHIVE_BYTES / 0.2)
+    db = tmp_path / "registry.db"
+    with RegistryStore(db) as store:
+        store.create_namespace("site-a", "community", "")
+        token = store.mint_token(
+            "site-a", org="site-a", owner="operator", name="tests", days=90, by="operator"
+        )["token"]
+    app = create_registry_app(db)
+    path = "/v1/agents/site-a/inbox/1.0.0"
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "PUT",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1"), (b"authorization", f"Bearer {token}".encode())],
+        "server": ("127.0.0.1", 80),
+        "client": ("127.0.0.1", 50000),
+    }
+    answered: list[dict[str, Any]] = []
+    first = [True]
+
+    async def receive() -> dict[str, Any]:
+        if first[0]:
+            first[0] = False
+            return {"type": "http.request", "body": b"\0", "more_body": True}
+        await asyncio.Event().wait()  # never more
+        raise AssertionError
+
+    async def send(sent: MutableMapping[str, Any]) -> None:
+        answered.append(dict(sent))
+
+    async def run() -> None:
+        await asyncio.wait_for(app(scope, receive, send), timeout=10)
+
+    run_async(run())
+    assert answered[0]["status"] == 408
+    assert (b"connection", b"close") in answered[0]["headers"]
+
+
+def test_a_registry_on_its_own_reads_no_engine_setting_for_its_bodies_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry served on its own holds a body to an archive's time at the floor of a slow
+    link (100 MiB at 256 KiB/s, 400 s), whatever the engine's decision deadline says: a
+    malformed one does not stop it from starting, and a longer one does not lengthen it."""
+    from mendari.server.guard import BodyCap
+
+    for deadline in ("not a number", "1000"):
+        monkeypatch.setenv("MENDARI_DECISION_DEADLINE_S", deadline)
+        app = create_registry_app(tmp_path / f"registry-{len(deadline)}.db")
+        caps = [held for held in app.user_middleware if held.cls is BodyCap]
+        assert [held.kwargs["within_s"] for held in caps] == [400.0], deadline

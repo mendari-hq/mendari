@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The scheduled jobs' routes, under `/api/internal`: the daily checkpoint, the purge of kept
-inputs and notes, a backup's report and the monitor.
+inputs and notes, a backup's report, the monitor, the log's integration where no thread runs,
+and the log's export the one-machine install's jobs write (`jobs.sh log`).
 
 Each answers only `Authorization: Bearer $CRON_SECRET` (`require_cron`), before any database
 work: without `CRON_SECRET` it is not found. Its first read is then the store's mark: an
@@ -17,12 +18,15 @@ import hmac
 import logging
 import math
 import secrets
+import threading
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from mendari.alerts import AlertSettings, check_webhook, deliver, retry_due
 from mendari.core import clock, tenancy
@@ -30,11 +34,14 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.db import repeatable
+from mendari.core.log import export as log_export
+from mendari.core.log import runner as log_runner
 from mendari.errors import MendariError, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
 from mendari.evals.monitoring import organizations as monitored_organizations
 from mendari.server import security_log
 from mendari.server.system_routes import scheduled_run
+from mendari.settings import LogSettings
 
 # The scheduled monitor's time (the function's `maxDuration` is 300 s, vercel.json). It sends
 # pending alerts again for at most MONITOR_RETRY_SECONDS, then starts no organization after
@@ -106,6 +113,42 @@ def stops_passed(alerts: AlertSettings | None, store: AuditStore, order: list[An
         _alert(alerts, store, "audit.order", "audit_order", message)
 
 
+def log_alert_for(
+    alerts: AlertSettings | None, store: AuditStore, *, apart: bool = True
+) -> Callable[[str, str], None]:
+    """`alert(kind, why)`: what the log says is wrong (ADR-0039, point 4: `log.order`,
+    `log.untrusted`, `log.clock`, `log.lagging`, and `log.failed`, a scheduled integration that
+    raised), as the security log's line (the kind, with its
+    reason) and one critical alert to MENDARI_ALERT_WEBHOOK (`log_order`, ...), recorded and sent
+    again as every alert is. `why` is the integrator's, in the specification's codes, counts and
+    seconds: never an event's content. `apart`: posted on a thread of its own, so that the
+    integrator's thread never waits on a webhook."""
+
+    def alert(kind: str, why: str) -> None:
+        security_log.event(kind, outcome="error", reason=kind.removeprefix("log."))
+        message = f"the engine's log: {why}; follow the incident runbook (the log)"
+        post = (alerts, store, kind, kind.replace(".", "_"), message)
+        if apart:
+            threading.Thread(
+                target=_posted, args=post, name="mendari-log-alert", daemon=True
+            ).start()
+        else:
+            _alert(*post)
+
+    return alert
+
+
+def _posted(
+    alerts: AlertSettings | None, store: AuditStore, event: str, kind: str, message: str
+) -> None:
+    """`_alert` on a thread of its own: what it raises is logged by its type, never left to the
+    thread's end."""
+    try:
+        _alert(alerts, store, event, kind, message)
+    except Exception as error:
+        security_log.event("alert.unsent", outcome="error", reason=type(error).__name__)
+
+
 def _alert(
     alerts: AlertSettings | None, store: AuditStore, event: str, kind: str, message: str
 ) -> None:
@@ -148,13 +191,17 @@ def add_scheduled_routes(
     agents: dict[str, Agent],
     health_providers: dict[str, dict[str, str]],
     running_models: dict[str, dict[str, str | None]],
+    log_settings: LogSettings,
+    last_exported: log_export.LastExported | None = None,
 ) -> None:
     """Mount the scheduled jobs' routes. `cron_secret` is their credential (empty: they are
     not found). The checkpoint signs with `checkpoint_signer`, clears `published` (the newest
     signed statement this instance read, `server/audit_routes.py`) and calls `chain_broken`
     when the chain does not hold; the purge deletes what is older than `retention_days`; the
     monitor reports on each served agent (`agents`, with the variant and the model each slot
-    runs here) for every organization but `status_org`, and alerts through `alerts`."""
+    runs here) for every organization but `status_org`, and alerts through `alerts`. The log's
+    export tells `last_exported` the last head the jobs exported, once it verifies: the server's
+    integrator holds the log to it."""
 
     def require_cron(request: Request, job: str) -> None:
         """A scheduled job's route answers only `Authorization: Bearer $CRON_SECRET`, before any
@@ -286,6 +333,102 @@ def add_scheduled_routes(
             scheduled_run(store, "monitor", ok=True)
         return answered
 
+    def sent_apart(kind: str, why: str) -> None:
+        """A scheduled integration's alert (`log_alert_for`), sent in the request: what sending
+        raises is logged by its type (`alert.unsent`, as `_posted` logs it), never the run's
+        answer, which its record already holds."""
+        try:
+            log_alert_for(alerts, store, apart=False)(kind, why)
+        except Exception as error:
+            security_log.event("alert.unsent", outcome="error", reason=type(error).__name__)
+
+    @app.get("/api/internal/log", include_in_schema=False)
+    def scheduled_log(request: Request) -> dict[str, Any]:
+        """The log's integration where no thread of the server's runs (the hosted service,
+        `vercel.json`; ADR-0039, point 4): the integrator's turns until none says `more`, none
+        started past `LOG_RUN_S`, then a heartbeat where none signed (`run_scheduled`). A turn
+        that says what is wrong is alerted (`log_alert_for`), and nothing is signed over it. The
+        answer: the leaves made, whether a head was signed, whether more is left for the next
+        run, and the alert (None). The run is recorded `ok`, `partial` (`more`) or `failed` (the
+        alert's kind). `Authorization: Bearer $CRON_SECRET` only, as the purge."""
+        require_cron(request, "log")
+        try:
+            with repeatable():  # a turn sent again takes up where the last committed
+                ran, why = log_runner.run_scheduled(store, log_settings)
+        except Exception as error:
+            # Nothing was signed this run, and the next is a day away: recorded failed first,
+            # then said now, as an alert a turn says is, by the error's type alone; neither
+            # hides this error, which is raised on (`scheduled_run` never raises).
+            scheduled_run(store, "log", ok=False, detail="error")
+            sent_apart(
+                log_runner.FAILED,
+                f"the scheduled integration failed ({type(error).__name__}): no head was "
+                "signed this run",
+            )
+            raise
+        if ran["alert"] is not None:
+            scheduled_run(store, "log", ok=False, detail=ran["alert"])
+            sent_apart(ran["alert"], why or ran["alert"])
+        elif ran["more"]:
+            scheduled_run(store, "log", ok=True, outcome="partial", detail="more")
+        else:
+            scheduled_run(store, "log", ok=True)
+        return ran
+
+    exported_to = last_exported or log_export.LastExported()
+
+    def log_export_answered(sent: bytes, daily: bool) -> log_export.Archived:
+        """The export's answer (`log_export.archived`), the database's log held to the name this
+        deployment is configured with (`log_settings.origin`); a refusal is alerted once an
+        episode, and a folder of another log's (a restore) is said in the security log."""
+        answer = log_export.archived(
+            store, sent, daily=daily, told=exported_to.told, origin=log_settings.origin
+        )
+        refused = answer.refused
+        if refused is None:
+            exported_to.refusing(None)
+            if answer.result == log_export.ANOTHER_LOG:
+                security_log.event("log.export", reason="another_log")
+            return answer
+        security_log.event("log.export", outcome="error", reason=refused.code)
+        if exported_to.refusing(answer.result):
+            place = "" if refused.at is None else f" at {refused.at}"
+            sent_apart(
+                "log.export",
+                f"the export of the log was refused ({refused.code}{place}): the newest head "
+                "does not extend the last one exported, and nothing was written",
+            )
+        return answer
+
+    @app.post("/api/internal/log/export", include_in_schema=False)
+    async def scheduled_log_export(
+        request: Request, daily: int = Query(0, ge=0, le=1)
+    ) -> StreamingResponse:
+        """The log's export to the one-machine install's `backups/log/` (ADR-0039, point 6;
+        docs/spec/log.md section 8.2), which the jobs' container writes and the engine cannot:
+        the body is the last line of `heads.jsonl` and then `log-keys.json` (nothing before the
+        first export), and the answer a tar of what to write, with its `result`
+        (`log_export.archived`): what the last export did not hold, once the newest head is
+        checked to extend it. `daily=1`: the daily run's, which appends a later head of the same
+        size too. A refusal is answered `200` all the same, its `result` saying why, and sent to
+        the alert webhook once an episode (`log.export`). Not recorded as a run: it is every
+        minute, and `jobs.sh` says each on its own (`.log-status`). It only reads."""
+        await run_in_threadpool(require_cron, request, "log_export")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > log_export.MAX_SENT_BYTES:
+            raise HTTPException(413, "the last export's head and keys are past their caps")
+        sent = bytearray()
+        async for part in request.stream():
+            sent += part
+            if len(sent) > log_export.MAX_SENT_BYTES:
+                raise HTTPException(413, "the last export's head and keys are past their caps")
+        answer = await run_in_threadpool(log_export_answered, bytes(sent), daily == 1)
+        return StreamingResponse(
+            _chunks(answer.archive),
+            media_type="application/x-tar",
+            headers={"cache-control": "no-store"},
+        )
+
     def monitor_each_organization() -> dict[str, Any]:
         """What the scheduled monitor does (`scheduled_monitor`), and its answer."""
         started = clock.monotonic()
@@ -380,3 +523,12 @@ def add_scheduled_routes(
             timeout=10,
             store=store,
         )
+
+
+def _chunks(archive: Any, size: int = 64 * 1024) -> Any:
+    """An answer's tar, read in parts, and closed once sent (or the answer dropped)."""
+    try:
+        while part := archive.read(size):
+            yield part
+    finally:
+        archive.close()

@@ -50,7 +50,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.errors import MendariError
-from mendari.retrying import Retrying
+from mendari.retrying import Retrying, read_within
 from mendari.sandbox.code_systems import SANDBOX_TAG
 from mendari.sandbox.smart_launch import focus_search
 from mendari.standards.cds_hooks import ALSO_NOTED, ORDER_HOOKS, UNREADABLE_SUMMARY, service_id
@@ -372,7 +372,8 @@ class _client:
     def __enter__(self) -> Http:
         if self.given is not None:
             return self.given
-        self.made = httpx.Client(timeout=60, transport=Retrying())  # a busy engine: asked again
+        # A busy engine is asked again; each answer is read within the timeout in all.
+        self.made = read_within(httpx.Client(timeout=60, transport=Retrying()), 60)
         return self.made
 
     def __exit__(self, *_: object) -> None:

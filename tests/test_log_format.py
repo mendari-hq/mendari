@@ -1677,3 +1677,22 @@ def test_a_key_leaf_hides_no_time_and_is_missed_where_it_should_be() -> None:
     assert refusal(lf.verify_log, rotated((3, first - 1), (4, NOW)), ENTRY) == ("time", 3)
     unmade = exported(chain_of({}, {}, {}), (4, NOW), listed=note)
     assert refusal(lf.verify_log, unmade, ENTRY) == ("keys", 2)
+
+
+@pytest.mark.parametrize(
+    ("text", "fits"),
+    [
+        ("", True),
+        ("a" * lf.MAX_TEXT_BYTES, True),  # exactly the cap
+        ("a" * (lf.MAX_TEXT_BYTES + 1), False),  # one byte past it
+        ("é" * (lf.MAX_TEXT_BYTES // 2), True),  # 254 bytes of two-byte characters
+        ("é" * (lf.MAX_TEXT_BYTES // 2) + "é", False),  # 256 bytes, though 128 characters
+        ("a\0b", False),  # U+0000, which text(s) never holds
+        ("XX\0XX", False),
+        ("\0", False),
+        ("a\ud800b", False),  # a lone surrogate: no UTF-8 holds it
+    ],
+)
+def test_a_leaf_text_is_utf8_without_nul_and_at_most_the_cap(text: str, fits: bool) -> None:
+    """`leaf_text` (section 5.1): what a leaf's subject, kind or organization holds, each edge."""
+    assert lf.leaf_text(text) is fits

@@ -36,7 +36,7 @@ from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
-from mendari.retrying import Retrying
+from mendari.retrying import Retrying, get_within, read_within
 from mendari.sandbox.code_systems import SANDBOX_TAG
 from mendari.server.origin import OWN_REQUEST
 from mendari.standards.fhir import FhirAdapter
@@ -79,7 +79,7 @@ def find_patient(fhir: str, agent: Agent) -> str:
     """A synthetic patient who has something for the agent to decide: one of its focus
     resources (`focus_search`), whichever other agents' cases the server holds."""
     kind, narrowed = focus_search(agent)
-    response = httpx.get(
+    response = get_within(
         f"{fhir.rstrip('/')}/{kind}",
         params={"_tag": _TAG, **narrowed, "_count": "1"},
         headers={"accept": "application/fhir+json", "cache-control": "no-cache"},
@@ -116,7 +116,9 @@ def run(
     agent_id = agent.id
     patient = patient or find_patient(fhir, agent)
     iss = f"{launcher.rstrip('/')}/v/r4/fhir"
-    with httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()) as browser:
+    with read_within(  # each answer within the timeout in all
+        httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()), 60
+    ) as browser:
         started = browser.get(
             f"{engine}/smart/launch",
             params={"iss": iss, "launch": launch_value(patient, provider), "agent": agent_id},
@@ -175,7 +177,9 @@ def from_launch_url(url: str, *, engine: str) -> dict[str, Any]:
     engine = engine.rstrip("/")
     if not url.startswith(f"{engine}/smart/launch?"):
         raise MendariError(f"the launch URL is not {engine}/smart/launch")
-    with httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()) as browser:
+    with read_within(  # each answer within the timeout in all
+        httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()), 60
+    ) as browser:
         started = browser.get(url)
         authorize = _redirect(started, "the engine's launch")
         binding = _cookie(started, LAUNCH, "launch")

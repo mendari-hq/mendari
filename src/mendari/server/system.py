@@ -57,6 +57,9 @@ JOBS = (
     ("retention", "deleting kept inputs past their retention"),
     ("checkpoint", "the audit trail's daily checkpoint"),
     ("monitor", "checking each agent for drift"),
+    # Only where the scheduled job integrates the log (the hosted service, `Deployment.log_job`):
+    # elsewhere a thread of the server's does, and a run is counted only if one was made.
+    ("log", "signing the log over the audit trail"),
 )
 # The areas the console groups the checks under, in order.
 ACCESS = "Sign-in and people"
@@ -161,6 +164,9 @@ class Deployment:
     public_url: str | None = None
     forwarded: bool = False  # this request came with an X-Forwarded-For header
     scheduled: bool = False  # the scheduled jobs' secret is set, so their routes answer
+    # The log is integrated by its scheduled job (the hosted service, where no thread of the
+    # server's outlives its request): its run is expected every day as the others are.
+    log_job: bool = False
     runs: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     checkpoint: Mapping[str, Any] | None = None
     # The day of the newest checkpoint statement this deployment's key signed: the published one.
@@ -229,6 +235,7 @@ def checks(deployment: Deployment) -> list[SystemCheck]:
         _audit_chain(deployment),
         _checkpoint(deployment),
         _checkpoint_signing(deployment),
+        _log(deployment),
         _scheduled_jobs(deployment),
         _backup(deployment),
         _alerts(deployment),
@@ -703,6 +710,66 @@ def _checkpoint_signing(d: Deployment) -> SystemCheck:
     )
 
 
+def _log(d: Deployment) -> SystemCheck:
+    """The engine's log (ADR-0039): whether a key signs its heads, and how far it is behind the
+    audit trail, against the bound past which it alerts (`MENDARI_LOG_LAG_ALERT_S`)."""
+    label = "Signed log"
+    log = d.health.get("log")
+    if not isinstance(log, Mapping):
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "not_applicable",
+            "This engine does not report its log.",
+        )
+    behind, behind_s, bound = (
+        int(log.get(name) or 0) for name in ("behind", "behind_s", "alert_s")
+    )
+    if not log.get("signing"):
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "not_set",
+            "No key signs the log, so a decision's receipt stays pending and nothing outside "
+            "the database proves the audit trail was not rewritten.",
+            "Set MENDARI_LOG_KEY and MENDARI_LOG_ORIGIN, the log's name (the one-machine "
+            "install generates both), before the upgrade that opens the log, and restart.",
+        )
+    if bound and behind_s > bound:
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "attention",
+            f"The log is {behind:,} events behind the audit trail, the oldest chained "
+            f"{_duration(behind_s)} ago: no signed head covers them, so their receipts are "
+            "pending.",
+            "Check the server's log for the integrator's errors, and the alerts sent "
+            "(log.lagging, log.untrusted, log.order, log.clock); the incident runbook says what "
+            "each means.",
+        )
+    return _check(
+        "log",
+        AUDIT,
+        label,
+        "ok",
+        "The log is signed and follows the audit trail"
+        + (f" ({behind:,} events not yet in a signed head)." if behind else "."),
+    )
+
+
+def _duration(seconds: int) -> str:
+    """Seconds as a person reads them: `301 seconds (5 minutes)`."""
+    if seconds < 120:
+        return f"{seconds} seconds"
+    minutes = seconds // 60
+    if minutes < 120:
+        return f"{seconds} seconds ({minutes} minutes)"
+    return f"{seconds} seconds ({minutes // 60} hours)"
+
+
 # -- the daily jobs -------------------------------------------------------------------------------
 
 
@@ -755,7 +822,11 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
     failed = [name for name, run in ran.items() if run["outcome"] == "failed"]
     # Run from the command line, the monitor records nothing: without the scheduled routes its
     # absence says nothing, so it is not counted as missing.
-    expected = [name for name, _ in JOBS if d.scheduled or name != "monitor"]
+    expected = [
+        name
+        for name, _ in JOBS
+        if (d.scheduled or name != "monitor") and (d.log_job or name != "log")
+    ]
     missing = [name for name in expected if name not in ran]
     late = [
         name

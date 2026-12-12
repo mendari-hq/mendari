@@ -48,6 +48,7 @@ def health(**changes: Any) -> dict[str, Any]:
         "phi_keys": {"current": "a1b2c3d4", "read": []},
         "retention_days": 30,
         "checkpoint_key": "ed25519:0123456789abcdef",
+        "log": {"signing": True, "behind": 0, "behind_s": 0, "alert_s": 300},
         "last_purge": {"at": ago(hours=2), "retention_days": 30, "source": "schedule"},
         "input_hash": "hmac-sha256:e5f6a7b8",
         "rate_limits": {
@@ -115,6 +116,7 @@ KEYS = [
     "audit_chain",
     "checkpoint",
     "checkpoint_signing",
+    "log",
     "scheduled_jobs",
     "backup",
     "alerts",
@@ -324,6 +326,27 @@ CASES: list[Case] = [
     ("checkpoint_signing", {}, "ok", "checkpoint of 2026-11-23 is signed"),
     ("checkpoint_signing", {"health": health(checkpoint_key=None)}, "not_set", "not signed"),
     ("checkpoint_signing", {"statement_day": None}, "attention", "no checkpoint has been signed"),
+    # The engine's log (ADR-0039): signed, and how far behind against its bound.
+    ("log", {}, "ok", "signed and follows the audit trail."),
+    (
+        "log",
+        {"health": health(log={"signing": True, "behind": 12, "behind_s": 30, "alert_s": 300})},
+        "ok",
+        "(12 events not yet in a signed head)",
+    ),
+    (
+        "log",
+        {"health": health(log={"signing": False, "behind": 9, "behind_s": 900, "alert_s": 300})},
+        "not_set",
+        "receipt stays pending",
+    ),
+    (
+        "log",
+        {"health": health(log={"signing": True, "behind": 1500, "behind_s": 7300, "alert_s": 300})},
+        "attention",
+        "1,500 events behind the audit trail, the oldest chained 7300 seconds (2 hours) ago",
+    ),
+    ("log", {"health": health(log=None)}, "not_applicable", "does not report its log"),
     # The scheduled jobs.
     ("scheduled_jobs", {}, "ok", "and the drift check ran"),
     (
@@ -399,6 +422,20 @@ CASES: list[Case] = [
         "ok",
         "leaves no record when it is run from the command line",
     ),
+    # The hosted log's scheduled integration (ADR-0039): expected only where it is scheduled.
+    (
+        "scheduled_jobs",
+        {"log_job": True},
+        "attention",
+        "No run on record yet: signing the log over the audit trail.",
+    ),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run("failed", "RuntimeError")}},
+        "attention",
+        "The last run failed for: signing the log over the audit trail",
+    ),
+    ("scheduled_jobs", {"log_job": True, "runs": {**healthy().runs, "log": run()}}, "ok", "ran"),
     # Backups.
     ("backup", {}, "ok", "backed up and the backup file was read back"),
     ("backup", {"runs": {}}, "not_set", "No backup has been reported"),
@@ -623,6 +660,7 @@ def test_every_state_of_every_check_is_covered() -> None:
         "audit_chain": {"ok", "attention"},
         "checkpoint": {"ok", "attention", "not_set"},
         "checkpoint_signing": {"ok", "attention", "not_set"},
+        "log": {"ok", "attention", "not_set", "not_applicable"},
         "scheduled_jobs": {"ok", "attention", "not_set"},
         "backup": {"ok", "attention", "not_set"},
         "alerts": {"ok", "attention", "not_set"},
@@ -659,7 +697,7 @@ def test_the_answer_counts_the_states_and_says_whether_setting_up_is_finished() 
     answered = system.answer(healthy(), version="9.9.9")
     assert answered.format == "mendari.system-checks/1" and answered.version == "9.9.9"
     assert answered.checked_at == "2026-11-23T12:00:00+00:00"
-    assert answered.summary == {"ok": 19, "attention": 0, "not_set": 1, "not_applicable": 0}
+    assert answered.summary == {"ok": 20, "attention": 0, "not_set": 1, "not_applicable": 0}
     assert sum(answered.summary.values()) == len(KEYS)
     # In use (a decision made, an agent adopted): not a fresh install, whatever is unset.
     assert answered.setup.fresh is False and answered.setup.finished is False

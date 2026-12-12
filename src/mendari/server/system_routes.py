@@ -381,7 +381,7 @@ def system_deployment_for(
     auth: Auth,
     store: AuditStore,
     *,
-    health_details: Callable[[Request, Principal, str], dict[str, Any]],
+    health_details: Callable[..., dict[str, Any]],
     readiness: Readiness,
     newest_signed: Callable[[], dict[str, Any] | None],
     served_here: Callable[[], dict[str, Agent]],
@@ -438,7 +438,10 @@ def system_deployment_for(
         served = served_here()
         left_out = not_served(org_of(principal))
         return system.Deployment(
-            health={**public, **health_details(request, principal, org_of(principal))},
+            health={
+                **public,
+                **health_details(request, principal, org_of(principal), operator=True),
+            },
             ready=readiness.answer().body,
             now=clock.utc_now(),
             accounts="open"
@@ -457,6 +460,7 @@ def system_deployment_for(
             or None,
             forwarded=bool(request.headers.get("x-forwarded-for")),
             scheduled=bool(cron_secret),
+            log_job=bool(cron_secret) and bool(os.environ.get("VERCEL")),
             runs=runs,
             checkpoint=store.last_checkpoint(),
             statement_day=signed_day,

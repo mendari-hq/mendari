@@ -67,7 +67,7 @@ def test_a_patient_with_a_work_item_is_found(
         }
         return httpx.Response(200, json={"entry": [entry]}, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(smart_launch.httpx, "get", get)
+    monkeypatch.setattr(smart_launch, "get_within", get)
     assert smart_launch.find_patient("http://fhir:8080/fhir/", twin(tmp_path)) == "42"
     assert seen[0]["url"] == "http://fhir:8080/fhir/ServiceRequest"
     assert seen[0]["headers"]["cache-control"] == "no-cache"  # HAPI caches searches
@@ -120,7 +120,7 @@ def test_an_order_patient_is_found_beside_other_synthetic_orders(
         entries = [{"resource": o} for o in found[: int(params["_count"])]]
         return httpx.Response(200, json={"entry": entries}, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(smart_launch.httpx, "get", get)
+    monkeypatch.setattr(smart_launch, "get_within", get)
     found = smart_launch.find_patient("http://fhir:8080/fhir", twin(tmp_path))
     assert found == checked[0]["subject"]["reference"].rsplit("/", 1)[-1]
     assert asked[0]["code"] == CHECKED

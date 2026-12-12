@@ -44,7 +44,10 @@ spec:
           # Every store the database holds (the engine's, and the registry's where its tables
           # are), each in one transaction under its own lock, and a line a store of what it did.
           command: ["sh", "-c", "mendari migrate --db \"$DATABASE_URL\""]
+          # The engine's settings: the migration to mendari-engine/5 fixes the log's name from
+          # MENDARI_PUBLIC_URL (docs/operations/upgrades.md).
           envFrom:
+            - configMapRef: {name: mendari-config}
             - secretRef: {name: mendari-secrets}
           securityContext:
             allowPrivilegeEscalation: false

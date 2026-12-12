@@ -485,7 +485,7 @@ def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
         let_go.wait(10)
         raise httpx.ReadTimeout("said nothing")
 
-    monkeypatch.setattr(alerts_module.httpx, "post", silent)
+    monkeypatch.setattr(alerts_module, "post_within", silent)
     alert = app_module.quota_alert(AlertSettings("https://alerts.example.org/hook"), world.db)
     jobs = jobs_on(world, deadline_s=277, quota=1, on_quota=alert)
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # one case: the quota's one call

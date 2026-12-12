@@ -9,6 +9,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from mendari.core import tenancy
 from mendari.core.audit._base import _Base, _canonical, _now
 from mendari.core.audit._schema import (
     _APPEND_BATCH,
@@ -155,18 +156,29 @@ _EVENT_COLUMNS = ("decision_id", "event", "payload", "created_at", "prev_hash", 
 
 def _chainable(entries: Sequence[tuple[str, str, Any]]) -> None:
     """What may be chained of `entries` (`(decision_id, kind, payload)`), in any session,
-    refused before anything is: a kind or a subject that holds the chain's separator, and an
-    event of any kind but the deployment's that does not name its organization (`_bound`), so
-    a new kind cannot leave it out. A decision's record asks before the chain's lock, as it
-    makes its events (`_Decisions._prepared`, ADR-0033)."""
+    refused before anything is: a kind or a subject that holds the chain's separator, an event
+    of any kind but the deployment's that does not name its organization (`_bound`), so a new
+    kind cannot leave it out, and one that no leaf of the log could hold (ADR-0039, point 1: a
+    subject, a kind or an organization past `MAX_ORG_BYTES` bytes of UTF-8 or holding U+0000,
+    `tenancy.fits`), which would stop the log for good at it. A decision's record asks before the
+    chain's lock, as it makes its events (`_Decisions._prepared`, ADR-0033)."""
     # A separator in either would let two different events hash alike (`_chain_hash`).
     if any(_SEPARATOR in event or _SEPARATOR in subject for subject, event, _ in entries):
         raise ValueError("an event's kind or subject never holds the chain's separator")
-    for _, event, payload in entries:
+    for subject, event, payload in entries:
         if event not in DEPLOYMENT_KINDS and not (
             isinstance(payload, Mapping) and "org" in payload
         ):
             raise ValueError(f"a {event} event names its organization: chain it bound")
+        org = payload.get("org") if isinstance(payload, Mapping) else None
+        if not all(tenancy.fits(text) for text in (subject, event)) or not (
+            org is None or (isinstance(org, str) and tenancy.fits(org))
+        ):
+            raise ValueError(
+                "an event's subject, kind and organization are text of at most "
+                f"{tenancy.MAX_ORG_BYTES} bytes of UTF-8, with no U+0000: a leaf of the log holds "
+                "no other"
+            )
 
 
 def _held(db: _Session) -> None:

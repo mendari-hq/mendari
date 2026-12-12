@@ -93,6 +93,9 @@ def fixed(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     monkeypatch.setattr(harness, "__version__", "0.3.3")
     monkeypatch.setattr(written, "__version__", "0.3.3")
     monkeypatch.setenv(ALLOWED_ORIGINS_ENV, LISTED)
+    # The log's origin given, as the reference was written before a default one drew its digits
+    # from the seed: no other draw moves (the default's form is tests/test_log_settings.py's).
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "localhost/mendari/log")
     moved = Clock()
     with (
         ids.seeded(20261208),

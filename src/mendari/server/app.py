@@ -25,7 +25,8 @@ import logging
 import math
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -38,7 +39,7 @@ from starlette.middleware import Middleware
 
 from mendari import __version__, notices, settings
 from mendari.alerts import AlertSettings, alert_settings, check_webhook, deliver
-from mendari.core import accounts, actions, clock, idempotency
+from mendari.core import accounts, actions, clock, idempotency, tenancy
 from mendari.core import ids as engine_ids
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
@@ -48,6 +49,9 @@ from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
 from mendari.core.db import CLIENT_MARGIN_S, READ_BACK_S, WAIT_ROOM_S, time_left
 from mendari.core.decision import RECORD_FIRST_S, CallBudget, Decision, QuotaReached
+from mendari.core.log.export import LastExported
+from mendari.core.log.receipts import Receipts, Signal
+from mendari.core.log.runner import LogRunner
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.releases import Releases
@@ -78,7 +82,7 @@ from mendari.server.errors import add_error_handlers, error_response
 from mendari.server.feedback_routes import _NOTE, add_feedback_routes
 from mendari.server.fhir_routes import MAX_SEARCH_FORM_BYTES, add_fhir_media_types, add_fhir_routes
 from mendari.server.governance_routes import add_governance_routes
-from mendari.server.guard import BodyCap, add_guard
+from mendari.server.guard import BodyCap, add_guard, body_within_s, give_slot_back
 from mendari.server.headers import (
     HSTS,
     SECURITY_HEADERS,
@@ -96,6 +100,7 @@ from mendari.server.idempotency import (
     look_up_first,
 )
 from mendari.server.limits import DailyCap, Limiter, client_ip, limit_settings
+from mendari.server.log_routes import LogAnswers, add_log_routes
 from mendari.server.origin import OriginCheck, trusted_origins
 from mendari.server.pages import (
     DASHBOARD_DIR,
@@ -105,7 +110,7 @@ from mendari.server.pages import (
     versioned_page,
 )
 from mendari.server.readiness import Stop
-from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for
+from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for, log_alert_for
 from mendari.server.serving import (
     Promoted,
     agent_providers_for,
@@ -126,6 +131,7 @@ from mendari.server.shared import (
     input_reader,
     logged_reads_for,
     mounted_routes,
+    principal_of,
     runs_deployment_for,
 )
 from mendari.server.smart_routes import add_smart_routes
@@ -238,6 +244,18 @@ class ReviewRequest(BaseModel):
         return value
 
 
+def receipt_asker(request: Request) -> str | None:
+    """Who asked, for a caller who may fetch a receipt and not read the audit trail: only its own
+    decisions' receipts are its. Every scoped credential is one (no scope reaches the trail's
+    routes, `scopes.needed`, even one that gives `read` through a FHIR type), as are an EHR
+    launch and a CDS client (`receipt` without `read`). None for a caller who may read the trail
+    (unscoped, with `read`); "" (which asked for nothing) for one the chain names nobody as."""
+    principal = principal_of(request)
+    if principal.grant is None and principal.may("read"):
+        return None
+    return tenancy.requester() or ""
+
+
 def create_app(
     *,
     db_path: str | Path = "var/mendari.db",
@@ -323,6 +341,7 @@ def create_app(
         )
         cron_secret = ""
     body_limit = settings.max_body_bytes()  # likewise
+    body_s = body_within_s(body_limit)  # likewise: a malformed decision deadline stops it
     deadline_s = settings.decision_deadline_s()  # likewise
     rate_limits = limit_settings(sign_in=sign_in is not None)  # likewise
     org_limits = settings.org_daily_limits()  # likewise
@@ -348,6 +367,9 @@ def create_app(
     checkpoint_signer = checkpoint_key()  # likewise: a malformed MENDARI_CHECKPOINT_KEY stops it
     # Likewise a malformed MENDARI_RELEASE_KEY (or its next or previous keys): ADR-0037, section 4.
     release_keys = settings.release_settings()
+    # Likewise a malformed MENDARI_LOG_KEY, MENDARI_LOG_NEXT_KEY, MENDARI_LOG_BATCH_MS or
+    # MENDARI_LOG_LAG_ALERT_S (ADR-0039).
+    log_settings = settings.log_settings()
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )
@@ -505,7 +527,36 @@ def create_app(
     logged_reads = logged_reads_for(phi)
 
     default_agent = DEMO_AGENT if DEMO_AGENT in agents else next(iter(sorted(agents)), None)
+    # The log's integrator on a thread of the server's (ADR-0039, point 4): started with the app
+    # where a key signs and a process outlives its requests (not on Vercel, whose scheduled job
+    # integrates instead), stopped when the drain begins and with the app. The signal it tells
+    # when a turn signed a head is what an answer that waits for its receipt (`Prefer: wait`)
+    # waits for: no request integrates anything itself.
+    log_signal = Signal()
+    # The newest head the site's jobs exported (`backups/log/`), as the export's route last
+    # verified it: the integrator holds the log to it (ADR-0039, point 4).
+    last_exported = LastExported()
+    log_runner = LogRunner(
+        store,
+        log_settings,
+        exported=last_exported,
+        signal=log_signal,
+        alert=log_alert_for(alerts, store),
+        stopping=lambda: stop.stopping,
+    )
+    runs_log = log_settings.key is not None and not os.environ.get("VERCEL")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if runs_log:
+            log_runner.start()
+        try:
+            yield
+        finally:
+            log_runner.stop()
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Mendari",
         version=__version__,
         summary="Run, review, audit and evaluate healthcare decisions.",
@@ -530,6 +581,21 @@ def create_app(
         **FASTAPI_ARGUMENTS,
     )
     app.state.provider_settings_not_taken = not_taken  # `mendari serve --provider`
+    # The log as callers read it (ADR-0039, `server/log_routes.py`), and the signal its
+    # integrator's thread tells when a turn signed a head (phase 2b-2's seam): an answer that
+    # waits for its receipt (`Prefer: wait`) waits for that, and integrates nothing itself.
+    receipts = Receipts(store)
+    receipts.prime()  # the log's name, read once: no answer's pending receipt reads it again
+    app.state.log_signal = log_signal
+    app.state.log_runner = log_runner
+    # A wait ends in a full receipt only where this process's runner signs heads and is not
+    # stopping: elsewhere the pending receipt is answered at once, as RFC 7240 allows.
+    log_answers = LogAnswers(
+        receipts,
+        log_signal,
+        waits=lambda: runs_log and log_runner.running and not stop.stopping,
+        give_back=lambda request: give_slot_back(request, model_work),
+    )
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
@@ -609,6 +675,7 @@ def create_app(
         session_lifetime=session_lifetime,
         cap=cap,
         org_limits=org_limits,
+        log_settings=log_settings,
     )
     add_health_routes(app, auth, health_details=health_details, readiness=serving.readiness)
     add_agent_routes(
@@ -628,7 +695,9 @@ def create_app(
         decision_for=decision_for,
         store=store,
         releases=releases,
+        log=log_answers,
     )
+    add_log_routes(app, receipts, asker=receipt_asker)
     add_action_routes(app, store, decision_for=decision_for, releases=releases)
     add_agent_report_routes(
         app,
@@ -768,6 +837,8 @@ def create_app(
         agents=agents,
         health_providers=serving.health_providers,
         running_models=serving.running_models,
+        log_settings=log_settings,
+        last_exported=last_exported,
     )
     add_feedback_routes(
         app,
@@ -820,7 +891,9 @@ def create_app(
         keys=keys,
         secret=key_secret,
         replays={
-            "decision": decision_replay(store, NOTICE, tokens=releases is not None),
+            "decision": decision_replay(
+                store, NOTICE, tokens=releases is not None, receipts=receipts
+            ),
             "action": action_replay(store, NOTICE, tokens=releases is not None),
             "hold": hold_replay(store, lifted=False),
             "lift": hold_replay(store, lifted=True),
@@ -835,7 +908,10 @@ def create_app(
     # would wrap the 413 it raises mid-body in an exception group, which FastAPI answers with a
     # 400. The engine's own middleware is plain ASGI (`server/asgi.py`); the registry's is not.
     app.add_middleware(
-        BodyCap, limit=body_limit, counted_within=(REGISTRY_PREFIX,) if registry_on else ()
+        BodyCap,
+        limit=body_limit,
+        within_s=body_s,
+        counted_within=(REGISTRY_PREFIX,) if registry_on else (),
     )
     add_fhir_media_types(app)  # inside the guard, so sign-in answers first
     add_guard(
@@ -896,7 +972,7 @@ def create_app(
         # The engine's body limit, innermost in the registry too (as above, and for the same
         # reason): the registry's own routes read through it directly. A declared length over
         # the limit never gets this far.
-        registry_app.user_middleware.append(Middleware(BodyCap, limit=body_limit))
+        registry_app.user_middleware.append(Middleware(BodyCap, limit=body_limit, within_s=body_s))
         app.mount(REGISTRY_PREFIX.rstrip("/"), registry_app, name="registry")
         app.state.registry_store = registry_store  # closed by whoever closes the app (tests)
         if auth.enabled:  # the people's routes need someone signed in
@@ -1007,6 +1083,7 @@ def create_app(
         lifetime=session_lifetime,
         site_codes=site_maps,
         declarations=declarations,
+        log=log_answers,
     )
 
     # The System routes (`server/system_routes.py`): the deployment's readiness as checks, and

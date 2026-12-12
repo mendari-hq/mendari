@@ -87,6 +87,7 @@ from mendari.core.audit._decisions import (
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
 from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
 from mendari.core.audit._health import HealthFigures, _Health
+from mendari.core.audit._log import LAG, LAG_COUNTED, LOG_CHAIN, _Log, lag_of
 from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Machines, _thumbprint
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations
@@ -128,6 +129,10 @@ from mendari.core.audit._schema import (
     KEY_OVERLAP_HOURS,
     KEYS_CHAIN,
     KNOWN,
+    LOG_ALIVE,
+    LOG_OPENED_AT,
+    LOG_ORIGIN,
+    LOG_ROOT,
     MACHINE_ROLES,
     MONITOR_KEPT_DAYS,
     NOTICE_EVENT,
@@ -187,7 +192,7 @@ from mendari.core.audit._verify import (
     store_version_sha256,
 )
 from mendari.core.audit._workflow_runs import _run_decision, _WorkflowRuns
-from mendari.core.audit._write import Stops, StopsMoved
+from mendari.core.audit._write import Answering, Stops, StopsMoved
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Baseline, connect
 from mendari.core.db import Session as _Session
@@ -240,6 +245,7 @@ class AuditStore(
     _AdministrativeEvents,
     _Statistics,
     _WorkflowRuns,
+    _Log,
 ):
     def __enter__(self) -> AuditStore:
         return self

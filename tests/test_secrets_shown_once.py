@@ -84,6 +84,14 @@ MADE: dict[tuple[str, str], str] = {
     ("server/scheduled_routes.py", "monitor_each_organization"): "a run's id",
     ("core/audit/_notes.py", "_made_note"): "a note's salt",
     ("core/written.py", "record_grades"): "a salt",
+    ("core/log/integrator.py", "_built"): "a nonce",
+    # an answer's salt (ADR-0039, point 5): drawn once for a decision, served only in its
+    # answer's receipt, kept nowhere; the commitment it salts holds no secret of the deployment
+    ("server/log_routes.py", "answering_of"): "a salt",
+    ("core/decision.py", "_record"): "a salt",
+    ("core/audit/_decisions.py", "record"): "a salt",
+    # the 8 hex digits of a log's default origin (ADR-0039, point 12): a name, no secret
+    ("settings.py", "log_origin"): "an id",
     ("core/phi.py", "seal_with"): "a nonce",
     ("core/session_seal.py", "seal"): "a nonce",
     ("hub/site_signing.py", "sign"): "a signed record's nonce",

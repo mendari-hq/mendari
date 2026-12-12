@@ -919,7 +919,7 @@ def upstream(
         alerted.append(dict(headers))
         return httpx.Response(204)
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", "https://hooks.example.org/alerts")
     monkeypatch.setenv("MENDARI_ALERT_SECRET", "s" * 40)
     monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "decisions=1")  # reached at once: an alert
@@ -1007,7 +1007,7 @@ def test_a_quota_alert_posted_on_its_own_thread_carries_the_trace(
         sent.append(dict(headers))
         return httpx.Response(204)
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     settings = alerts_module.AlertSettings(
         webhook="https://hooks.example.org/alerts", secret="s" * 40
     )
@@ -1464,6 +1464,18 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     reading, _ = message_ehr()  # the triage fixture's hook, its record read from the EHR
     assert ask("POST", HOOK, json=reading).status_code == 200
     assert ehr.requests, "the hook read nothing from the EHR"
+    # An answer's salt (ADR-0039, point 5): one the caller sent, and one drawn, each served in the
+    # answer's receipt alone (searched for below).
+    sent_salt = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
+    salted = ask(
+        "POST",
+        DEMO_DECIDE,
+        json=said,
+        headers={**PLANTED_HEADERS, "mendari-answer-salt": sent_salt},
+    )
+    assert salted.status_code == 200, salted.text
+    assert salted.json()["receipt"]["answer"]["salt"] == sent_salt
+    salts = [sent_salt, decision["receipt"]["answer"]["salt"]]
 
     # A caller's own words, each where a request can carry them, and each refused or not found.
     for method, url, sent in (
@@ -1486,6 +1498,8 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         ("POST", DEMO_DECIDE, {"json": said, "headers": {"idempotency-key": CANARY}}),
         ("POST", DEMO_DECIDE, {"json": said, "headers": {"idempotency-key": CANARY}}),
         ("POST", DEMO_DECIDE, {"json": said, "headers": {"idempotency-key": CANARY * 20}}),
+        # An answer's salt that is none (ADR-0039): refused, and not repeated.
+        ("POST", DEMO_DECIDE, {"json": said, "headers": {"mendari-answer-salt": CANARY}}),
         # A release token, a start and a receipt of the caller's own words: each refused.
         ("POST", f"/api/actions/{PATH_ID}/start", {"json": {"token": CANARY}}),
         ("POST", f"/api/actions/{PATH_ID}/start", {"json": {"token": token[:-8] + CANARY}}),
@@ -1556,7 +1570,11 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     upstream_trace = json.dumps([trace_headers(sent) for sent in [*asked, *ehr.requests]])
     logs = logged(capsys, caplog)
     nothing_leaked(heard, logs, refused(answers), upstream_trace)
-    for secret in (os.environ["MENDARI_RELEASE_KEY"], token, json.loads(token)["payload"]):
+    secrets_held = [os.environ["MENDARI_RELEASE_KEY"], token, json.loads(token)["payload"]]
+    for salt in salts:
+        unpadded = salt + "=" * (-len(salt) % 4)
+        secrets_held += [salt, base64.urlsafe_b64decode(unpadded).hex()]
+    for secret in secrets_held:
         assert secret not in heard.text() and secret not in logs and secret not in upstream_trace
     # What went upstream as a trace is this listener's own spans, never the caller's header.
     assert all("traceparent" in sent.headers for sent in [*asked, *ehr.requests])
@@ -1566,7 +1584,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
 # What the fourth way of running adds to the first three: sign-in with memberships, the agent
 # registry mounted under the engine, and an organization's agent store: every route there is.
 EVERYTHING = "memberships, registry and store"
-DOCUMENTED = {"off": 92, "hash": 92, "encrypt": 92, EVERYTHING: 180}
+DOCUMENTED = {"off": 98, "hash": 98, "encrypt": 98, EVERYTHING: 186}
 
 
 @pytest.mark.parametrize("mode", list(DOCUMENTED))

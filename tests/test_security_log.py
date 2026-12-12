@@ -488,7 +488,7 @@ def test_a_rate_limit_is_logged_once_per_bucket_and_a_quota_once_a_day(
     encrypt_mode(monkeypatch)  # sign-in never runs PHI mode off
     monkeypatch.setenv("MENDARI_RATE_LIMITS", "on,decide=2/min")
     monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "decisions=1")
-    monkeypatch.setattr(alerts_module.httpx, "post", lambda *_, **__: None)
+    monkeypatch.setattr(alerts_module, "post_within", lambda *_, **__: None)
     db = tmp_path / "a.db"
     client = TestClient(create_app(db_path=db))
     key_id, machine = key(db)
@@ -623,11 +623,11 @@ def test_no_library_logs_a_url_when_the_host_logs_info(
     create_app(db_path=tmp_path / "a.db")
     answered = httpx.MockTransport(lambda request: httpx.Response(200, json={"id": "pt-secret"}))
 
-    def post(url: str, **options: Any) -> httpx.Response:
+    def post(url: str, *, now: Any = None, **options: Any) -> httpx.Response:
         with httpx.Client(transport=answered) as client:
             return client.post(url, **options)
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     webhook = "https://hooks.example.org/services/T000/B000/WebhookSecretToken"
     with AuditStore(tmp_path / "b.db") as store:
         quota_alert(AlertSettings(webhook), store)("default", "decisions", 5)

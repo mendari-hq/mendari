@@ -102,6 +102,11 @@ MAX_OUTPUT_CHARS = 8_000
 KEPT_KEYS = 1024
 KEPT_S = 900.0
 MAX_KEY_CHARS = 255
+# How long a request's body may take to arrive, in seconds: the longest an engine waits for an
+# agent's answer (`timeout_seconds`, 120 s at most). A body still arriving after that is no
+# engine's call (the engine has given up on it), and a client that sends a byte at a time holds
+# the service no longer.
+BODY_S = 120.0
 # Where `authorize` asks, and with what key: the Mendari that made the decision.
 URL_ENV = "MENDARI_URL"
 KEY_ENV = "MENDARI_KEY"
@@ -311,6 +316,10 @@ class Authorization:
         return self.disposition == "released"
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 _UNREACHABLE = Authorization("blocked", "unreachable")
 
 
@@ -374,7 +383,15 @@ def authorize(
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout_s) as answer:
             if answer.status != 200:
                 return _UNREACHABLE
-            found = json.loads(answer.read(MAX_RESPONSE_BYTES + 1))
+            # The body within `timeout_s` in all, not each read, and no more than a disposition
+            # needs: a host that sends a byte at a time is unreachable once the time is past.
+            deadline = _monotonic() + timeout_s
+            body = bytearray()
+            while part := answer.read1(MAX_RESPONSE_BYTES + 1 - len(body)):
+                body += part
+                if len(body) > MAX_RESPONSE_BYTES or _monotonic() > deadline:
+                    return _UNREACHABLE
+            found = json.loads(bytes(body))
     except (OSError, ValueError, urllib.error.URLError):  # a timeout and a refusal are OSErrors
         return _UNREACHABLE
     if not isinstance(found, dict):
@@ -414,7 +431,7 @@ class Deduplicated:
         """The answer for `key`: its first one, awaited if it is still running, or `run()`'s.
         An `AgentError(422)` when the key came with another body."""
         digest = hashlib.sha256(body).hexdigest()
-        now = time.monotonic()
+        now = _monotonic()
         self._forget_old(now)
         found = self._kept.get(key)
         if found is not None:
@@ -483,7 +500,10 @@ def create_app(
     async def decide(request: Request) -> JSONResponse:
         if not _authorized(request.headers.get("authorization")):
             return _error(401, "unauthorized")
-        raw = await _bounded_body(request)
+        try:
+            raw = await _bounded_body(request)
+        except TimeoutError:
+            return _error(408, f"the request did not arrive within {BODY_S:g} s")
         if raw is None:
             return _error(413, "the request is too large")
         try:
@@ -519,16 +539,27 @@ def _authorized(header: str | None, environ: Mapping[str, str] = os.environ) -> 
 
 async def _bounded_body(request: Request) -> bytes | None:
     """The request's body, or None once it is larger than `MAX_BODY_BYTES`: read as it arrives
-    and never held past the limit (a declared length over it is refused before any is read)."""
+    and never held past the limit (a declared length over it is refused before any is read).
+    A `TimeoutError` once it has taken longer than `BODY_S` to arrive, each part waited for no
+    longer than what is left, so a client that sends a byte at a time, or stops, holds nothing."""
     declared = request.headers.get("content-length", "")
     if declared.isdecimal() and int(declared) > MAX_BODY_BYTES:
         return None
+    deadline = _monotonic() + BODY_S
+    parts = aiter(request.stream())
     body = bytearray()
-    async for chunk in request.stream():
+    while True:
+        left = deadline - _monotonic()
+        if left <= 0:
+            raise TimeoutError
+        try:
+            async with asyncio.timeout(left):  # in this task: no task of its own for each part
+                chunk = await anext(parts)
+        except StopAsyncIteration:
+            return bytes(body)
         body += chunk
         if len(body) > MAX_BODY_BYTES:
             return None
-    return bytes(body)
 
 
 def _error(status: int, message: str) -> JSONResponse:

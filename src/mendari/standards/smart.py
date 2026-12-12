@@ -42,6 +42,7 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from mendari.core import clock
+from mendari.core.tenancy import fits
 from mendari.errors import AuthError, FhirError, MendariError, SmartError
 from mendari.providers.base import finite_number
 from mendari.standards import oidc
@@ -55,7 +56,7 @@ LEVELS = ("view", "decide")  # what a registered EHR's launch may do (server/aut
 # A clinician's fhirUser, relative or absolute: a patient portal's (Patient, RelatedPerson) is not.
 _CLINICIAN = re.compile(r"(?:^|/)(?:Practitioner|PractitionerRole)/[A-Za-z0-9\-.]{1,64}\Z")
 _FHIR_ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}\Z")
-_ORG = re.compile(r"[^\s,=]{1,100}")  # an organization id (it may hold a colon)
+_ORG = re.compile(r"[^\s,=]{1,100}")  # an organization id (it may hold a colon), and `fits`
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ def smart_ehrs() -> dict[str, Registration]:
         given, _, grant = item.rpartition("=")
         org, _, level = grant.rpartition(":")
         base = normalize_base(given)
-        if base is None or not _ORG.fullmatch(org) or level not in LEVELS:
+        if base is None or not _ORG.fullmatch(org) or not fits(org) or level not in LEVELS:
             raise MendariError(
                 f"MENDARI_SMART_EHRS: {item!r} must look like "
                 "https://ehr.example.org/fhir=<organization>:<view|decide>"

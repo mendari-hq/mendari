@@ -222,7 +222,7 @@ def test_a_broken_chain_signs_nothing_and_alerts_the_operator(
         sent.append(json.loads(kwargs["content"]))
         return httpx.Response(204, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     client = serving(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     decide(store, triage_agent, 2)
@@ -316,7 +316,7 @@ def test_a_statement_planted_in_the_database_is_never_signed_over_or_published(
         sent.append(json.loads(kwargs["content"]))
         return httpx.Response(204, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    monkeypatch.setattr(alerts_module, "post_within", post)
     client = serving(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     decide(store, triage_agent, 2)

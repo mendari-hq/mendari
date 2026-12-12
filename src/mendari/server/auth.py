@@ -169,17 +169,22 @@ ROLES = ("viewer", "reviewer", "service", "governance", "admin")
 # `discover` (every role; never an EHR launch): the lists of the agents a principal may decide
 # with, `GET /api/agents` and `GET /cds-services`, which a decide-scoped credential also reaches
 # (server/scopes.py, ADR-0004 as amended).
+# `receipt` (every role that reads): a decision's receipt in the log (ADR-0039), which a
+# decide-scoped credential also reaches for the decisions it asked for (server/scopes.py).
 PERMISSIONS: dict[str, frozenset[str]] = {
-    "viewer": frozenset({"read", "discover"}),
-    "reviewer": frozenset({"read", "discover", "read_input", "decide", "review", "outcome"}),
-    "service": frozenset({"read", "discover", "decide", "outcome"}),
+    "viewer": frozenset({"read", "discover", "receipt"}),
+    "reviewer": frozenset(
+        {"read", "discover", "receipt", "read_input", "decide", "review", "outcome"}
+    ),
+    "service": frozenset({"read", "discover", "receipt", "decide", "outcome"}),
     # `promote` (LP-20h): signing off an agent store's version to be served to the organization,
     # people only; never its author (the store refuses one), and not the automation approval.
-    "governance": frozenset({"read", "discover", "approve", "promote"}),
+    "governance": frozenset({"read", "discover", "receipt", "approve", "promote"}),
     "admin": frozenset(
         {
             "read",
             "discover",
+            "receipt",
             "read_input",
             "decide",
             "review",
@@ -304,9 +309,13 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("GET", r"^/api/audit/checkpoint\Z", "public"),
         # The scheduled monitor (LP-21f): the same secret, checked there.
         ("GET", r"^/api/internal/monitor\Z", "public"),
+        # The log's integration where no thread runs (ADR-0039): the same secret, checked there.
+        ("GET", r"^/api/internal/log\Z", "public"),
         # A backup reported by the schedule that made it (the one-install template's nightly
         # dump): the same secret, checked there.
         ("POST", r"^/api/internal/backup\Z", "public"),
+        # The log's export to the one-machine install's backups (ADR-0039, point 6): likewise.
+        ("POST", r"^/api/internal/log/export\Z", "public"),
         ("GET", r"^/api/notice\Z", "read"),
         ("GET", r"^/api/holds\Z", "read"),
         ("POST", r"^/api/holds\Z", "approve"),
@@ -393,6 +402,15 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("PUT", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
         ("DELETE", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
         ("POST", r"^/api/connections/[^/]+/[^/]+/check\Z", "keys"),
+        # The log (ADR-0039, `server/log_routes.py`), each scoped as the audit routes are. An
+        # organization's stream and its bundles hold its administrative events (its keys,
+        # people, approvals and holds), which only its administrators read anywhere else (above):
+        # theirs. A decision's receipt is whoever may read its audit record, or asked for the
+        # decision (`receipt`, `Principal.may`); the head, the keys and the tiles (hashes) carry
+        # no organization's rows.
+        ("GET", r"^/api/log/(stream\Z|tile/(org|entries)/)", "admin"),
+        ("GET", r"^/api/log/receipts/[^/]+\Z", "receipt"),
+        ("GET", r"^/api/log/", "read"),
         ("GET", r"^/api/", "read"),
     ]
 ]
@@ -1476,8 +1494,10 @@ def _refused_permission(principal: Principal, reason: str) -> None:
 def _signin_refused(reason: str, *, actor: str | None = None) -> None:
     """A sign-in that did not complete: `idp_configuration`, `idp_unavailable`, `idp_error`,
     `state_unknown`, `browser` (the callback reached a browser that did not start the sign-in),
-    `token_exchange`, `id_token_invalid`, `no_subject`, `no_role` or `no_organization` (an
-    organization claim that is empty or not a string; both with the person's opaque id)."""
+    `token_exchange`, `id_token_invalid`, `no_subject`, `no_role`, `no_organization` (an
+    organization claim that is empty or not a string) or `organization_unfit` (one no leaf of the
+    log can name: past `tenancy.MAX_ORG_BYTES` bytes, or holding U+0000); the last three with the
+    person's opaque id)."""
     security_log.event("auth.signin.refused", outcome="refused", reason=reason, actor=actor)
 
 
@@ -1617,6 +1637,14 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
             # Never `default` for an organization claim that names none ("" collapsed into it).
             _signin_refused("no_organization", actor=person)
             raise AuthError("your account's organization claim is empty; ask an administrator", 403)
+        if claimed is not None and not tenancy.fits(claimed):
+            # No event of it could be a leaf of the log, and none after it (ADR-0039, point 1).
+            _signin_refused("organization_unfit", actor=person)
+            raise AuthError(
+                f"your account's organization claim is longer than {tenancy.MAX_ORG_BYTES} bytes "
+                "or holds U+0000; ask an administrator",
+                403,
+            )
         org = claimed or DEFAULT_ORG
         name = str(claims.get("name") or claims.get("email") or claims.get("sub"))
         session, expires_at = sessions.begin(

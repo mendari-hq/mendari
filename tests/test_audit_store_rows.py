@@ -80,6 +80,9 @@ def fixed(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     counter = itertools.count(1)
     monkeypatch.setattr(secrets, "token_hex", lambda n=32: f"{next(counter):0{2 * n}x}")
     monkeypatch.setattr(secrets, "token_urlsafe", lambda n=32: f"t{next(counter):0{n}d}")
+    # The log's origin given, as the reference was written before a default one drew its digits
+    # from the seed: no other draw moves (the default's form is tests/test_log_settings.py's).
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "localhost/mendari/log")
     moved = Clock()
     with (
         ids.seeded(20261102),

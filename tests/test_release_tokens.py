@@ -787,6 +787,53 @@ def test_a_released_action_carries_a_token_a_runner_checks_against_the_key_set(
     assert blocked["disposition"] != "released" and "release" not in blocked
 
 
+def test_a_decision_whose_tokens_cannot_be_read_is_answered_and_says_which_were_not_issued(
+    signing: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of where its actions were released comes after the decision committed: a busy
+    database there never holds the answer back (ADR-0039, point 5). The decision is answered,
+    with its receipt and its salt, and each released action whose token was not issued says so
+    (`release: null`); asking for the action again gives a fresh one."""
+    from mendari.core import db as core_db
+    from mendari.errors import StoreBusy
+    from tests.support.log_http import DECIDE, committed_to, created
+
+    by = pinned_from(signing)
+    asked: list[str] = []
+
+    def busy(self: AuditStore, decision_id: str) -> dict[str, dict[str, Any]]:
+        asked.append(decision_id)
+        raise StoreBusy("connection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(AuditStore, "release_points", busy)
+        patched.setattr(core_db, "READ_BACK_S", 0.2)
+        answered = signing.post(f"{BASE}/decide", json=message(REFILL))
+    assert answered.status_code == 200, answered.text
+    decided = answered.json()
+    assert asked and set(asked) == {decided["id"]}
+    released = [a for a in decided["actions"] if a["disposition"] == "released" and "check" in a]
+    assert released and all(a["release"] is None for a in released)
+    assert all("release" not in a for a in decided["actions"] if a not in released)
+    receipt = decided["receipt"]
+    assert receipt["status"] == "pending"
+    salt = base64.urlsafe_b64decode(receipt["answer"]["salt"] + "=")
+    payload = created(signing, decided["id"])["payload"]
+    assert committed_to(DECIDE, answered.content, salt) == payload["answer_sha256"]
+    contact = next(a for a in released if a["name"] == "send_template")
+    again = signing.post(
+        f"{BASE}/actions",
+        json={
+            "decision_id": decided["id"],
+            "name": "send_template",
+            "arguments": contact["arguments"],
+        },
+    ).json()
+    assert again["repeated"] is True
+    fresh = rf.verify(again["release"], by, audience="open", now=clock.epoch_s())
+    assert fresh["sub"] == contact["id"]
+
+
 def test_a_tokens_risk_approval_is_named_by_one_rule_on_both_routes(
     tmp_path: Path, db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -921,14 +968,6 @@ def test_the_format_imports_only_the_standard_library_and_pyca_cryptography(modu
             roots.add(node.module.split(".")[0])
     assert roots - {"__future__"} <= set(sys.stdlib_module_names) | {"cryptography"}
     assert "mendari" not in roots
-
-
-def test_nothing_of_mendari_imports_the_log_s_format_yet() -> None:
-    """ADR-0039's phase 0 ships no runtime path (`notes/plans/e5-log.md`): the engine's log, its
-    export and its clients come after, and take this test out."""
-    package = ROOT / "src" / "mendari"
-    naming = [p.name for p in package.rglob("*.py") if "log_format" in p.read_text("utf-8")]
-    assert naming == []
 
 
 def test_what_the_vectors_expect_never_comes_from_the_verifier() -> None:

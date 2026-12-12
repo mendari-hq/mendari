@@ -47,15 +47,31 @@ The key is the caller's, kept across every try (the request is sent again as it 
 gives a fresh one (`new_key`) to each mutating request a client sends without one, where the
 route takes one (`mendari.client` sends its own; the registry's client gives each of its writes
 one).
+
+**An answer is read within a time in all** (`read_within`, ADR-0029): httpx's timeout bounds
+each step of a request, a read of its answer among them, never the whole, so a host that sends
+a byte a little inside it (of its status line and headers, or of its body) holds the caller for
+as long as it likes. Each of Mendari's own clients is built through `read_within`, which holds
+each try of a request, from when it is sent to the last byte of its answer, to its bound (a
+request's own, `READ_WITHIN`): every step its connection takes (connecting, the TLS handshake,
+each write and each read, the headers' included) waits no longer than what is left of it, and
+past it the read ends (`httpx.ReadTimeout`; a connect or a write, its own timeout), a read still
+waiting included. `Retrying` begins the bound again at each try. `get_within` and `post_within`
+are `httpx.get` and `httpx.post` on such a client. `tests/test_bounded_waits.py` holds every
+client the package builds to it.
 """
 
 from __future__ import annotations
 
 import random
+import ssl
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
+from typing import Any, cast
 
+import httpcore
 import httpx
 
 # Tries in all for a request without a key, the first included.
@@ -72,6 +88,9 @@ HEADER = "Idempotency-Key"
 MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # What a keyed request is asked again after, with a `Retry-After` (ADR-0037, section 7).
 _KEYED_STATUSES = frozenset({409, 429, 503})
+# A request's own bound on reading its answer, in seconds (`read_within`), where the client's
+# would end a longer one too soon (a registry's archive, a Bulk file).
+READ_WITHIN = "mendari.read_within_s"
 
 
 def _pause(seconds: float) -> None:
@@ -158,6 +177,7 @@ class Retrying(httpx.BaseTransport):
             return self._keyed(request)
         tried = 1
         while True:
+            _begin(request)
             response = self._transport.handle_request(request)
             wait = retry_after_s(response)
             if wait is None or tried >= self._tries or not sendable:
@@ -172,6 +192,7 @@ class Retrying(httpx.BaseTransport):
         attempt = 0
         while True:
             try:
+                _begin(request)
                 response = self._transport.handle_request(request)
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
@@ -188,3 +209,227 @@ class Retrying(httpx.BaseTransport):
 
     def close(self) -> None:
         self._transport.close()
+
+
+class _Reading:
+    """One try of a request held to `bound_s` in all, on `clock`: from when it is sent (`begin`,
+    again at each try, `Retrying`) to the last byte of its answer."""
+
+    def __init__(self, request: httpx.Request, bound_s: float, clock: Callable[[], float]) -> None:
+        self.request, self.bound_s, self.clock = request, bound_s, clock
+        self.until = clock() + bound_s
+
+    def begin(self) -> None:
+        self.until = self.clock() + self.bound_s
+
+    def late(self) -> httpx.ReadTimeout:
+        return httpx.ReadTimeout(
+            f"the answer took longer than {self.bound_s:g} s in all", request=self.request
+        )
+
+    def left(self, timeout: float | None, late: type[Exception]) -> float:
+        """What is left of the bound, or `timeout` if that is less; `late` (httpcore's timeout of
+        the step) once nothing is left, so that no step starts after the bound."""
+        left = self.until - self.clock()
+        if left <= 0:
+            raise late(f"the answer took longer than {self.bound_s:g} s in all")
+        return left if timeout is None else min(timeout, left)
+
+
+# The try under way on this thread, whose every step waits at most what is left of it (`_Held`);
+# set only while a client built with `read_within` sends a request or reads its answer.
+_READING: ContextVar[_Reading | None] = ContextVar("mendari_reading", default=None)
+# Where a request carries its `_Reading`.
+_HELD = "mendari.reading"
+
+
+def _left(timeout: float | None, late: type[Exception]) -> float | None:
+    reading = _READING.get()
+    return timeout if reading is None else reading.left(timeout, late)
+
+
+def _begin(request: httpx.Request) -> None:
+    """A try of `request` begins: its bound, if it has one, from now."""
+    reading = request.extensions.get(_HELD)
+    if isinstance(reading, _Reading):
+        reading.begin()
+
+
+class _Held(httpcore.SyncBackend):
+    """httpcore's network backend, each step of a connection held to the try under way
+    (`_READING`): connecting, the TLS handshake, each write and each read wait no longer than
+    what is left of it, so a host that sends its headers, or its body, a byte a little inside
+    each read's timeout, or stops, is cut at the bound."""
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        timeout = _left(timeout, httpcore.ConnectTimeout)
+        return _HeldStream(super().connect_tcp(host, port, timeout, local_address, socket_options))
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        timeout = _left(timeout, httpcore.ConnectTimeout)
+        return _HeldStream(super().connect_unix_socket(path, timeout, socket_options))
+
+
+class _HeldStream(httpcore.NetworkStream):
+    """A connection's stream, each step held to the try under way (`_Held`)."""
+
+    def __init__(self, stream: httpcore.NetworkStream) -> None:
+        self._stream = stream
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, _left(timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, _left(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        timeout = _left(timeout, httpcore.ConnectTimeout)
+        return _HeldStream(self._stream.start_tls(ssl_context, server_hostname, timeout))
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+class _Sent(httpx.BaseTransport):
+    """`transport`, with the request's `_Reading` the try under way while it is sent and its
+    answer's headers read (`_READING`)."""
+
+    def __init__(self, transport: httpx.BaseTransport) -> None:
+        self._transport = transport
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        reading = request.extensions.get(_HELD)
+        token = _READING.set(reading if isinstance(reading, _Reading) else None)
+        try:
+            return self._transport.handle_request(request)
+        finally:
+            _READING.reset(token)
+
+    def close(self) -> None:
+        self._transport.close()
+
+
+def _held(transport: httpx.BaseTransport) -> httpx.BaseTransport:
+    """`transport`, the first connection pool under it (through `Retrying` and the like, by
+    their `_transport`) connecting through `_Held`, and the try under way set while it sends."""
+    inner: Any = transport
+    while inner is not None:
+        pool = getattr(inner, "_pool", None)
+        if pool is not None:
+            pool._network_backend = _Held()
+            break
+        inner = getattr(inner, "_transport", None)
+    return _Sent(transport)
+
+
+class _Within(httpx.SyncByteStream):
+    """An answer's body, read with its try's `_Reading` under way (each read waits no longer
+    than what is left of it) and ended once the bound has passed. The clock is read as each
+    part has been taken, so a caller that checks a deadline of its own as each part arrives
+    (`hub/client.py` `archive`) meets its own first."""
+
+    def __init__(self, stream: httpx.SyncByteStream, reading: _Reading) -> None:
+        self._stream, self._reading = stream, reading
+
+    def __iter__(self) -> Iterator[bytes]:
+        parts = iter(self._stream)
+        while True:
+            token = _READING.set(self._reading)
+            try:
+                part = next(parts)
+            except StopIteration:
+                return
+            finally:
+                _READING.reset(token)
+            yield part
+            if self._reading.clock() > self._reading.until:
+                raise self._reading.late()
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def read_within(
+    client: httpx.Client, bound_s: float, now: Callable[[], float] | None = None
+) -> httpx.Client:
+    """`client`, each try of its every request held to `bound_s` in all (or the request's own
+    `READ_WITHIN`), from when it is sent to the last byte of its answer, on `now` (by default
+    the operating system's monotonic clock; the engine passes its own, `core.clock.monotonic`):
+    its connection pools, the proxies' too, connect through `_Held`, and its hooks give each
+    request its `_Reading` and read each answer within it."""
+
+    def clock() -> float:
+        return now() if now is not None else _now()
+
+    def sent(request: httpx.Request) -> None:
+        given = request.extensions.get(READ_WITHIN, bound_s)
+        request.extensions[_HELD] = _Reading(request, float(given), clock)
+
+    def answered(response: httpx.Response) -> None:
+        reading = response.request.extensions.get(_HELD)
+        if not isinstance(reading, _Reading):  # pragma: no cover - every request is given one
+            reading = _Reading(response.request, bound_s, clock)
+        stream = cast(httpx.SyncByteStream, response.stream)
+        response.stream = _Within(stream, reading)
+
+    hooks = client.event_hooks
+    client.event_hooks = {
+        "request": [*hooks.get("request", []), sent],
+        "response": [*hooks.get("response", []), answered],
+    }
+    client._transport = _held(client._transport)
+    client._mounts = {
+        pattern: None if transport is None else _held(transport)
+        for pattern, transport in client._mounts.items()
+    }
+    return client
+
+
+def _whole(
+    method: str,
+    url: str,
+    *,
+    timeout: float,
+    now: Callable[[], float] | None = None,
+    **kwargs: Any,
+) -> httpx.Response:
+    """`httpx.request` on a client whose answer is read within `timeout` in all, on `now`."""
+    follow = bool(kwargs.pop("follow_redirects", False))
+    with read_within(
+        httpx.Client(timeout=timeout, follow_redirects=follow), timeout, now
+    ) as client:
+        return client.request(method, url, **kwargs)
+
+
+def get_within(
+    url: str, *, timeout: float, now: Callable[[], float] | None = None, **kwargs: Any
+) -> httpx.Response:
+    """`httpx.get`, its answer read within `timeout` in all (`read_within`), on `now`."""
+    return _whole("GET", url, timeout=timeout, now=now, **kwargs)
+
+
+def post_within(
+    url: str, *, timeout: float, now: Callable[[], float] | None = None, **kwargs: Any
+) -> httpx.Response:
+    """`httpx.post`, its answer read within `timeout` in all (`read_within`), on `now`."""
+    return _whole("POST", url, timeout=timeout, now=now, **kwargs)

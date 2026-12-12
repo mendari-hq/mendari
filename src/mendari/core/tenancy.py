@@ -25,9 +25,15 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from mendari import log_format
 from mendari.errors import NoOrganization
 
 DEFAULT_ORG = "default"
+# The most an organization's id holds, in bytes of UTF-8: what a leaf of the log can name
+# (ADR-0039, point 1; docs/spec/log.md section 5.1). An id past it, one holding U+0000 or one that
+# is no UTF-8 is refused where it comes in (`fits`): one event of it could never be a leaf, and no
+# event after it.
+MAX_ORG_BYTES = log_format.MAX_TEXT_BYTES
 _current: ContextVar[str | None] = ContextVar("mendari_org", default=None)
 _requester: ContextVar[str | None] = ContextVar("mendari_requester", default=None)
 _nobody: ContextVar[bool] = ContextVar("mendari_no_org", default=False)
@@ -54,12 +60,23 @@ def is_blank(org: str | None) -> bool:
     return org is not None and not org.strip()
 
 
+def fits(org: str) -> bool:
+    """Whether an organization's id is one the log's leaves can hold: the log's own rule for a
+    leaf's text (`log_format.leaf_text`: UTF-8, no U+0000, at most `MAX_ORG_BYTES` bytes), so the
+    two cannot drift."""
+    return log_format.leaf_text(org)
+
+
 @contextmanager
 def acting_for(org: str | None, requester: str | None = None) -> Iterator[None]:
     """Act for `org` (None: every organization). A blank one is refused (`NoOrganization`),
-    never taken as `default` or as every organization."""
+    never taken as `default` or as every organization, and so is one past `MAX_ORG_BYTES`."""
     if is_blank(org):
         raise NoOrganization("an organization's id is never empty")
+    if org is not None and not fits(org):
+        raise NoOrganization(
+            f"an organization's id is at most {MAX_ORG_BYTES} bytes of UTF-8, with no U+0000"
+        )
     token = _current.set(org)
     asked = _requester.set(requester)
     somebody = _nobody.set(False)

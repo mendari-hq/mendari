@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari.core import clock
 from mendari.errors import FhirError, MendariError
 from mendari.server.app import create_app
 from mendari.standards import cds_hooks, fhir_client
@@ -271,6 +273,84 @@ def test_a_network_error_says_what_failed() -> None:
 
     with client(fail) as fhir, pytest.raises(FhirError, match="could not reach the server"):
         fhir.read("Patient/p1")
+
+
+class Trickle:
+    """An answer sent a byte at a time, each `step_s` after the last on a clock moved by hand
+    (`clock.override`): inside httpx's timeout for each read (10 s), never ending sooner than
+    `len(body) * step_s`. `sent` counts the bytes the reader asked for."""
+
+    def __init__(self, body: bytes, step_s: float = 5.0) -> None:
+        self.body, self.step_s, self.now, self.sent = body, step_s, 0.0, 0
+
+    def bytes(self) -> Iterator[bytes]:
+        for byte in self.body:
+            self.now += self.step_s
+            self.sent += 1
+            yield bytes([byte])
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        kind = {"content-type": "application/fhir+json"}
+        return httpx.Response(200, content=self.bytes(), headers=kind)
+
+    def clock(self) -> Any:
+        return clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: self.now)
+
+
+PATIENT = b'{"resourceType": "Patient", "id": "p1"}'.ljust(100)
+
+
+def test_a_json_answer_trickled_a_byte_at_a_time_ends_at_its_total_bound() -> None:
+    """httpx's timeout bounds each read, not the answer: a read given no decision's clocks
+    (`stop`) still ends once the whole answer has taken longer than `ANSWER_S` (60 s), a
+    `timeout`; before, 100 bytes 5 s apart were read whole (500 s)."""
+    trickle = Trickle(PATIENT)
+    with (
+        trickle.clock(),
+        client(trickle.answer) as fhir,
+        pytest.raises(FhirError, match="did not arrive in time") as error,
+    ):
+        fhir.read("Patient/p1")
+    assert error.value.reason == "timeout"
+    assert trickle.sent == 13  # the first byte past 60 s (65 s), and no further
+
+
+def test_a_raw_answer_trickled_a_byte_at_a_time_ends_at_its_total_bound() -> None:
+    """A Bulk kick-off's or status poll's answer (`raw`) likewise: at most `ANSWER_S`."""
+    trickle = Trickle(PATIENT)
+    http = fhir_client.GuardedHttp(
+        allowed={"https://ehr.example.org"}, transport=httpx.MockTransport(trickle.answer)
+    )
+    with (
+        trickle.clock(),
+        http,
+        pytest.raises(FhirError, match="did not arrive in time") as error,
+    ):
+        http.raw("GET", f"{EHR}/Patient/$export")
+    assert error.value.reason == "timeout"
+    assert trickle.sent == 13
+
+
+def test_a_download_trickled_a_byte_at_a_time_ends_at_a_bound_its_size_allows(
+    tmp_path: Path,
+) -> None:
+    """A Bulk file may be large and slow, so its bound grows with what it may hold: `ANSWER_S`
+    and `max_bytes` at the floor rate (256 KiB/s). A file of at most 1,000 bytes may take
+    60.004 s; sent 5 s a byte, it ends at the 13th, and leaves no partial file behind."""
+    trickle = Trickle(b"{}\n" * 100)
+    http = fhir_client.GuardedHttp(
+        allowed={"https://ehr.example.org"}, transport=httpx.MockTransport(trickle.answer)
+    )
+    path = tmp_path / "Patient.001.ndjson"
+    with (
+        trickle.clock(),
+        http,
+        pytest.raises(FhirError, match=r"took longer than 60\.0038 s") as error,
+    ):
+        http.download(f"{EHR}/files/1", path, headers=None, max_bytes=1000)
+    assert error.value.reason == "timeout"
+    assert trickle.sent == 13
+    assert not path.exists()
 
 
 # -- CDS Hooks fetch ---------------------------------------------------------------------------

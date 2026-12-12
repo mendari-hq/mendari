@@ -384,7 +384,7 @@ def test_a_refused_server_s_monitor_posts_no_pending_alert_and_writes_nothing(
     if noticed:
         assert client.get("/api/health/ready").json()["checks"]["database"] == "fenced"
     hook = Webhook()
-    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    monkeypatch.setattr(alerts_module, "post_within", hook)
     before = contents(db_target)
     for _ in range(2):
         answered = scheduled(client, "monitor")

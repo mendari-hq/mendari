@@ -61,13 +61,15 @@ from pydantic import BaseModel, Field
 from mendari import notices
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
-from mendari.core.audit import AuditStore
+from mendari.core.audit import Answering, AuditStore
 from mendari.core.decision import Decision
 from mendari.core.session_seal import SealError
 from mendari.core.site_codes import SiteCodeMaps
 from mendari.errors import AgentNotFoundError, FhirError, SmartError
 from mendari.server import security_log, sessions
+from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Auth, chain_name, ehr_id
+from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import refuse_links
 from mendari.standards import smart
 from mendari.standards.cds_hooks import fill_template, read_each
@@ -102,6 +104,7 @@ def add_smart_routes(
     lifetime: sessions.Lifetime | None = None,
     site_codes: SiteCodeMaps | None = None,
     declarations: EhrDeclarations | None = None,
+    log: LogAnswers,
 ) -> None:
     lifetime = lifetime or sessions.Lifetime()
     ehrs = auth.ehrs or {}
@@ -373,7 +376,7 @@ def add_smart_routes(
         tags=["SMART on FHIR"],
         summary="Decide for the launch's patient",
     )
-    def smart_decide(request: Request, body: SmartDecideRequest) -> dict[str, Any]:
+    async def smart_decide(request: Request, body: SmartDecideRequest) -> dict[str, Any]:
         """Read the record from the EHR, decide, and return the decision and its FHIR Task.
 
         Needs an EHR launch (`/smart/launch`, the `__Host-mendari_smart` cookie; with sign-in on,
@@ -381,18 +384,36 @@ def add_smart_routes(
         view only, and `401` when the EHR refuses the launch's token (the launch has ended: open
         Mendari again from the EHR). `409` when `X-Mendari-Launch` names another launch than the
         browser's (a later one replaced it): nothing is read or decided. With sign-in on the
-        decision is the EHR's registered organization's."""
-        refuse_links(request)
-        session = session_of(request)
-        decision = decision_for(body.agent_id)
-        # What the EHR does not offer, as the site declared it for this organization.
-        org = tenancy.current() or tenancy.DEFAULT_ORG
-        declared = None if declarations is None else declarations.for_base(session["iss"], org)
-        with ehr(request, session) as fhir:
-            result, task = decide_for(
-                decision, fhir, session["patient"], body.focus, declared=declared
-            )
-        return {"decision": result.to_dict(), "task": task, "notice": notices.notice()}
+        decision is the EHR's registered organization's. The answer's `receipt`, `Prefer: wait`
+        and `Mendari-Answer-Salt` are as `…/decide`'s (`decision` is what is committed to)."""
+
+        def decided_now() -> tuple[Any, dict[str, Any]]:
+            answering = answering_of(request, outputs=False)
+            refuse_links(request)
+            session = session_of(request)
+            decision = decision_for(body.agent_id)
+            # What the EHR does not offer, as the site declared it for this organization.
+            org = tenancy.current() or tenancy.DEFAULT_ORG
+            declared = None if declarations is None else declarations.for_base(session["iss"], org)
+            with ehr(request, session) as fhir:
+                return decide_for(
+                    decision,
+                    fhir,
+                    session["patient"],
+                    body.focus,
+                    declared=declared,
+                    answering=answering,
+                )
+
+        # The decision on a thread of the pool; its receipt on the event loop (`LogAnswers`).
+        result, task = await on_a_thread(decided_now)
+        receipt = await log.receipt_member(request, result)
+        return {
+            "decision": result.to_dict(),
+            "task": task,
+            "notice": notices.notice(),
+            "receipt": receipt,
+        }
 
 
 @contextmanager
@@ -493,6 +514,7 @@ def decide_for(
     focus_ref: str,
     *,
     declared: EhrDeclaration | None = None,
+    answering: Answering | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Decide one of the patient's focus resources, with the record the agent's CDS prefetch
     templates describe, read with the session's token. Each prefetch read stands alone, as a
@@ -539,6 +561,7 @@ def decide_for(
         not_offered=skipped,
         declaration=declared if skipped else None,
         statuses=statuses,
+        answering=answering,
     )
 
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What every request passes before its route: where it was started, sign-in, the notice, the
 rate limits and the daily cap (`add_guard`); and the limits on a request's body (`BodyCap`): its
-size, and how deep it nests when it is JSON (`core/nesting.py`).
+size, how deep it nests when it is JSON (`core/nesting.py`), and how long it takes to arrive.
 While the store writes nothing (ADR-0028: an older schema not migrated, or a newer release's
 fence), a request that writes (POST, PUT, PATCH, DELETE) is answered with a 503 first, before
 its body is read or a provider is called, and so is any request whose checks would write. Each
@@ -52,8 +52,8 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from mendari import notices
-from mendari.core import tenancy
+from mendari import notices, settings
+from mendari.core import clock, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
 from mendari.core.nesting import TOO_DEEP, TextDepth
@@ -84,21 +84,57 @@ from mendari.server.shared import NOTICE_HEADER, log_event, principal_of
 
 # What a request whose JSON body nests past the bound is answered (`BodyCap`), on every route.
 TOO_DEEP_BODY = f"a request body {TOO_DEEP}"
+# The slowest a body may arrive at, for the largest body a server takes (`body_within_s`):
+# 256 KiB/s, 2 Mbit/s, a slow link (the rate the outbound reads hold an answer to, a Bulk file
+# and a registry's archive).
+BODY_FLOOR_BYTES_PER_S = 256 * 1024
+# What a refusal of a body still unread says (a `408`, a `413`, a `422` in its middle): the
+# connection is closed after it, not kept for the rest of a body nobody reads (RFC 9110, 15.5.9).
+CLOSE = {"connection": "close"}
+
+
+def body_within_s(limit: int) -> float:
+    """How long a request's body may take to arrive, for a server whose largest body is `limit`
+    bytes: the decision deadline (`MENDARI_DECISION_DEADLINE_S`, 120 s by default), so a body
+    holds the slot it may have taken for work that calls a model no longer than that work's own
+    remote calls may take; or `limit` at `BODY_FLOOR_BYTES_PER_S`, if that is longer, so a large
+    body on a slow link still arrives (the default 4 MiB takes 16 s at it; a registry's 100 MiB
+    archive 400 s)."""
+    return max(settings.decision_deadline_s(), limit / BODY_FLOOR_BYTES_PER_S)
 
 
 class BodyCap:
-    """No request body over `limit` bytes (MENDARI_MAX_BODY_BYTES), and none that is JSON nested
-    more than `nesting.MAX_DEPTH` deep, whatever the route. It reads nothing itself: a declared
+    """No request body over `limit` bytes (MENDARI_MAX_BODY_BYTES), none that is JSON nested
+    more than `nesting.MAX_DEPTH` deep, and none that takes longer than `within_s` to arrive
+    (`body_within_s`), whatever the route. It reads nothing itself: a declared
     length over the limit is refused before anything is read, and the bytes a route reads,
     chunked or not, are counted as they arrive, in size and in depth (`nesting.TextDepth`, which
     parses nothing and keeps nothing). They stop with a `413` once they pass the size, and with
     a `422` in words at the part of the body whose brackets pass the depth: no route has such a
     body whole, to parse it, check it or keep any of it. It runs inside the guard, so sign-in
-    answers first and no body is read before the sign-in check."""
+    answers first and no body is read before the sign-in check.
 
-    def __init__(self, app: ASGIApp, limit: int, counted_within: tuple[str, ...] = ()) -> None:
+    Time: from the route's first asking for the body, each part is waited for no longer than
+    what is left of `within_s` (on the engine's clock, which the simulator moves), in the
+    route's own task (`asyncio.timeout`), and past it the body stops with a `408`, whether the
+    client sends a byte at a time or stops sending (httpx's and uvicorn's timeouts bound
+    neither: the server's, between requests only). Once the body is whole, what the route waits
+    for after it (a client gone, `http.disconnect`) passes untouched. Once the answer has begun
+    (a route that streams it without reading its body, whose wait for the client's going reads
+    it), a body past its time or its size is the client gone (`http.disconnect`): a status can
+    no longer be sent. A refusal mid-body closes the connection (`CLOSE`). With `limit` None (a
+    registry served on its own, whose routes cap their own bodies), only the time is held."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        limit: int | None,
+        within_s: float,
+        counted_within: tuple[str, ...] = (),
+    ) -> None:
         self.app = app
         self.limit = limit
+        self.within_s = within_s
         # Paths an app mounted there counts itself, with a `BodyCap` of its own inside its
         # middleware (the registry, LP-19d): raised from here mid-body, the 413 would pass
         # through that app's middleware as an exception group, and be answered as a 500.
@@ -109,7 +145,13 @@ class BodyCap:
             await self.app(scope, receive, send)
             return
         declared = Headers(scope=scope).get("content-length", "")
-        if declared.isascii() and declared.isdigit() and int(declared) > self.limit:
+        limit = self.limit
+        if (
+            limit is not None
+            and declared.isascii()
+            and declared.isdigit()
+            and int(declared) > limit
+        ):
             await self.too_large(scope["path"])(scope, receive, send)
             return
         if self.counted_within and scope["path"].startswith(self.counted_within):
@@ -117,31 +159,62 @@ class BodyCap:
             return
         received = 0
         depth = TextDepth()
+        deadline: float | None = None
+        whole = False
+        started = False  # the answer has begun: a status can no longer be sent
+
+        def refused(status: int, detail: str) -> Message:
+            if started:  # no status can be sent now: the body ends as the client gone
+                return {"type": "http.disconnect"}
+            raise StarletteHTTPException(status, detail, CLOSE)  # answered by `_http_error`
 
         async def counted() -> Message:
-            nonlocal received
-            message = await receive()
+            nonlocal received, deadline, whole
+            if whole:  # the body is in: a wait for the client's going, never bounded here
+                return await receive()
+            if deadline is None:
+                deadline = clock.monotonic() + self.within_s
+            left = deadline - clock.monotonic()
+            if left <= 0:
+                return refused(408, self.late)
+            try:
+                async with asyncio.timeout(left):
+                    message = await receive()
+            except TimeoutError:
+                return refused(408, self.late)
             if message["type"] == "http.request":
                 part = message.get("body", b"")
                 received += len(part)
-                if received > self.limit:  # a route's handler answers it (`_http_error`)
-                    raise StarletteHTTPException(413, self.detail)
-                if depth.fed(part, last=not message.get("more_body", False)):
-                    raise StarletteHTTPException(422, TOO_DEEP_BODY)
+                whole = not message.get("more_body", False)
+                if limit is not None and received > limit:
+                    return refused(413, self.detail)
+                if limit is not None and depth.fed(part, last=whole):
+                    return refused(422, TOO_DEEP_BODY)
             return message
 
-        await self.app(scope, counted, send)
+        async def sent(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        await self.app(scope, counted, sent)
 
     @property
     def detail(self) -> str:
-        size = f"{self.limit // 2**20} MiB" if self.limit % 2**20 == 0 else f"{self.limit} bytes"
+        limit = self.limit or 0
+        size = f"{limit // 2**20} MiB" if limit % 2**20 == 0 else f"{limit} bytes"
         return f"a request body is {size} at most"
+
+    @property
+    def late(self) -> str:
+        return f"a request body arrives within {self.within_s:g} s"
 
     def too_large(self, path: str) -> JSONResponse:
         """The `413` a route gives (`_http_error`): an OperationOutcome on FHIR routes."""
         if fhir_route(path):
-            return operation_outcome(413, [{"code": "too-costly", "diagnostics": self.detail}])
-        return JSONResponse(identified({"detail": self.detail}), 413)
+            issue = {"code": "too-costly", "diagnostics": self.detail}
+            return operation_outcome(413, [issue], CLOSE)
+        return JSONResponse(identified({"detail": self.detail}), 413, CLOSE)
 
 
 def credential_of(request: Request) -> str | None:
@@ -157,6 +230,16 @@ def credential_of(request: Request) -> str | None:
     if scheme.lower() != "bearer" or not credential.strip().startswith(KEY_PREFIX):
         return None
     return credential.strip()
+
+
+def give_slot_back(request: Request, work: ModelWork) -> None:
+    """The request's slot for work that calls a model, if it holds one, given back: as its answer
+    starts, however it ends, or before, by a route whose model work is over and that waits for
+    something else (a receipt's head, `server/log_routes.py`)."""
+    slot: Slot | None = getattr(request.state, "model_slot", None)
+    if slot is not None:
+        request.state.model_slot = None
+        work.release(slot)
 
 
 async def to_its_threads_end(work: Callable[[], Awaitable[None]]) -> None:
@@ -243,10 +326,7 @@ def add_guard(
 
     def give_back(request: Request) -> None:
         """The request's slot for work that calls a model, if it holds one, given back."""
-        slot: Slot | None = getattr(request.state, "model_slot", None)
-        if slot is not None:
-            request.state.model_slot = None
-            work.release(slot)
+        give_slot_back(request, work)
         reserved: Reserved | None = getattr(request.state, "model_reserved", None)
         if reserved is not None:  # refused before `admit` claimed it, or never claimed
             request.state.model_reserved = None

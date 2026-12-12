@@ -9,12 +9,13 @@ import json
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from mendari import release_format
+from mendari import log_format, release_format
 from mendari.errors import MendariError
 from mendari.release_format import PublicKey
 
@@ -627,7 +628,7 @@ class ReleaseSettings:
     """The release key's settings, read and checked: its seed; the next key announced, with its
     introduction (signed by this key, naming it); the previous keys; and a token's lifetime."""
 
-    seed: bytes
+    seed: bytes = field(repr=False)  # a private key: never in a log line or a traceback
     following: tuple[PublicKey, str] | None
     previous: tuple[PreviousReleaseKey, ...]
     ttl_s: int
@@ -733,3 +734,117 @@ def _release_ttl_s() -> int:
     if not _is_whole(raw) or not least <= int(raw) <= most:
         raise MendariError(f"{RELEASE_TTL_S} must be a whole number of seconds, {least} to {most}")
     return int(raw)
+
+
+# -- the log (ADR-0039) ---------------------------------------------------------------------------
+LOG_KEY = "MENDARI_LOG_KEY"
+LOG_NEXT_KEY = "MENDARI_LOG_NEXT_KEY"
+LOG_BATCH_MS = "MENDARI_LOG_BATCH_MS"
+LOG_ORIGIN = "MENDARI_LOG_ORIGIN"
+LOG_LAG_ALERT_S = "MENDARI_LOG_LAG_ALERT_S"
+DEFAULT_LOG_BATCH_MS = 200
+DEFAULT_LOG_LAG_ALERT_S = 300
+# On the hosted service the log is integrated by a daily job (`vercel.json`): a lag of a day is its
+# schedule, so the bound is a day and an hour there unless set. A bound is at most two days.
+HOSTED_LOG_LAG_ALERT_S = 90_000
+MOST_LOG_LAG_ALERT_S = 172_800
+# The host of a deployment no one reaches by an address of its own, in its log's origin.
+LOCAL_HOST = "localhost"
+
+
+@dataclass(frozen=True)
+class LogSettings:
+    """How this deployment signs its log: its key's seed (None: the tree is built and no head is
+    signed), the seed of the key a rotation introduces, how often a batch is integrated, how old
+    the oldest event no signed head covers may grow before `log.lagging` is alerted, and the
+    log's name as this deployment's settings hold it (`MENDARI_LOG_ORIGIN`; None: unset), outside
+    the database: a head is signed only for a log of that name (ADR-0039, point 12)."""
+
+    key: bytes | None = field(repr=False)  # private keys: never in a log line or a traceback
+    next_key: bytes | None = field(repr=False)
+    batch_ms: int
+    lag_alert_s: int = DEFAULT_LOG_LAG_ALERT_S
+    origin: str | None = None
+
+
+def log_settings() -> LogSettings:
+    """The log's settings, read and checked (`MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`,
+    `MENDARI_LOG_BATCH_MS`, `MENDARI_LOG_LAG_ALERT_S`). A malformed one stops the server, as the
+    checkpoint key's does:
+
+    - each key: 32 random bytes in base64 (`openssl rand -base64 32`), an Ed25519 seed; the next
+      one only beside the first, and another than it;
+    - the batch: whole milliseconds, 50 to 1,000 (default 200);
+    - the lag's bound: whole seconds, 60 to 172,800 (default 300; on the hosted service, whose
+      daily job integrates the log, 90,000, a day and an hour);
+    - the log's name (`MENDARI_LOG_ORIGIN`), where it is set: a log's name (`log_origin`); set
+      wherever the key is, since a key signs only the log it names (ADR-0039, point 12): a key
+      without it, which would sign nothing while the deployment showed a key, stops the server."""
+    key, following = _log_seed(LOG_KEY), _log_seed(LOG_NEXT_KEY)
+    if following is not None and key in (None, following):
+        raise MendariError(f"{LOG_NEXT_KEY}: set only beside {LOG_KEY}, and to another key")
+    if key is not None and not os.environ.get(LOG_ORIGIN, "").strip():
+        raise MendariError(
+            f"{LOG_KEY} is set without {LOG_ORIGIN}: the key signs only the log that setting "
+            f"names. Set {LOG_ORIGIN} to the log's name, such as decide.example.org/mendari/log, "
+            "beside the key on every instance, before the upgrade that opens the log: its "
+            f"migration names the log from {LOG_ORIGIN}. A log already opened is named in its "
+            "database (SELECT value FROM settings WHERE name = 'log.origin'); set that name"
+        )
+    batch_ms = _count(LOG_BATCH_MS, DEFAULT_LOG_BATCH_MS, least=50, most=1_000)
+    bound = HOSTED_LOG_LAG_ALERT_S if os.environ.get("VERCEL") else DEFAULT_LOG_LAG_ALERT_S
+    lag_alert_s = _count(LOG_LAG_ALERT_S, bound, least=60, most=MOST_LOG_LAG_ALERT_S)
+    origin = log_origin() if os.environ.get(LOG_ORIGIN, "").strip() else None
+    return LogSettings(key, following, batch_ms, lag_alert_s, origin)
+
+
+def _log_seed(name: str) -> bytes | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        seed = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        seed = b""
+    if len(seed) != 32:
+        raise MendariError(
+            f"{name} must be 32 random bytes in base64 (openssl rand -base64 32), an Ed25519 key "
+            "that signs the log"
+        )
+    return seed
+
+
+def log_origin() -> str:
+    """The name a log opened now is given for its life (docs/spec/log.md section 7.1):
+    $MENDARI_LOG_ORIGIN, else `<host>/mendari/log/<8 hex digits>` of $MENDARI_PUBLIC_URL, else of
+    `localhost`. The digits are drawn here, at random, so that two databases opened with the same
+    settings (a staging made from a backup of production before its log was opened, and
+    production) never share a name, nor so a head or a receipt that verifies in both. No origin
+    starts with `mendari.` (the specification keeps it for other texts), as a host often does: that
+    host's is `log.<host>/mendari/log/...`, a name under its own.
+    Read when a database's log is opened, with its schema, and never after."""
+    from mendari.core import ids
+
+    given = os.environ.get(LOG_ORIGIN, "").strip()
+    derived = not given
+    if derived:
+        address = urlsplit(os.environ.get("MENDARI_PUBLIC_URL", "").strip())
+        host = address.netloc.rpartition("@")[2].lower() or LOCAL_HOST
+        given = (
+            f"{'log.' if host.startswith('mendari.') else ''}{host}/mendari/log/{ids.token_hex(4)}"
+        )
+    try:
+        return log_format.read_head(
+            log_format.head_text(log_format.Head(given, 1, bytes(32), 0)), log_format.ENGINE_LOG
+        ).origin
+    except log_format.LogRefused:
+        if derived:  # nobody set it: say which setting gave it
+            raise MendariError(
+                "the log's name drawn from MENDARI_PUBLIC_URL's host (<host>/mendari/log/<8 hex>) "
+                "is no log's name, such as one past 255 characters or one that is not printable "
+                f"ASCII: set {LOG_ORIGIN} to one, such as decide.example.org/mendari/log"
+            ) from None
+        raise MendariError(
+            f"{LOG_ORIGIN} must be the log's name, such as decide.example.org/mendari/log: 1 to "
+            "255 printable ASCII characters with no space or +, not starting with mendari."
+        ) from None

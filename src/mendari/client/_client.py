@@ -3,20 +3,41 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import inspect
 import json
 import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from mendari import log_format
+from mendari.client._logs import (
+    ANOTHER_ENTRY,
+    NO_EXPORT,
+    NO_HEAD,
+    NO_TRUST_ENTRY,
+    STATE,
+    TOO_SLOW,
+    ExportChecked,
+    LogCheckFailed,
+    LogHeads,
+    LogTrust,
+    Moved,
+    Pending,
+    SplitView,
+    commitment_of,
+    raised,
+)
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
-from mendari.retrying import DEADLINE_S, HEADER, Retrying, new_key
+from mendari.retrying import DEADLINE_S, HEADER, Retrying, new_key, read_within
 
 # Each keyed operation of the API, by its method and the route's template, and the call here
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
@@ -33,11 +54,59 @@ REPLAYED_HEADER = "idempotent-replayed"
 OUTCOMES = ("done", "failed", "unknown")
 # Fresh asks after a replay (`not_replayed`) before a released answer without a token is refused.
 FRESH_ASKS = 5
+# The log's routes a client reads (docs/spec/log.md section 9), and the files of an export it
+# reads, `checkpoint` first: `log-keys.json` only grows and is written before the checkpoint it
+# covers, so the two read in this order are what one snapshot would give (section 8.2).
+LOG_HEAD_PATH = "/api/log/head"
+LOG_KEYS_PATH = "/api/log/keys"
+LOG_PROOF_PATH = "/api/log/proof/consistency"
+LOG_RECEIPT_PATH = "/api/log/receipts/"
+EXPORT_FILES = ("checkpoint", "log-keys.json")
+# Each file of an export is read no further than its cap: a checkpoint is a note, log-keys.json a
+# key document. Past it, `too_large`, before the rest is held.
+EXPORT_CAPS = {"checkpoint": log_format.MAX_NOTE_BYTES, "log-keys.json": log_format.MAX_KEYS_BYTES}
+# The engine's log routes, read no further than theirs: the head's answer is its note in JSON (a
+# note each of whose bytes is escaped fits a line of heads.jsonl) and its origin; a receipt, full
+# or pending, is at most MAX_RECEIPT_BYTES (section 9.1); a consistency proof is 64 hashes at
+# most, each 32 bytes in base64 (past it, no proof was read: `consistency`).
+HEAD_CAP = log_format.MAX_HEAD_LINE_BYTES + 1024
+PROOF_CAP = (log_format.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
+# Every other answer is read no further than this: the engine's largest (a decision's, its texts
+# for a person included) is far below it, so whatever answers at the engine's address cannot fill
+# the runner's memory within the timeout (`AnswerTooLarge`).
+MAX_ANSWER_BYTES = 16 * 2**20
+# How many times a step is asked again when another client of the state file kept another head
+# between its proof and the step (`Moved`).
+STEP_TRIES = 5
+# A refusal of an answer's receipt that is never kept for its decision: it may pass when asked
+# again (another proof, a clock set right, the file usable, a head signed), or it is no word on
+# the receipt at all.
+_PASSING = frozenset(
+    {log_format.CONSISTENCY, log_format.TIME, STATE, NO_HEAD, TOO_SLOW, ANOTHER_ENTRY}
+)
 _AGENT = re.compile(r"\A[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*\Z")
 
 
 def _monotonic() -> float:
     return time.monotonic()
+
+
+def _monotonic_now() -> float:
+    """`_monotonic`, looked up as it is called (an answer's bound reads it: `read_within`)."""
+    return _monotonic()
+
+
+def _wall_ms() -> int:
+    """The client's wall clock in ms: a head's time is held to it (section 10.3, step 2)."""
+    return int(time.time() * 1000)
+
+
+def _parsed(content: bytes) -> Any:
+    """An answer's body as JSON, or None where it is not JSON."""
+    try:
+        return json.loads(content)
+    except ValueError:
+        return None
 
 
 def _as_sent(value: Any) -> Any:
@@ -59,6 +128,20 @@ class Answer:
     unavailable: Mapping[str, str] = field(default_factory=dict)
     arrived: float = 0.0
     claims: Mapping[str, Any] | None = None
+    content: bytes = b""  # the body's bytes as received: what a receipt's commitment is of
+    # Why the answer's receipt was not kept nor checked (None: it was): the engine recorded the
+    # decision all the same, so the answer is given, never held back. Where the engine's answer
+    # is at fault (`origin`, `event_hash`, `malformed`, ...), the decision's later checks refuse
+    # with it; a `SplitView` is a fork of the log another check found.
+    log_failure: LogCheckFailed | None = None
+    # The decisions whose pending receipts keeping this one dropped past `MAX_PENDING`: their
+    # later checks refuse (`dropped`), since nothing is left to check them against.
+    log_dropped: tuple[str, ...] = ()
+
+
+class AnswerTooLarge(Exception):
+    """An answer larger than `MAX_ANSWER_BYTES`: no answer of the engine's is, so it is not the
+    engine's word, and nothing of it is kept."""
 
 
 class CallFailed(Exception):
@@ -95,7 +178,13 @@ class Client:
     it), `deadline_s` how long a keyed call is asked again. `audience` is the principal release
     tokens are addressed to (by default read once from `GET /api/auth/me`), and `pinned` the
     deployment's release key entry, where it is not pinned on first use: given, it says tokens
-    are on there, and a released answer without one is refused from the first."""
+    are on there, and a released answer without one is refused from the first.
+
+    `log`: the engine's log's trust entry and its export (`LogTrust`, from configuration only),
+    whose heads, receipts and export this client checks and keeps (`LogHeads`, in `log_state`,
+    by default `~/.config/mendari/log-heads.json`; docs/spec/log.md section 10.3). `log_clock`
+    is this client's clock in ms, `export_transport` the transport an export published over
+    HTTP is read with."""
 
     def __init__(
         self,
@@ -107,19 +196,33 @@ class Client:
         timeout_s: float = 60.0,
         audience: str | None = None,
         pinned: Trusted | None = None,
+        log: LogTrust | None = None,
+        log_state: Path | str | None = None,
+        log_clock: Callable[[], int] | None = None,
+        export_transport: httpx.BaseTransport | None = None,
     ) -> None:
         headers = {"accept": "application/json"}
         if token:
             headers["authorization"] = f"Bearer {token}"
-        self._http = httpx.Client(
-            base_url=str(url).rstrip("/"),
-            headers=headers,
-            timeout=timeout_s,
-            follow_redirects=False,
-            transport=Retrying(transport, deadline_s=deadline_s),
+        # Every answer read within the timeout in all, not each read (`read_within`).
+        self._http = read_within(
+            httpx.Client(
+                base_url=str(url).rstrip("/"),
+                headers=headers,
+                timeout=timeout_s,
+                follow_redirects=False,
+                transport=Retrying(transport, deadline_s=deadline_s),
+            ),
+            timeout_s,
+            _monotonic_now,
         )
         self._audience = audience
         self.releases = Releases(self._key_set, pinned=pinned)
+        self.log = log
+        self.log_heads = LogHeads(log_state)
+        self._log_clock = log_clock or _wall_ms
+        self._timeout_s = timeout_s
+        self._export_transport = export_transport
 
     def __enter__(self) -> Client:
         return self
@@ -139,14 +242,24 @@ class Client:
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        response = self._http.request(method, path, json=json, headers=headers)
+        with self._http.stream(method, path, json=json, headers=headers) as response:
+            # Read as it comes, no further than `MAX_ANSWER_BYTES` (a host that sends without end
+            # holds no memory) nor longer than the timeout once its headers are in (the client's
+            # own bound, `read_within`, holds the try as a whole).
+            deadline = _monotonic() + self._timeout_s
+            taken = bytearray()
+            for part in response.iter_bytes():
+                taken += part
+                if len(taken) > MAX_ANSWER_BYTES:
+                    raise AnswerTooLarge(f"an answer is {MAX_ANSWER_BYTES} bytes at most")
+                if _monotonic() > deadline:
+                    raise httpx.ReadTimeout(
+                        f"the answer took longer than {self._timeout_s:g} s in all",
+                        request=response.request,
+                    )
+        content = bytes(taken)
         arrived = _monotonic()
-        body: Any = None
-        if response.content:
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
+        body = _parsed(content) if content else None
         replayed = response.headers.get(REPLAYED_HEADER) == "true"
         replay = body.get("replay") if isinstance(body, dict) else None
         unavailable = replay.get("unavailable") if isinstance(replay, dict) else None
@@ -157,6 +270,7 @@ class Client:
             replayed=replayed,
             unavailable=dict(unavailable) if isinstance(unavailable, dict) else {},
             arrived=arrived,
+            content=content,
         )
 
     @staticmethod
@@ -182,7 +296,8 @@ class Client:
         again after a lost answer, it is answered by the first. Its released actions' tokens are
         not checked here: `run_action` asks for each again, which judges the stops now."""
         path = f"/api/agents/{self._agent(agent_id)}/decide"
-        return self._ok("decide", self._send("POST", path, json=dict(case), key=key, keyed=True))
+        answer = self._ok("decide", self._send("POST", path, json=dict(case), key=key, keyed=True))
+        return self._kept_pending(answer)
 
     def ask_action(
         self,
@@ -378,6 +493,334 @@ class Client:
                 )
         return Ran(action_id, disposition, reason, True, check, start_id, outcome)
 
+    # -- the engine's log (docs/spec/log.md section 10.3) ---------------------------------------
+
+    def _trust(self) -> LogTrust:
+        if self.log is None:
+            raise LogCheckFailed(NO_TRUST_ENTRY, detail="no trust entry is configured for the log")
+        return self.log
+
+    def _read(
+        self, reader: httpx.Client, url: str, cap: int, what: str, **params: Any
+    ) -> tuple[int, bytes]:
+        """A `GET`'s status and body, the body read as it comes and no further than `cap`
+        (`too_large` past it) nor longer than the client's timeout in all (`too_slow`): a host
+        that sends without end, or a byte at a time, holds neither memory nor the caller. A body
+        that is not a `200` or `202` is not read."""
+        deadline = _monotonic() + self._timeout_s
+        with reader.stream("GET", url, params=params or None) as response:
+            if response.status_code not in (200, 202):
+                return response.status_code, b""
+            taken = bytearray()
+            for part in response.iter_bytes():
+                taken += part
+                if len(taken) > cap:
+                    raise LogCheckFailed(log_format.TOO_LARGE, detail=f"{what} is past its cap")
+                if _monotonic() > deadline:
+                    raise LogCheckFailed(
+                        TOO_SLOW, detail=f"{what} took more than {self._timeout_s:g} s"
+                    )
+            return response.status_code, bytes(taken)
+
+    def _got(self, what: str, path: str, cap: int) -> tuple[int, bytes]:
+        """One of the engine's log routes, read within its cap and the timeout."""
+        status, content = self._read(self._http, path, cap, what)
+        if status not in (200, 202):
+            raise CallFailed(what, Answer(status, None, None))
+        return status, content
+
+    def _proof(self, kept: log_format.Head | None, size: int) -> list[bytes]:
+        """The consistency proof between the head kept and one of `size`, as the engine serves
+        it: none where they are of one size, or where it serves none, or none read within its cap
+        and the timeout (the check then says why)."""
+        if kept is None or kept.size == size:
+            return []
+        first, second = sorted((kept.size, size))
+        try:
+            asked = {"from": first, "to": second}
+            status, content = self._read(
+                self._http, LOG_PROOF_PATH, PROOF_CAP, "a consistency proof", **asked
+            )
+        except LogCheckFailed:
+            return []
+        if status != 200:
+            return []
+        try:
+            return [base64.b64decode(held, validate=True) for held in json.loads(content)["proof"]]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return []
+
+    def _stepped(self, step: Callable[[log_format.Client], Any]) -> Any:
+        """`step` given the state kept, asked again (`STEP_TRIES` times at most) where another
+        client of the state file kept another head between its proof and the step (`Moved`):
+        each try fetches its proof for the head kept then."""
+        trust = self._trust()
+        for _ in range(STEP_TRIES):
+            try:
+                return step(self.log_heads.state(trust.entry))
+            except Moved:
+                continue
+        raise LogCheckFailed(
+            STATE, detail=f"other clients of the file kept other heads through {STEP_TRIES} tries"
+        )
+
+    def log_head(self, *, keys: bool = True) -> log_format.Head:
+        """The engine's newest head, checked and kept (steps 1 to 6): with its key document
+        (`keys`) and the consistency proof from the head kept. `SplitView` where it shows two
+        histories, `LogCheckFailed` for any other failure."""
+        trust = self._trust()
+
+        def step(state: log_format.Client) -> log_format.Head:
+            # The newest head read anew at each try: one read before another client kept a
+            # newer head is no longer the newest the engine offers (`rolled_back`).
+            _, content = self._got("the log's head", LOG_HEAD_PATH, HEAD_CAP)
+            try:
+                note = str(json.loads(content)["note"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise LogCheckFailed(log_format.MALFORMED, detail="the log's head") from None
+            served = _size_of(note, trust.entry)
+            log_keys = (
+                self._got("the log's keys", LOG_KEYS_PATH, log_format.MAX_KEYS_BYTES)[1]
+                if keys
+                else None
+            )
+            outcome = self.log_heads.head(
+                trust.entry,
+                note,
+                self._log_clock(),
+                proof=self._proof(state.head, served),
+                log_keys=log_keys,
+                newest=True,
+                exported=trust.export is not None,
+                against=state.note,
+            )
+            raised(outcome)
+            return log_format.verify_head(note, trust.entry, outcome.client.introductions)
+
+        head: log_format.Head = self._stepped(step)
+        return head
+
+    def _export_files(self, where: str) -> list[bytes | None]:
+        """The export's `checkpoint`, then its `log-keys.json` (None: not there), from a folder
+        or an `https://` address, each read no further than its cap (`too_large` past it), and
+        over HTTPS within the client's timeout each (`too_slow`)."""
+        if where[:8].lower() != "https://":
+            found: list[bytes | None] = []
+            for name in EXPORT_FILES:
+                path = Path(where) / name
+                if not path.is_file():
+                    found.append(None)
+                    continue
+                with path.open("rb") as held:
+                    found.append(_capped(held.read(EXPORT_CAPS[name] + 1), name))
+            return found
+        base = where if where.endswith("/") else f"{where}/"
+        with read_within(
+            httpx.Client(
+                transport=self._export_transport, timeout=self._timeout_s, follow_redirects=False
+            ),
+            self._timeout_s,
+            _monotonic_now,
+        ) as reader:
+            read: list[bytes | None] = []
+            for name in EXPORT_FILES:
+                status, content = self._read(
+                    reader, base + name, EXPORT_CAPS[name], f"the export's {name}"
+                )
+                if status == 404:
+                    read.append(None)
+                    continue
+                if status != 200:
+                    raise CallFailed("the log's export", Answer(status, None, None))
+                read.append(content)
+            return read
+
+    def check_export(self) -> ExportChecked:
+        """The export checked against what this client keeps (steps 7 to 10): its newest head
+        and key document, and the consistency proof between it and the head kept, from the
+        engine. `SplitView` where they are two histories, `LogCheckFailed` where a head kept has
+        waited for an export more than `T` (`stale_export`) or the export does not hold."""
+        trust = self._trust()
+        if trust.export is None:
+            raise LogCheckFailed(NO_EXPORT, detail="no export is configured for the log")
+        checkpoint, log_keys = self._export_files(trust.export)
+        if checkpoint is None or log_keys is None:
+            raise LogCheckFailed(NO_EXPORT, detail="the export holds no checkpoint yet")
+        note = checkpoint.decode("utf-8", errors="replace")
+        exported = _size_of(note, trust.entry)
+
+        def step(state: log_format.Client) -> ExportChecked:
+            outcome = self.log_heads.export(
+                trust.entry,
+                note,
+                log_keys,
+                self._log_clock(),
+                proof=self._proof(state.head, exported),
+                against=state.note,
+            )
+            raised(outcome)
+            head = log_format.verify_head(note, trust.entry, outcome.client.introductions)
+            return ExportChecked(not outcome.client.uncovered, head)
+
+        checked: ExportChecked = self._stepped(step)
+        return checked
+
+    def _kept_pending(self, answer: Answer) -> Answer:
+        """The answer, its decision's pending receipt kept with the answer's commitment until its
+        full one is checked (a full one, as a replay carries, checked at once); nothing where no
+        log is configured. The engine recorded the decision before any of this: what goes wrong
+        here is said on the answer (`log_failure`), and the answer is given all the same. A
+        receipt refused for what the engine sent is kept as the decision's (`refuse`), so its
+        later checks refuse with it, never pass without it."""
+        if self.log is None:
+            return answer
+        trust = self.log
+        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
+        try:
+            if not isinstance(subject, str):
+                raise LogCheckFailed(log_format.MALFORMED, detail="the answer names no decision")
+            dropped = self._keep_pending(trust, answer, subject)
+        except LogCheckFailed as failed:
+            if isinstance(subject, str) and not isinstance(failed, SplitView):
+                self._refused(trust, subject, failed)
+            return replace(answer, log_failure=failed)
+        except Exception as error:  # the answer was recorded: given, with why, never lost
+            unkept = LogCheckFailed(STATE, detail=f"not kept ({type(error).__name__})")
+            return replace(answer, log_failure=unkept)
+        return replace(answer, log_dropped=dropped) if dropped else answer
+
+    def _refused(self, trust: LogTrust, subject: str, failed: LogCheckFailed) -> None:
+        """A refusal of what the engine sent for the decision kept as its (`LogHeads.refuse`),
+        where it is one: one that may pass when asked again is not. Where it cannot be kept (no
+        head kept yet, the file unusable), the answer's `log_failure` is all there is."""
+        if failed.code in _PASSING:
+            return
+        with contextlib.suppress(LogCheckFailed):
+            self.log_heads.refuse(trust.entry, subject, failed.code)
+
+    def _first_head(self) -> None:
+        """The log's head checked and kept, before anything is kept under the entry: an entry no
+        head verified by claims nothing (`no_head` where the engine serves none yet)."""
+        try:
+            self.log_head()
+        except CallFailed as failed:
+            raise LogCheckFailed(
+                NO_HEAD,
+                detail=f"{failed}: nothing is kept under the log's entry until a head verifies "
+                "by it",
+            ) from None
+
+    def _keep_pending(self, trust: LogTrust, answer: Answer, subject: str) -> tuple[str, ...]:
+        """The answer's receipt: a pending one kept, once it is of the answer's decision
+        (`event_hash` otherwise) and of the log configured (`origin`); a full one checked against
+        the pending one kept; none, or neither, `malformed`. The decisions dropped past the cap
+        are returned."""
+        if not self.log_heads.holds(trust.entry):
+            self._first_head()
+        assert isinstance(answer.body, dict)
+        member = answer.body.get("receipt")
+        if not isinstance(member, dict):
+            raise LogCheckFailed(log_format.MALFORMED, detail="the answer carries no receipt")
+        data = json.dumps(member, separators=(",", ":")).encode()
+        if "status" not in member:  # a full receipt: a replay's, once a head covers the decision
+            self._receipt_checked(data, subject)
+            return ()
+        try:
+            read = log_format.read_pending(data)
+        except log_format.LogRefused as refused:
+            raise LogCheckFailed(refused.code, refused.at) from None
+        if member.get("origin") != trust.entry.origin:
+            raise LogCheckFailed(log_format.ORIGIN, detail="the pending receipt names another log")
+        if read.subject != subject:
+            raise LogCheckFailed(
+                log_format.EVENT_HASH, detail="the pending receipt names another decision"
+            )
+        commitment = commitment_of(log_format.ROUTES[0], answer.content, data)
+        return self.log_heads.keep(trust.entry, subject, Pending(data, commitment))
+
+    def _receipt_checked(
+        self, data: bytes, subject: str, *, answer: log_format.Answer | None = None
+    ) -> log_format.Proved:
+        """A full receipt of the decision `subject`, checked against the pending one kept for it
+        and its answer, then no longer kept. A decision whose answer's receipt was refused, or
+        whose pending receipt was dropped, is refused with that (`LogHeads.unchecked`), after a
+        fork's evidence and before anything else. A receipt whose leaf is not that decision's
+        (`decision.created` of `subject`) is refused (`event_hash`) before anything is kept,
+        whether a pending one is kept or not."""
+        trust = self._trust()
+        unchecked = self.log_heads.unchecked(trust.entry, subject)
+        if unchecked is not None:
+            raise LogCheckFailed(
+                unchecked,
+                detail="the decision's answer carried a receipt that was refused, or its pending "
+                "receipt was dropped: nothing is left to check its receipt against",
+            )
+        try:
+            read = log_format.read_receipt(data)
+            served = _size_of(read.note, trust.entry)
+            leaf = log_format.decoded(read.entry, trust.entry.kind)
+        except log_format.LogRefused as refused:
+            code = log_format.LEAF if refused.code == log_format.MALFORMED else refused.code
+            raise LogCheckFailed(code, refused.at) from None
+        if (
+            not isinstance(leaf, log_format.EventLeaf)
+            or leaf.kind != log_format.DECISION_CREATED
+            or leaf.subject != subject
+        ):
+            raise LogCheckFailed(log_format.EVENT_HASH, read.index, "not the decision's receipt")
+        log_keys = self._got("the log's keys", LOG_KEYS_PATH, log_format.MAX_KEYS_BYTES)[1]
+        kept = self.log_heads.pending(trust.entry, subject)
+
+        def step(state: log_format.Client) -> log_format.Proved:
+            outcome, proved = self.log_heads.receipt(
+                trust.entry,
+                data,
+                self._log_clock(),
+                proof=self._proof(state.head, served),
+                log_keys=log_keys,
+                pending=None if kept is None else kept.receipt,
+                answer=answer,
+                exported=trust.export is not None,
+                against=state.note,
+            )
+            raised(outcome)
+            assert proved is not None
+            return proved
+
+        proved: log_format.Proved = self._stepped(step)
+        if kept is not None and kept.answer_sha256 is not None and answer is None:
+            said = None if proved.payload is None else proved.payload.get("answer_sha256")
+            if said != kept.answer_sha256:
+                raise LogCheckFailed(log_format.ANSWER, proved.index)
+        self.log_heads.checked(trust.entry, subject)
+        return proved
+
+    def log_receipt(self, decision_id: str) -> dict[str, Any] | None:
+        """The decision's full receipt, checked (section 10.2 and 10.3) against the pending one
+        kept and its answer's commitment, which are then no longer kept; None while it is pending
+        (`202`), which stays kept."""
+        self._trust()
+        path = LOG_RECEIPT_PATH + quote(decision_id)
+        status, content = self._got("the decision's receipt", path, log_format.MAX_RECEIPT_BYTES)
+        if status == 202:
+            return None
+        self._receipt_checked(content, decision_id)
+        found: dict[str, Any] = json.loads(content)
+        return found
+
+    def check_answer(
+        self, answer: Answer, *, receipt: Mapping[str, Any], route: str = log_format.ROUTES[0]
+    ) -> log_format.Proved:
+        """An answer checked by its full receipt (`receipt`, as served): the answer's bytes as
+        received (`Answer.content`) are what its decision committed to, under the salt kept or
+        served (section 9.3). Code `answer` where they are not."""
+        data = json.dumps(dict(receipt), separators=(",", ":")).encode()
+        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
+        if not isinstance(subject, str):
+            raise LogCheckFailed(log_format.ANSWER, detail="the answer names no decision")
+        checked = log_format.Answer(route, answer.content)
+        return self._receipt_checked(data, subject, answer=checked)
+
     # -- release keys ------------------------------------------------------------------------
 
     def audience(self) -> str:
@@ -398,6 +841,21 @@ class Client:
             return None
         found: Mapping[str, Any] = self._ok("release keys", answer).body
         return found
+
+
+def _capped(data: bytes | bytearray, name: str) -> bytes:
+    """A file of the export, refused (`too_large`) past its cap."""
+    if len(data) > EXPORT_CAPS[name]:
+        raise LogCheckFailed(log_format.TOO_LARGE, detail=f"the export's {name} is past its cap")
+    return bytes(data)
+
+
+def _size_of(note: str, entry: log_format.TrustEntry) -> int:
+    """The size a note's head says, read before it is verified (to ask for a proof)."""
+    try:
+        return log_format.read_head(log_format.read_note(note).text, entry.kind).size
+    except log_format.LogRefused as refused:
+        raise LogCheckFailed(refused.code, refused.at) from None
 
 
 __all__ = [

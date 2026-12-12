@@ -83,6 +83,58 @@ in the security log. Count the lines by event and `reason` for the window:
   release could make, information only. `error`: alerted as `audit_order`; this release holds
   every write to its stops under the chain's lock, so treat it as an incident: run
   `mendari audit verify` and read its `order` findings (ids only).
+- `log.order`, `log.untrusted`, `log.clock`, `log.lagging` (each also a critical alert,
+  `log_order` and so on, once an episode; ADR-0039): the engine's log is not being signed.
+  `order`: an event did not become visible in the chain's order after a few reads (a database
+  under strain; it is tried again each batch). `untrusted`: the log or the chain in the database
+  is not what the integrator walked (a row altered, the log rolled back or replaced since this
+  process started), or its name is not the one `MENDARI_LOG_ORIGIN` holds: nothing is signed
+  over it. Run `mendari audit verify`; check that `MENDARI_LOG_ORIGIN` is the name you set (the
+  one `mendari log reopen` printed, the installer wrote, or you set before the upgrade that
+  opened the log), never one read from the database since, which whoever wrote the database
+  could have chosen; then restart the engines. A key with no name set stops the server at start
+  instead (the message names the setting). The first time, set the name before the upgrade
+  that opens the log: its migration names the log from `MENDARI_LOG_ORIGIN`
+  ([Upgrades](upgrades.md)). A deployment whose log was opened before it set one reads the
+  name once from the database it trusts (`SELECT value FROM settings WHERE name =
+  'log.origin'`), checks it against a receipt or head it holds, records it, and sets it. `clock`: this server's clock is more than five
+  minutes behind an event's or the last head's time; fix the clock. `lagging`: the oldest event no
+  signed head covers is older than `MENDARI_LOG_LAG_ALERT_S`; one of the three above, or an
+  integrator that stopped (the server's log names the error's type).
+- `log.export` (a critical alert, `log_export`, once an episode; a one-machine install's jobs
+  say `THE LOG'S EXPORT WAS REFUSED` and their container turns unhealthy): the engine's newest
+  head does not extend the last one in `backups/log/` (`fork`: another history at a size the
+  export holds; `rolled_back`: the database is behind the export; `tiles`: a row or a file does
+  not hold; `origin`: the database's log is not the one `MENDARI_LOG_ORIGIN` names: a reopen's
+  new name not yet set on every instance (`mendari log reopen` changes the database and only
+  prints the name to set; `mendari-site restore` records it in `.env` in a step of its own, which
+  can fail: compare `SELECT value FROM settings WHERE name = 'log.origin'` with the name the
+  reopen printed, and set it), or else a change of the database alone), and nothing was
+  written. Treat it as the audit trail not verifying: hold automation, keep the database and
+  `backups/log/` as they are (copy both off the machine), run `mendari audit verify` and
+  `mendari log verify --dir backups/log --entry <the trust entry>`, and compare the newest head of
+  each ([The log's export](log-export.md)). A database put back from a backup on purpose is a
+  restore: open a new log (below), and the jobs keep the old export beside the new one, and say
+  so (`holds the export of another log`, on their error output).
+- **The log's export, a torn line** (the jobs say `heads.jsonl ends in a torn line`, and their
+  container turns unhealthy; nothing is alerted, nothing was sent): a crash, a power cut or a full
+  disk stopped a head's line in the middle of its append. This is the machine, not the database.
+  Free the disk if it is full; copy `backups/log/` aside (`cp -a backups/log
+  backups/log-torn-$(date -u +%Y%m%dT%H%M%SZ)`); check that the file's last byte is not a newline
+  (`tail -c 1 backups/log/heads.jsonl | od -c`) and that every line before it is whole; then cut
+  the torn tail: `sed -i '$ d' backups/log/heads.jsonl` (it removes the last line, the torn one).
+  The next minute's export sends the line before it, and appends the newest head again.
+- **The log's export, cut short** (the jobs say `... in backups/log is cut short`; `mendari log
+  export --dir` says `refused: tiles (... is cut short ...)`): a file the export renamed in was
+  lost before it reached the disk (a power cut), and holds less than the start of what the
+  export sends now. Copy `backups/log/` aside as above, check that the file holds the start of
+  what it should (it is empty, or shorter), and delete it: the next export writes it again
+  whole. A file that holds other bytes than the export's start is `would change`, not this: treat
+  it as a refused export (above). `mendari log verify --dir` afterwards names any file an
+  earlier export wrote that is still short (`tiles`): take it from the copy off the machine.
+- `log.failed` (a critical alert, `log_failed`): the hosted log's scheduled integration raised
+  (its error's type is named, nothing else). It is tried again at its next run; the System view's
+  `log` job shows the failure. Read the function's log for the error and fix what it names.
 - `decide.unrecorded`: a decision was made and could not be recorded, so it had no effect, after
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
@@ -254,6 +306,35 @@ the restored chain (`reason: statement`): record the restore point (the backup's
 restored head) and those statements' dates in the incident, and tell whoever keeps copies. Tell
 the organizations affected.
 
+**The log over the audit trail** ([ADR-0039](../decisions/ADR-0039-the-log.md)) goes back with the
+chain. Its heads signed after the backup were for events the restored chain no longer holds: a
+head the log signs from the restored database at a size one of them had is a second, different
+head of the same log, and whoever holds the first can show both. So when the backup is older
+than the newest head anyone may hold (a receipt, an export, a witness), restore the deployment
+**without `MENDARI_LOG_KEY`** (and `MENDARI_LOG_NEXT_KEY`): the log keeps making leaves and signs
+none. Record the restored size and the newest head published before in the incident. Then,
+with every engine still stopped, open a log of a new name on the restored database:
+
+```bash
+mendari log reopen --new-log --engines-stopped --db "$RESTORE_URL"
+```
+
+It replaces the log's rows (leaves, tiles, heads, the checkpoint of the integrator's walk) with a
+new log whose first leaf, the bridge, names the restored chain's last event, under a new name
+(`MENDARI_LOG_ORIGIN` where it is set, which must then differ from the old one, else one drawn
+anew), and chains `log.reopened`, which names the old log, its size and the new one: the new
+log's first event, so whoever holds it reads which log it replaced. Nothing chained is changed.
+It is refused while an engine is writing the log, and while one said it ran in the last three
+minutes (`log.alive`) unless `--engines-stopped` says every engine is stopped: stop them first.
+It prints the new name as a line, `MENDARI_LOG_ORIGIN=<new name>`: set it on every instance
+(an engine signs only the log that setting names; `mendari-site restore` writes it into `.env`
+for you), and record it in the incident, beside the old. The key can stay (each head
+names its log, so nothing the new log signs verifies as the old one's); if it may have leaked,
+rotate it ([Rotating a key](#rotating-a-key)). Then start the engines with `MENDARI_LOG_KEY`: the
+first head covers the new log. An engine left running through it holds the old log in memory and
+signs nothing (`log.untrusted`) until it is restarted. Clients that held a head of the old log
+keep it; tell them the new name ([ADR-0039](../decisions/ADR-0039-the-log.md), point 12).
+
 Backups of a deployment in PHI mode `encrypt` hold its sealed inputs and notes (reviewers'
 notes, actions' arguments and the texts agents wrote that were held for review): keep them as
 protected as the database, delete them with its retention, and keep the PHI keys they were
@@ -266,8 +347,8 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 ## Starting over
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
-tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/4` since
-0.4.0), and so does the registry (`hub_meta` row `schema`: `mendari-registry/3` since 0.4.0). Every start,
+tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/5`;
+0.4.0 to 0.4.2 wrote `/4`), and so does the registry (`hub_meta` row `schema`: `mendari-registry/3` since 0.4.0). Every start,
 and every command that opens the database, read-only ones included, reads the mark before
 anything else. The engine and the registry may share one database, as the hosted deployment's
 do: each checks only its own tables and mark.
@@ -279,11 +360,11 @@ do: each checks only its own tables and mark.
 - **"This database was made by a newer Mendari."** The mark names a later schema than this
   release's. Run that release, or a later one, on it. Going back to this release is a restore
   of a backup this release made ([Backup and restore](#backup-and-restore)).
-- **"This database's mendari-engine schema is /3, older than this release's /4"** (readiness:
+- **"This database's mendari-engine schema is /4, older than this release's /5"** (readiness:
   `not_migrated`). An older release made it, and nobody migrated it: this release reads it and
   writes nothing. Stop every engine of the older release, back it up, and run `mendari migrate
   --db "$DATABASE_URL"` ([Upgrades and going back](upgrades.md)). Nothing needs starting over.
-- **"this database was migrated to mendari-engine/4: stop this engine and run the release that
+- **"this database was migrated to mendari-engine/5: stop this engine and run the release that
   writes that mark"**, in an engine's error, or **`WriterFenced`** (readiness: `fenced`). A
   newer release migrated the database under this engine: retire it and run that release.
 
@@ -304,8 +385,9 @@ statements of the old chains, which nothing verifies against any more.
 
 ## Rotating a key
 
-Two keys are rotated by hand, and each has a step a retry can cross
-([ADR-0037](../decisions/ADR-0037-the-retry-contract.md)).
+Three keys are rotated by hand. The first two each have a step a retry can cross
+([ADR-0037](../decisions/ADR-0037-the-retry-contract.md)); the third, the log's, has a step that
+keeps the log signing.
 
 - **The input hash key** (`MENDARI_INPUT_HASH_KEY`). Idempotency keys are stored only as a hash
   under a key derived from it, and the engine keeps no previous one: after the rotation a key
@@ -327,6 +409,17 @@ Two keys are rotated by hand, and each has a step a retry can cross
   every token (`unknown_key`) and is pinned again by hand. A key that leaked: rotate the same
   way, without the ten minutes' wait, and look at the actions started in the leak's window
   (the System view's starts, `action.started` on the chain); a token lives 60 s at most.
+- **The log's key** (`MENDARI_LOG_KEY`, [ADR-0039](../decisions/ADR-0039-the-log.md), point 4).
+  Make a new one (`openssl rand -base64 32`) and set it as `MENDARI_LOG_NEXT_KEY` on every
+  instance beside the key in force, and restart them: each then signs with whichever key is in
+  force. Run `mendari log rotate-key --db "$DATABASE_URL"` with both settings in its environment:
+  it writes the new key's introduction, signed by both keys, as the last leaf of the next batch,
+  and says when it is in force. Then set `MENDARI_LOG_KEY` to the new key, remove
+  `MENDARI_LOG_NEXT_KEY`, and restart. An instance that holds only the old key once the new one
+  is in force signs nothing (`log.untrusted`), so do the first step everywhere first. A log takes
+  256 introductions in its life; the command refuses one more. A key that leaked: rotate at once,
+  and tell whoever holds heads (receipts, exports) that heads signed by the old key past the
+  introduction's size are not the log's.
 
 ## The firewall (the owner's)
 

@@ -360,6 +360,7 @@ def test_a_chunked_body_is_refused_once_it_passes_the_cap(capped: Any) -> None:
     chunks = [b'{"message": {"body": "', *[b"x" * 8192] * 10, b'"}}']  # no declared length
     refused = client.post(f"{INBOX}/decide", content=iter(chunks))
     assert refused.status_code == 413
+    assert refused.headers["connection"] == "close"  # the rest of the body is never read
     assert without_request_id(refused.json(), refused) == {
         "detail": "a request body is 65536 bytes at most"
     }
@@ -368,6 +369,7 @@ def test_a_chunked_body_is_refused_once_it_passes_the_cap(capped: Any) -> None:
     for content in (b" " * (SMALL + 1), iter([b" " * SMALL, b" "])):  # declared, then chunked
         outcome = client.post("/fhir/$decide", content=content, headers=fhir)
         assert outcome.status_code == 413
+        assert outcome.headers["connection"] == "close"
         assert outcome.headers["content-type"].startswith("application/fhir+json")
         assert outcome.json()["issue"][0]["code"] == "too-costly"
         assert outcome.headers["content-security-policy"]  # the guard's headers too

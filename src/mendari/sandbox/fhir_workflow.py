@@ -26,7 +26,7 @@ from mendari.core.agent import Agent
 from mendari.core.registry import resolve_agent
 from mendari.errors import MendariError
 from mendari.evals.harness import Dataset, resolve_dataset
-from mendari.retrying import Retrying
+from mendari.retrying import Retrying, get_within, post_within, read_within
 from mendari.sandbox import DEMO_AGENT
 from mendari.sandbox.code_systems import CASE_SYSTEM, SANDBOX_TAG
 from mendari.sandbox.fhir_records import message_entries
@@ -41,7 +41,7 @@ def wait_for(fhir: str, seconds: int) -> None:
     deadline = clock.monotonic() + seconds
     while True:
         try:
-            if httpx.get(f"{fhir}/metadata", timeout=10, headers=_FHIR_JSON).is_success:
+            if get_within(f"{fhir}/metadata", timeout=10, headers=_FHIR_JSON).is_success:
                 return
         except httpx.HTTPError:
             pass
@@ -109,7 +109,7 @@ def post_once(fhir: str, bundle: dict[str, Any], *, wait_seconds: int, named: st
     if not patients:  # `--count 0`: nothing to send, and nothing to look for
         return False
     case = next(i["value"] for i in patients[0]["identifier"] if i["system"] == CASE_SYSTEM)
-    found = httpx.get(
+    found = get_within(
         f"{fhir}/Patient",
         params={"identifier": f"{CASE_SYSTEM}|{case}", "_summary": "count"},
         headers=_NO_CACHE,  # a cached "0" from before an earlier seed would seed twice
@@ -124,7 +124,7 @@ def post_once(fhir: str, bundle: dict[str, Any], *, wait_seconds: int, named: st
 
 def post(fhir: str, bundle: dict[str, Any]) -> None:
     """Post a transaction to the FHIR server, or say why it was refused."""
-    response = httpx.post(fhir.rstrip("/"), json=bundle, headers=_FHIR_JSON, timeout=120)
+    response = post_within(fhir.rstrip("/"), json=bundle, headers=_FHIR_JSON, timeout=120)
     if not response.is_success:
         raise MendariError(f"seeding failed: HTTP {response.status_code} {response.text[:300]}")
 
@@ -134,7 +134,7 @@ def run_worker(fhir: str, engine: str, *, agent_id: str, interval: float, once: 
     namespace, name = agent_id.split("/")
     # A busy engine (ADR-0029: a 503 with a Retry-After, its decision not recorded) is asked
     # again, and so is a FHIR server that says when to.
-    with httpx.Client(timeout=30, transport=Retrying()) as client:
+    with read_within(httpx.Client(timeout=30, transport=Retrying()), 30) as client:
         while True:
             processed = _process_batch(
                 client, fhir, f"{engine}/api/agents/{namespace}/{name}/fhir/decide"

@@ -128,6 +128,17 @@ def chain_timestamp(previous: str | None, database_now: str) -> str:
     return database_now
 
 
+def chain_now(database_now: str) -> str:
+    """The time now on the clock the chain is stamped with (`chain_timestamp`): the database's
+    own (`database_now`, read in the statement that needs it), or, under an override that says
+    so (`chain_uses_clock`), the engine's. What compares a time with the chain's (the log's lag,
+    `log.alive`) reads it so, never one machine's clock against another's."""
+    sources = _local.get() or _shared
+    if sources and sources.chain_uses_clock:
+        return utc_iso()
+    return database_now
+
+
 def _instant(stored: str) -> datetime:
     """The instant a stored ISO-8601 time names; `UncomparableTime` where it names none."""
     try:

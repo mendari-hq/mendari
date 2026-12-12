@@ -321,6 +321,7 @@ CALLS_NO_MODEL_MODULES = {
     "feedback_routes",
     "governance_routes",
     "health_routes",
+    "log_routes",  # the log's receipts, heads, keys, proofs, streams and tiles (ADR-0039)
     "hub_routes",
     "pages",
     "registry_routes",

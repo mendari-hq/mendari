@@ -18,6 +18,9 @@
 - **What a run can meet**: a crash, which ends every operation of its instance and keeps what
   had committed; a commit that ran out of time, tried again on the run's clock; a commit that
   failed, which keeps nothing.
+- **The log** (ADR-0039): at the end of every run each committed event is exactly one leaf and the
+  log verifies; in the runs of the plan `log`, integrators race each other beside the decisions and
+  die where each is.
 
 Every message is synthetic."""
 
@@ -44,7 +47,7 @@ SEEDS = json.loads((ROOT / "tests" / "sim" / "seeds.json").read_text())
 BACKENDS = ["sqlite", "postgres"]
 # What no run of unchanged code finds. A hold passed was live in 0.3.0, until ADR-0037's
 # phase 1 closed it: no run finds one either now.
-NEVER = ("verify", "kept", "model", "error", "stuck", "hold passed", "hold order")
+NEVER = ("verify", "kept", "model", "error", "stuck", "hold passed", "hold order", "log")
 
 
 class Boom(Exception):
@@ -359,6 +362,45 @@ def test_each_hold_fault_of_0_3_0_now_finds_nothing(
     assert run.plan.served is (fault in ("cache", "forgetting"))
 
 
+# -- the log -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", BACKENDS)
+@pytest.mark.parametrize("entry", SEEDS["log"], ids=named)
+def test_integrators_that_race_and_die_make_each_event_one_leaf(
+    kind: str, entry: dict[str, Any], folders: list[Path], tmp_path: Path
+) -> None:
+    """The invariant is the run's own (`Simulation.judge_log`); here, that the seed makes what it is
+    kept for. Not held to be one run on both databases: the integrator writes under SQLite's one
+    lock, and takes none of the chain's on Postgres."""
+    run = ran(kind, tmp_path, folders, entry)
+    assert run.findings == [], run.findings
+    turns = [op for op in run.ops if op.kind == "integrate"]
+    assert {op.instance for op in turns} == {"i0", "i1"}
+    assert any(op.answer is not None and op.answer.leaves for op in turns)
+    assert run.same_as(ran(kind, tmp_path, folders, entry, time=1))
+
+
+@pytest.mark.parametrize("kind", BACKENDS)
+def test_the_seeds_of_the_log_meet_what_an_integrator_meets(
+    kind: str, folders: list[Path], tmp_path: Path
+) -> None:
+    """Among them a turn dies at each of its fail points, and two are under way at once, so that
+    one gives way or begins again."""
+    ops = [
+        op
+        for entry in SEEDS["log"]
+        for op in ran(kind, tmp_path, folders, entry).ops
+        if op.kind == "integrate"
+    ]
+    died = {op.crashed for op in ops if op.told is not None and op.crashed == op.told[1]}
+    assert died == {"log.integrate.read", "log.sign", "log.integrate.write"}
+    if kind == "postgres":
+        assert any(op.answer is not None and not op.answer.ran for op in ops)
+    else:
+        assert any(op.reached["log.integrate.read"] > 1 for op in ops)
+
+
 # -- what a run can meet -------------------------------------------------------------------------
 
 
@@ -414,6 +456,22 @@ def test_a_write_cut_once_sent_is_looked_up_and_answered_as_recorded(
     # Each reached the cut once: none was tried again.
     assert all(op.reached["db.commit.sent"] == 1 for op in run.ops)
     assert all(op.error is None and op.answer.id in run.rows for op in run.ops)
+
+
+def test_a_turn_of_the_integrator_cut_once_sent_is_looked_up(
+    folders: list[Path], tmp_path: Path
+) -> None:
+    """The integrator's write and its `COMMIT` go in one round trip too, outside the chain's lock.
+    Cut once sent, as the server completes it, the turn looks its write up and is answered as
+    done: each event is one leaf, and the log verifies (`Simulation.judge_log`)."""
+    plan = Plan(workers=2, ops=4, weights={"decide": 1, "integrate": 2}, cut=1000)
+    run = run_on("postgres", tmp_path, folders, 1, plan)
+    assert run.findings == [], run.findings
+    turns = [op for op in run.ops if op.kind == "integrate"]
+    cut_turns = [op for op in turns if op.reached["db.commit.sent"] == 1]
+    assert cut_turns and all(op.error is None and op.answer.alert is None for op in cut_turns)
+    assert any(op.answer.leaves for op in cut_turns)
+    assert run.same_as(run_on("postgres", tmp_path, folders, 1, plan))
 
 
 @pytest.mark.parametrize("kind", BACKENDS)

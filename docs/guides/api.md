@@ -378,7 +378,9 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   process's own monotonic clock as well as on its wall clock. Once it has seen a token, a
   released answer without one is refused (`ReleaseDowngraded`). A replay never carries a token
   (`replay.unavailable` says `not_replayed`): the client then asks for the action again under a
-  new key, which judges the stops as they stand and gives a fresh token.
+  new key, which judges the stops as they stand and gives a fresh token. A first answer whose
+  tokens could not be signed (the database busy once the decision was recorded) is not held
+  back: each released action's `release` is `null`, and asking for the action again gives one.
 - **`run_action(decision, name, effect)`** asks for the action (the stops judged now), checks
   its token, takes an online action's start (`POST /api/actions/{id}/start`; a `contact` or an
   `order`, whose answer says `check: online`), calls your `effect(effect_key=<the action's id>)`,
@@ -388,7 +390,70 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   token's lifetime: deduplicate it in your own system by `effect_key`. The client calls only
   your `effect`, in your process; Mendari's server runs no action.
 
-## An organization's agent store
+### Checking the engine's log
+
+Given the log's trust entry, from your configuration and never from the engine, the client
+checks what the engine signed ([ADR-0039](../decisions/ADR-0039-the-log.md), point 6;
+`docs/spec/log.md`, section 10.3):
+
+<!-- check: skip placeholder: the log's name, its key and the export's address are your deployment's -->
+```python
+from mendari import log_format
+from mendari.client import Client, LogTrust, SplitView
+
+entry = log_format.trust_entry(origin, log_format.ENGINE_LOG, 1, [key_text])  # your settings
+mendari = Client(url, token=api_key, log=LogTrust(entry, export="https://backups.example.org/log/"))
+head = mendari.log_head()            # the newest head, checked against the one kept
+mendari.check_export()               # at least once an hour: the published export
+answer = mendari.decide("acme/triage", case)
+mendari.log_receipt(answer.body["id"])   # None while pending; then checked, and dropped
+```
+
+| Setting | What it is |
+|---|---|
+| `log=LogTrust(entry, export=...)` | The log's root trust entry (`mendari log head --entry` prints it at the site; take it from whoever runs the deployment, never from its API), and where its export is published: a folder, or an `https://` address (no other scheme) whose `checkpoint` and `log-keys.json` it reads, in that order, each no further than its cap (`too_large`). |
+| `log_state=` | The file the client keeps per log: the last head it accepted, the keys' introductions, the heads no export has covered yet, a fork's evidence, and each answer's pending receipt with its commitment (never the answer). Default `~/.config/mendari/log-heads.json`, its owner's alone, shared by every client of the user: a log is kept under one trust entry, and a client configured with another for it is refused (`another_entry`) and changes nothing; give it a file of its own. |
+| `log_clock=` | The client's clock in milliseconds (default: the system's). |
+
+`SplitView` is two histories of one log, its `evidence` both notes (or both lists of keys):
+keep it, it shows the signer signed both, and every check of that log refuses until a person
+removes the log's state from the file. `LogCheckFailed` carries the specification's code:
+`stale_export` names a head the engine served that no export covered for an hour.
+`check_answer(answer, receipt=...)` checks an answer's bytes (`Answer.content`) against its
+receipt's commitment. `log_receipt(id)` refuses a receipt whose leaf is not that decision's
+(`event_hash`), whether or not this client kept its pending one.
+
+`decide` keeps the answer's pending receipt after the engine recorded the decision, so nothing
+about the state file holds the answer back: where the receipt could not be kept, the answer is
+returned all the same, with `Answer.log_failure` saying why. Act on every one:
+
+- **The engine's doing** (`origin`: a receipt of another log; `event_hash`: of another decision;
+  `malformed`: none, or not a receipt; or what a full receipt's check says): unless a pending
+  receipt of the decision is kept (its later checks use it), the refusal is kept for the
+  decision, and `log_receipt` and `check_answer` for it refuse with the same code from then on,
+  never pass without the pending receipt the engine should have given.
+- **The client's** (`state`: the file unreadable, read-only or held by another process for ten
+  seconds; `no_head`: no head of the log is kept under the entry yet, and the engine serves none;
+  `another_entry`; a head the first `decide` checks that fails): nothing was kept, and the
+  decision's receipt is checked later without its pending one.
+- **A `SplitView`**: the log's state holds the evidence of a fork, found by another check or
+  another process on the file; nothing more is kept for that log.
+
+The first `decide` for a log the file keeps nothing of checks the log's head first
+(`log_head`): nothing is kept under a trust entry before a head verifies by it, so a tool
+configured with a wrong entry claims nothing in a shared file. A replay that carries the full
+receipt (the decision was covered meanwhile) is checked at once against the pending receipt kept.
+A replayed answer's pending receipt (no salt) never replaces the commitment the first one kept.
+The file keeps the 1,000 newest pending receipts of a log: keeping one past that drops the
+oldest, names it on the answer (`Answer.log_dropped`) and counts it (`LogHeads.dropped(entry)`),
+and that decision's later checks refuse (`dropped`): nothing is left to check its receipt
+against. Each `decide` rewrites the file whole: about 7 ms for a file of 0.5 MB with 1,000 kept.
+Fetch receipts as you go (`log_receipt`), and a client that decides at volume keeps few.
+Every read of the log, the engine's routes and the export, stops at its cap (`too_large`) and at
+the client's `timeout_s` in all (`too_slow`). Clients that share the file never check a head
+against a proof fetched for another: a step whose kept head moved meanwhile is asked again.
+With no export configured, the heads that wait for one are cut to the first and the newest.
+
 ## An organization's agent store
 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds

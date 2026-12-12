@@ -16,7 +16,8 @@ What it does, in order:
    started and healthy behind the TLS front.
 2. The front: https answers, plain http only redirects, another host name is not served, the
    scheduled jobs' routes are not reachable from outside, and no query string is logged.
-3. The daily jobs ran: retention, the checkpoint, the drift check and a backup.
+3. The daily jobs ran: retention, the checkpoint, the drift check, the log's export and a
+   backup.
 4. A real sign-in through the identity provider: someone else belongs nowhere; the
    administrator the install named becomes the operator, and the System checks answer.
 5. Installing again changes nothing: the settings file is the same, byte for byte.
@@ -26,6 +27,9 @@ What it does, in order:
    name, and never an address inside.
 6. A backup, more decisions, then a restore: the restored audit trail verifies with the head
    it had at the backup, all automation is held, and the hold is lifted from the command line.
+   Before the restore, the jobs' export of the log (`backups/log/`) verifies on a copy with no
+   database, by both verifiers; after it, the export of the old log is kept apart and the log
+   under its new name exported anew.
 7. Fail closed: with a secret missing from the settings, `start` refuses and what was serving
    still serves.
 8. An upgrade to a new build of the image, at the same mark: asked first whether the database
@@ -35,16 +39,19 @@ What it does, in order:
    image whether it opens the database.
 
 A second test crosses a mark (ADR-0028): the released 0.2.0 (`mendari-engine/1`), pulled by
-digest, then an upgrade to a build of this copy (`/3`), which stops what runs, backs up and
-migrates. Then what going back takes: `rollback` refuses and names that backup, an upgrade run
-again migrates nothing and keeps it, the daily prune keeps it past its days, `rollback
---restore` asks first and, answered, brings back 0.2.0 with that backup's data; and a restore
+digest, then an upgrade to a build of this copy (`/5`), which stops what runs, backs up and
+migrates, and opens the log under a name drawn for it. Then what going back takes: `rollback`
+refuses and names that backup, an upgrade run again migrates nothing and keeps it, the daily
+prune keeps it past its days, `rollback --restore` asks first and, answered, brings back 0.2.0
+with that backup's data and takes the log's name out of .env (the restored database holds no
+log), so that the upgrade across the mark again opens the log under a new name; and a restore
 that stops once the restored copy is in place (0.2.0 refuses to hold automation on a database
 no decision was ever made on) starts nothing on it, and says what finishes it.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import random
@@ -313,7 +320,7 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
         if status.exists():
             break
         time.sleep(2)
-    assert status.read_text().strip() == "ok"
+    assert status.read_text().strip() == "ok", site.run("logs", "jobs").stdout[-4000:]
     (backup,) = sorted(site.folder.glob("backups/mendari-*.dump"))
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
     ran = site.run("logs", "jobs").stdout
@@ -405,8 +412,16 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
         assert operator.post(f"/api/agents/{DEMO}/decide", json=body).status_code == 200
     later = head(site.run("verify").stdout)
     assert later["events"] > at_backup["events"] and later["head"] != at_backup["head"]
+    named_before = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
+    # The log's export (ADR-0039, point 6): the jobs write backups/log every minute; asked now,
+    # it holds a head over every decision, and verifies on a copy with no database.
+    exported = exported_log(site)
+    assert exported.leaves > later["events"] - at_backup["events"]
     restored = site.run("restore", f"backups/{newest.name}", "--yes")
     assert restored.returncode == 0, restored.stdout[-3000:] + restored.stderr[-3000:]
+    # A new log of a new name, recorded in .env: the engines sign it, and only it (ADR-0039).
+    named_now = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
+    assert named_now != named_before and f"MENDARI_LOG_ORIGIN={named_now}" in restored.stdout
     assert head(restored.stdout) == at_backup  # the trail as it was at the backup, verified
     assert "kept as mendari_before_" in restored.stdout
     holds = json.loads(site.run("holds").stdout)
@@ -416,6 +431,12 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     assert json.loads(site.run("holds").stdout) == []
     kept = re.search(r"mendari_before_\d+", restored.stdout)
     assert kept is not None and site.run("forget", kept.group(0)).returncode == 0
+    # The restored database's log has a new name: the export of the old one is kept apart, as it
+    # was, and the new log exported anew.
+    exported_log(site)
+    (apart,) = sorted(site.folder.glob("backups/log-before-*"))
+    assert (apart / "checkpoint").read_text().startswith(named_before + "\n")
+    assert (site.folder / "backups" / "log" / "checkpoint").read_text().startswith(named_now + "\n")
     with httpx.Client(verify=False, timeout=30) as web:
         assert web.get(f"{site.base}/api/health").status_code == 200
     operator = site.sign_in(ADA)  # everyone signs in again
@@ -461,14 +482,16 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     upgraded = site.run("upgrade", "--source", str(newer_source(site.folder.parent)))
     assert upgraded.returncode == 0, upgraded.stdout[-3000:] + upgraded.stderr[-3000:]
     steps = [
-        "1 of 6. Whether the database needs migrating, asked of the new version (read-only)",
-        "mendari-engine: /3, up to date",
-        "2 of 6. The audit trail, checked with the new version, read-only",
+        "1 of 7. Whether the database needs migrating, asked of the new version (read-only)",
+        "mendari-engine: /5, up to date",
+        "2 of 7. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
-        "3 of 6. The settings, read by the new version",
-        "4 of 6. A backup, before anything changes",
-        "5 of 6. Recording the new version",
-        "6 of 6. Starting the new version in place of mendari-engine:site-",
+        "3 of 7. The settings this version adds, made where .env lacks them",
+        "nothing to add",
+        "4 of 7. The settings, read by the new version",
+        "5 of 7. A backup, before anything changes",
+        "6 of 7. Recording the new version",
+        "7 of 7. Starting the new version in place of mendari-engine:site-",
         "Upgraded to mendari-engine:site-",
         "Nothing needed migrating",
         "./mendari-site rollback",
@@ -496,6 +519,55 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     with httpx.Client(verify=False, timeout=30) as web:
         assert web.get(f"{site.base}/api/health").status_code == 200
     assert head(site.run("verify").stdout)["ok"] is True  # the trail holds through it all
+
+
+def exported_log(site: Install) -> Any:
+    """`jobs.sh log` run now in the jobs' container, its folder copied off the machine and
+    checked there by both verifiers, with the trust entry the settings make (MENDARI_LOG_KEY,
+    MENDARI_LOG_ORIGIN): what an auditor given the folder and the entry does."""
+    from mendari import log_format
+    from mendari.core.log.heads import verifier_key
+
+    for _ in range(30):  # the engine's integrator signs within a batch; a minute at most here
+        ran = site.docker("exec", f"{site.project}-jobs-1", "sh", "/jobs.sh", "log")
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+        if (
+            "log: appended" in ran.stdout
+            or (site.folder / "backups" / "log" / "checkpoint").exists()
+        ):
+            break
+        time.sleep(2)
+    values = install.parse(site.settings())
+    seed = base64.b64decode(values["MENDARI_LOG_KEY"])
+    key = verifier_key(values["MENDARI_LOG_ORIGIN"], seed)
+    entry = log_format.trust_entry(key.name, log_format.ENGINE_LOG, 1, [log_format.key_text(key)])
+    copy = site.folder.parent / f"copied-{time.monotonic_ns()}" / "log"
+    shutil.copytree(site.folder / "backups" / "log", copy)
+    said = {"origin": entry.origin, "kind": entry.kind, "from": entry.start}
+    trust = copy.parent / "entry.json"
+    trust.write_text(json.dumps({**said, "keys": [log_format.key_text(k) for k in entry.keys]}))
+    verified = subprocess.run(
+        ["uv", "run", "mendari", "log", "verify", "--dir", str(copy), "--entry", str(trust)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        cwd=ROOT,
+        env={k: v for k, v in os.environ.items() if not k.startswith(("DATABASE_URL", "MENDARI_"))},
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    node, cli = shutil.which("node"), ROOT / "verifiers" / "log" / "dist" / "src" / "cli.js"
+    if node is not None and cli.exists():
+        second = subprocess.run(
+            [node, str(cli), "verify-dir", str(copy), "--entry", str(trust)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        assert second.returncode == 0, second.stdout + second.stderr
+    files = {str(p.relative_to(copy)): p.read_bytes() for p in copy.rglob("*") if p.is_file()}
+    return log_format.verify_log(files, entry)
 
 
 def decide(operator: httpx.Client, count: int, what: str) -> None:
@@ -538,17 +610,21 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     new = install.parse(site.settings())["MENDARI_IMAGE"]
     in_order(
         upgraded.stdout,
-        "1 of 8. Whether the database needs migrating, asked of the new version (read-only)",
-        "mendari-engine: /1, would be migrated to /3",
-        "2 of 8. The audit trail, checked with the new version, read-only",
+        "1 of 9. Whether the database needs migrating, asked of the new version (read-only)",
+        "mendari-engine: /1, would be migrated to /5",
+        install.LOG_OPENS,
+        "2 of 9. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
-        "3 of 8. The settings, read by the new version",
-        f"4 of 8. Stopping the version running ({RELEASED})",
-        "5 of 8. A backup, with nothing writing to the database",
-        "6 of 8. The database, brought up to date by the new version",
-        "mendari-engine: migrated from /1 to /3",
-        "7 of 8. Recording the new version",
-        "8 of 8. Starting the new version",
+        "3 of 9. The settings this version adds, made where .env lacks them",
+        "added MENDARI_LOG_KEY (the key that signs the log over the audit trail): generated",
+        "added MENDARI_LOG_ORIGIN (the log's name, drawn anew): ",
+        "4 of 9. The settings, read by the new version",
+        f"5 of 9. Stopping the version running ({RELEASED})",
+        "6 of 9. A backup, with nothing writing to the database",
+        "7 of 9. The database, brought up to date by the new version",
+        "mendari-engine: migrated from /1 to /5",
+        "8 of 9. Recording the new version",
+        "9 of 9. Starting the new version",
         f"Upgraded to {new}. It migrated the database: {RELEASED} cannot open it any more.",
         "copy it off this machine",
     )
@@ -559,6 +635,17 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert site.engine_image() == new and site.serves()
     operator = site.sign_in(ADA)
     decide(operator, 2, "I would like to book a visit next week.")
+    # The .env of a release before the log gained its key and name, and the new version signs
+    # the log that name names (ADR-0039).
+    gained = install.parse(site.settings())
+    assert gained["MENDARI_LOG_KEY"] and gained["MENDARI_LOG_ORIGIN"]
+    for _ in range(60):
+        signed = operator.get("/api/log/head")
+        if signed.status_code == 200:
+            break
+        time.sleep(2)
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["origin"] == gained["MENDARI_LOG_ORIGIN"]
 
     # 3. .env names 0.2.0 again over the migrated database (an upgrade stopped between its
     # migration and recording the new version; an older script's interrupted rollback): the
@@ -566,7 +653,9 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert install.set_image(site.folder, None, back=True) == (RELEASED, new)
     again = site.run("upgrade", "--source", str(ROOT))
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    in_order(again.stdout, "1 of 6.", "mendari-engine: /3, up to date", "Nothing needed migrating")
+    in_order(again.stdout, "1 of 7.", "mendari-engine: /5, up to date", "Nothing needed migrating")
+    assert install.LOG_OPENS not in again.stdout  # the log is open: its name stays
+    assert install.parse(site.settings())["MENDARI_LOG_ORIGIN"] == gained["MENDARI_LOG_ORIGIN"]
     assert "Stopping the version running" not in again.stdout
     assert site.note() == note and site.serves()
     # Built again from this copy: a new image (each build is), of the same version.
@@ -604,6 +693,8 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert f"Back on {RELEASED}, on the database as it was before the upgrade" in back.stdout
     assert install.parse(site.settings())["MENDARI_IMAGE"] == RELEASED
     assert site.engine_image() == RELEASED and site.serves()
+    # The restored database holds no log: the name the upgrade opened one under leaves .env.
+    assert "MENDARI_LOG_ORIGIN" not in install.parse(site.settings())
     exports = [line.strip() for line in back.stdout.splitlines() if "mendari audit export" in line]
     assert len(exports) == 2 and "--administrative" in exports[0]
     assert all(line.startswith(f"MENDARI_IMAGE={new} docker compose run ") for line in exports)
@@ -628,6 +719,17 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert forward.returncode == 0, forward.stdout[-3000:] + forward.stderr[-3000:]
     second = site.note()["backup"]
     assert second != kept and site.engine_image() == install.parse(site.settings())["MENDARI_IMAGE"]
+    # The log opened again, under a name no log of this site had (ADR-0039, point 12).
+    in_order(forward.stdout, install.LOG_OPENS, "added MENDARI_LOG_ORIGIN (the log's name, drawn")
+    renamed = install.parse(site.settings())["MENDARI_LOG_ORIGIN"]
+    assert renamed != gained["MENDARI_LOG_ORIGIN"]
+    operator = site.sign_in(ADA)
+    for _ in range(60):
+        signed = operator.get("/api/log/head")
+        if signed.status_code == 200:
+            break
+        time.sleep(2)
+    assert signed.status_code == 200 and signed.json()["origin"] == renamed, signed.text
     stopped = site.run("rollback", "--restore", f"backups/{unused}", "--yes")
     assert stopped.returncode == 1
     told = stopped.stderr
@@ -643,6 +745,7 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     finished = site.run("restore", f"backups/{second}", "--yes")
     assert finished.returncode == 0, finished.stdout[-3000:] + finished.stderr[-3000:]
     assert site.engine_image() == RELEASED and site.serves()
+    assert "MENDARI_LOG_ORIGIN" not in install.parse(site.settings())
 
 
 def newer_source(folder: Path) -> Path:

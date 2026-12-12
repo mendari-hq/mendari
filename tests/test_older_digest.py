@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ADR-0034 across releases (its Test plan, 4): 0.3.1, the last release that admits a NUL byte in
 a file an agent digest covers, beside this tree on one database and one registry. 0.3.1
-writes `mendari-engine/3`; this tree, since ADR-0037's keys, `/4`: what 0.3.1 wrote is read
+writes `mendari-engine/3`; this tree, since ADR-0039's log, `/5`: what 0.3.1 wrote is read
 here once this tree's named step has migrated the database (`bring_to_current`), and 0.3.1 is
 fenced after it (ADR-0028: going back is a restore). `uv run pytest -m older`, with
 `tests/test_older_releases.py` (`tests/support/older.py`: 0.3.1 from PyPI, pinned; ADR-0028,
@@ -108,7 +108,7 @@ def test_0_3_1_is_at_the_mark_before_this_trees() -> None:
     """ADR-0034 moved no mark (its point 5); ADR-0037's keys did: 0.3.1 writes the mark this
     tree's named step migrates from."""
     assert RELEASES[BEFORE].mark == "mendari-engine/3"
-    assert ENGINE_SCHEMA.mark == "mendari-engine/4"
+    assert ENGINE_SCHEMA.mark == "mendari-engine/5"
 
 
 def copied(

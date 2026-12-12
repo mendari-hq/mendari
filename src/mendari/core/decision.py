@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Concatenate, Literal, NoReturn, ParamSpec
 
 from jsonschema import ValidationError
 
+from mendari import log_format
 from mendari.core import (
     actions,
     clock,
@@ -30,7 +31,7 @@ from mendari.core import (
 from mendari.core import ids as engine_ids
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
-from mendari.core.audit import Counted, Stops, StopsMoved
+from mendari.core.audit import Answering, Counted, Stops, StopsMoved
 from mendari.core.canonical import canonical
 from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.nesting import TOO_DEEP, too_deep
@@ -189,6 +190,12 @@ class DecisionResult:
     # stored record holds a written text. An evaluation grades these; nothing else hands them
     # on: an answer carries `drafts()`, and says where each text stands (`written`).
     outputs: Mapping[str, str] = field(default_factory=dict, compare=False, repr=False)
+    # Its answer's salt (ADR-0039, point 5; docs/spec/log.md section 9.3), drawn once for the
+    # decision or given by its caller, and the hash of its committed `decision.created`, once
+    # recorded: what its answer's pending receipt names. In memory only, like `rejected`: the
+    # salt is kept nowhere, and served only in the answer's receipt.
+    answer_salt: bytes | None = field(default=None, compare=False, repr=False)
+    event_hash: str | None = field(default=None, compare=False)
 
     @property
     def abstained_unreadable(self) -> bool:
@@ -1016,6 +1023,7 @@ class Decision:
         ehr_declaration: Mapping[str, str] | None = None,
         shadow: bool = False,
         after: Sequence[str] = (),
+        answering: Answering | None = None,
     ) -> DecisionResult:
         """Decide one input. `rejected` (reasons from a standards check, e.g. US Core under
         `enforce`) blocks the input like a schema failure; `input_issues` are only recorded, and
@@ -1036,7 +1044,10 @@ class Decision:
         rule's BLOCK, become HUMAN_REVIEW, the limitation a reason whatever the outcome (an
         ABSTAIN over unread data says it too, and a refused input's BLOCK, without "a person
         decides"). `after` links this decision into the workflow run of those earlier decisions
-        (ADR-0030), checked before the organization's quota or any provider runs."""
+        (ADR-0030), checked before the organization's quota or any provider runs. `answering` is
+        what its answer is committed to (ADR-0039, point 5): the caller's salt, or one drawn
+        here, once, before its record is first tried and kept for every try and rebuild; None
+        commits to an answer with no outputs under a salt drawn here."""
         refuse_too_deep(inputs)  # before anything reads it: nothing of it is decided or kept
         # Its id, drawn once for the request (ADR-0037): a decision rebuilt keeps it. A request
         # with an idempotency key takes the one its key's row holds, so a takeover makes the same
@@ -1341,6 +1352,7 @@ class Decision:
             result,
             inputs,
             store_input=manifest.audit.store_input,
+            answering=answering,
             until=record_until,
             stops=None if policed is None else self._decided_stops(result, vouched, approval_id),
             rebuild=None if policed is None else rebuild,
@@ -1379,6 +1391,7 @@ class Decision:
         *,
         store_input: Literal["full", "hash"],
         until: float | None,
+        answering: Answering | None = None,
         stops: Stops | None = None,
         rebuild: Callable[[DecisionResult, StopsMoved], tuple[DecisionResult, Stops | None]]
         | None = None,
@@ -1396,18 +1409,28 @@ class Decision:
         `StopsMoved`, and the decision is rebuilt under it (`rebuild`, counted as
         `mendari.decision.rebuilt`) and recorded so, `MAX_REBUILDS` times at most; a third move
         keeps its usage and is `DecisionUnrecorded`, as a busy store's last refusal is. The
-        decision recorded is returned: the one made, or the one rebuilt."""
+        decision recorded is returned: the one made, or the one rebuilt, with its answer's salt
+        (`answering`, the same for every try and rebuild) and its committed event's hash."""
         store = self.store
         assert store is not None
+        if answering is None:  # drawn once, before the first try: every try and rebuild has it
+            answering = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         instant = None if until is None else partial(within_stop, until)
         for rebuilt in range(MAX_REBUILDS + 1):
             try:
-                retried(
-                    partial(store.record, result, inputs, store_input=store_input, stops=stops),
+                committed = retried(
+                    partial(
+                        store.record,
+                        result,
+                        inputs,
+                        store_input=store_input,
+                        stops=stops,
+                        answer=answering,
+                    ),
                     until=instant,
                     first_s=RECORD_FIRST_S,
                 )
-                return result
+                return replace(result, answer_salt=answering.salt, event_hash=committed)
             except StopsMoved as moved:
                 if rebuild is None or rebuilt == MAX_REBUILDS:
                     # Stops kept moving under it (a risk approval replaced again and again):
@@ -1453,6 +1476,7 @@ class Decision:
         statuses: Mapping[str, int] | None = None,
         shadow: bool = False,
         after: Sequence[str] = (),
+        answering: Answering | None = None,
     ) -> tuple[DecisionResult, dict[str, Any]]:
         """Decide from FHIR R4 resources (a Bundle or {resourceType: resource}); return a Task.
         `focus` picks the resource to decide about, e.g. one of several draft orders.
@@ -1610,6 +1634,7 @@ class Decision:
             ehr_declaration=None if not limited or declaration is None else declaration.stamp(),
             shadow=shadow,
             after=after,
+            answering=answering,
         )
         return result, adapter.to_task(result, indexed)
 

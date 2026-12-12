@@ -193,14 +193,26 @@ NOT_REPLAYED: tuple[Why, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class Created:
+    """A replayed decision's committed `decision.created` (ADR-0039, point 5): its hash, which the
+    replay's pending receipt names, and whether the log holds a leaf for it yet (only then can a
+    head cover it, and the full receipt is looked for)."""
+
+    event_hash: str
+    logged: bool
+
+
 @dataclass
 class Replay:
     """A replay's answer: its body, and what it leaves out, by field. `gone`: the request's
-    content was erased, and its answer is not rebuilt (`410`)."""
+    content was erased, and its answer is not rebuilt (`410`). `created`: a decision's, read with
+    its events, for its receipt."""
 
     body: dict[str, Any]
     unavailable: dict[str, Why] = field(default_factory=dict)
     gone: bool = False
+    created: Created | None = None
 
     def replayed(self) -> dict[str, Any]:
         """The body with its `replay` object, which every keyed route's schema declares."""

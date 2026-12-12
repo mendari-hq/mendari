@@ -13,7 +13,7 @@ beside it), a REPEATABLE READ, READ ONLY transaction on Postgres.
 
 **The baseline** (`Baseline`). The first release's schema is each store's baseline: the
 transaction that makes a store's schema also marks it, a row `schema` naming `<store>/<version>`
-(`mendari-engine/4`, `mendari-registry/3` now). Every open, read-only included, reads the mark
+(`mendari-engine/5`, `mendari-registry/3` now). Every open, read-only included, reads the mark
 before anything else: a write open in the schema lock, a read-only one in one snapshot (it never
 waits for a writer), which holds a schema and its mark together since they commit together. A
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
@@ -175,6 +175,10 @@ def stops_at() -> float | None:
 # A store's migration: brings the schema of the version it found (the argument) up to the
 # current one's, in the schema lock, before the schema's new tables are made (`connect`).
 Migration = Callable[["Session", int], None]
+# The rows a store's schema begins with: statements (each ended by its `;`) for the version an open
+# found (None: an empty database), run once its tables are there, with the fence, in the transaction
+# that makes or raises the mark (`connect`). One script on Postgres: no round trip of their own.
+FirstRows = Callable[[int | None], Sequence[str]]
 
 # What an open says of a store a pre-release Mendari made: its anchor table without a mark.
 PRE_RELEASE = (
@@ -1480,6 +1484,7 @@ def _open_schema(
     migration: Migration,
     *,
     migrate: bool,
+    first_rows: FirstRows = lambda found: (),
     bound_waits: Callable[[], None] = lambda: None,
     read: SchemaRead | None = None,
 ) -> tuple[int | None, WritesRefused | None]:
@@ -1507,7 +1512,7 @@ def _open_schema(
     if statements:
         run_ddl(statements)
     if found is None or found < baseline.version:
-        run_ddl(_fence_statements(kind, baseline))
+        run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
         _mark(db, baseline, found)
     return found, None
 
@@ -2119,6 +2124,10 @@ class Read:
     # for a sweep of rows any caller may take (the uploads left a day): never a wait, and
     # never a refusal for a row someone else is working on.
     skip: bool = False
+    # `share`: a locked read that takes its rows in share mode (`FOR SHARE`): readers that each
+    # take them never wait for one another, and a write of one waits for all of them (the
+    # store's mark, which a migration raises: `core/log/integrator.py`).
+    share: bool = False
 
     def __post_init__(self) -> None:
         text = " ".join(self.sql.split()).upper()
@@ -2126,6 +2135,10 @@ class Read:
             raise ValueError("an opening read is one SELECT")
         if " FOR UPDATE" in text or " FOR SHARE" in text or " FOR NO KEY" in text:
             raise ValueError("an opening read locks its rows with `lock`, not in its text")
+        if (self.skip or self.share) and not self.lock:
+            raise ValueError("a read that skips or shares its rows locks them")
+        if self.skip and self.share:
+            raise ValueError("a read shares its rows or passes over held ones, not both")
 
     def statement(self, kind: str, *, nowait: bool = True) -> str:
         """Its text on a database of `kind`: a read that locks its rows on Postgres takes them
@@ -2133,6 +2146,8 @@ class Read:
         transaction's `lock_timeout`, outside it)."""
         if not (self.lock and kind == "postgres"):
             return self.sql
+        if self.share:
+            return f"{self.sql} FOR SHARE NOWAIT" if nowait else f"{self.sql} FOR SHARE"
         if self.skip:
             return f"{self.sql} FOR UPDATE SKIP LOCKED"
         return f"{self.sql} FOR UPDATE NOWAIT" if nowait else f"{self.sql} FOR UPDATE"
@@ -2230,10 +2245,11 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
         # schema, or of an older one not told to migrate, is not listed: it reads its mark and
         # its catalog in its opening (`_schema_opening`) and runs no statement under the lock.
         "mendari.core.audit._base:_Base.__init__ [open: schema]": LockExemption(
-            5,
+            6,
             None,
             "DDL, run only by a named step (ADR-0028) or a cold start of an empty database: the "
-            "migration's own statements (from /1 on Postgres, its two ALTER TABLEs), then the "
+            "migration's own statements (from /1 on Postgres, its two ALTER TABLEs, and from /4 "
+            "or before its read of the chain for what the log could not hold), then the "
             "schema's script, the fence's and the mark, one round trip each",
         ),
         "mendari.hub.registry:RegistryStore.__init__ [open: schema]": LockExemption(
@@ -2242,6 +2258,17 @@ LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
             "DDL, run only by a named step (ADR-0028) or a cold start of an empty database: the "
             "migration's own statements (from /1, its ALTER TABLE), then the schema's script, "
             "the fence's and the mark, one round trip each",
+        ),
+        "mendari.core.audit._log:_Log.reopen_log": LockExemption(
+            11,
+            None,
+            "a new log on a restored database (`mendari log reopen`, ADR-0039 point 12), run by "
+            "an operator with the engines stopped: on Postgres the log's own lock, tried, never "
+            "waited for (invariant W); the log's name, size and liveness read; its four tables "
+            "and two settings deleted, its new name and bridge written; then `log.reopened` "
+            "chained (the head read, the insert). A "
+            "delete of a whole table is its table's only write in a list of writes, so each is a "
+            "statement of its own; nothing it writes is a request's",
         ),
         "mendari.core.agent_store:AgentStore.add_dataset": LockExemption(
             1,
@@ -2506,16 +2533,22 @@ class Session(ABC):
 Chain = Literal["audit_events", "hub_events"]
 
 
+def db_now(kind: str) -> str:
+    """The database's time now, as an expression a statement selects: an ISO-8601 time in UTC
+    with its offset, as the chain's events are stamped (`clock.chain_timestamp`)."""
+    return (
+        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
+        if kind == "postgres"
+        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+    )
+
+
 def head_read(kind: str, table: Chain) -> tuple[str, str]:
     """What reads a chain's head and the database's time together, including for an empty
     chain, as a select list (`seq`, `hash`, `created_at`, `db_now`) and what it selects from:
     `chain_head`'s statement, and the head an exclusive session's opening read carries
     (ADR-0033)."""
-    now = (
-        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
-        if kind == "postgres"
-        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
-    )
+    now = db_now(kind)
     return (
         f"h.seq, h.hash, h.created_at, {now} AS db_now",
         f"FROM (SELECT 1) AS seed LEFT JOIN (SELECT seq, hash, created_at FROM {table} "
@@ -2644,9 +2677,15 @@ class Backend(ABC):
             f"AND NOT EXISTS (SELECT 1 FROM {self.baseline.anchor} WHERE 1 = 0)",
             timeout_s,
         )
+        self.judge_mark(str(rows[0]["value"]) if rows else "")
+
+    def judge_mark(self, marked: str) -> None:
+        """Raise the refusal this process is under, given the store's mark as a read found it
+        (`check_mark`; the log's integrator, which writes outside the chain, reads it with what it
+        writes over, `core/log/integrator.py`): one it was already under, or that of a mark of
+        another version than this release's."""
         if self.refusal is not None:
             raise self.refusal
-        marked = str(rows[0]["value"]) if rows else ""
         if marked == self.baseline.mark:
             return
         name, _, version = marked.partition("/")
@@ -3091,6 +3130,7 @@ class SqliteBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
+        first_rows: FirstRows = lambda found: (),
         bounds: Bounds | None = None,
     ):
         self.path = path
@@ -3115,12 +3155,19 @@ class SqliteBackend(Backend):
         if self._memory is None:
             self._pool = _SqlitePool(path)
         try:
-            self._open(schema, migration, baseline, migrate)
+            self._open(schema, migration, baseline, migrate, first_rows)
         except BaseException:
             self.close()
             raise
 
-    def _open(self, schema: str, migration: Migration, baseline: Baseline, migrate: bool) -> None:
+    def _open(
+        self,
+        schema: str,
+        migration: Migration,
+        baseline: Baseline,
+        migrate: bool,
+        first_rows: FirstRows,
+    ) -> None:
         """Make, mark or migrate the store's schema, or find it current (`_open_schema`)."""
         ddl = schema.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
         # IMMEDIATE, the schema lock: one process makes, marks or migrates the schema at a time,
@@ -3141,7 +3188,14 @@ class SqliteBackend(Backend):
                         db.all(statement)
 
                 found, self.refusal = _open_schema(
-                    db, self.kind, baseline, _statements(ddl), run_ddl, migration, migrate=migrate
+                    db,
+                    self.kind,
+                    baseline,
+                    _statements(ddl),
+                    run_ddl,
+                    migration,
+                    migrate=migrate,
+                    first_rows=first_rows,
                 )
                 if failpoints.ENABLED:
                     failpoints.hit("db.commit.before")
@@ -3658,6 +3712,7 @@ class PostgresBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
+        first_rows: FirstRows = lambda found: (),
         bounds: Bounds | None = None,
     ):
         self.lock_key = lock_key
@@ -3758,6 +3813,7 @@ class PostgresBackend(Backend):
                             run_ddl,
                             migration,
                             migrate=migrate,
+                            first_rows=first_rows,
                             bound_waits=bound_waits,
                             read=read,
                         )
@@ -4187,6 +4243,7 @@ def connect(
     migrate_url: str | None = None,
     read_only: bool = False,
     migrate: bool = False,
+    first_rows: FirstRows = lambda found: (),
     bounds: Bounds | None = None,
     times_lock: bool = False,
 ) -> Backend:
@@ -4197,6 +4254,7 @@ def connect(
     existing database without writing anything (above). `migrate` brings an older store up to
     this release's version (`migration`, then the schema's new tables and indexes, the fence and
     the mark, in one transaction); without it an older store is opened to read only (`refusal`).
+    `first_rows`: the rows that transaction writes beside the mark (`FirstRows`).
     `bounds` are how long its work may wait (default: the deployment's, `MENDARI_DB_...`).
     `times_lock`: its exclusive sessions' waits for their lock and holds of it are timed
     (`Backend.times_lock`), the audit chain's store's alone. A URL of another scheme is
@@ -4213,6 +4271,7 @@ def connect(
             baseline=baseline,
             read_only=read_only,
             migrate=migrate,
+            first_rows=first_rows,
             bounds=bounds,
         )
     elif "://" in target:
@@ -4228,6 +4287,7 @@ def connect(
             baseline=baseline,
             read_only=read_only,
             migrate=migrate,
+            first_rows=first_rows,
             bounds=bounds,
         )
     backend.times_lock = times_lock

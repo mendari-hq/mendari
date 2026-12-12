@@ -5,6 +5,7 @@ the on-prem template, Kubernetes, and the sandbox at the repository's root."""
 
 from __future__ import annotations
 
+import io
 import ipaddress
 import json
 import os
@@ -13,6 +14,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -323,7 +326,10 @@ def test_an_upgrade_on_kubernetes_migrates_with_a_job_between_the_old_and_the_ne
     (container,) = spec["template"]["spec"]["containers"]
     assert container["image"] == engine["image"]  # the release's image, set as the Deployment's
     assert container["command"] == ["sh", "-c", 'mendari migrate --db "$DATABASE_URL"']
-    assert container["envFrom"] == [{"secretRef": {"name": "mendari-secrets"}}]
+    # The engine's configuration too: the log's origin, which the migration fixes for the life of
+    # the database, comes from the deployment's address (ADR-0039).
+    config = {"configMapRef": {"name": "mendari-config"}}
+    assert container["envFrom"] == [config, {"secretRef": {"name": "mendari-secrets"}}]
     assert container["securityContext"] == engine["securityContext"]
     assert spec["template"]["spec"]["securityContext"] == {"runAsNonRoot": True, "runAsUser": 10001}
     # The order, where the Job is applied and where the templates are introduced.
@@ -479,8 +485,10 @@ def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> 
     assert engine["env_file"] == ".env" and "MENDARI_DRAIN_S" not in engine["environment"]
     drain = int(settings.DEFAULT_DRAIN_S)
     assert engine["stop_grace_period"] == f"${{SITE_ENGINE_STOP_GRACE:-{drain + 10}s}}"
-    # A day's jobs that failed turn their container unhealthy until a run passes.
+    # A day's jobs that failed turn their container unhealthy until a run passes, and so does
+    # the log's export that failed, until one passes.
     assert ".jobs-status" in services["jobs"]["healthcheck"]["test"][1]
+    assert ".log-status" in services["jobs"]["healthcheck"]["test"][1]
 
 
 def test_only_the_front_is_published_and_the_database_keeps_its_data_in_a_volume() -> None:
@@ -621,12 +629,14 @@ CRON = "zq-jobs-secret-0123456789abcdef"
 # `wget`, as the jobs call it: writes down what it was asked (never the secret itself, only
 # whether it was the right one) and answers from the files the test wrote.
 WGET = """#!/bin/sh
-url= ; auth=none ; post=GET ; shown=no
+url= ; auth=none ; post=GET ; shown=no ; out=- ; sent=
 while [ $# -gt 0 ]; do
     case $1 in
     --header) [ "$2" = "Authorization: Bearer $EXPECTED_SECRET" ] && auth=ok || auth=wrong; shift ;;
     --post-data) post=POST; shift ;;
-    -T|-O) shift ;;
+    --post-file) post=POST; sent=$2; shift ;;
+    -O) out=$2; shift ;;
+    -T) shift ;;
     -S) shown=yes ;;
     http*) url=$1 ;;
     esac
@@ -635,7 +645,33 @@ done
 path=${url#http://engine.test}
 printf '%s %s %s\\n' "$post" "$path" "$auth" >>"$CALLS"
 name=$(printf '%s' "${path%%\\?*}" | tr '/' '_')
+# What was posted from a file, kept in turn: $name.sent.1, .2, ...
+if [ -n "$sent" ]; then
+    n=1
+    while [ -e "$ANSWERS/$name.sent.$n" ]; do n=$((n + 1)); done
+    cp "$sent" "$ANSWERS/$name.sent.$n"
+fi
+[ "$out" = - ] || exec >"$out"
 [ -f "$ANSWERS/$name.fail" ] && exit 8
+if [ -f "$ANSWERS/$name.unknown" ]; then  # an engine that has no such route, behind its sign-in
+    [ "$shown" = yes ] && printf '  HTTP/1.1 401 Unauthorized\\n' >&2
+    printf 'wget: server returned error: HTTP/1.1 401 Unauthorized\\n' >&2
+    exit 1
+fi
+if [ -f "$ANSWERS/$name.refused" ]; then  # the route there, the secret refused
+    case $path in
+    *daily=2*) code='422 Unprocessable Content' ;;
+    *) code='401 Unauthorized' ;;
+    esac
+    [ "$shown" = yes ] && printf '  HTTP/1.1 %s\\n' "$code" >&2
+    printf 'wget: server returned error: HTTP/1.1 %s\\n' "$code" >&2
+    exit 1
+fi
+if [ -f "$ANSWERS/$name.notfound" ]; then  # an engine that has no such route
+    [ "$shown" = yes ] && printf '  HTTP/1.1 404 Not Found\\n' >&2
+    printf 'wget: server returned error: HTTP/1.1 404 Not Found\\n' >&2
+    exit 1
+fi
 # Busy this many times more (ADR-0029): busybox's wget, refused, shows the status line alone.
 if [ -s "$ANSWERS/$name.busy" ] && [ "$(cat "$ANSWERS/$name.busy")" -gt 0 ]; then
     echo $(($(cat "$ANSWERS/$name.busy") - 1)) >"$ANSWERS/$name.busy"
@@ -644,6 +680,13 @@ if [ -s "$ANSWERS/$name.busy" ] && [ "$(cat "$ANSWERS/$name.busy")" -gt 0 ]; the
     exit 1
 fi
 [ "$shown" = yes ] && printf '  HTTP/1.1 200 OK\\n  content-type: application/json\\n' >&2
+n=1  # answers in turn, a file each ($name.1, $name.2, ...), then the file's own
+while [ -e "$ANSWERS/$name.given.$n" ]; do n=$((n + 1)); done
+if [ -f "$ANSWERS/$name.$n" ]; then
+    : >"$ANSWERS/$name.given.$n"
+    cat "$ANSWERS/$name.$n"
+    exit 0
+fi
 if [ -s "$ANSWERS/$name.seq" ]; then  # answers in turn, one a line, then the file's own
     head -n 1 "$ANSWERS/$name.seq"
     tail -n +2 "$ANSWERS/$name.seq" >"$ANSWERS/$name.rest"
@@ -678,6 +721,22 @@ printf '%s\\n' "$1" >>"$SLEPT"
 [ -n "${STOP_AFTER:-}" ] && [ "$(wc -l <"$SLEPT")" -ge "$STOP_AFTER" ] && kill -TERM "$PPID"
 exit 0
 """
+# `hostname`, the jobs container's name as the lock records it.
+HOSTNAME = """#!/bin/sh
+echo jobs-host
+"""
+# `sync`, which writes down what of the log's folder is there when it is called.
+SYNC = """#!/bin/sh
+log=$BACKUPS/log
+tile=no ; keys=no ; checkpoint=no ; lines=0
+[ -n "$(find "$log/tile" -type f 2>/dev/null)" ] && tile=yes
+[ -f "$log/log-keys.json" ] && keys=yes
+[ -f "$log/checkpoint" ] && checkpoint=yes
+[ -f "$log/heads.jsonl" ] && lines=$(wc -l <"$log/heads.jsonl" | tr -d ' ')
+printf 'sync tile=%s keys=%s lines=%s checkpoint=%s\\n' "$tile" "$keys" "$lines" "$checkpoint" \\
+    >>"$SYNCED"
+printf '%s\\n' "$*" >>"$SYNCED.args"
+"""
 HELD = {
     "_api_internal_retention": '{"inputs":0,"notes":0}',
     "_api_internal_checkpoint": '{"ok":true,"recorded":true,"signed":true}',
@@ -687,6 +746,18 @@ HELD = {
     ),
     "_api_internal_backup": '{"recorded":true}',
 }
+
+
+def log_answer(result: str, files: dict[str, bytes] | None = None) -> bytes:
+    """What the engine's export route answers (`server/scheduled_routes.py`): a tar of what to
+    write in backups/log, and the result's line."""
+    held = io.BytesIO()
+    with tarfile.open(fileobj=held, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in {**(files or {}), "result": f"{result}\n".encode()}.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return held.getvalue()
 
 
 def monitor_answer(left: int, monitored: int, not_delivered: int = 0, started: int = 1) -> str:
@@ -709,18 +780,21 @@ class Jobs:
         for made in (self.backups, self.answers, self.tools):
             made.mkdir()
         tools = {"wget": WGET, "pg_dump": PG_DUMP, "pg_restore": PG_RESTORE, "sleep": SLEEP}
-        tools["psql"] = PSQL
+        tools.update(psql=PSQL, hostname=HOSTNAME, sync=SYNC)
         for name, script in tools.items():
             tool = self.tools / name
             tool.write_text(script)
             tool.chmod(0o755)
         for name, body in HELD.items():
             (self.answers / name).write_text(body)
+        (self.answers / LOG_ROUTE).write_bytes(log_answer("none"))
         self.calls = folder / "calls"
         self.slept = folder / "slept"
+        self.synced_at = folder / "synced"
 
     def run(self, *command: str, stop_after: int | None = None) -> subprocess.CompletedProcess[str]:
         self.calls.write_text("")
+        self.synced_at.write_text("")
         environment = {
             "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
             "CRON_SECRET": CRON,
@@ -732,6 +806,7 @@ class Jobs:
             "CALLS": str(self.calls),
             "ANSWERS": str(self.answers),
             "SLEPT": str(self.slept),
+            "SYNCED": str(self.synced_at),
             **({} if stop_after is None else {"STOP_AFTER": str(stop_after)}),
         }
         return subprocess.run(
@@ -750,9 +825,15 @@ class Jobs:
         return (self.backups / ".jobs-status").read_text().strip()
 
     def dumps(self) -> list[str]:
-        """Every file in backups/ but the jobs' own and an upgrade's note: a partial one too."""
+        """Every file in backups/ but the jobs' own, the log's export and an upgrade's note: a
+        partial one too."""
         kept = sorted(p.name for p in self.backups.iterdir())
-        return [name for name in kept if not name.startswith(".jobs-") and name != ".upgrade"]
+        own = (".jobs-", ".log-", "log")
+        return [name for name in kept if not name.startswith(own) and name != ".upgrade"]
+
+    def synced(self) -> list[str]:
+        """What of the log's folder was there at each `sync`, this run."""
+        return self.synced_at.read_text().splitlines() if self.synced_at.exists() else []
 
     def sleeps(self) -> list[int]:
         return [int(line) for line in self.slept.read_text().split()] if self.slept.exists() else []
@@ -763,8 +844,10 @@ EVERY_JOB = [
     "GET /api/internal/retention ok",
     "GET /api/internal/checkpoint ok",
     "GET /api/internal/monitor ok",
+    "POST /api/internal/log/export?daily=1 ok",  # the log's export, the daily run's
     "POST /api/internal/backup?outcome=ok ok",
 ]
+MINUTE_LOG = "POST /api/internal/log/export?daily=0 ok"  # the log's export, every minute
 
 
 @posix
@@ -815,7 +898,7 @@ def test_the_daily_jobs_ask_a_busy_engine_again_then_say_it_failed(tmp_path: Pat
     assert stays.asked().count("GET /api/internal/retention ok") == 5
     assert stays.sleeps() == [3, 3, 3, 3]
     assert "retention: kept inputs past their retention were not deleted" in ran.stderr
-    assert stays.asked()[-3:] == EVERY_JOB[2:]  # the other jobs ran
+    assert stays.asked()[-4:] == EVERY_JOB[2:]  # the other jobs ran
     other = Jobs(tmp_path / "other")
     (other.answers / "_api_internal_monitor.fail").write_text("")  # not a 503
     ran = other.run("once")
@@ -909,7 +992,7 @@ def test_a_daily_job_that_fails_is_said_and_never_stops_the_others(
     assert f"FAILED: {said}" in ran.stderr and "the daily jobs FAILED" in ran.stderr
     assert jobs.status() == "failed"  # the container is unhealthy until a run passes
     # Every other job still ran, and the backup was reported as it ended.
-    assert jobs.asked() == [*EVERY_JOB[:4], f"POST /api/internal/backup?outcome={reported} ok"]
+    assert jobs.asked() == [*EVERY_JOB[:5], f"POST /api/internal/backup?outcome={reported} ok"]
     assert len(jobs.dumps()) == (1 if reported == "ok" else 0)  # never a partial backup
     assert CRON not in ran.stdout + ran.stderr
     # The next run that passes clears it.
@@ -929,7 +1012,7 @@ def test_the_monitor_is_called_until_none_is_left_and_says_how_many(tmp_path: Pa
     (jobs.answers / "_api_internal_monitor.seq").write_text("\n".join(turns) + "\n")
     ran = jobs.run("once")
     assert ran.returncode == 0, ran.stderr
-    assert jobs.asked() == [*EVERY_JOB[:3], *["GET /api/internal/monitor ok"] * 3, EVERY_JOB[4]]
+    assert jobs.asked() == [*EVERY_JOB[:3], *["GET /api/internal/monitor ok"] * 3, *EVERY_JOB[4:]]
     assert "monitor: the agents of 8 organization(s) were checked for drift today" in ran.stdout
     assert "every agent was checked" not in ran.stdout + ran.stderr
 
@@ -989,22 +1072,526 @@ def test_the_monitor_waits_for_organizations_another_run_holds(tmp_path: Path) -
 
 
 @posix
-def test_the_daily_loop_waits_out_the_day_after_a_restart(tmp_path: Path) -> None:
-    """A restart of the machine does not run everything again, nor send an alert twice: the
-    loop first waits for what is left of the day since the last run."""
+def test_the_jobs_loop_exports_the_log_every_minute_and_runs_the_day_when_it_is_due(
+    tmp_path: Path,
+) -> None:
+    """A restart of the machine does not run the day's jobs again, nor send an alert twice: they
+    wait for what is left of the day since the last run, and the log is exported every minute
+    meanwhile (ADR-0039, point 6)."""
     jobs = Jobs(tmp_path)
     assert jobs.run("once").returncode == 0
-    ran = jobs.run("daily", stop_after=2)  # the stand-in `sleep` stops the loop at its second
-    slept = jobs.sleeps()
-    assert len(slept) == 2 and 86300 < slept[0] <= 86400 and slept[1] == 86400
-    assert f"the next run is in {slept[0]} s" in ran.stdout
-    assert jobs.asked() == EVERY_JOB  # then the jobs, once
-    # With no run on record the jobs run at once, then a day apart.
+    ran = jobs.run("daily", stop_after=3)  # the stand-in `sleep` stops the loop at its third
+    assert jobs.sleeps() == [60, 60, 60]
+    told = re.search(r"the next run is in (\d+) s", ran.stdout)
+    assert told is not None and 86300 < int(told.group(1)) <= 86400
+    assert jobs.asked() == [MINUTE_LOG] * 3  # the log only: the day is not due
+    # With no run on record the day's jobs run at once, then the log each minute.
     (tmp_path / "fresh").mkdir()
     fresh = Jobs(tmp_path / "fresh")
-    fresh.run("daily", stop_after=2)
-    assert fresh.sleeps() == [86400, 86400]
-    assert fresh.asked() == EVERY_JOB * 2
+    fresh.run("daily", stop_after=3)
+    assert fresh.sleeps() == [60, 60, 60]
+    assert fresh.asked() == [*EVERY_JOB, MINUTE_LOG, MINUTE_LOG]
+
+
+LOG_ROUTE = "_api_internal_log_export"
+JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"
+
+
+def engine_answer(target: str, sent: bytes, daily: bool = False) -> bytes:
+    """The real engine's answer to what jobs.sh sent (its scheduled route, on `target`)."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("CRON_SECRET", JOBS_SECRET)
+        app = create_app(db_path=target)
+        with TestClient(app) as client:
+            answer = client.post(
+                f"/api/internal/log/export?daily={int(daily)}",
+                content=sent,
+                headers={"authorization": f"Bearer {JOBS_SECRET}"},
+            )
+    assert answer.status_code == 200, answer.text
+    return answer.content
+
+
+def logged(target: str, count: int) -> None:
+    """`count` events chained, and a head signed over every one."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.integrator import Integrator
+    from tests.test_log_integrator import chained
+
+    with AuditStore(target) as store:
+        chained(store, count)
+        integrator = Integrator(store, bytes(range(32)))
+        while integrator.turn().more:
+            pass
+
+
+@posix
+def test_the_log_is_written_to_backups_as_the_engine_answers_and_verifies(
+    tmp_path: Path,
+) -> None:
+    from mendari import log_format
+    from tests.support.log_tables import trusted
+
+    target = str(tmp_path / "engine.db")
+    logged(target, 300)
+    jobs = Jobs(tmp_path)
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(engine_answer(target, b""))
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.asked() == [MINUTE_LOG]
+    assert (jobs.answers / f"{LOG_ROUTE}.sent.1").read_bytes() == b""  # no export yet
+    folder = jobs.backups / "log"
+    assert re.search(r"log: appended \S+ 301 \S+ \d+", ran.stdout), ran.stdout  # the head line
+    assert (jobs.backups / ".log-status").read_text().strip() == "ok"
+    files = {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    assert "result" not in files and "append" not in files  # the answer's own, not the folder's
+    report = log_format.verify_log(files, trusted(target, bytes(range(32))))
+    assert (report.leaves, report.heads) == (301, 1)
+    # Then: what it sends is the last line exported and the keys, and the folder only grows.
+    before = (folder / "heads.jsonl").read_bytes()
+    logged(target, 300)
+    sent = before.splitlines(keepends=True)[-1] + (folder / "log-keys.json").read_bytes()
+    (jobs.answers / f"{LOG_ROUTE}.2").write_bytes(engine_answer(target, sent))
+    again = jobs.run("log")
+    assert again.returncode == 0, again.stderr
+    assert (jobs.answers / f"{LOG_ROUTE}.sent.2").read_bytes() == sent
+    assert (folder / "heads.jsonl").read_bytes().startswith(before)
+    files = {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    assert log_format.verify_log(files, trusted(target, bytes(range(32)))).heads == 2
+    # Nothing new: nothing said, nothing written.
+    (jobs.answers / f"{LOG_ROUTE}.3").write_bytes(
+        engine_answer(
+            target,
+            (folder / "heads.jsonl").read_bytes().splitlines(keepends=True)[-1]
+            + (folder / "log-keys.json").read_bytes(),
+        )
+    )
+    quiet = jobs.run("log")
+    assert quiet.returncode == 0 and "log:" not in quiet.stdout + quiet.stderr
+
+
+@posix
+def test_a_refused_export_is_said_and_marks_the_jobs_unhealthy(tmp_path: Path) -> None:
+    jobs = Jobs(tmp_path)
+    (jobs.answers / LOG_ROUTE).write_bytes(log_answer("refused fork 26"))
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "FAILED: log: THE LOG'S EXPORT WAS REFUSED (fork at 26)" in ran.stderr
+    assert "incident-runbook" in ran.stderr
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    assert not (jobs.backups / "log" / "checkpoint").exists()
+    # The next export that passes makes the container well again.
+    (jobs.answers / LOG_ROUTE).write_bytes(log_answer("none"))
+    assert jobs.run("log").returncode == 0
+    assert (jobs.backups / ".log-status").read_text().strip() == "ok"
+
+
+@posix
+def test_an_export_that_would_change_a_written_file_writes_nothing(tmp_path: Path) -> None:
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    (folder / "tile" / "0").mkdir(parents=True)
+    (folder / "tile" / "0" / "000.p").mkdir()
+    (folder / "tile" / "0" / "000.p" / "3").write_bytes(b"a" * 96)
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    (folder / "checkpoint").write_text("the one before")
+    answer = log_answer(
+        "appended engine.example/log 3 AAAA 1",
+        {
+            "tile/0/000.p/3": b"b" * 96,
+            "log-keys.json": b"{}",
+            "checkpoint": b"a new one",
+            "append": b'{"note":"a new one"}\n',
+        },
+    )
+    (jobs.answers / LOG_ROUTE).write_bytes(answer)
+    ran = jobs.run("log")
+    assert ran.returncode == 1 and "tile/0/000.p/3" in ran.stderr
+    assert (folder / "tile" / "0" / "000.p" / "3").read_bytes() == b"a" * 96
+    assert (folder / "heads.jsonl").read_text() == '{"note":"the one before"}\n'
+    assert (folder / "checkpoint").read_text() == "the one before"
+    assert not (folder / "log-keys.json").exists()
+
+
+@posix
+def test_a_folder_of_another_log_is_kept_apart_and_a_new_one_begun(tmp_path: Path) -> None:
+    """After `mendari log reopen` (a restore): the engine signs a log of another name, so the
+    export of the old one is kept as it is, beside, and the new one exported anew."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_text('{"note":"the old log"}\n')
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(log_answer("another-log"))
+    files = {"log-keys.json": b"{}", "checkpoint": b"new", "append": b'{"note":"new"}\n'}
+    (jobs.answers / f"{LOG_ROUTE}.2").write_bytes(log_answer("appended o 1 AAAA 1", files))
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    (kept,) = [p for p in jobs.backups.iterdir() if p.name.startswith("log-before-")]
+    assert (kept / "heads.jsonl").read_text() == '{"note":"the old log"}\n'
+    assert (folder / "heads.jsonl").read_text() == '{"note":"new"}\n'
+    assert (jobs.answers / f"{LOG_ROUTE}.sent.2").read_bytes() == b""  # asked anew
+    assert f"kept as backups/{kept.name}" in ran.stderr  # the operator's to know
+
+
+@posix
+def test_one_export_at_a_time_and_a_lock_a_killed_run_left_is_taken(tmp_path: Path) -> None:
+    """The loop's export and one run by hand (`jobs.sh log`) never write the folder together:
+    the second waits a minute for the first, then fails; a lock that names no holder and is older
+    than twice the export's patience was left by a run that was killed, and is taken."""
+    jobs = Jobs(tmp_path)
+    lock = jobs.backups / ".log-lock"
+    lock.mkdir()
+    held = jobs.run("log")
+    assert held.returncode == 1 and "another export held backups/log" in held.stderr
+    assert jobs.sleeps() == [1] * 60 and jobs.asked() == []
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    left = lock.stat().st_mtime - 32 * 60
+    os.utime(lock, (left, left))
+    taken = jobs.run("log")
+    assert taken.returncode == 0, taken.stderr
+    assert jobs.asked() == [MINUTE_LOG] and not lock.exists()
+
+
+@posix
+def test_a_folder_set_apart_after_a_restore_is_said_on_stderr(tmp_path: Path) -> None:
+    """Setting the old export apart is the operator's to know: said where failures are."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_text('{"note":"the old log"}\n')
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(log_answer("another-log"))
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert "holds the export of another log" in ran.stderr and "kept as backups/" in ran.stderr
+
+
+@posix
+def test_a_torn_last_line_is_said_as_such_and_nothing_is_asked(tmp_path: Path) -> None:
+    """A crash or a full disk in the middle of the line's append leaves it with no end: the jobs
+    say so, with the runbook's repair, and send nothing the engine would refuse as malformed."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_bytes(b'{"note":"whole"}\n{"note":"localhost/mendari/lo')
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "FAILED: log: backups/log/heads.jsonl ends in a torn line" in ran.stderr
+    assert "incident-runbook" in ran.stderr and "REFUSED" not in ran.stderr
+    assert jobs.asked() == []
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    assert (folder / "heads.jsonl").read_bytes().endswith(b"/lo")  # never cut by the jobs
+
+
+@posix
+def test_a_file_cut_short_is_said_as_such_and_nothing_is_written(tmp_path: Path) -> None:
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    (folder / "tile" / "0" / "000.p").mkdir(parents=True)
+    (folder / "tile" / "0" / "000.p" / "3").write_bytes(b"")  # renamed in, lost to a power cut
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    answer = log_answer(
+        "same engine.example/log 3 AAAA 1",
+        {"tile/0/000.p/3": b"b" * 96, "log-keys.json": b"{}", "checkpoint": b"the one before"},
+    )
+    (jobs.answers / LOG_ROUTE).write_bytes(answer)
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "tile/0/000.p/3 in backups/log is cut short" in ran.stderr
+    assert "would change" not in ran.stderr
+    assert (folder / "tile" / "0" / "000.p" / "3").read_bytes() == b""
+
+
+@posix
+def test_the_folder_reaches_the_disk_in_the_specs_order(tmp_path: Path) -> None:
+    """The tiles and the keys are synced before the line that covers them, the line before
+    `checkpoint`; and an export that changes nothing syncs nothing."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    folder.mkdir()
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    files = {
+        "tile/0/000.p/3": b"b" * 96,
+        "log-keys.json": b"{}",
+        "checkpoint": b"a new one",
+        "append": b'{"note":"a new one"}\n',
+    }
+    (jobs.answers / f"{LOG_ROUTE}.1").write_bytes(
+        log_answer("appended engine.example/log 3 AAAA 1", files)
+    )
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.synced() == [
+        "sync tile=yes keys=yes lines=1 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=yes",
+    ]
+    files.pop("append")
+    (jobs.answers / f"{LOG_ROUTE}.2").write_bytes(
+        log_answer("same engine.example/log 3 AAAA 1", files)
+    )
+    again = jobs.run("log")
+    assert again.returncode == 0, again.stderr
+    assert jobs.synced() == []
+
+
+@posix
+def test_the_line_is_appended_after_a_sync_even_when_this_run_wrote_no_tile(
+    tmp_path: Path,
+) -> None:
+    """Tiles an earlier run renamed in and was killed before it synced (`docker compose stop`)
+    are there with the bytes this run would write: the line that covers them is still appended
+    only after a sync, never carried down to the disk with them by the same one. Each sync is of
+    the folder's filesystem only."""
+    jobs = Jobs(tmp_path)
+    folder = jobs.backups / "log"
+    (folder / "tile" / "0" / "000.p").mkdir(parents=True)
+    (folder / "tile" / "0" / "000.p" / "3").write_bytes(b"b" * 96)
+    (folder / "log-keys.json").write_bytes(b"{}")
+    (folder / "heads.jsonl").write_text('{"note":"the one before"}\n')
+    files = {
+        "tile/0/000.p/3": b"b" * 96,
+        "log-keys.json": b"{}",
+        "checkpoint": b"a new one",
+        "append": b'{"note":"a new one"}\n',
+    }
+    (jobs.answers / LOG_ROUTE).write_bytes(
+        log_answer("appended engine.example/log 3 AAAA 1", files)
+    )
+    ran = jobs.run("log")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.synced() == [
+        "sync tile=yes keys=yes lines=1 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=no",
+        "sync tile=yes keys=yes lines=2 checkpoint=yes",
+    ]
+    scoped = (tmp_path / "synced.args").read_text().splitlines()
+    assert scoped == [f"-f {folder}"] * 3
+
+
+@posix
+def test_the_jobs_loop_takes_at_once_a_lock_a_recreated_container_left(tmp_path: Path) -> None:
+    """The loop is the jobs container's first process, and the only one that exports but a run by
+    hand in the same container: a lock that names another container (the one `compose up`
+    recreated) was left by a container gone, and the loop takes it at once. A run by hand still
+    waits for it."""
+    jobs = Jobs(tmp_path)
+    assert jobs.run("once").returncode == 0  # the day is not due: the loop exports the log
+    lock = jobs.backups / ".log-lock"
+    lock.mkdir()
+    (lock / "holder").write_text("an-older-container 1 46349044\n")
+    held = jobs.run("log")
+    assert held.returncode == 1 and "another export held backups/log" in held.stderr
+    jobs.slept.unlink()
+    jobs.run("daily", stop_after=1)
+    assert jobs.sleeps() == [60] and jobs.asked() == [MINUTE_LOG] and not lock.exists()
+
+
+@posix
+def test_a_lock_whose_holder_is_gone_is_taken_at_once_and_a_live_ones_is_not(
+    tmp_path: Path,
+) -> None:
+    """The lock names its holder (this machine's name, its process): one left by a run killed
+    with its container (a restart) is taken at once; one whose holder lives is waited for, and
+    taken only past the export's own patience, never from a slow export."""
+    jobs = Jobs(tmp_path)
+    lock = jobs.backups / ".log-lock"
+    lock.mkdir()
+    gone = subprocess.run(["sh", "-c", "echo $$"], capture_output=True, text=True, check=True)
+    (lock / "holder").write_text(f"jobs-host {gone.stdout.strip()} -\n")
+    taken = jobs.run("log")
+    assert taken.returncode == 0, taken.stderr
+    assert jobs.sleeps() == [] and jobs.asked() == [MINUTE_LOG] and not lock.exists()
+    # A live holder, eleven minutes in (an export may wait PATIENCE, fifteen): waited for.
+    lock.mkdir()
+    (lock / "holder").write_text(f"jobs-host {os.getpid()} -\n")
+    left = lock.stat().st_mtime - 11 * 60
+    os.utime(lock, (left, left))
+    held = jobs.run("log")
+    assert held.returncode == 1 and "another export held backups/log" in held.stderr
+    assert jobs.asked() == [] and lock.exists()
+    # Past twice the patience it is taken, whoever holds it.
+    left = lock.stat().st_mtime - 32 * 60
+    os.utime(lock, (left, left))
+    assert jobs.run("log").returncode == 0 and not lock.exists()
+
+
+def copy_off_script() -> str:
+    """The nightly copy of the log's folder off the machine, as docs/operations/log-export.md
+    shows it."""
+    text = (ROOT / "docs" / "operations" / "log-export.md").read_text()
+    part = text.split("## Copying it off the machine", 1)[1]
+    found = re.search(r"```bash\n(#!/bin/sh\n.*?)```", part, re.S)
+    assert found is not None, "the copy's script is in the guide"
+    return found.group(1)
+
+
+def copy_off(
+    tmp_path: Path, site: Path, copy: Path
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """The guide's nightly copy from `site` to `copy`, with `mendari` a stand-in that writes
+    down the folder it verified and exits `verify` (0 by default)."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "mendari").write_text(
+        '#!/bin/sh\necho "mendari $*" >>"$VERIFIED"\nexit "${VERIFY_RC:-0}"\n'
+    )
+    (tools / "mendari").chmod(0o755)
+    script = copy_off_script()
+    script = script.replace(
+        "SITE=mendari-host:/srv/mendari/deploy/site/backups/log", f"SITE={site}"
+    )
+    script = script.replace("COPY=/srv/mendari-copies/log", f"COPY={copy}")
+
+    def nightly(verify: int = 0) -> subprocess.CompletedProcess[str]:
+        environment = {
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "VERIFIED": str(tmp_path / "verified"),
+            "VERIFY_RC": str(verify),
+        }
+        return subprocess.run(
+            ["sh", "-c", script], env=environment, capture_output=True, text=True, check=False
+        )
+
+    return nightly
+
+
+def folder_of(path: Path) -> dict[str, bytes]:
+    """Every file under `path`, by its path there."""
+    return {
+        found.relative_to(path).as_posix(): found.read_bytes()
+        for found in sorted(path.rglob("*"))
+        if found.is_file()
+    }
+
+
+@posix
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync is not installed here")
+def test_the_documented_copy_off_the_machine_installs_nothing_it_has_not_checked(
+    tmp_path: Path,
+) -> None:
+    """The nightly copy changes the copy only once the site's folder, staged beside it, extends
+    the copy's and verifies: a site with no export yet is passed over; a torn line (a power cut
+    on the site) is never installed, and once the runbook repaired it the copy goes on; a key
+    document cut on the site is refused; a restore's new log is refused, and none of its tiles
+    reaches the copy."""
+    site, copy = tmp_path / "site", tmp_path / "copy" / "log"
+    site.mkdir()
+    nightly = copy_off(tmp_path, site, copy)
+    empty = nightly()
+    assert empty.returncode == 0, empty.stderr
+    assert "no head exported yet" in empty.stdout
+    (site / "tile" / "0").mkdir(parents=True)
+    (site / "tile" / "0" / "000").write_bytes(b"OLD0")
+    (site / "heads.jsonl").write_text('{"note":"one"}\n')
+    (site / "checkpoint").write_text("one")
+    keys = {"format": "mendari.log-keys/1", "introductions": ["root", "rotated-in"]}
+    (site / "log-keys.json").write_text(json.dumps(keys))
+    assert nightly().returncode == 0
+    night_one = folder_of(copy)
+    # A torn line on the site: refused by the check of the staged folder, never installed.
+    with (site / "heads.jsonl").open("a") as heads_file:
+        heads_file.write('{"note":"o\\n2\\nBB')
+    torn = nightly(verify=1)
+    assert torn.returncode == 1 and "the copy is kept as it was" in torn.stderr
+    assert folder_of(copy) == night_one
+    # Repaired as the runbook says (the torn line cut), then a new head appended: taken.
+    whole = (site / "heads.jsonl").read_text().rsplit("\n", 1)[0] + "\n"
+    (site / "heads.jsonl").write_text(whole + '{"note":"two"}\n')
+    assert nightly().returncode == 0
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n{"note":"two"}\n'
+    night_three = folder_of(copy)
+    # A key document cut on the site: refused, the copy's kept.
+    (site / "log-keys.json").write_text(json.dumps({**keys, "introductions": ["root"]}))
+    cut = nightly()
+    assert cut.returncode == 1 and "log-keys.json" in cut.stderr
+    assert folder_of(copy) == night_three
+    (site / "log-keys.json").write_text(json.dumps(keys))
+    # A restore: the old log set aside on the site, a new one begun. Refused, and none of the
+    # new log's files mixed into the copy.
+    site.rename(tmp_path / "log-before-x")
+    (site / "tile" / "0").mkdir(parents=True)
+    (site / "tile" / "0" / "000").write_bytes(b"NEW0")
+    (site / "tile" / "0" / "001").write_bytes(b"NEW1")
+    (site / "heads.jsonl").write_text('{"note":"new"}\n')
+    (site / "checkpoint").write_text("new")
+    (site / "log-keys.json").write_text(json.dumps(keys))
+    restored = nightly()
+    assert restored.returncode == 1 and "does not extend the copy's" in restored.stderr
+    assert folder_of(copy) == night_three
+    assert not [p for p in copy.parent.iterdir() if p.name != "log"]  # nothing left staged
+
+
+@posix
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync is not installed here")
+def test_the_documented_copy_off_the_machine_never_takes_a_rewritten_head(tmp_path: Path) -> None:
+    """The guide's nightly copy keeps what the last one held: a heads.jsonl rewritten on the
+    machine is refused and said, a changed tile never replaces the copy's, and lines appended and
+    new files are taken."""
+    site, copy = tmp_path / "site", tmp_path / "copy" / "log"
+    (site / "tile" / "0").mkdir(parents=True)
+    (site / "tile" / "0" / "000").write_bytes(b"a" * 64)
+    (site / "heads.jsonl").write_text('{"note":"one"}\n')
+    (site / "checkpoint").write_text("one")
+    (site / "log-keys.json").write_text("{}")
+    nightly = copy_off(tmp_path, site, copy)
+
+    first = nightly()
+    assert first.returncode == 0, first.stderr
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n'
+    assert (copy / "tile" / "0" / "000").read_bytes() == b"a" * 64
+    # A night later: a line appended and a new tile, both taken.
+    with (site / "heads.jsonl").open("a") as heads_file:
+        heads_file.write('{"note":"two"}\n')
+    (site / "tile" / "0" / "001").write_bytes(b"c" * 64)
+    assert nightly().returncode == 0
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n{"note":"two"}\n'
+    assert (copy / "tile" / "0" / "001").exists()
+    # Root on the machine rewrites heads.jsonl and a tile: refused, said, the copy as it was.
+    (site / "heads.jsonl").write_text('{"note":"forged"}\n')
+    (site / "tile" / "0" / "000").write_bytes(b"b" * 64)
+    forged = nightly()
+    assert forged.returncode == 1
+    assert "does not extend the copy's" in forged.stderr
+    assert (copy / "heads.jsonl").read_text() == '{"note":"one"}\n{"note":"two"}\n'
+    assert (copy / "tile" / "0" / "000").read_bytes() == b"a" * 64
+    assert (tmp_path / "verified").read_text().count("mendari log verify --dir") == 2
+
+
+@posix
+@pytest.mark.parametrize("answer", ["notfound", "unknown"])
+def test_an_engine_that_exports_no_log_is_passed_over_quietly(tmp_path: Path, answer: str) -> None:
+    """A rollback runs an engine before 0.5.0 under these jobs: it has no such route, and answers
+    404, or 401 as it asks to sign in for a route it does not know (0.2.0 does), and 401 again
+    to the question only an engine with the route answers 422."""
+    jobs = Jobs(tmp_path)
+    (jobs.answers / f"{LOG_ROUTE}.{answer}").write_text("")
+    ran = jobs.run("log")
+    assert ran.returncode == 0 and ran.stdout + ran.stderr == ""
+    assert not (jobs.backups / "log").exists() or not any((jobs.backups / "log").iterdir())
+    assert jobs.run("once").returncode == 0 and jobs.status() == "ok"
+
+
+@posix
+def test_an_engine_that_refuses_the_secret_for_the_log_fails_the_export(tmp_path: Path) -> None:
+    """An engine with the route that answers 401 refused the secret: said, and unhealthy."""
+    jobs = Jobs(tmp_path)
+    (jobs.answers / f"{LOG_ROUTE}.refused").write_text("")
+    ran = jobs.run("log")
+    assert ran.returncode == 1
+    assert "the engine refused the jobs' secret for the log's export" in ran.stderr
+    assert (jobs.backups / ".log-status").read_text().strip() == "failed"
+    assert jobs.asked() == [
+        "POST /api/internal/log/export?daily=0 ok",
+        "POST /api/internal/log/export?daily=2 none",
+    ]
 
 
 @posix
@@ -1327,6 +1914,8 @@ STATE = Path(os.environ["DOCKER_STATE"])
 state = json.loads(STATE.read_text())
 SITE = Path(state["site"])
 SERVICES = ["engine", "jobs", "postgres", "proxy"]
+REOPENED = "restored.example/mendari/log/0badc0de"  # the name a restore's reopening draws
+DRAWN = "site.example/mendari/log/{:08x}"  # the log's names an upgrade adds, one drawn a time
 
 
 def settings():
@@ -1391,6 +1980,9 @@ if ARGS[0] == "compose":
             done(1, err="error: This database was made by a newer Mendari (mendari-engine/3)\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
+        if "log reopen --new-log" in asked:
+            state["reopened"] = asked
+            done(out=f"The log is now {REOPENED}.\n\n  MENDARI_LOG_ORIGIN={REOPENED}\n\n")
 elif ARGS[0] == "inspect":
     done(out="healthy\n" if ARGS[-1][2:] in state["running"] else "exited\n")
 elif ARGS[0] == "run":
@@ -1403,6 +1995,26 @@ elif ARGS[0] == "run":
             values["MENDARI_IMAGE"], values["MENDARI_IMAGE_PREVIOUS"] = new, now
             (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
         done(out=f"image: {new}\n")
+    if installer[0] == "added":  # what a release after the install brought (the log's)
+        values = settings()
+        fresh = "--fresh-origin" in installer  # the migration opens the log: a name anew
+        said = ""
+        if not values.get("MENDARI_LOG_KEY"):
+            values["MENDARI_LOG_KEY"] = "a-new-key"
+            said += "added MENDARI_LOG_KEY (the log's key): generated\n"
+        if fresh or not values.get("MENDARI_LOG_ORIGIN"):
+            state["drawn"] = state.get("drawn", 0) + 1
+            values["MENDARI_LOG_ORIGIN"] = DRAWN.format(state["drawn"])
+            said += f"added MENDARI_LOG_ORIGIN (the log's name): {values['MENDARI_LOG_ORIGIN']}\n"
+        if not said:
+            done(out="nothing to add: the settings hold every one this version reads\n")
+        (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        done(out=said)
+    if installer[0] == "log-origin":
+        values = settings()
+        values["MENDARI_LOG_ORIGIN"] = installer[installer.index("--origin") + 1]
+        (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        done(out=f"MENDARI_LOG_ORIGIN={values['MENDARI_LOG_ORIGIN']}\n")
 done()
 """
 
@@ -1417,6 +2029,9 @@ MIGRATED = (
 UP_TO_DATE = "mendari-engine: /3, up to date\nmendari-registry: not in this database\n"
 # The backup the upgrade from OLD to NEW made before it migrated, and noted for a rollback.
 KEPT = "mendari-20261127T030000Z.dump"
+# What the new release's check says of a database from before the log: its migration opens it.
+DUE_OPENS = DUE + install.LOG_OPENS + "\n"
+BACKUP_CALL = "jobs.sh backup"  # the backup an upgrade makes, as the stand-in sees its call
 
 
 class Site(Script):
@@ -1635,6 +2250,24 @@ def test_a_restore_that_stops_after_the_swap_starts_nothing_and_says_what_is_in_
     assert "recorded again" not in told and "Nothing of the database was replaced" not in told
 
 
+@posix
+def test_a_restore_opens_a_new_log_with_the_engines_stopped_and_records_its_name(
+    tmp_path: Path,
+) -> None:
+    """A restore opens a log of a new name on the copy (ADR-0039, point 12), saying every engine
+    is stopped (step 1 stopped them), and writes the name it printed into .env, the one the
+    engines sign once started: a name the database alone holds is never signed."""
+    site = rolled_forward(tmp_path)
+    ran = site.run("restore", f"backups/{KEPT}", "--yes")
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    lines = site.lines()
+    reopened = first(lines, "log reopen --new-log")
+    assert "--engines-stopped" in lines[reopened]
+    recorded = first(lines, "mendari.install log-origin")
+    assert reopened < recorded < first(lines, STARTS)
+    assert site.settings()["MENDARI_LOG_ORIGIN"] == "restored.example/mendari/log/0badc0de"
+
+
 def upgrading(folder: Path, **state: Any) -> Site:
     """A deployment on OLD, which an upgrade takes to NEW."""
     return Site(folder, image=OLD, **state)
@@ -1655,6 +2288,7 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
         first(lines, "mendari.install migrate --check"),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
+        first(lines, "mendari.install added"),
         first(lines, "mendari.install check"),
         first(lines, r"^stop proxy jobs engine$"),
         first(lines, BACKUP),
@@ -1664,16 +2298,109 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
     ]
     assert order == sorted(order)
     # The checks and the migration ran on the new version; the backup in a container of its own.
-    assert {site.called()[i]["image"] for i in (order[0], order[1], order[3], order[6])} == {NEW}
-    assert re.search(r"^run .* jobs backup$", lines[order[5]])
+    assert {
+        site.called()[i]["image"] for i in (order[0], order[1], order[3], order[4], order[7])
+    } == {NEW}
+    assert re.search(r"^run .* jobs backup$", lines[order[6]])
     (made,) = site.made()
     assert site.note() == {"from": OLD, "to": NEW, "backup": made}
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
-    assert steps == [(str(n), "8") for n in range(1, 9)]
+    assert steps == [(str(n), "9") for n in range(1, 10)]
     assert "mendari-engine: migrated from /2 to /3" in ran.stdout
+    # An .env from before the log gains its key and its name before the migration opens the
+    # log (ADR-0039), with the new version's installer; the upgrade names what it added.
+    gained = site.settings()
+    assert gained["MENDARI_LOG_KEY"] and gained["MENDARI_LOG_ORIGIN"]
+    assert "added MENDARI_LOG_KEY" in ran.stdout and gained["MENDARI_LOG_KEY"] not in ran.stdout
     told = ran.stdout[ran.stdout.index(f"Upgraded to {NEW}") :]
     assert f"backups/{made}" in told and "copy it off this machine" in told
     assert f"{OLD} cannot open it" in told
+
+
+def site_state(site: Site, **changes: Any) -> None:
+    """The stand-in `docker`'s answers changed, as the database a step left would answer."""
+    state = json.loads(site.state.read_text())
+    site.state.write_text(json.dumps({**state, **changes}))
+
+
+@posix
+def test_the_upgrade_reads_the_words_the_check_says_where_a_log_is_opened() -> None:
+    """The script matches the check's line by its words (`install.LOG_OPENS`), so a change to
+    one is a change to the other."""
+    matched = "the log: opened by this version"
+    assert install.LOG_OPENS.startswith(matched)
+    assert f'*"{matched}"*) fresh=--fresh-origin' in (SITE / "mendari-site").read_text()
+
+
+@posix
+@pytest.mark.parametrize("opens", [True, False])
+def test_an_upgrade_whose_migration_opens_the_log_draws_its_name_anew(
+    tmp_path: Path, opens: bool
+) -> None:
+    """A name .env holds may have named a log of this site before: an upgrade whose check says
+    the migration opens the log draws the name anew before it (`added --fresh-origin`); one
+    whose migration opens none keeps the name, which names the log the database holds."""
+    site = upgrading(tmp_path, check_says=DUE_OPENS if opens else DUE, migrate_says=MIGRATED)
+    held = "site.example/mendari/log/0ld0ld00"
+    (site.site / ".env").write_text(
+        (site.site / ".env").read_text() + f"MENDARI_LOG_KEY=k\nMENDARI_LOG_ORIGIN={held}\n"
+    )
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    (added,) = [line for line in site.lines() if "mendari.install added" in line]
+    assert added.endswith("--fresh-origin") is opens
+    assert (site.settings()["MENDARI_LOG_ORIGIN"] == held) is not opens
+
+
+@posix
+@pytest.mark.parametrize("failing", ["mendari.install check", BACKUP_CALL, "install image"])
+def test_an_upgrade_that_stops_after_adding_settings_says_what_it_added(
+    tmp_path: Path, failing: str
+) -> None:
+    """Once `added` wrote the log's key and name to .env, an upgrade that stops after it no
+    longer says that nothing was changed: it says .env gained them, which the version running
+    ignores."""
+    site = upgrading(tmp_path, rules=[{"when": failing, "status": 1, "image": NEW}])
+    if failing == BACKUP_CALL:
+        site_state(site, rules=[{"when": failing, "status": 1}])
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 1
+    assert site.settings()["MENDARI_LOG_ORIGIN"]
+    assert "Nothing was changed, and" not in ran.stderr, ran.stderr
+    assert "Nothing was changed but the settings this version adds" in ran.stderr, ran.stderr
+
+
+@posix
+def test_no_log_is_opened_again_under_a_name_a_rolled_back_upgrade_opened_one_under(
+    tmp_path: Path,
+) -> None:
+    """Upgrade across the log's migration (its log named A), roll back with a restore of the
+    backup made before it (the version before opens no log, and the restored database holds
+    none: .env forgets A), then upgrade again: the second log is named otherwise than A, so the
+    key never signs two logs of one name."""
+    site = upgrading(
+        tmp_path,
+        check_says=DUE_OPENS,
+        migrate_says=MIGRATED,
+        rules=[{"when": "log reopen --help", "image": OLD, "status": 1}],
+    )
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    first_name = site.settings()["MENDARI_LOG_ORIGIN"]
+    (made,) = site.made()
+    site_state(site, refused_by=[OLD])  # migrated: the version before cannot open it
+    back = site.run("rollback", "--restore", f"backups/{made}", "--yes")
+    assert back.returncode == 0, back.stdout[-2000:] + back.stderr[-2000:]
+    restored = site.settings()
+    assert restored["MENDARI_IMAGE"] == OLD and "MENDARI_LOG_ORIGIN" not in restored
+    assert restored["MENDARI_LOG_KEY"]  # the key stays: the version before ignores it
+    assert stat.S_IMODE((site.site / ".env").stat().st_mode) == 0o600
+    assert not list(site.site.glob(".env.*"))
+    site_state(site, refused_by=[])  # the restored database is the version before's again
+    again = site.run("upgrade", "--image", NEW)
+    assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
+    second_name = site.settings()["MENDARI_LOG_ORIGIN"]
+    assert second_name and second_name != first_name
 
 
 @posix
@@ -1693,16 +2420,17 @@ def test_an_upgrade_with_nothing_to_migrate_never_stops_the_version_running(
         first(lines, "mendari.install migrate --check"),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
+        first(lines, "mendari.install added"),
         first(lines, "mendari.install check"),
         first(lines, BACKUP),
         first(lines, "mendari.install image"),
         first(lines, STARTS),
     ]
     assert order == sorted(order)
-    assert lines[order[4]] == "exec -T jobs /bin/sh /jobs.sh backup"  # in the jobs that run
+    assert lines[order[5]] == "exec -T jobs /bin/sh /jobs.sh backup"  # in the jobs that run
     assert (site.backups / ".upgrade").read_text() == noted
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
-    assert steps == [(str(n), "6") for n in range(1, 7)]
+    assert steps == [(str(n), "7") for n in range(1, 8)]
     assert "Nothing needed migrating" in ran.stdout
 
 
@@ -1871,6 +2599,7 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
         first(lines, "mendari.install migrate --check"),
         first(lines, "audit verify --db"),
         first(lines, r"jobs forks$"),
+        first(lines, "mendari.install added"),
         first(lines, "mendari.install check"),
         first(lines, r"^stop proxy jobs engine$"),
         first(lines, BACKUP),
@@ -1879,9 +2608,11 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
         first(lines, STARTS),
     ]
     assert order == sorted(order)  # the upgrade's checks, read-only, before anything stops
-    assert {site.called()[i]["image"] for i in (order[0], order[1], order[3], order[6])} == {NEW}
+    assert {
+        site.called()[i]["image"] for i in (order[0], order[1], order[3], order[4], order[7])
+    } == {NEW}
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
-    assert steps == [(str(n), "8") for n in range(1, 9)]
+    assert steps == [(str(n), "9") for n in range(1, 10)]
     (made,) = site.made()
     assert site.note() == {"from": OLD, "to": NEW, "backup": made}  # the backup going back needs
     now = site.settings()
@@ -1910,6 +2641,26 @@ def test_a_rollback_names_the_noted_backup_when_the_newer_version_was_built_agai
     site.write_settings(rebuilt, before)
     other = site.run("rollback")
     assert "<the backup the upgrade made>" in other.stderr and KEPT not in other.stderr
+
+
+def test_the_logs_settings_are_in_both_settings_tables() -> None:
+    """The five settings of the engine's log (ADR-0039, point 4; read by `settings.log_settings`
+    and `settings.log_origin`) each have their row in the operations guide's settings table, and
+    the install guide's row for the key names the other four."""
+    names = (
+        settings.LOG_KEY,
+        settings.LOG_NEXT_KEY,
+        settings.LOG_BATCH_MS,
+        settings.LOG_LAG_ALERT_S,
+        settings.LOG_ORIGIN,
+    )
+    guide = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    rows = set(re.findall(r"(?m)^\| `(MENDARI_LOG_[A-Z_]+)` \|", guide))
+    assert rows == set(names)
+    install = (ROOT / "docs" / "guides" / "install-at-your-site.md").read_text()
+    first = f"| `{settings.LOG_KEY}`"
+    (row,) = [line for line in install.splitlines() if line.startswith(first)]
+    assert all(f"`{name}`" in row for name in names)
 
 
 def test_the_release_keys_settings_are_in_both_settings_tables() -> None:

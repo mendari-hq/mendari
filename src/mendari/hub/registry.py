@@ -105,6 +105,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from pydantic_core import from_json, to_json
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 
 from mendari import __version__
 from mendari.core import clock, idempotency
@@ -159,6 +160,7 @@ from mendari.hub.opening import Found, Opening, found_in, laid
 from mendari.server.app import HSTS, SECURITY_HEADERS
 from mendari.server.auth import path_is_whole
 from mendari.server.errors import answered, log_busy, retry_headers
+from mendari.server.guard import BODY_FLOOR_BYTES_PER_S, BodyCap
 from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse_rate
 
 logger = logging.getLogger("mendari.registry")
@@ -2846,7 +2848,14 @@ def create_registry_app(
         return _registry_app(store, owned=False)
     if target is None:
         raise MendariError("a registry needs a database, or a store")
-    return _registry_app(RegistryStore(target, migrate_url=migrate_url), owned=True)
+    app = _registry_app(RegistryStore(target, migrate_url=migrate_url), owned=True)
+    # A body arrives within its bound, its largest an archive's at the floor of a slow link (400
+    # s; innermost, as the engine's mount adds its own: a 408 raised through the middleware above
+    # would be a 500). Its routes cap their own bodies' bytes. No engine setting (the decision
+    # deadline) is read: a registry served on its own has none.
+    within_s = archive.MAX_ARCHIVE_BYTES / BODY_FLOOR_BYTES_PER_S
+    app.user_middleware.append(Middleware(BodyCap, limit=None, within_s=within_s))
+    return app
 
 
 def _refused_writes(error: WritesRefused) -> JSONResponse:

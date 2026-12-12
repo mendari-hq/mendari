@@ -175,7 +175,8 @@ in a hash-chained audit trail.
 
 A request body is 4 MiB at most unless the deployment sets `MENDARI_MAX_BODY_BYTES`; a larger
 one is a `413`. A JSON body nested more than 64 deep (objects and lists inside each other) is a
-`422` on every route, before the route has it. Every answer carries an `X-Request-Id`, and
+`422` on every route, before the route has it, and one that takes longer than the decision
+deadline (120 s unless set) to arrive is a `408`. Every answer carries an `X-Request-Id`, and
 JSON errors on `/api` repeat it as `request_id`: quote it when you report a problem. Off Vercel,
 an `X-Request-Id` you send (8 to 128 of `A-Za-z0-9._:-`) is used.{_limits(rate_limits)}
 

@@ -150,8 +150,8 @@ def test_seeding_twice_is_a_no_op_even_with_hapis_search_cache(
         posted.append(kwargs["json"])
         return httpx.Response(200, json={})
 
-    monkeypatch.setattr(fhir_workflow.httpx, "get", get)
-    monkeypatch.setattr(fhir_workflow.httpx, "post", post)
+    monkeypatch.setattr(fhir_workflow, "get_within", get)
+    monkeypatch.setattr(fhir_workflow, "post_within", post)
     agent = str(DEMO_AGENT_DIR)
     assert fhir_workflow.seed(FHIR, count=3, agent=agent) == 3
     assert fhir_workflow.seed(FHIR, count=3, agent=agent) == 0
@@ -241,8 +241,8 @@ def test_the_cli_seeds_and_works_the_demo_agent_by_default(
         posted.append(kwargs["json"])
         return httpx.Response(200, json={})
 
-    monkeypatch.setattr(fhir_workflow.httpx, "get", get)
-    monkeypatch.setattr(fhir_workflow.httpx, "post", post)
+    monkeypatch.setattr(fhir_workflow, "get_within", get)
+    monkeypatch.setattr(fhir_workflow, "post_within", post)
     assert main(["sandbox", "seed", "--fhir", FHIR, "--count", "5"]) == 0
     assert capsys.readouterr().out == f"seeded 5 synthetic messages of {DEMO_AGENT} into {FHIR}\n"
     assert len(_bodies(posted[0])) == 5

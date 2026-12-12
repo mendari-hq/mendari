@@ -12,7 +12,7 @@ import re
 import shutil
 import sys
 import textwrap
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
@@ -2349,6 +2349,226 @@ def cmd_keys_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+# How long `mendari log rotate-key` turns for the introduction, at most, and what it waits after a
+# turn another integrator won.
+LOG_ROTATE_S = 60.0
+LOG_ROTATE_PAUSE_S = 0.05
+
+
+def cmd_log_rotate_key(args: argparse.Namespace) -> int:
+    """The next key of the log introduced (ADR-0039, point 4, "A rotation", step 2): a leaf at the
+    next batch whose note both keys sign, and the head over it signed by the next key. It turns
+    the integrator until a turn introduced it: a turn that says `more` (this process has not
+    walked the log to its tip) or that another integrator won is not done. Both keys are read from
+    this environment's settings, as the server reads them; neither is printed."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.integrator import Integrator
+    from mendari.settings import LOG_KEY, LOG_NEXT_KEY, log_settings
+
+    log = log_settings()
+    if log.key is None or log.next_key is None:
+        raise MendariError(
+            f"a rotation needs {LOG_KEY} (the key in force) and {LOG_NEXT_KEY} (the next one) set "
+            "here, as on every instance (docs/operations/incident-runbook.md, rotating a key)"
+        )
+    target = _given_target(args.db)
+    shown = _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        integrator = Integrator(store, log.key, log.next_key, origin=log.origin)
+        ends = clock.monotonic() + LOG_ROTATE_S
+        while True:
+            turn = integrator.turn(introduce=True)
+            if turn.alert is not None:
+                raise MendariError(
+                    f"the log of {shown} introduced no key: {turn.alert} ({turn.why}); "
+                    "follow the incident runbook"
+                )
+            if turn.introduced or (turn.ran and not turn.more):
+                break
+            if clock.monotonic() > ends:
+                raise MendariError(
+                    f"the next key was not introduced within {LOG_ROTATE_S:.0f} s: another "
+                    "integrator held the log, or it is long to walk. Run this again"
+                )
+            if not turn.ran:
+                clock.sleep(LOG_ROTATE_PAUSE_S)
+    if turn.introduced:
+        said = f"The next key of the log of {shown} is introduced, and signs its heads from now on."
+    else:
+        said = f"The next key of the log of {shown} is in force already: nothing was written."
+    print(
+        f"{said}\n\nStep 3: on every instance, set {LOG_KEY} to the value of {LOG_NEXT_KEY}, "
+        f"remove {LOG_NEXT_KEY}, and restart. An instance that holds only the old key signs "
+        "nothing more (log.untrusted)."
+    )
+    return 0
+
+
+def cmd_log_reopen(args: argparse.Namespace) -> int:
+    """A new log of a new name on a database restored from a backup (ADR-0039, point 12; the
+    incident runbook): every row of the log it holds replaced, its bridge at the chain's last
+    event, `log.reopened` chained. The new name is MENDARI_LOG_ORIGIN here, else one drawn anew,
+    as a log opened now is given. Run it with the engines stopped: it is refused while an engine's
+    integrator said it ran in the last minutes, unless `--engines-stopped`. It prints the line to
+    set on every instance: an engine signs only the log its MENDARI_LOG_ORIGIN names, so the new
+    log is signed once whoever holds the settings names it."""
+    from mendari.core.audit import AuditStore
+    from mendari.settings import log_origin
+
+    if not args.new_log:
+        raise MendariError(
+            "a new log replaces every row of the log this database holds, and every head it "
+            "signed is no longer served: say so with --new-log (docs/operations/"
+            "incident-runbook.md, a restore)"
+        )
+    origin = log_origin()
+    target = _given_target(args.db)
+    shown = _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        said = store.reopen_log(
+            origin, by=_command_line_actor(), engines_stopped=args.engines_stopped
+        )
+    print(
+        f"The log of {shown} is now {said['origin']}, opened at the audit trail's last event; "
+        f"the log {said['previous']} ({said['leaves']:,} leaves, {said['signed']:,} under its "
+        "newest signed head) is no longer served.\n\nSet on every instance, and restart the "
+        "engines (each signs only the log this names):\n"
+        f"  MENDARI_LOG_ORIGIN={said['origin']}\n\nGive the new name and its first key to "
+        "whoever verifies the log."
+    )
+    return 0
+
+
+def cmd_log_export(args: argparse.Namespace) -> int:
+    """The log's newest head exported to a folder (docs/spec/log.md section 8.2), checked first to
+    extend the last head there: what `jobs.sh log` writes at a site, through the engine. It prints
+    the head's line (its log, size, root and time) when it was appended."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log import export as log_export
+
+    target = _given_target(args.db)
+    _servers_database(target, used=False)  # never a database made by a typo
+    # The log's name this deployment is configured with, outside the database: the database's
+    # log must be it (a log renamed in the database alone is refused).
+    origin = os.environ.get("MENDARI_LOG_ORIGIN", "").strip() or None
+    with AuditStore(target) as store:
+        try:
+            exported = log_export.export(store, Path(args.dir), daily=args.daily, origin=origin)
+        except log_export.AnotherLog:
+            print(
+                f"refused: origin ({args.dir} holds another log's export: after a restore, move "
+                "it aside and export to an empty folder)",
+                file=sys.stderr,
+            )
+            return 1
+        except log_export.ExportRefused as refused:
+            place = "" if refused.at is None else f" at {refused.at}"
+            why = f"{refused.why}; " if refused.why else ""
+            print(
+                f"refused: {refused.code}{place} ({why}nothing was written; "
+                "docs/operations/incident-runbook.md)",
+                file=sys.stderr,
+            )
+            return 1
+    if exported is None:
+        print("log: no signed head yet, nothing exported")
+    elif exported.appended:
+        print(f"log: appended {exported.line}")
+    else:
+        print(f"log: unchanged {exported.line}")
+    return 0
+
+
+class _ExportFolder(Mapping[str, bytes]):
+    """An export directory's files by their path in it, each read when it is asked for: a regular
+    file, under the folder, and nothing else (whoever made the folder may be who is checked): no
+    part of its path a link, which could lead out of the folder."""
+
+    def __init__(self, folder: Path):
+        self._folder = folder
+
+    def _path(self, name: str) -> Path | None:
+        parts = name.split("/")
+        if not name or any(part in ("", ".", "..") for part in parts):
+            return None
+        path = self._folder
+        for part in parts:
+            path = path / part
+            if path.is_symlink():
+                return None
+        return path if path.is_file() else None
+
+    def __getitem__(self, name: str) -> bytes:
+        path = self._path(name)
+        if path is None:
+            raise KeyError(name)
+        return path.read_bytes()
+
+    def __iter__(self) -> Iterator[str]:
+        for path in sorted(self._folder.rglob("*")):
+            name = path.relative_to(self._folder).as_posix()
+            if self._path(name) is not None:
+                yield name
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
+def _log_entry(path: str) -> Any:
+    """The log's root trust entry, from a file holding `{"origin", "kind", "from", "keys"}`."""
+    from mendari import log_format
+
+    try:
+        said = json.loads(Path(path).read_bytes())
+    except (OSError, ValueError):
+        raise MendariError(f"{path}: no trust entry there (JSON)") from None
+    if not isinstance(said, dict) or set(said) != {"origin", "kind", "from", "keys"}:
+        raise MendariError(f'{path}: a trust entry holds "origin", "kind", "from" and "keys"')
+    try:
+        return log_format.trust_entry(said["origin"], said["kind"], said["from"], said["keys"])
+    except (ValueError, TypeError):
+        raise MendariError(f"{path}: the trust entry is not in its form") from None
+
+
+def cmd_log_verify(args: argparse.Namespace) -> int:
+    """An export folder checked alone against the log's root trust entry (section 10.4), with
+    `mendari.log_format` only: no database, no server and no setting is read."""
+    from mendari import log_format
+
+    entry = _log_entry(args.entry)
+    folder = Path(args.dir)
+    if not folder.is_dir():
+        raise MendariError(f"{folder}: no export folder there")
+    try:
+        report = log_format.verify_log(_ExportFolder(folder), entry)
+    except log_format.LogRefused as refused:
+        place = "" if refused.at is None else f" at {refused.at}"
+        print(f"refused: {refused.code}{place}", file=sys.stderr)
+        return 1
+    print(
+        f"valid: {report.leaves:,} leaves, {report.heads} heads, "
+        f"{report.streams} organizations' streams"
+    )
+    return 0
+
+
+def cmd_log_head(args: argparse.Namespace) -> int:
+    """The newest committed head's note, as served; with `--entry`, the log's root trust entry
+    instead, as both verifiers take it (from the log's first key, which the database holds)."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.log import export as log_export
+
+    target = _given_target(args.db)
+    _servers_database(target, used=False)  # never a database made by a typo
+    with AuditStore(target) as store:
+        said = log_export.root_entry(store) if args.entry else log_export.newest_note(store)
+    if said is None:
+        print("no signed head yet", file=sys.stderr)
+        return 1
+    print(json.dumps(said) if args.entry else said, end="\n" if args.entry else "")
+    return 0
+
+
 def cmd_release_key_rotate(args: argparse.Namespace) -> int:
     """A new release key, and what to set at each of rotation's three steps (ADR-0037, section
     4, point 5). It reads the current key from this environment's settings, as the server
@@ -4079,7 +4299,7 @@ GROUPS = (
         (),
         (
             *("monitor", "alerts", "usage", "system", "audit", "automation", "access"),
-            *("phi", "notes", "store", "registry", "packet", "release-key"),
+            *("phi", "notes", "store", "registry", "packet", "release-key", "log"),
         ),
     ),
     Group("Standards", (), ("smart", "bulk", "sandbox")),
@@ -5002,6 +5222,80 @@ def build_parser() -> argparse.ArgumentParser:
         description="Make a new release key, introduced by the one in MENDARI_RELEASE_KEY, and "
         "print what to set at each of rotation's three steps. Nothing is changed here.",
     ).set_defaults(handler=cmd_release_key_rotate)
+    log_cmd = sub.add_parser(
+        "log", help="the engine's signed log over the audit trail (ADR-0039)"
+    ).add_subparsers(dest="log_command", required=True)
+    rotate_log = log_cmd.add_parser(
+        "rotate-key",
+        help="introduce MENDARI_LOG_NEXT_KEY, signed by both keys",
+        description="Introduce the next key of the log (MENDARI_LOG_NEXT_KEY) at the next batch, "
+        "its note signed by the key in force (MENDARI_LOG_KEY) and by itself; then say step 3. "
+        "Refused where the log's key document has no room (256 introductions, 4 MiB).",
+    )
+    rotate_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    rotate_log.set_defaults(handler=cmd_log_rotate_key)
+    reopen_log = log_cmd.add_parser(
+        "reopen",
+        help="a new log of a new name on a database restored from a backup",
+        description="Replace every row of the log this database holds with a new log named "
+        "MENDARI_LOG_ORIGIN (else a name drawn anew), opened at the audit trail's last event, and "
+        "chain log.reopened. For a database restored from a backup: run it with the engines "
+        "stopped (refused while one ran in the last minutes), then set the MENDARI_LOG_ORIGIN it "
+        "prints on every instance (docs/operations/incident-runbook.md).",
+    )
+    reopen_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    reopen_log.add_argument(
+        "--new-log",
+        action="store_true",
+        help="confirm: the log's rows are replaced, and its heads are no longer served",
+    )
+    reopen_log.add_argument(
+        "--engines-stopped",
+        action="store_true",
+        help="every engine of this database is stopped, though one ran in the last minutes",
+    )
+    reopen_log.set_defaults(handler=cmd_log_reopen)
+    export_log = log_cmd.add_parser(
+        "export",
+        help="export the log's newest head, its tiles and keys to a folder",
+        description="Export the newest committed head, the tiles and entry bundles behind it and "
+        "the log's keys to --dir (docs/spec/log.md section 8.2), checked first to extend the "
+        "last head there; a head is appended to heads.jsonl when the log grew, never rewritten. "
+        "Refused, with nothing written, where it does not.",
+    )
+    export_log.add_argument("--dir", required=True, help="the export folder (made if missing)")
+    export_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    export_log.add_argument(
+        "--daily",
+        action="store_true",
+        help="append a later head of the same size too (the site's daily run)",
+    )
+    export_log.set_defaults(handler=cmd_log_export)
+    verify_log = log_cmd.add_parser(
+        "verify",
+        help="check an export folder alone against the log's trust entry",
+        description="Check an export folder (heads.jsonl, checkpoint, log-keys.json, tile/) "
+        "against the log's root trust entry, with no database: every head, tile and entry "
+        "(docs/spec/log.md section 10.4). Exit 1 and the refusal's code where it does not hold.",
+    )
+    verify_log.add_argument("--dir", required=True, help="the export folder")
+    verify_log.add_argument(
+        "--entry",
+        required=True,
+        help='a file holding the trust entry: {"origin", "kind", "from", "keys"}',
+    )
+    verify_log.set_defaults(handler=cmd_log_verify)
+    head_log = log_cmd.add_parser(
+        "head",
+        help="print the log's newest signed head (or, with --entry, its trust entry)",
+        description="Print the newest committed head's note, as it is served; with --entry, the "
+        "log's root trust entry instead, as `mendari log verify --entry` takes it.",
+    )
+    head_log.add_argument("--db", help="the server's database (default: $DATABASE_URL)")
+    head_log.add_argument(
+        "--entry", action="store_true", help="print the log's root trust entry instead"
+    )
+    head_log.set_defaults(handler=cmd_log_head)
     login_cmd = sub.add_parser("login", help="remember a registry (and a publisher token)")
     login_cmd.add_argument("--registry", required=True, help="registry URL")
     login_cmd.add_argument("--token", help="publisher token (omit for read-only)")

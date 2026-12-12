@@ -59,7 +59,10 @@ A request body is 4 MiB at most: raise `MENDARI_MAX_BODY_BYTES` (in
 bytes, 64 KiB or more) if your FHIR Bundles are larger, and give your proxy the same limit
 (nginx's `client_max_body_size`, say). A larger body gets a `413`. A JSON body nested more than
 64 deep, objects and lists inside each other, gets a `422` on every route; no setting changes
-that, and no record of a patient comes near it (HL7's own R4 examples nest 22 deep at most).
+that, and no record of a patient comes near it (HL7's own R4 examples nest 22 deep at most). A
+body arrives within the decision deadline (`MENDARI_DECISION_DEADLINE_S`, 120 s by default), or
+the body limit at 256 KiB/s where that is longer, or gets a `408`: a client that sends a byte at a
+time, or stops, holds no slot for work that calls a model past it.
 
 **Behind a proxy.** Serve Mendari over https only: its cookies are Secure, and any host but
 `localhost` gets HSTS. The engine needs the client's address, not your proxy's (sign-in and the
@@ -1328,8 +1331,9 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
   setting made its administrator, once, with the membership's id) and `auth.first_admin.ignored`
   (its address signed in to a database that no longer takes it); `system.audit.verified`,
   `system.alert.tested` and `system.ehr.checked` (an operator's actions in the System view,
-  each with who acted and whether it passed) and `system.run.unrecorded` (a scheduled job's
-  run could not be recorded: the error's type).
+  each with who acted and whether it passed), `system.run.unrecorded` (a scheduled job's
+  run could not be recorded: the error's type) and `alert.unsent` (an alert of the log's that
+  could not be sent or recorded: the error's type).
 - **Never in a line:** a credential, a token, an assertion, a query value, a request body, a
   header, a name or an email, case text, or an exception's message (fields come from an
   allow-list). Under PHI mode `hash` or `encrypt`, an unhandled exception reaches the server
@@ -1455,7 +1459,12 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_RELEASE_NEXT_KEY` | unset | During a rotation's first step: the introduction of the next key that `mendari release-key rotate` printed, signed by `MENDARI_RELEASE_KEY` for this deployment's issuer (`MENDARI_PUBLIC_URL`), published and not yet signed with; anything else stops the server | 3 |
 | `MENDARI_RELEASE_PREVIOUS_KEYS` | unset | After a rotation: the JSON list `mendari release-key rotate` printed (at most 8), each old key with the introduction it signed and its last day published (30 days on); tokens it signed are still checked until then, and not after, even while it stays listed | 3 |
 | `MENDARI_RELEASE_TTL_S` | 60 (10 to 60 seconds) | How long a release token lives; never above 60. Anything else stops the server | 3 |
-| `MENDARI_MAX_BODY_BYTES` | 4 MiB (64 KiB at least) | The largest request body; a `413` above it | 1 |
+| `MENDARI_LOG_KEY` | unset: no head of the log over the audit trail is signed, and a server runs no integrator (its first turns with a key make the leaves) | 32 random bytes in base64, the Ed25519 key that signs the heads of the log ([ADR-0039](decisions/ADR-0039-the-log.md)); not another key's bytes. A malformed one is refused, and so is one without `MENDARI_LOG_ORIGIN`. Each process that integrates first walks the log, about 20 µs a leaf: from the checkpoint the integrator keeps under a key derived from this one (at most about 65,536 leaves behind the tip), or from leaf 0 where none holds (after a rotation, say: 21.5 s a million leaves on Postgres, measured) | 3 |
+| `MENDARI_LOG_NEXT_KEY` | unset | During a rotation of the log's key: the next key, in the same form, which the log introduces and then signs with. Refused without `MENDARI_LOG_KEY`, or equal to it | 3 |
+| `MENDARI_LOG_BATCH_MS` | 200 (50 to 1,000 milliseconds) | How often the events chained since are made leaves of the log under one signed head. No decision waits for it | 3 |
+| `MENDARI_LOG_LAG_ALERT_S` | 300, and 90,000 on Vercel, whose scheduled integration runs daily (60 to 172,800 seconds) | How old the oldest event no signed head covers may grow before `log.lagging` is alerted (once, until a head covers it). `/api/health` shows the lag (`log`: events and seconds) and the System view checks it. Without a key nothing is alerted | 3 |
+| `MENDARI_LOG_ORIGIN` | `<host>/mendari/log/<8 hex>` of `MENDARI_PUBLIC_URL` (`log.<host>/...` where the host starts with `mendari.`), else `localhost/mendari/log/<8 hex>`: the 8 lowercase hex digits drawn at random when the log is opened, so that two databases whose logs were opened apart (a staging made from a backup of production taken before the log, say) never share a name. A copy restored from a backup taken after keeps production's name: never give it production's `MENDARI_LOG_KEY` ([Starting over](operations/incident-runbook.md)) | The log's name, in every head and receipt: 1 to 255 printable ASCII characters with no space or `+`, not starting with `mendari.`. Read when the database is made or migrated, which fixes it for the log's life: set it, or `MENDARI_PUBLIC_URL`, for the process that migrates ([Upgrades and going back](operations/upgrades.md)). **Required beside `MENDARI_LOG_KEY`**, on every instance, to the name the database holds: an engine signs only the log this names. With the key and without it, the server does not start (the message says what to set); set it before the upgrade whose migration opens the log, which names the log from it, to a name no earlier log of the deployment had. Where the database names another log, an engine signs nothing and alerts `log.untrusted` (decisions go on), so a name changed in the database alone is never signed. After `mendari log reopen`, set it to the name the command printed | 3 |
+| `MENDARI_MAX_BODY_BYTES` | 4 MiB (64 KiB at least) | The largest request body; a `413` above it. A body arrives within `MENDARI_DECISION_DEADLINE_S`, or this at 256 KiB/s if longer; a `408` past it | 1 |
 | `MENDARI_REGISTRY_URL` | unset: the console offers no registry | The agent registry the console's Agents view searches and adds from, and the one `mendari pull` reads: https (plain http to this machine only), with no user or password in it; anything else stops the server, naming the setting and never its value. Adding a version from it also needs `MENDARI_AGENT_STORE=on` ([Adopting an agent](guides/adopting-an-agent.md)) | 5 |
 | `MENDARI_AGENT_CONNECTIONS` | `on` | `off`: no organization sets its agents' connections in the console; what was set before is neither shown nor called, and every agent answers through the deployment's own `MENDARI_AGENT_URL`, or from its canned examples. Anything but `on` or `off` stops the server ([ADR-0021](decisions/ADR-0021-an-agents-connection-set-in-the-console.md)) | 5 |
 | `MENDARI_REGISTRY_RECALL_CHECK_S` | 300 (1 to 604800 seconds) | How old a server's last read of the recalls of a registry its served agents came from may be before a decision for one of those agents starts another (that decision uses the last list); a recalled agent stops automating (LP-18e; [Running a registry](operations/registry.md)) | 4 |

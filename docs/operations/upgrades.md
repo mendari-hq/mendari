@@ -9,7 +9,7 @@ of a backup made before it
 ## The mark
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row
-`schema` (`mendari-engine/4` since 0.4.0), and the registry's `hub_meta` row `schema`
+`schema` (`mendari-engine/5`; 0.4.0 to 0.4.2 wrote `/4`), and the registry's `hub_meta` row `schema`
 (`mendari-registry/3` since 0.4.0). Every open reads the mark first:
 
 | The mark is | A release of Mendari |
@@ -23,7 +23,7 @@ Each store marks its schema in the transaction that makes it: the engine's `sett
 another, or none, as an older release's does: a trigger before insert on the chain's table
 (`audit_events`, and the registry's `hub_events`), on SQLite and Postgres. Nothing of the
 refused transaction is kept, and the error the older release meets says what to do: `this
-database was migrated to mendari-engine/4: stop this engine and run the release that writes
+database was migrated to mendari-engine/5: stop this engine and run the release that writes
 that mark`.
 
 So an engine of the release before that is still running when the database is migrated makes
@@ -77,6 +77,45 @@ The order, wherever Mendari runs:
    decisions ...` (or `audit_events, the chain's ...`). Run it again once that reader has ended
    (on a busy deployment, run it outside the scheduled checkpoint and any verification or
    export). SQLite's readers never hold it back.
+
+   **The log's name is fixed here.** The `/4` to `/5` migration adds the tables of the signed log
+   over the audit trail ([ADR-0039](../decisions/ADR-0039-the-log.md)) and opens it: it alters no
+   table, reads only the chain's last event, and writes the log's name (its origin), which never
+   changes afterwards. The name is `MENDARI_LOG_ORIGIN` where it is set, else
+   `<host>/mendari/log/<8 hex digits>` of `MENDARI_PUBLIC_URL` (`localhost/...` without it), the
+   digits drawn at random by the migration, as the process that migrates has them: run the
+   migration with the settings the server has. The digits keep two databases migrated alike (a
+   staging made from a backup of production, and production) from naming their logs alike.
+
+   **With a key, set the name before this migration.** An engine with `MENDARI_LOG_KEY` signs
+   only the log `MENDARI_LOG_ORIGIN` names, and refuses to start with the key and without the
+   name. So a deployment that signs its log sets `MENDARI_LOG_ORIGIN` beside the key, on every
+   instance and for the process that migrates, before it runs this migration, which then names
+   the log from it. A name drawn by default and never written down would have to be read back
+   from the database (`SELECT value FROM settings WHERE name = 'log.origin'`). Use a name no
+   earlier log of the deployment had: a database restored to before this migration and migrated
+   again opens a new log, and the same key over the same name would sign two histories of one
+   log. `mendari-site upgrade` does this for you (it draws the name anew whenever the migration
+   opens the log), and its restore takes the name out of `.env` when the database it restores
+   holds no log.
+
+   It also reads every event of the chain once, in its transaction, for the case below: about 6
+   seconds a million events on Postgres (1 on SQLite; measured with compact payloads, so longer
+   with full decision records), during which chained writes wait, as for the steps above.
+
+   **An organization's id the log cannot hold stops the migration.** A leaf of the log holds an
+   organization's id of 255 bytes of UTF-8 at most, with no U+0000. Claims mode took any id from
+   the identity provider before 0.5.0. The events already chained never become leaves, but
+   every event 0.5.0 would chain about such an organization (a review's resolution, a
+   retention purge, a key's revocation) would be refused, so if the chain names one, the
+   migration changes nothing and says how many events there are and how long the first id is
+   (never the id itself): `This database's audit chain holds 3 events whose organization's id no
+   leaf of the signed log can hold: longer than 255 bytes of UTF-8, or holding U+0000 or a lone
+   surrogate (the first is 300 bytes) ...`. In practice none does: ids come from an identity
+   provider, which names organizations in a few dozen printable characters. If it happens, keep
+   running the release you have, and open an issue with the message: the chain cannot be
+   rewritten. 0.5.0 also refuses such a claim at sign-in (`organization_unfit`), so that
+   organization's people could not sign in to it anyway.
 4. **Start the new release.**
 
 Only a named step migrates. A server started on an older database does not migrate it: it opens
@@ -127,6 +166,41 @@ gave up waiting for the chain's table (above) fails that request, and the next s
 again. Across a mark, promote the new release whole: a Rolling Release or a staged promotion
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
+
+### From 0.4.2 to 0.5.0
+
+0.5.0 raises the engine's mark from `mendari-engine/4` to `mendari-engine/5` (the tables of the
+signed log, [ADR-0039](../decisions/ADR-0039-the-log.md)); the registry's stays
+`mendari-registry/3`. It is an upgrade across a mark: no 0.4.x engine serves beside 0.5.0, and
+going back is a restore of the backup made before it.
+
+1. **Decide whether the log is signed, and set its settings first.** To sign it, set
+   `MENDARI_LOG_KEY` (32 random bytes in base64, `openssl rand -base64 32`) and
+   `MENDARI_LOG_ORIGIN` (the log's name, one no earlier log of the deployment had, such as
+   `decide.example.org/mendari/log`) together, on every instance of 0.5.0 and for the process
+   that migrates, before step 4: 0.5.0 with the key and without the name refuses to start, and
+   the migration names the log from `MENDARI_LOG_ORIGIN` for its life. Not signing it yet, set
+   neither: the migration still opens the log and draws its name (`<host>/mendari/log/<8 hex
+   digits>` of `MENDARI_PUBLIC_URL`), and no head is signed until a key is set, with
+   `MENDARI_LOG_ORIGIN` set then to the name the database holds (`SELECT value FROM settings
+   WHERE name = 'log.origin'`).
+2. **Stop every 0.4.2 engine**, its scheduled jobs too. Once the database is migrated, 0.4.2
+   is fenced: a running engine has every chained write refused (`WriterFenced`, readiness
+   `fenced`), and one started again refuses the database (`This database was made by a newer
+   Mendari`).
+3. **Back the database up.**
+4. **Migrate it with 0.5.0**, with the server's settings (above):
+   `mendari migrate --db "$DATABASE_URL" --check`, then `mendari migrate --db "$DATABASE_URL"`,
+   which says `mendari-engine: migrated from /4 to /5`. It alters no table, adds the log's,
+   writes the log's name and reads every event of the chain once; a chain that names an
+   organization's id the log cannot hold stops it (above).
+5. **Start 0.5.0.**
+
+`./mendari-site upgrade` does all of this on the one-machine install: it adds
+`MENDARI_LOG_KEY` to `.env` where it lacks one, and draws `MENDARI_LOG_ORIGIN` anew before the
+migration that opens the log. On the hosted deployment, set both for Production and Preview
+before the release is deployed (`MENDARI_MIGRATE=on` migrates at its start), and promote it
+whole.
 
 ### Across the release that adds the row locks (0.4.0), and the two after it
 
@@ -180,6 +254,11 @@ on, as an older release's does (above). From then on it writes nothing: every wr
 says `fenced` (`503`), and the security log has `writer.fenced`. It keeps running, and reads
 only what reading writes nothing for (above); a restart would meet the newer mark at open.
 Retire it, and run the newer release.
+
+The log's integrator ([ADR-0039](../decisions/ADR-0039-the-log.md)) is fenced the same way, at
+once: each of its turns reads the mark first (on Postgres with a share lock, which a migration
+waits on), so it never writes into a log a newer release migrated. A turn under way when the
+migration starts finishes first; every later one is refused (`WriterFenced`).
 
 ## Going back
 

@@ -246,6 +246,18 @@ def _check_json(value: Any) -> None:
         level, depth = inner, depth + 1
 
 
+def leaf_text(text: str) -> bool:
+    """Whether a leaf's text field (section 5.1: a subject, a kind, an organization) can hold
+    `text`: UTF-8 with no U+0000 (`text(s)` of section 2), at most `MAX_TEXT_BYTES` bytes. Where
+    an id comes in, the engine refuses one that is not (`tenancy.fits`): no leaf of it could be
+    made, and the log would stop for good at its event."""
+    try:
+        data = text.encode()
+    except UnicodeEncodeError:  # a lone surrogate: no UTF-8 holds it
+        return False
+    return b"\0" not in data and len(data) <= MAX_TEXT_BYTES
+
+
 def _well_formed(text: str) -> bool:
     try:
         text.encode()

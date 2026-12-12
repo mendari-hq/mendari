@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 
 from mendari import Decision, GovernanceOverride, load_agent
 from mendari.core import actions, clock
-from mendari.core.audit import AuditStore, _order
+from mendari.core.audit import ENGINE_SCHEMA, AuditStore, _order
 from mendari.core.audit._order import check_stop_order
 from mendari.core.decision import ApprovedOverride
 from mendari.core.spec import Outcome
@@ -556,7 +556,7 @@ def test_what_has_no_receipt_is_listed_never_invented(
         later = store.unresolved_effects(now=clock.utc_now() + timedelta(hours=2))
         # A release chained before starts existed (its `writer` before mendari-engine/4, as the
         # order check reads it; planted by moving where legacy ends) is never listed.
-        monkeypatch.setattr(_order, "ORDERED_FROM", _order.ORDERED_FROM + 1)
+        monkeypatch.setattr(_order, "ORDERED_FROM", ENGINE_SCHEMA.version + 1)
         legacy = store.unresolved_effects(now=clock.utc_now() + timedelta(hours=2))
     # Under an hour: neither a start with no receipt nor a release with no start is listed
     # (its runner may be about to start it).
@@ -622,12 +622,16 @@ def test_a_start_and_its_receipt_are_exported_with_codes_and_ids_only(client: Te
 
 EFFECTS = ROOT / "docs" / "security" / "effects.md"
 PACKAGE = ROOT / "src" / "mendari"
-# What constructs an httpx client or sends a request, and `urlopen` (ADR-0037, section 5).
+# What constructs an httpx client or sends a request, and `urlopen` (ADR-0037, section 5); and
+# `retrying`'s `get_within` and `post_within`, httpx's `get` and `post` with a bound on reading
+# the answer, which make the call of the module that calls them.
 _MADE = frozenset({"Client", "AsyncClient", "request", "get", "post", "stream"})
+_MADE_WITHIN = frozenset({"get_within", "post_within"})
 
 
 def outbound() -> set[str]:
-    """The package's modules that construct an httpx client or request, or call `urlopen`."""
+    """The package's modules that construct an httpx client or request (themselves, or through
+    `retrying`'s `get_within` or `post_within`), or call `urlopen`."""
     found = set()
     for path in sorted(PACKAGE.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -640,7 +644,8 @@ def outbound() -> set[str]:
                 and called.value.id == "httpx"
                 and called.attr in _MADE
             ) or (
-                (isinstance(called, ast.Name) and called.id == "urlopen")
+                (isinstance(called, ast.Name) and called.id in _MADE_WITHIN)
+                or (isinstance(called, ast.Name) and called.id == "urlopen")
                 or (isinstance(called, ast.Attribute) and called.attr == "urlopen")
             ):
                 found.add(path.relative_to(PACKAGE).as_posix())

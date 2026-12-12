@@ -682,8 +682,11 @@ def test_a_decision_s_write_whose_server_stops_answering_ends_on_the_client_and_
         assert between.froze_at_marker == 1, "the write never passed: nothing was frozen"
         assert 2.5 <= took < time_bound(2 + 0.5 + MARGIN_S), took
         if found == "committed":
-            assert outcome is None, outcome  # answered as recorded
+            # Answered as recorded: with the hash of its committed `decision.created` (ADR-0039,
+            # the event its pending receipt names), looked up with the write.
             assert store.get(result.id) is not None
+            trail = store.decision_events([result.id])[result.id]
+            assert outcome == next(e["hash"] for e in trail if e["event"] == "decision.created")
         else:
             assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
             assert store.get(result.id) is None

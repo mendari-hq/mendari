@@ -53,6 +53,12 @@ there.
   `hub/client.py`'s client, and a read of its recalls or its key, `server/recalls.py`). Each
   is inside what places a failure of the call, so an `httpx` error raised there is what the
   same error from the network is. No site says the address: it can hold a token.
+- `log.integrate.read`: the integrator (`core/log/integrator.py`, ADR-0039) has read the log and the
+  events past it, and checked nothing yet. `log.sign`: it signed a head, which is in memory alone
+  (`note`). `log.integrate.write`: what it built is about to be written, with its `COMMIT`
+  (`nonces`: its leaves').
+- `log.export.read`: the export (`core/log/export.py`) has read the newest head in its snapshot,
+  and nothing of its keys or tiles yet.
 """
 
 from __future__ import annotations
@@ -87,6 +93,10 @@ POINTS = frozenset(
         "upstream.alert.after",
         "upstream.registry.before",
         "upstream.registry.after",
+        "log.integrate.read",
+        "log.sign",
+        "log.integrate.write",
+        "log.export.read",
     }
 )
 

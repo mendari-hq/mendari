@@ -2,8 +2,9 @@
 
 Status: **Accepted** with [ADR-0039](../decisions/ADR-0039-the-log.md). Two verifiers, in Python
 (`mendari/log_format.py`) and in TypeScript (`verifiers/log/`), and the test vectors (§13) are
-built; no engine writes a log yet, and no release holds the format. This page is normative: a second
-implementer builds from it alone. Where it and the record disagree, this page is the one to fix.
+built, and the engine's log (`mendari-engine/5`) is built and released in 0.5.0. This page is
+normative: a second implementer builds from it alone. Where it and the record disagree, this page
+is the one to fix.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in the
 [agent manifest spec](agent-manifest.md).
@@ -305,7 +306,8 @@ and, for the registry only, one more line:
   NOT start with `mendari.` (so a head's text and an introduction's, §7.4, never parse as each
   other); longer is `too_large`, whatever it holds, and any other form, the empty one too,
   `malformed`. A deployment's
-  is fixed when its log is opened (`<host>/mendari/log` by default, kept in `settings` as
+  is fixed when its log is opened (`<host>/mendari/log/<8 random lowercase hex digits>` by
+  default, so that two deployments' logs never share a name, kept in `settings` as
   `log.origin`); a registry's is `<host>/mendari/registry-log`. It never changes for the life of
   the log, whatever the host becomes.
 - `size`: decimal, no leading zero, at least 1.
@@ -574,6 +576,27 @@ tables, so `log-keys.json` lists every introduction whose key leaf the checkpoin
 MAY also list introductions whose `from` is past the checkpoint's size (**pending**: made,
 their key leaf not yet under a head); §10.4 step 6 does not require their key leaf.
 
+A site writes an export in this order: the tiles and bundles, `log-keys.json`, the line appended
+to `heads.jsonl`, `checkpoint` (each file whole, written beside its name and renamed), each part on
+stable storage before the next (a `sync` between them), so that a crash leaves no line whose tiles
+or keys are lost. A last line of `heads.jsonl` with no `\n` is an append cut short, not a head: an
+exporter writes nothing after it (`malformed`) until a person removes it, and a file it would write
+that holds the start of what it would write and less was cut short the same way (`tiles`).
+An exporter holds the log's name to the one its deployment is configured with, outside the
+database (`origin` otherwise): the database names the log and holds its first key, so whoever can
+write only the database could otherwise name the log anew and sign its heads with a key of its
+own. Only where the database's name is the configured one does a directory whose last line is
+another log's mean a log opened anew (§7.1): that directory is kept apart, never extended. A file of
+the directory is never changed once written but `log-keys.json`, which only grows, and
+`checkpoint`, which is always the last line of `heads.jsonl` once an export is whole. A reader
+that cannot read the directory in one snapshot (a client over HTTP, §10.3 step 7) reads
+`checkpoint` first and `log-keys.json` after it: the keys it reads then cover the checkpoint,
+which is what one snapshot gives. An exporter compares its newest head with the last line of
+`heads.jsonl`, never with `checkpoint` (which an export cut short leaves one head behind): it
+appends a head where the size grew, or once a day a later head of the same size; it writes
+nothing where the head does not extend that line's (`fork`, `rolled_back`, `tiles`), or where a
+file it would write is there with other bytes (`tiles`).
+
 Its tiles and bundles are those of **exactly the checkpoint's `size`** leaves: level `L` holds
 `size >> 8L` hashes, in full tiles and, where they do not fill the last, one partial of the width
 left, under that width's name. The tree may already be larger (a signer that holds builds it and
@@ -594,6 +617,10 @@ entries are apart, in **organization bundles**:
   its first bundle is written, kept by the deployment, and told only to that organization's
   members (with its log routes, §9.1's permission). It is never the organization's id, nor
   derived from it.
+- An engine serves an organization's bundles (`GET /api/log/tile/org/...`) and its stream
+  (`GET /api/log/stream`, §10.5) to its organization's **administrators** only: they hold its
+  administrative events with their payloads (its keys, people, approvals and holds), which a
+  reader of its trail is not shown. The whole tree's bundles (`tile/entries/...`) likewise.
 
 **Who reads the hosted store.** `tile/` (hashes only), `heads/`, `checkpoint` and
 `log-keys.json`, and the root entry the service publishes there (§7.4), are public: anyone
@@ -633,7 +660,12 @@ every organization's bundles. The store holds entries, never payloads.
 - A receipt is at most 32 KiB.
 - `GET /api/log/receipts/{decision_id}` (and `?event=<hex event_hash>` for another event of
   that decision) answers to whoever may read that decision's audit record, its organization's
-  (`GET /api/audit/{decision_id}`), which already shows every chained payload.
+  (`GET /api/audit/{decision_id}`), which already shows every chained payload. A key scoped to
+  deciding gets the receipt of a decision it requested (the payload's `requested_by`), without
+  `event`, and nothing else: another's decision answers `404` as an unknown one does. An EHR
+  launch or a CDS client cannot fetch one (their credentials are read only on their own routes):
+  their organization's readers do. A `404` says whether the decision is unknown or was chained
+  before the log was opened.
 - **The answers that carry a member `receipt`** (full, or pending, §9.2), each plain JSON:
   `POST /api/agents/{namespace}/{name}/decide`, `POST /api/agents/{namespace}/{name}/fhir/decide`
   and `POST /api/smart/decide`. `POST /fhir/$decide` (a FHIR resource) and CDS Hooks
@@ -661,7 +693,14 @@ not keep), `202` with the same pending body less `answer` before. A caller SHOUL
 pending receipt until the full one is checked against it (§10.2, step 5).
 
 A caller that sends `Prefer: wait=<seconds>` (an integer, 1 to 5) gets the full receipt in the
-answer when a head covers the leaf within that time, else the pending one.
+answer when a head covers the leaf within that time, else the pending one. Where the engine that
+answers signs no head (no key, a hosted function, the drain begun), it answers the pending one at
+once, without waiting (a hosted function integrates nothing for a request: ADR-0039 point 5); so does an answer whose read of the log fails, since the decision is
+recorded. No other read made after the record holds the answer back either: a released action
+whose release token could not be signed is answered with `release: null` (asked for again, the
+action gets a fresh one), and a `POST /fhir/$decide` whose Provenance could not be read back is
+answered without it, an `OperationOutcome` issue (`information`, `incomplete`) naming where to
+read it. Neither changes the view (§9.3): `release` is not in it, and `$decide` has none.
 
 ### 9.3 The answer's commitment
 
@@ -765,7 +804,10 @@ A client keeps, for each origin:
   applied (§7.4), and never with an introduction it did not accept;
 - `U`: the heads it accepted that no export it checked covers yet, each as its size and its
   **receipt time** (the client's own clock when it accepted the head, never the head's
-  `time`), in the order accepted, so that sizes in `U` increase;
+  `time`), in the order accepted, so that sizes in `U` increase. A client that checks no export
+  MAY keep of `U` its first and its last entry only: once it checks one, the first entry goes
+  stale as before, and a head between them that no export covers is reported at the first export
+  check more than `T` after the last was accepted, never not at all;
 - the evidence of a fork, if any (below).
 
 **A client that holds evidence of a fork** answers `fork` to every head, receipt, export check and
@@ -960,7 +1002,7 @@ verified and compared. One that is missing is `malformed` there.
 ### 10.5 An organization's events, complete
 
 Given an organization's leaves served with their indices and payloads
-(`GET /api/log/stream`), a head that covers the last of them, and an inclusion proof for each
+(`GET /api/log/stream`, served to its administrators, §8.2), a head that covers the last of them, and an inclusion proof for each
 (or the tiles, §8.2), in this order:
 
 1. Verify the head (§10.1).

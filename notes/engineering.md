@@ -389,7 +389,7 @@ governance revision allowed it.
 | E2 | Planted faults the simulator finds (all: 6 of 6, and the three live hold faults of 0.3.0 from committed seeds on both databases, with a fourth window it found, E4's). Direct clock reads (79 to 0, two exemptions held by function) |
 | E3 | Statements under the lock for a write (1 at most). Decisions a second at 5 ms (at least today's same-machine 185) |
 | E4 | Duplicate effects in 10,000 retried requests with dropped answers (0). Releases chained after a hold that covers them (0, in histories and nightly in production) |
-| E5 | Tamper cases the second verifier catches (all). Commit to signed head, p99 |
+| E5 | Tamper cases the second verifier catches (all). Commit to signed head, p99 (222 to 232 ms at the default batch of 200 ms, Postgres 0, 1 and 5 ms away, 8 callers; measured 2026-12-11, load 1.6 to 7.2: ADR-0039, "What it costs") |
 | E6 | Past decisions replayed the same (all of the corpus). Decisions lost and minutes to ready in the drill. Steps by hand in a restore (0) |
 | E7 | Tables with an organization's data and no forced policy (0). Another tenant's rows visible (0). Keys in the environment (0). Time and memory at 10 million events |
 

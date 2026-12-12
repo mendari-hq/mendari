@@ -36,7 +36,7 @@ from mendari.server.cds_clients import CdsRegistry
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.readiness import Readiness
 from mendari.server.recalls import RecallWatch
-from mendari.settings import FhirValidation
+from mendari.settings import FhirValidation, LogSettings
 from mendari.standards.ehr_declarations import EhrDeclarations
 from mendari.standards.smart import Registration, SmartSettings
 
@@ -77,7 +77,8 @@ def health_details_for(
     session_lifetime: sessions.Lifetime,
     cap: DailyCap | None,
     org_limits: dict[str, int],
-) -> Callable[[Request, Principal, str], dict[str, Any]]:
+    log_settings: LogSettings,
+) -> Callable[..., dict[str, Any]]:
     """`health_details`: what `/api/health` adds for a principal that may read, which the
     System checks read too. Every parameter is what `create_app` read or built at start-up,
     under the name it has there; nothing is read from the settings again."""
@@ -89,13 +90,16 @@ def health_details_for(
             return last
         return {key: value for key, value in last.items() if key not in ("inputs", "notes")}
 
-    def health_details(request: Request, principal: Principal, org: str) -> dict[str, Any]:
+    def health_details(
+        request: Request, principal: Principal, org: str, *, operator: bool = False
+    ) -> dict[str, Any]:
         """What `/api/health` adds for a principal that may read: the deployment's settings
         as start-up read them, and its organization's own figures. The operator's checks
         (`/api/system/checks`, `server/system.py`) are worked out from this same answer, so
         the two never disagree. `org` is the organization the caller acts for, which its
         callers checked it has. What it reads of the store it reads in one snapshot
-        (`AuditStore.health_figures`)."""
+        (`AuditStore.health_figures`). `operator`: asked for the operator's checks, which are
+        shown the deployment's own figures in memberships mode too (the log's lag)."""
         capped = cap is not None and principal.kind != "open"
         figures = store.health_figures(
             org=org,
@@ -103,6 +107,8 @@ def health_details_for(
             principal=principal.id if capped else None,
             # A total over every organization: the operator's in memberships mode, not shown.
             calls_of=None if auth.memberships else "llm",
+            # Every organization's events: the operator's in memberships mode, as the calls are.
+            log_lag=operator or not auth.memberships,
         )
         return {
             # The agent registry is served here (MENDARI_REGISTRY=on, LP-19d): only then.
@@ -172,6 +178,17 @@ def health_details_for(
             # When, how many, and by what (None: never); in memberships mode not how many, a
             # total of every organization's (the operator's, ADR-0008).
             "last_purge": purged(figures.last_purge),
+            # How far the log is behind the chain (ADR-0039, point 4): the events no signed head
+            # covers (counted to 10,000), how long since the oldest was chained, whether a key
+            # signs here (MENDARI_LOG_KEY, never set without the log's name, MENDARI_LOG_ORIGIN:
+            # `settings.log_settings` refuses that), and the bound past which it alerts
+            # (MENDARI_LOG_LAG_ALERT_S). Counts and seconds only; the lag is every organization's,
+            # so in memberships mode only the operator's checks show it.
+            "log": {
+                "signing": log_settings.key is not None,
+                **(figures.log_lag or {}),
+                "alert_s": log_settings.lag_alert_s,
+            },
             # How new records' input hashes are made: `hmac-sha256:<key id>` under
             # MENDARI_INPUT_HASH_KEY (required in PHI modes hash and encrypt), else `sha256`.
             "input_hash": phi.hash_kind,

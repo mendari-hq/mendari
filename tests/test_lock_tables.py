@@ -25,6 +25,9 @@ from mendari.core.audit._schema import (
     FIRST_ADMIN,
     HASH_EPOCH,
     KNOWN,
+    LOG_ALIVE,
+    LOG_ORIGIN,
+    LOG_ROOT,
     MONITOR_REPORTED,
     PROTECTED,
     RETIRED,
@@ -43,6 +46,13 @@ CREATE_ROUND = "mendari.core.written:WrittenStore.create_round"
 # is sent with its `COMMIT` in one round trip. Or `known`: W does not hold today, and the batch
 # named removes it.
 HOW = ("a", "b", "c", "d", "known")
+_LOG_BOTH_WAYS = (
+    "the log's rows are written outside the lock by an integrator's turn (`Integrator._tried`), "
+    "which on Postgres holds the log's own lock (`pg_try_advisory_xact_lock`) from its opening to "
+    "its COMMIT; under the lock only `mendari log reopen` (`_Log.reopen_log`) deletes them, and "
+    "its opening tries that lock and is refused while a turn holds it, never waiting for it (on "
+    "SQLite one writer at a time, and the turn's guard drops what it built)"
+)
 BOTH_WAYS: dict[str, tuple[str, str, str]] = {
     # table: (how, the batch that makes it hold, why)
     "usage_ledger": (
@@ -129,6 +139,26 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "the lock meets a forgotten one's key only while that one statement runs, and waits at "
         "most for it, never for a stopped process",
     ),
+    "log_leaves": (
+        "b",
+        "E5",
+        _LOG_BOTH_WAYS,
+    ),
+    "log_tiles": (
+        "b",
+        "E5",
+        _LOG_BOTH_WAYS,
+    ),
+    "log_heads": (
+        "b",
+        "E5",
+        _LOG_BOTH_WAYS,
+    ),
+    "log_walked": (
+        "b",
+        "E5",
+        _LOG_BOTH_WAYS,
+    ),
     "settings": (
         "a",
         "4",
@@ -190,6 +220,14 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ("mendari.core.audit._decisions:_total", "a statement: sql"): (
         "nothing: the trail's count, a SELECT its caller composes"
     ),
+    (
+        "mendari.core.audit._log:_Log.reopen_log",
+        "a statement: _OPENED.format(now=db_now(db.kind))",
+    ): ("nothing: what a reopening reads first, a SELECT given the database's time now"),
+    ("mendari.core.audit._schema:_refuse_unleafable", "a statement: _UNLEAFABLE[db.kind]"): (
+        "nothing: the events the log could not hold, a SELECT of the database's kind, read by the "
+        "migration to `mendari-engine/5`"
+    ),
     ("mendari.core.agent_store:AgentStore._refuse_existing", "a statement: read.sql"): (
         "nothing: a version's digest and parent (`_existing_reads`' SELECTs), on a reader"
     ),
@@ -226,6 +264,7 @@ CARRIED: dict[str, tuple[tuple[str, ...], str, str]] = {
 
 
 _ROTATION = "mendari.core.audit._rotation:_Rotation"
+_REOPEN = "mendari.core.audit._log:_Log.reopen_log"
 _ROTATION_PARTS = tuple(
     f"{_ROTATION}.{part}"
     for part in (
@@ -245,6 +284,8 @@ SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
     ),
     RETIRED: _ROTATION_PARTS,
     FIRST_ADMIN: ("mendari.core.audit._accounts:_Accounts.first_administrator",),
+    # A new log's name, fixed by `mendari log reopen` (ADR-0039, point 12).
+    LOG_ORIGIN: (_REOPEN,),
 }
 SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
     # The rotation's target, set by `rotate_phi`'s unchained transaction (batch 3b).
@@ -255,7 +296,15 @@ SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
         "mendari.core.audit._operations:_Operations.list_monitoring",
         "mendari.core.audit._operations:_Operations.report_missed_monitoring",
     ),
+    # The log's first key, with its first head (ADR-0039); its origin is the migration's.
+    LOG_ROOT: ("mendari.core.log.integrator:Integrator._tried",),
+    # That an engine's integrator runs, written by its runner once a minute (ADR-0039, point 12).
+    LOG_ALIVE: ("mendari.core.audit._log:_Log.log_alive",),
 }
+# The one name written both ways: the log's first key, written down by an integrator's turn and
+# deleted by `mendari log reopen` under the lock, apart by the log's own lock as the log's tables
+# are (`_LOG_BOTH_WAYS`, W's (b)): each with the sites under the lock that write it.
+SETTINGS_BOTH: dict[str, tuple[str, ...]] = {LOG_ROOT: (_REOPEN,)}
 
 
 @pytest.fixture(scope="module")
@@ -312,11 +361,17 @@ def test_the_settings_names_under_the_lock_are_apart_from_those_outside_it(
     fails here until it is placed."""
     for under in SETTINGS_UNDER:
         for outside in SETTINGS_OUTSIDE:
+            if outside in SETTINGS_BOTH:
+                continue
             assert not under.startswith(outside) and not outside.startswith(under), (
                 under,
                 outside,
             )
-    locked = {site for sites in SETTINGS_UNDER.values() for site in sites}
+    assert set(SETTINGS_BOTH) <= set(SETTINGS_OUTSIDE)
+    assert not set(SETTINGS_BOTH) & set(SETTINGS_UNDER)
+    locked = {
+        site for sites in (*SETTINGS_UNDER.values(), *SETTINGS_BOTH.values()) for site in sites
+    }
     apart = {site for sites in SETTINGS_OUTSIDE.values() for site in sites}
     assert set(inventory.tables["settings"][LOCKED]) == locked
     assert set(inventory.tables["settings"][OUTSIDE]) == apart

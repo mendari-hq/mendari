@@ -6,14 +6,13 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.5.0
 
 - **The log's format, its verifier and its test vectors** (E5 phase 0, ADR-0039;
   `docs/spec/log.md`, `mendari/log_format.py`): the normative page of `mendari.log/1` (leaves, a
   Merkle tree hashed as RFC 9162 hashes one, signed heads, keys and their introductions, tiles,
   receipts, what a client keeps, a registry pull), and a module that checks each of them with the
-  standard library and pyca/cryptography only. **No engine writes a log yet, and nothing the
-  engine runs imports the module.** The vectors (`tests/vectors/log/`, made by
+  standard library and pyca/cryptography only. The vectors (`tests/vectors/log/`, made by
   `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 14
   files of cases, 19 honest logs and 119 tampered ones, each code of the page given by one at
   least, and cases with two faults that hold the order the page checks in. A key's introduction
@@ -34,6 +33,88 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   its first line past the cap), so that a hostile folder cannot hang it or fill the memory. It is
   in no package or image, and the browser is an environment its tests run in, not a feature of the
   product.
+- **The engine's log** (E5 phase 2a, ADR-0039; `core/log/`): the integrator that makes the chain's
+  events into the log's leaves, its tiles and its signed heads, outside the chain's lock: no
+  decision waits for it, and what a decision costs the database does not change. Before it signs it
+  checks that the last head, the tiles, the last leaf and every leaf no head covers yet are what the
+  chain and its key make them, and that the tree extends the newest head known outside the
+  database; otherwise it signs nothing and says why. Each process walks the log once (about 20 µs
+  a leaf), from the checkpoint of the walk an earlier one stored under a MAC of a key derived from
+  the log's key (`log_walked`; from leaf 0 where there is none it can take), and builds every later
+  batch from what it walked, never from rows it reads back; a newer release's migration fences it
+  (`WriterFenced`). The server's thread, receipts, routes, alerts and commands that run it are
+  below.
+- **The engine's mark rises to `mendari-engine/5`** (new tables `log_leaves`, `log_tiles`,
+  `log_heads` and `log_walked`; nothing altered): stop every engine of an earlier release, back up,
+  and run `mendari migrate` (`docs/operations/upgrades.md`, "From 0.4.2 to 0.5.0"); 0.4.2 is
+  fenced by the mark (`WriterFenced`). The migration opens the log on the
+  chain as it is and **fixes the log's name for its life**: `MENDARI_LOG_ORIGIN`, else
+  `<host>/mendari/log/<8 random hex digits>` of `MENDARI_PUBLIC_URL`, so that two databases whose
+  logs were opened apart never share a name by default (a copy restored from a backup taken after
+  the log opened keeps its name: never give it the log's key). Run it with the server's settings
+  (`deploy/kubernetes/migrate.yaml` now reads the ConfigMap). A chain that names an organization's
+  id no leaf of the log can hold (longer than 255 bytes, or holding U+0000 or a lone surrogate),
+  which claims mode took before, is refused, with how many events and how long the first id is:
+  every event about that organization chained after it (a review, a purge) would be refused.
+- **Settings of the log:** `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY`, `MENDARI_LOG_BATCH_MS`,
+  `MENDARI_LOG_ORIGIN` (`docs/deploying-with-phi.md`). **`MENDARI_LOG_KEY` needs
+  `MENDARI_LOG_ORIGIN` beside it**: a key signs only the log that name names, so a key without it
+  stops the server at start, saying so. Set both, on every instance, before the upgrade that opens
+  the log (its migration names the log from `MENDARI_LOG_ORIGIN`); a log already open is named in
+  its database (`log.origin`), and that is the name to set.
+- **The log is signed as the server runs** (E5 phase 2b-2, ADR-0039 point 4): where
+  `MENDARI_LOG_KEY` is set, a thread of the server's (`core/log/runner.py`) integrates a batch
+  every `MENDARI_LOG_BATCH_MS`, tells the requests that wait for a receipt (`Prefer: wait`), signs a
+  heartbeat when no head was signed for an hour, and stops with the drain. It alerts `log.order`,
+  `log.untrusted`, `log.clock` and `log.lagging` (new setting `MENDARI_LOG_LAG_ALERT_S`, default 300
+  s) once an episode, as critical alerts with a security log line each. On the hosted service,
+  where no thread outlives a request, `GET /api/internal/log` (CRON_SECRET) integrates and signs,
+  daily at 10:30 UTC (`vercel.json`). `/api/health` shows the lag (`log`: events and seconds) and
+  the System view checks it ("Signed log").
+- **`mendari log rotate-key`** introduces `MENDARI_LOG_NEXT_KEY`, signed by both keys, at the next
+  batch, and **`mendari log reopen --new-log`** opens a new log of a new name on a database restored
+  from a backup (chaining `log.reopened`, a new kind of `mendari-engine/5`);
+  `mendari-site restore` runs it. The one-machine install generates `MENDARI_LOG_KEY` and
+  `MENDARI_LOG_ORIGIN`, also for a site installed before them (`mendari-site upgrade` adds both
+  before the new version migrates). Where that upgrade's migration opens the log, the name is
+  drawn anew even if `.env` holds one, and a restore that leaves a database with no log (a
+  rollback across the migration) takes the name out of `.env`: no log is opened twice under one
+  name and key.
+- **The log's export at a site, and a client that compares** (E5 phase 3, ADR-0039 point 6): the
+  one-machine install's jobs write the newest signed head, the tiles and entries behind it and the
+  log's keys to `backups/log/` every minute (`jobs.sh log`, through the engine's new
+  `POST /api/internal/log/export`, CRON_SECRET), checked first to extend the last head exported:
+  a head is appended to `heads.jsonl` when the log grew, and once a day, never rewritten; a file
+  written never changes; each head appended is said as a line (its log, size, root and time) in
+  the jobs' output. A refusal (`fork`, `rolled_back`, `tiles`) writes nothing, is a critical alert
+  (`log.export`) once an episode, and turns the jobs container unhealthy (`backups/.log-status`)
+  until an export passes; the server's integrator holds the log to the last head exported, so an
+  engine restarted on a database rolled back behind it signs nothing more. After a restore the old
+  export is kept beside (`backups/log-before-<time>`). The day's jobs now run when a day has
+  passed since the last run, from a loop that wakes every minute. New commands: **`mendari log
+  export --dir`**, **`mendari log verify --dir --entry`** (the folder alone, with
+  `mendari.log_format` only, as the TypeScript verifier's `verify-dir`) and **`mendari log head`**
+  (`--entry`: the log's root trust entry). **`mendari.client`** checks the log when given its trust
+  entry (`log=LogTrust(entry, export=...)`): `log_head`, `check_export` (a folder or an `https://`
+  address, `checkpoint` read before `log-keys.json`), `log_receipt` and `check_answer`; it keeps per
+  origin the last head, the introductions, the heads no export covers yet and a fork's evidence in
+  `~/.config/mendari/log-heads.json` (`0600`), and an answer's pending receipt with its commitment
+  until the full one is checked. Two histories raise `SplitView`; a head unexported for an hour,
+  `stale_export`. `Answer.content` holds an answer's bytes as received. A hosted function still
+  answers `Prefer: wait` with the pending receipt at once (ADR-0039 point 5, phase 3's note).
+  The export holds the database's log to the name the engine is configured with
+  (`MENDARI_LOG_ORIGIN`; `refused origin` otherwise), writes the folder to disk in the format's
+  order, and says a torn line or a file cut short by a crash as such (the incident runbook says
+  the repair). The client keeps a log under one trust entry per state file (`another_entry`),
+  refuses a receipt of another decision, bounds what it keeps and reads, and never loses an
+  answer the engine recorded (`Answer.log_failure`).
+- **`mendari audit verify` checks the log too**: each leaf against its event and the event's hash,
+  the tiles against the leaves, and the newest head's signature, root and keys (`reason: "log"`).
+- **An organization's id is at most 255 bytes of UTF-8, with no U+0000** (`core/tenancy.py`, by
+  the log's own rule, `log_format.leaf_text`): another is refused where it comes in (an account, a
+  sign-in's claim: `organization_unfit`, a SMART registration) and by the chain, since a leaf of
+  the log could not hold it.
+- **The log's keys and the release's seed are left out of the settings' repr** (`settings.py`).
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused
   as any other version not in the form.
@@ -41,6 +122,42 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   a character at a time in Python, on every statement sent to Postgres: at twice the capacity,
   every decision with an `Idempotency-Key`, one server serves 6% more (111 decisions a second
   for 104, three runs each, 2026-12-09). What is sent is the same.
+- **An answer read as it comes has a bound on its whole time** (ADR-0029): httpx's timeout bounds
+  each read, so a host that sent a byte a little inside it held the caller for as long as it
+  liked. A registry's archive (`RegistryClient.archive`, its refusal's body too) is now read
+  within the client's timeout and 100 MiB at 256 KiB/s (460 s at the defaults); a FHIR answer
+  (`GuardedHttp`'s JSON reads, given a decision's clocks or not, and `raw`, Bulk's kick-off and
+  polls) within 60 s; a Bulk NDJSON file within 60 s and its `max_bytes` at 256 KiB/s (about 69
+  minutes for a GiB). Past it, a `HubError`, or a `FhirError` with reason `timeout`.
+  `tests/test_bounded_waits.py` reads every such loop in the package (`stream`) and passes it only
+  where a deadline is checked as each part arrives.
+- **Every request Mendari's own clients send has a bound on its whole time too**
+  (`retrying.read_within`, `get_within`, `post_within`): the registry's client's reads and
+  writes, the runner's client (`mendari.client`), a FHIR server's answers, a registry's recalls,
+  an alert's webhook, the installer's check of an identity provider and the sandbox's commands
+  each hold a try, from when it is sent to its answer's last byte, to their timeout in all
+  (`httpx.ReadTimeout` past it, a failed try where one was): each step of the connection, each
+  read of the status line and headers among them, waits no longer than what is left, so a read
+  still waiting ends at the bound, and `Retrying` begins it again at each try. A registry
+  push, its upload included, is held to the timeout and its archive at 256 KiB/s. An alert's
+  webhook holds its bound on the engine's clock. The agent kit's `authorize` reads within `timeout_s`.
+  `tests/test_bounded_waits.py` holds every client the package builds (`client`): one not built
+  through `read_within`, an `httpx.AsyncClient`, or a call of httpx's own `get` or `post`, fails
+  it, but the providers', whose connections wait at most what is left of the attempt and whose
+  one reader checks its own deadline as each part arrives, listed with why.
+- **The runner's client reads an answer no further than 16 MiB** (`mendari.client`,
+  `MAX_ANSWER_BYTES`): past it, `AnswerTooLarge`, before the rest is held, so that whatever
+  answers at the engine's address cannot fill a runner's memory within the timeout.
+- **A request's body arrives within a bound, or is a `408`** (`server/guard.py` `BodyCap`): the
+  decision deadline (`MENDARI_DECISION_DEADLINE_S`, 120 s by default), or the body limit at
+  256 KiB/s where that is longer, each part waited for no longer than what is left, so a client
+  that sends a byte at a time, or stops, holds no slot for work that calls a model past it
+  (`timeout` as an OperationOutcome on FHIR routes). A `408`, `413` or `422` sent with the body
+  unread carries `Connection: close`. A route that began its answer before reading its body
+  meets a late or oversized body as the client gone, not a status after its answer began. A
+  registry served on its own holds its bodies to 400 s (100 MiB at 256 KiB/s) and reads no
+  engine setting for it, the agent kit to `BODY_S` (120 s, the longest an engine waits for an
+  agent's answer).
 - **Corrected:** 0.4.2's notes below call its lower rate than the code before E3 a cost of E3 not
   yet explained. It is the cost of idempotency keys, which that code did not read: with no key
   the two serve alike (notes/plans/e3-completion.md, batch 8).

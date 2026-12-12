@@ -41,6 +41,7 @@ from mendari.core import failpoints
 from mendari.core.agent import Agent
 from mendari.core.https_only import is_https_or_local
 from mendari.errors import MendariError
+from mendari.retrying import read_within
 
 CHECK_ENV = "MENDARI_REGISTRY_RECALL_CHECK_S"
 STALE_ENV = "MENDARI_REGISTRY_RECALL_STALE_S"
@@ -87,7 +88,11 @@ def fetch_yanks(registry: str, *, deadline_s: float = DEADLINE_S) -> list[dict[s
     if failpoints.ENABLED:
         failpoints.hit("upstream.registry.before")
     with (
-        httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as http,
+        read_within(
+            httpx.Client(timeout=TIMEOUT_S, follow_redirects=False),
+            deadline_s,
+            engine_clock.monotonic,
+        ) as http,
         http.stream("GET", f"{registry.rstrip('/')}/v1/yanks") as response,
     ):
         if response.status_code != 200:
@@ -117,7 +122,11 @@ def fetch_signs(registry: str) -> bool:
     if failpoints.ENABLED:
         failpoints.hit("upstream.registry.before")
     with (
-        httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as http,
+        read_within(  # the body is never read; were it, within the whole answer's bound
+            httpx.Client(timeout=TIMEOUT_S, follow_redirects=False),
+            DEADLINE_S,
+            engine_clock.monotonic,
+        ) as http,
         http.stream("GET", f"{registry.rstrip('/')}/v1/registry-key") as response,
     ):
         if failpoints.ENABLED:
