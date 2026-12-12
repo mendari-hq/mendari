@@ -298,7 +298,17 @@ def test_a_keyed_grade_returns_the_first_remaining_count_after_close(world: Worl
     assert world.grade(world.next(a).json()["assignment"], FAIL, a).json() == {"remaining": 0}
     for _ in range(2):
         assert world.grade(world.next(b).json()["assignment"], PASS, b).status_code == 200
-    world.rounds.close(round_id, by="operator")
+    closed = world.rounds.close(round_id, by="operator")
+    # The 0.5.0 writer already included this explanation when a resample
+    # contained only the item on which both graders selected the same level.
+    for name, criterion in closed["report"]["criteria"].items():
+        kappa = criterion["clinician_agreement"]["kappa"]
+        if PASS[name] == FAIL[name]:
+            assert kappa["status"] == "not_estimable" and "interval" not in kappa
+            continue
+        interval = kappa["interval"]
+        assert interval["status"] == "not_estimable" and interval["dropped"] > 0
+        assert interval["reason"] == f"undefined in {interval['dropped']} of 2000 resamples"
     again = world.grade(first_item, PASS, headers)
     assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
     assert again.json() == {"remaining": 1, "replay": {"complete": True, "unavailable": {}}}

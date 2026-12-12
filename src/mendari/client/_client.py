@@ -50,6 +50,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/review/{decision_id}"): "review",
     ("POST", "/api/audit/{decision_id}/feedback"): "feedback",
     ("POST", "/api/audit/{decision_id}/erase"): "erase",
+    ("POST", "/api/written/labelling/{assignment_id}"): "grade",
     ("POST", "/api/governance"): "approve_automation",
     ("DELETE", "/api/governance/{approval_id}"): "revoke_approval",
     ("POST", "/api/registry-approvals"): "approve_registry_agent",
@@ -510,6 +511,15 @@ class Client:
         path = f"/api/audit/{quote(decision_id, safe='')}/erase"
         return self._ok(
             "erase", self._send("POST", path, json={"reason": reason}, key=key, keyed=True)
+        )
+
+    def grade(
+        self, assignment_id: str, labels: Mapping[str, str], *, key: str | None = None
+    ) -> Answer:
+        """Submit a blind grade and recover the original remaining count on a retry."""
+        path = f"/api/written/labelling/{quote(assignment_id, safe='')}"
+        return self._ok(
+            "grade", self._send("POST", path, json={"labels": dict(labels)}, key=key, keyed=True)
         )
 
     def outcome(

@@ -71,7 +71,7 @@
     "mendari.core.written:WrittenStore.close": {"bytes": 7733, "parameters": 41},
     "mendari.core.written:WrittenStore.create_round": {"bytes": 10261, "parameters": 88},
     "mendari.core.written:WrittenStore.next_item": {"bytes": 417, "parameters": 7},
-    "mendari.core.written:WrittenStore.record_grades": {"bytes": 780, "parameters": 11},
+    "mendari.core.written:WrittenStore.record_grades": {"bytes": 1226, "parameters": 26},
     "mendari.evals.store_jobs:JobStore._finish": {"bytes": 50436, "parameters": 21},
     "mendari.evals.store_jobs:JobStore.create": {"bytes": 912, "parameters": 25},
     "mendari.hub.evaluations:EvaluationStore.publish_evaluation": {"bytes": 4098, "parameters": 27},

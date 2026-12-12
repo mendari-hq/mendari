@@ -61,7 +61,8 @@ from mendari.core.audit import (
     _parsed,
     usage_insert,
 )
-from mendari.core.db import Insert, Read, Update, Write
+from mendari.core.db import GUARD, Insert, Read, Update, Write
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
 
@@ -1073,6 +1074,7 @@ class WrittenStore:
             and accounts.USER_ID.fullmatch(user_id)
         ):
             raise NoAssignment(NO_ASSIGNMENT)
+        claim = self.store.keyed("grade")
         reads = [
             Read(
                 "SELECT a.id, a.org, a.round_id, a.user_id, a.membership_id, a.ended_at, "
@@ -1083,19 +1085,24 @@ class WrittenStore:
             ),
             Read(_MEMBERSHIP, (org, user_id)),
             # What waits for the grader, this assignment included when its text is kept.
-            Read(
-                "SELECT count(*) AS n FROM written_assignments a "
-                "JOIN written_rounds r ON r.id = a.round_id "
-                "JOIN written_items i ON i.id = a.item_id WHERE a.user_id = ? AND a.org = ? "
-                f"AND a.membership_id = ({_MEMBERSHIP_ID}) AND a.ended_at IS NULL "
-                "AND a.grades IS NULL AND r.state = ? AND i.body IS NOT NULL",
-                (user_id, org, org, user_id, OPEN),
+            self.store.key_lookup(
+                claim,
+                Read(
+                    "SELECT count(*) AS n FROM written_assignments a "
+                    "JOIN written_rounds r ON r.id = a.round_id "
+                    "JOIN written_items i ON i.id = a.item_id WHERE a.user_id = ? AND a.org = ? "
+                    f"AND a.membership_id = ({_MEMBERSHIP_ID}) AND a.ended_at IS NULL "
+                    "AND a.grades IS NULL AND r.state = ? AND i.body IS NOT NULL",
+                    (user_id, org, org, user_id, OPEN),
+                ),
             ),
         ]
         # The assignment, the grader's membership and what waits for them, in the opening; the
         # grade and its event in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
             assignments, members, waiting = db.found
+            if claim is not None:
+                claim.check_opening(waiting[0])
             row = assignments[0] if assignments else None
             if (
                 row is None
@@ -1130,16 +1137,58 @@ class WrittenStore:
                 },
             }
             chained = self.store._bound(payload, org)
-            self.store._append(db, f"written:{round_id}", "written.graded", chained)
+            (event,) = self.store._append_many(
+                db, "written.graded", [(f"written:{round_id}", chained)]
+            )
+            remaining = int(waiting[0]["n"]) - int(bool(row["kept"]))
+            if claim is not None:
+                # The sole response field is a count at this instant. It cannot be
+                # inferred from a later assignment queue. Its lifetime is the key's.
+                claim.committed_kind = f"grade/1/{remaining}"
             graded = Update(
                 "written_assignments",
                 ("id",),
                 ("grades", "graded_at", "ended_at"),
                 ((assignment_id, kept, now, now),),
+                when=None if claim is None else GUARD,
             )
-            db.commit_with([graded], "")
-        before = int(waiting[0]["n"]) if waiting else 0
-        return {"remaining": before - (1 if row["kept"] else 0)}
+            self.store.commit_event(db, claim, event, [graded])
+        return {"remaining": remaining}
+
+    def replay_grade(self, row: KeyRow) -> Replay | None:
+        """Recheck the same membership, returning only the original queue count.
+
+        A later membership of the same person is a separate grant. Never read
+        an item's text, the submitted levels, the grader's salt or a report.
+        """
+        count = row.result_kind.removeprefix("grade/1/")
+        if not (
+            row.result_kind.startswith("grade/1/")
+            and 1 <= len(count) <= 19
+            and count.isascii()
+            and count.isdecimal()
+            and str(int(count)) == count
+            and int(count) < 2**63
+        ):
+            return None
+        event = self.store.replay_event(row.ids, "written.graded", row.org, administrative=True)
+        if event is None:
+            return None
+        payload = event["payload"]
+        if (
+            payload.get("grader") != row.principal
+            or row.ids[0] != f"written:{payload.get('round')}"
+        ):
+            return None
+        with self.store._db.snapshot() as db:
+            membership = labeller_membership(db, row.org, row.principal)
+            if membership is None or not db.one(
+                "SELECT 1 AS present FROM written_assignments WHERE id = ? AND org = ? "
+                "AND user_id = ? AND membership_id = ? AND round_id = ? AND grades IS NOT NULL",
+                (payload["assignment"], row.org, row.principal, membership["id"], payload["round"]),
+            ):
+                return None
+        return Replay({"remaining": int(count)})
 
     def labelling(self, user_id: str, *, org: str) -> dict[str, Any]:
         """A grader's own work in `org`, round by round, oldest first: how many of their items

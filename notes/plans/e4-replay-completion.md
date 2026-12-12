@@ -1131,3 +1131,24 @@ replay checks order, hashes, organization, actor and reason. An added note
 survives a retry. The encrypted, plain and dropped-connection tests passed
 on SQLite and Postgres. The three new write shapes retain the existing
 one-statement limit, 18-row opening and 2,176-byte, 63-parameter ceilings.
+
+A grade returns a single nonnegative count. It is kept as the closed,
+versioned result kind `grade/1/<remaining>` on the existing expiring key.
+Only a canonical decimal count below 2^63 is valid. The ids are the
+original event locator. The replay checks that the same labeller still
+holds the assignment's membership, even after the round closes. No text,
+labels or salt are read on replay. This single scalar needs no detail row
+or separate purge. The measured Postgres maximum changes from 780 bytes
+and 11 parameters to 1,226 bytes and 26 parameters, the 15 key fields on
+the same write. The key lookup shares the existing count row. The limits
+remain one statement and nine rows.
+
+The two-item grade fixture covers a report field absent from the /5 test
+inventory. With two raters giving (yes, yes) and (no, yes), the published
+0.5.0 wheel's `measured` recorded an estimate of -0.333333 and
+`interval.reason` equal to "undefined in 494 of 2000 resamples" at seed 41.
+With opposite binary ratings on two items, the same wheel's judge interval
+runs from -1 to 0, with no draws dropped. The rating, statistics and written
+report modules are identical to v0.5.0. The pin adds the existing explanation
+and the high and low bounds on the two judge variants to its compatibility list.
+The released schema, document keys, event kinds and value sets are unchanged.

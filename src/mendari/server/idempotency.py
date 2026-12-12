@@ -147,7 +147,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/audit/{decision_id}/erase"): Route(
         "in_write", "the original group of input and note erasures", "erase"
     ),
-    ("POST", "/api/written/labelling/{assignment_id}"): Route("pending", _PENDING),
+    ("POST", "/api/written/labelling/{assignment_id}"): Route(
+        "in_write", "the grader's remaining count when the assignment was graded", "grade"
+    ),
     # Governance.
     ("POST", "/api/governance"): Route(
         "in_write", "the original approval event", "approval", status=201
@@ -628,6 +630,8 @@ class _Keyed:
 
     def _replay(self, row: KeyRow) -> Response:
         kind = "action" if row.result_kind.startswith("action/1/") else row.result_kind
+        if kind.startswith("grade/1/"):
+            kind = "grade"
         replayer = self.owner.replays.get(kind)
         replay = None if replayer is None else replayer(row)
         if kind == row.result_kind == "action" and replay is not None:
