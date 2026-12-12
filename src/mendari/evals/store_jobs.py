@@ -701,22 +701,29 @@ class JobStore:
                 refused_paid = end_refusal(kept=kept, kept_now=kept_now, unkept=0)
             pause = None if refused_paid is None else _pause(refused_paid)
             try:
-                if reader is not None and part.attempted:
-                    retried(
-                        lambda: self.store.chain_input_reads(org, part.attempted, reader=reader),
-                        until=instant,
-                        first_s=RECORD_FIRST_S,
-                    )
-                if part.denied is not None:
-                    raise part.denied
-                if whole is not None:
-                    saved, shown = retried(
-                        lambda: self._keep(
-                            org, job_id, claim, done, whole, part.usage, pause=pause
-                        ),
-                        until=instant,
-                        first_s=RECORD_FIRST_S,
-                    )
+                try:
+                    if reader is not None and part.attempted:
+                        retried(
+                            lambda: self.store.chain_input_reads(
+                                org, part.attempted, reader=reader
+                            ),
+                            until=instant,
+                            first_s=RECORD_FIRST_S,
+                        )
+                    if part.denied is not None:
+                        raise part.denied
+                    if whole is not None:
+                        saved, shown = retried(
+                            lambda: self._keep(
+                                org, job_id, claim, done, whole, part.usage, pause=pause
+                            ),
+                            until=instant,
+                            first_s=RECORD_FIRST_S,
+                        )
+                except StoreError as invalid:
+                    # The terminal state and usage are one write. A superseded
+                    # owner can count its calls but cannot fail a successor.
+                    return self._fail(org, job_id, claim, str(invalid), usage=part.usage)
             except StoreBusy as busy:
                 # A save that cannot complete keeps none of the slice's cases. What its calls
                 # used is counted first so the exact refusal words are known before releasing the
@@ -740,26 +747,6 @@ class JobStore:
                 )
                 self._release(org, job_id, claim, pause=_pause(unrecorded) if paid else None)
                 raise unrecorded from None
-            except StoreError as invalid:
-                # Settle the terminal state and its usage together. An old
-                # owner can only count its own work, never fail a successor.
-                try:
-                    return self._fail(org, job_id, claim, str(invalid), usage=part.usage)
-                except StoreBusy as busy:
-                    with tenancy.acting_for(org):
-                        unkept = counted(self.store, part.usage, instant)
-                    paid = any(m.calls for m in part.usage.values())
-                    unrecorded = EvaluationUnrecorded(
-                        busy.wait,
-                        calls_unkept=unkept,
-                        work="slice",
-                        said=slice_unkept(
-                            decided=kept_now, paid=paid, done=done, total=total, calls_unkept=unkept
-                        ),
-                        paid_again=paid,
-                    )
-                    self._release(org, job_id, claim, pause=_pause(unrecorded) if paid else None)
-                    raise unrecorded from None
             if whole is not None and not saved:  # this slice outlived its claim
                 assert shown is not None
                 return shown
