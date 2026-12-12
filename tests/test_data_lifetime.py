@@ -252,12 +252,16 @@ def test_input_echoes_and_improvement_case_references_have_distinct_destinations
     assert not source.column.references
     assert "notes.sealed" not in rules["decision_inputs", "created_at"].copies
     assert "notes.sealed" not in rules["decision_inputs", "details"].copies
+    assert "notes.sealed" in rules["decisions", "record"].copies  # Off/full source
+    assert "audit_events.payload" in rules["notes", "sealed"].column.references
     body = rules["store_datasets", "data"]
     references = {"store_proposals.case_id", "audit_events.payload"}
     assert references <= set(body.copies)
     assert body.column.references.keys() == references
-    assert "store_proposals.case_id" not in rules["store_datasets", "id"].copies
-    assert "store_proposals.dataset_id" in rules["store_datasets", "id"].copies
+    dataset_id = rules["store_datasets", "id"]
+    assert "store_proposals.case_id" not in dataset_id.copies
+    assert "store_proposals.dataset_id" in dataset_id.column.references
+    assert "store_proposals.dataset_id" not in body.copies
 
 
 def test_a_reference_must_describe_a_listed_destination() -> None:
