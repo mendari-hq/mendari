@@ -6,19 +6,20 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Barrier, Event
 from typing import Any
 from uuid import UUID
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from mendari.core import failpoints
 from mendari.core.agent import load_agent
-from mendari.core.idempotency import claimed
+from mendari.core.idempotency import IdempotencyKeys, KeyRow, claimed
 from mendari.errors import StoreBusy
 from mendari.hub import archive
 from mendari.server.app import create_app
@@ -39,7 +40,7 @@ from tests.test_store_admin_retry import (
     same,
 )
 from tests.test_store_jobs import _copy
-from tests.test_store_uploads import ORG_A, ORG_B, TRIAGE, Store, agent_dir
+from tests.test_store_uploads import ORG_A, ORG_B, TRIAGE, Store, agent_dir, store_world
 from tests.test_store_uploads import world as world
 
 CASES = {
@@ -60,7 +61,7 @@ class Admission:
     def path(self) -> str:
         return CASES[self.operation][0].format(**self.args)
 
-    def send(self, client: TestClient, key: str | None = KEY, **changes: Any) -> httpx.Response:
+    def send(self, client: TestClient, key: str | None = KEY, **changes: Any) -> Any:
         headers = dict(self.headers)
         if key is not None:
             headers[HEADER] = key
@@ -104,7 +105,7 @@ def only_key(world: Store) -> dict[str, Any]:
     return row
 
 
-def one_draft(world: Store, call: Admission, before: int, response: httpx.Response) -> None:
+def one_draft(world: Store, call: Admission, before: int, response: Any) -> None:
     assert response.status_code == 201, response.text
     body = response.json()
     saved = business(world)
@@ -224,7 +225,7 @@ def test_two_keys_cannot_admit_the_same_version_twice(world: Store, operation: s
     before = usage(world)["uploads"]
     start = Barrier(2)
 
-    def competing(key: str) -> httpx.Response:
+    def competing(key: str) -> Any:
         start.wait(timeout=15)
         return call.send(world.client, key)
 
@@ -344,23 +345,23 @@ def test_before_and_after_the_effect_commit_and_a_process_restart(
 ) -> None:
     call = admission(world, operation)
     before = len(business(world)["audit_events"])
-    backend = agents(world).store._db
     attempted: list[str] = []
 
-    def opened(name: str, info: Mapping[str, Any]) -> None:
-        if info["backend"] is backend and info["lock"] and claimed() is not None:
+    def writing(name: str, info: Mapping[str, Any]) -> None:
+        # SQLite takes the same writer lock to stage unchained file bytes.
+        if claimed() is not None and "INSERT INTO audit_events" in info["sql"]:
             attempted.append(name)
 
     def cut(name: str, info: Mapping[str, Any]) -> None:
-        if attempted == ["db.session.open"]:
+        if attempted == ["db.statement.before"]:
             attempted.append(name)
             raise StoreBusy("statement")
 
     for point in ("db.commit.before", "db.commit.after"):
         attempted.clear()
-        with failpoints.install({"db.session.open": opened, point: cut}):
+        with failpoints.install({"db.statement.before": writing, point: cut}):
             lost = call.send(world.client)
-        assert attempted == ["db.session.open", point]
+        assert attempted == ["db.statement.before", point]
         assert lost.status_code == 503 or lost.headers.get(REPLAY) == "true", lost.text
         if point.endswith("before"):
             assert "retry-after" in lost.headers
@@ -369,7 +370,7 @@ def test_before_and_after_the_effect_commit_and_a_process_restart(
             assert reservation["state"] == "released"
     with TestClient(create_app(db_path=db_target), base_url=HTTPS, headers=DASHBOARD) as restarted:
         replay = call.send(restarted)
-        assert replay.headers[REPLAY] == "true"
+        assert replay.headers.get(REPLAY) == "true", replay.text
         one_draft(world, call, before, replay)
 
 
@@ -425,3 +426,227 @@ def test_the_other_agent_store_operations_still_refuse_unimplemented_keys(world:
     ):
         assert world.client.post("/api/store/" + path, headers=who, json={}).status_code == 400
     assert not business(world)["idempotency_keys"]
+
+
+def test_copy_never_labels_replaced_disk_files_with_the_installed_digest(
+    world: Store, db_target: str
+) -> None:
+    root = agent_dir(world.tmp, "local/source")
+    call = Admission("copy_agent", operator(world), {"agent": "local/source", "name": "target"})
+    with TestClient(
+        create_app(db_path=db_target, agents_paths=[root]), base_url=HTTPS, headers=DASHBOARD
+    ) as client:
+        rules = root / ROUTER_RULES
+        original = rules.read_bytes()
+        for changed in (original + b"\n# changed\n", original + b"\0"):
+            rules.write_bytes(changed)
+            refused = call.send(client)
+            assert refused.status_code == 409 and "retry-after" not in refused.headers
+        (root / "agent.yaml").unlink()
+        assert call.send(client).status_code == 409
+    assert not business(world)["store_versions"] and usage(world)["uploads"] == 0
+
+
+def test_purge_between_staging_and_admission_keeps_the_reserved_id_and_charges_once(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = admission(world, "upload_archive")
+    store = agents(world)
+    before = len(business(world)["audit_events"])
+    keep = store._keep_files
+    versions: list[str] = []
+
+    def purge_once(files: Mapping[str, bytes]) -> None:
+        keep(files)
+        versions.append(only_key(world)["ids"].split()[0])
+        if len(versions) == 1:
+            assert store.purge(orphans=True) == len(files) > 0
+
+    monkeypatch.setattr(store, "_keep_files", purge_once)
+    first = call.send(world.client)
+    one_draft(world, call, before, first)
+    assert versions == [only_key(world)["ids"].split()[0]] * 2
+    files = store.files(ORG_A, first.json()["digest"])
+    assert usage(world)["bytes"] == sum(map(len, set(files.values())))
+    same(first, call.send(world.client), 201)
+
+
+@pytest.mark.parametrize("move", ["parent", "quota"])
+def test_the_last_opening_still_rejects_a_changed_parent_or_exhausted_quota(
+    world: Store, move: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = admission(world, "edit_version")
+    store = agents(world)
+    keep = store._keep_files
+    before = usage(world)
+    monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "store_uploads=2")
+
+    def change(files: Mapping[str, bytes]) -> None:
+        keep(files)
+        if move == "parent":
+            store.withdraw(ORG_A, call.args["digest"], by="another")
+        else:
+            monkeypatch.setattr(store, "_keep_files", keep)
+            # This competing author has a separate request and claim context.
+            with ThreadPoolExecutor(max_workers=1) as thread:
+                thread.submit(_copy, world, name="last-slot").result(timeout=15)
+
+    monkeypatch.setattr(store, "_keep_files", change)
+    stopped = call.send(world.client)
+    assert stopped.status_code == (422 if move == "parent" else 429), stopped.text
+    assert all(v["source"] != "edit" for v in business(world)["store_versions"])
+    assert usage(world)["uploads"] == before["uploads"] + int(move == "quota")
+    assert only_key(world)["state"] == "released" and world.db.verify()["ok"]
+
+
+def test_replay_costs_no_rate_or_quota_unit_even_at_the_limit(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on, store=1/h:1")
+    monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "store_uploads=1")
+    with contextmanager(store_world)(db_target, tmp_path, monkeypatch) as world:
+        call = admission(world, "copy_agent")
+        original = call.send(world.client)
+        assert original.status_code == 201, original.text
+        same(original, call.send(world.client), 201)
+        assert call.send(world.client, "new").status_code == 429
+
+        def busy(*args: Any) -> None:
+            raise StoreBusy("row")
+
+        monkeypatch.setattr(IdempotencyKeys, "look_up", busy)
+        refused = call.send(world.client)
+        assert refused.status_code == 503 and "retry-after" in refused.headers
+        assert usage(world)["uploads"] == 1
+
+
+def test_admission_orders_repeated_values_and_canonicalizes_only_json(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core import idempotency
+
+    call = admission(world, "copy_agent")
+    query = (("a", "1"), ("a", "2"))
+    first = call.send(world.client, params=query)
+    reversed_json = json.dumps(dict(reversed(call.args.items())), indent=1)
+    again = world.client.post(
+        call.path,
+        params=query,
+        content=reversed_json,
+        headers={**call.headers, HEADER: KEY, "content-type": "application/json"},
+    )
+    same(first, again, 201)
+    assert call.send(world.client, params=query[::-1]).status_code == 422
+    for invalid in ({}, {"agent": "unknown", "name": "x"}):
+        refused = call.send(world.client, str(len(invalid)), json=invalid)
+        assert refused.status_code == (404 if invalid else 422)
+
+    data = admission(world, "upload_archive")
+    monkeypatch.setattr(idempotency, "canonical_body", lambda _: pytest.fail("parsed an archive"))
+    archive_headers = {**data.headers, HEADER: "bytes", "content-type": "application/octet-stream"}
+    written = data.send(world.client, headers=archive_headers)
+    same(written, data.send(world.client, "bytes"), 201)
+    assert data.send(world.client, "bytes", content=b"{}").status_code == 422
+
+
+def test_unsettled_or_unverifiable_version_references_never_resume_work(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = admission(world, "copy_agent")
+    store = agents(world)
+    with monkeypatch.context() as patch:
+
+        def busy(*args: Any, **kwargs: Any) -> None:
+            raise StoreBusy("row")
+
+        patch.setattr(store, "admit", busy)
+        assert call.send(world.client).status_code == 503
+    key = only_key(world)
+    assert key["state"] == "released"
+    with world.db._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE idempotency_keys SET ids = ?", (" ".join(key["ids"].split()[:-1]),))
+    gone(call.send(world.client))
+    assert not business(world)["store_versions"]
+    with world.db._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE idempotency_keys SET ids = ?", (key["ids"],))
+    assert call.send(world.client).status_code == 201
+    with world.db._db.session(exclusive=True) as db:
+        db.all("UPDATE audit_events SET payload = '{}' WHERE event = 'store_version.created'")
+    gone(call.send(world.client))
+    assert usage(world)["uploads"] == 1
+
+
+def test_an_interrupted_attempt_keeps_its_live_reservation_until_a_verified_takeover(
+    db_target: str, world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = admission(world, "upload_archive")
+
+    def stop(name: str, info: Mapping[str, Any]) -> None:
+        owner = claimed()
+        if owner is not None and owner.answered_ids:
+            raise RuntimeError("synthetic interruption")
+
+    with (
+        TestClient(
+            create_app(db_path=db_target),
+            base_url=HTTPS,
+            headers=DASHBOARD,
+            raise_server_exceptions=False,
+        ) as another,
+        failpoints.install({"db.commit.before": stop}),
+    ):
+        assert call.send(another).status_code == 500
+    pending = only_key(world)
+    assert pending["state"] == "reserved"
+    live = call.send(world.client)
+    assert live.status_code == 409 and "retry-after" in live.headers
+    with world.db._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE idempotency_keys SET lease_until = 0")
+
+    take = IdempotencyKeys.take_over
+
+    def displace(*args: Any, **kwargs: Any) -> KeyRow:
+        taken = take(*args, **kwargs)
+        assert taken
+        return replace(taken, ids=("unexpected",))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IdempotencyKeys, "take_over", displace)
+        patch.setattr(
+            archive, "verify", lambda *_: pytest.fail("verified under another owner's id")
+        )
+        refused = call.send(world.client)
+        assert refused.status_code == 409 and "retry-after" in refused.headers
+    assert usage(world)["uploads"] == 0
+    with world.db._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE idempotency_keys SET lease_until = 0")
+    made = call.send(world.client)
+    assert made.status_code == 201
+    assert only_key(world)["ids"].split()[0] == pending["ids"].split()[0]
+
+
+def test_an_expired_lease_cannot_admit_files_even_without_a_successor(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = admission(world, "copy_agent")
+    store = agents(world)
+    keep = store._keep_files
+    start = business(world)
+    staged: list[int] = []
+
+    def expire(files: Mapping[str, bytes]) -> None:
+        keep(files)
+        staged.append(len(files))
+        with world.db._db.session(exclusive=False, counter=True) as db:
+            db.all("UPDATE idempotency_keys SET lease_until = 0")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_keep_files", expire)
+        denied = call.send(world.client)
+        assert denied.status_code == 503 and "retry-after" in denied.headers
+    assert len(staged) == 1 and usage(world)["uploads"] == 0
+    assert business(world)["audit_events"] == start["audit_events"]
+    original = only_key(world)
+    first = call.send(world.client)
+    one_draft(world, call, len(start["audit_events"]), first)
+    assert only_key(world)["ids"].split()[0] == original["ids"].split()[0]

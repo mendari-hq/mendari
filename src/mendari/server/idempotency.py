@@ -56,7 +56,7 @@ from starlette.requests import Request
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from mendari.core import actions, idempotency, telemetry, tenancy
+from mendari.core import actions, idempotency, store_admin, telemetry, tenancy
 from mendari.core.idempotency import (
     Claim,
     Created,
@@ -117,11 +117,17 @@ class Route:
     fhir: bool = False
     registry: bool = False
     store_admin: bool = False
+    store_source: str | None = None
 
     @property
     def admin_write(self) -> bool:
         """People-only administrative operations with a scoped result reader."""
         return self.registry or self.store_admin
+
+    @property
+    def store_write(self) -> bool:
+        """Signed-in agent store writes with an organization-scoped replay."""
+        return self.store_admin or self.store_source is not None
 
     def key_store(self, request: Request, engine: IdempotencyKeys) -> IdempotencyKeys:
         """Both admission and commit resolve the same store after the optional mount."""
@@ -133,6 +139,12 @@ class Route:
 
 def _registry(operation: str, status: int, reason: str) -> Route:
     return Route("in_write", reason, f"registry.{operation}", status, registry=True)
+
+
+def _admission(source: str) -> Route:
+    return Route(
+        "keyed", "the original draft and its checks", store_admin.CREATED, 201, store_source=source
+    )
 
 
 _DECISION = "a decision, rebuilt from its record (ADR-0037, section 2, point 7)"
@@ -228,7 +240,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/agents/{namespace}/{name}/evals"): Route("pending", _PENDING),
     # The agent store.
     ("POST", "/api/store/agents/{namespace}/{name}/improvement"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/copies"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/copies"): _admission("copy"),
     ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
@@ -254,14 +266,14 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"): Route(
         "natural", "natural: the same bytes for the same part are answered as the first"
     ),
-    ("POST", "/api/store/versions"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/versions"): _admission("upload"),
     ("DELETE", "/api/store/versions/{digest}"): Route(
         "in_write",
         "the withdrawn draft and its original withdrawal time",
         "store_version.withdrawn",
         store_admin=True,
     ),
-    ("POST", "/api/store/versions/{digest}/edits"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/versions/{digest}/edits"): _admission("edit"),
     ("POST", "/api/store/versions/{digest}/tests"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"): Route(
         "pending", _STORE_PENDING
@@ -529,9 +541,10 @@ class Idempotency:
                 scope, receive, send
             )
             return
-        contextual = route.admin_write or route.result_kind in (
-            "set_connection",
-            "clear_connection",
+        contextual = (
+            route.admin_write
+            or route.store_source is not None
+            or route.result_kind in ("set_connection", "clear_connection")
         )
         try:
             if len(headers.getlist(HEADER)) != 1:
@@ -565,7 +578,18 @@ class Idempotency:
             except WorkflowRunRefused as error:
                 await _answer(path, 422, error)(scope, receive, send)
                 return
-        if (contextual or template == SMART_DECIDE) and body and route.status != 204:
+        if route.store_source == "upload":
+            media = headers.get("content-type", "").partition(";")[0].strip().lower()
+            if len(headers.getlist("content-type")) > 1 or media not in (
+                "",
+                "application/octet-stream",
+                "application/gzip",
+            ):
+                await _answer(path, 422, KeyRefused("send the signed archive as bytes"))(
+                    scope, receive, send
+                )
+                return
+        elif (contextual or template == SMART_DECIDE) and body and route.status != 204:
             media = headers.get("content-type", "").partition(";")[0].strip().lower()
             if len(headers.getlist("content-type")) > 1 or not (
                 media == "application/json"
@@ -605,7 +629,14 @@ class Idempotency:
         else:
             try:
                 print_ = idempotency.fingerprint(
-                    self.secret, method, template, params, semantic_query(request), body
+                    self.secret,
+                    method,
+                    template,
+                    params,
+                    semantic_query(request),
+                    body,
+                    binary=route.store_source == "upload",
+                    ordered_values=route.store_source is not None,
                 )
             except (ValueError, RecursionError):
                 await _answer(path, 422, KeyRefused("the request cannot be fingerprinted"))(
@@ -638,6 +669,14 @@ class Idempotency:
             )
         elif route.store_admin:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
+        elif route.store_source is not None:
+            keyed.request_replay = partial(
+                request.app.state.store_version_replay, request, route.store_source
+            )
+            if route.store_source == "copy":
+                keyed.copy_target = partial(
+                    request.app.state.store_copy_target, key_scope.org, body
+                )
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -666,15 +705,16 @@ class Idempotency:
                 with claiming(claim):
                     await self.app(scope, _replayed(body), kept)
             except BaseException:
-                # An interrupted decision can have an unknown commit outcome.
-                # Keep its reservation until the database settles it or its lease lapses.
-                if claim.result_kind != "decision":
+                # An interrupted decision or admission may have an unknown
+                # commit outcome. Preserve its reservation until the lease lapses.
+                if claim.result_kind != "decision" and route.store_source is None:
                     await run_in_threadpool(keyed.given_back, claim)
                 raise
             # A refusal before the opening (e.g. a namespace was refused or a
             # version was promoted) may have raced a commit after the guard read.
             if (
                 contextual
+                and claim.in_write
                 and not (claim.committed or claim.raced)
                 and held
                 and held[0].get("status") in (404, 409, 429, 503)
@@ -686,9 +726,9 @@ class Idempotency:
                 if isinstance(winner, Response):
                     await winner(scope, receive, send)
                     return
+            if not (claim.committed or claim.fenced or claim.raced):
+                await run_in_threadpool(keyed.given_back, claim)
             if not (claim.fenced or claim.raced):
-                if not claim.committed:
-                    await run_in_threadpool(keyed.given_back, claim)
                 for message in held:
                     await send(message)
                 return
@@ -703,6 +743,10 @@ class Idempotency:
                 if isinstance(settled, Claim) and claim.unconfirmed:
                     await unavailable_response(path, PartlyDone("connection"))(scope, receive, send)
                     return
+                if isinstance(settled, Claim) and route.store_source is not None:
+                    # A replacement owner may have given the row back again.
+                    # Re-enter the guard before any fresh work.
+                    break
                 if isinstance(settled, Claim) and not again:
                     # Nobody holds the key now (its row gone, past its day, given back or
                     # left part way): the request is settled once more, as a new one.
@@ -789,6 +833,7 @@ class _Keyed:
         self.fhir = fhir
         self.keys = owner.keys
         self.request_replay: Replayer | None = None
+        self.copy_target: Callable[[], str] | None = None
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -814,6 +859,15 @@ class _Keyed:
             self.fhir.prepare(claim, row)
         return claim
 
+    def _reserved_version(self, row: KeyRow) -> bool:
+        return (row.org, row.principal, row.key_hash, row.route, row.fingerprint) == (
+            self.scope.org,
+            self.scope.principal,
+            self.hashed,
+            self.name,
+            self.fingerprint,
+        ) and store_admin.reserved_version(row, copying=self.route.store_source == "copy")
+
     def settle(
         self, found: KeyRow | None, again: bool = False, looked: bool = False
     ) -> Claim | Response:
@@ -829,13 +883,18 @@ class _Keyed:
                     self._said("new")
                     return self._claim(None, in_write=True)
                 lease = self.owner.lease_s(self.name)
+                if self.route.store_source is not None:
+                    target = self.copy_target() if self.copy_target is not None else None
+                    reserved_ids = store_admin.version_ids(self.hashed, self.fingerprint, target)
+                else:
+                    reserved_ids = self.owner.ids(self.route.result_kind)
                 row, ours = keys.reserve(
                     self.scope,
                     self.hashed,
                     fingerprint=self.fingerprint,
                     route=self.name,
                     result_kind=self.route.result_kind,
-                    ids=self.owner.ids(self.route.result_kind),
+                    ids=reserved_ids,
                     lease_s=lease,
                 )
                 if ours:
@@ -866,6 +925,9 @@ class _Keyed:
                 if self.request_replay is not None:
                     return self._request_result(row)
                 return self._replay(row)
+            if self.route.store_source is not None and not self._reserved_version(row):
+                self._said("conflict")
+                return _answer(self.path, 410, KeyGone("the reserved draft cannot be verified"))
             if row.live:
                 self._said("conflict")
                 return _answer(
@@ -874,7 +936,7 @@ class _Keyed:
                     KeyConflict("another request with this key is under way"),
                     **{"Retry-After": str(row.remaining_s)},
                 )
-            if self.request_replay is not None:
+            if self.request_replay is not None and self.route.policy == "in_write":
                 # These administrative changes reserve only in the committing write.
                 raise StoreBusy("row", "the request key has no settled result")
             if again:
@@ -883,13 +945,14 @@ class _Keyed:
                 self.scope, self.hashed, lease_s=self.owner.lease_s(self.name), observed=row
             )
             if taken is not None:
-                if self.fhir is not None and (
+                if (self.fhir is not None or self.route.store_source is not None) and (
                     taken.fingerprint != self.fingerprint
                     or taken.route != self.name
                     or taken.ids != row.ids
                     or taken.result_kind != row.result_kind
                     or taken.state != "reserved"
-                    or not self.fhir.valid(taken)
+                    or (self.fhir is not None and not self.fhir.valid(taken))
+                    or (self.route.store_source is not None and not self._reserved_version(taken))
                 ):
                     row = keys.look_up(self.scope, self.hashed)
                     continue
@@ -938,7 +1001,7 @@ class _Keyed:
                 "registry"
                 if self.route.registry
                 else "agent store"
-                if self.route.store_admin
+                if self.route.store_write
                 else "connection"
             )
             return _answer(self.path, 410, KeyGone(f"the {what} result cannot be verified"))
@@ -998,7 +1061,13 @@ class _Keyed:
         if claim.in_write or claim.committed or claim.unconfirmed:
             return
         try:
-            if claim.upstream:
+            if self.route.store_source is not None:
+                # Keep the UUID and any pinned copy source even after a busy
+                # attempt. A lost release can also mean the effect committed.
+                if not claim.keys.release(claim):
+                    claim.fenced = True
+                    return
+            elif claim.upstream:
                 claim.keys.release(claim)
             else:
                 claim.keys.forget(claim)
@@ -1038,7 +1107,7 @@ def look_up_first(
     try:
         row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
-        if route.admin_write or found[0] == SMART_DECIDE:
+        if route.admin_write or route.store_source is not None or found[0] == SMART_DECIDE:
             raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row

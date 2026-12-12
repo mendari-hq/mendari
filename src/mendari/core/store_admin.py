@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Historical answers for the agent store's administrative writes (ADR-0037).
+"""Historical answers for the agent store's signed-in writes (ADR-0037).
 
 The event provides the subject and actor. Some public fields, including the
 timestamp, promotion reference and note, exist only on the business row. Bind
@@ -14,16 +14,17 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from mendari.core import tenancy
-from mendari.core.audit import AuditStore, _parsed, _sha
+from mendari.core import ids, tenancy
+from mendari.core.audit import AuditStore, _parsed, _sha, store_version_sha256
 from mendari.core.db import Session, Write
-from mendari.core.idempotency import Claim, KeyRow, Replay
+from mendari.core.idempotency import Claim, KeyRow, Replay, commit_reserved
 from mendari.log_format import event_hash
 
 _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _HASH = re.compile(r"[0-9a-f]{64}")
 _KEY_ID = re.compile(r"ed25519:[0-9a-f]{16}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+CREATED = "store_version.created"
 _REFERENCES = {
     "store_key.added": {"key_id": _KEY_ID},
     "store_key.revoked": {"key_id": _KEY_ID},
@@ -54,6 +55,83 @@ def promotion_shown(row: Mapping[str, Any]) -> dict[str, Any]:
 def _binding(key: Claim | KeyRow, last: str, prior: str | None, answer: Mapping[str, Any]) -> str:
     owner = key.owner if isinstance(key, Claim) else key.claim
     return _sha(["store-admin/1", key.key_hash, key.fingerprint, owner, last, prior, answer])
+
+
+def version_ids(hashed: str, fingerprint: str, target: str | None) -> tuple[str, ...]:
+    """Reserve a version id once. Only a copy resolves a mutable target in addition
+    to the request (an archive's bytes, or the parent digest and ordered edits)."""
+    ident = str(ids.uuid4())
+    work = (ident,) if target is None else (ident, target)
+    return (*work, _sha(["store-admission/1", hashed, fingerprint, *work]))
+
+
+def reserved_version(row: KeyRow, *, copying: bool) -> bool:
+    """A takeover can never substitute a new id, source or request."""
+    return (
+        row.state in ("reserved", "released")
+        and row.status is None
+        and row.result_kind == CREATED
+        and row.parts == 1
+        and len(row.ids) == (3 if copying else 2)
+        and _UUID.fullmatch(row.ids[0]) is not None
+        and (not copying or _HASH.fullmatch(row.ids[1]) is not None)
+        and row.ids[-1] == _sha(["store-admission/1", row.key_hash, row.fingerprint, *row.ids[:-1]])
+    )
+
+
+def commit_version(
+    db: Session, claim: Claim | None, event: Mapping[str, Any], changes: Sequence[Write]
+) -> None:
+    """The id is reserved before work. The event's exact link is known only here."""
+    if claim is None:
+        db.commit_with(changes, "")
+        return
+    ident = claim.ids[0]
+    before, expected = event["prev_hash"], event["hash"]
+    proof = _binding(claim, expected, before, {"version": ident})
+    commit_reserved(claim, db, changes, result_ids=(ident, before, expected, proof))
+
+
+def created_version(store: AuditStore, key: KeyRow, source: str) -> dict[str, Any] | None:
+    """Check the original version and its creation event in one indexed read.
+
+    The event commits to all immutable columns, including validation, checks,
+    copy provenance and any registry origin. No version file is needed.
+    """
+    if (
+        tenancy.current() != key.org
+        or key.result_kind != CREATED
+        or len(key.ids) != 4
+        or not _UUID.fullmatch(key.ids[0])
+        or not all(_HASH.fullmatch(part) for part in key.ids[1:])
+    ):
+        return None
+    ident, before, expected, proof = key.ids
+    if proof != _binding(key, expected, before, {"version": ident}):
+        return None
+    subject = f"store_version:{ident}"
+    with store._db.session(exclusive=False) as db:
+        row = db.one(
+            "SELECT v.*, e.payload, e.created_at AS chained_at FROM store_versions v "
+            "JOIN audit_events e ON e.prev_hash = ? AND e.hash = ? "
+            "AND e.decision_id = ? AND e.event = ? "
+            "WHERE v.id = ? AND v.org = ? AND v.created_by = ? AND v.source = ?",
+            (before, expected, subject, CREATED, ident, key.org, key.principal, source),
+        )
+    if row is None:
+        return None
+    payload = _parsed(row["payload"])
+    if (
+        not isinstance(payload, dict)
+        or event_hash(before, subject, CREATED, row["payload"], row["chained_at"]) != expected
+        or payload.get("org") != key.org
+        or payload.get("by") != key.principal
+        or payload.get("source") != source
+        or payload.get("digest") != row["digest"]
+        or payload.get("version_sha256") != store_version_sha256(row)
+    ):
+        return None
+    return row
 
 
 def commit(

@@ -20,6 +20,7 @@ names ids, digests and counts only; the access line names the route's template."
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -34,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from mendari.core import idempotency
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
+from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
 from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
@@ -212,6 +214,9 @@ def add_store_routes(
         parent: str | None = None,
         copied_from: Mapping[str, str] | None = None,
         expect_digest: str | None = None,
+        author_key: str | None = None,
+        original_manifest: bytes | None = None,
+        expect_version: tuple[str, str] | None = None,
     ) -> JSONResponse:
         """Every check a new version passes, then the version as the uploader may see it."""
         try:
@@ -224,6 +229,9 @@ def add_store_routes(
                 copied_from=copied_from,
                 claimed=claimed,
                 expect_digest=expect_digest,
+                author_key=author_key,
+                original_manifest=original_manifest,
+                expect_version=expect_version,
             )
         except PhiRejected as error:
             security_log.event(
@@ -244,6 +252,15 @@ def add_store_routes(
         # The version as its transaction wrote it: no read after the commit, which a busy store
         # would refuse after the version was kept (ADR-0029).
         return JSONResponse(_detail(made.row), status_code=201)
+
+    def replay_version(
+        request: Request, source: str, key: idempotency.KeyRow
+    ) -> idempotency.Replay | None:
+        person(request)
+        row = store.replay_version(key, source)
+        return idempotency.Replay(_detail(row)) if row is not None else None
+
+    app.state.store_version_replay = replay_version
 
     def owned(org: str, digest: str, *, states: tuple[str, ...] | None = None) -> dict[str, Any]:
         try:
@@ -355,6 +372,7 @@ def add_store_routes(
             verified.files,
             source="upload",
             expect_digest=str(verified.manifest.get("digest")),
+            author_key=verified.key_id,
         )
 
     @app.post("/api/store/uploads", status_code=201, tags=[TAG], summary="Begin an archive")
@@ -412,6 +430,23 @@ def add_store_routes(
         with suppress(Unavailable):
             store.finish_upload(org, upload_id)
 
+    def copy_target(org: str, body: CopyRequest) -> tuple[Agent | None, str, str]:
+        source = served().get(body.agent)
+        target = f"{org}/{body.name}"
+        resolved = None if source is None else (source.id, source.version, source.digest)
+        return source, target, _sha(["store-copy/1", resolved, target])
+
+    def reserve_copy(org: str, raw: bytes) -> str:
+        """Resolve from installed metadata only, when reserving a new request."""
+        try:
+            body = CopyRequest.model_validate(json.loads(raw))
+        except (ValueError, RecursionError):
+            # Leave validation and its ordinary sanitized 422 to FastAPI.
+            return _sha(["store-copy/1", "invalid"])
+        return copy_target(org, body)[2]
+
+    app.state.store_copy_target = reserve_copy
+
     @app.post(
         "/api/store/copies",
         status_code=201,
@@ -429,16 +464,37 @@ def add_store_routes(
         by, org = person(request)
         if not NAME.fullmatch(body.name):
             raise HTTPException(422, "a name is lower-case letters, digits and hyphens")
-        source = served().get(body.agent)
+        source, target, pin = copy_target(org, body)
+        claim = idempotency.claimed("store_version.created")
+        if claim is not None and claim.ids[1] != pin:
+            raise HTTPException(
+                409,
+                "The served source changed. Check the agent store and the current source "
+                "before starting a new copy.",
+            )
         if source is None:
             raise HTTPException(404, "no such agent served here to copy")
-        files = {
-            path.relative_to(source.root).as_posix(): path.read_bytes()
-            for path in agent_files(source.root)
-        }
-        files[MANIFEST] = _renamed(files[MANIFEST], f"{org}/{body.name}")
+        try:
+            files = {
+                path.relative_to(source.root).as_posix(): path.read_bytes()
+                for path in agent_files(source.root)
+            }
+            original = files[MANIFEST]
+            files[MANIFEST] = _renamed(original, target)
+        except (OSError, KeyError, UnicodeDecodeError):
+            raise HTTPException(
+                409, "The served files changed. Check the source before copying."
+            ) from None
         copied = {"id": source.id, "version": source.version, "digest": source.digest}
-        return admitted(org, by, files, source="copy", copied_from=copied)
+        return admitted(
+            org,
+            by,
+            files,
+            source="copy",
+            copied_from=copied,
+            original_manifest=original,
+            expect_version=(target, source.version),
+        )
 
     @app.post(
         "/api/store/versions/{digest}/edits",
