@@ -200,9 +200,9 @@ def test_dynamic_keys_are_scoped_and_bounded(table: str, key: str) -> None:
 
 def test_each_path_and_physical_field_resolves_to_a_content_or_storage_rule() -> None:
     rules = lifetime.checked(lifetime.read())
-    for field, rule in rules.items():
-        assert rule.encoding and rule.max_bytes and rule.key, field
-        assert rule.copies and rule.table.unknowns, field
+    for key, rule in rules.items():
+        assert rule.encoding and rule.max_bytes and rule.key, key
+        assert rule.copies and rule.table.unknowns, key
     for field, variants in lifetime.paths().items():
         table, column = field.split(".")
         rule = rules[table, column]

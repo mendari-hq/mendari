@@ -266,6 +266,16 @@
       "status": "covered",
       "fields": ["rate_limits.bucket", "rate_limits.expires_at", "rate_limits.tat"],
       "scope": "Each caller removes an expired bucket at equality on a shared file"
+    },
+    "younger_note": {
+      "status": "retained",
+      "fields": ["notes.sealed"],
+      "scope": "A newer review note echoes its input. It remains readable after the scheduled-age source purge until its own cutoff"
+    },
+    "staging": {
+      "status": "covered",
+      "fields": ["store_files.data", "hub_archives.data", "store_upload_parts.data"],
+      "scope": "One two-part compressed archive and corresponding file. Upload completion and each orphan sweep remove only the relevant staging bytes"
     }
   },
   "tables": {
@@ -811,7 +821,7 @@
         "@registry",
         "@export"
       ],
-      "unknowns": "Compression, refused staging, shared references and downstream installations",
+      "unknowns": "Only staged orphan bytes observed here. Published archives, live and shared references and recipient copies remain open",
       "columns": {
         "archive_sha256": {"sql": "TEXT", "check": "scalar"},
         "data": {
@@ -823,7 +833,8 @@
           "variants": {
             "manifest": "Names, publisher, digest and signature",
             "files": "Paths and member bytes including examples and configuration"
-          }
+          },
+          "proofs": ["staging"]
         }
       }
     },
@@ -1870,7 +1881,7 @@
       ],
       "owner": "Recorded organization and referenced decision",
       "readers": "Input reader or decision reader for plaintext mode",
-      "lifetime": "note",
+      "lifetime": "history",
       "copies": ["audit_events.payload", "@api", "@export"],
       "unknowns": "Held output and action release, former plain notes and prior recipients are separate cases",
       "columns": {
@@ -1882,8 +1893,8 @@
         "sealed": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff"],
-          "encoding": "JSON",
+          "proofs": ["source", "cutoff", "younger_note"],
+          "encoding": "Clear JSON or an AES-GCM envelope, nullable",
           "key": "Note seal bound to note and decision ids under encrypt. Off stores plain JSON. Chain keeps a salted commitment",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {
@@ -1894,7 +1905,8 @@
             "feedback.recorded": "Rating note",
             "output.held": "Held draft, including after verdict",
             "action.proposed": "Serialized arguments from an agent or caller"
-          }
+          },
+          "lifetime": "note"
         },
         "erased_at": {"sql": "TEXT", "check": "scalar"},
         "erased_by": {"sql": "TEXT", "check": "identity"}
@@ -2270,7 +2282,7 @@
       "readers": "Scoped version loader and whole-store purge operator",
       "lifetime": "file",
       "copies": ["store_versions.files", "@scratch", "@export", "@registry"],
-      "unknowns": "No owner column. Orphan races, archive members and cross-owner references need separate review",
+      "unknowns": "Only one unreferenced file observed here. Older or shared versions, cross-owner cleanup and caches remain open",
       "columns": {
         "sha256": {"sql": "TEXT", "check": "scalar"},
         "size": {"sql": "INTEGER", "check": "number"},
@@ -2284,7 +2296,8 @@
             "manifest": "Agent definitions, names and settings",
             "data": "Synthetic examples, fixtures, tests and datasets",
             "other": "Cards, documentation and other admitted file types"
-          }
+          },
+          "proofs": ["staging"]
         }
       }
     },
@@ -2551,7 +2564,7 @@
       "readers": "Uploader and completion worker",
       "lifetime": "upload",
       "copies": ["store_files.data", "store_datasets.data", "@worker", "@scratch"],
-      "unknowns": "Incomplete, rejected and abandoned uploads including split markers",
+      "unknowns": "Only one complete two-part synthetic archive observed. Abandonment, rejection and lease interruption remain open",
       "columns": {
         "upload_id": {"sql": "TEXT", "check": "scalar"},
         "n": {"sql": "INTEGER", "check": "number"},
@@ -2564,7 +2577,8 @@
           "variants": {
             "archive": "May split compressed archive entries across parts",
             "dataset": "May split JSON Lines and encoded characters across parts"
-          }
+          },
+          "proofs": ["staging"]
         }
       }
     },
@@ -2654,7 +2668,7 @@
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "List of validation problem strings and paths"}
+          "variants": {"value": "Validation findings including strings, problem descriptions and paths"}
         },
         "checks": {
           "sql": "TEXT",
@@ -2783,7 +2797,7 @@
       "writers": ["core/written.py", "core/audit/_retention.py", "core/audit/_rotation.py"],
       "owner": "Recorded organization and parent round",
       "readers": "Assigned grader and authorized maintenance",
-      "lifetime": "grading",
+      "lifetime": "history",
       "copies": ["written_assignments.item_id", "audit_events.payload", "@api", "@export"],
       "unknowns": "Unmeasured assignments in flight, independent input lineage and interrupted closure",
       "columns": {
@@ -2803,7 +2817,8 @@
             "encrypt": "Written and context in a single seal",
             "erased": "SQL NULL after close or purge"
           },
-          "copies": ["@api", "@export"]
+          "copies": ["@api", "@export"],
+          "lifetime": "grading"
         },
         "sealed": {"sql": "INTEGER", "check": "number"},
         "created_at": {"sql": "TEXT", "check": "scalar"},

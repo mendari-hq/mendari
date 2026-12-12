@@ -116,6 +116,7 @@ class Rule:
     retention: Retention
     copies: tuple[str, ...]
     evidence: tuple[Observation, ...]
+    paths: dict[str, list[str]]
 
     @property
     def check(self) -> str:
@@ -124,6 +125,35 @@ class Rule:
     @property
     def stores(self) -> list[str]:
         return self.table.stores
+
+    @property
+    def encoding(self) -> str:
+        return (
+            self.column.encoding
+            or {
+                "TEXT": "SQLite text",
+                "BLOB": "Binary",
+                "INTEGER": "Integer",
+                "BIGINT": "Integer",
+                "REAL": "Binary64",
+            }[self.column.sql]
+        )
+
+    @property
+    def max_bytes(self) -> str:
+        if self.column.max_bytes:
+            return self.column.max_bytes
+        if self.check == "number":
+            return "8 for the intended numeric value. SQLite affinity alone is insufficient"
+        return "Unknown per-field bound. No length in this SQL declaration"
+
+    @property
+    def key(self) -> str:
+        if self.column.key:
+            return self.column.key
+        if self.check == "identity":
+            return "Restricted identity or attribution field. No separate cell seal assumed"
+        return "No separate seal assumed for this scalar. Check the source or commitment"
 
 
 def catalog(path: Path) -> Catalog:
@@ -183,8 +213,8 @@ def check_paths(reviewed: Paths) -> None:
 
 # The key's full spelling matters. A new suffix is not covered by an old prefix.
 _DYNAMIC = {"settings": "value", "hub_meta": "value", "smart_sessions": "data"}
-_REQUIRED = {
-    "settings": {
+_VARIANTS = {
+    "settings.value": {
         "schema",
         "layout",
         "log.origin",
@@ -200,7 +230,7 @@ _REQUIRED = {
         "registry.log-pin.{sha}.{sha}",
         "log.archive.{sha}.{sha}",
     },
-    "hub_meta": {
+    "hub_meta.value": {
         "schema",
         "layout",
         "log.origin",
@@ -209,7 +239,41 @@ _REQUIRED = {
         "log.root-introduction",
         "log.acceptance",
     },
-    "smart_sessions": {"pending", "session", "member", "user", "oidc-pending", "jti", "cds-jti"},
+    "smart_sessions.data": {
+        "pending",
+        "session",
+        "member",
+        "user",
+        "oidc-pending",
+        "jti",
+        "cds-jti",
+    },
+    "alert_deliveries.body": {"mendari", "slack"},
+    "decisions.record": {"off/full", "encrypt/full", "hash"},
+    "hub_archives.data": {"manifest", "files"},
+    "hub_idempotency.ids": {"empty", "single", "multiple"},
+    "idempotency_keys.ids": {"empty", "single", "multiple"},
+    "notes.sealed": {
+        "off",
+        "encrypt",
+        "erased",
+        "review.resolved",
+        "feedback.recorded",
+        "output.held",
+        "action.proposed",
+    },
+    "store_datasets.data": {
+        "upload/plain",
+        "upload/sealed",
+        "improvement/plain",
+        "improvement/sealed",
+    },
+    "store_files.data": {"manifest", "data", "other"},
+    "store_jobs.target": {"agent", "digest"},
+    "store_jobs.dataset": {"id", "name", "legacy"},
+    "store_pins.value": {"namespace", "registry", "log"},
+    "store_upload_parts.data": {"archive", "dataset"},
+    "written_items.body": {"off", "encrypt", "erased"},
 }
 
 
@@ -238,6 +302,8 @@ def checked(data: dict[str, Any]) -> dict[Key, Rule]:
     if book.layouts != LAYOUTS:
         raise ValueError("unclassified layout")
     first = data_inventory.checked(data_inventory.read())
+    reviewed = paths()
+    check_paths(reviewed)
     rules: dict[Key, Rule] = {}
     witnesses: dict[str, set[str]] = defaultdict(set)
     used_media: set[str] = set()
@@ -262,7 +328,9 @@ def checked(data: dict[str, Any]) -> dict[Key, Rule]:
                 column.encoding and column.key and column.max_bytes and column.variants
             ):
                 raise ValueError(f"missing content disposition for {field}")
-            if _DYNAMIC.get(table) == name and set(column.variants or {}) != _REQUIRED[table]:
+            if column.check == "content" and set(column.variants or {}) != _VARIANTS.get(
+                field, {"value"}
+            ):
                 raise ValueError(f"unclassified variants in {field}")
             retention = book.retention.get(column.lifetime or entry.lifetime)
             if retention is None:
@@ -285,8 +353,15 @@ def checked(data: dict[str, Any]) -> dict[Key, Rule]:
             for proof in column.proofs:
                 witnesses[proof].add(field)
             rules[key] = Rule(
-                entry, column, retention, copies, tuple(book.observations[p] for p in column.proofs)
+                entry,
+                column,
+                retention,
+                copies,
+                tuple(book.observations[p] for p in column.proofs),
+                reviewed.get(field, {}),
             )
+    if not set(reviewed) <= {".".join(k) for k, r in rules.items() if r.check == "content"}:
+        raise ValueError("document without a content disposition")
     if used_media != book.media.keys():
         raise ValueError("unreferenced medium")
     if witnesses.keys() != book.observations.keys():
