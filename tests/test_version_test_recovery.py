@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from asyncio import CancelledError
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import replace
@@ -21,6 +22,7 @@ from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
 from mendari.providers import deadline
 from mendari.providers.agent import AgentProvider
+from mendari.server import store_tests
 from mendari.server.security_log import InternalError
 from tests.conftest import postgres_target
 from tests.support import round_trips
@@ -177,8 +179,10 @@ def test_even_the_first_of_two_datasets_must_be_live_when_the_receipt_commits(
     spent(data, calls)
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
 def test_an_interrupted_send_without_a_result_is_metered_and_the_read_is_audited(
     sample: Sample,
+    cancelled: bool,
     calls: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -186,15 +190,27 @@ def test_an_interrupted_send_without_a_result_is_metered_and_the_read_is_audited
     accept(data, data.cases[0])
     before = reads(data)
     answer = AgentProvider.answer_once
+    run = store_tests.run
+
+    def cancel(*a: Any, **kw: Any) -> Any:
+        # Turn a real cancellation into an ordinary test failure only after
+        # the attempt has finished unwinding, so TestClient itself stays up.
+        try:
+            return run(*a, **kw)
+        except CancelledError:
+            raise RuntimeError("synthetic cancellation") from None
 
     def abort(*a: Any, **kw: Any) -> Any:
         result = answer(*a, **kw)
         if len(calls) == 5:
+            if cancelled:
+                raise CancelledError()
             raise RuntimeError("synthetic interruption")
         return result
 
     with monkeypatch.context() as patch, pytest.raises(InternalError, match="RuntimeError"):
         patch.setattr(AgentProvider, "answer_once", abort)
+        patch.setattr(store_tests, "run", cancel)
         send(data)
     assert len(calls) == 5 and reads(data) == before + 1
     spent(data, calls)

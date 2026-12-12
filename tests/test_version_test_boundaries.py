@@ -328,12 +328,14 @@ def test_an_unrelated_append_rechecks_sources_without_repeating_a_call_or_read(
     spent(data, calls)
 
 
-def test_busy_lookup_after_a_paid_fence_is_terminal(
+@pytest.mark.parametrize("paid", [False, True])
+def test_busy_lookup_after_a_fence_only_allows_automatic_retry_without_payment(
     sample: Sample,
+    paid: bool,
     monkeypatch: pytest.MonkeyPatch,
     calls: list[httpx.Request],
 ) -> None:
-    data = remote(sample)
+    data = remote(sample) if paid else sample
     original = Decision.decide
     lookup = IdempotencyKeys.look_up
     taken = False
@@ -341,8 +343,10 @@ def test_busy_lookup_after_a_paid_fence_is_terminal(
     def steal(*a: Any, **kw: Any) -> Any:
         nonlocal taken
         answer = original(*a, **kw)
-        set_row(data.world.db, "claim='other'")
-        taken = True
+        if not taken:
+            with database.keeping():
+                set_row(data.world.db, "claim='other'")
+            taken = True
         return answer
 
     def read(self: IdempotencyKeys, scope: KeyScope, hashed: str) -> KeyRow | None:
@@ -353,11 +357,16 @@ def test_busy_lookup_after_a_paid_fence_is_terminal(
     monkeypatch.setattr(Decision, "decide", steal)
     monkeypatch.setattr(IdempotencyKeys, "look_up", read)
     response = send(data)
-    assert response.status_code == 503 and response.json()["paid_again"], response.text
-    assert "retry-after" not in response.headers and len(calls) == 4
+    assert response.status_code == 503, response.text
+    assert ("retry-after" not in response.headers) == paid
+    assert bool(response.json().get("paid_again")) == paid
     [held] = rows(data.world.db)
     assert held["state"] == "reserved" and held["claim"] == "other"
-    spent(data, calls)
+    if paid:
+        assert len(calls) == 4
+        spent(data, calls)
+    else:
+        assert not calls
 
 
 def test_a_changed_endpoint_during_the_first_case_stops_remaining_draws(
@@ -517,3 +526,56 @@ def test_model_and_service_configuration_are_bound_even_before_the_first_send(
             patch.setenv(setting, value)
             assert send(data).status_code == 409
     assert len(attempted) == 1
+
+
+def test_another_organization_context_is_refused_before_opening_work(
+    sample: Sample,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.server import store_tests
+    from tests.test_evaluation_replay import forbidden
+
+    run = store_tests.run
+
+    def foreign(*a: Any, **kw: Any) -> Any:
+        with tenancy.acting_for("another"):
+            return run(*a, **kw)
+
+    monkeypatch.setattr(store_tests, "run", foreign)
+    monkeypatch.setattr(AgentStore, "load", forbidden)
+    monkeypatch.setattr(AgentStore, "checked_dataset", forbidden)
+    response = send(sample)
+    assert response.status_code == 403
+    assert rows(sample.world.db)[0]["state"] == "released"
+
+
+def test_an_inconsistent_takeover_read_never_starts_a_provider(
+    sample: Sample,
+    calls: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = remote(sample)
+    original = IdempotencyKeys.take_over
+
+    def changed(self: IdempotencyKeys, *a: Any, **kw: Any) -> KeyRow:
+        taken = original(self, *a, **kw)
+        assert taken
+        return replace(taken, ids=("wrong-run", *taken.ids[1:]))
+
+    def busy(*a: Any, **kw: Any) -> None:
+        raise StoreBusy("connection")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Decision, "decide", busy)
+        assert send(data).status_code == 503
+    [released] = rows(data.world.db)
+    assert released["state"] == "released"
+    with monkeypatch.context() as patch:
+        patch.setattr(IdempotencyKeys, "take_over", changed)
+        wait = send(data)
+    assert wait.status_code == 409 and "retry-after" in wait.headers and not calls
+    [held] = rows(data.world.db)
+    assert held["ids"] == released["ids"] and held["state"] == "reserved"
+    set_row(data.world.db, "lease_until=0")
+    assert send(data).status_code == 200 and len(calls) == 4
+    spent(data, calls)
