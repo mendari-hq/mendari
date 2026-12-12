@@ -81,6 +81,8 @@ from mendari.providers.agent import AgentProvider, ConnectionSource
 from mendari.providers.base import (
     METER,
     OVER_QUOTA,
+    RUN,
+    DecisionUsage,
     Meter,
     Metered,
     count_ran_out,
@@ -1103,7 +1105,11 @@ class Decision:
         checked: list[Checked] = []  # each held against the manifest, once the providers answered
         vouched = True
         signals = Signals()  # what its providers found that can only lower automation
-        meter = Meter()  # its remote calls, as they are made
+        # A measured run's ledger and result hash include the amounts on the outputs it
+        # consumed. Keep those bytes until a separate compatibility decision (ADR-0032).
+        live = RUN.get() is None and (self.budget is None or not self.budget.evaluation)
+        amounts = DecisionUsage(self.providers.values()) if live else None
+        meter = Meter(amounts)  # its remote calls, as they are made
 
         # The risk approval's override, and the stored approval's id where it names one, which
         # its write reads again under the lock (ADR-0037).
@@ -1219,13 +1225,21 @@ class Decision:
                             proposed.extend(output.actions)
                             written.update(output.outputs)
                             signals = signals.merge(output.signals)
-                            tokens_in += output.input_tokens
-                            tokens_out += output.output_tokens
-                            if cost is not None:
-                                cost = None if output.cost_usd is None else cost + output.cost_usd
+                            if amounts is not None:
+                                amounts.local(provider, output)
+                            else:
+                                tokens_in += output.input_tokens
+                                tokens_out += output.output_tokens
+                                if cost is not None:
+                                    cost = (
+                                        None if output.cost_usd is None else cost + output.cost_usd
+                                    )
                 finally:
                     METER.reset(metering)
                     OVER_QUOTA.reset(over)
+                if amounts is not None:
+                    tokens_in, tokens_out = amounts.input_tokens, amounts.output_tokens
+                    cost = amounts.cost()
                 if any(m.calls > m.priced for m in meter.totals().values()):
                     # A call sent that no answer priced (it failed, or its answer was refused)
                     # may still be billed: the cost is unknown, never zero (as in the ledger).
