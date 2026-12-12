@@ -103,3 +103,47 @@ def test_only_the_original_draft_holds_the_chain_for_one_statement(
             print("pull-cost", json.dumps(cost))
         finally:
             round_trips.uninstall()
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("stage", ["selection", "pin"])
+def test_a_lost_intermediate_count_never_continues_under_uncertain_ownership(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pooled: bool, stage: str
+) -> None:
+    from tests.test_store_pull_retry import pins
+
+    target = pooled_database if pooled else postgres_target
+    with target() as url, contextmanager(adopting)(url, tmp_path, monkeypatch, hub) as world:
+        first = world.publish()
+        selected: list[str] = []
+        pids: list[int] = []
+        lose = cut(completed=True, url=url, pids=pids)
+
+        def writing(name: str, info: Mapping[str, Any]) -> None:
+            if claimed() is None:
+                return
+            stmt = str(info["sql"])
+            if stage == "selection" and stmt.startswith("UPDATE idempotency_keys"):
+                selected.append(stmt)
+            if stage == "pin" and stmt.startswith("INSERT INTO store_pins"):
+                selected.append(stmt)
+
+        def after_submit(name: str, info: Mapping[str, Any]) -> None:
+            if selected and not pids:
+                lose(name, info)
+
+        with failpoints.install({"db.statement.before": writing, "db.commit.sent": after_submit}):
+            stopped = send(world)
+        assert len(pids) == len(selected) == 1
+        assert stopped.status_code == 503 and "retry-after" in stopped.headers, stopped.text
+        pending = only_key(world.store)
+        assert pending["state"] == "reserved"
+        assert bool(pins(world)) is (stage == "pin")
+        assert not world.versions() and not usage(world.store)["uploads"]
+        assert send(world).status_code == 409
+        world.publish(version="2.0.0")
+        expire(world)
+        reply = send(world)
+        one_pull(world, reply)
+        assert reply.json()["digest"] == first.digest
+        assert only_key(world.store)["ids"].split()[0] == pending["ids"].split()[0]

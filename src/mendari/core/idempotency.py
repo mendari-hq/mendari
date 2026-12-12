@@ -570,6 +570,24 @@ class Claim:
             )
         return written
 
+    def bound_guard(self, references: tuple[str, ...], *, finished: bool) -> Update:
+        """Change a single reservation only while the same owner holds this exact work.
+
+        The first resolution, any dependent pin change and the final draft all
+        compare the *previous* references. Only the last write commits the key.
+        """
+        guard = self._parent(finished=finished)
+        return replace(
+            guard,
+            columns=(*guard.columns, "ids"),
+            rows=((*guard.rows[0], " ".join(references)),),
+            where=(
+                f"{guard.where} AND lease_until > {self.keys._now} AND parts = 1 "
+                "AND status IS NULL AND result_kind = ? AND ids = ?"
+            ),
+            where_params=(*guard.where_params, self.result_kind, " ".join(self.ids)),
+        )
+
 
 def commit_reserved(
     claim: Claim,
@@ -585,19 +603,11 @@ def commit_reserved(
     """
     if claim.in_write or claim.parts:
         raise ValueError("expected a single reserved operation")
-    guard = claim._parent(finished=True)
-    if result_ids is not None:
+    if result_ids is None:
+        guard = claim._parent(finished=True)
+    else:
         claim.answered_ids = result_ids
-        guard = replace(
-            guard,
-            columns=(*guard.columns, "ids"),
-            rows=((*guard.rows[0], " ".join(result_ids)),),
-            where=(
-                f"{guard.where} AND lease_until > {claim.keys._now} AND parts = 1 "
-                "AND status IS NULL AND result_kind = ? AND ids = ?"
-            ),
-            where_params=(*guard.where_params, claim.result_kind, " ".join(claim.ids)),
-        )
+        guard = claim.bound_guard(result_ids, finished=True)
     guarded = [replace(change, when=GUARD) for change in changes]
     db.commit_with([guard, *guarded], "")
     claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)

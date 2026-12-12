@@ -260,7 +260,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/promotions/{promotion_id}/retire"): Route(
         "in_write", "the promotion as retired", "store_version.retired", store_admin=True
     ),
-    ("POST", "/api/store/pulls"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/pulls"): _admission("hub"),
     ("POST", "/api/store/uploads"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/uploads/{upload_id}/complete"): Route("pending", _STORE_PENDING),
     ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"): Route(
@@ -674,9 +674,11 @@ class Idempotency:
                 request.app.state.store_version_replay, request, route.store_source
             )
             if route.store_source == "copy":
-                keyed.copy_target = partial(
+                keyed.store_target = partial(
                     request.app.state.store_copy_target, key_scope.org, body
                 )
+            elif route.store_source == "hub":
+                keyed.store_target = lambda: request.app.state.store_pull_registry
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -833,7 +835,7 @@ class _Keyed:
         self.fhir = fhir
         self.keys = owner.keys
         self.request_replay: Replayer | None = None
-        self.copy_target: Callable[[], str] | None = None
+        self.store_target: Callable[[], str] | None = None
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -866,7 +868,7 @@ class _Keyed:
             self.hashed,
             self.name,
             self.fingerprint,
-        ) and store_admin.reserved_version(row, copying=self.route.store_source == "copy")
+        ) and store_admin.reserved_version(row, source=self.route.store_source)
 
     def settle(
         self, found: KeyRow | None, again: bool = False, looked: bool = False
@@ -884,7 +886,7 @@ class _Keyed:
                     return self._claim(None, in_write=True)
                 lease = self.owner.lease_s(self.name)
                 if self.route.store_source is not None:
-                    target = self.copy_target() if self.copy_target is not None else None
+                    target = self.store_target() if self.store_target is not None else None
                     reserved_ids = store_admin.version_ids(self.hashed, self.fingerprint, target)
                 else:
                     reserved_ids = self.owner.ids(self.route.result_kind)

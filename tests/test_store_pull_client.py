@@ -104,22 +104,26 @@ def test_one_signed_in_call_through_busy_lost_and_cut_answers(
     assert not validate.is_valid({k: v for k, v in original.items() if k != "pulled"})
 
 
-def test_a_refused_pull_never_loses_its_key_or_accepts_another_signer() -> None:
+@pytest.mark.parametrize("status", [400, 403, 409, 410, 422, 502])
+def test_a_refused_pull_never_loses_its_key_or_accepts_another_signer(status: int) -> None:
     sent: list[str] = []
 
     def refuse(request: httpx.Request) -> httpx.Response:
         sent.append(request.headers[HEADER])
         assert json.loads(request.content) == {"ref": ACME, "accept_new_key": True}
-        return httpx.Response(409, json={"detail": "check the key"})
+        return httpx.Response(status, json={"detail": "check the key"})
 
     transport = httpx.MockTransport(refuse)
     with Client(HTTPS, transport=transport) as client, pytest.raises(ValueError):
         client.pull_agent(ACME)
-    with Client(
-        HTTPS,
-        session_cookie="__Host-mendari_session=" + "X" * 32,
-        organization=ORG_A,
-        transport=transport,
-    ) as client, pytest.raises(CallFailed) as stopped:
+    with (
+        Client(
+            HTTPS,
+            session_cookie="__Host-mendari_session=" + "X" * 32,
+            organization=ORG_A,
+            transport=transport,
+        ) as client,
+        pytest.raises(CallFailed) as stopped,
+    ):
         client.pull_agent(ACME, accept_new_key=True, key=KEY)
-    assert stopped.value.answer.status == 409 and sent == [KEY]
+    assert stopped.value.answer.status == status and sent == [KEY]

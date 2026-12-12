@@ -31,6 +31,12 @@ action is the runner's effect, and Mendari records what it is told of it:
 | `hub/client.py` | A registry: a pull, a search, a push or a key's registration (`mendari pull`, the console's Agents view) | The agent store's version, for a pull; the registry's own records, for what is pushed |
 | `server/recalls.py` | A registry's recalls (`GET /v1/yanks`) and whether it signs (`GET /v1/registry-key`), RecallWatch's reads | None: a read; what it learnt is the served agents' state |
 
+For `POST /api/store/pulls`, an interrupted attempt can repeat registry reads
+for the same selected build. An organization's verified pins can advance before
+admission, including when a signed withdrawal stops the pull. The store commits
+the draft, quota usage, creation event and request key together. A completed
+retry reads that evidence locally without contacting the registry or changing pins.
+
 ## Excluded, and why
 
 | Module | Why it is not one of Mendari's effects |

@@ -621,6 +621,7 @@ administer the store.
 | `POST /api/store/versions` | A signed archive (`mendari archive build`) under the body limit |
 | `POST /api/store/uploads`, `PUT …/parts/{n}`, `POST …/complete` | A larger archive in parts |
 | `POST /api/store/copies` | `agent` (the id of an agent served here) and `name`: a draft copy of that agent, renamed `<organization>/<name>` |
+| `POST /api/store/pulls` | Add a verified registry version as a draft. Send `{"ref":"namespace/name@version"}` or omit `@version` for the newest available version. Requires a configured registry. |
 | `POST /api/store/versions/{digest}/edits` | `{files: [{path, content}]}`: a new draft with those text files replaced |
 | `POST /api/store/versions/{digest}/tests` | Run the version's behaviour tests |
 | `DELETE /api/store/versions/{digest}` | Withdraw a draft |
@@ -650,6 +651,7 @@ automatic retries, including a connection loss while reading the response.
 |---|---|
 | `upload_archive(archive)` | The exact signed archive bytes in one request (`application/octet-stream`). Building another archive can change the bytes. |
 | `copy_agent(agent, name)` | The same served agent id and destination name. The first reservation also fixes the source version and digest. |
+| `pull_agent(ref, accept_new_key=False)` | The same reference and signing-key choice. If you omitted the version, omit it again. The first selection fixes the version even if a newer one appears. |
 | `edit_version(digest, files)` | The same parent digest and ordered list of `{path, content}` replacements, including repeated paths. |
 
 A committed retry returns `201`, `Idempotent-Replayed: true` and the original
@@ -666,7 +668,26 @@ gets `409` for an existing digest. If the source changed before a copy finished
 the store before starting a new operation. Keys last 24 hours. Rotating the input
 hash key ends recovery. If an older server refuses the key (`400`), check the store
 before acting again. Never resend without the key to bypass that refusal.
-Archives sent in parts and registry pulls have separate workflows.
+Archives sent in parts have a separate workflow.
+
+**Registry pulls.** The server reserves the configured registry before fetching.
+It binds the first selection to its exact version, archive hash, build digest and
+publisher key before changing any pins for that version. An interrupted pull
+can fetch that version again and must pass current verification and store checks.
+A changed registry or build returns `409` without `Retry-After`. Check your
+organization's store and the registry listing before starting a new pull.
+
+A `409` with `key_changed` lists the publisher's new key and the keys your
+organization has pinned. Confirm the new key independently with the publisher.
+Accepting it is a new operation. Use a fresh request key and send
+`accept_new_key=true` for the exact version. A recalled version returns `409`,
+a missing or deleted one `404`, and failed verification `422`. If the registry
+cannot be reached (`502`), check connectivity before retrying with the original
+request key. Verified pins may already have advanced even if no draft was added.
+
+After a successful pull, a replay includes the original `pulled` record.
+It makes no registry call or pin change. This is historical evidence. Check
+current status and recalls separately before using the agent.
 
 ### Retrying a store administration request
 
