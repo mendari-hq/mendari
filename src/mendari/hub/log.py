@@ -34,14 +34,13 @@ from mendari.core.log.receipts import (
     MOST_STREAM_PAGE,
     STREAM_PAGE,
     Signal,
-    checked_hash,
     tile_named,
     tiles_at,
 )
 from mendari.core.log.runner import LogRunner, run_scheduled
 from mendari.core.log.tiles import Tiles, entry_of, stored_tiles, stream_of, walked
 from mendari.errors import HubError, MendariError
-from mendari.hub import yank
+from mendari.hub import publications, yank
 
 if TYPE_CHECKING:
     from mendari.hub.registry import RegistryStore, Viewer
@@ -56,8 +55,6 @@ _LAST_SEQ = (
     "SELECT seq FROM hub_log_leaves WHERE leaf < ? AND seq IS NOT NULL ORDER BY leaf DESC LIMIT 1"
 )
 _PUBLIC = frozenset({fmt.AGENT_PUBLISHED, fmt.AGENT_YANKED})
-_PUBLISHED = frozenset({"agent", "version", "digest", "archive_sha256", "source_sha256"})
-_WITHDRAWN = frozenset({"agent", "version", "cause", "source_sha256"})
 _LABELS = frozenset(
     {
         "namespace.created",
@@ -138,26 +135,13 @@ def _public(row: Mapping[str, Any]) -> None:
     if kind not in _PUBLIC or not row["leaf"]:
         raise HubError(_NO_ENTRY, 404)
     payload = fmt.parsed(row["payload"].encode())
-    fields = _PUBLISHED if kind == fmt.AGENT_PUBLISHED else _WITHDRAWN
-    if (
-        not isinstance(payload, dict)
-        or payload.keys() != fields
-        or not all(isinstance(value, str) for value in payload.values())
-        or not fmt._VERSION.fullmatch(row["decision_id"])
-        or row["decision_id"] != f"{payload['agent']}@{payload['version']}"
-        or not checked_hash(payload["source_sha256"])
-    ):
-        raise fmt.LogRefused(fmt.ARTIFACT, row["leaf"])
-    if kind == fmt.AGENT_PUBLISHED:
-        digest = payload["digest"]
-        if not (
-            digest.startswith("sha256:")
-            and checked_hash(digest[7:])
-            and checked_hash(payload["archive_sha256"])
-        ):
-            raise fmt.LogRefused(fmt.ARTIFACT, row["leaf"])
-    elif payload["cause"] not in ("yank", "delete"):
-        raise fmt.LogRefused(fmt.RECALLS, row["leaf"])
+    if not isinstance(payload, dict):
+        raise fmt.LogRefused(fmt.MALFORMED, row["leaf"])
+    try:
+        publications.check_event(kind, row["decision_id"], payload, None)
+    except HubError:
+        code = fmt.ARTIFACT if kind == fmt.AGENT_PUBLISHED else fmt.RECALLS
+        raise fmt.LogRefused(code, row["leaf"]) from None
 
 
 @dataclass(frozen=True)

@@ -336,39 +336,27 @@ def test_a_restart_and_key_rotation_keep_the_accepted_root_and_all_withdrawals(
 
 
 def test_a_validly_signed_head_that_hides_a_withdrawal_fails_the_whole_history_check(
-    db_target: str, signing: tuple[bytes, bytes]
+    signing: tuple[bytes, bytes], registry: Registry
 ) -> None:
     """The signer can lie about the set. The operator's walk of the leaves must catch it."""
-    from mendari.hub.registry import record_event
-
-    with RegistryStore(db_target) as store:
-        with store._db.session(exclusive=True) as db:
-            record_event(
-                db,
-                "agent.yanked",
-                "listed/v@2.0.0",
-                {
-                    "agent": "listed/v",
-                    "version": "2.0.0",
-                    "cause": "delete",
-                    "source_sha256": "2" * 64,
-                },
-            )
-        log = RegistryLog(store)
-        writer = log.integrator()
-        assert writer.turn().signed
-        with log.snapshot() as view:
-            old = view.head
-            lied = replace(old, recalls=fmt.recalls_hash([]))
-            assert lied != old
-            note = view.trusted.signed(lied, [signing[0]])
-            assert view.trusted.head(note) == lied
-        store.create_namespace("elsewhere", "community", "Elsewhere")
-        assert writer.turn().signed and store.verify()["ok"]
-        with store._db.session(exclusive=False) as db:
-            db.all("UPDATE hub_log_heads SET note = ? WHERE size = ?", (note, old.size))
-        result = store.verify()
-        assert not result["ok"] and "recalls" in result["problem"]
+    store = registry.operator
+    assert registry.publish().status_code == 201
+    store.delete(NAMESPACE, NAME, TRIAGE.version, reason="removed", by="operator")
+    log = RegistryLog(store)
+    writer = log.integrator()
+    assert writer.turn().alert is None
+    with log.snapshot() as view:
+        old = view.head
+        lied = replace(old, recalls=fmt.recalls_hash([]))
+        assert lied != old
+        note = view.trusted.signed(lied, [signing[0]])
+        assert view.trusted.head(note) == lied
+    store.create_namespace("elsewhere", "community", "Elsewhere")
+    assert writer.turn().alert is None and store.verify()["ok"]
+    with store._db.session(exclusive=False) as db:
+        db.all("UPDATE hub_log_heads SET note = ? WHERE size = ?", (note, old.size))
+    result = store.verify()
+    assert not result["ok"] and "recalls" in result["problem"]
 
 
 def test_registry_rotation_selects_only_the_registry_in_a_shared_database(
