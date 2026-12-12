@@ -3013,7 +3013,7 @@
         ]
       },
       {
-        "after": false,
+        "after": true,
         "path": [
           "http",
           "retry",
@@ -6259,6 +6259,26 @@
         ]
       },
       {
+        "after": "045e9d23b868e09104c0165ef92824ea2d881c6da7f0c825cbbdb9f5b5f7fbae",
+        "before": "3418de3ef51b0a295d98cdff76dce0de686a750f1dab61a299a4a13e231b0cff",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/store/versions/{digest}/tests",
+          "hub"
+        ]
+      },
+      {
+        "after": "045e9d23b868e09104c0165ef92824ea2d881c6da7f0c825cbbdb9f5b5f7fbae",
+        "before": "3418de3ef51b0a295d98cdff76dce0de686a750f1dab61a299a4a13e231b0cff",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/store/versions/{digest}/tests",
+          "registry"
+        ]
+      },
+      {
         "after": "3843d6bb8e9e718da1ec92e0bc8cc61e5a54196ebbfc078b3e0b8eb8cf603ee6",
         "before": "a00b1d1c23c0ee06fe8ee196e79d03295bb1c00aef061fda485ef29ccc85eed4",
         "path": [
@@ -6835,6 +6855,36 @@
           "http",
           "retry",
           "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}",
+          "result_kind"
+        ]
+      },
+      {
+        "after": "keyed",
+        "before": "pending",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/store/versions/{digest}/tests",
+          "policy"
+        ]
+      },
+      {
+        "after": "the original pass and fail counts without case details",
+        "before": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/store/versions/{digest}/tests",
+          "reason"
+        ]
+      },
+      {
+        "after": "store_version.tests/1",
+        "before": "record",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/store/versions/{digest}/tests",
           "result_kind"
         ]
       },
