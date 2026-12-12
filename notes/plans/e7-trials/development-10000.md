@@ -8,6 +8,22 @@ registry run separately. The development trial exercises section 6 of
 [engineering standard](../../../docs/engineering-standard.md) rows 10, 11
 and 14 open. This shared machine and these samples cannot qualify a release.
 
+## Application-level erasure guard
+
+At `7f11755e`, seeds 41 and 4101 reproduced the same manifest per seed
+on SQLite and Postgres, including an independent rebuild in each run.
+[All four observations](denial-10000.json) verified 10,000 events, the
+5,629-event checkpoint suffix and all 10,002 exported leaves in both
+Python and TypeScript.
+
+Each normal purge, and each purge resumed after 500 inputs, removed
+1,000 inputs, 520 notes, four written items and two expired reservations.
+The resulting 11,523 events verified in all eight cases. The application
+could access **zero** expired improvement cases. An independent inspection
+of the original encrypted dataset could still recover both cases with the
+synthetic key. Removing these copies and verifying denial after restore
+remain separate requirements. The results below predate the guard.
+
 ## Checkpoint fix and rerun
 
 After `e07334e9`, the engine trials on `81c8c4c4` verified all 10,000
