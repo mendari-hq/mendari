@@ -456,3 +456,80 @@ def test_full_checks_account_for_every_note_even_after_an_interruption(
             with pytest.raises(ValueError):
                 bench.validate_report(bad)
     assert "notes" not in jobs["tail"]
+
+
+def test_measurements_cannot_omit_or_contradict_the_cold_work(report: dict[str, Any]) -> None:
+    for stage, field in (
+        ("seed", "validation_ms"),
+        ("rebuild", "write_ms"),
+        ("verify", "prepare_database_ms"),
+        ("purge", "verify_ms"),
+    ):
+        broken = copy.deepcopy(report)
+        del broken["measurements"][stage][field]
+        with pytest.raises(ValueError):
+            bench.validate_report(broken)
+    failed = copy.deepcopy(report)
+    failed["measurements"]["purge"]["ok"] = False
+    with pytest.raises(ValueError):
+        bench.validate_report(failed)
+    if report["recipe"]["profile"] == "engine":
+        for stage in ("purge", "resume", "queue", "benchmark"):
+            wrong = copy.deepcopy(report)
+            wrong["measurements"][stage]["leaves"] -= 1
+            with pytest.raises(ValueError):
+                bench.validate_report(wrong)
+
+
+def test_engineering_report_requires_both_verifiers_bounds_and_compact_recovery(
+    report: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.bench_data_engine import Batches
+
+    if report["recipe"]["profile"] != "engine":
+        return
+    # Exercise the reader on development observations and a synthetic second-verifier
+    # response. Never require Node or start a large trial in the Python test suite.
+    monkeypatch.setattr(bench.ScaleRecipe, "sizes", (200,))
+    sample = copy.deepcopy(report)
+    sample.update(
+        format=bench.SCALE_FORMAT,
+        scope="engineering",
+        recipe_version="e7-engineering/1",
+        limits={"rss_mib": 8192, "scratch_mib": 10, "reserve_mib": 1, "worker_seconds": 7200},
+        observed={
+            "minimum_free_bytes": 20 * 1024**2,
+            "sampled_group_rss_bytes": 1,
+            "peak_scratch_bytes": 2 * 1024**2,
+        },
+        typescript={"node": "v24.0.0", "build_ms": 1.0, "lock_sha256": "1" * 64},
+    )
+    jobs = sample["measurements"]
+    jobs["export"]["typescript"] = {"verified_leaves": 202, "elapsed_ms": 1.0, "peak_rss_bytes": 1}
+    for stage in ("purge", "resume"):
+        for kind, rows in jobs[stage]["batches"].items():
+            series = Batches(jobs[stage]["removed"][kind], compact=True)
+            for row in rows:
+                series.add(row["rows"], row["elapsed_ms"])
+            jobs[stage]["batches"][kind] = series.result()
+    bench.validate_report(sample)
+    for path in (
+        ("limits", "rss_mib"),
+        ("observed", "peak_scratch_bytes"),
+        ("typescript", "build_ms"),
+        ("measurements", "export", "typescript"),
+        ("measurements", "resume", "batches", "inputs", "middle"),
+        ("measurements", "purge", "batches", "notes", "rows"),
+    ):
+        bad = copy.deepcopy(sample)
+        node = bad
+        for key in path[:-1]:
+            node = node[key]
+        del node[path[-1]]
+        with pytest.raises(ValueError):
+            bench.validate_report(bad)
+    for name in ("rss_mib", "scratch_mib"):
+        over = copy.deepcopy(sample)
+        over["limits"][name] = 1
+        with pytest.raises(ValueError):
+            bench.validate_report(over)

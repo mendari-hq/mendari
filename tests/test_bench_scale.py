@@ -261,3 +261,91 @@ def test_monitor_stops_a_private_worker_without_a_large_allocation(
             env=measured({}),
             request=b"{}",
         )
+
+
+def test_cold_verifier_reads_the_starting_cut_once_and_never_rebuilds_the_image(
+    clean: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import patch
+
+    from tests.support import bench_data_fixture as fixture
+
+    recipe = bench.Recipe("engine", 200, 41)
+    with patch.dict(os.environ), bench._databases(clean, "sqlite") as targets:
+        seed = clean / "seed"
+        seed.mkdir()
+        manifest = fixture.exercise(recipe, "seed", targets("seed"), seed, {})["fixture"]
+        original = fixture.cut
+        reads = 0
+
+        def count(store: fixture.Store) -> tuple[int, str]:
+            nonlocal reads
+            reads += 1
+            return original(store)
+
+        def unexpected(*args: Any) -> None:
+            pytest.fail("fingerprinting in a measured verifier")
+
+        monkeypatch.setattr(fixture, "cut", count)
+        monkeypatch.setattr(fixture, "_image", unexpected)
+        for name in ("verify", "tail"):
+            reads = 0
+            checked = fixture.exercise(recipe, name, targets(name), clean / name, manifest)
+            assert checked["ok"] and reads == 1
+            targets.release(name)
+
+
+def test_postgres_budget_and_clone_lifetime_with_a_simulated_local_server(
+    clean: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.bench_scale_limits import Guard, Limits
+
+    identity = "3" * 64
+    calls: list[list[str]] = []
+    pin = json.loads((bench.ROOT / "tests/baselines/postgres.json").read_bytes())
+    limits = Limits(rss_mib=512, scratch_mib=256, reserve_mib=128, worker_seconds=7200)
+
+    def command(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        assert kw["env"]["POSTGRES_PASSWORD"] not in argv
+        if "context" in argv:
+            output = "unix:///test/docker.sock"
+        elif "run" in argv:
+            assert "--pull=never" in argv and "--rm" in argv
+            assert argv[argv.index("--memory") + 1] == "512m" and argv[-1] == pin["image"]
+            output = identity
+        elif "inspect" in argv:
+            output = json.dumps({"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "50102"}]})
+        elif "ps" in argv:
+            output = f"{identity} 127.0.0.1:50102->5432/tcp"
+        elif "psql" in argv:
+            output = f"PostgreSQL {pin['server_version']} test-{pin['platform']}"
+        elif "du -sk" in argv[-1]:
+            output = (
+                "2048 data\nFilesystem 1024-blocks Used Available Capacity Mounted\n"
+                "test 2000000 2048 1997952 1% data"
+            )
+        else:
+            if "createdb" in argv or "dropdb" in argv:
+                assert kw["timeout"] == 7200
+            output = ""
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    monkeypatch.setattr(subprocess, "run", command)
+    guard = Guard(clean, limits)
+    with bench._databases(clean, "postgres", guard) as targets:
+        assert guard.peak_scratch == 2048 * 1024
+        targets("seed")
+        targets("rebuild")
+        targets.release("rebuild")
+        targets("verify")
+        targets.release("verify")
+        with pytest.raises(ValueError):
+            targets.release("seed")
+    assert [a[-2:] for a in calls if "createdb" in a] == [
+        ["template0", "e7_seed"],
+        ["template0", "e7_rebuild"],
+        ["e7_seed", "e7_verify"],
+    ]
+    assert [a[-1] for a in calls if "dropdb" in a] == ["e7_rebuild", "e7_verify"]
+    assert "stop" in calls[-1] and calls[-1][-1] == identity and guard.postgres is None
