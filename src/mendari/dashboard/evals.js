@@ -5,7 +5,7 @@ import { leaderboardView, wireLeaderboard } from "./leaderboard.js";
 import { providerWords, remoteModels } from "./manifest.js";
 import { reportView } from "./report.js";
 import { views, wire } from "./router.js";
-import { $, announce, api, emptyState, esc, may, agentPath, orgPin, reducedMotion, slotText, state, time, toastError, whileBusy } from "./ui.js";
+import { $, announce, api, emptyState, esc, may, agentPath, orgPin, reducedMotion, slotText, state, time, toastError, whileBusy, lostReplyDelayMs } from "./ui.js";
 import { roundsPanel } from "./written.js";
 
 const evalsState = { reports: [] };
@@ -158,7 +158,7 @@ async function evaluate(dataset) {
         if (controller.signal.aborted || error.name === "AbortError") break;
         if (!(error instanceof TypeError) || error.status) throw error;
       }
-      const delay = 250 + Math.random() * 250;
+      const delay = lostReplyDelayMs();
       if (attempt || Date.now() + delay >= pendingUntil) break;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }

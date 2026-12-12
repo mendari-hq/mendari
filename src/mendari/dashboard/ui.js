@@ -190,6 +190,10 @@ export function decisionKey() {
 const BUSY_TRIES = 3;
 const BUSY_PATIENCE_MS = 15_000;
 
+// Use the same half-to-full jitter for a single lost-reply retry in every view.
+const LOST_REPLY_BACKOFF_MS = 500;
+export const lostReplyDelayMs = () => LOST_REPLY_BACKOFF_MS * (0.5 + Math.random() / 2);
+
 // A keyed store write can also wait out a rate limit or a busy key.
 // A business conflict without Retry-After always goes back to the person.
 function busySeconds(response, keyedStore) {
@@ -258,8 +262,9 @@ export async function keyedWrite(path, options, { empty = false, lost, store = f
     } catch (error) {
       if (!(error instanceof TypeError) || error.status) throw error;
     }
-    if (attempt || Date.now() >= until) break;
-    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
+    const delay = lostReplyDelayMs();
+    if (attempt || Date.now() + delay >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
     if (Date.now() >= until) break;
   }
   throw new Error(lost ?? "The reply was lost. Refresh before trying again.");
