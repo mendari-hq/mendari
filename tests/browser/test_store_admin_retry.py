@@ -172,3 +172,47 @@ def test_a_store_retry_cannot_change_person_or_drop_its_key(site: Site, fault: s
         assert db.one("SELECT state FROM store_versions WHERE digest = ?", (digest,)) == {
             "state": expected
         }
+
+
+def test_job_creation_waits_out_the_original_lease_without_a_second_click(site: Site) -> None:
+    page = site.window(person(site, sub="author", org=CLINIC_A, roles=["agent_author"]))
+    digest = copy(page)
+    store_tab(page, "results")
+    sent: list[str] = []
+    # Two long reservation waits and one last short wait. Record the actual
+    # delays requested by the console, but do not spend 61 s of wall time.
+    page.evaluate("""() => {
+        const delay = window.setTimeout.bind(window);
+        window.waits = [];
+        window.setTimeout = (fn, ms, ...args) => {
+            if (ms === 30000 || ms === 1000) {
+                window.waits.push(ms);
+                return delay(fn, 0, ...args);
+            }
+            return delay(fn, ms, ...args);
+        };
+    }""")
+
+    def send(route: Route) -> None:
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        sent.append(route.request.headers["idempotency-key"])
+        if len(sent) <= 3:
+            route.fulfill(
+                status=409,
+                headers={"Retry-After": "30" if len(sent) < 3 else "1"},
+                json={"detail": "working"},
+            )
+        else:
+            route.continue_()
+
+    page.route("**/api/store/jobs", send)
+    page.get_by_label("Version").select_option(digest)
+    page.get_by_label("Dataset").select_option("name:test")
+    page.get_by_role("button", name="Make the job").click()
+    expect(page.locator("button[data-advance]")).to_have_count(1, timeout=8_000)
+    assert len(sent) == 4 and len(set(sent)) == 1
+    assert page.evaluate("window.waits.filter(ms => ms === 30000).length") == 2
+    with site.store._db.snapshot() as db:
+        assert len(db.all("SELECT id FROM store_jobs")) == 1

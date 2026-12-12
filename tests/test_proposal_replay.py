@@ -18,7 +18,7 @@ from tests.test_client_contract import Dropping
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_store_admin_retry import COMPLETE, HEADER, KEY, REPLAY
-from tests.test_store_uploads import ORG_A
+from tests.test_store_uploads import ORG_A, Store
 from tests.test_store_uploads import world as world
 
 PROPOSAL = "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"
@@ -116,3 +116,35 @@ def test_a_lost_choice_replays_from_the_verified_event(sample: Sample) -> None:
         )
     assert send(sample).status_code == 410
     assert len(state(sample)[1]) == 1
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_a_reviewed_decision_can_have_a_library_supplied_case_id(
+    world: Store, accept: bool
+) -> None:
+    from dataclasses import replace
+
+    from mendari import Decision
+    from mendari.core import tenancy
+    from tests.test_store_improvement import _author_reader, _build, _draft
+    from tests.test_store_uploads import TRIAGE
+
+    inputs = {"message": {"body": "Synthetic scheduling example"}}
+    with tenancy.acting_for(ORG_A):
+        result = replace(
+            Decision(TRIAGE)(inputs), id="review-00042", input_hash=world.db.phi.input_hash(inputs)
+        )
+        world.db.record(result, inputs)
+        world.db.resolve_review(result.id, final_label="billing", reviewer="user:tester")
+    author = _author_reader(world)
+    draft = _draft(world, author)
+    built = _build(world, author, draft)
+    assert built.status_code == 201
+    case = Sample(world, author, built.json()["id"], draft, [result.id])
+    first = send(case, accept)
+    assert first.status_code == 200 and first.json()["case"] == result.id
+    assert send(case, not accept, key="later").status_code == 200
+    again = send(case, accept)
+    assert again.status_code == 200 and again.headers[REPLAY] == "true"
+    assert again.json() == {**first.json(), "replay": COMPLETE}
+    assert len(state(case)[1]) == 2 and world.db.verify(notes=True)["ok"]
