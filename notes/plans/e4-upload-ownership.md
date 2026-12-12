@@ -103,3 +103,11 @@ size were checked again before publication. The byte-limit test measured
 the complete write and then refused it with a limit one byte lower. The
 browser selection included a three-MiB part followed by a short final
 part and a dropped response after every successful stage.
+
+On the integrated store, 42 additional SQLite and Postgres cases covered
+the final daily quota place, temporary byte shortages, older uploads,
+lost replies and failed confirmation reads. With the quota row present,
+the opening and final count returned up to 22 rows for a draft and nine
+for a dataset, one above the previous observations for each site. The
+same one-statement bound and previous parameter and byte limits held.
+The row inventory records these two measured increases.
