@@ -59,7 +59,7 @@ import secrets
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives import hashes
@@ -94,6 +94,10 @@ MOST_RETRY_AFTER_S = 30
 PURGE_BATCH = 1000
 # A key, as the header carries it: 1 to 255 printable ASCII characters.
 MOST_KEY_CHARS = 255
+# Joining an organization is a person's operation even before they have an
+# organization. This string is outside the organization grammar. Only key
+# rows use it, never business data or the current tenancy.
+PERSON_SCOPE = "@person"
 # What the ids of a row are, as `result_kind` names them.
 ResultKind = Literal[
     "decision", "decisions", "hold", "lift", "action", "start", "receipt", "record"
@@ -471,28 +475,27 @@ class Claim:
     def identity(self) -> tuple[int, str, str, str]:
         return self.generation, self.owner, self.fingerprint, self.route
 
-    def guard(self, *, part: int | None = None, last: bool = True) -> list[Update]:
-        """The writes that commit this claim with the effect (the list's guard first): the row
-        set `committed` where the claimant's generation still holds; for a part, the part's row,
-        and, with its last part, the row too."""
-        keys, parts = self.keys.tables
+    def _parent(self, *, finished: bool) -> Update:
+        """Even a part first takes the parent row, so it cannot race a takeover."""
+        keys, _ = self.keys.tables
         scope = (self.scope.org, self.scope.principal, self.key_hash)
-        # Every part claims the parent row first. A snapshot-only test of the
-        # parent in an UPDATE of a different row could race a takeover.
-        finished = part is None or last
         columns = ("state", "status") if finished else ("state",)
         values: tuple[Any, ...] = ("committed", self.status) if finished else ("reserved",)
-        written = [
-            Update(
-                keys,
-                ("org", "principal", "key_hash"),
-                columns,
-                ((*scope, *values),),
-                where=self.owns(),
-                where_params=self.identity(),
-                guard=True,
-            )
-        ]
+        return Update(
+            keys,
+            ("org", "principal", "key_hash"),
+            columns,
+            ((*scope, *values),),
+            where=self.owns(),
+            where_params=self.identity(),
+            guard=True,
+        )
+
+    def guard(self, *, part: int | None = None, last: bool = True) -> list[Update]:
+        """Commit the claim with the effect, including a part's row if there is one."""
+        _, parts = self.keys.tables
+        scope = (self.scope.org, self.scope.principal, self.key_hash)
+        written = [self._parent(finished=part is None or last)]
         if part is not None:
             written.append(
                 Update(
@@ -505,6 +508,18 @@ class Claim:
                 )
             )
         return written
+
+
+def commit_reserved(claim: Claim, db: _Session, changes: Sequence[Write]) -> None:
+    """Settle one pre-reserved operation and its whole effect under the same guard."""
+    if claim.in_write or claim.parts:
+        raise ValueError("expected a single reserved operation")
+    guarded = [replace(change, when=GUARD) for change in changes]
+    db.commit_with([claim._parent(finished=True), *guarded], "")
+    if db.fenced:
+        claim.fenced = True
+        raise ClaimFenced("this request's key was taken over")
+    claim.committed = True
 
 
 _CLAIM: ContextVar[Claim | None] = ContextVar("mendari_idempotency_claim", default=None)
@@ -732,6 +747,11 @@ class IdempotencyKeys:
         nothing chained: one write, sent with its `COMMIT`, fenced by the claimant's
         generation. False: the row was not this claimant's to give back."""
         return self._ended(claim, "released")
+
+    def acknowledge(self, claim: Claim) -> None:
+        """Settle a masked or already satisfied request without taking the chain lock."""
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            commit_reserved(claim, db, [])
 
     def partial(self, claim: Claim) -> bool:
         """A request that stopped part way: its row is `partial`, so the next with its key

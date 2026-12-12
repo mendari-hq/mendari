@@ -1210,3 +1210,17 @@ opening row. A grant binds its adjacent membership event and the creation
 facts. A subsequent sign-in cannot add identity information to the
 replayed answer for a pending membership. Every retry still requires the
 administrator's current authority.
+
+The two joining operations use `@person` only as the key's scope, outside the
+organization grammar. Their fingerprint includes the original target or token.
+An access request reserves before checking eligibility. The same parent update
+commits a real request with the user and events, or only acknowledges an
+existing or masked request outside the chain lock. A stale owner does neither.
+Invitation acceptance reserves in the grant, retaining a reference to its
+event and a digest binding the original membership. Replay checks the live
+grant, the acting person and the verified address. It omits session selection.
+
+New-user and lost-response tests on Postgres measured 877 bytes and 34
+parameters for a join request (formerly 674 and 25), and 1,654 bytes and 53
+parameters for acceptance (formerly 1,169 and 38). Acceptance adds one opening
+row for the key. Neither adds a statement between the chain lock and commit.

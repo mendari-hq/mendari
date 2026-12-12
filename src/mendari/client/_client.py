@@ -55,6 +55,8 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/auth/keys"): "create_api_key",
     ("POST", "/api/auth/keys/{key_id}/rotate"): "rotate_api_key",
     ("POST", "/api/auth/invitations"): "create_invitation",
+    ("POST", "/api/auth/invitations/accept"): "accept_invitation",
+    ("POST", "/api/auth/access-requests"): "request_access",
     ("POST", "/api/auth/access-requests/{request_id}"): "handle_access_request",
     ("PUT", "/api/auth/members/{membership_id}/roles"): "set_membership_roles",
     ("POST", "/api/auth/clients"): "register_client",
@@ -215,6 +217,7 @@ class Client:
         token: str | None = None,
         session_cookie: str | None = None,
         organization: str | None = None,
+        joining_only: bool = False,
         transport: httpx.BaseTransport | None = None,
         deadline_s: float = DEADLINE_S,
         timeout_s: float = 60.0,
@@ -226,7 +229,8 @@ class Client:
         export_transport: httpx.BaseTransport | None = None,
     ) -> None:
         headers = {"accept": "application/json"}
-        if session_cookie is not None or organization is not None:
+        self._joining_only = joining_only
+        if session_cookie is not None or organization is not None or joining_only:
             address = httpx.URL(url)
             local = address.host in ("localhost", "127.0.0.1", "::1")
             name = "mendari_session" if local else "__Host-mendari_session"
@@ -239,13 +243,16 @@ class Client:
                 or address.fragment
                 or session_cookie is None
                 or not re.fullmatch(name + r"=[A-Za-z0-9_-]{16,256}", session_cookie)
-                or not organization
-                or not re.fullmatch(r"[!-~]{1,255}", organization)
+                or (joining_only and organization is not None)
+                or (
+                    not joining_only
+                    and (not organization or not re.fullmatch(r"[!-~]{1,255}", organization))
+                )
             ):
                 raise ValueError("use one local or HTTPS session with its active organization")
-            headers.update(
-                {"cookie": session_cookie, "x-mendari-org": organization, "x-mendari-request": "1"}
-            )
+            headers.update({"cookie": session_cookie, "x-mendari-request": "1"})
+            if organization is not None:
+                headers["x-mendari-org"] = organization
         if token:
             headers["authorization"] = f"Bearer {token}"
         # Every answer read within the timeout in all, not each read (`read_within`).
@@ -282,6 +289,11 @@ class Client:
     def _send(
         self, method: str, path: str, *, json: Any = None, key: str | None = None, keyed: bool
     ) -> Answer:
+        if self._joining_only and OPERATIONS.get((method, path)) not in (
+            "request_access",
+            "accept_invitation",
+        ):
+            raise ValueError("a joining session can only request access or accept an invitation")
         headers = {}
         if keyed:
             key = key or new_key()
@@ -466,6 +478,22 @@ class Client:
     def remove_membership(self, membership_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/members/{quote(membership_id, safe='')}"
         return self._ok("remove_membership", self._send("DELETE", path, key=key, keyed=True))
+
+    def request_access(self, org: str, *, key: str | None = None) -> Answer:
+        """Ask once. The acknowledgement reveals nothing about the organization."""
+        return self._ok(
+            "request_access",
+            self._send("POST", "/api/auth/access-requests", json={"org": org}, key=key, keyed=True),
+        )
+
+    def accept_invitation(self, token: str, *, key: str | None = None) -> Answer:
+        """Join once. A retry never changes the session's selected organization."""
+        return self._ok(
+            "accept_invitation",
+            self._send(
+                "POST", "/api/auth/invitations/accept", json={"token": token}, key=key, keyed=True
+            ),
+        )
 
     def set_membership_roles(
         self, membership_id: str, roles: Sequence[str], *, key: str | None = None

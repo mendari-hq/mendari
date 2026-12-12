@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from mendari import AuditStore
 from mendari.client import Client
-from mendari.core import accounts
+from mendari.core import accounts, idempotency
 from mendari.server.auth import person_id
 from tests.conftest import member
 from tests.test_admin_retry import ORG
@@ -117,3 +117,68 @@ def test_a_replayed_invitation_still_needs_its_original_membership_and_verified_
     denied = app.post(ACCEPT, json=body, headers=headers)
     assert denied.status_code == 410 and "roles" not in denied.json()
     assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_a_replaced_reservation_cannot_create_or_even_acknowledge_a_join(
+    admin: tuple[TestClient, AuditStore, dict[str, str]], masked: bool
+) -> None:
+    _, store, _ = admin
+    keys = store.idempotency
+    scope = idempotency.KeyScope(idempotency.PERSON_SCOPE, person_id(IDP, "paused"))
+    row, inserted = keys.reserve(
+        scope,
+        "a" * 64,
+        fingerprint="f" * 64,
+        route="POST " + ASK,
+        result_kind="request_access",
+        ids=(),
+        lease_s=-1,
+    )
+    assert inserted
+    old = idempotency.Claim(
+        keys,
+        scope,
+        row.key_hash,
+        row.fingerprint,
+        row.route,
+        row.result_kind,
+        generation=row.generation,
+        owner=row.claim,
+        status=202,
+    )
+    current = keys.take_over(scope, row.key_hash, lease_s=60)
+    assert current is not None
+    before = store.verify()["head"]
+    with idempotency.claiming(old), pytest.raises(idempotency.ClaimFenced):
+        if masked:
+            keys.acknowledge(old)
+        else:
+            store.request_access(
+                user_id=scope.principal, org=ORG, asker={"issuer": IDP, "subject": "paused"}
+            )
+    assert old.fenced and not old.committed
+    assert store.user(scope.principal) is None
+    assert store.access_requests(ORG) == [] and store.verify()["head"] == before
+    remaining = keys.look_up(scope, row.key_hash)
+    assert remaining and remaining.state == "reserved" and remaining.claim == current.claim
+
+
+def test_ambiguous_key_headers_cannot_consume_an_invitation(
+    admin: tuple[TestClient, AuditStore, dict[str, str]],
+) -> None:
+    app, store, _ = admin
+    person = member(store, org=None, sub="receiver", email=EMAIL)
+    token = store.create_invitation(org=ORG, roles=["viewer"], email=EMAIL, created_by="ops")[
+        "token"
+    ]
+    headers = [
+        *person.items(),
+        ("Idempotency-Key", "first-value"),
+        ("idempotency-key", "second-value"),
+    ]
+    reply = app.post(ACCEPT, json={"token": token}, headers=headers)
+    assert reply.status_code == 400
+    assert all(value not in reply.text for value in ("first-value", "second-value", token))
+    assert store.membership_in_force(person_id(IDP, "receiver"), ORG) is None
+    assert app.post(ACCEPT, json={"token": token}, headers=person).status_code == 200

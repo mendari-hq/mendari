@@ -898,6 +898,7 @@ def create_app(
         Idempotency,
         keys=keys,
         secret=key_secret,
+        accepted=store.replay_accepted,
         replays={
             "decision": decision_replay(
                 store, NOTICE, tokens=releases is not None, receipts=receipts

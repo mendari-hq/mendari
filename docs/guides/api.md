@@ -394,6 +394,15 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   the roles assigned by that request. If a pending member has since signed in,
   the retry omits the personal fields and marks them unavailable. Read the
   current membership before relying on any present-day permission.
+- To join before choosing an organization, use
+  `Client(url, session_cookie=cookie, joining_only=True)`. This mode permits only
+  `request_access(org, key=...)` and `accept_invitation(token, key=...)`. Each key
+  belongs to the signed-in person across organization changes. Asking returns
+  the same acknowledgement for every valid organization id. A retry after
+  refusal or a closed request cannot create a new request. Use a new key for a
+  new attempt. An invitation retry requires the same verified address and
+  membership and never switches the current session. Read `/api/auth/me` to
+  see the selected organization. Send a single `Idempotency-Key` header.
 - Call `acknowledge_notice` only after the person reviews the current notice.
   Reuse the key when retrying that acknowledgement. A replay of an earlier
   version never acknowledges a newer notice.

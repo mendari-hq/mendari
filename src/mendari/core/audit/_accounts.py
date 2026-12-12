@@ -16,8 +16,9 @@ from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import FIRST_ADMIN, FIRST_ADMIN_BY
 from mendari.core.db import Insert, Read, Update, Write
 from mendari.core.db import Session as _Session
-from mendari.core.idempotency import KeyRow, Replay
+from mendari.core.idempotency import PERSON_SCOPE, KeyRow, Replay, claimed, commit_reserved
 from mendari.errors import InvitationRefused
+from mendari.log_format import event_hash
 
 # The tables whose live rows make an organization known without a record of its own (before
 # memberships mode), each with what makes a row live: the smallest first, `decisions` last (no
@@ -757,9 +758,15 @@ class _Accounts(_Replays):
         address = accounts.normalise_email(verified_email)
         digest = _key(token)
         invited_org = ("(SELECT org FROM invitations WHERE token_sha256 = ?)", (digest,))
+        claim = self.keyed("accept_invitation")
         reads = [
-            Read("SELECT * FROM invitations WHERE token_sha256 = ?", (digest,)),
+            Read(
+                "SELECT i.*, o.name AS organization_name FROM invitations i "
+                "JOIN organizations o ON o.id = i.org WHERE i.token_sha256 = ?",
+                (digest,),
+            ),
             *_membership_reads(invited_org, _given(user_id), None),
+            *self.key_reads(claim),
         ]
         # The invitation and what its membership depends on in the opening; the person's
         # record, the acceptance, the membership and their events in one write sent with its
@@ -767,6 +774,8 @@ class _Accounts(_Replays):
         with self._db.session(exclusive=True, reads=reads) as db:
             now = _now()  # under the lock: expiry as of this transaction
             invitations, *rest = db.found
+            if claim is not None:
+                claim.check_opening(rest.pop()[0])
             row = invitations[0] if invitations else None
             if row is None or not _open_at(row, now):
                 raise InvitationRefused(
@@ -800,11 +809,9 @@ class _Accounts(_Replays):
                 found.user = [{"id": user_id}]
             accepted = ((row["id"], now, user_id),)
             writes.append(Update("invitations", ("id",), ("accepted_at", "accepted_by"), accepted))
-            self._append(
-                db,
-                f"invitation:{row['id']}",
-                "invitation.accepted",
-                {"id": row["id"], "org": row["org"], "user": user_id},
+            payload = {"id": row["id"], "org": row["org"], "user": user_id}
+            (event,) = self._append_many(
+                db, "invitation.accepted", [(f"invitation:{row['id']}", payload)]
             )
             membership, made = self._membership_made(
                 db,
@@ -814,8 +821,70 @@ class _Accounts(_Replays):
                 created_by=f"invitation:{row['id']}",
                 user_id=user_id,
             )
-            db.commit_with([*writes, *made], "")
+            digests = (
+                (
+                    _sha(
+                        [
+                            membership["id"],
+                            row["org"],
+                            user_id,
+                            membership["roles"],
+                            row["organization_name"],
+                        ]
+                    ),
+                )
+                if claim is not None
+                else ()
+            )
+            self.commit_event(db, claim, event, [*writes, *made], digests=digests)
         return membership
+
+    def replay_accepted(self, key: KeyRow, verified_email: str | None, token: str) -> Replay | None:
+        """Check the original invitation and live membership of the signed-in person.
+
+        A person may now have a different organization selected. The token and
+        verified address, original person and active grant must all match in one
+        snapshot. A later membership never revives the old answer.
+        """
+        if key.org != PERSON_SCOPE or len(key.ids) != 4 or not verified_email:
+            return None
+        subject, before, expected, binding = key.ids
+        try:
+            address = accounts.normalise_email(verified_email)
+        except ValueError:
+            return None
+        with self._db.snapshot() as db:
+            row = db.one(
+                "SELECT i.id, i.org, i.roles, o.name, m.id AS membership_id, "
+                "e.payload, e.created_at, e.hash FROM invitations i "
+                "JOIN organizations o ON o.id = i.org "
+                "JOIN memberships m ON m.org = i.org AND m.user_id = i.accepted_by "
+                "AND m.created_by = ? AND m.removed_at IS NULL "
+                "JOIN audit_events e ON e.prev_hash = ? AND e.decision_id = ? "
+                "AND e.event = 'invitation.accepted' WHERE i.token_sha256 = ? "
+                "AND i.email = ? AND i.accepted_by = ? AND i.accepted_at IS NOT NULL",
+                (subject, before, subject, _key(token), address, key.principal),
+            )
+        if not row or subject != f"invitation:{row['id']}" or row["hash"] != expected:
+            return None
+        if (
+            event_hash(before, subject, "invitation.accepted", row["payload"], row["created_at"])
+            != expected
+        ):
+            return None
+        try:
+            event = json.loads(row["payload"])
+            roles = json.loads(row["roles"])
+        except (ValueError, RecursionError):
+            return None
+        if event != {"id": row["id"], "org": row["org"], "user": key.principal}:
+            return None
+        if _sha([row["membership_id"], row["org"], key.principal, roles, row["name"]]) != binding:
+            return None
+        return Replay(
+            {"org": row["org"], "name": row["name"], "roles": roles},
+            unavailable={"selected": "not_kept"},
+        )
 
     def request_access(
         self, *, user_id: str, org: str, asker: Mapping[str, Any] | None = None
@@ -869,7 +938,11 @@ class _Accounts(_Replays):
                 "access.requested",
                 {"id": request["id"], "user": user_id, "org": org},
             )
-            db.commit_with(writes, "")
+            claim = claimed("request_access")
+            if claim is None:
+                db.commit_with(writes, "")
+            else:
+                commit_reserved(claim, db, writes)
         return request
 
     def access_requests(self, org: str | None = None) -> list[dict[str, Any]]:

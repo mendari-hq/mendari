@@ -69,6 +69,8 @@ from mendari.core.idempotency import (
 from mendari.core.log.receipts import Receipts
 from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.log_format import LogRefused
+from mendari.server import sessions
+from mendari.server.auth import COOKIE, InvitationAcceptRequest, OrganizationRequest
 from mendari.server.errors import error_response, identified, log_busy, unavailable_response
 from mendari.server.shared import principal_of
 
@@ -100,7 +102,7 @@ class Route:
 _DECISION = "a decision, rebuilt from its record (ADR-0037, section 2, point 7)"
 _PENDING = "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused"
 _STORE_PENDING = _PENDING + " (agent store)"
-_AUTH_PENDING = _PENDING + " (accounts; a secret's replay is `shown_once`)"
+_JOINING = frozenset({"request_access", "accept_invitation"})
 _REGISTRY_PENDING = _PENDING + " (registry, `hub_idempotency`; a token `shown_once`)"
 _SIGNED = (
     "natural: a signed record carries its own key (its nonce or its id), and the same nonce is "
@@ -202,14 +204,23 @@ ROUTES: dict[tuple[str, str], Route] = {
         "pending", _STORE_PENDING
     ),
     # Accounts.
-    ("POST", "/api/auth/access-requests"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/access-requests"): Route(
+        "keyed",
+        "a person's acknowledgement including every masked refusal",
+        "request_access",
+        status=202,
+    ),
     ("POST", "/api/auth/access-requests/{request_id}"): Route(
         "in_write", "the grant and original membership or the refusal", "handle_access_request"
     ),
     ("POST", "/api/auth/invitations"): Route(
         "in_write", "original invitation, with its link shown once", "create_invitation", status=201
     ),
-    ("POST", "/api/auth/invitations/accept"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/invitations/accept"): Route(
+        "in_write",
+        "the original invitation grant without selecting an organization again",
+        "accept_invitation",
+    ),
     ("DELETE", "/api/auth/invitations/{invitation_id}"): Route(
         "in_write", "the original invitation revocation", "revoke_invitation", status=204
     ),
@@ -372,6 +383,21 @@ def _route_of(routes: Sequence[BaseRoute], scope: Scope) -> tuple[str, dict[str,
 
 
 Replayer = Callable[[KeyRow], "Replay | None"]
+InvitationReplayer = Callable[[KeyRow, str | None, str], "Replay | None"]
+
+
+def _identity(request: Request, route: Route) -> KeyScope | None:
+    """Use the same verified membership session for the guard, write and replay."""
+    principal = principal_of(request)
+    if route.result_kind in _JOINING:
+        if (
+            principal.kind != "user"
+            or not isinstance(getattr(request.state, "member_session", None), dict)
+            or not sessions.read(request, COOKIE)
+        ):
+            return None
+        return KeyScope(idempotency.PERSON_SCOPE, principal.id)
+    return KeyScope(principal.org or tenancy.DEFAULT_ORG, principal.id)
 
 
 class Idempotency:
@@ -390,6 +416,7 @@ class Idempotency:
         lease_s: Callable[[str], float],
         ids: Callable[[str], tuple[str, ...]],
         routes: Callable[[], Sequence[BaseRoute]],
+        accepted: InvitationReplayer | None = None,
     ) -> None:
         self.app = app
         self.keys = keys
@@ -398,13 +425,14 @@ class Idempotency:
         self.lease_s = lease_s
         self.ids = ids
         self.routes = routes
+        self.accepted = accepted
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] not in MUTATING:
             await self.app(scope, receive, send)
             return
-        raw = Headers(scope=scope).get(HEADER)
-        if raw is None:
+        key_headers = Headers(scope=scope).getlist(HEADER)
+        if not key_headers:
             await self.app(scope, receive, send)
             return
         found = _route_of(self.routes(), scope)
@@ -419,7 +447,9 @@ class Idempotency:
             )
             return
         try:
-            key = idempotency.parse_key(raw)
+            if len(key_headers) != 1:
+                raise KeyRefused("send exactly one Idempotency-Key header")
+            key = idempotency.parse_key(key_headers[0])
         except KeyRefused as refused:
             await _answer(path, 400, refused)(scope, receive, send)
             return
@@ -433,10 +463,12 @@ class Idempotency:
             await capped(scope, receive, send)
             return
         request = Request(scope)
-        principal = principal_of(request)
-        org = principal.org or tenancy.DEFAULT_ORG
-        key_scope = KeyScope(org, principal.id)
-        hashed = idempotency.key_hash(self.secret, org, principal.id, key)
+        key_scope = _identity(request, route)
+        if key_scope is None:
+            # No valid person session: let the route return its ordinary sign-in refusal.
+            await self.app(scope, _replayed(body), send)
+            return
+        hashed = idempotency.key_hash(self.secret, key_scope.org, key_scope.principal, key)
         method = scope["method"]
         print_ = idempotency.fingerprint(
             self.secret, method, template, params, semantic_query(request), body
@@ -446,7 +478,17 @@ class Idempotency:
         # again; the reservation's fresh read covers a row that came meanwhile.
         looked = LOOKED in state
         first: KeyRow | None = state.pop(LOOKED, None)
-        keyed = _Keyed(self, route, key_scope, hashed, print_, f"{method} {template}", path, state)
+        keyed = _Keyed(
+            self,
+            route,
+            key_scope,
+            hashed,
+            print_,
+            f"{method} {template}",
+            path,
+            state,
+            joining=body if route.result_kind in _JOINING else None,
+        )
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -566,10 +608,13 @@ class _Keyed:
         name: str,
         path: str,
         state: dict[str, Any],
+        *,
+        joining: bytes | None = None,
     ) -> None:
         self.owner, self.route, self.scope = owner, route, scope
         self.hashed, self.fingerprint, self.name, self.path = hashed, fingerprint, name, path
         self.state = state
+        self.joining = joining
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -659,6 +704,20 @@ class _Keyed:
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:
+        if self.joining is not None:
+            # Only consult these bytes after the keyed fingerprint matched. No address,
+            # submitted organization or invitation token belongs in a key row.
+            replay = None
+            if row.result_kind == self.route.result_kind and row.route == self.name:
+                if row.result_kind == "request_access":
+                    org = OrganizationRequest.model_validate_json(self.joining).org
+                    replay = Replay({"org": org, "requested": True})
+                elif self.owner.accepted is not None:
+                    token = InvitationAcceptRequest.model_validate_json(self.joining).token
+                    replay = self.owner.accepted(
+                        row, self.state["member_session"].get("email"), token
+                    )
+            return self._reply(row, replay)
         kind = "action" if row.result_kind.startswith("action/1/") else row.result_kind
         if kind.startswith("grade/1/"):
             kind = "grade"
@@ -715,22 +774,23 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
     read the key again: a new key goes straight to its reservation."""
     if request.method not in MUTATING:
         return None
-    raw = request.headers.get(HEADER)
-    if raw is None:
+    key_headers = request.headers.getlist(HEADER)
+    if len(key_headers) != 1:
         return None
     found = _route_of(request.app.router.routes, request.scope)
     route = None if found is None else ROUTES.get((request.method, found[0]))
     if route is None or route.policy not in ("keyed", "in_write"):
         return None
     try:
-        key = idempotency.parse_key(raw)
+        key = idempotency.parse_key(key_headers[0])
     except KeyRefused:
         return None
-    principal = principal_of(request)
-    org = principal.org or tenancy.DEFAULT_ORG
-    hashed = idempotency.key_hash(secret, org, principal.id, key)
+    scope = _identity(request, route)
+    if scope is None:
+        return None
+    hashed = idempotency.key_hash(secret, scope.org, scope.principal, key)
     try:
-        row = keys.look_up(KeyScope(org, principal.id), hashed)
+        row = keys.look_up(scope, hashed)
     except StoreBusy:
         return None
     request.scope.setdefault("state", {})[LOOKED] = row

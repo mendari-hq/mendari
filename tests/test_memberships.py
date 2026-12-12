@@ -1015,6 +1015,29 @@ def test_an_administrator_invites_and_the_link_is_shown_once(
     assert store.verify()["ok"]
 
 
+@pytest.mark.parametrize("accepting", [True, False])
+def test_keyed_join_records_the_new_person_only_with_their_first_effect(
+    members: TestClient, store: AuditStore, idp: FakeIdp, accepting: bool
+) -> None:
+    made = invite(members, admin_of(store), roles=("reviewer",))
+    sign_in(members, idp, sub="ada", email="ada@example.org", email_verified=True, name="Ada")
+    ada = person_id(IDP, "ada")
+    assert store.user(ada) is None
+    headers = {"Idempotency-Key": "first-join"}
+    path = ACCEPT if accepting else "/api/auth/access-requests"
+    body = {"token": token_of(made)} if accepting else {"org": "clinic-a"}
+    before = store.verify()["events"]
+    answer = members.post(path, json=body, headers=headers)
+    assert answer.status_code == (200 if accepting else 202)
+    again = members.post(path, json=body, headers=headers)
+    assert (
+        again.status_code == answer.status_code and again.headers["Idempotent-Replayed"] == "true"
+    )
+    expected = ["invitation.accepted", "membership.created"] if accepting else ["access.requested"]
+    assert [e["event"] for e in chained_since(store, before)] == ["user.recorded", *expected]
+    assert store.user(ada) is not None and store.verify()["ok"]
+
+
 def test_an_invited_person_with_no_record_accepts_and_is_recorded_once(
     members: TestClient, store: AuditStore, idp: FakeIdp
 ) -> None:

@@ -133,7 +133,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from mendari.core import accounts, clock, tenancy
+from mendari.core import accounts, clock, idempotency, tenancy
 from mendari.core.audit import (
     KEY_DAYS,
     KEY_MAX_DAYS,
@@ -2031,6 +2031,9 @@ def add_membership_routes(app: FastAPI, auth: Auth) -> None:
             security_log.event(
                 "auth.access.requested", actor=principal.id, org=body.org, ids=[str(made["id"])]
             )
+        claim = idempotency.claimed("request_access")
+        if claim is not None and not claim.committed:
+            claim.keys.acknowledge(claim)
         return JSONResponse({"org": body.org, "requested": True}, status_code=202)
 
     @app.post(

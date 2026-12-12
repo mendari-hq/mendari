@@ -12,7 +12,7 @@
     "mendari.core.agent_store:AgentStore.revoke_key": 7,
     "mendari.core.agent_store:AgentStore.withdraw": 7,
     "mendari.core.audit._accounts:_Accounts._organization": 6,
-    "mendari.core.audit._accounts:_Accounts.accept_invitation": 12,
+    "mendari.core.audit._accounts:_Accounts.accept_invitation": 13,
     "mendari.core.audit._accounts:_Accounts.add_membership": 10,
     "mendari.core.audit._accounts:_Accounts.bind_pending": 11,
     "mendari.core.audit._accounts:_Accounts.bootstrap": 7,

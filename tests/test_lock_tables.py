@@ -112,7 +112,8 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "4",
         "a keyed route's one chained write takes its key's row in its own statement "
         "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
-        "commits it in its guard (`Claim.guard`), both under the lock; outside it, `reserve`, "
+        "commits it in its guard (`Claim.guard`), as does a request to join. Outside the "
+        "lock, `acknowledge` settles masked requests with the same guard. It and `reserve`, "
         "`take_over`, `release`, `partial`, `forget` (on a counter's session) and the retention "
         "job's `purge` (on the unchained pool) each send their one write, its parts' with it, "
         "with its COMMIT in one round trip (`commit_with`, as D3 does for `add_usage`), so no "
@@ -201,6 +202,7 @@ OUTSIDE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
 # reach it are read as writing it there: a converted site's reservation, the guard of its one
 # write (ADR-0038), on the engine's keys (the registry's chained writes reserve none).
 RESERVATION = (f"{_IDEMPOTENCY}.reservation", "Insert(keys, ...)")
+PARENT_GUARD = ("mendari.core.idempotency:Claim._parent", "Update(keys, ...)")
 _LOG_BUILT = "mendari.core.log.integrator:Integrator._built"
 _LOG_TURN = "mendari.core.log.integrator:Integrator._tried"
 # The same SQL builder runs on either store. Resolve every dynamic write to both
@@ -230,6 +232,10 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     RESERVATION: (
         "`idempotency_keys`, under the chain's lock: a route's key reserved by the guard of a "
         "converted site's one write (ADR-0037, ADR-0038), never written there otherwise"
+    ),
+    PARENT_GUARD: (
+        "the engine's idempotency key in a request to join. Its single parent update "
+        "guards a new request under the chain lock or a masked acknowledgement outside it"
     ),
     ("mendari.core.audit._accounts:_Accounts.request_access", "a statement: read.sql"): (
         "nothing: a request to join's facts (`_request_reads`' SELECTs), read before the lock"
@@ -280,6 +286,7 @@ SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
     **_LOG_WRITES,
     **OUTSIDE_KEYS,
     RESERVATION: ("idempotency_keys",),
+    PARENT_GUARD: ("idempotency_keys",),
 }
 # Writes a site commits that it is handed as values the reader cannot follow, by the site: the
 # tables, and the call in its source that builds them.
@@ -353,7 +360,9 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
         "mendari.core.audit._governance:_Governance.hold_automation",
         "mendari.core.audit._governance:_Governance.lift_hold",
         "mendari.core.audit._review:_Review.propose_action",
+        "mendari.core.audit._accounts:_Accounts.request_access",
     } <= inventory.tables["idempotency_keys"][LOCKED]
+    assert f"{_IDEMPOTENCY}.acknowledge" in inventory.tables["idempotency_keys"][OUTSIDE]
 
 
 def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None:
