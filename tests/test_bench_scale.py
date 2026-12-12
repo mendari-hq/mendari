@@ -387,3 +387,95 @@ def test_accepted_evidence_requires_the_export_identity_and_a_real_tail() -> Non
                 {"ok": True, "verified_events": 100000 - cutoff},
                 True,
             )
+
+
+def test_export_phases_are_positive_sequential_durations_within_one_worker() -> None:
+    recipe = bench.ScaleRecipe("engine", 100_000, 41)
+    fixture = {"events": 100000, "leaves": 100002, "decisions_per_owner": {"a": 1}}
+    node = {"verified_leaves": 100002, "elapsed_ms": 4.0, "peak_rss_bytes": 3000}
+    complete = {
+        "verified_leaves": 100002,
+        "streams": 2,
+        "bytes": 256,
+        "sha256": "a" * 64,
+        "write_ms": 4,
+        "elapsed_ms": 4.0,
+        "wall_ms": 12,
+        "typescript": node,
+    }
+    bench._engine_job(recipe, "export", fixture, complete, True)
+    for change in (
+        {"wall_ms": 10},
+        {"wall_ms": float("inf")},
+        {"elapsed_ms": True},
+        {"write_ms": False},
+        {"write_ms": -1},
+        {"typescript": dict(node, elapsed_ms=True)},
+        {"typescript": dict(node, peak_rss_bytes=True)},
+        {"typescript": dict(node, verified_leaves=100002.0)},
+        {"verified_leaves": 100002.0},
+        {"streams": 2.0},
+    ):
+        with pytest.raises(ValueError):
+            bench._engine_job(recipe, "export", fixture, {**complete, **change}, True)
+    without_node = {k: v for k, v in complete.items() if k != "typescript"}
+    bench._engine_job(recipe, "export", fixture, {**without_node, "wall_ms": 8}, False)
+    with pytest.raises(ValueError):
+        bench._engine_job(recipe, "export", fixture, {**without_node, "wall_ms": 7}, False)
+
+
+def test_a_tail_has_one_integer_population_and_no_full_walk_claims() -> None:
+    recipe = bench.Recipe("engine", 200, 41)
+    fixture = {"events": 200, "checkpoint_events": 199}
+    complete = {"ok": True, "verified_events": 1}
+    bench._engine_job(recipe, "tail", fixture, complete, False)
+    for prefix, suffix in ((True, 199), (199, True), (199.75, 0.25), (199.0, 1), (199, 1.0)):
+        with pytest.raises(ValueError):
+            bench._engine_job(
+                recipe,
+                "tail",
+                {**fixture, "checkpoint_events": prefix},
+                {"ok": True, "verified_events": suffix},
+                False,
+            )
+    for extra in (
+        {"notes": {"checked": 3, "unchecked": 0, "erased": 0}},
+        {"attempted_events": 1},
+        {"failure": {"code": "org_walk"}},
+    ):
+        with pytest.raises(ValueError):
+            bench._engine_job(recipe, "tail", fixture, {**complete, **extra}, False)
+
+
+def test_only_the_complete_historical_org_walk_diagnostic_can_be_classified() -> None:
+    recipe = bench.Recipe("engine", 10_000, 41)
+    fixture = {"events": 10000, "leaves": 10002, "checkpoint_events": 4371}
+    historical = {
+        "reason": "log",
+        "code": "org_walk",
+        "sequence": 8646,
+        "leaf": 8647,
+        "previous_leaf": 63,
+        "first_tail_leaf": 4373,
+        "page_size": 4096,
+    }
+    job = {"ok": False, "attempted_events": 5629, "failure": historical}
+    bench._engine_job(recipe, "tail", fixture, job, False)
+    for field in historical:
+        damaged = {k: v for k, v in historical.items() if k != field}
+        with pytest.raises(ValueError):
+            bench._engine_job(recipe, "tail", fixture, {**job, "failure": damaged}, False)
+    for change in (
+        {"previous_leaf": 4373},
+        {"leaf": 4374, "sequence": 4373},
+        {"sequence": 10001},
+        {"sequence": 8647},
+        {"first_tail_leaf": 4374},
+        {"page_size": True},
+        {"page_size": 0},
+        {"reason": "order"},
+    ):
+        with pytest.raises(ValueError):
+            bench._engine_job(
+                recipe, "tail", fixture, {**job, "failure": {**historical, **change}}, False
+            )
