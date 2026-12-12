@@ -643,6 +643,14 @@ preview deployments. The engine has a separate key and origin.
 Before moving an older registry to its first logged layout, `mendari migrate --check`
 validates the configured signing identities. Resolve any conflict before migration.
 
+The 0.5.1 client binds Mendari's existing acceptance key
+(`ed25519:85f132e2be678b2c`) to the initial registry log entry for
+`openhealth-hub-gray.vercel.app/mendari/registry-log`. Its SHA-256 trust entry hash is
+`a58a5fa79af487b78e9d63a992ce18148449546cd32b7bbfffe3e001cadeef69`.
+The origin is a permanent name inside signed notes. Changing the address clients
+connect to leaves that name in place. A key rotation extends this history through
+a signed introduction. Keep the original root in the client.
+
 The standalone service signs on a background thread. The hosted deployment checks
 for new entries after a publisher write and runs the authenticated log job every
 half hour, including a heartbeat on an idle registry. A configured registry with
@@ -662,8 +670,9 @@ consistency with the last head it kept, the withdrawal list and the version's
 publication receipt. The archive hash and the digest computed from its files must
 agree with the receipt. The default maximum age is six hours.
 `MENDARI_REGISTRY_MAX_HEAD_AGE_S` can lower it to as little as 300 seconds.
-A client warns about a registry that has never served it a log. Once it has accepted
-one, a missing log is a refusal. Preserve both signed notes if it reports a fork.
+The client requires a log from the first pull when the acceptance key has a
+shipped log root. For other registries it warns until it accepts a log, then
+refuses a missing log. Preserve both signed notes if it reports a fork.
 A client seeing a private fork for the first time needs a comparison with another
 client or an independent copy to discover it.
 
@@ -734,7 +743,7 @@ before it fetches the archive:
 | published a key before, and now publishes none or another | (any) | **refused**, as a changed host key is |
 
 A machine trusts the registry's key when it is one shipped with the client
-(`src/mendari/hub/registry_keys.json`, public keys only, never a hostname) or the one it pinned
+(`src/mendari/hub/registry_keys.json`, public keys and signed log identities) or the one it pinned
 for that registry's URL on first use (`trusted_keys.json` in `~/.config/mendari`, the
 `@registry` entry). The shipped file holds the Mendari registry's key (`ed25519:85f132e2be678b2c`,
 made 2026-11-15); a self-hosted registry's key is pinned on first use
@@ -799,8 +808,8 @@ Known limits, stated plainly:
     | `required` | the registry shows no key: every pull is counter-signed by a shipped or pinned key |
     | `shipped` | the registry's key is not one shipped with the client: nothing is trusted on first use |
 
-    Use `shipped` on any machine that pulls from the hosted registry once its key ships with
-  the client, and `required` for a self-hosted registry that has a key. A value that is not one
+    Use `shipped` on any machine that pulls from the hosted registry
+  and `required` for a self-hosted registry that has a key. A value that is not one
   of the three refuses every pull.
 - **A cached copy is re-checked by a running server, not by the command line.** A server
   asks each registry its agents came from whether it publishes a signing key, in the same read
