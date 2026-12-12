@@ -856,8 +856,12 @@ Only one request can consume an upload. While another request is joining
 it, wait for `Retry-After` and resend the original request. A lost success
 can be recovered with the original key after the bytes have been removed.
 A permanent rejection uses up the upload too. A retry gives the recorded
-refusal status without repeating the detector report. A quota or temporary
-database refusal leaves the parts eligible for a later attempt until expiry.
+refusal status without repeating the detector report. A daily quota,
+temporary organization storage shortage or confirmed database rollback
+leaves the parts available until expiry. A single object over the write
+limit is a terminal refusal. For an unkeyed completion, a `503 PartlyDone`
+without `Retry-After` means the server could not confirm whether the bytes
+were consumed. Check the stored versions or datasets before trying again.
 The dataset must fit the configured write limit after sealing, including
 the receipt and metadata. The total upload limit can be larger.
 

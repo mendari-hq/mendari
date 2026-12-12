@@ -126,6 +126,10 @@ class StoreError(MendariError):
         super().__init__(message)
 
 
+class StorageFull(StoreError):
+    """Current organization storage usage refuses an otherwise retryable upload."""
+
+
 class DatasetMoved(StoreError):
     """The chain changed between source validation and the guarded write."""
 
@@ -760,7 +764,7 @@ class AgentStore:
             (org,),
         )
         if files + int(datasets["n"] if datasets else 0) + adding > allowed:
-            raise StoreError(
+            raise StorageFull(
                 f"this organization's store would hold more than {allowed} bytes of files and "
                 "datasets (MENDARI_STORE_ORG_BYTES)",
                 413,

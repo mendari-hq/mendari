@@ -166,3 +166,22 @@ def test_creation_receipt_keeps_the_skipped_count_when_a_source_has_no_input(
     before = counts(sample.world)
     again = build(sample)
     assert again.json() == {**made.json(), "replay": COMPLETE} and counts(sample.world) == before
+
+
+def test_the_only_pinned_source_disappears_as_the_builder_reads_it(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.evals import corrections
+
+    selected = corrections.corrections_dataset
+
+    def erased(*args: Any, **kwargs: Any) -> Any:
+        sample.erase()
+        return selected(*args, **kwargs)
+
+    before = counts(sample.world)
+    with monkeypatch.context() as patch:
+        patch.setattr(corrections, "corrections_dataset", erased)
+        result = build(sample, limit=1)
+    assert result.status_code == build(sample, limit=1).status_code == 409
+    assert counts(sample.world)[:2] == before[:2]

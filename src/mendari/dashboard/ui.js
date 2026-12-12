@@ -247,9 +247,8 @@ export async function api(path, options = {}, asked = false) {
 // Keep one key, person and organization for this click, including ui.js's busy
 // retries. A lost response or a cut JSON body gets one bounded recovery attempt.
 // A refusal (including a server that does not take keys) never loses its key.
-export async function keyedWrite(path, options, { empty = false, lost, store = false, draft = false } = {}) {
-  // A draft can wait out one 60 s reservation after an interrupted upload.
-  const until = options.pendingUntil ?? Date.now() + BUSY_PATIENCE_MS + (draft ? 60_000 : 0);
+export async function keyedWrite(path, options, { empty = false, lost, store = false } = {}) {
+  const until = options.pendingUntil ?? Date.now() + BUSY_PATIENCE_MS;
   const headers = {
     "content-type": options.body instanceof Blob ? "application/octet-stream" : "application/json", ...orgPin(),
     "idempotency-key": crypto.randomUUID(),
@@ -271,12 +270,26 @@ export async function keyedWrite(path, options, { empty = false, lost, store = f
 }
 
 // Keep a signed archive in binary form. All other store writes send the same JSON on every try.
-export function storeWrite(method, path, body, { draft = false } = {}) {
+export async function storeWrite(method, path, body, { reserved = false } = {}) {
   const payload = body instanceof Blob ? body : JSON.stringify(body);
-  return keyedWrite(path, { method, body: payload }, {
-    store: true, draft,
-    lost: "The agent store reply was lost. Refresh the list before trying again.",
-  });
+  const request = { method, body: payload };
+  const lost = "The agent store reply was lost. Refresh the list before trying again.";
+  if (!reserved) return keyedWrite(path, request, { store: true, lost });
+  // A draft or queued job can outlive a dropped reply. Allow its original
+  // reservation to expire, with time for a retry under the same key.
+  const patience = 60_000 + BUSY_PATIENCE_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), patience);
+  try {
+    return await keyedWrite(path, {
+      ...request, signal: controller.signal, pendingUntil: Date.now() + patience,
+    }, { store: true, lost });
+  } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") throw new Error(lost);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this

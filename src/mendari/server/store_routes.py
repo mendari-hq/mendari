@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari.core import idempotency, store_admin, upload_lease
 from mendari.core.agent import MANIFEST, Agent
-from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
+from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StorageFull, StoreError
 from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import CallBudget, Decision, DecisionResult
@@ -149,7 +149,13 @@ class KeyRequest(BaseModel):
     public_pem: str = Field(max_length=4096, description="an Ed25519 public key, PEM")
 
 
+class _CapacityRefusal(HTTPException):
+    """The organization can make room for the same staged upload."""
+
+
 def _refused(error: StoreError | HubError) -> HTTPException:
+    if isinstance(error, StorageFull):
+        return _CapacityRefusal(error.status, str(error))
     return HTTPException(getattr(error, "status", 422), str(error))
 
 
@@ -474,18 +480,22 @@ def add_store_routes(
             try:
                 data = store.uploaded(org, upload_id)
                 answer = make(data, lease)
-            except StoreError as error:
-                raise _refused(error) from None
+            except (HTTPException, StoreError) as error:
+                refusal = _refused(error) if isinstance(error, StoreError) else error
+                if isinstance(refusal, _CapacityRefusal) or refusal.status_code not in (
+                    404,
+                    409,
+                    413,
+                    422,
+                ):
+                    lease.release()
+                else:
+                    lease.reject(claim, refusal.status_code)
+                    finished(org, upload_id)
+                raise refusal from None
             if answer.status_code != 201:
                 # A detector returns a report only to the first caller.
                 lease.reject(claim, answer.status_code)
-        except HTTPException as refusal:
-            if refusal.status_code in (404, 409, 413, 422):
-                lease.reject(claim, refusal.status_code)
-                finished(org, upload_id)
-            else:
-                lease.release()
-            raise
         except StoreBusy:
             # A busy transaction committed nothing. Never release an uncertain
             # write, or an upload someone else already took over.
@@ -1107,6 +1117,12 @@ def add_store_routes(
             records, skipped = corrections_dataset(
                 store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
             )
+            if not records and claim is not None:
+                # Empty builds have no publication-time check. A change to the
+                # pinned selection is still a conflict on the very first reply.
+                _, latest = store.improvement_selection(org, body.version, body.limit)
+                if latest != claim.ids[1]:
+                    raise StoreError("the selection changed since this request began", 409)
         except StoreError as error:
             raise _refused(error) from None
         if not records:

@@ -144,7 +144,8 @@ replace a part by sending it again before another request begins completion.
 Before switching writers, stop all earlier instances and direct clients.
 Finish or discard pending uploads first. Earlier releases may have kept
 temporary bytes after creating a dataset. The new writer refuses to consume
-those older upload ids. Start a new upload after reconciling prior results.
+those older upload ids and excludes them from the three pending slots.
+Start a new upload after reconciling prior results.
 Temporary bytes expire after one day on the database clock. A failed cleanup
 after a confirmed result leaves the upload spent. A later upload sweeps
 those parts, and they no longer count against the pending limit.
