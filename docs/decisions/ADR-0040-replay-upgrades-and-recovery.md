@@ -230,7 +230,9 @@ A detached replay proves structural agreement only. It cannot prove the origin o
 integrity of the supplied operands. To report authenticated integrity, require the
 original canonical record bytes, their exact digest in the matching decision event
 and verification back to an independent signed head or checkpoint. Report the
-anchor and its scope. If no anchor is available, report that limitation.
+anchor and its scope. Authenticate later action events separately. A receipt
+for the creation event alone covers none of them. If an anchor is unavailable,
+report that limitation.
 
 For record `/2` reject duplicate members, extra members, non-canonical encodings,
 invalid UTF-8, unknown versions and trailing bytes before display or evaluation.
@@ -514,6 +516,35 @@ dump, WAL, sealed text, event payloads, secrets or E6 journal objects into the p
 log or the long-lived log archive. A site uses a second host under a separate custodian.
 A different directory or volume on the same host is insufficient.
 
+### Serving and recovery ownership
+
+The independent keeper starts each enrolled generation in `closed`. Its durable
+state names one owner, one mode, a monotone fencing token and a lease expiry on
+its own clock. The keeper serializes ownership and consumption. In `serving`
+one authorized coordinator may delegate individual operations to instances.
+A renewal extends that same owner's expiry only before it expires. A takeover,
+a change of mode or a return to service consumes a new token. Expiry, loss of
+quorum or loss of the grant closes positive authority. Workers cannot renew or
+transfer a controller lease. Acquire exclusive `recovering` ownership before
+fencing the failed generation. The former owner and its permits must be
+ineffective at every receiver before the first recovery mutation.
+
+A stable operation digest binds the original generation, request identity and
+immutable intent. A separate signed authorization envelope binds its digest,
+the current generation, lease token, expiry, receiver and a single-use nonce.
+Refreshing this envelope never allocates another operation. The receiver checks
+and consumes the permit atomically with the operation, recording its result or
+uncertainty. A lost response permits a read of that result only. A receiver
+that cannot consume the permit atomically needs a serializing, durable gateway
+and target-side deduplication. With neither, protected execution stays disabled.
+
+Hold the recovery lease until every recovery result and new generation's cut
+is independently committed. Hand back under a fresh `serving` token only after
+verifying the new receipts, routing and operators' authority. Revoke recovery
+credentials and require positive acknowledgements from each receiver. Keep
+automation and release interlocks engaged at handback. A later explicit grant
+may lift them. A failed handback returns to `closed` and proves no release.
+
 ### A durable intent precedes what it protects
 
 Use a small independent append service with a storage adapter for a site's remote
@@ -620,8 +651,8 @@ union of restrictions. A confirmation references exactly one intent in its lane.
   irreversible `seal` as the next successor in **each** lane. An append racing it is
   either included before the seal or refused. A stale view cannot create a seal over
   an occupied slot. Confirm against the independent custodian's current generation
-  and high-water marks. Verify every link, signature, version and count through both
-  seals. No new intent is accepted under a sealed generation. Never treat a missing
+  and high-water marks. Verify the independent indexed snapshot and all signatures,
+  links, versions and counts in both bounded suffixes through their seals. No new intent is accepted under a sealed generation. Never treat a missing
   tail, an unreachable custodian, a stale pointer, or an unsigned, truncated or
   divergent history as empty. Recovery itself has a separate fenced run id.
 - Bind a backup manifest to deployment, generation, store marks and layouts, database
@@ -630,7 +661,9 @@ union of restrictions. A confirmation references exactly one intent in its lane.
   and every unresolved operation crossing them. A preparation before the backup
   can commit after it. Reconcile by matching operation witnesses **inside the
   recovered snapshot**, never just by replaying entries with a later time or index.
-  Initially scan the whole retained generation. To compact, seal a signed snapshot
+  The timed recovery path uses the authenticated snapshot and its bounded suffix
+  only. Run a full generation fold independently at commissioning and in drills,
+  never as a substitute for missing recovery evidence. Seal a signed snapshot
   of all outstanding denials, erasures, effects and open intents, prove equivalence
   on the oldest restorable backup, and retain the suffix and all older required keys.
   Carry those facts into the next generation so a second restore cannot forget them.
@@ -670,7 +703,7 @@ already included in a verified prefix is not applied twice.
 An action UUID, request key or the current input hash alone cannot identify a
 previously spent natural proposal. A restore before a request-time proposal can
 allocate a different UUID. Rotation of the input hash key also changes
-`arguments_hash`. Before allocating or disclosing an action id, reserve an
+`arguments_hash`. Before assigning an externally usable action identity, reserve an
 independent HMAC-SHA256 tag over length-framed fields in this order. Use a
 `mendari.recovery-proposal/1` label, the persistent deployment id, organization,
 decision id, original declared action name and the exact canonical argument bytes.
@@ -678,8 +711,18 @@ The keeper retains the tag and its key epoch only. It never receives the argumen
 The deployment holds this key separately from the signing and input-hash keys.
 The tag deliberately omits generation, runner, attempt, request key and action id.
 
-Atomically check and reserve against every retained tag epoch before any new
-proposal. At start, atomically claim the natural identity across all its epochs
+A paid decision may generate provisional ids under its already protected decision
+intent before its proposals are known. A provisional id cannot be disclosed,
+approved, released, replayed as authority or used to contact a target. Persist the
+paid decision, costs and provisional ids even if the keeper is unavailable. A
+subsequent, independently confirmed binding binds the immutable proposal tag to
+that provisional id and the original operation. Only that binding can make it
+usable, and a fresh stop check still precedes release. A missing epoch or
+unprovable binding quarantines the entire affected decision. Never mint an
+alternative id to clear that condition.
+
+Atomically check and reserve against every retained tag epoch before making any
+proposal usable. At start, atomically claim the natural identity across all its epochs
 and bind the decision, action id, approved runner and stable start id. Serialize
 competitors for that identity. The independent denial survives every recovery,
 lift of the release interlock and local expiry. Retain the comparison keys until
@@ -690,7 +733,14 @@ authority from changing keys or callers. Unrelated new decisions still require
 target-side deduplication by the receiving system's business identity.
 
 Ordinary E4 receipts require the original decision and start. If either is missing,
-append a recovery-only `settlement` to the independent journal. Authenticate the
+use a recovery-only `settlement` in the independent journal. Require a proven
+commit of the original start under its original generation. A preparation
+alone is permanently spent with unknown outcome and cannot be settled. Append
+the settlement under current authority while binding the original generation,
+its witness and the start digest. A compare-and-set on the independent start
+record moves only a proven, unresolved start to a terminal state. Every ordinary
+E4 receipt consults the same record before committing, even if the local start
+survived but the local receipt did not. A surviving terminal result prevails. Authenticate the
 currently authorized original runner, bind its identity to the witnessed start,
 natural tag, original scope and intent digest, and require a signed terminal
 attestation with an opaque evidence commitment. Only an identical duplicate
@@ -895,7 +945,10 @@ under its retention policy. Compare the snapshot with a full fold in the drill.
 Verify the checkpoint signature, lane roots, cut and index digests independently
 before using it, and replay the entire suffix. Detect gaps, rollback and omission.
 
-Before enrolment measure the maximum suffix in entries and bytes, transfer,
+Before enrolment bound snapshot bytes and cardinality, open intents, retained
+denials, spent starts, settlements and retained key epochs. Enforce each bound
+at admission including projected growth before the next cut. Measure the
+maximum suffix in entries and bytes, transfer,
 decryption, reconciliation throughput, database restore and full verification
 time, memory for records and key indexes, plus cutover and probe time. Budget
 these together. Enforce those ceilings at admission, including in-flight credits,

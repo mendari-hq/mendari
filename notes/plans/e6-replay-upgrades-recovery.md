@@ -264,12 +264,6 @@ fails the integrity check even where its evaluation agrees. No epsilon equality.
   authority or a permanent free-text field. Compare a real scoped approval.
 - [ ] Verify canonical `/2` bytes, including duplicate names, added whitespace
   and changed low bits as negative controls. Preserve published `/1` behaviour.
-- [ ] Exercise scoped decision, action, effect and hold reads with the other
-  organization's ids. A forged note reference cannot cross decision ownership.
-  Require explicit scope and matching event ownership at scanner entry and resume.
-  Cover input erasure, retention purge, note-only erasure, retired keys and a
-  legacy immutable plaintext record after a mode change as different cases.
-
 - [ ] `tests/test_policy_replay.py` makes a decision in memory, discards the agent
   and result, then reads only its replay member in a new process. Patch provider
   construction, schema loads, stores, socket opens, dynamic module resolution driven
@@ -315,6 +309,11 @@ vectors only. No `/5` record is relabelled replayable.
 
 ### Before enabling a producer
 
+- [ ] Ship the compatible activation controller before switching on the new
+  writer. Verify fencing and readiness of the registry at its unchanged mark,
+  as well as the engine. Keep the independent checks for the authority of
+  each later action event distinct from a creation receipt.
+
 - [ ] Move the activation controller, census, dry run, both-store readiness
   and rollback rehearsals of phase 3 ahead of every `/6` producer. Package
   immutable runtime manifests with independent test pins. Missing objects
@@ -326,6 +325,13 @@ vectors only. No `/5` record is relabelled replayable.
   events must never be replayed by an equal-mark expansion.
 
 ### Producer and scanner
+
+- [ ] Exercise scoped decision, action, effect and hold reads with the other
+  organization's ids. A forged note reference cannot cross decision ownership.
+  Require explicit scope and matching event ownership at scanner entry and resume.
+  Cover input erasure, retention purge, note-only erasure, retired keys and a
+  legacy immutable plaintext record after a mode change as different cases.
+
 
 - [ ] In `Decision.decide` pass final basis and checked facts into `made` on both
   paths. Attach an immutable internal value to `DecisionResult`, excluded from
@@ -511,6 +517,20 @@ permitted only as an explicitly labelled test double.
   accidentally start an older host after restoring a backup.
 
 ### Machine checks
+
+- [ ] Fail the keeper after provider execution but before action binding.
+  Record paid work once. Check every access path under a provisional id and
+  require no release. A lost identity-key epoch quarantines the whole decision.
+- [ ] Exercise the lease from closed to serving, delegation, renewal, expiry,
+  takeover, exclusive recovery and handback. Consume a permit twice under
+  different worker identities. Only one operation may be accepted. Refreshing a
+  permit or generation cannot create a second logical effect.
+- [ ] Refuse terminal settlement on a preparation without a committed start.
+  Restore a committed start without its later terminal receipt. Test both
+  ordinary E4 receipts and recovery settlement against that independent result.
+- [ ] Bound snapshot size, retained epochs, denials and suffix work independently.
+  Measure the snapshot and suffix in timed recovery. Compare the independent
+  full-generation fold as a separate evidence step.
 
 - [ ] Run `Client.run_action` from three restored cuts, before the decision,
   before a request-time proposal, and after a finished start. Retry after
