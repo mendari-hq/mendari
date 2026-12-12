@@ -48,6 +48,7 @@ from tests.support.confidence_agents import (
     Simulated,
     answer,
     calibration_file,
+    edit_manifest,
     live_member,
     scaffold,
     serve,
@@ -774,6 +775,55 @@ def test_members_that_do_not_propose_the_same_cap_the_decision(
     (checked,) = result.signals.checked
     assert checked.disagreed == () and checked.proposals == 1
     assert result.answers["request"].evidence == ("check: second agrees",)
+
+
+@pytest.mark.parametrize("effect", ["read", "draft"])
+@pytest.mark.parametrize("member", ["agent", "second"])
+@pytest.mark.parametrize("other", ["same", "missing", "timeout", "quota", "different"])
+def test_a_repeated_member_must_agree_on_the_proposal_before_automatic_release(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    member: str,
+    effect: str,
+    other: str,
+) -> None:
+    root = checking(tmp_path)
+
+    def repeat(manifest: dict[str, Any]) -> None:
+        manifest["actions"]["look_up_medications"]["effect"] = effect
+        variant(manifest, "checked")["members"][member]["repeat"] = 2
+
+    edit_manifest(root, repeat)
+    response = proposing(LOOK_UP)
+    last = {
+        "same": response,
+        "missing": proposing(),
+        "timeout": TIMEOUT,
+        "quota": ProviderError("quota_exhausted"),
+        "different": proposing({**LOOK_UP, "arguments": {"flag": True}}),
+    }[other]
+    sequence = [response, last, response] if member == "agent" else [response, response, last]
+    calls = serve(monkeypatch, sequence)
+    with AuditStore(":memory:") as store:
+        engine = Decision(load_agent(root), store=store)
+        result = engine(REFILL)
+        assert len(calls) == 3 and result.actions
+        action = result.actions[0]
+        assert action.name == LOOK_UP["name"] and action.effect == effect
+        expected = ("released", "with_decision") if other == "same" else ("held", "awaiting_review")
+        assert (action.disposition, action.reason) == expected
+        assert result.outcome is (Outcome.AUTO if other == "same" else Outcome.HUMAN_REVIEW)
+        if other in ("missing", "timeout", "quota"):
+            assert not any("different arguments" in reason for reason in result.reasons)
+        # A second request consults exactly the disposition committed with the decision.
+        answer, _ = engine.ask_action(result.id, LOOK_UP["name"], {})
+        assert answer["repeated"] and answer["id"] == action.id
+        assert (answer["disposition"], answer["reason"]) == expected
+        if other != "same":
+            store.resolve_review(result.id, final_label="appointment", reviewer="rn-1")
+            denied, _ = engine.ask_action(result.id, LOOK_UP["name"], {})
+            assert (denied["disposition"], denied["reason"]) == ("denied", "overridden")
+        assert store.verify(notes=True)["ok"]
 
 
 def test_a_second_member_that_failed_checked_nothing(
