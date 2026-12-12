@@ -609,7 +609,7 @@ class Idempotency:
             keyed.keys = route.key_store(request, self.keys)
             keyed.admin_replay = partial(request.app.state.registry_replay, request, params, body)
         elif route.store_admin:
-            keyed.admin_replay = request.app.state.agent_store.replay_admin
+            keyed.admin_replay = partial(request.app.state.store_admin_replay, request)
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
