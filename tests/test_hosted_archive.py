@@ -686,8 +686,13 @@ def test_a_rebuilt_page_stops_at_the_next_receipt_and_consumes_one_page(
 
 
 @pytest.mark.parametrize("lost_data", [False, True])
+@pytest.mark.parametrize("pages", [1, 2])
 def test_a_completion_proves_the_unpublished_last_page_already_existed(
-    store: AuditStore, db_target: str, lost_data: bool
+    store: AuditStore,
+    db_target: str,
+    lost_data: bool,
+    pages: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Completed(Bucket):
         def create(self, path: str, data: bytes) -> Version:
@@ -698,21 +703,24 @@ def test_a_completion_proves_the_unpublished_last_page_already_existed(
 
     root = _made(db_target, store)
     bucket = Completed()
+    if pages == 2:
+        monkeypatch.setattr(archive_stage, "PAGE", 128)
     writer = _archive(bucket, root)
     writer.bootstrap()
     with pytest.raises(Cut):
         writer.publish(store)
-    first = next(p for p in bucket.writes if p.startswith("private/progress/"))
-    original = bucket.objects.pop(first)
+    missing = [p for p in bucket.writes if p.startswith("private/progress/")]
+    assert len(missing) == pages
+    originals = {key: bucket.objects.pop(key)[0].data for key in missing}
     if lost_data:
         del bucket.objects[fmt.tile_path(0, 0, 255)]
         writes = len(bucket.writes)
         with pytest.raises(hosted.ArchiveRefused):
-            _archive(bucket, root).publish(store, max_pages=1)
-        assert len(bucket.writes) == writes
+            _archive(bucket, root).publish(store, max_pages=pages)
+        assert bucket.writes[writes:] == missing[:-1]
     else:
-        assert _archive(bucket, root).publish(store, max_pages=1).heads == 1
-        assert bucket.read(first) == original[0].data
+        assert _archive(bucket, root).publish(store, max_pages=pages).heads == 1
+        assert {key: bucket.read(key) for key in missing} == originals
 
 
 def test_a_committed_receipt_alone_can_be_rebuilt_from_the_checked_page(
@@ -900,7 +908,9 @@ def test_the_last_page_is_read_back_before_its_head_is_public(
     assert writer.committed == hosted.Cursor()
 
 
-@pytest.mark.parametrize("fault", ["heads/", "log-keys.json", "private/complete/", "listing"])
+@pytest.mark.parametrize(
+    "fault", ["heads/", "log-keys.json", "private/complete/", "listing", "version"]
+)
 def test_checkpoint_waits_for_readable_publication_records(
     store: AuditStore, db_target: str, fault: str
 ) -> None:
@@ -910,7 +920,10 @@ def test_checkpoint_waits_for_readable_publication_records(
         def get(self, path: str, *, limit: int) -> Version | None:
             if self.blocked and path.startswith(fault) and path in self.objects:
                 return None
-            return super().get(path, limit=limit)
+            item = super().get(path, limit=limit)
+            if self.blocked and fault == "version" and path.startswith("heads/") and item:
+                return replace(item, version="unexpected")
+            return item
 
         def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:
             if self.blocked and fault == "listing":

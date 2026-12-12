@@ -81,6 +81,15 @@ class _Run:
     store: AuditStore
     remaining: int | None
 
+    def check_budget(self) -> None:
+        if self.remaining is not None and self.remaining <= 0:
+            raise _PageLimit
+
+    def use_page(self) -> None:
+        self.check_budget()
+        if self.remaining is not None:
+            self.remaining -= 1
+
 
 class _PageLimit(Exception):
     """The next fresh or reconstructed page belongs to another invocation."""
@@ -401,8 +410,7 @@ class Archive:
         already existed. Rebuild only the receipt, using the existing bindings
         and protected bytes. Never issue a create for one of those objects.
         """
-        if run.remaining is not None and run.remaining <= 0:
-            raise _PageLimit
+        run.check_budget()
         known, through = live, None
         if pending is not None and cursor.through < pending.head.size:
             following = self._records.private(_progress(pending, number + 1))
@@ -418,14 +426,8 @@ class Archive:
         self._time()
         page = stage(run.store, self.root, previous, pending, cursor, self._records.tag, through)
         self._time()
-        # A heartbeat also consumes a page. Rechecking an already complete
-        # pending head writes no page and leaves the budget intact.
-        if (
-            page is not None
-            and run.remaining is not None
-            and (page.cursor.through > cursor.through or number == 1)
-        ):
-            run.remaining -= 1
+        if page is not None and page.cursor.through > cursor.through:
+            run.use_page()
         return page, known
 
     def _predecessor(self, run: _Run, held: Position) -> None:
@@ -513,15 +515,28 @@ class Archive:
         # the head public. Together they cover the new export and the old one
         # that must remain usable if any of the following writes is interrupted.
         self._predecessor(run, held)
+        if not pages:
+            # A heartbeat has no durable page of its own. Charging it before
+            # repairs would starve a one-page invocation on every retry.
+            run.use_page()
         if records.private(_prepared(held.previous)) != _intent(target):
             raise ArchiveRefused("missing_preparation")
         if self._resume(target, held.cursor) != (pages, cursor):
             raise ArchiveRefused("missing_receipt")
         path = _complete(target)
         receipt = {"target": _intent(target), "cursor": asdict(cursor), "pages": pages}
-        records.keep(path, records.seal(path, receipt))
-        records.advance(_KEYS, target.trusted.document(), held.keys)
-        records.keep(target.path, target.note.encode())
+        complete = records.keep(path, records.seal(path, receipt))
+        keys = records.advance(_KEYS, target.trusted.document(), held.keys)
+        note = records.keep(target.path, target.note.encode())
+        # A successful conditional write alone does not show that recovery
+        # can list the next note and read the exact versions it will need.
+        self._identity()
+        after = None if held.previous is None else held.previous.path
+        if self._list(after, 1) != [target.path]:
+            raise ArchiveRefused("missing_head")
+        for name, item in ((path, complete), (_KEYS, keys), (target.path, note)):
+            if records.required(name, len(item.data)) != item:
+                raise ArchiveRefused("changed_object")
         records.advance(_CHECKPOINT, target.note.encode(), held.checkpoint)
 
     def publish(self, store: AuditStore, *, max_pages: int | None = None) -> Published:
