@@ -621,3 +621,76 @@ def test_a_crash_at_counter_commit_keeps_only_its_durable_progress(
         if held:
             assert made == held[0]["ids"].split()[:count]
         assert rows(store)[0]["state"] == "committed" and store.verify()["ok"]
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["direct", "pooled"])
+@pytest.mark.parametrize(
+    "operation",
+    ["reserve", "bind_part", "acknowledge", "partial", "release", "forget", "take_over"],
+)
+def test_a_confirmed_counter_commit_cut_settles_the_exact_owner_and_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pooled: bool,
+    operation: str,
+) -> None:
+    """Keep the handler's status even if the counters write lost its row counts."""
+    target = pooled_database if pooled else postgres_target
+    original = Decision.decide_fhir
+    counter = getattr(idempotency.IdempotencyKeys, operation)
+    count = 0 if operation == "acknowledge" else 2
+    body = orders(count)
+    pids: list[int] = []
+    with (
+        target() as url,
+        TestClient(create_app(db_path=url, agents_paths=[order_sign(tmp_path)])) as client,
+        AuditStore(url) as store,
+    ):
+
+        def stopped(self: Decision, *args: Any, **kwargs: Any) -> Any:
+            if kwargs["focus"]["id"] == "draft-1":
+                raise StoreBusy("connection")
+            return original(self, *args, **kwargs)
+
+        interrupt = once(cut(completed=True, url=url, pids=pids))
+
+        def interrupted(self: idempotency.IdempotencyKeys, *args: Any, **kwargs: Any) -> Any:
+            with failpoints.install({"db.commit.sent": interrupt}):
+                return counter(self, *args, **kwargs)
+
+        if operation == "take_over":
+            with monkeypatch.context() as patch:
+                patch.setattr(Decision, "decide_fhir", stopped)
+                assert client.post(ORDERS_SERVICE, json=body).status_code == 200
+        with monkeypatch.context() as patch:
+            if operation == "partial":
+                patch.setattr(Decision, "decide_fhir", stopped)
+            if operation == "forget":
+                del body["prefetch"]
+            patch.setattr(idempotency.IdempotencyKeys, operation, interrupted)
+            if operation == "release":
+                point = {"decision.record.before": failpoints.fail(lambda: StoreBusy("row"))}
+            else:
+                point = {}
+            with failpoints.install(point):
+                first = client.post(ORDERS_SERVICE, json=body)
+        assert len(pids) == 1
+        if operation == "forget":
+            assert first.status_code == 412 and not rows(store) and not decided(store)
+            return
+        [row] = rows(store)
+        if operation == "release":
+            assert first.status_code == 503 and "retry-after" in first.headers
+            assert row["state"] == "released" and not decided(store)
+        else:
+            assert first.status_code == 200, first.text
+            if operation == "partial":
+                assert row["state"] == "partial" and decided(store) == 1
+                previous, warning = first.json()["cards"]
+                assert "decided 1 of 2" in warning["detail"] and "suggestions" not in warning
+                assert previous["uuid"] == row["ids"].split()[0]
+            else:
+                assert row["state"] == "committed" and decided(store) == count
+        resumed = client.post(ORDERS_SERVICE, json=body)
+        assert [c["uuid"] for c in resumed.json()["cards"]] == row["ids"].split()[:count]
+        assert decided(store) == count and store.verify()["ok"]
