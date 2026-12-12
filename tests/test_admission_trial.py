@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
-from tests.support.admission_trial import MS, Limits, Policy, replay
+from tests.support.admission_trial import MS, Limits, Offer, Outcome, Policy, replay
 from tests.support.admission_trial_cases import alternating, mixed, third
 
 
@@ -75,3 +76,106 @@ def test_tighter_burst_thresholds_can_buy_nothing_but_more_refusals() -> None:
             "A": expected,
             "B": 118,
         }
+
+
+def test_spare_alone_counts_equal_pending_reservations_and_only_shared_slots() -> None:
+    # A known credential can reserve before sign-in, with or without an idempotency key.
+    warm = Offer(0, "A", 1, credential="key-a")
+    pending = replace(warm, at=1, lookup=100, duration=10)
+    offers = (
+        (warm,)
+        + (pending,) * 27
+        + (
+            pending,
+            replace(pending, keyed=True),
+            Offer(1, "B", 100),
+            Offer(1, "C", 100),
+        )
+        + (Offer(1, "D", 100, kind="cds"),) * 5
+    )
+    trial = replay(offers, Policy(spare=True))
+    assert [(r.stage, r.reason) for r in trial.results[28:32]] == [
+        ("reserve", "org_spare"),
+        ("reserve", "org_spare"),
+        ("take", "served"),
+        ("take", "slots"),
+    ]
+    assert [r.reason for r in trial.results[-5:]] == ["served"] * 4 + ["slots"]
+    # Once B is authenticated, A's hard share applies even to earlier reservations.
+    assert Counter(r.reason for r in trial.results[1:28]) == {"served": 16, "org_share": 11}
+    known = replay(offers, Policy(spare=True), Limits(several=True))
+    assert known.results[17].reason == "org_share"
+    assert replay(offers, Policy(burst=1)).results[30].reason == "slots"
+
+
+@pytest.mark.parametrize("index", [0, 2])
+@pytest.mark.parametrize("outcome", ["cancel", "auth", "replay", "limit"])
+def test_cancelling_one_of_three_identical_grants_leaves_room_for_one(
+    index: int, outcome: Outcome
+) -> None:
+    warm = Offer(0, "A", 1, credential="a")
+    held = replace(warm, at=110 * MS, lookup=10 * MS, duration=100 * MS, keyed=True)
+    three = [held] * 3
+    three[index] = replace(held, outcome=outcome, lookup=MS)
+    again = replace(held, at=112 * MS, lookup=0)
+    trial = replay((warm, Offer(1, "B", 1), *three, again, again), Policy(burst=1))
+    assert trial.results[2 + index].reason == outcome
+    assert [r.reason for r in trial.results[-2:]] == ["served", "org_burst"]
+    assert sum(r.reason == "served" for r in trial.results) == 5
+
+
+def test_matching_hint_keeps_grant_and_changed_hint_rechecks_the_actual_org() -> None:
+    a = Offer(0, "A", 100 * MS, credential="a")
+    wrong = Offer(2, "A", 100 * MS, credential="b")
+    trial = replay(
+        (a, a, a, replace(a, lookup=10), Offer(1, "B", 1, credential="b"), wrong), Policy(burst=1)
+    )
+    assert [(r.stage, r.reason) for r in trial.results[3:]] == [
+        ("claim", "served"),
+        ("take", "served"),
+        ("claim", "org_burst"),
+    ]
+
+
+def test_take_can_fill_a_share_while_a_reservation_waits_then_claim_rechecks_it() -> None:
+    warm = Offer(0, "A", 1, credential="a")
+    offers = (warm, replace(warm, at=1, lookup=1), Offer(1, "A", 10))
+    for policy in (Policy(), Policy(spare=True, burst=1)):
+        trial = replay(offers, policy, Limits(several=True, per_org=1))
+        assert [(r.stage, r.reason) for r in trial.results[1:]] == [
+            ("claim", "org_share"),
+            ("take", "served"),
+        ]
+
+
+def test_peer_age_is_since_confirmation_and_recent_age_is_since_grant() -> None:
+    a = Offer(0, "A", 1000 * MS, credential="a")
+    b = Offer(0, "B", 1, credential="b")
+    # The slowest confirmation finishes last. It must not bump a newer grant.
+    early = replace(a, at=1, lookup=110 * MS)
+    three = tuple(replace(a, at=t * MS) for t in (20, 30, 40))
+    for when, expected in [(120 * MS - 1, "org_burst"), (120 * MS, "served")]:
+        trial = replay(
+            (a, early, *three, replace(b, at=50 * MS), replace(a, at=when)), Policy(burst=1)
+        )
+        assert trial.results[-1].reason == expected
+    for when, expected in [(510 * MS - 1, "org_burst"), (510 * MS, "served")]:
+        group = (replace(a, at=450 * MS),) * 3
+        trial = replay((replace(b, lookup=10 * MS), *group, replace(a, at=when)), Policy(burst=1))
+        assert trial.results[-1].reason == expected
+
+
+def test_kept_hooks_never_set_peer_history_but_overflow_is_shared() -> None:
+    hook = Offer(0, "B", 100 * MS, kind="cds")
+    calls = (Offer(1, "A", 1),) * 4
+    assert replay((hook,) * 4 + calls, Policy(burst=1)).results[-1].reason == "served"
+    assert replay((hook,) * 5 + calls, Policy(burst=1)).results[-1].reason == "org_burst"
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [Limits(1, 1), Limits(0, None), Limits(0, 2), Limits(32, None), Limits(multi_tenant=False)],
+)
+def test_ineligible_modes_preserve_every_outcome(limits: Limits) -> None:
+    offers = mixed().offers
+    assert replay(offers, Policy(spare=True, burst=1), limits) == replay(offers, Policy(), limits)
