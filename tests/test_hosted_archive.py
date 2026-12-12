@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier, Lock
+from typing import Any
 
 import pytest
 
@@ -359,6 +360,58 @@ def test_deadline_prevents_all_new_operations(store: AuditStore, db_target: str)
     assert result.more and result.heads == 0 and not bucket.checked
 
 
+def test_a_deadline_in_the_predecessor_walk_reports_only_confirmed_progress(
+    store: AuditStore, db_target: str
+) -> None:
+    now = [1.0]
+
+    class Slow(Bucket):
+        delaying = True
+
+        def get(self, path: str, *, limit: int) -> Version | None:
+            assert not self.delaying or now[0] < 2
+            item = super().get(path, limit=limit)
+            if path == fmt.tile_path(0, 0, 255) and "checkpoint" in self.objects:
+                now[0] = 2.0
+            return item
+
+    root = _made(db_target, store)
+    bucket = Slow()
+    writer = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, until=2, workers=1)
+    utc = clock.utc_now()
+    with clock.override(utc=lambda: utc, monotonic=lambda: now[0]):
+        writer.bootstrap()
+        ran = writer.publish(store)
+    first = fmt.verify_head(bucket.objects["checkpoint"][0].data.decode(), root)
+    assert ran == hosted.Published(1, True, 255, first.time)
+    assert writer.committed.through == 255 and len(bucket.list_heads()) == 1
+    bucket.delaying = False
+    assert _archive(bucket, root).publish(store).heads == 2
+
+
+def test_the_last_database_read_cannot_report_success_after_timeout(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    done = writer.publish(store)
+    writes = list(bucket.writes)
+    now = [1.0]
+
+    def slow(*args: Any) -> None:
+        assert archive_stage.stage(*args) is None
+        now[0] = 2.0
+
+    monkeypatch.setattr(hosted, "stage", slow)
+    utc = clock.utc_now()
+    with clock.override(utc=lambda: utc, monotonic=lambda: now[0]):
+        cold = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, until=2)
+        assert cold.publish(store) == hosted.Published(0, True, done.size, done.time)
+    assert cold.committed == writer.committed and bucket.writes == writes
+
+
 @pytest.mark.parametrize("workers", [1, 2])
 def test_the_shared_deadline_stops_queued_work_and_drains_the_active_page(
     store: AuditStore, db_target: str, workers: int
@@ -486,6 +539,128 @@ def test_a_page_receipt_cannot_replace_the_objects_it_names(
     with pytest.raises(hosted.ArchiveRefused):
         _archive(bucket, root).publish(store)
     assert not bucket.list_heads() and "checkpoint" not in names
+
+
+@pytest.mark.parametrize("heartbeat", [False, True])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "full-tile",
+        "partial-tile",
+        "upper-tile",
+        "version",
+        "content",
+        "other-bundle",
+        "other-version",
+        "operator",
+        "deployment",
+        "binding",
+        "reverse",
+        "earlier-head",
+        "preparation",
+    ],
+)
+def test_a_new_checkpoint_requires_the_whole_predecessor(
+    store: AuditStore, db_target: str, heartbeat: bool, fault: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    before = writer.publish(store)
+    checkpoint = bucket.read("checkpoint")
+    heads = bucket.list_heads()
+    other = writer.binding("private-b")
+    assert other is not None
+    if not heartbeat:
+        chained(store, 1, orgs=("private-a",))
+    assert Integrator(store, NEXT).turn(heartbeat=heartbeat).signed
+
+    # Neither successor writes the other tenant's stream. Growth will use a
+    # wider tile, but the exact old partial must still work until commit.
+    full = fmt.tile_path(0, 0, 256)
+    bundle = fmt.org_path(other.bundle, 0, other.count)
+    key = {
+        "full-tile": full,
+        "partial-tile": fmt.tile_path(0, 2, 26),
+        "upper-tile": fmt.tile_path(1, 0, 2),
+        "version": full,
+        "content": bundle,
+        "other-bundle": bundle,
+        "other-version": bundle,
+        "operator": "private/internal/000.p/2",
+        "deployment": "private/deployment/000.p/84",
+        "binding": "private/bind/" + writer._records.tag("private-b"),
+        "reverse": "private/id/" + other.bundle,
+        "earlier-head": heads[0],
+        "preparation": "private/next/start",
+    }[fault]
+    original = bucket.objects.pop(key)
+    if fault in ("version", "other-version"):
+        bucket.objects[key] = [replace(original[0], version="different")]
+    elif fault == "content":
+        data = original[0].data
+        bucket.objects[key] = [replace(original[0], data=data[:-1] + bytes([data[-1] ^ 1]))]
+    cold = _archive(bucket, root)
+    with pytest.raises(hosted.ArchiveRefused):
+        cold.publish(store)
+    assert bucket.read("checkpoint") == checkpoint and bucket.list_heads() == heads
+    assert cold.committed == writer.committed
+
+    bucket.objects[key] = original
+    resumed = _archive(bucket, root)
+    result = resumed.publish(store)
+    assert result.heads == 1 and not result.more and result.size == before.size + int(not heartbeat)
+    assert fmt.verify_log(resumed.reconstruct(), root).heads == 4
+
+
+def test_an_obsolete_partial_is_not_part_of_either_export(
+    store: AuditStore, db_target: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    writer.publish(store)
+    other = writer.binding("private-b")
+    assert other is not None
+    del bucket.objects[fmt.tile_path(0, 0, 255)]
+    del bucket.objects[fmt.org_path(other.bundle, 0, other.count - 1)]
+    chained(store, 1, orgs=("private-a",))
+    assert Integrator(store, NEXT).turn().signed
+    assert _archive(bucket, root).publish(store).heads == 1
+    assert fmt.verify_log(writer.reconstruct(), root).heads == 4
+
+
+@pytest.mark.parametrize("fault", ["tile", "bundle", "version", "preparation", "binding"])
+def test_the_last_page_is_read_back_before_its_head_is_public(
+    store: AuditStore, db_target: str, fault: str
+) -> None:
+    class LostAfterWrite(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            item = super().create(path, data)
+            if path.startswith("private/progress/"):
+                if fault == "version":
+                    key = fmt.tile_path(0, 0, 255)
+                    self.objects[key][0] = replace(self.objects[key][0], version="different")
+                else:
+                    prefix = {
+                        "tile": "tile/",
+                        "bundle": "org/",
+                        "preparation": "private/next/",
+                        "binding": "private/bind/",
+                    }[fault]
+                    del self.objects[next(k for k in self.objects if k.startswith(prefix))]
+            return item
+
+    root = _made(db_target, store)
+    bucket = LostAfterWrite()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    with pytest.raises(hosted.ArchiveRefused):
+        writer.publish(store, max_pages=1)
+    assert not bucket.list_heads() and "checkpoint" not in bucket.objects
+    assert writer.committed == hosted.Cursor()
 
 
 @pytest.mark.parametrize(
