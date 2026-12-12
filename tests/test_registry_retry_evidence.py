@@ -358,3 +358,54 @@ def test_a_keyed_writer_never_loads_the_whole_live_view_before_the_lock(
     assert first.status_code == (200 if operation == "delete_version" else 201)
     same(first, call.send(world), first.status_code)
     assert reads == []
+
+
+def test_registry_retry_secrets_never_enter_telemetry_logs_or_key_rows(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import hashlib
+    import json
+    import logging
+
+    from mendari.core import telemetry
+    from tests.support.otel_capture import Capture
+
+    admin = world.person()
+    world.claim()
+    observed = Capture()
+    caplog.set_level(logging.DEBUG)
+    capsys.readouterr()
+    name = "zqregistryissuancecanary58"
+    mint = Call(TOKENS, {**ISSUE, "name": name}, admin)
+    with telemetry.override(
+        tracer_provider=observed.tracer_provider, meter_provider=observed.meter_provider
+    ):
+        issued = mint.send(world)
+        same(issued, mint.send(world), 201)
+        invalid = mint.send(world, json={**ISSUE, "name": name + "2"})
+        assert invalid.status_code == 422
+        site = Call(SITES, {"name": "synthetic"}, admin).send(world, "another-site").json()["id"]
+        proof = site_key(world, site)
+        add = Call(f"{SITES}/{site}/keys", proof, admin)
+        same(add.send(world, "proof"), add.send(world, "proof"), 201)
+    captured = capsys.readouterr()
+    traces = observed.text()
+    assert observed.spans and "mendari.idempotency" in traces
+    exposed = " ".join((captured.out, captured.err, caplog.text, traces, invalid.text))
+    secret = issued.json()["token"]
+    ledger = rows(world)
+    for value in (
+        KEY,
+        name,
+        secret,
+        hashlib.sha256(secret.encode()).hexdigest(),
+        admin["cookie"].split("=", 1)[1],
+        proof["proof"],
+        proof["public_pem"],
+    ):
+        assert value not in exposed
+        assert value not in json.dumps(ledger)
+    for row in ledger:
+        assert row["fingerprint"] not in exposed and row["key_hash"] not in exposed
