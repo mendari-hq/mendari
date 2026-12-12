@@ -553,7 +553,8 @@ With no export configured, the heads that wait for one are cut to the first and 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds
 `agent_author` in an organization keeps that organization's own versions of agents under
 `/api/store` ([the agent store](../operations/agent-store.md)). Every route acts for the
-organization the person acts for; no key or client reaches them.
+organization the person acts for. Use a signed-in session. A machine credential cannot
+administer the store.
 
 | Route | What it does |
 |---|---|
@@ -581,3 +582,29 @@ kinds, files and lines, never the text.
 The dashboard's Agent store view (LP-20j) does all of this for a person who signs in: copy,
 upload, edit, test, run jobs, compare, and, for `governance` and `admin`, promote.
 
+### Retrying a store administration request
+
+Use `Client(url, session_cookie=cookie, organization=org)` with the person's existing
+session. For each operation below, the client sends one UUID, or the `key=` you supply.
+Reuse it with the same request if the response is lost, including during the body read.
+The server checks the person's current permission in that organization on each attempt.
+
+| Python call | Successful status | What a replay recovers |
+|---|---|---|
+| `add_store_key(public_pem)` | 201 | The public key id, who added it and when, with `revoked_at` still null |
+| `revoke_store_key(key_id)` | 200 | That key's original revocation time |
+| `promote_version(version, reports, reference, note=…, automate=…)` | 201 | The original sign-off for that digest, before any retirement |
+| `retire_promotion(promotion_id)` | 200 | The original promotion with its retirement time and actor |
+| `withdraw_version(digest)` | 200 | The organization, digest and original change to `withdrawn` |
+
+A replay carries `Idempotent-Replayed: true` and `"replay": {"complete": true, "unavailable": {}}`.
+For example, retrying a retirement after someone promotes that digest again leaves the
+new promotion in force. Read `GET /api/store/promotions` to find what is served now.
+
+For a direct HTTP call, send one `Idempotency-Key`. The dashboard also pins
+`X-Mendari-Org` and `X-Mendari-Principal` to `org` and `id` from `/api/auth/me`.
+A changed request under that key returns `422`. For `409`, `429` or `503`, retry only
+with `Retry-After`. If an older server refuses a key (`400`) or the result cannot be
+verified (`410`), check the store before acting again. Never drop the key to bypass a
+refusal. Keys expire after 24 hours. Expiry, rotation of the input hash key, or a
+different person or organization can make the next request a new operation.

@@ -127,6 +127,14 @@ automation either. Retiring a promotion stops serving it at once in the process 
 it, and within 5 seconds in every other instance. Agents read from disk
 are served as before; promotion is the rule for store versions only (owner decision 10).
 
+## Recovering a lost administrative reply
+
+When registering or revoking an author key, promoting or retiring a version, or
+withdrawing a draft, [retry the same request](../guides/api.md#retrying-a-store-administration-request)
+with its original key. The response describes what that request committed. Check the
+current key list or promotions before deciding whether to act again. A later promotion
+of the same digest has a different id and needs its own retirement request.
+
 ## Learning from reviewers (LP-20i)
 
 An author who may also read inputs (a reviewer or an administrator) builds an **improvement
