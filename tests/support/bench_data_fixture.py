@@ -361,7 +361,9 @@ def _seed(scenario: Scenario, target: str, folder: Path) -> JSON:
     }
 
 
-def _typescript(folder: Path, entry: JSON, leaves: int, heads: int, streams: int) -> JSON:
+def _typescript(
+    folder: Path, entry: JSON, leaves: int, heads: int, streams: int, timeout: int
+) -> JSON:
     """The only subprocess this fresh worker starts. Report its OS peak separately."""
     import resource
 
@@ -381,7 +383,7 @@ def _typescript(folder: Path, entry: JSON, leaves: int, heads: int, streams: int
         text=True,
         capture_output=True,
         check=True,
-        timeout=120,
+        timeout=timeout,
         env={"HOME": str(folder), "TZ": "UTC"},
     )
     took = elapsed(start)
@@ -394,7 +396,9 @@ def _typescript(folder: Path, entry: JSON, leaves: int, heads: int, streams: int
     return {"verified_leaves": leaves, "elapsed_ms": took, "peak_rss_bytes": peak}
 
 
-def _export(store: AuditStore, scenario: Scenario, folder: Path, leaves: int) -> JSON:
+def _export(
+    store: AuditStore, scenario: Scenario, folder: Path, leaves: int, verifier_seconds: int
+) -> JSON:
     from mendari.cli import _ExportFolder
     from mendari.core.log import export
 
@@ -421,7 +425,9 @@ def _export(store: AuditStore, scenario: Scenario, folder: Path, leaves: int) ->
     require(checked.leaves == leaves, "wrong verified export")
     extra = {}
     if (folder.parent / "typescript").is_dir():
-        extra["typescript"] = _typescript(folder, entry, leaves, checked.heads, checked.streams)
+        extra["typescript"] = _typescript(
+            folder, entry, leaves, checked.heads, checked.streams, verifier_seconds
+        )
     return {
         **extra,
         "elapsed_ms": took,
@@ -441,7 +447,15 @@ def _export(store: AuditStore, scenario: Scenario, folder: Path, leaves: int) ->
     }
 
 
-def exercise(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON) -> JSON:
+def exercise(
+    recipe: Recipe,
+    job: str,
+    target: str,
+    folder: Path,
+    fixture: JSON,
+    *,
+    verifier_seconds: int = 120,
+) -> JSON:
     scenario = Scenario(recipe)
     os.environ.update(
         {
@@ -486,7 +500,7 @@ def exercise(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON)
                     result = bench_data_registry.purge(store, fixture)
                 result.update(_verification(_checked(store, scenario, fixture)))
         elif isinstance(store, AuditStore) and job == "export":
-            result = _export(store, scenario, folder, fixture["leaves"])
+            result = _export(store, scenario, folder, fixture["leaves"], verifier_seconds)
         elif isinstance(store, AuditStore) and job in ("queue", "benchmark"):
             from tests.support.bench_data_http import requests
 

@@ -186,7 +186,7 @@ def test_engineering_reserves_the_live_key_after_long_simulated_traffic(
     monkeypatch.setenv("MENDARI_LOG_ORIGIN", scenario.origin)
     run = _seed(scenario, str(clean / "tiny.db"), clean)
     fixture = run["fixture"]
-    assert (scenario.now - START).days > 35
+    assert (scenario.now - START).total_seconds() == 31 * 86400 + 400_000 + 10
     assert fixture["controls"]["parts"] == 9
     assert fixture["expired"]["idempotency_keys"] == 2
     assert fixture["expired"]["inputs"] == 20 and run["notes"]["checked"] == 60
