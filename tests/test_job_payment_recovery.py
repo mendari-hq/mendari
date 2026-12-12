@@ -385,6 +385,24 @@ def test_a_local_busy_interruption_never_requires_repayment(
 
 
 @pytest.mark.parametrize("key", [None, KEY])
+def test_an_interrupted_custom_decision_with_no_usage_report_stays_uncertain(
+    world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    ident = job(world, 1)
+    with monkeypatch.context() as patch:
+        # No returned result or final transfer of the decision's meter.
+        # Unlike a confirmed local refusal, an empty tally is inconclusive.
+        patch.setattr(Decision, "decide", busy)
+        first = advance(world, ident, key)
+    assert first.status_code == 503 and "retry-after" not in first.headers
+    assert stored(world, ident)["claimed_until"]
+    expire(world, ident)
+    paused = advance(world, ident, "retry")
+    assert paused.status_code == 503 and paused.json()["paid_again"]
+    assert not usage(world) and reports(world) == 0
+
+
+@pytest.mark.parametrize("key", [None, KEY])
 def test_a_local_failure_before_any_send_never_claims_payment(
     world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None
 ) -> None:
