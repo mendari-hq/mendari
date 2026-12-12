@@ -4455,7 +4455,13 @@ def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
 def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None) -> int | None:
     """Read and verify one store's writer and catalog in one read-only snapshot."""
     with schema_snapshot(target, bounds) as db:
-        return check_baseline(db, baseline)
+        try:
+            return check_baseline(db, baseline)
+        except layout.UnownedCatalog:
+            # There is no writer to report. Preserve the read-only command's
+            # missing-store diagnostic. Creation still requires an empty or
+            # independently recognized catalog in the locked opening.
+            return None
 
 
 def found_layouts(db: Session, baselines: Sequence[Baseline]) -> list[layout.Manifest | None]:

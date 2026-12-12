@@ -26,6 +26,7 @@ RELEASE = BASE / "releases" / "0.5.0"
 # This first index postdates the tag. Bind it separately from the producer.
 INDEX_SHA256 = "2c472e65c8acb61b3acdd069cf978ba0f70c6b10518828e96869bbf5f17a34c4"
 TRANSITION_SHA256 = "d6ecb99d4e70563135d45a884120e62659dfad108a00be1dc259e5385356bd6f"
+READINESS_SHA256 = "a546fafe491ec122fcf663d6598d1892d437966c230aeea563c6c67ed7688c1a"
 SURFACES = {"agent", "decisions", "events", "http"}
 LIMIT = 1 << 20
 Document = dict[str, Any]
@@ -190,7 +191,10 @@ def compare(before: Document, after: Document, *, changes: list[Document] | None
     if set(before) != SURFACES or set(after) != SURFACES:
         raise ValueError("missing or unknown contract surface")
     if changes is None:
-        changes = read(BASE / "registry-4.json", TRANSITION_SHA256)
+        changes = [
+            *read(BASE / "registry-4.json", TRANSITION_SHA256),
+            *read(BASE / "paired-readiness.json", READINESS_SHA256),
+        ]
     rules = _rules(changes)
     for change in _delta(before, after):
         path = tuple(change["path"])

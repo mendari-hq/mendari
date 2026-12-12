@@ -21,7 +21,7 @@ from mendari.core.activation import Catalog, PairedPreflight, StorePlan
 from mendari.core.db import Baseline, SchemaRead, Session, _checked_layout, _read_schema
 from mendari.core.log.heads import verifier_key
 from mendari.core.migration import DifferentTarget, _stores, check_opening, checked_targets
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 FORMAT = "mendari.migration-check/1"
 ENGINE, REGISTRY = "mendari-engine", "mendari-registry"
@@ -251,6 +251,8 @@ def _check_store(
     name = baseline.name
     try:
         actual = _checked_layout(db.kind, baseline, read)
+    except Unavailable:
+        raise
     except MendariError:
         problems.append(f"layout:{name}")
         stamp = read.metadata.get(baseline.table, {}).get("schema", "")
@@ -273,6 +275,8 @@ def _check_store(
     observed = _catalog(actual)
     try:
         identity = _identity(db, baseline, actual, require_signers=require_signers)
+    except Unavailable:
+        raise
     except (MendariError, ValueError):
         problems.append(f"identity:{name}")
         return StoreCheck(name, observed, target, "blocked")

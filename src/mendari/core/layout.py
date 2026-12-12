@@ -28,6 +28,10 @@ class LayoutError(MendariError):
     """No store may be created, opened or migrated on the strength of this catalog."""
 
 
+class UnownedCatalog(LayoutError):
+    """There is no recognized store. Creating one could change unrelated objects."""
+
+
 @dataclass(frozen=True)
 class Manifest:
     writer: str
@@ -133,7 +137,7 @@ def check_absent(
     if shared and "table audit_events" not in catalog and "table hub_events" not in catalog:
         raise LayoutError(f"{current} layout is incomplete: shared objects without either store.")
     if catalog and not peer_marked:
-        raise LayoutError(f"{current} layout has unexpected objects and no verified peer.")
+        raise UnownedCatalog(f"{current} layout has unexpected objects and no verified peer.")
     if shared or peer_marked:
         _compare(current, {k: v for k, v in expected.items() if _shared(k)}, shared)
 

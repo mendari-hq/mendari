@@ -80,7 +80,11 @@ must refuse the cross-organization replay that the release allowed.
 The released index postdates the tag. Its digest is fixed in
 `scripts/check_contracts.py`, separately from the generator, and it binds the
 four released files. Never regenerate over an older baseline. The checker pins
-[the reviewed differences](registry-4.json) separately. Each field has an
+the [registry differences](registry-4.json) and the
+[paired readiness descriptions](paired-readiness.json) separately. The
+six readiness entries cover the same handler across the six application
+configurations. They describe the registry's check and the shared time
+limit. The predecessor observations remain unchanged. Each field has an
 exact path and before and after values, with an absent side for an addition
 or removal. The groups explain the replay fix, registry migration, new log
 routes and revised withdrawal descriptions. Duplicate, wildcard, stale and

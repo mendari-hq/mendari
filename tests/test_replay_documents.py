@@ -36,6 +36,30 @@ def record() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"]",
+        b'{"policy_replay":42}',
+        b'{"policy_replay":{"facts":',
+        b'{"record_format":false}',
+        b'{"id": "private"}',
+        b'{"agent":{},"answers":{},"id":"1","outcome":"AUTO","policy_replay":{},"reasons":[]}',
+        b"[" * 66 + b"]" * 66,
+    ],
+)
+def test_incomplete_outer_records_cannot_downgrade_to_legacy(content: bytes) -> None:
+    result = replay.document(content, candidate=True)
+    assert result.status == "invalid" and result.candidate is None and not result.authenticated
+
+
+@pytest.mark.parametrize("field", ["shadow", "written", "promotion", "workflow_run"])
+def test_optional_record_fields_are_absent_or_present_with_a_value(
+    record: dict[str, Any], field: str
+) -> None:
+    assert replay.document(wire({**record, field: None})).status == "invalid"
+
+
 def test_repeated_rule_names_preserve_the_ordinal_of_the_matching_rule() -> None:
     agent = load_agent(DEMO_AGENT_DIR)
     inputs = load_dataset(agent.path("data/test.jsonl"), name="test").records[0]["input"]
@@ -167,6 +191,12 @@ def test_a_workflow_binding_preserves_prefix_equality_and_actual_predecessors(
     ]
     facts["after"] = [0]
     assert replay.document(wire(value)).status == "same"
+    rows[1]["id"] = "invalid"
+    assert replay.document(wire(value)).status == "invalid"
+    rows[1]["id"] = ids[1]
+    value["workflow_run"]["upstream"] = rows[:1]
+    assert replay.document(wire(value)).status == "invalid"
+    value["workflow_run"]["upstream"] = rows
     rows[0]["state"] = "waits"
     assert replay.document(wire(value)).status == "invalid"
     rows[0]["state"] = "settled"

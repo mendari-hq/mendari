@@ -124,6 +124,60 @@ def test_first_ordinals_are_real_references_not_an_absent_choice() -> None:
     assert report.candidate == "same" and not report.authenticated
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("facts.evaluation.primary", 1),
+        ("facts.evaluation.review", bits(0.81)),
+        ("facts.evaluation.labels.0.label", 2),
+        ("facts.evaluation.labels.0.threshold", bits(0.49)),
+        ("facts.evaluation.variants.0.allowed", []),
+        ("facts.evaluation.rules.0.labels", [2]),
+        ("facts.evaluation.rules.0.labels", []),
+        ("facts.evaluation.rules.0.recommendation", 2),
+        ("facts.evaluation.rules.0.min_probability", None),
+        ("facts.evaluation.proposals.0.action", None),
+        ("facts.evaluation.proposals.0.effect", None),
+        ("facts.outputs", [8]),
+        ("observed.actions.0.position", 1),
+        ("observed.recommendation", 2),
+        ("observed.rule", 1),
+        ("bindings", {"questions": [{"question": 0, "labels": [0, 2]}], "outputs": [0]}),
+        ("bindings", {"questions": [{"question": 0, "labels": [0, 1]}], "outputs": []}),
+        ("engine", False),
+    ],
+)
+def test_an_inconsistent_policy_projection_is_invalid_before_evaluation(
+    path: str, value: Any
+) -> None:
+    current = member()
+    container: Any = current
+    *parents, leaf = path.split(".")
+    for name in parents:
+        container = container[int(name) if isinstance(container, list) else name]
+    container[leaf] = value
+    answer = replay.verify(wire(current), candidate=True)
+    assert answer.status == "invalid" and not answer.differences and answer.candidate is None
+
+
+def test_one_action_ordinal_cannot_describe_two_distinct_effects() -> None:
+    data = member()
+    proposals = data["facts"]["evaluation"]["proposals"]
+    proposals.append({**proposals[0], "allow_auto": False})
+    assert replay.verify(wire(data)).status == "invalid"
+
+
+@pytest.mark.parametrize(("position", "prefix"), [(1, None), (0, 1)])
+def test_workflow_reason_order_cannot_point_ahead(position: int, prefix: int | None) -> None:
+    data = member()
+    facts = data["facts"]
+    facts["upstream"] = [
+        {"position": position, "prefix": prefix, "state": "waits", "version": "same"}
+    ]
+    facts["after"] = [position]
+    assert replay.verify(wire(data)).status == "invalid"
+
+
 def test_observations_cannot_steer_an_evaluation() -> None:
     changed = member()
     changed["observed"]["outcome"] = "AUTO"

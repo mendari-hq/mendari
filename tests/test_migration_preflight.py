@@ -14,10 +14,10 @@ import pytest
 
 from mendari import AuditStore
 from mendari.cli import main
-from mendari.core import layout
+from mendari.core import layout, preflight
 from mendari.core.activation import PairedPreflight
 from mendari.core.migration import migrate_database
-from mendari.errors import MendariError
+from mendari.errors import MendariError, StoreBusy
 from mendari.hub.registry import RegistryStore
 from tests.conftest import POSTGRES_URL, postgres_target
 from tests.support.released import catalog, contents, downgrade, execute, postgres
@@ -26,6 +26,56 @@ from tests.test_round_trips import target as target
 
 ENGINE = "mendari-engine"
 REGISTRY = "mendari-registry"
+
+
+@pytest.mark.parametrize("phase", ["_checked_layout", "_identity"])
+def test_a_busy_probe_cannot_diagnose_store_damage_or_authorize_an_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    target = str(tmp_path / "busy.db")
+    _make(target, "engine", 5)
+    before = catalog(target), contents(target)
+
+    def busy(*a: Any, **kw: Any) -> None:
+        raise StoreBusy("connection", "synthetic private database path")
+
+    monkeypatch.setattr(preflight, phase, busy)
+    with pytest.raises(StoreBusy):
+        preflight.inspect_database(target, expected=(ENGINE,))
+    report = preflight.command(target, expected="engine", direct=False, expected_plan=None)
+    assert report["blockers"] == ["unavailable"] and not report["ready"]
+    assert report["stores"] == [] and "private" not in json.dumps(report)
+    assert (catalog(target), contents(target)) == before
+
+
+def test_a_paired_check_refuses_divergent_catalogs_before_migration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    from mendari.core import migration
+    from mendari.core.db import Session, schema_snapshot
+
+    paths = [str(tmp_path / f"paired-{i}.db") for i in range(2)]
+    for i, path in enumerate(paths):
+        _make(path, "engine", 4 + i)
+    before = [(catalog(name), contents(name)) for name in paths]
+
+    @contextmanager
+    def diverged(*args: Any) -> Iterator[tuple[Session, Session]]:
+        # Simulate a layout change between the serving and direct snapshots.
+        with schema_snapshot(paths[0]) as first, schema_snapshot(paths[1]) as second:
+            yield first, second
+
+    monkeypatch.setattr(preflight, "checked_targets", diverged)
+    monkeypatch.setattr(migration, "checked_targets", diverged)
+    with pytest.raises(migration.DifferentTarget, match="same layout"):
+        preflight.inspect_database(paths[0], expected=(ENGINE,))
+    with pytest.raises(migration.DifferentTarget, match="same layout"):
+        migrate_database(paths[0])
+    assert [(catalog(name), contents(name)) for name in paths] == before
 
 
 def run(
