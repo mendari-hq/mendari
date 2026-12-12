@@ -84,6 +84,11 @@ def check_agent_file(raw: bytes) -> None:
             _ordinary(record)
 
 
+def case_id(value: object) -> bool:
+    """An original decision ID can also have been supplied through the library."""
+    return isinstance(value, str) and bool(value.strip()) and tenancy.fits(value)
+
+
 def cases(raw: bytes, kind: str) -> Iterator[dict[str, Any]]:
     """Read the original lines. Only LF ends a line, as in load_dataset. Duplicate object
     keys can conceal provenance even on an upload. Never substitute a loader's default id."""
@@ -99,9 +104,7 @@ def cases(raw: bytes, kind: str) -> Iterator[dict[str, Any]]:
         if kind == "improvement":
             _require(len(seen) < MAX_CASES)
             key = record["id"]
-            _require(
-                isinstance(key, str) and bool(key.strip()) and tenancy.fits(key) and key not in seen
-            )
+            _require(case_id(key) and key not in seen)
             seen.add(key)
         else:
             _ordinary(record)

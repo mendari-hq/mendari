@@ -71,6 +71,13 @@ of the database.
    may repeat only the recorded refusal, never reconstruct the report.
    Missing uploads, absent evidence, transient errors and expired ownership
    cannot prove successful consumption.
+7. On a lost unkeyed reply, require the committed guard count or a matching
+   terminal row for this exact upload, generation, claimant, fingerprint
+   and status. An unavailable confirmation returns `PartlyDone` without
+   retry advice. A failed refusal before commit releases only its own lease.
+   Organization storage limits can change. A shortage returns 413 with
+   the parts still staged. A per-object write limit consumes the upload.
+   Ineligible earlier uploads retain normal expiry and occupy no pending slot.
 
 ## Acceptance
 

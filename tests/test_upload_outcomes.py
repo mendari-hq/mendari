@@ -69,7 +69,7 @@ def test_unkeyed_completion_never_invites_a_repeat_after_it_consumed_the_upload(
         assert answer.status_code == (201 if valid else 422)
         assert objects(world, "store_upload_parts") == 0
     else:
-        assert answer.status_code == 503 and answer.json()["code"] == "PartlyDone"
+        assert answer.status_code == 503 and answer.json()["error"] == "PartlyDone"
     assert consume(world, upload, version=version, key=None).status_code == 404
     assert objects(world, "store_datasets" if dataset else "store_versions") == int(valid)
     assert world.db.verify(notes=True)["ok"]
@@ -133,3 +133,25 @@ def test_legacy_parts_can_expire_without_occupying_any_current_upload_slot(world
         assert part(world, ident, None).status_code == 404
         assert consume(world, ident, key=None).status_code == 404
     assert objects(world, "store_upload_parts") == len(stale) * 2
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+@pytest.mark.parametrize("dataset", [True, False])
+def test_completion_rechecks_the_last_daily_place_in_the_same_opening(
+    world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None, dataset: bool
+) -> None:
+    from tests.test_store_jobs import _dataset
+
+    target = _copy(world, name="target")
+    if dataset:
+        assert _dataset(world, target, n=2).status_code == 201
+    version = target if dataset else None
+    upload = stage(world, RAW if dataset else signed(world))
+    monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "store_uploads=2,store_datasets=2")
+    answer = consume(world, upload, version=version, key=key)
+    assert answer.status_code == 201
+    if key is not None:
+        again = consume(world, upload, version=version, key=key)
+        assert again.status_code == 201 and again.headers[REPLAY] == "true"
+    assert objects(world, "store_datasets" if dataset else "store_versions") == 2
+    assert world.db.verify(notes=True)["ok"]

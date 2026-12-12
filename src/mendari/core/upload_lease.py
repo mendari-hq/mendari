@@ -79,10 +79,11 @@ def sweep(store: AuditStore, limit: int) -> Read:
 
 
 def pending(store: AuditStore, org: str) -> Read:
-    """A lost cleanup reply must not occupy a slot after consumption."""
+    """Count only consumable UUID5 parents. UUID4 leftovers still expire normally."""
     return Read(
         f"SELECT {db_now(store._db.kind)} AS stamp, COUNT(*) AS n FROM store_uploads u "
-        f"WHERE u.org=? AND {lifetime(store)} AND NOT EXISTS (SELECT 1 FROM idempotency_keys k "
+        "WHERE u.org=? AND LENGTH(u.id)=36 AND SUBSTR(u.id,15,1)='5' "
+        f"AND {lifetime(store)} AND NOT EXISTS (SELECT 1 FROM idempotency_keys k "
         "WHERE k.org=u.org AND k.principal=? || u.id AND k.key_hash=? AND k.state='committed')",
         (org, _PREFIX, _KEY),
     )
@@ -222,11 +223,26 @@ class Lease:
         ]
         if check is not None:
             check(writes)
-        db.commit_with(writes, "")
+        try:
+            db.commit_with(writes, "")
+        except StoreBusy:
+            if not db.committed:
+                raise
+            # The driver confirmed COMMIT before the interruption. Its
+            # guarded count, if present, already proves the exact owner.
         if db.fenced:
             raise StoreBusy("row")
-        elif db.counts is None and not self._confirmed("committed", status):
-            raise PartlyDone("connection")
+        if db.counts is None:
+            self._require_result(status)
+
+    def _require_result(self, status: int) -> None:
+        try:
+            if self._confirmed("committed", status):
+                return
+        except Unavailable:
+            # The bytes may already be spent. No automatic retry advice.
+            raise PartlyDone("connection") from None
+        raise PartlyDone("connection")
 
     def _confirmed(self, state: str, status: int | None) -> bool:
         row = self.store.idempotency.look_up(KeyScope(*self.key[:2]), _KEY)

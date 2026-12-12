@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from mendari.core import idempotency, ids, tenancy, upload_lease
+from mendari.core import _improvement, idempotency, ids, tenancy, upload_lease
 from mendari.core.audit import AuditStore, _parsed, _sha, store_version_sha256
 from mendari.core.db import GUARD, Session, Write
 from mendari.core.idempotency import Claim, KeyRow, Replay, commit_reserved
@@ -45,7 +45,7 @@ _CHOICES = {
 }
 _REFERENCES = {
     JOB: {"job": _UUID, "digest": _DIGEST, "dataset_sha256": _HASH},
-    PROPOSAL: {"dataset": _UUID, "case": _UUID, "digest": _DIGEST},
+    PROPOSAL: {"dataset": _UUID, "digest": _DIGEST},
     "store_key.added": {"key_id": _KEY_ID},
     "store_key.revoked": {"key_id": _KEY_ID},
     "store_version.withdrawn": {"digest": _DIGEST},
@@ -547,6 +547,7 @@ def _event(
         or not isinstance(payload, dict)
         or payload.get("org") != key.org
         or payload.get(actor) != key.principal
+        or (kind == PROPOSAL and not _improvement.case_id(payload.get("case")))
         or any(
             not isinstance(payload.get(name), str) or not pattern.fullmatch(payload[name])
             for name, pattern in _REFERENCES[kind].items()
