@@ -361,7 +361,8 @@ NOT_CHAINED: dict[Route, str] = {
         "one part of an archive under way; the version it makes is chained (LP-20f)"
     ),
     (ENGINE, "POST", "/api/store/versions/{digest}/tests"): (
-        "a read: runs a draft's behaviour tests, stores nothing"
+        "no report or dedicated test event. Each attempted correction chains input.read. "
+        "A keyed run meters its calls and keeps only aggregate counts and proof on its key"
     ),
     (ENGINE, "POST", "/api/connections/{namespace}/{name}/check"): (
         "a read: sends one synthetic example to the agent's service and says what came back; "
