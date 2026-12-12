@@ -348,7 +348,7 @@ async function evaluate(digest, name) {
             payAgain: i === 0 && payAgain,
           });
         } catch (error) {
-          if (error.body?.paid_again === true) confirmPayAgain = true;
+          if (error.body?.paid_again === true) confirmPayAgain = error.body.pause ?? true;
           throw error;
         }
         if (!next) return null; // closed while it waited: nothing more is asked

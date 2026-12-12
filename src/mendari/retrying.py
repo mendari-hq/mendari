@@ -32,8 +32,7 @@ with a `Retry-After`. Not asked again:
 the number of times it is sent: a resend is answered from the first (a replay, `Idempotent-
 Replayed: true`), or `409` with a `Retry-After` while another request holds the key (ADR-0037,
 section 2). So it is asked again, until its deadline (`deadline_s`, `DEADLINE_S` by default:
-longer than the longest lease a route gives a key, so a crashed claimant's key is taken over
-before the caller gives up), and not `TRIES` times:
+overridden by `KEYED_DEADLINE_S` for evaluations and job steps), and not `TRIES` times:
 
 - after **a connection error or a timeout** (its answer never came), with jittered exponential
   backoff (`BACKOFF_FIRST_S` doubling to `LONGEST_WAIT_S`, each drawn from its upper half);
@@ -80,8 +79,8 @@ TRIES = 3
 # The longest `Retry-After` waited out at a time, in seconds: Mendari's `503`s say 1 to 3 s, and
 # a `409` for a key in progress at most 30.
 LONGEST_WAIT_S = 30.0
-# A keyed request's deadline: above the longest lease a route gives a key (a decision's at the
-# longest deadline, 287 s; ADR-0037, section 2, point 5).
+# The ordinary keyed deadline covers a decision's lease (at most 287 s).
+# Longer operations such as job advances choose their own budget below.
 DEADLINE_S = 300.0
 # The first pause after a keyed request's answer never came; each next one doubles.
 BACKOFF_FIRST_S = 0.5
@@ -95,8 +94,10 @@ READ_WITHIN = "mendari.read_within_s"
 # Opt in to receiving a complete, bounded JSON object (or HTTP 204) inside
 # a keyed try. Streaming callers without this limit keep the normal contract.
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
-# A synchronous evaluation can need time for a lease to lapse and a full second run.
+# A synchronous evaluation or job step can need time for a lease to lapse and recovery.
 KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
+# An advance refusal can itself be a settled result. Its wait is for a new step.
+JOB_STEP = "mendari.job_step"
 # A registered CDS client signs a new, single-use assertion for every wire
 # attempt, including one after a connection cut or a partial response body.
 CDS_ASSERTION = "mendari.cds_assertion"
@@ -219,7 +220,11 @@ class Retrying(httpx.BaseTransport):
                     # Bound every attempt, including a transport used without read_within.
                     reading.until = min(reading.until, reading.monotonic() + max(0, until - _now()))
                 response = self._transport.handle_request(request)
-                if limit is not None and response.is_success:
+                settled = (
+                    request.extensions.get(JOB_STEP)
+                    and response.headers.get("Mendari-Job-Step") == "settled"
+                )
+                if limit is not None and (response.is_success or settled):
                     return _received(response, reading, int(limit))
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
@@ -228,6 +233,8 @@ class Retrying(httpx.BaseTransport):
                     raise
                 _pause(wait)
                 continue
+            if settled:
+                return response
             wait_s = keyed_wait_s(response)
             if wait_s is None or _now() + wait_s > until:
                 return response
@@ -239,7 +246,7 @@ class Retrying(httpx.BaseTransport):
 
 
 def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.Response:
-    """Consume a bounded success while a transport cut is still retryable.
+    """Consume a bounded success or final step refusal while a cut is retryable.
 
     Keep the original status and media type. httpx has already decoded these bytes,
     so never ask the outer client to decompress the answer a second time.

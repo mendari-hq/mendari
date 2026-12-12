@@ -265,6 +265,7 @@ OWN: tuple[str, ...] = (
     "client/_client.py",  # the deployment a runner names: its answers; tokens as AFTER says
     # An evaluation the operator runs, on datasets the operator names.
     "evals/__init__.py",
+    "evals/_job_steps.py",  # persisted slice reservations and historical observations
     "evals/_job_evidence.py",  # persisted job progress, report and first-slice evidence
     "evals/behaviour_tests.py",
     "evals/canonical.py",

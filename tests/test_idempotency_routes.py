@@ -56,6 +56,7 @@ def test_every_mutating_route_is_keyed_or_excluded_with_a_reason(
     for found in mutating:
         assert ROUTES[found].reason.strip(), found
     for route in ROUTES.values():
+        assert route.policy in {"keyed", "in_write", "derived", "natural", "excluded"}, route
         assert route.policy != "keyed" or route.result_kind != "record", route
 
 

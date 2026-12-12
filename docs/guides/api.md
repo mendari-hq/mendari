@@ -709,7 +709,7 @@ administer the store.
 | `GET`, `POST /api/store/keys`, `DELETE /api/store/keys/{key_id}` | Authors' keys (administrators) |
 | `GET`, `POST /api/store/datasets`, `GET …/{dataset_id}` | Your labelled datasets, checked as a version is |
 | `POST /api/store/jobs`, `GET /api/store/jobs`, `GET …/{job_id}` | Evaluation jobs: a version (or the agent it was copied from) on a dataset |
-| `POST /api/store/jobs/{job_id}/advance` | Run a job's next slice (about 20 s); optional `{"pay_again": true}` confirms resuming after a paid drop; the last writes its report |
+| [`POST /api/store/jobs/{job_id}/advance`](#retrying-one-job-step) | Run one slice or finish the report. Reuse its key to recover the same step. |
 | `GET /api/store/comparisons?draft=…&current=…` | Two finished jobs, paired on the same cases |
 | `POST /api/store/agents/{namespace}/{name}/improvement` | The improvement dataset from reviewers' corrections (needs reading inputs too) |
 | `GET /api/store/versions/{digest}/proposed-tests?dataset=…`, `POST …/proposed-tests/{dataset}/{case}` | The corrections as proposed tests; accept or dismiss one |
@@ -898,6 +898,58 @@ Retrying the earlier key returns the original answer and leaves the later
 choice in effect. The signed-in author still needs permission to read inputs
 for both proposed tests and improvement jobs. A committed replay reads the
 saved metadata without rerunning any case.
+
+### Retrying one job step
+
+A signed-in author can call `POST /api/store/jobs/{job_id}/advance` with
+`Idempotency-Key` and `{}`. The Python client sends a fresh UUID by default.
+Keep the key before sending if you need to recover after restarting the client.
+
+<!-- check: skip placeholder: client uses the signed-in author's session and job_id comes from job creation -->
+```python
+from uuid import uuid4
+
+step_key = str(uuid4())
+step = client.advance_job(job_id, key=step_key)
+```
+
+If the reply is lost, repeat that call with the same key, job, organization,
+person and body. A completed retry returns `Idempotent-Replayed: true` and
+the original counts, wait or refusal, even after someone else has finished
+the job. A `409` with `Retry-After` means that key is still in use. A
+different request under the key gets `422`. If the evidence no longer
+verifies, the server returns `410`. Check `GET /api/store/jobs/{job_id}`
+before deciding what to do next. Reviewed jobs require current
+`read_input` permission and eligible sources. A replay runs no cases.
+
+Use a **new key** for each next slice or poll. A held slice, a short slice,
+a lost claim and progress with a provider wait are all completed observations.
+Honor `retry_after`. On a `429` or `503` with `Mendari-Job-Step: settled`,
+the original step has ended. The Python client raises `CallFailed` with the
+original result in `answer`. If present, `Retry-After` is the delay before
+a new step. A busy report save without that header can be retried with
+the original key. After the last cases are saved, recovery can only write
+the report or verify the one another author wrote.
+
+When `paid_again` is true, stop and show the refusal. No automatic advance
+is safe. If the person agrees to pay again, use a fresh key and
+`client.advance_job(job_id, pay_again=True, pause=refusal["pause"], key=confirmation_key)`.
+Over HTTP send `{"pay_again": true}` with the pause identifier in
+`X-Mendari-Job-Pause`. This optional pin prevents an old confirmation
+from accepting a later pause, even at the same case. Keep both the pin
+and the body unchanged on a resend. Without the pin, the request binds
+the pause at reservation. An interrupted claim can require a new
+confirmation because a direct model call may already have been paid for.
+
+The job claim still lasts at most 290 seconds. The key lease includes
+additional time to save, recover a commit and receive the answer. The
+client's default retry budget for one step is 600 seconds. Without a key,
+a resend can advance a later slice. Drain older job writers and reconcile
+unanswered advances before relying on this behavior across versions.
+An older writer may have saved only the words of a paid pause. If another
+step clears that marker, an old observation of it can return `410`. New
+steps keep typed refusal facts so their original answers remain available
+after the pause ends.
 
 ### Retrying a store administration request
 
