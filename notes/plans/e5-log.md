@@ -702,6 +702,25 @@ signing turn reports more work until another turn confirms progress.
 **Acceptance:** `mendari pull` refuses each tampered registry; the registry migrates on
 Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
 
+### Registry identity and costs measured on 2026-12-12
+
+The first signer and a later rotation enforce the two public commitments.
+The same check covers an already completed rotation even when the retry
+signs no new head. The registry keeps the acceptance key distinct from the
+engine's current and next keys while log signing is disabled. An older
+unsigned publication may still be counter-signed by the original key.
+
+For publication, approval, counter-signing and a recall signed by the
+registry, the existing opening reads one additional row. It has five
+bounded public fields fetched by primary key, with no case data, private
+key or archive. This closes the interval between an earlier check and
+the signature's commit. The initial implementation returned up to five
+rows. The single-row projection passed 243 focused tests. The measured
+Postgres maxima for counter-signing, claim decisions and publishing rose
+from 10, 22 and 11 rows to 11, 23 and 12. Recall stayed at nine. None of
+the statement, parameter or byte ceilings changed. The two row fixtures
+add only the public `log.acceptance` metadata entry.
+
 ## Phase 5: the numbers and the standard
 
 - `docs/engineering-standard.md` row 6: its checks named (`test_log_vectors.py`, the

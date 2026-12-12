@@ -111,7 +111,7 @@ from pydantic_core import from_json, to_json
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 
-from mendari import __version__, settings
+from mendari import __version__, log_format, settings
 from mendari.core import clock, idempotency
 from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
 from mendari.core.audit import (
@@ -792,6 +792,46 @@ def _signing_key(to: str = "counter-sign") -> Ed25519PrivateKey | None:
         raise HubError(f"the registry cannot {to}: {error}", 503) from None
 
 
+# A single fixed-size row in the same opening as the business checks. Each field
+# is an indexed lookup of a public constant. Bound the returned text even when a
+# broken store holds a value much larger than any key or signed note.
+_SIGNER_FIELDS = (
+    "log.origin",
+    "log.root",
+    identity.EXPECTED,
+    identity.INTRODUCTION,
+    identity.ACCEPTANCE,
+)
+_SIGNER_SQL = "SELECT " + ", ".join(
+    f"""(SELECT CASE WHEN length(value) <= {log_format.MAX_NOTE_BYTES} THEN value ELSE '' END
+         FROM hub_meta WHERE key = '{name}') AS "{name}" """
+    for name in _SIGNER_FIELDS
+)
+
+
+def _signer_read(opening: Opening) -> Opening:
+    return opening.read("signer", _SIGNER_SQL)
+
+
+def _require_signer(found: Found, key: Ed25519PrivateKey | None) -> None:
+    """Enforce the original signer. Before log enrollment a registry may defer
+    counter-signing and backfill its unsigned publications with that same key."""
+    (row,) = found.rows("signer")
+    meta = {name: row[name] for name in _SIGNER_FIELDS if row[name] is not None}
+    try:
+        pair = identity.bound(meta)
+        required = identity.acceptance_key(meta) if pair is None else pair[1]
+        if (
+            required is None
+            or (pair is None and key is None)
+            or (key is not None and key.public_key().public_bytes_raw() == required)
+        ):
+            return
+    except log_format.LogRefused:
+        pass
+    raise HubError("the registry cannot confirm its original acceptance key", 503)
+
+
 # The versions not counter-signed yet that the clause selects, each with its archive's bytes
 # (`archive_data`, NULL where it is missing) for `_not_genuine`, which checks them again.
 _WAITING = (
@@ -949,6 +989,13 @@ class RegistryStore(
     @property
     def backend(self) -> str:
         return self._db.kind
+
+    def _confirmed_signer(self, to: str) -> Ed25519PrivateKey | None:
+        """A command or public key read that needs no exclusive transaction."""
+        key = _signing_key(to)
+        with self._db.session(exclusive=False) as db:
+            _require_signer(found_in(db, _signer_read(Opening())), key)
+        return key
 
     @property
     def store_name(self) -> str:
@@ -1160,6 +1207,7 @@ class RegistryStore(
         own = _signing_key() if approve else None
         opening = Opening().read("claim", "SELECT * FROM hub_claims WHERE namespace = ?", (name,))
         if approve:
+            _signer_read(opening)
             publications.approval_reads(opening, name, self.backend)
         if own is not None:  # what was published while it was pending, and its keys
             opening.read("waiting", f"{_WAITING} AND v.namespace = ?", (name,))
@@ -1175,6 +1223,8 @@ class RegistryStore(
                 raise HubError(f"no claim on namespace {name!r}", 404)
             if claim["status"] != "pending":
                 raise HubError(f"the claim on {name!r} is already {claim['status']}", 409)
+            if approve:
+                _require_signer(found, own)
             public = publications.at_approval(found) if approve else []
             if approve and not any(s.kind == "agent.published" for s in public):
                 raise HubError(
@@ -1600,9 +1650,11 @@ class RegistryStore(
         # only row that can name the archive: `archive.verify` tied the archive to this agent
         # and version, so no other row's hash is this one's.
         opening = _publish_reads(token, namespace, name, version, verified.key_id, verified.sha256)
+        _signer_read(opening)
         with self._db.session(exclusive=False) as db:
             found = found_in(db, opening)
             _refuse_publish(found, token, namespace, name, version, verified.key_id)
+            _require_signer(found, own)
             present = bool(found.rows("archive"))
         if not present:  # its bytes before the registry's lock, in a transaction of their own
             self._keep_archive(verified.sha256, data)
@@ -1620,6 +1672,7 @@ class RegistryStore(
                     found = found_in(db, opening)
                     try:
                         _refuse_publish(found, token, namespace, name, version, verified.key_id)
+                        _require_signer(found, own)
                     except HubError:
                         _drop_refused_archive(db, found, namespace, name, version, verified.sha256)
                         raise
@@ -1687,7 +1740,7 @@ class RegistryStore(
         where the registry cannot write (`hub/checkpoint.py`). Read-only: nothing is stored or
         chained. It vouches for the chain, so it refuses one that does not verify, and, given
         the `previous` statement, one that no longer holds that statement's head."""
-        own = _signing_key("sign a checkpoint")
+        own = self._confirmed_signer("sign a checkpoint")
         if own is None:
             raise HubError(
                 f"this registry has no signing key: set {yank.KEY_ENV} (32 random bytes in "
@@ -1749,6 +1802,7 @@ class RegistryStore(
             "AND c.status <> 'approved')"
         )
         opening = Opening().read("waiting", _WAITING + listed)
+        _signer_read(opening)
         opening.read(
             "keys",
             "SELECT k.namespace, k.key_id, k.public_pem FROM hub_keys k WHERE k.namespace IN "
@@ -1756,6 +1810,7 @@ class RegistryStore(
         )
         with self._db.session(exclusive=True, reads=opening.reads) as db:
             found = found_in(db, opening)
+            _require_signer(found, own)
             keys: dict[str, list[dict[str, Any]]] = {}
             for row in found.rows("keys"):
                 keys.setdefault(str(row["namespace"]), []).append(row)
@@ -1988,7 +2043,7 @@ class RegistryStore(
 
     def registry_key(self) -> dict[str, str] | None:
         """The registry's own signing key, as published (None when it has none)."""
-        key = yank.registry_key()
+        key = self._confirmed_signer("publish its acceptance key")
         return None if key is None else yank.registry_public(key)
 
     def recall(
@@ -2022,8 +2077,9 @@ class RegistryStore(
         assert when is not None  # shape_problem checked it
         if abs((clock.utc_now() - when).total_seconds()) > yank.MAX_SKEW_S:
             raise HubError("the yank's time is not now: sign it again")
+        own = None
         if record["signer"] == "registry":
-            own = yank.registry_key()
+            own = _signing_key("verify a recall")
             if own is None:
                 raise HubError("this registry has no signing key", 409)
             public = own.public_key()
@@ -2042,6 +2098,8 @@ class RegistryStore(
         stored = {field: record[field] for field in (*yank.FIELDS, "signature")}
         opening = _token_read(Opening(), token)  # the publisher's token that sent it, if any
         _withdrawal_read(opening, namespace, name, version)
+        if own is not None:
+            _signer_read(opening)
         if record["signer"] == "publisher":
             opening.read(
                 "revoked", "SELECT key_id FROM hub_key_revocations WHERE key_id = ?", (key_id,)
@@ -2049,6 +2107,8 @@ class RegistryStore(
         with self._db.session(exclusive=True, reads=opening.reads) as db:
             held = found_in(db, opening)
             _still_owned(held, token, namespace)
+            if own is not None:
+                _require_signer(held, own)
             if held.rows("revoked"):
                 raise HubError("the publisher key was revoked before the recall", 409)
             state = held.row("withdrawal")
@@ -2091,7 +2151,7 @@ class RegistryStore(
         (`MENDARI_REGISTRY_SIGNING_KEY`; none: 409, and it says so): a reviewer's recall, the
         operator's. `by` is who asked."""
         publications.require_version(namespace, name, version)
-        own = _signing_key("recall")  # one that is set and is not a key: 503, the operator's
+        own = self._confirmed_signer("recall")
         if own is None:
             raise HubError(f"this registry has no signing key ({yank.KEY_ENV})", 409)
         found = self.version(namespace, name, version, REVIEWER)
