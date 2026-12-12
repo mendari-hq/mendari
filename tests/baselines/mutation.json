@@ -18,7 +18,7 @@
       "function": "mendari.core.policy._figures",
       "before": "return format(Decimal(repr(value)), \"f\"), format(Decimal(repr(bound)), \"f\")",
       "after": "return format(Decimal(repr(value)), \"F\"), format(Decimal(repr(bound)), \"f\")",
-      "reason": "Decimal's format \"F\" differs from \"f\" only for NaN and infinity (\"NAN\", \"INF\"), and this line runs only when the two figures' two-place forms are equal and the figures are not: both NaN, or both finite (one infinity's form, \"inf\", equals no finite one's, and two equal infinities compare equal). apply_policy passes as the bound a threshold of the manifest (thresholds.review, thresholds.auto, or the larger of a label's auto_threshold and thresholds.review), which its validation keeps within [0, 1], never NaN",
+      "reason": "Decimal's format \"F\" differs from \"f\" only for NaN and infinity (\"NAN\", \"INF\"), and this line handles unequal finite numbers with matching displays or equal signed zeros with differing displays. A finite threshold cannot share its display with a non-finite value. apply_policy passes as the bound a threshold of the manifest (thresholds.review, thresholds.auto, or the larger of a label's auto_threshold and thresholds.review), which its validation keeps within [0, 1], never NaN",
       "rests_on": [
         "mendari.core.policy.apply_policy"
       ],
@@ -28,7 +28,7 @@
       "function": "mendari.core.policy._figures",
       "before": "return format(Decimal(repr(value)), \"f\"), format(Decimal(repr(bound)), \"f\")",
       "after": "return format(Decimal(repr(value)), \"f\"), format(Decimal(repr(bound)), \"F\")",
-      "reason": "Decimal's format \"F\" differs from \"f\" only for NaN and infinity (\"NAN\", \"INF\"), and this line runs only when the two figures' two-place forms are equal and the figures are not: both NaN, or both finite (one infinity's form, \"inf\", equals no finite one's, and two equal infinities compare equal). apply_policy passes as the bound a threshold of the manifest (thresholds.review, thresholds.auto, or the larger of a label's auto_threshold and thresholds.review), which its validation keeps within [0, 1], never NaN",
+      "reason": "Decimal's format \"F\" differs from \"f\" only for NaN and infinity (\"NAN\", \"INF\"), and this line handles unequal finite numbers with matching displays or equal signed zeros with differing displays. A finite threshold cannot share its display with a non-finite value. apply_policy passes as the bound a threshold of the manifest (thresholds.review, thresholds.auto, or the larger of a label's auto_threshold and thresholds.review), which its validation keeps within [0, 1], never NaN",
       "rests_on": [
         "mendari.core.policy.apply_policy"
       ],

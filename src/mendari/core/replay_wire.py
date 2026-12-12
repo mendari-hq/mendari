@@ -343,7 +343,11 @@ class Link(Record):
     def agrees(self, facts: Facts, current_id: str) -> bool:
         names = [entry.id for entry in self.upstream]
         _unique(names)
-        if self.id != names[0] or current_id in names:
+        if (
+            self.id != names[0]
+            or not workflow_runs.DECISION_ID.fullmatch(current_id)
+            or current_id in names
+        ):
             return False
         if any(not workflow_runs.DECISION_ID.fullmatch(name) for name in names):
             return False
@@ -421,6 +425,10 @@ class Stored(Record):
 
     def _answers_agree(self, member: Member) -> bool:
         policy, bindings = member.facts.evaluation, member.bindings
+        if self.governance is not None and (
+            not self.governance.approved_by.strip() or not self.governance.reference.strip()
+        ):
+            return False
         if policy is None:
             return (
                 not self.answers
@@ -434,8 +442,6 @@ class Stored(Record):
         elif (
             policy.governance is None
             or self.governance.allow_auto is not policy.governance.allow_auto
-            or not self.governance.approved_by.strip()
-            or not self.governance.reference.strip()
         ):
             return False
         if bindings is None:
@@ -544,10 +550,23 @@ def _constraints(data: Member) -> None:
         _unique(data.bindings.outputs)
         if set(data.bindings.outputs) != set(facts.outputs):
             raise ValueError("output binding")
+        visible = {policy.primary: set[int]()}
+        if observed.recommendation is not None:
+            visible[policy.primary].add(observed.recommendation)
+        for failure in policy.failures:
+            visible.setdefault(failure.question, set())
+        for answer in policy.answers:
+            shown = visible.setdefault(answer.question, set())
+            shown.add(answer.label)
+            shown.update(point.label for point in answer.probabilities)
+        if set(visible) != {item.question for item in data.bindings.questions}:
+            raise ValueError("question binding")
         for binding in data.bindings.questions:
             size = _question(policy, binding.question)
             _unique(binding.labels)
-            if any(index >= size for index in binding.labels):
+            if set(binding.labels) != visible[binding.question] or any(
+                index >= size for index in binding.labels
+            ):
                 raise ValueError("label binding")
     if (
         sum(policy.questions) > 16_384
