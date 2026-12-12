@@ -22,12 +22,18 @@ its own organization's requests (LP-20h). Its tables are created empty in every 
 
 ## The checks of a new version
 
-Before any row is written, in this order: the archive's own (size, signature, names,
-expansion), the PHI detector over every text file (a refusal answers `422` with kinds, files,
-lines and counts, never a value), the load on the bounded engine, the namespace rule (the id is
-`<organization>/<name>`, or a namespace the organization holds by an approved registry claim;
-`mendari` and `openhealth` never), then the validation and the dataset checks of
-each declared dataset (kept with the version).
+For a keyed direct upload, copy or edit, the engine first reserves the version id.
+Before staging files, it checks the archive's size, signature, names and expansion
+where applicable. The PHI detector checks every text file. A refusal answers `422`
+with kinds, files, lines and counts, never a matched value. The agent must load on
+the bounded engine and use `<organization>/<name>` or an approved registry namespace.
+The names `mendari` and `openhealth` are reserved. The engine records validation
+and dataset checks with the version.
+
+At the final write the store checks that the signing key is still active for an upload,
+that an edit's parent is still available, that the digest is new to the organization
+and that the files and daily quota are available. The version, quota usage, creation
+event and keyed result commit together.
 
 ## What a version is
 
@@ -126,6 +132,15 @@ default) never automates, as under a hold. The author of a version cannot approv
 automation either. Retiring a promotion stops serving it at once in the process that retired
 it, and within 5 seconds in every other instance. Agents read from disk
 are served as before; promotion is the rule for store versions only (owner decision 10).
+
+## Recovering a draft
+
+An author can [retry a direct upload, copy or edit](../guides/api.md#recovering-a-lost-draft-reply)
+with its original key. A committed retry recovers the creation record and leaves
+the upload quota unchanged. It does not restore withdrawn files, promote a version
+or attest to current author key trust. Check the version list before acting on it.
+If a copy was interrupted and a new deployment serves different files, check the
+original source digest and the destination before submitting a fresh copy.
 
 ## Recovering a lost administrative reply
 

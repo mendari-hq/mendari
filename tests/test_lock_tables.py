@@ -389,6 +389,7 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
         "mendari.core.audit._governance:_Governance.lift_hold",
         "mendari.core.audit._review:_Review.propose_action",
         "mendari.core.audit._accounts:_Accounts.request_access",
+        "mendari.core.agent_store:AgentStore._insert",
         "mendari.core.agent_store:AgentStore.add_key",
         "mendari.core.agent_store:AgentStore.revoke_key",
         "mendari.core.agent_store:AgentStore.promote",

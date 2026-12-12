@@ -318,7 +318,7 @@ def document(
                 body["examples"] = examples
             if permission_for is not None:
                 permission = permission_for(method.upper(), path)
-                if route is not None and route.store_admin:
+                if route is not None and route.store_write:
                     store_contract.describe(operation, route, permission)
                     continue
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)

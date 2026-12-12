@@ -243,10 +243,11 @@ export async function api(path, options = {}, asked = false) {
 // Keep one key, person and organization for this click, including ui.js's busy
 // retries. A lost response or a cut JSON body gets one bounded recovery attempt.
 // A refusal (including a server that does not take keys) never loses its key.
-export async function keyedWrite(path, options, { empty = false, lost, store = false } = {}) {
-  const until = Date.now() + BUSY_PATIENCE_MS;
+export async function keyedWrite(path, options, { empty = false, lost, store = false, draft = false } = {}) {
+  // A draft can wait out one 60 s reservation after an interrupted upload.
+  const until = Date.now() + BUSY_PATIENCE_MS + (draft ? 60_000 : 0);
   const headers = {
-    "content-type": "application/json", ...orgPin(),
+    "content-type": options.body instanceof Blob ? "application/octet-stream" : "application/json", ...orgPin(),
     "idempotency-key": crypto.randomUUID(),
     ...(state.me?.id ? { "x-mendari-principal": state.me.id } : {}),
   };
@@ -264,10 +265,11 @@ export async function keyedWrite(path, options, { empty = false, lost, store = f
   throw new Error(lost ?? "The reply was lost. Refresh before trying again.");
 }
 
-// Only the store administration operations also wait out a busy key or rate limit.
-export function storeWrite(method, path, body) {
-  return keyedWrite(path, { method, body: JSON.stringify(body) }, {
-    store: true,
+// Keep a signed archive in binary form. All other store writes send the same JSON on every try.
+export function storeWrite(method, path, body, { draft = false } = {}) {
+  const payload = body instanceof Blob ? body : JSON.stringify(body);
+  return keyedWrite(path, { method, body: payload }, {
+    store: true, draft,
     lost: "The agent store reply was lost. Refresh the list before trying again.",
   });
 }

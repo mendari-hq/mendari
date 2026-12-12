@@ -12,8 +12,8 @@ request): the process keeps no previous hash key.
 one shape): a row a key, by its scope (the organization and the principal's opaque id) and its
 hash, with the request's fingerprint, its route, its `state` (`reserved`, `released`, `partial`,
 `committed`), a `generation` each takeover raises and a random `claim`, a lease in the
-database's time, the ids its effects will have (drawn when the row is inserted, never changed),
-how many parts it has, what the ids name, the answer's status and its times. A request with
+database's time, stable effect ids plus work or result references as each becomes known,
+the number of parts, what the ids name, the answer's status and its times. A request with
 several effects has one row a part (`idempotency_parts`, `hub_idempotency_parts`). No answer is
 stored: a replay is rebuilt from what the request recorded (`server/idempotency.py`).
 
@@ -333,14 +333,26 @@ def fingerprint(
     path_params: Mapping[str, Any],
     query: Sequence[tuple[str, str]],
     body: bytes,
+    *,
+    binary: bool = False,
+    ordered_values: bool = False,
 ) -> str:
     """A request's fingerprint (ADR-0037, section 2, point 3): its method, its route's
     template, its path parameters, its query and its body (`canonical_body`), keyed as a key
-    is."""
+    is. Archive bytes never go through a JSON parser. Routes that bind repeated
+    values in order sort only by name, leaving existing fingerprints unchanged."""
     params = json.dumps({k: str(v) for k, v in path_params.items()}, sort_keys=True)
-    listed = json.dumps(sorted([list(pair) for pair in query]))
+    listed = json.dumps(
+        sorted(query, key=lambda pair: pair[0]) if ordered_values else sorted(query)
+    )
     return _keyed(
-        secret, "fingerprint", method.upper(), route, params, listed, canonical_body(body)
+        secret,
+        "fingerprint",
+        method.upper(),
+        route,
+        params,
+        listed,
+        body if binary else canonical_body(body),
     )
 
 
@@ -582,12 +594,35 @@ class Claim:
         )
 
 
-def commit_reserved(claim: Claim, db: _Session, changes: Sequence[Write]) -> None:
-    """Settle one pre-reserved operation and its whole effect under the same guard."""
+def commit_reserved(
+    claim: Claim,
+    db: _Session,
+    changes: Sequence[Write],
+    *,
+    result_ids: tuple[str, ...] | None = None,
+) -> None:
+    """Settle one pre-reserved operation and its whole effect under the same guard.
+
+    A result known only at commit can replace the reservation's references. Compare
+    the pinned work as well as ownership and require a live lease for that transition.
+    """
     if claim.in_write or claim.parts:
         raise ValueError("expected a single reserved operation")
+    guard = claim._parent(finished=True)
+    if result_ids is not None:
+        claim.answered_ids = result_ids
+        guard = replace(
+            guard,
+            columns=(*guard.columns, "ids"),
+            rows=((*guard.rows[0], " ".join(result_ids)),),
+            where=(
+                f"{guard.where} AND lease_until > {claim.keys._now} AND parts = 1 "
+                "AND status IS NULL AND result_kind = ? AND ids = ?"
+            ),
+            where_params=(*guard.where_params, claim.result_kind, " ".join(claim.ids)),
+        )
     guarded = [replace(change, when=GUARD) for change in changes]
-    db.commit_with([claim._parent(finished=True), *guarded], "")
+    db.commit_with([guard, *guarded], "")
     claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)
 
 

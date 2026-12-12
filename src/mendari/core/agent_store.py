@@ -53,10 +53,11 @@ from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
-from mendari.core import accounts, clock, store_admin
+from mendari.core import accounts, clock, idempotency, store_admin
 from mendari.core.agent import (
     MANIFEST,
     Agent,
+    agent_digest,
     digest_covers,
     framing_1,
     load_agent,
@@ -75,7 +76,7 @@ from mendari.core.db import (
 )
 from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.origin import Origin
-from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
+from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -214,6 +215,11 @@ def _row(found: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _draft(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The transaction's own answer, including after a later state change."""
+    return _row({**row, "state": DRAFT, "state_at": row["created_at"]})
+
+
 def _check_source(source: str, parent: str | None, pulled: Mapping[str, Any] | None = None) -> None:
     if source not in SOURCES:
         raise ValueError(f"source is one of {', '.join(SOURCES)}")
@@ -236,7 +242,12 @@ class Prepared:
     datasets: list[dict[str, Any]]
 
 
-def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
+def _prepare(
+    files: Mapping[str, bytes],
+    origin: Origin = "store",
+    *,
+    original: tuple[bytes, str] | None = None,
+) -> Prepared:
     """Refused (a `StoreError`, before anything is loaded) for a path that is not one inside an
     agent, no file the digest covers, or too many or too large files; then loaded (which refuses
     a covered file that holds a NUL byte, naming it: ADR-0034), validated and listed."""
@@ -252,7 +263,20 @@ def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
         raise StoreError(f"{large[0]}: larger than {MAX_FILE_BYTES} bytes", 413)
     with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
         root = Path(scratch) / "agent"
-        _write(kept, root)
+        if original is None:
+            _write(kept, root)
+        else:
+            # Check the actual bytes captured from disk, including missing files,
+            # before replacing the manifest. A second read of the source can race.
+            manifest, expected = original
+            _write({**kept, MANIFEST: manifest}, root)
+            try:
+                unchanged = agent_digest(root) == expected
+            except AgentValidationError:
+                unchanged = False
+            if not unchanged:
+                raise StoreError("The served files changed. Check the source before copying.", 409)
+            _write({MANIFEST: kept[MANIFEST]}, root)
         agent = _load(root, origin)
         from mendari.evals.validation import problems
 
@@ -387,9 +411,11 @@ class AgentStore:
         expect_digest: str | None = None,
         expect_version: tuple[str, str] | None = None,
         pulled: Mapping[str, Any] | None = None,
+        author_key: str | None = None,
+        original_manifest: bytes | None = None,
     ) -> Stored:
         """A new version of `org` that passed every check an upload, a copy or an edit passes,
-        in this order, before any row is written (LP-20f): no file reads as a person's details
+        in this order, before staging files (LP-20f): no file reads as a person's details
         (`core/phi_detect.py`; `PhiRejected`, with the report: kinds, files and lines, never a
         value); the agent loads on the bounded engine; its namespace is `org`'s
         (`claimed(org, namespace)` may allow one more, an approved registry claim) and never a
@@ -399,19 +425,27 @@ class AgentStore:
         A version from a registry (`source` `hub`, with `pulled`: where it came from, which
         `admit_pulled` gives) passes the same checks with two differences: it loads as an agent
         from a registry, and it keeps its publisher's id, whatever the organization is called.
-        `expect_version` is the id and version it must have (the ones its signed manifest and
-        its registry name)."""
+        `expect_version` checks the fetched or renamed id and version. A copy also
+        supplies the original manifest to check the source digest before renaming."""
         from mendari.core import phi_detect
 
         org, by = _org(org), _actor(by)
         _check_source(source, parent, pulled)
+        claim = idempotency.claimed(store_admin.CREATED)
+        if claim is not None and (claim.scope.org, claim.scope.principal) != (org, by):
+            raise StoreError("The original person and organization are required.", 403)
         self._refuse_over_quota(org, "store_uploads")
         for path in files:
             _check_path(path)
         found = phi_detect.detect_files({p: d for p, d in files.items() if digest_covers(p)})
         if phi_detect.rejects(found):
             raise PhiRejected(found.to_json())
-        ready = _prepare(files, HUB if source == HUB else "store")
+        original = (
+            (original_manifest, copied_from["digest"])
+            if original_manifest is not None and copied_from is not None
+            else None
+        )
+        ready = _prepare(files, HUB if source == HUB else "store", original=original)
         agent = ready.agent
         namespace = agent.id.partition("/")[0]
         if source != HUB and (
@@ -442,6 +476,8 @@ class AgentStore:
             copied_from=copied_from,
             checks=checks,
             pulled=pulled,
+            author_key=author_key,
+            claim=claim,
         )
 
     def admit_pulled(
@@ -570,6 +606,8 @@ class AgentStore:
         copied_from: Mapping[str, str] | None,
         checks: Mapping[str, Any] | None = None,
         pulled: Mapping[str, Any] | None = None,
+        author_key: str | None = None,
+        claim: idempotency.Claim | None = None,
     ) -> Stored:
         by_sha = {item["sha256"]: kept[item["path"]] for item in listed}
         # Every check that can refuse it, on a reader, before any byte is written: a request
@@ -587,6 +625,7 @@ class AgentStore:
         # one part only, so one purge can take the version's files between several of its
         # sessions but each file once: the session is tried again while each try finds missing
         # only files no earlier try did (`lost`), and a file lost twice is `StoreBusy`.
+        version_id = claim.ids[0] if claim is not None else str(uuid.uuid4())
         self._keep_files({sha: data for sha, data in by_sha.items() if sha not in present})
         # The version's row and its event, under the chain's lock: the checks that can change
         # meanwhile made again (its digest, its parent, the day's upload quota: each keyed), and
@@ -604,18 +643,30 @@ class AgentStore:
                     *([] if quota is None else [quota]),
                     _present_read(by_sha),
                 ]
+                if author_key is not None:
+                    reads.append(
+                        Read(
+                            "SELECT id FROM store_keys WHERE org = ? AND key_id = ? "
+                            "AND revoked_at IS NULL",
+                            (org, author_key),
+                        )
+                    )
                 # Its digest, its parent, the day's upload quota and its files, each keyed, in
                 # the opening; the version, the day's usage and its event in one write sent with
                 # its COMMIT (ADR-0038).
                 with self.store._db.session(exclusive=True, reads=reads) as db:
                     found = db.found
+                    if author_key is not None:
+                        if not found[-1]:
+                            raise StoreError("the archive's author key is no longer trusted")
+                        found = found[:-1]
                     _refused_existing(found, agent.digest, parent)
                     if quota is not None:
                         _refused_quota(found[-2], "store_uploads")
                     gone = set(by_sha) - {str(row["sha256"]) for row in found[-1]}
                     if gone:
                         raise _FilesGone(gone)
-                    now, version_id = _now(), str(uuid.uuid4())
+                    now = _now()
                     row = {
                         "id": version_id,
                         "org": org,
@@ -662,10 +713,13 @@ class AgentStore:
                             )
                         }
                     chained = self.store._bound(payload, org)
-                    self.store._append(
-                        db, f"store_version:{version_id}", "store_version.created", chained
+                    (event,) = self.store._append_many(
+                        db, "store_version.created", [(f"store_version:{version_id}", chained)]
                     )
-                    db.commit_with(
+                    store_admin.commit_version(
+                        db,
+                        claim,
+                        event,
                         [
                             Insert(
                                 "store_versions",
@@ -681,9 +735,7 @@ class AgentStore:
                                 "bytes = store_usage.bytes + excluded.bytes",
                             ),
                         ],
-                        "",
                     )
-                kept = _row({**row, "state": state, "state_at": now})
                 return Stored(
                     version_id,
                     org,
@@ -692,7 +744,7 @@ class AgentStore:
                     agent.version,
                     state,
                     not validation,
-                    kept,
+                    _draft(row),
                 )
             except _FilesGone as gone:
                 if gone.shas & lost:
@@ -739,6 +791,11 @@ class AgentStore:
     def replay_admin(self, key: KeyRow) -> Replay | None:
         """The original answer to one of the store's administrative writes."""
         return store_admin.replay(self.store, key)
+
+    def replay_version(self, key: KeyRow, source: str) -> dict[str, Any] | None:
+        """The initial draft for this exact admission, even if its files were purged."""
+        row = store_admin.created_version(self.store, key, source)
+        return _draft(row) if row is not None else None
 
     def withdraw(
         self, org: str, digest: str, *, by: str, reason: str | None = None

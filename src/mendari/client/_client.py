@@ -50,7 +50,10 @@ from mendari.retrying import (
     read_within,
 )
 
-_STORE_ADMIN_CALLS = {
+_STORE_CALLS = {
+    "upload_archive": ("POST", "/api/store/versions"),
+    "copy_agent": ("POST", "/api/store/copies"),
+    "edit_version": ("POST", "/api/store/versions/{digest}/edits"),
     "add_store_key": ("POST", "/api/store/keys"),
     "revoke_store_key": ("DELETE", "/api/store/keys/{key_id}"),
     "promote_version": ("POST", "/api/store/promotions"),
@@ -62,7 +65,7 @@ _STORE_ADMIN_CALLS = {
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
 OPERATIONS: dict[tuple[str, str], str] = {
     **REGISTRY_OPERATIONS,
-    **{route: name for name, route in _STORE_ADMIN_CALLS.items()},
+    **{route: name for name, route in _STORE_CALLS.items()},
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/evals"): "evaluate",
     ("POST", "/cds-services/{service_id}/feedback"): "card_feedback",
@@ -394,6 +397,7 @@ class Client(RegistryClient):
         path: str,
         *,
         json: Any = None,
+        content: bytes | None = None,
         key: str | None = None,
         keyed: bool,
         retry_body: bool = False,
@@ -407,6 +411,8 @@ class Client(RegistryClient):
         ):
             raise ValueError("a joining session can only request access or accept an invitation")
         headers = dict(fhir_headers or {})
+        if content is not None:
+            headers["content-type"] = "application/octet-stream"
         if (
             (evaluation or retry_body or fhir_headers is not None)
             and key is not None
@@ -433,6 +439,7 @@ class Client(RegistryClient):
             method,
             path,
             json=json,
+            content=content,
             headers=headers,
             params=None if query is None else tuple(query),
             extensions=extensions,
@@ -761,10 +768,14 @@ class Client(RegistryClient):
         )
 
     def _store_write(
-        self, operation: str, key: str | None, body: dict[str, Any] | None = None, **params: str
+        self,
+        operation: str,
+        key: str | None,
+        body: dict[str, Any] | bytes | None = None,
+        **params: str,
     ) -> Answer:
         if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
-            raise ValueError("agent store administration requires a session and its organization")
+            raise ValueError("agent store writes require a session and its organization")
         if key is not None and not key.strip():
             raise ValueError("the idempotency key cannot be empty")
         if any(
@@ -776,11 +787,37 @@ class Client(RegistryClient):
             for value in params.values()
         ):
             raise ValueError("supply one identifier for each agent store path component")
-        method, template = _STORE_ADMIN_CALLS[operation]
+        method, template = _STORE_CALLS[operation]
         path = template.format(**{k: quote(v, safe=":") for k, v in params.items()})
         return self._ok(
-            operation, self._send(method, path, json=body, key=key, keyed=True, retry_body=True)
+            operation,
+            self._send(
+                method,
+                path,
+                json=None if isinstance(body, bytes) else body,
+                content=body if isinstance(body, bytes) else None,
+                key=key,
+                keyed=True,
+                retry_body=True,
+            ),
         )
+
+    def upload_archive(self, archive: bytes, *, key: str | None = None) -> Answer:
+        """Submit one signed archive. Each attempt sends the identical bytes."""
+        if not isinstance(archive, bytes):
+            raise ValueError("supply the signed archive as bytes")
+        return self._store_write("upload_archive", key, archive)
+
+    def copy_agent(self, agent: str, name: str, *, key: str | None = None) -> Answer:
+        """Copy a served agent into the organization and recover that original draft."""
+        return self._store_write("copy_agent", key, {"agent": agent, "name": name})
+
+    def edit_version(
+        self, digest: str, files: Sequence[Mapping[str, str]], *, key: str | None = None
+    ) -> Answer:
+        """Replace text files in order and recover the child of this exact parent."""
+        edits = {"files": [dict(file) for file in files]}
+        return self._store_write("edit_version", key, edits, digest=digest)
 
     def add_store_key(self, public_pem: str, *, key: str | None = None) -> Answer:
         """Register an author's public key. A retry returns the original registration."""
