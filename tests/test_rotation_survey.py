@@ -219,6 +219,7 @@ def test_postgres_snapshot_pages_and_transaction_pool_reuse(pooled: bool) -> Non
         ]
         for name in ("connections", "datasets", "written"):
             assert first["by_key"][name] == {NOW: 3}
+        assert first["by_key"]["inputs"] == {NOW: 13}  # nine ciphertexts and four details
         assert first["by_key"]["notes"] == {NOW: len(refs)}
         assert store.phi_check(batch=1) == first == store.phi_check(batch=500)
         _references(store, refs[CHECK_FAILURES_SHOWN:])
@@ -229,6 +230,43 @@ def test_postgres_snapshot_pages_and_transaction_pool_reuse(pooled: bool) -> Non
         assert final["ready"] and final["failed"] == [] and final["failures"] == 0
         assert final["by_key"] == first["by_key"]
         assert store.phi_check() == final
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["direct", "pooled"])
+def test_postgres_commit_between_note_passes_remains_outside_the_survey(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, pooled: bool
+) -> None:
+    """A real input, its hash epoch and its new review note appear at the same cut."""
+    from tests.conftest import postgres_target
+    from tests.test_idempotency import pooled_database
+
+    target = pooled_database if pooled else postgres_target
+    with (
+        target() as url,
+        AuditStore(url, phi=ring(NEW)) as reader,
+        AuditStore(url, phi=ring(NEW)) as writer,
+    ):
+        reviewed(writer, triage_agent, 1)
+        before = reader.phi_check(batch=1)
+        current = key_id(INPUT_HASH_KEY)
+        assert before["hash_epochs"][current]["decisions"] == 1
+        inspect = _rotation._note_mismatches
+        changes = []
+
+        def append(*args: Any) -> dict[int, int]:
+            result = inspect(*args)
+            changes.extend(reviewed(writer, triage_agent, 1))
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_rotation, "_note_mismatches", append)
+            assert reader.phi_check(batch=1) == before
+        assert len(changes) == 1
+        after = reader.phi_check(batch=1)
+        assert after["ready"] and after["hash_epochs"][current]["decisions"] == 2
+        for family in ("inputs", "notes"):
+            assert after["by_key"][family][NOW] == 2 * before["by_key"][family][NOW]
+        assert reader.verify(notes=True)["ok"]
 
 
 def test_a_large_request_still_splits_before_the_final_correction(

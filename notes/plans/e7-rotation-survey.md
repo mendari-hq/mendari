@@ -58,6 +58,11 @@ decision record. Restore each batch's scan order after the indexed lookups.
 Drop the value page before refilling, including event payloads before their
 notes are fetched.
 
+This byte budget measures the database encoding. On a newly created
+SQLite database that is UTF-8. A pre-existing UTF-16 database can use a
+different number of bytes for the same text, and the Python representation
+can be larger in either case. The budget does not cap process RSS.
+
 SQLite advances by the last key and replaces the initial bound on every
 refill. Keeping both bounds allowed a seek to the start followed by filtering
 of all earlier keys. A small `VALUES` list drives point lookups through a
@@ -122,6 +127,13 @@ Batch sizes 1, 7 and 500 gave the same counts and ordered sample. After the
 remaining corrections and an update that moved a note to another tuple,
 the next snapshot reported zero failures at both tested widths. This
 checks real cursor use and snapshot-local tuple addresses.
+
+The strengthened direct and pooled controls counted exactly 13 input
+values in the nine-row fixture, including its four details. In a separate
+fixture a second writer committed a real synthetic decision and its review
+between the reference and note passes. The running survey retained its
+original one-decision hash epoch and note counts. The next survey saw
+both decisions, their inputs and notes, and full verification passed.
 
 The Postgres query plans, server memory, spills, snapshot duration under
 load and large-population costs remain unmeasured here. This slice makes
