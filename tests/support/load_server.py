@@ -166,7 +166,27 @@ class Sessions:
         return taken
 
 
-def serve(port: str, database: str, control_port: str, authkey: str, log: str) -> None:
+def _observe(path: str) -> dict[str, int | None]:
+    """Use this driver's fixture, even with --tree. Never add tests/support to
+    sys.path, where its platform.py would shadow the standard library."""
+    import runpy
+
+    from mendari import settings
+
+    hook = Path(__file__).with_name("load_observer.py")
+    runpy.run_path(str(hook), run_name="load_observer")["install"](path)
+    threads = settings.threads()
+    total = settings.max_decisions(threads)
+    return {
+        "threads": threads,
+        "total": total,
+        "per_org": settings.max_decisions_per_org(total, threads),
+    }
+
+
+def serve(
+    port: str, database: str, control_port: str, authkey: str, log: str, observe: str = ""
+) -> None:
     """One server, as `mendari serve` runs it, counted from inside; it answers the driver's
     `take` with what it counted since the last."""
     from multiprocessing.connection import Client
@@ -178,6 +198,7 @@ def serve(port: str, database: str, control_port: str, authkey: str, log: str) -
     from tests.support import round_trips
 
     sessions = Sessions(round_trips.install())
+    trial = {"limits": _observe(observe)} if observe else {}
     control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
 
     def answer() -> None:
@@ -186,7 +207,7 @@ def serve(port: str, database: str, control_port: str, authkey: str, log: str) -
                 control.recv()
             except (EOFError, OSError):
                 return
-            control.send({"sessions": sessions.take(), "connections": tally.take()})
+            control.send({"sessions": sessions.take(), "connections": tally.take(), **trial})
 
     threading.Thread(target=answer, daemon=True).start()
     from mendari import cli

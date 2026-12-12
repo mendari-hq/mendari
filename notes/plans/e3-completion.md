@@ -1785,7 +1785,8 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
   to 6.7): 437/s offered, 240/s served, refusals p99 22 ms, none over 100, lock share 0.92 at
   the median, **the hold probe 616 ms at p99, over 500** (queue 158, liveness 4): a hold is a
   chained write and waits its turn at a lock busy 92% of each second; not judged on a machine
-  this loaded, and listed in the standard. 5 ms not run (on demand).
+  this loaded, and listed in the standard. The later [5 ms runs](e3-admission-fairness.md)
+  cover both direct Postgres and PgBouncer, with default settings and 12 slots.
   (4) **Not held, reported** (`NOT_YET_HELD`): B's p99 beside A within 20% of B alone. A's
   share (16 of 28) bounds the slots it holds, not the queue it makes: one process serves its
   capacity with about 8 decisions at once, so every decision, B's too, queues behind A's.
