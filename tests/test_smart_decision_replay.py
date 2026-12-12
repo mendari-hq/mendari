@@ -77,13 +77,16 @@ def launched(
 def test_smart_lease_expiry_before_record_keeps_the_decision_for_an_explicit_retry(
     launched: tuple[TestClient, FakeEhr, str], db_target: str
 ) -> None:
+    from mendari.core.db import keeping
+
     app, _, pin = launched
     with AuditStore(db_target) as store:
         attempts: list[str] = []
 
         def expire(name: str, facts: Any) -> None:
             attempts.append(name)
-            set_row(store, "lease_until = 0")
+            with keeping():  # only the test clock advanced
+                set_row(store, "lease_until = 0")
 
         headers = {**KEY, PIN: pin}
         with failpoints.install({"decision.record.before": expire}):

@@ -614,7 +614,20 @@ class Claim:
         parent = self._parent(finished=part is None or last)
         if part is None:
             # Omitting an ordinal must never finish a multi-decision operation.
-            return [replace(parent, where=parent.where + " AND parts = 1")]
+            where = parent.where + " AND parts = 1"
+            params = parent.where_params
+            if self.result_kind == "decision" and self.bound is None:
+                # The lease is a commit deadline even before another client takes
+                # over. FHIR and SMART extend their original id with input digests.
+                # State is authoritative. A successful owner overwrites the
+                # response status, which is meaningful only after commit.
+                where += f" AND lease_until > {self.keys._now} AND result_kind = ? AND ids = ?"
+                params = (
+                    *params,
+                    self.committed_kind or self.result_kind,
+                    " ".join(self.answered_ids if self.answered_ids is not None else self.ids),
+                )
+            return [replace(parent, where=where, where_params=params)]
         # The parent UPDATE contends with takeover, including on PostgreSQL. Its
         # predicate sees the children before any changes in this statement. The
         # unique ordinal key, count and range prove a full contiguous prefix.

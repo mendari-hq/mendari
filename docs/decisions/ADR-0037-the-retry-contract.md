@@ -506,7 +506,11 @@ keeps what it would have been.
      'released')`. A `released` row becomes `reserved` again; a `partial` row stays `partial`.
      So a row given back (below) or left part way is taken at once, with no lease to wait out.
      It takes no chain lock on Postgres. A claimant that was only slow (paused, cut off) then
-     writes nothing at its commit.
+     writes nothing at its commit. For JSON, FHIR and SMART decisions, the guard
+     compares the active lease and the exact work references at commit, even if
+     nobody has taken the lease over yet. A stale decision cannot start a second
+     provider attempt inside the same HTTP request. A retry re-enters the request
+     guard under the original key and reuses the reserved decision id.
 
      **Why the lease is not shorter.** A short lease renewed by a heartbeat would find a crash
      in seconds. But it takes over live claimants that merely paused, and each takeover asks the

@@ -850,13 +850,15 @@ def test_an_expired_owner_cannot_commit_or_start_a_second_decision_in_the_same_c
     served: tuple[TestClient, AuditStore],
 ) -> None:
     from mendari.core import failpoints
+    from mendari.core.db import keeping
 
     client, store = served
     attempts: list[str] = []
 
     def lapse(name: str, context: Any) -> None:
         attempts.append(name)
-        set_row(store, "lease_until = 0")
+        with keeping():  # the clock advance is separate from the request's own writes
+            set_row(store, "lease_until = 0")
 
     key = {"Idempotency-Key": "decision-past-lease"}
     with failpoints.install({"decision.record.before": lapse}):

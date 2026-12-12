@@ -786,9 +786,11 @@ class Idempotency:
                 if isinstance(settled, Claim) and claim.unconfirmed:
                     await unavailable_response(path, PartlyDone("connection"))(scope, receive, send)
                     return
-                if isinstance(settled, Claim) and route.reserved_store:
+                if isinstance(settled, Claim) and (
+                    route.reserved_store or claim.result_kind == "decision"
+                ):
                     # A replacement owner may have given the row back again.
-                    # Re-enter the guard before any fresh work.
+                    # Re-enter the request guard before any new upstream work.
                     break
                 if isinstance(settled, Claim) and not again:
                     # Nobody holds the key now (its row gone, past its day, given back or
