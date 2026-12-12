@@ -10,7 +10,9 @@ import pytest
 from mendari.core import replay
 from mendari.core import replay_arithmetic as math64
 from mendari.core import replay_wire as grammar
+from mendari.core.policy_view import PolicyView, begin, observed_caps
 from mendari.core.replay_arithmetic import bits
+from mendari.core.spec import Priority
 from tests.test_policy_replay import member, wire
 
 
@@ -193,6 +195,20 @@ def test_the_hold_is_observed_after_input_limits_and_canned_reasons() -> None:
         ("canned", None),
         ("hold", None),
     ]
+
+
+def test_an_observer_cannot_guess_the_identity_of_an_unbound_restriction() -> None:
+    source = grammar.read(wire(independent()))
+    policy = source.facts.evaluation
+    assert policy is not None
+    view: PolicyView = replay._view(policy, Priority(source.facts.priority), source.arithmetic)
+    begin(view)
+    with pytest.raises(ValueError, match=r"^unbound restriction$"):
+        observed_caps(view, "provider_cap", ["synthetic"])
+    assert view.passes == [[]]
+    view.bind("provider_cap", "synthetic", "repeat_cap", 4)
+    observed_caps(view, "provider_cap", ["synthetic", "synthetic"])
+    assert view.passes == [[("repeat_cap", 4)]]
 
 
 def test_workflow_prefixes_deduplicate_the_same_displayed_reason_only() -> None:

@@ -79,8 +79,13 @@ def observed(manifest: AgentManifest | PolicyView, code: str, ref: str | int | N
 
 def observed_caps(manifest: AgentManifest | PolicyView, code: str, entries: Sequence[str]) -> None:
     if isinstance(manifest, PolicyView):
-        for i, entry in enumerate(dict.fromkeys(entries)):
-            kind, ref = manifest.causes.get((code, entry), (code, i))
+        for entry in dict.fromkeys(entries):
+            # A display position cannot identify the underlying proposal,
+            # predecessor or signal. Reject an incomplete projection.
+            try:
+                kind, ref = manifest.causes[code, entry]
+            except KeyError:
+                raise ValueError("unbound restriction") from None
             observed(manifest, kind, ref)
 
 
