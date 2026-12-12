@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import uuid
@@ -147,23 +148,22 @@ class _Observer:
         read = db._read_schema
 
         def opened(backend: db.SqliteBackend, path: str, **kwargs: Any) -> None:
-            file = None if path == ":memory:" else Path(path).resolve()
-            existed = file is not None and file.exists()
-            if file is None:
-                self.memories += 1
-                target = f":memory:{self.memories}"
-            else:
-                target = file.relative_to(self.path.parent).as_posix()
+            # Count even a rejected target. Do not record paths outside this trial.
             step: Document = {
                 "store": kwargs["baseline"].name.removeprefix("mendari-"),
-                "target": target,
-                "existed": existed,
                 "read_only": kwargs.get("read_only", False),
                 "phase": self.phase,
                 "opened": False,
             }
             self.steps.append(step)
-            if file is not None and existed:
+            file = None if path == ":memory:" else Path(path).resolve()
+            if file is None:
+                self.memories += 1
+                step["target"] = f":memory:{self.memories}"
+            else:
+                step["target"] = file.relative_to(self.path.parent).as_posix()
+            step["existed"] = file is not None and file.exists()
+            if file is not None and step["existed"]:
                 step["file_id"] = _file_id(file)
             self.save()
 
@@ -245,25 +245,38 @@ def observe_child() -> AbstractContextManager[None]:
     return _Observer(sys.argv[1]).observing()
 
 
-def _worker() -> int:
-    observer = _Observer(sys.argv[1])
-    with observer.observing():
-        status = pytest.main(
-            ["-c", "pytest.ini", "--noconftest", "-p", "no:cacheprovider", "-q", "test_sample.py"],
-            plugins=[observer],
-        )
-    return int(status)
+def _entry() -> None:
+    ticket = sys.argv[1]
+    if ticket.startswith("worker-"):
+        observer = _Observer(ticket)
+        with observer.observing():
+            status = int(
+                pytest.main(
+                    [
+                        "-c",
+                        "pytest.ini",
+                        "--noconftest",
+                        "-p",
+                        "no:cacheprovider",
+                        "-q",
+                        "test_sample.py",
+                    ],
+                    plugins=[observer],
+                )
+            )
+    else:
+        runpy.run_path("child.py", run_name="__main__")
+        status = 0
+    # A child's observation block may finish before a hard exit with code zero.
+    Path(ticket + ".returned").touch(mode=0o600, exist_ok=False)
+    raise SystemExit(status)
 
 
 def _launch(folder: Path, role: str) -> Document:
     ticket = f"{role}-{uuid.uuid4().hex}"
     # -I drops cwd and ambient Python paths. Only this checkout supplies the local sources.
-    code = f"import sys, runpy\nsys.path[:0] = {[str(ROOT / 'src'), str(ROOT)]!r}\n"
-    code += (
-        "from tests.support.e6_fixture_observer import _worker\nraise SystemExit(_worker())"
-        if role == "worker"
-        else "runpy.run_path('child.py', run_name='__main__')"
-    )
+    code = f"import sys\nsys.path[:0] = {[str(ROOT / 'src'), str(ROOT)]!r}\n"
+    code += "from tests.support.e6_fixture_observer import _entry\n_entry()"
     with subprocess.Popen(
         [sys.executable, "-I", "-B", "-c", code, ticket],
         cwd=folder,
@@ -283,7 +296,13 @@ def _launch(folder: Path, role: str) -> Document:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 1 << 20:
             raise ValueError("invalid scratch report")
         report = json.loads(path.read_bytes())
-    return {"ticket": ticket, "pid": process.pid, "returncode": code_out, "report": report}
+    return {
+        "ticket": ticket,
+        "pid": process.pid,
+        "returncode": code_out,
+        "returned": path.with_suffix(".returned").is_file(),
+        "report": report,
+    }
 
 
 def capture(scratch: Path, sample: str, *, child: str = "") -> Document:
@@ -305,6 +324,7 @@ def _process(run: Document, role: str) -> Document:
     if (
         type(run.get("returncode")) is not int
         or run["returncode"] != 0
+        or run.get("returned") is not True
         or report.get("complete") is not True
         or report.get("pid") != run["pid"]
         or report.get("ticket") != run["ticket"]
