@@ -492,6 +492,14 @@ Previously committed reports keep their original figures. Build a new version fo
 remaining eligible cases. The application blocks reuse, while previously encrypted
 copies still need separate cleanup.
 
+To evaluate reviewer corrections, set `dataset` to `{"id": "<dataset-id>"}` using the
+improvement dataset's id.
+The store refuses recognizable corrections and feedback exports in ordinary uploads,
+agent files and named datasets, including edits and versions already stored.
+Each attempted case on reviewed inputs is attributed to the person running the job.
+If an improvement step expires without confirmation, advancing it may repeat paid
+calls. Send `{"pay_again": true}` only when you accept that cost.
+
 The dashboard's Agent store view (LP-20j) does all of this for a person who signs in: copy,
 upload, edit, test, run jobs, compare, and, for `governance` and `admin`, promote.
 

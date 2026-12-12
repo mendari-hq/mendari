@@ -104,20 +104,68 @@ commit together. A confirmed commit cannot be charged again on a late error.
 The protected progress write checks the 1 MiB bound before taking the lock.
 An oversized save fails the job without publishing a partial report.
 
-The creation event and ledger header bind the job to its original dataset
-on a report retry and on both sides of a comparison. Changing a stored
-reference to an agent-declared name cannot change that commitment.
-The library corrections builder uses the same source checks. Uploaded data
-with the built-in review-export marker or correction provenance is refused
-on creation and on read. Copies with all markers removed require separate
-controls. Older decisions with a null digest column still need the deciding
-digest from their authenticated record.
+At engine `/5`, `store_job.created` commits the owner, creator, job, target
+and dataset SHA-256. It omits the dataset id, name, kind and case count.
+Resolve the reference again on each slice, report retry and both sides of
+a comparison. A stored dataset must predate the job. Check its event, check
+report, actual bytes, name and exact full case count. The first slice's
+header describes that slice. The final ledger describes the full dataset
+and the ordered prefix actually decided. Before comparing, verify each
+saved report's run, result digest, ledger digest and counts against the
+original `eval.recorded` commitments and that side's own rows.
+
+Keep an unrelated extra key on a 0.3.1 reference, for example `label`.
+Refuse duplicate members, competing selectors, contradictory counts and a
+source created after the job. Keep old uploads classified as uploads.
+Reject recognizable corrections and feedback exports in ordinary uploads,
+agent files, edits and named job inputs, including on reopening an old
+version. A declaration named `improvement` can still hold ordinary test
+cases. Identical bytes alone cannot prove which of two otherwise
+indistinguishable historical references was used. When the available
+evidence conflicts, withhold reuse and build a fresh job from verified
+sources. A durable source identifier needs a future migration. Never
+invent one for an old event. Copies with all markers removed still require
+separate controls. Older decisions with a null digest column still need
+the deciding digest from their authenticated record.
+
+The unchained claim reads the kind of the locked job's referenced dataset
+by id and owner. Verify that classification again before dispatch. Library
+calls on reviewed cases need the scoped requester or an explicit reader
+where no requester is bound. A caller cannot substitute another reader or
+use the job creator as a default. An expired improvement claim needs payment
+consent even if an old writer left it without the reviewed prefix.
+
+Retry each batch of attempted reads independently, within one save deadline.
+A confirmed batch stays final. If a later batch cannot commit, refuse
+publication and preserve the paid pause. A proposal whose usage cannot be
+written reports the unkept calls even on source denial. After supersession
+the previous worker reports the whole cases it lost and settles only its own
+usage. These checks give no durable receipt for a process killed between
+dispatch and the audit write.
 
 On the two-backend, 26-case consumer run the additional protected save had
 one statement under the lock, seven returned rows, 17 parameters and 2,130
 parameter bytes at the measured maximum. Its three shapes cover progress,
 usage with progress, and usage alone after a lost claim. These are observed
 fixture costs. All earlier lock limits remain unchanged.
+
+The review corrections were also exercised with 501 synthetic reviewed
+cases on SQLite and Postgres 16.16. Both versions used the same explicit
+reader and the normal 500-event batches. Inject a late busy response after
+the first batch commits, then refuse the next write once before commit.
+The dependency at `ddb91563` recorded 1,001 reads. The corrected run recorded
+501 reads in case order, counted all 501 simulated calls once and produced
+one report. Both chains verified. The regression tests use a smaller batch
+to exercise the same interruptions. A separate Postgres test drops the
+connection after the server confirms the first batch committed.
+
+In that 501-case trial both versions sent one statement per chain write.
+The largest read batch returned 1,005 rows including the opening, with
+3,500 parameters and 122,500 parameter bytes. The guarded progress write
+returned seven rows with 17 parameters and 196,374 parameter bytes. The
+claim on the unchained pool took four trips in place of three for the extra
+owner-qualified kind lookup. These are workload observations outside the
+small fixture baselines. They establish no scale or latency guarantee.
 
 The original batch-5 references contain ordinary upload bodies labelled
 as corrections without source decisions. The test preserves their digests
