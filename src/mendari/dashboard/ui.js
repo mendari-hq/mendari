@@ -179,11 +179,12 @@ export const OWN_REQUEST = { "x-mendari-request": "1" };
 const BUSY_TRIES = 3;
 const BUSY_PATIENCE_MS = 15_000;
 
-// The seconds a 503 asks to be waited before the request is sent again (its Retry-After, whole
-// seconds, 30 at most), or null.
-function busySeconds(response) {
+// A keyed store write can also wait out a rate limit or a busy key.
+// A business conflict without Retry-After always goes back to the person.
+function busySeconds(response, storeWrite) {
   const raw = (response.headers.get("retry-after") ?? "").trim();
-  if (response.status !== 503 || !/^[0-9]+$/.test(raw)) return null;
+  const busy = response.status === 503 || (storeWrite && [409, 429].includes(response.status));
+  if (!busy || !/^[0-9]+$/.test(raw)) return null;
   const seconds = Number(raw);
   return seconds <= 30 ? seconds : null;
 }
@@ -196,7 +197,7 @@ async function answered(path, init, retryBody = null) {
   for (let tried = 1; ; tried += 1) {
     const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
     const response = await fetch(path, current);
-    const wait = busySeconds(response);
+    const wait = busySeconds(response, path.startsWith("/api/store/") && init.headers["idempotency-key"]);
     const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
     if (wait === null || tried >= BUSY_TRIES || late) return response;
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));
@@ -221,6 +222,30 @@ export async function api(path, options = {}, asked = false) {
   }
   refusal(path, response, body);
   return body;
+}
+
+// One store administration action, including busy and notice retries. Hold
+// the original person, organization and body even if another tab signs in.
+// A lost response or truncated JSON gets one bounded recovery attempt.
+export async function storeWrite(method, path, body) {
+  const until = Date.now() + BUSY_PATIENCE_MS;
+  const headers = {
+    "content-type": "application/json", ...orgPin(),
+    "idempotency-key": crypto.randomUUID(), "x-mendari-principal": state.me.id,
+  };
+  const request = { method, body: JSON.stringify(body), headers };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const answer = await api(path, request);
+      if (answer !== null) return answer;
+    } catch (error) {
+      if (!(error instanceof TypeError) || error.status) throw error;
+    }
+    if (attempt || Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
+    if (Date.now() >= until) break;
+  }
+  throw new Error("The agent store reply was lost. Refresh the list before trying again.");
 }
 
 // An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this

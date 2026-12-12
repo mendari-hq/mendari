@@ -17,7 +17,7 @@ from typing import Any
 from mendari import notices
 from mendari.core.agent import Agent
 from mendari.evals.behaviour_tests import load_cases
-from mendari.server import fhir_contract, scopes
+from mendari.server import fhir_contract, scopes, store_contract
 
 TAGS = [
     {"name": "Decisions", "description": "Run an agent on an input and get its decision."},
@@ -313,6 +313,9 @@ def document(
                 body["examples"] = examples
             if permission_for is not None:
                 permission = permission_for(method.upper(), path)
+                if route is not None and route.store_admin:
+                    store_contract.describe(operation, route, permission)
+                    continue
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)
             if limit_for is not None and limit_for(method.upper(), path) is not None:
                 operation.setdefault("responses", {})["429"] = TOO_MANY

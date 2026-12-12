@@ -19,7 +19,7 @@
 
 import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -491,7 +491,7 @@ async function showPromote(body) {
         body: `<p>Your organization is then served no version of this agent until another is promoted.</p>`,
         action: "Stop serving",
         danger: true,
-        run: () => post(`/api/store/promotions/${promoId}/retire`, {}),
+        run: () => storeWrite("POST", `/api/store/promotions/${promoId}/retire`, {}),
       }).then((done) => done && showPromote(body).then(() => wire(body)));
     });
   }
@@ -525,7 +525,7 @@ async function promote(form) {
     body: `<p>From now on, <code>${esc(form.dataset.agent)}</code> ${esc(form.dataset.version)} answers every decide request for this agent made in <b>${esc(org)}</b>, by people, keys, clients and the EHR, and no other organization's. The version served before it is retired. It recommends; it automates only where its risk level and the automation approval allow.</p>`,
     action: "Promote",
     run: () =>
-      post("/api/store/promotions", {
+      storeWrite("POST", "/api/store/promotions", {
         version: form.dataset.promote,
         reports,
         reference: form.reference.value.trim(),

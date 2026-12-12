@@ -49,10 +49,19 @@ from mendari.retrying import (
     read_within,
 )
 
+_STORE_CALLS = {
+    "add_store_key": ("POST", "/api/store/keys"),
+    "revoke_store_key": ("DELETE", "/api/store/keys/{key_id}"),
+    "promote_version": ("POST", "/api/store/promotions"),
+    "retire_promotion": ("POST", "/api/store/promotions/{promotion_id}/retire"),
+    "withdraw_version": ("DELETE", "/api/store/versions/{digest}"),
+}
+
 # Each keyed operation of the API, by its method and the route's template, and the call here
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
 OPERATIONS: dict[tuple[str, str], str] = {
     **REGISTRY_OPERATIONS,
+    **{route: name for name, route in _STORE_CALLS.items()},
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
@@ -366,7 +375,8 @@ class Client(RegistryClient):
             headers[HEADER] = key
         extensions = (
             {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
-            if keyed and (fhir_headers is not None or path.startswith("/api/registry/"))
+            if keyed
+            and (fhir_headers is not None or path.startswith(("/api/registry/", "/api/store/")))
             else {}
         )
         with self._http.stream(
@@ -609,6 +619,62 @@ class Client(RegistryClient):
             "approve_automation",
             self._send("POST", "/api/governance", json=body, key=key, keyed=True),
         )
+
+    def _store_write(
+        self, operation: str, key: str | None, body: dict[str, Any] | None = None, **params: str
+    ) -> Answer:
+        if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
+            raise ValueError("agent store administration requires a session and its organization")
+        if key is not None and not key.strip():
+            raise ValueError("the idempotency key cannot be empty")
+        if any(
+            not value
+            or not value.isprintable()
+            or value in (".", "..")
+            or "/" in value
+            or "\\" in value
+            for value in params.values()
+        ):
+            raise ValueError("supply one identifier for each agent store path component")
+        method, template = _STORE_CALLS[operation]
+        path = template.format(**{k: quote(v, safe=":") for k, v in params.items()})
+        return self._ok(operation, self._send(method, path, json=body, key=key, keyed=True))
+
+    def add_store_key(self, public_pem: str, *, key: str | None = None) -> Answer:
+        """Register an author's public key. A retry returns the original registration."""
+        return self._store_write("add_store_key", key, {"public_pem": public_pem})
+
+    def revoke_store_key(self, key_id: str, *, key: str | None = None) -> Answer:
+        """Revoke an author key once and recover the original revocation time."""
+        return self._store_write("revoke_store_key", key, key_id=key_id)
+
+    def promote_version(
+        self,
+        version: str,
+        reports: Sequence[str],
+        reference: str,
+        *,
+        note: str | None = None,
+        automate: bool = False,
+        key: str | None = None,
+    ) -> Answer:
+        """Promote an exact digest. A replay describes the original sign-off."""
+        body = {
+            "version": version,
+            "reports": list(reports),
+            "reference": reference,
+            "note": note,
+            "automate": automate,
+        }
+        return self._store_write("promote_version", key, body)
+
+    def retire_promotion(self, promotion_id: str, *, key: str | None = None) -> Answer:
+        """Retire this promotion only, even if the same version is served again."""
+        return self._store_write("retire_promotion", key, promotion_id=promotion_id)
+
+    def withdraw_version(self, digest: str, *, key: str | None = None) -> Answer:
+        """Withdraw a draft and recover its original withdrawal time."""
+        return self._store_write("withdraw_version", key, digest=digest)
 
     def clear_connection(self, agent_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/connections/{self._agent(agent_id)}"
