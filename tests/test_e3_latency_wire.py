@@ -15,6 +15,35 @@ CREDENTIAL = "mendari.core.audit._machines:_Machines.api_key"
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
 
 
+def test_rollback_of_an_unentered_session_is_a_finish_even_after_a_failed_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    counter = trips.RoundTrips()
+    events: list[tuple[str, float, float]] = []
+    counter.listen_wire(lambda kind, sent, answered: events.append((kind, sent, answered)))
+    connection = SimpleNamespace(pgconn=object(), closed=False)
+    monkeypatch.setattr(trips, "_replace", monkeypatch.setattr)
+    monkeypatch.setattr(
+        trips.db_module, "_roll_back", lambda conn: counter._trip(conn.pgconn, 0.006, 0.010)
+    )
+    trips._wrap_backend(counter)
+    session = counter._ask(trips.SHARED, exclusive=False)
+    counter._trip(connection.pgconn, 0, 0.006)
+    trips.db_module._roll_back(connection)
+    counter._done(session)
+    retry = counter._ask(trips.SHARED, exclusive=False)
+    counter._trip(connection.pgconn, 0.010, 0.012)
+    counter._done(retry)
+    assert events == [
+        ("entry", 0, 0.006),
+        ("finish", 0.006, 0.010),
+        ("entry", 0.010, 0.012),
+    ]
+    assert counter.round_trips == 3
+
+
 def test_wire_listener_does_not_change_counts_or_split_a_combined_commit() -> None:
     c = trips.RoundTrips()
     conn = object()

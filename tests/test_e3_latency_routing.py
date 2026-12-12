@@ -191,6 +191,56 @@ def report_for(rows: dict[str, list[job.Answer]], observe: bool = False) -> dict
     return result
 
 
+@pytest.mark.parametrize("ordinal", [1, 119, 125, -1])
+def test_sparse_refusal_is_held_across_warmup_late_send_gap_and_drain(ordinal: int) -> None:
+    rows = experiment()
+    answer = rows[B][ordinal]
+    if ordinal == 119:
+        answer.sent = PHASES["beside"][1]  # due at 5.95, sent at 6
+    answer.status, answer.decision, answer.retry_after = 503, None, "1"
+    result = report_for(rows)
+    assert result["schedule"][B]["planned"] == result["schedule"][B]["confirmed"]
+    assert not result["isolation"]["zero_refusals"]
+    assert result["schedule"][B]["outside_statuses"]["503"] == 1
+    assert any("refused" in reason for reason in result["failures"])
+
+
+def test_exact_isolation_is_inclusive_at_nanosecond_precision() -> None:
+    rows = experiment()
+    first = rows[B][100]
+    assert first.sent == PHASES["beside"][0]
+    first.took = 0.0144
+    exact = report_for(rows)
+    assert exact["isolation"]["first_held"] and exact["isolation"]["p99_held"]
+    assert exact["phases"]["beside"][B]["scored_p99_ns"] == 14_400_000
+    first.took = 0.014400001
+    above = report_for(rows)
+    assert not above["isolation"]["first_held"] and not above["isolation"]["p99_held"]
+
+
+def test_equal_per_response_waits_are_identical_across_component_splits() -> None:
+    from tests.support import load_observer as spy
+
+    for readers in (0, 500_000, 1_010_050):
+        rows = experiment()
+        parts = {"readers": readers, "guard_thread": 1_010_050 - readers}
+        for org, group in rows.items():
+            for answer in group:
+                answer.timing = json.dumps(
+                    [
+                        "auth" if org == X else "admitted",
+                        "other",
+                        0,
+                        0,
+                        *(parts.get(k, 0) for k in spy.PARTS),
+                    ]
+                )
+        report = report_for(rows, observe=True)
+        assert not report["failures"]
+        timing = report["phases"]["beside"][B]["timing"]
+        assert timing["combined_wait_p99_ns"] == 1_010_050
+
+
 def test_unmetered_cross_cells_preserve_first_carry_progress_and_runs() -> None:
     rows = experiment()
     for i in (0, 1, 4):  # two consecutive busy K refusals on worker 0, U succeeds between

@@ -76,6 +76,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import astuple, dataclass, field
+from fractions import Fraction
 from multiprocessing.connection import Connection, Listener
 from pathlib import Path
 from typing import Any, Literal
@@ -363,12 +364,26 @@ def judge_connections(connections: dict[str, Any]) -> list[str]:
     return said
 
 
+def org_limit_ns(reference_ns: int, *, stopped: bool = False) -> int:
+    """Largest whole nanosecond admitted by the inclusive isolation threshold."""
+    increase = int(reference_ns * Fraction(str(ORG_MARGIN)))
+    if stopped:
+        increase = max(increase, round(ORG_FLOOR_S * 1e9))
+    return reference_ns + increase
+
+
+def _over_limit(observed: float, reference: float, *, stopped: bool = False) -> bool:
+    if not math.isfinite(observed) or not math.isfinite(reference):
+        return observed > reference
+    return round(observed * 1e9) > org_limit_ns(round(reference * 1e9), stopped=stopped)
+
+
 def isolation(found: dict[str, Any]) -> list[str]:
     """What A at twice its share did to B that B alone did not meet: its p99 over B's alone by
     more than the margin (`NOT_YET_HELD`). B refused is held, not reported (`judge_orgs`)."""
     said = []
     alone, beside = (found["b_p99_s"][phase] for phase in ("alone", "beside"))
-    if beside > alone * (1 + ORG_MARGIN):
+    if _over_limit(beside, alone):
         said.append(
             f"B's p99 with A beside it {beside * 1000:.1f} ms, over B's alone "
             f"{alone * 1000:.1f} ms by more than {ORG_MARGIN:.0%}"
@@ -395,7 +410,7 @@ def judge_orgs(found: dict[str, Any]) -> list[str]:
         if refused:
             said.append(f"B was refused {refused} time(s) {told}")
     beside, stopped = (found["b_p99_s"][phase] for phase in ("beside", "stopped"))
-    if stopped > beside + max(beside * ORG_MARGIN, ORG_FLOOR_S):
+    if _over_limit(stopped, beside, stopped=True):
         said.append(
             f"B's p99 with A's ledger row's writer stopped {stopped * 1000:.1f} ms, over B's "
             f"with A beside it {beside * 1000:.1f} ms by more than {ORG_MARGIN:.0%} or "
@@ -1477,7 +1492,7 @@ def orgs(
             "a_offered": offered_found(a_answers, a_rate, a_seconds),
             "strangers_statuses": statuses(told),
             "strangers_misanswered": misanswered_summary(told, expected=401),
-            "b_p99_s": {name: round(p99_answered(answers), 4) for name, answers in b_in.items()},
+            "b_p99_s": {name: p99_answered(answers) for name, answers in b_in.items()},
             "longest_hold_stopped_s": round(max(held_stopped, default=0.0), 3),
             "a_recorded_stopped": len(
                 [x for x in a_in["stopped"] if x.status == 200 and x.decision in held_ids]

@@ -56,8 +56,13 @@ def _counts(rows: Sequence[_Row], end: float) -> dict[str, Any]:
     }
 
 
-def _wait(sample: dict[str, Any]) -> float:
-    return sum(sample["ms"][name] for name in (*observer.POOLS, "guard_thread", "later_thread"))
+def _wait_ns(sample: dict[str, Any]) -> int:
+    # The timing header carries integer nanoseconds. Recover each duration
+    # independently so splitting a wait across pools cannot change its total.
+    return sum(
+        round(sample["ms"][name] * 1e6)
+        for name in (*observer.POOLS, "guard_thread", "later_thread")
+    )
 
 
 def _timing(rows: Sequence[_Row], detailed: bool = False) -> dict[str, Any]:
@@ -82,9 +87,10 @@ def _timing(rows: Sequence[_Row], detailed: bool = False) -> dict[str, Any]:
                 [s["wire"] for _, s in measured],
                 [s["wire"] for a, s in measured if a.took >= cutoff],
             )
-        waits = [_wait(s) for _, s in measured]
+        waits = [_wait_ns(s) for _, s in measured]
+        extra["combined_wait_p99_ns"] = int(job.percentile(waits, 0.99))
         extra["combined_wait_ms"] = {
-            f"p{p}": round(job.percentile(waits, p / 100), 4) for p in (50, 95, 99)
+            f"p{p}": round(job.percentile(waits, p / 100) / 1e6, 4) for p in (50, 95, 99)
         }
     return {
         **extra,
@@ -177,6 +183,7 @@ def _outcomes(
         else None,
         "longest_refusal_run": longest,
         "scored_p99_ms": p99_s * 1000 if math.isfinite(p99_s) else None,
+        "scored_p99_ns": round(p99_s * 1e9) if math.isfinite(p99_s) else None,
         "invalid_samples": sum(r.sample is None for r in rows) if metered else 0,
         "timing": _timing(
             [r for r in rows if r.useful or (org == job.STRANGERS and r.answer.status == 401)],
@@ -205,7 +212,7 @@ def _outcomes(
                 keyed=first.confirmed_keyed,
             )
             if observation:
-                result["first"]["combined_wait_ms"] = round(_wait(observation), 4)
+                result["first"]["combined_wait_ms"] = round(_wait_ns(observation) / 1e6, 4)
                 result["first"]["ms"] = observation["ms"]
                 if "wire" in observation:
                     result["first"]["wire"] = observation["wire"]
@@ -351,36 +358,35 @@ def _interval(
 
 def _isolation(phases: dict[str, Any], failures: list[str]) -> dict[str, Any]:
     b = {name: tenants[job.ORG_B] for name, tenants in phases.items()}
-    alone, beside, stopped = (b[name]["scored_p99_ms"] for name in ("alone", "beside", "stopped"))
+    alone, beside, stopped = (b[name]["scored_p99_ns"] for name in ("alone", "beside", "stopped"))
     first = b["beside"]["first"]
     factor = 1 + job.ORG_MARGIN
-    limit = alone * factor if alone is not None and alone > 0 else None
+    limit = job.org_limit_ns(alone) if alone is not None and alone > 0 else None
     p99_held = limit is not None and beside is not None and beside <= limit
     first_held = bool(
-        limit is not None and first and first["status"] == 200 and first["took_ms"] <= limit
+        limit is not None
+        and first
+        and first["status"] == 200
+        and round(first["took_ms"] * 1e6) <= limit
     )
     if not p99_held:
         failures.append(P99_MISS)
     if not first_held:
         failures.append(FIRST_MISS)
-    stop_limit = (
-        beside + max(beside * job.ORG_MARGIN, 1000 * job.ORG_FLOOR_S)
-        if beside is not None
-        else None
-    )
+    stop_limit = job.org_limit_ns(beside, stopped=True) if beside is not None else None
     stopped_held = stop_limit is not None and stopped is not None and stopped <= stop_limit
     if not stopped_held:
         failures.append("stopped B p99 outside stopped allowance")
     return {
         "rule": f"beside B p99 and first <= {factor:.2f} times alone B p99",
         "factor": factor,
-        "alone_p99_ms": alone,
-        "beside_p99_ms": beside,
+        "alone_p99_ms": b["alone"]["scored_p99_ms"],
+        "beside_p99_ms": b["beside"]["scored_p99_ms"],
         "beside_first_ms": first["took_ms"] if first else None,
-        "limit_ms": limit,
+        "limit_ms": limit / 1e6 if limit is not None else None,
         "p99_held": p99_held,
         "first_held": first_held,
-        "stopped_limit_ms": stop_limit,
+        "stopped_limit_ms": stop_limit / 1e6 if stop_limit is not None else None,
         "stopped_held": stopped_held,
         "zero_refusals": all(
             s["sent"] and s["sent"] == s["statuses"].get("200", 0) for s in b.values()
@@ -432,6 +438,9 @@ def assess(
             outside = [
                 a for a in rows if not any(lo <= a.sent < hi for lo, hi in intervals.values())
             ]
+            summary["outside_statuses"] = job.statuses(outside)
+            if org == job.ORG_B and any(a.status != 200 for a in outside):
+                failures.append(f"{org} refused outside the phases")
             invalid = sum(observation(a, trial) is None for a in outside) if trial.observe else 0
             summary["outside_invalid_samples"] = invalid
             if invalid:
@@ -473,4 +482,9 @@ def assess(
         if phases["stopped"][1] - phases["stopped"][0] + 1e-6 < duration:
             failures.append("stopped harness: shortened interval")
         result["isolation"] = _isolation(result["phases"], failures)
+        if trial is not None:
+            sparse = streams.get(job.ORG_B, (0.0, []))[1]
+            result["isolation"]["zero_refusals"] &= bool(sparse) and all(
+                a.status == 200 for a in sparse
+            )
     return result

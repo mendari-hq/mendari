@@ -22,8 +22,13 @@ def run(
         "seconds": 15.0,
         "offered_per_s": 21.0,
         "scored_p99_ms": p99,
+        "scored_p99_ns": round(p99 * 1_000_000),
         "sent": 315,
-        "timing": {"count": 315, "combined_wait_ms": {"p99": wait}},
+        "timing": {
+            "count": 315,
+            "combined_wait_ms": {"p99": round(wait, 4)},
+            "combined_wait_p99_ns": round(wait * 1_000_000),
+        },
     }
     d: dict[str, Any] = {
         "routing": arm,
@@ -48,6 +53,7 @@ def run(
                 "confirmed": 1000,
                 "duplicates": 0,
                 "unexpected": 0,
+                "outside_statuses": {"200": 40},
                 "clients": {"0": {}},
             }
             for org in (A, B, "strangers")
@@ -101,6 +107,35 @@ def test_pair_does_not_compare_rounded_rates_or_infer_a_win_from_one_metric() ->
         assert pair["matched"] and pair["both_lower"] is False
     pair = compare(run("same-skew", k=999), run("skewed", k=949))
     assert not pair["matched"]  # 50/999 rounds to 5.0% at one decimal
+
+
+def test_comparison_uses_original_nanoseconds_even_when_the_rounded_values_disagree() -> None:
+    from tests.support.e3_latency_pair import compare
+
+    same = run("same-skew", wait=1.01005)
+    other = run("skewed", p99=99, wait=1.01005)
+    same_b = same["parts"]["orgs"]["diagnostics"]["phases"]["beside"][B]
+    moved_b = other["parts"]["orgs"]["diagnostics"]["phases"]["beside"][B]
+    same_b["timing"]["combined_wait_ms"]["p99"] = 1.0101
+    moved_b["timing"]["combined_wait_ms"]["p99"] = 1.0100
+    assert compare(same, other)["both_lower"] is False
+    same_b["timing"]["combined_wait_ms"]["p99"] = 1.0100
+    moved_b["timing"]["combined_wait_p99_ns"] -= 48
+    assert compare(same, other)["both_lower"] is True
+    del moved_b["timing"]["combined_wait_p99_ns"]
+    assert compare(same, other)["both_lower"] is None
+
+
+def test_an_outside_refusal_disqualifies_a_pair_even_if_phase_summaries_pass() -> None:
+    from tests.support.e3_latency_pair import compare
+
+    same = run("same-skew")
+    other = run("skewed", p99=90, wait=8)
+    schedule = other["parts"]["orgs"]["diagnostics"]["schedule"][B]
+    schedule["outside_statuses"] = {"200": 39, "503": 1}
+    assert compare(same, other)["both_lower"] is None
+    del schedule["outside_statuses"]
+    assert compare(same, other)["both_lower"] is None
 
 
 @pytest.mark.parametrize(
