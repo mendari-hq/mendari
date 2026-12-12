@@ -329,7 +329,14 @@ def checked(data: dict[str, Any]) -> dict[Key, Rule]:
                 column.encoding and column.key and column.max_bytes and column.variants
             ):
                 raise ValueError(f"missing content disposition for {field}")
-            if column.check == "content" and set(column.variants or {}) != _VARIANTS.get(
+            if field in EVENTS.values():
+                anchors = column.variants or {}
+                if anchors.keys() != reviewed[field].keys() or any(
+                    ref not in {"@deployment", "@person"} and tuple(ref.split(".")) not in first
+                    for ref in anchors.values()
+                ):
+                    raise ValueError(f"missing event ownership in {field}")
+            elif column.check == "content" and set(column.variants or {}) != _VARIANTS.get(
                 field, {"value"}
             ):
                 raise ValueError(f"unclassified variants in {field}")
