@@ -7,13 +7,14 @@ import json
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from mendari.core import agent_store, failpoints
+from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.idempotency import Claim, IdempotencyKeys, KeyRow, KeyScope, claimed
 from mendari.errors import StoreBusy
@@ -327,7 +328,8 @@ def test_registration_at_the_limit_then_revocation_does_not_change_the_answer(
     same(first, add.send(world.client), 201)
     assert first.json()["revoked_at"] is None
     same(end, revoke.send(world.client, "end"), 200)
-    assert agents(world).keys(ORG_A)[-1]["revoked_at"] == end.json()["revoked_at"]
+    registered = {item["key_id"]: item for item in agents(world).keys(ORG_A)}
+    assert registered[first.json()["key_id"]]["revoked_at"] == end.json()["revoked_at"]
     assert world.db.verify()["ok"]
 
 
@@ -365,6 +367,8 @@ def test_promotions_are_as_first_reported_after_replacement_and_repromotion(
         same(started, call.send(world.client, key), started.status_code)
     assert store.promoted(ORG_A)[first.json()["agent_id"]][1] == again.json()["id"]
     assert business(world) == before and world.db.verify()["ok"]
+    live = [p for p in store.promotions(ORG_A) if p["retired_at"] is None]
+    assert live == [again.json()]
 
 
 def gone(response: Any) -> None:
@@ -390,18 +394,28 @@ def test_unknown_result_and_changed_person_are_never_an_authorized_replay(
     assert call.send(client, headers=pinned + [("x-mendari-org", ORG_A)] * 2).status_code == 400
     original = business(world)
     (row,) = original["idempotency_keys"]
+    subject, _, digest, binding = row["ids"].split()
     for column, wrong in (
         ("route", "POST /api/holds"),
         ("result_kind", "decision"),
         ("parts", 2),
         ("status", 204),
         ("ids", "invalid"),
+        ("ids", row["ids"].replace(subject, "store_key:malformed")),
+        ("ids", row["ids"].replace(digest, "0" * 64)),
+        ("ids", row["ids"].replace(binding, "0" * 64)),
     ):
         with world.db._db.session(exclusive=False, counter=True) as db:
             db.all(f"UPDATE idempotency_keys SET {column} = ?", (wrong,))
         gone(call.send(client))
         with world.db._db.session(exclusive=False, counter=True) as db:
             db.all(f"UPDATE idempotency_keys SET {column} = ?", (row[column],))
+    with world.db._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE idempotency_keys SET state = 'released'")
+    unsettled = call.send(client)
+    assert unsettled.status_code == 503 and "Retry-After" in unsettled.headers
+    with world.db._db.session(exclusive=False, counter=True) as db:
+        db.all("UPDATE idempotency_keys SET state = 'committed'")
     same(first, call.send(client), 201)
 
     def busy(*args: Any) -> None:
@@ -441,10 +455,18 @@ def test_replay_requires_both_original_business_fields_and_every_event(
                 (event["payload"], event["seq"]),
             )
     with world.db._db.session(exclusive=True) as db:
+        db.all(f"UPDATE {table} SET org = ?", (ORG_B,))
+    gone(call.send(world.client))
+    with world.db._db.session(exclusive=True) as db:
+        db.all(f"UPDATE {table} SET org = ?", (ORG_A,))
         db.all(f"UPDATE {table} SET {column} = 'substitute'")
     damaged = call.send(world.client)
     gone(damaged)
     assert "substitute" not in damaged.text
+    if table == "store_promotions":
+        with world.db._db.session(exclusive=True) as db:
+            db.all("UPDATE store_promotions SET authors = 'invalid-json'")
+        gone(call.send(world.client))
     assert business(world)["audit_events"] == saved["audit_events"]
 
 
@@ -522,3 +544,71 @@ def test_recovering_our_own_commit_refreshes_serving_once(
     monkeypatch.setattr(store, "promoted", lambda *_: pytest.fail("replay evicted serving cache"))
     assert call.send(world.client).json() == result.json()
     assert served() == current
+
+
+def test_a_concurrent_unkeyed_withdrawal_still_blocks_promotion(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hold a promotion between its initial check and its locked state check."""
+    digest = _copy(world)
+    call = promote(world, operator(world), digest)
+    store = agents(world)
+    load = store.load
+    ready, resume = Event(), Event()
+
+    def waiting(org: str, target: str) -> Agent:
+        agent = load(org, target)
+        ready.set()
+        assert resume.wait(30)
+        return agent
+
+    monkeypatch.setattr(store, "load", waiting)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        promotion = pool.submit(call.send, world.client)
+        try:
+            assert ready.wait(30)
+            withdrawal = world.client.delete(f"{VERSIONS}/{digest}", headers=_author(world))
+            assert withdrawal.status_code == 200
+        finally:
+            resume.set()
+        refused = promotion.result()
+    assert refused.status_code == 409 and "Retry-After" not in refused.headers
+    assert store.version(ORG_A, digest)["state"] == "withdrawn"
+    assert not store.promotions(ORG_A) and not business(world)["idempotency_keys"]
+    assert world.db.verify()["ok"]
+
+
+@pytest.mark.parametrize(
+    "operation, missing",
+    [
+        ("add_store_key", "key_id"),
+        ("withdraw_version", "digest"),
+        ("retire_promotion", "promotion"),
+    ],
+)
+def test_an_incomplete_event_cannot_be_used_as_a_result_locator(
+    world: Store, operation: str, missing: str
+) -> None:
+    """Even a matching event hash cannot supply an absent result reference."""
+    from mendari.log_format import event_hash
+
+    call = prepare(world, operation)
+    assert call.send(world.client).is_success
+    before = business(world)
+    event = before["audit_events"][-1]
+    (key,) = before["idempotency_keys"]
+    payload = json.loads(event["payload"])
+    del payload[missing]
+    text = json.dumps(payload, sort_keys=True)
+    changed = event_hash(
+        event["prev_hash"], event["decision_id"], event["event"], text, event["created_at"]
+    )
+    with world.db._db.session(exclusive=True) as db:
+        db.all(
+            "UPDATE audit_events SET payload = ?, hash = ? WHERE seq = ?",
+            (text, changed, event["seq"]),
+        )
+        db.all("UPDATE idempotency_keys SET ids = ?", (key["ids"].replace(event["hash"], changed),))
+    incomplete = business(world)
+    gone(call.send(world.client))
+    assert business(world) == incomplete

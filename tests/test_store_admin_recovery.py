@@ -146,3 +146,27 @@ def test_store_administration_costs(
                 same(original, measure(call, key, "replay"), original.status_code)
             assert business(world) == before
         assert world.db.verify()["ok"]
+
+
+def test_a_replay_costs_no_rate_unit_and_a_busy_lookup_admits_no_work(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.idempotency import IdempotencyKeys
+    from mendari.errors import StoreBusy
+
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on, store=1/h:1")
+    with contextmanager(store_world)(db_target, tmp_path, monkeypatch) as world:
+        call = prepare(world, "withdraw_version")
+        first = call.send(world.client)
+        assert first.status_code == 200
+        same(first, call.send(world.client), 200)
+        assert call.send(world.client, "fresh").status_code == 429
+
+        def busy(*args: Any) -> None:
+            raise StoreBusy("row")
+
+        original = business(world)
+        monkeypatch.setattr(IdempotencyKeys, "look_up", busy)
+        refused = call.send(world.client)
+        assert refused.status_code == 503 and "Retry-After" in refused.headers
+        assert business(world) == original
