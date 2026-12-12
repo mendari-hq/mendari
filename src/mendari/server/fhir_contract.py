@@ -13,6 +13,14 @@ from mendari.server.shared import DecisionAnswer
 MEDIA = "application/fhir+json"
 
 
+class FhirParameters(BaseModel):
+    """Supply agent and data (a Bundle), plus optional version and focus parameters."""
+
+    model_config = ConfigDict(extra="allow")
+    resourceType: Literal["Parameters"]
+    parameter: list[dict[str, Any]] = Field(min_length=2, max_length=4)
+
+
 class FhirTask(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -109,6 +117,8 @@ def describe(operation: dict[str, Any], *, bundle: bool) -> None:
             ]
         )
     body = operation["requestBody"]["content"]
+    if bundle:
+        body["application/json"]["schema"] = FhirParameters.model_json_schema()
     body[MEDIA] = body["application/json"]
     responses = operation["responses"]
     ok = responses["200"]

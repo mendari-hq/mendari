@@ -44,7 +44,12 @@ def test_the_two_contracts_name_their_actual_success_and_error_media(served: Tes
         assert OPERATIONS["POST", template] == name
         route = doc["paths"][template]["post"]
         assert sum(p["name"] == "Idempotency-Key" for p in route["parameters"]) == 1
-        assert FHIR in route["requestBody"]["content"]
+        inputs = route["requestBody"]["content"]
+        assert FHIR in inputs and inputs[FHIR] == inputs["application/json"]
+        if template == OPERATION:
+            schema = inputs[FHIR]["schema"]
+            assert schema["properties"]["resourceType"]["const"] == "Parameters"
+            assert "parameter" in schema["required"]
         responses = route["responses"]
         assert "Idempotent-Replayed" in responses["200"]["headers"]
         assert "Retry-After" in responses["409"]["headers"]
@@ -305,3 +310,119 @@ def test_sandbox_keys_only_the_engine_and_reconciles_a_lost_task(
         assert _process_batch(permitted, EHR, DECIDE) == 0
     assert len(keys) == 2 and keys[0] and keys[0] == keys[1]
     assert len(ehr.tasks) == 1 and ehr.communication["status"] == "completed"
+
+
+def test_a_cut_with_a_declared_body_length_is_retried_and_ordered_links_are_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
+    sent: list[httpx.Request] = []
+    links = [str(uuid.uuid4()), str(uuid.uuid4())]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if len(sent) == 1:
+            return httpx.Response(200, headers={"content-length": "25"}, content=b'{"entry":')
+        return httpx.Response(200, json={"resourceType": "Bundle"})
+
+    with Client(URL, transport=httpx.MockTransport(handle)) as client:
+        answer = client.fhir_decide(TRIAGE, load("triage.json"), key="recover", after=links)
+    assert len(sent) == 2 and answer.body["resourceType"] == "Bundle"
+    assert all(r.url.params.get_list("after") == links for r in sent)
+    assert all(r.headers["Idempotency-Key"] == "recover" for r in sent)
+
+
+def test_invalid_client_options_cannot_start_a_different_decision() -> None:
+    def wrong(request: httpx.Request) -> httpx.Response:
+        pytest.fail("a malformed option must not dispatch")
+
+    with Client(URL, transport=httpx.MockTransport(wrong)) as client:
+        for wait in (0, 6, True):
+            with pytest.raises(ValueError, match="wait"):
+                client.decide_fhir(TRIAGE, {}, wait=wait)
+        with pytest.raises(ValueError, match="sequence"):
+            client.fhir_decide(TRIAGE, {}, after="a-single-id")
+        with pytest.raises(ValueError, match="key"):
+            client.decide_fhir(TRIAGE, {}, key="")
+
+
+def test_a_fhir_issue_never_promotes_arbitrary_diagnostics_to_omission_metadata() -> None:
+    key = "should-not-be-a-field"
+    missing = {"severity": "information", "code": "incomplete"}
+    reason = {"text": "evidence", "coding": [{"code": "sealed"}]}
+    issues = [
+        {"severity": "error", "diagnostics": key},
+        {**missing, "diagnostics": key},
+        {**missing, "details": {**reason, "text": key}},
+        {**missing, "details": {**reason, "coding": []}},
+        {**missing, "details": {**reason, "coding": [{"code": key}]}},
+        {**missing, "details": reason},
+    ]
+    bundle = {
+        "resourceType": "Bundle",
+        "entry": [
+            {"resource": {"resourceType": "OperationOutcome", "issue": issues}},
+        ],
+    }
+
+    def served(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Idempotent-Replayed": "true"}, json=bundle)
+
+    with Client(URL, transport=httpx.MockTransport(served)) as client:
+        assert client.fhir_decide(TRIAGE, {}).unavailable == {"evidence": "sealed"}
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_sandbox_releases_a_refused_input_but_keeps_the_claim_when_no_task_is_safe(
+    refused: bool,
+) -> None:
+    from mendari.errors import MendariError
+    from mendari.sandbox.fhir_workflow import _process_batch
+    from tests.test_sandbox import DECIDE, StaleFhir
+    from tests.test_sandbox import FHIR as EHR
+
+    ehr = StaleFhir()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == DECIDE:
+            if refused:
+                return httpx.Response(400, json={"resourceType": "OperationOutcome"})
+            return httpx.Response(200, json={"decision": {"id": "synthetic"}})
+        return ehr(request)
+
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        if refused:
+            with pytest.raises(httpx.HTTPStatusError):
+                _process_batch(client, EHR, DECIDE)
+        else:
+            with pytest.raises(MendariError, match="reconcile"):
+                _process_batch(client, EHR, DECIDE)
+    assert not ehr.tasks
+    assert ehr.communication["status"] == ("in-progress" if refused else "completed")
+
+
+def test_an_opted_in_transport_without_the_client_hook_still_bounds_a_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+    taken: list[int] = []
+
+    def slow() -> Iterator[bytes]:
+        for i in range(20):
+            taken.append(i)
+            now[0] += 1
+            yield b"x"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=slow())
+
+    transport = retrying.Retrying(httpx.MockTransport(answer), deadline_s=2)
+    with httpx.Client(transport=transport) as client, pytest.raises(httpx.ReadTimeout):
+        client.post(
+            URL + OPERATION,
+            headers={"Idempotency-Key": "synthetic-timeout"},
+            json={},
+            extensions={retrying.READ_KEYED_BYTES: 2**20},
+        )
+    assert taken == [0, 1, 2]

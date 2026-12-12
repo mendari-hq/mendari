@@ -37,12 +37,23 @@ from mendari.client._logs import (
 )
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
-from mendari.retrying import DEADLINE_S, HEADER, Retrying, new_key, read_within
+from mendari.retrying import (
+    DEADLINE_S,
+    HEADER,
+    MAX_ANSWER_BYTES,
+    READ_KEYED_BYTES,
+    AnswerTooLarge,
+    Retrying,
+    new_key,
+    read_within,
+)
 
 # Each keyed operation of the API, by its method and the route's template, and the call here
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
 OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
+    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
+    ("POST", "/fhir/$decide"): "fhir_decide",
     ("POST", "/api/agents/{namespace}/{name}/actions"): "ask_action",
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
@@ -95,10 +106,6 @@ EXPORT_CAPS = {"checkpoint": log_format.MAX_NOTE_BYTES, "log-keys.json": log_for
 # most, each 32 bytes in base64 (past it, no proof was read: `consistency`).
 HEAD_CAP = log_format.MAX_HEAD_LINE_BYTES + 1024
 PROOF_CAP = (log_format.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
-# Every other answer is read no further than this: the engine's largest (a decision's, its texts
-# for a person included) is far below it, so whatever answers at the engine's address cannot fill
-# the runner's memory within the timeout (`AnswerTooLarge`).
-MAX_ANSWER_BYTES = 16 * 2**20
 # How many times a step is asked again when another client of the state file kept another head
 # between its proof and the step (`Moved`).
 STEP_TRIES = 5
@@ -162,10 +169,15 @@ class Answer:
     # later checks refuse (`dropped`), since nothing is left to check them against.
     log_dropped: tuple[str, ...] = ()
 
+    # The route selects the committed view and the location of the decision id.
+    log_route: str = log_format.ROUTES[0]
 
-class AnswerTooLarge(Exception):
-    """An answer larger than `MAX_ANSWER_BYTES`: no answer of the engine's is, so it is not the
-    engine's word, and nothing of it is kept."""
+    def _subject(self, route: str) -> str | None:
+        body = self.body
+        if route == log_format.ROUTES[1] and isinstance(body, dict):
+            body = body.get("decision")
+        subject = body.get("id") if isinstance(body, dict) else None
+        return subject if isinstance(subject, str) else None
 
 
 class CallFailed(Exception):
@@ -194,6 +206,40 @@ class Ran:
 
 
 Effect = Callable[..., Any]
+
+
+def _fhir_omissions(body: Any) -> dict[str, str]:
+    """Read only the closed replay fields of an informational incomplete issue."""
+    missing = {}
+    entries = body.get("entry") if isinstance(body, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
+        item = entry.get("resource") if isinstance(entry, dict) else None
+        if not isinstance(item, dict) or item.get("resourceType") != "OperationOutcome":
+            continue
+        issues = item.get("issue")
+        for issue in issues if isinstance(issues, list) else ():
+            if not isinstance(issue, dict) or issue.get("severity") != "information":
+                continue
+            details = issue.get("details")
+            if issue.get("code") != "incomplete" or not isinstance(details, dict):
+                continue
+            field_name, codes = details.get("text"), details.get("coding")
+            if field_name not in ("evidence", "input_issues.resource", "reasons"):
+                continue
+            if isinstance(codes, list) and codes and isinstance(codes[0], dict):
+                why = codes[0].get("code")
+                if why in ("not_kept", "sealed"):
+                    missing[field_name] = why
+    return missing
+
+
+def _links(after: Sequence[str], shadow: bool) -> list[tuple[str, str]]:
+    if isinstance(after, str):
+        raise ValueError("after must be a sequence of decision ids")
+    links = [("after", value) for value in after]
+    if shadow:
+        links.append(("shadow", "true"))
+    return links
 
 
 class Client:
@@ -287,18 +333,36 @@ class Client:
     # -- the calls ---------------------------------------------------------------------------
 
     def _send(
-        self, method: str, path: str, *, json: Any = None, key: str | None = None, keyed: bool
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any = None,
+        key: str | None = None,
+        keyed: bool,
+        fhir_headers: Mapping[str, str] | None = None,
+        query: Sequence[tuple[str, str]] | None = None,
     ) -> Answer:
         if self._joining_only and OPERATIONS.get((method, path)) not in (
             "request_access",
             "accept_invitation",
         ):
             raise ValueError("a joining session can only request access or accept an invitation")
-        headers = {}
+        headers = dict(fhir_headers or {})
+        if fhir_headers is not None and key is not None and not key.strip():
+            raise ValueError("the idempotency key cannot be empty")
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        with self._http.stream(method, path, json=json, headers=headers) as response:
+        extensions = {READ_KEYED_BYTES: MAX_ANSWER_BYTES} if fhir_headers is not None else {}
+        with self._http.stream(
+            method,
+            path,
+            json=json,
+            headers=headers,
+            params=None if query is None else tuple(query),
+            extensions=extensions,
+        ) as response:
             # Read as it comes, no further than `MAX_ANSWER_BYTES` (a host that sends without end
             # holds no memory) nor longer than the timeout once its headers are in (the client's
             # own bound, `read_within`, holds the try as a whole).
@@ -354,6 +418,79 @@ class Client:
         path = f"/api/agents/{self._agent(agent_id)}/decide"
         answer = self._ok("decide", self._send("POST", path, json=dict(case), key=key, keyed=True))
         return self._kept_pending(answer)
+
+    def decide_fhir(
+        self,
+        agent_id: str,
+        data: Mapping[str, Any],
+        *,
+        after: Sequence[str] = (),
+        shadow: bool = False,
+        salt: str | None = None,
+        wait: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Send a Bundle, resource or prefetch for a JSON decision, proposed Task and receipt.
+
+        Reuse the same random base64url salt and key on retries. An incomplete replay
+        names withheld fields in Answer.unavailable and may have no safe Task.
+        """
+        headers = {"content-type": "application/fhir+json", "accept": "application/json"}
+        if salt is not None:
+            headers["Mendari-Answer-Salt"] = salt
+        if wait is not None:
+            if type(wait) is not int or not 1 <= wait <= 5:
+                raise ValueError("wait must be between 1 and 5 seconds")
+            headers["Prefer"] = f"wait={wait}"
+        path = f"/api/agents/{self._agent(agent_id)}/fhir/decide"
+        reply = self._send(
+            "POST",
+            path,
+            json=dict(data),
+            keyed=True,
+            key=key,
+            fhir_headers=headers,
+            query=_links(after, shadow),
+        )
+        answer = self._ok("decide_fhir", reply)
+        return self._kept_pending(replace(answer, log_route=log_format.ROUTES[1]))
+
+    def fhir_decide(
+        self,
+        agent_id: str,
+        data: Mapping[str, Any],
+        *,
+        version: str | None = None,
+        focus: str | None = None,
+        after: Sequence[str] = (),
+        shadow: bool = False,
+        key: str | None = None,
+    ) -> Answer:
+        """Invoke POST /fhir/$decide on a Bundle. The collection Bundle carries its
+        own OperationOutcome issues for missing fields and has no body receipt."""
+        parameters: list[dict[str, Any]] = [
+            {"name": "agent", "valueString": self._agent(agent_id)},
+            {"name": "data", "resource": dict(data)},
+        ]
+        for name, value in (("version", version), ("focus", focus)):
+            if value is not None:
+                parameters.append({"name": name, "valueString": value})
+        reply = self._send(
+            "POST",
+            "/fhir/$decide",
+            json={"resourceType": "Parameters", "parameter": parameters},
+            keyed=True,
+            key=key,
+            query=_links(after, shadow),
+            fhir_headers={
+                "content-type": "application/fhir+json",
+                "accept": "application/fhir+json",
+            },
+        )
+        answer = self._ok("fhir_decide", reply)
+        if answer.replayed:
+            return replace(answer, unavailable=_fhir_omissions(answer.body))
+        return answer
 
     def ask_action(
         self,
@@ -992,7 +1129,7 @@ class Client:
         if self.log is None:
             return answer
         trust = self.log
-        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
+        subject = answer._subject(answer.log_route)
         try:
             if not isinstance(subject, str):
                 raise LogCheckFailed(log_format.MALFORMED, detail="the answer names no decision")
@@ -1052,7 +1189,7 @@ class Client:
             raise LogCheckFailed(
                 log_format.EVENT_HASH, detail="the pending receipt names another decision"
             )
-        commitment = commitment_of(log_format.ROUTES[0], answer.content, data)
+        commitment = commitment_of(answer.log_route, answer.content, data)
         return self.log_heads.keep(trust.entry, subject, Pending(data, commitment))
 
     def _receipt_checked(
@@ -1126,13 +1263,14 @@ class Client:
         return found
 
     def check_answer(
-        self, answer: Answer, *, receipt: Mapping[str, Any], route: str = log_format.ROUTES[0]
+        self, answer: Answer, *, receipt: Mapping[str, Any], route: str | None = None
     ) -> log_format.Proved:
         """An answer checked by its full receipt (`receipt`, as served): the answer's bytes as
         received (`Answer.content`) are what its decision committed to, under the salt kept or
         served (section 9.3). Code `answer` where they are not."""
         data = json.dumps(dict(receipt), separators=(",", ":")).encode()
-        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
+        route = answer.log_route if route is None else route
+        subject = answer._subject(route)
         if not isinstance(subject, str):
             raise LogCheckFailed(log_format.ANSWER, detail="the answer names no decision")
         checked = log_format.Answer(route, answer.content)
