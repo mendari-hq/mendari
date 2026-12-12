@@ -97,6 +97,8 @@ def test_real_open_census_includes_the_catalog_seen_before_ddl(observed: Documen
         "exceptions": {MEMORY: "absent", FILE: "absent"},
     }
     worker = observed["report"]
+    assert worker["nodes"][FILE]["fixtures"] == ["shared", "e6_child"]
+    assert worker["nodes"][PURE]["fixtures"] == []
     memory, file = (worker["nodes"][node]["steps"] for node in (MEMORY, FILE))
     for event, writer in zip(memory, (ENGINE, REGISTRY), strict=True):
         manifest = layout.manifests()["sqlite", writer, 0]
@@ -111,6 +113,8 @@ def test_real_open_census_includes_the_catalog_seen_before_ddl(observed: Documen
     assert file[1]["after"] == file[2]["before"] == file[2]["after"] == file[4]["after"]
     child = file[3]["child"]["report"]
     assert child["pid"] != worker["pid"]
+    assert file[0]["file_id"] == child["steps"][0]["file_id"] == file[4]["file_id"]
+    assert file[0]["file_id"] and memory[0]["file_id"] is None
     assert child["steps"][0]["before"] == child["steps"][0]["after"] == file[2]["after"]
     assert child["steps"][1]["after"] == memory[0]["after"]
     for process in (worker, child):
@@ -250,6 +254,74 @@ def test_probe():
     assert run["report"]["nodes"][PROBE]["steps"][0]["opened"] is False
     with pytest.raises(ValueError):
         proof.reconcile(run, {PROBE: ()}, no_db=(PROBE,), exceptions=())
+
+
+def test_a_different_file_at_the_same_path_with_an_identical_catalog_is_not_a_reopen(
+    tmp_path: Path,
+) -> None:
+    run = proof.capture(
+        tmp_path,
+        """
+from pathlib import Path
+import shutil
+from mendari import AuditStore
+def test_probe(e6_child):
+    AuditStore("original.db").close()
+    shutil.copyfile("original.db", "other.db")
+    Path("other.db").replace("original.db")
+    assert e6_child() == 0
+""",
+        child="""
+from tests.support.e6_fixture_observer import observe_child
+with observe_child():
+    from mendari import AuditStore
+    AuditStore("original.db").close()
+""",
+    )
+    assert run["returncode"] == 0
+    first, launch = run["report"]["nodes"][PROBE]["steps"]
+    second = launch["child"]["report"]["steps"][0]
+    assert first["after"] == second["before"] == second["after"]
+    plan = {
+        PROBE: (Open("engine", "original.db"), Child((Open("engine", "original.db", ("engine",)),)))
+    }
+    with pytest.raises(ValueError, match="file identity"):
+        proof.reconcile(run, plan, no_db=(), exceptions=((PROBE, "absent"),))
+
+
+def test_an_existing_empty_file_is_not_proof_of_a_missing_file(tmp_path: Path) -> None:
+    run = proof.capture(
+        tmp_path,
+        """
+from pathlib import Path
+from mendari import AuditStore
+def test_probe():
+    Path("present.db").touch()
+    AuditStore("present.db").close()
+""",
+    )
+    assert run["returncode"] == 0
+    assert run["report"]["nodes"][PROBE]["steps"][0]["before"]["objects"] == 0
+    with pytest.raises(ValueError):
+        proof.reconcile(
+            run, {PROBE: (Open("engine", "present.db"),)}, no_db=(), exceptions=((PROBE, "absent"),)
+        )
+
+
+def test_a_raw_driver_open_is_outside_this_census(tmp_path: Path) -> None:
+    run = proof.capture(
+        tmp_path,
+        """
+import sqlite3
+def test_probe():
+    sqlite3.connect("raw.db").close()
+""",
+    )
+    assert run["returncode"] == 0 and (tmp_path / "trial" / "raw.db").is_file()
+    assert run["report"]["nodes"][PROBE]["steps"] == []
+    # The owner knows this is not a no-DB test. Silence cannot classify it.
+    with pytest.raises(ValueError):
+        proof.reconcile(run, {PROBE: ()}, no_db=(), exceptions=())
 
 
 def test_successful_uninstrumented_child_leaves_a_gap_even_if_it_used_the_file(
