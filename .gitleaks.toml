@@ -65,3 +65,13 @@ condition = "AND"
 paths = ['''^tests/test_log_format\.py$''']
 regexTarget = "match"
 regexes = ['''^keys?: Ed25519PrivateKey\s*$''']
+
+[[allowlists]]
+description = """tests/test_deploy.py gives jobs.sh a made-up CRON_SECRET to send as its bearer \
+token to a fake engine in the test, and checks the test's own requests carry it (commit dbece350). \
+Not a credential: no deployment uses it. Only that one value is allowed."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_deploy\.py$''']
+regexTarget = "match"
+regexes = ['''^JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"$''']
