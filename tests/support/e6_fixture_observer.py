@@ -10,19 +10,23 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
 
 from tests.support.previous_suite import digest
+
+if TYPE_CHECKING:
+    from mendari.core.db import Session
 
 ROOT = Path(__file__).resolve().parents[2]
 WRITERS = {"engine": "mendari-engine/5", "registry": "mendari-registry/4"}
@@ -62,7 +66,22 @@ def _installed(stores: set[str]) -> Document:
     return _catalog(objects, {WRITERS[store]: None for store in stores})
 
 
-def _actual(session: Any) -> Document:
+def _file_id(path: Path) -> str:
+    stat = path.stat()
+    return digest([stat.st_dev, stat.st_ino])
+
+
+def _identity(session: Session, file: Path | None) -> str | None:
+    """Check the connection's main database, not just the requested constructor argument."""
+    (main,) = (r["file"] for r in session.all("PRAGMA database_list") if r["name"] == "main")
+    if file is None and main == "":
+        return None
+    if file is None or not main or Path(main).resolve() != file:
+        raise ValueError("unexpected SQLite target")
+    return _file_id(file)
+
+
+def _actual(session: Session) -> Document:
     """The complete physical catalog, including a mounted peer and both writer fences."""
     from mendari.core.layout_catalog import SQLITE_CATALOG, census
 
@@ -104,6 +123,7 @@ class _Observer:
             "steps": [],
         }
         self.steps = self.data["steps"]
+        self.fixtures: list[str] = []
         self.phase = "call"
         self.memories = 0
 
@@ -127,24 +147,32 @@ class _Observer:
         read = db._read_schema
 
         def opened(backend: db.SqliteBackend, path: str, **kwargs: Any) -> None:
-            if path == ":memory:":
+            file = None if path == ":memory:" else Path(path).resolve()
+            existed = file is not None and file.exists()
+            if file is None:
                 self.memories += 1
                 target = f":memory:{self.memories}"
             else:
-                target = Path(path).resolve().relative_to(Path.cwd()).as_posix()
+                target = file.relative_to(self.path.parent).as_posix()
             step: Document = {
                 "store": kwargs["baseline"].name.removeprefix("mendari-"),
                 "target": target,
+                "existed": existed,
                 "read_only": kwargs.get("read_only", False),
                 "phase": self.phase,
                 "opened": False,
             }
             self.steps.append(step)
+            if file is not None and existed:
+                step["file_id"] = _file_id(file)
             self.save()
 
             def before(session: db.Session, baselines: Any) -> db.SchemaRead:
                 # Read on the opening connection, in its transaction, before any schema DDL.
                 # A non-WAL file can have a preliminary check as well as the locked read.
+                identity = _identity(session, file)
+                if step.setdefault("file_id", identity) != identity:
+                    raise ValueError("file changed before the schema read")
                 seen = _actual(session)
                 if step.setdefault("before", seen) != seen:
                     raise ValueError("different catalogs during one open")
@@ -153,6 +181,8 @@ class _Observer:
             with patch.object(db, "_read_schema", before):
                 init(backend, path, **kwargs)
             with backend.snapshot() as session:
+                if step["file_id"] != _identity(session, file):
+                    raise ValueError("file changed after the schema read")
                 step["after"] = _actual(session)
             step["opened"] = True
             self.save()
@@ -169,8 +199,13 @@ class _Observer:
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         self.phase = "setup"
         self.steps = []
-        self.data["nodes"][nodeid] = {"steps": self.steps, "phases": []}
+        self.fixtures = []
+        self.data["nodes"][nodeid] = {"steps": self.steps, "fixtures": self.fixtures, "phases": []}
         self.save()
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_fixture_setup(self, fixturedef: pytest.FixtureDef[Any]) -> None:
+        self.fixtures.append(fixturedef.argname)
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_call(self) -> None:
@@ -203,8 +238,10 @@ class _Observer:
         return launch
 
 
-def observe_child() -> Any:
+def observe_child() -> AbstractContextManager[None]:
     """An explicit block in the tiny child script. Nothing auto-loads in descendants."""
+    if len(sys.argv) != 2 or not re.fullmatch("child-[a-f0-9]{32}", sys.argv[1]):
+        raise ValueError("expected an explicit scratch child launch")
     return _Observer(sys.argv[1]).observing()
 
 
@@ -284,11 +321,22 @@ def _process(run: Document, role: str) -> Document:
     return report
 
 
-def _check_open(expected: Open, actual: Document, process: Document) -> None:
+def _check_open(expected: Open, actual: Document, process: Document, files: dict[str, str]) -> None:
     before = set(expected.before)
+    identity = None
+    if not expected.target.startswith(":memory:"):
+        identity = actual.get("file_id")
+        if (
+            not isinstance(identity, str)
+            or not re.fullmatch("[a-f0-9]{64}", identity)
+            or files.setdefault(expected.target, identity) != identity
+        ):
+            raise ValueError("missing or changed SQLite file identity")
     wanted = {
         "store": expected.store,
         "target": expected.target,
+        "existed": bool(before),
+        "file_id": identity,
         "phase": expected.phase,
         "read_only": expected.read_only,
         "opened": True,
@@ -320,6 +368,7 @@ def reconcile(
     absent = {}
     empty = []
     children: set[str] = set()
+    files: dict[str, str] = {}
     opens = 0
     for node, plan in expected.items():
         case = nodes[node]
@@ -339,7 +388,7 @@ def reconcile(
                 process = worker
                 pairs = zip((wanted,), (step,), strict=True)
             for spec, event in pairs:
-                _check_open(spec, event, process)
+                _check_open(spec, event, process, files)
                 if spec.store not in spec.before:
                     absent[node] = "absent"
                 opens += 1
