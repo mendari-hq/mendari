@@ -142,8 +142,8 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
         UV_OFFLINE="1",
         UV_PYTHON_DOWNLOADS="never",
         PIP_NO_INDEX="1",
-        PYTHONNOUSERSITE="1",
-        PYTHONDONTWRITEBYTECODE="1",
+        # _run passes -I and -B to the interpreter. Exporting their
+        # equivalents changes the tag's clean-shell quickstart test.
         GIT_NO_LAZY_FETCH="1",
         GIT_ALLOW_PROTOCOL="file",
     )
