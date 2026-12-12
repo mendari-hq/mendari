@@ -233,10 +233,16 @@ def test_detect_bad_heads_and_distinguish_genesis(clients: Clients, store: str) 
     history = [("one", OTHER[store])]
     check(observer, store, history)
     for change, why in [("n = n + 1", "wrong count"), ("seq = 0", "stale head")]:
-        a.execute("BEGIN")
+        prev, _ = a.begin(store, "two")
         a.execute(f"UPDATE e7_heads SET {change} WHERE store = ?", (store,))
         with pytest.raises(AssertionError, match=why):
             check(a, store, history)
+        if why == "wrong count":
+            # A correct delta carries an already bad count forward. The fold must catch it.
+            rows = trial.linked(store, BATCH[store], prev, a.stamp)
+            a.insert(store, "two", rows).fetchall()
+            with pytest.raises(AssertionError, match=why):
+                check(a, store, [*history, ("two", BATCH[store])])
         a.execute("ROLLBACK")
         check(observer, store, history)
     assert b.request(store, "two", BATCH[store]) == "accepted"
