@@ -10,9 +10,9 @@ import pytest
 
 from mendari import Decision
 from mendari.core import tenancy
-from mendari.core.agent_store import AgentStore, CheckedDataset
+from mendari.core.agent_store import AgentStore, CheckedDataset, StoreError
 from mendari.core.decision import DecisionResult
-from mendari.errors import StoreBusy
+from mendari.errors import NoOrganization, StoreBusy
 from mendari.evals.store_jobs import JobStore
 from mendari.providers.base import Metered
 from tests.test_store_improvement import (
@@ -280,4 +280,58 @@ def test_finished_reports_survive_erasure_but_their_cases_cannot_be_compared(
     assert [sample.run(job).json() for job in (first, second)] == done
     with sample.world.db._db.snapshot() as db:
         assert db.all("SELECT * FROM eval_reports ORDER BY id") == reports
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_a_missing_or_different_scope_cannot_even_claim_the_job(
+    sample: Sample, scoped: bool
+) -> None:
+    original = sample.create().json()
+    job = original["id"]
+    jobs = JobStore(sample.agents, served=lambda: {}, decision_for=lambda a, p: Decision(a))
+    authority = tenancy.acting_for("other") if scoped else tenancy.acting_for_nobody("operator")
+    with authority:
+        for access in (
+            lambda: jobs.advance(ORG_A, job),
+            lambda: jobs.job(ORG_A, job),
+            lambda: jobs.jobs(ORG_A),
+        ):
+            with pytest.raises((NoOrganization, StoreError)):
+                access()
+    assert jobs.job(ORG_A, job) == original
+    assert sample.run(job).json()["state"] == "done"
+
+
+@pytest.mark.parametrize("stage", ["report", "draft", "current"])
+def test_the_declared_name_of_a_different_dataset_cannot_replace_an_erased_reference(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    first = sample.create().json()["id"]
+    second = sample.create().json()["id"]
+    if stage == "report":
+
+        def interrupted(*args: Any, **kw: Any) -> None:
+            raise StoreBusy("lock")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(JobStore, "_finish", interrupted)
+            assert sample.run(first).status_code == 503
+    else:
+        assert sample.run(first).json()["state"] == sample.run(second).json()["state"] == "done"
+    sample.erase()
+    with sample.world.db._db.session(exclusive=False) as db:
+        db.all("UPDATE store_jobs SET dataset = ? WHERE id = ?", ('{"name":"test"}', first))
+    if stage == "report":
+        assert sample.run(first).json()["state"] == "failed"
+        with sample.world.db._db.snapshot() as db:
+            assert not db.all("SELECT id FROM eval_reports")
+    else:
+        params = {"draft": first, "current": second}
+        if stage == "current":
+            params = {"draft": second, "current": first}
+        reply = sample.world.client.get(
+            "/api/store/comparisons", params=params, headers=sample.headers
+        )
+        assert reply.status_code == 409 and "changed" not in reply.json()
     assert sample.world.db.verify(notes=True)["ok"]

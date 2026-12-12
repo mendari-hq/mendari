@@ -179,6 +179,49 @@ def test_restoring_a_deleted_ciphertext_does_not_restore_permission(sample: Case
         sample.agents.dataset_bytes(ORG_A, made["id"])
     with refused():
         sample.add()
+    with refused():
+        corrections_dataset(
+            sample.store,
+            org=ORG_A,
+            agent_ids=[sample.agents.improvement_agent_ids(ORG_A, sample.digest)[-1]],
+            reader="author",
+        )
+
+
+def test_an_actual_site_review_export_cannot_be_reclassified_as_an_upload(
+    sample: Cases, triage_agent: Agent
+) -> None:
+    from mendari.evals.feedback import reviewed_dataset
+
+    with tenancy.acting_for(ORG_A):
+        exported, skipped = reviewed_dataset(
+            sample.store, agent_id=triage_agent.id, reader="author"
+        )
+        assert len(exported) == 2 and not skipped
+        sample.store.erase_input(sample.records[0]["id"], erased_by="operator", reason="request")
+    with refused():
+        sample.add(jsonl(exported), kind="upload")
+    with refused():
+        sample.add(jsonl([{"input": message("example")}, *exported]), kind="upload")
+
+
+def test_legacy_missing_digest_uses_the_exact_committed_decision_record(
+    sample: Cases, triage_agent: Agent
+) -> None:
+    made = sample.add()
+    with sample.store._db.session(exclusive=True) as db:
+        db.all("UPDATE decisions SET agent_digest = NULL WHERE org = ?", (ORG_A,))
+    assert sample.store.verify()["ok"]
+    assert sample.agents.dataset_records(ORG_A, made["id"]) == sample.records
+    raw, skipped = corrections_dataset(
+        sample.store, org=ORG_A, agent_ids=[triage_agent.id], reader="author"
+    )
+    assert not skipped and raw == sample.records
+    assert sample.add(jsonl(raw))["sha256"] == made["sha256"]
+    with sample.store._db.session(exclusive=True) as db:
+        db.all("UPDATE decisions SET agent_digest = ? WHERE org = ?", ("sha256:" + "1" * 64, ORG_A))
+    with refused():
+        sample.agents.dataset_bytes(ORG_A, made["id"])
 
 
 @pytest.mark.parametrize("damage", ["kind", "cases", "body", "sha256", "event", "hash"])
