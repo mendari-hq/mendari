@@ -69,9 +69,9 @@ class _JudgeLlm(LlmProvider):
     preamble = ""
 
     def request_body(
-        self, questions: Mapping[str, Any], state: Mapping[str, Any]
+        self, questions: Mapping[str, Any], state: Mapping[str, Any], *, base_url: str | None = None
     ) -> dict[str, Any]:
-        body = super().request_body(questions, state)
+        body = super().request_body(questions, state, base_url=base_url)
         system = body["messages"][0]
         system["content"] = f"{self.preamble}\n\n{system['content']}"
         return body

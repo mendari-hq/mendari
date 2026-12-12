@@ -180,9 +180,9 @@ def test_an_llm_off_the_allow_list_reads_no_key_and_spends_no_budget(
     keys: list[str] = []
     token = llm.LlmProvider._token
 
-    def key(self: llm.LlmProvider) -> str | None:
-        keys.append(self.base_url)
-        return token(self)
+    def key(self: llm.LlmProvider, base_url: str) -> str | None:
+        keys.append(base_url)
+        return token(self, base_url)
 
     monkeypatch.setattr(llm.LlmProvider, "_token", key)
     monkeypatch.setenv(llm.LOCAL_KEY_ENV, "k-models")
