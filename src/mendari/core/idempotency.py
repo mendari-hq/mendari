@@ -68,6 +68,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from mendari.core import clock
 from mendari.core.db import (
     GUARD,
+    MAX_WRITE_PARAMETERS,
     READ_BACK_S,
     Backend,
     Delete,
@@ -853,34 +854,46 @@ class IdempotencyKeys:
     def purge(self, *, batch: int = PURGE_BATCH) -> int:
         """Delete up to `batch` expired rows and their parts, oldest first: the retention job's,
         in batches, by the index on `expires_at`, on the unchained pool (never the counters',
-        whose connections a decision's rate and quota wait for). Two statements, each in a
-        transaction of its own: the parts of the batch's rows, then the rows. Returns how many
-        rows went."""
+        whose connections a decision's rate and quota wait for). First bound the child
+        pages separately. Only remove parents with no remaining parts."""
+        if batch <= 0:
+            return 0
+        batch = min(batch, MAX_WRITE_PARAMETERS // 3)
         keys, parts = self.tables
         chosen = (
             f"SELECT org, principal, key_hash FROM {keys} WHERE expires_at <= {self._now} "
-            "ORDER BY expires_at LIMIT ?"
+            "ORDER BY expires_at, org, principal, key_hash LIMIT ?"
         )
+        # Take the parent only in the statement sent with COMMIT. A renewal that
+        # holds it keeps its children. A concurrent janitor can safely pass it.
+        lock = " FOR UPDATE SKIP LOCKED" if self._db.kind == "postgres" else ""
         expired = (
             f"EXISTS (SELECT 1 FROM {keys} k WHERE k.org = {parts}.org "
             f"AND k.principal = {parts}.principal AND k.key_hash = {parts}.key_hash "
-            f"AND k.expires_at <= {self._now})"
+            f"AND k.expires_at <= {self._now}{lock})"
         )
+        key = ("org", "principal", "key_hash", "part")
+        page = MAX_WRITE_PARAMETERS // len(key)
         opening = [
             Read(
                 f"SELECT org, principal, key_hash, part FROM {parts} "
-                f"WHERE (org, principal, key_hash) IN ({chosen})",
-                (batch,),
+                f"WHERE (org, principal, key_hash) IN ({chosen}) LIMIT ?",
+                (batch, page),
             )
         ]
-        with self._db.unchained(opening) as db:
-            doomed = tuple(
-                (row["org"], row["principal"], row["key_hash"], int(row["part"]))
-                for row in db.found[0]
-            )
-            if doomed:
-                key = ("org", "principal", "key_hash", "part")
+        # Every reservation's children fit in one page (inserting one
+        # requires more parameters than deleting it). Bound work under churn.
+        for _ in range(batch):
+            with self._db.unchained(opening) as db:
+                doomed = tuple(
+                    (row["org"], row["principal"], row["key_hash"], int(row["part"]))
+                    for row in db.found[0]
+                )
+                if not doomed:
+                    break
                 db.commit_with([Delete(parts, key, doomed, where=expired, guard=True)], "")
+                if len(doomed) < page or not db.counts[0]:
+                    break
         with self._db.unchained([Read(chosen, (batch,))]) as db:
             gone = tuple((row["org"], row["principal"], row["key_hash"]) for row in db.found[0])
             if not gone:
@@ -889,7 +902,11 @@ class IdempotencyKeys:
                 keys,
                 ("org", "principal", "key_hash"),
                 gone,
-                where=f"expires_at <= {self._now}",
+                where=(
+                    f"expires_at <= {self._now} AND NOT EXISTS (SELECT 1 FROM {parts} p "
+                    f"WHERE p.org = {keys}.org AND p.principal = {keys}.principal "
+                    f"AND p.key_hash = {keys}.key_hash)"
+                ),
                 guard=True,
             )
             db.commit_with([purged], "")
