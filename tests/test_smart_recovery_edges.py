@@ -263,3 +263,41 @@ def test_a_broken_reference_and_a_late_body_fail_with_plain_json(
         huge = iter([json.dumps({**DECIDE_BODY, "ignored": "x" * 70000}).encode()])
         refused(app.post(PATH, headers=headers, content=huge), 413)
         assert not ehr.requests and decided(store) == 1
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_logout_while_building_an_answer_withholds_the_result_without_undoing_the_commit(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, replay: bool
+) -> None:
+    from mendari.server.log_routes import LogAnswers
+
+    ehr = FakeEhr()
+    with smart_app(db_target, ehr, monkeypatch) as app, AuditStore(db_target) as store:
+        opened(app, ehr)
+        cookie = app.cookies[SMART_COOKIE]
+        if replay:
+            assert app.post(PATH, json=DECIDE_BODY, headers=KEY).status_code == 200
+            ehr.requests.clear()
+            original = AuditStore.replay_decision
+
+            def revoked(*args: Any, **kwargs: Any) -> Any:
+                recovered = original(*args, **kwargs)
+                store.smart_delete(cookie, "session")
+                return recovered
+
+            monkeypatch.setattr(AuditStore, "replay_decision", revoked)
+        else:
+            receipt = LogAnswers.receipt_member
+
+            async def ended(*args: Any, **kwargs: Any) -> Any:
+                member = await receipt(*args, **kwargs)
+                store.smart_delete(cookie, "session")
+                return member
+
+            monkeypatch.setattr(LogAnswers, "receipt_member", ended)
+        response = app.post(PATH, json=DECIDE_BODY, headers=KEY)
+        refused(response, 401)
+        assert "receipt" not in response.text and PATIENT not in response.text
+        assert bool(ehr.requests) != replay
+        assert decided(store) == 1 and rows(store)[0]["state"] == "committed"
+        assert store.verify()["ok"]
