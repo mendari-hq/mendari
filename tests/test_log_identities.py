@@ -184,15 +184,12 @@ def test_a_busy_identity_check_defers_creation_but_never_stops_a_current_open(
 ) -> None:
     if not db_target.startswith(("postgres://", "postgresql://")):
         pytest.skip("only Postgres uses a separate identity lock")
-    from mendari.core.db import _alone_keys
+    from mendari.core.db import LOG_IDENTITY_LOCK, TRY_LOG_IDENTITY
 
     AuditStore(db_target).close()
     with direct(db_target) as locker:
         locker.all("BEGIN")
-        locker.all(
-            "SELECT pg_advisory_xact_lock(?::int, ?::int)",
-            _alone_keys(0, "mendari.log.identities"),
-        )
+        assert locker.all(f"SELECT {TRY_LOG_IDENTITY}", LOG_IDENTITY_LOCK) == [(True,)]
         with AuditStore(db_target) as existing:
             assert existing.verify()["ok"]
         with pytest.raises(StoreBusy):
@@ -234,12 +231,12 @@ def test_racing_first_signatures_cannot_accept_the_same_key(
 def test_an_unrelated_postgres_schema_can_open_while_a_peer_selects_its_identity(
     signer: bytes,
 ) -> None:
-    from mendari.core.db import LOG_IDENTITY_LOCK
+    from mendari.core.db import LOG_IDENTITY_LOCK, TRY_LOG_IDENTITY
     from tests.conftest import postgres_target
 
     with postgres_target() as first, postgres_target() as other, direct(first) as holder:
         holder.all("BEGIN")
-        holder.all("SELECT pg_advisory_xact_lock(?::int, ?::int)", LOG_IDENTITY_LOCK)
+        assert holder.all(f"SELECT {TRY_LOG_IDENTITY}", LOG_IDENTITY_LOCK) == [(True,)]
         # A fresh store in another schema is an independent deployment,
         # even when both schemas share one physical Postgres database.
         with AuditStore(other) as audit, RegistryStore(other) as registry:
