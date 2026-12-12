@@ -9,12 +9,15 @@ import json
 import logging
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from mendari.core import clock, tenancy
 from mendari.core.agent_store import AgentStore
+from mendari.evals.corrections import corrections_dataset, jsonl
 from mendari.evals.harness import REQUEST_PATIENCE_S
 from mendari.providers import base, deadline
 from mendari.providers.base import Patience
@@ -36,12 +39,16 @@ def world(db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> It
 
 
 def _corrected(
-    world: Store, org: str = ORG_A, labels: tuple[str, ...] = ("front_desk", "billing", "nurse")
+    world: Store,
+    org: str = ORG_A,
+    labels: tuple[str, ...] = ("front_desk", "billing", "nurse"),
+    *,
+    bodies: tuple[str, ...] = tuple(BODIES),
 ) -> list[str]:
     """Decisions of the triage fixture in `org`, each resolved by a reviewer with a label."""
     reviewer = world.as_(org, "reviewer")
     made = []
-    for body, label in zip(BODIES, labels, strict=True):
+    for body, label in zip(bodies, labels, strict=True):
         decided = world.client.post(
             f"/api/agents/{SERVED}/decide",
             json={"message": {"body": f"{body} ({org})"}},
@@ -98,9 +105,6 @@ def test_each_label_names_the_decision_the_reviewer_and_whether_it_overrode(
 
 
 def test_a_hashed_input_is_skipped_and_counted(world: Store) -> None:
-    from mendari.core import tenancy
-    from mendari.evals.corrections import corrections_dataset
-
     _corrected(world)
     with world.db._db.session(exclusive=True) as db:  # one kept only as its hash
         first = db.one("SELECT decision_id FROM decision_inputs ORDER BY decision_id")
@@ -110,6 +114,75 @@ def test_a_hashed_input_is_skipped_and_counted(world: Store) -> None:
             world.db, org=ORG_A, agent_ids=[SERVED], reader="reviewer@clinic-a"
         )
     assert (len(records), skipped) == (2, 1)
+
+
+def test_known_gap_in_erasing_copies_of_reviewed_inputs(world: Store) -> None:
+    """Stage 0 of ADR-0041. Only the listed copies may survive today. Replace the
+    gap report with zero permitted copies when source-linked erasure lands."""
+    agents: AgentStore = world.client.app.state.agent_store  # type: ignore[attr-defined]
+    mine = _corrected(world, labels=("front_desk", "billing"), bodies=tuple(BODIES[:2]))
+    headers = _author_reader(world)
+    digest = _draft(world, headers)
+    first = _build(world, headers, digest).json()
+    assert first["sealed"] and first["cases"] == 2
+    before = agents.dataset_records(ORG_A, first["id"])
+    assert {row["id"] for row in before} == set(mine)
+    for body in BODIES[:2]:
+        assert f"{body} ({ORG_A})" in json.dumps(before)
+    pending = world.client.post(
+        "/api/store/jobs", json={"version": digest, "dataset": {"id": first["id"]}}, headers=headers
+    ).json()
+    assert pending["state"] == "queued" and pending["done"] == 0
+    # A later source with its own live copy in a second organization is our positive control.
+    cutoff = clock.utc_now()
+    (other,) = _corrected(world, ORG_B, labels=("nurse",), bodies=(BODIES[2],))
+    control_headers = _author_reader(world, ORG_B)
+    control = _build(world, control_headers, _draft(world, control_headers), ORG_B).json()
+    kept = agents.dataset_records(ORG_B, control["id"])
+    assert [row["id"] for row in kept] == [other]
+    assert f"{BODIES[2]} ({ORG_B})" in json.dumps(kept)
+    with tenancy.acting_for(ORG_A):
+        gone = world.db.erase_input(mine[0], erased_by="operator", reason="request")
+        assert gone["input"] and not gone["still_in_chain"] and len(gone["notes"]) == 1
+    with clock.override(utc=lambda: cutoff + timedelta(days=1), monotonic=time.monotonic):
+        summary = world.db.purge(1, source="command")
+    assert (summary["inputs"], summary["notes"]) == (1, 1)
+    with world.db._db.session(exclusive=False) as db:
+        assert db.all("SELECT decision_id FROM decision_inputs") == [{"decision_id": other}]
+        assert db.all("SELECT decision_id FROM notes WHERE sealed IS NOT NULL") == [
+            {"decision_id": other}
+        ]
+    assert corrections_dataset(world.db, org=ORG_A, agent_ids=[SERVED], reader="reader") == ([], 2)
+    assert world.db.verify(notes=True)["ok"]
+    assert agents.dataset_records(ORG_B, control["id"]) == kept
+
+    # The discrepancy is inside the store. The HTTP response contains only case summaries.
+    surviving = agents.dataset_records(ORG_A, first["id"])
+    assert surviving == before
+    proposed = world.client.get(
+        f"/api/store/versions/{digest}/proposed-tests",
+        params={"dataset": first["id"]},
+        headers=headers,
+    )
+    assert all(body not in proposed.text for body in BODIES)
+    for _ in range(4):
+        if pending["state"] in ("done", "failed"):
+            break
+        pending = world.client.post(
+            f"/api/store/jobs/{pending['id']}/advance", headers=headers
+        ).json()
+    copied = agents.add_dataset(
+        ORG_A, jsonl(before), by="author", name="second-copy", digest=digest, kind="improvement"
+    )
+    assert agents.dataset_records(ORG_A, copied["id"]) == before
+    gap = {
+        "readable": len(surviving),
+        "evaluated": (pending["state"], pending["done"]),
+        "proposed": len(proposed.json()["cases"]),
+        "copied": copied["cases"],
+    }
+    assert gap == {"readable": 2, "evaluated": ("done", 2), "proposed": 2, "copied": 2}
+    assert world.db.verify(notes=True)["ok"]
 
 
 def test_the_dataset_is_sealed_and_no_route_returns_its_cases(world: Store) -> None:

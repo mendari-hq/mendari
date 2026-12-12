@@ -52,6 +52,30 @@ A follow-up, also independent, seeds 10,000 events and develops the measurement
 harness in section 6. Scaling, policy experiments and secret handling are
 outside the first change.
 
+### Stage 0 observations, 2026-12-12
+
+Run `uv run pytest tests/test_data_inventory.py tests/test_store_improvement.py -k 'data_inventory or known_gap'`
+with the disposable Postgres fixture enabled. Both SQLite and Postgres
+matched the two catalogs below, separately and in both opening orders.
+Every physical column has one initial classification. Of 592 columns, 91
+require content checks, 126 identity checks, 292 scalar checks and 83
+numeric checks. The classifications direct subsequent tests. They do not
+establish which values can be erased.
+
+The registry test confirmed that a nullable owner column breaks the /4
+whole-row digest on both backends. The explicit original projection still
+verified, and changing the display name failed the comparison.
+
+**Open erasure gap.** On each backend, one request and one scheduled-age
+purge removed both encrypted source inputs and their notes. The sealed
+improvement dataset still yielded both cases. Both proposed tests ran,
+a job queued before erasure completed both cases, and a second dataset
+accepted both stale cases. Another organization's source and dataset were
+unchanged. Chain verification with notes passed. The proposal response
+contained no input text. This is internal retention and reuse. Stage 4
+must replace this exact discrepancy check with assertions of zero retained
+copies and no use after erasure.
+
 ### Evidence on the baseline
 
 On `fe4493bf`, Python 3.12.12 and SQLite 3.50.4, fresh engine and registry
