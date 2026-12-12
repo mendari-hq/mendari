@@ -67,7 +67,7 @@ from mendari.core.log.receipts import (
     tile_named,
     wait_for,
 )
-from mendari.errors import Unavailable
+from mendari.errors import MendariError, Unavailable
 from mendari.log_format import LogRefused
 
 SALT_HEADER = "mendari-answer-salt"
@@ -171,11 +171,33 @@ def _unheld(refused: LogRefused) -> HTTPException:
 
 
 def add_log_routes(
-    app: FastAPI, receipts: Receipts, *, asker: Callable[[Request], str | None]
+    app: FastAPI,
+    receipts: Receipts,
+    *,
+    asker: Callable[[Request], str | None],
+    archive_binding: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> None:
     """Mount the log's routes, over `receipts`. `asker`: who asked, for a caller who may not
     read the audit trail and may fetch only the receipts of the decisions it asked for (None for
     one who may read it)."""
+
+    if archive_binding is not None:
+
+        @app.get("/api/log/archive", tags=["Audit"], summary="This organization's archive bundles")
+        def log_archive(request: Request) -> JSONResponse:
+            """A signed-in administrator's bundle ID, count and signed size at the last export.
+            No caller selects the organization or supplies storage credentials. The archive
+            is null until the job publishes a bundle for this organization."""
+            org = tenancy.current()
+            if not org:
+                raise HTTPException(403, "the archive requires an organization")
+            if request.query_params:
+                raise HTTPException(422, "the archive takes no parameters")
+            try:
+                item = archive_binding(org)
+            except MendariError:
+                raise HTTPException(503, "the archive binding could not be verified") from None
+            return JSONResponse({"archive": item}, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/log/head", tags=["Audit"], summary="The log's newest head")
     def log_head() -> dict[str, Any]:

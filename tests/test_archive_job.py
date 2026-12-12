@@ -60,7 +60,8 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> tuple[Bucket, list[str]]:
         asked.append(options["oidc_token"])
         assert options["oidc_token"] == TOKEN
         assert options["account"] == "123456789012" and options["prefix"] == "history"
-        assert clock.monotonic() < options["until"] <= clock.monotonic() + 300
+        # The operator recovery command can use up to 840 s of the role's 900 s.
+        assert clock.monotonic() < options["until"] <= clock.monotonic() + 840
         yield bucket
 
     monkeypatch.setattr(s3, "from_vercel", fake)
@@ -108,7 +109,7 @@ def test_no_archive_credentials_or_network_before_authentication(
     app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
     with TestClient(app) as client, AuditStore(db_target) as store:
         assert client.get(JOB, headers=OIDC).status_code == 401
-        assert client.get(BINDING, headers=OIDC).status_code == 403
+        assert client.get(BINDING, headers=OIDC).status_code == 404
         assert not asked and not bucket.checked
         missing = client.get(JOB, headers=SECRET)
         assert missing.json()["alert"] == "log.failed"
@@ -169,7 +170,7 @@ def test_only_the_current_administrator_can_read_their_binding(
         assert client.get(BINDING, headers={**viewer, **OIDC}).status_code == 403
         assert not asked
         assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
-        assert client.get(BINDING, headers=admins["north"]).status_code == 503
+        assert client.get(BINDING, headers=admins["north"]).status_code == 200
         assert asked == [TOKEN]
         north = client.get(BINDING, headers={**admins["north"], **OIDC})
         south = client.get(BINDING, headers={**admins["south"], **OIDC})
@@ -206,3 +207,96 @@ def test_rotation_cannot_skip_the_archive_when_an_operator_uses_the_command(
     assert main([*args, "--archive-token-stdin"]) != 0  # uninitialized archive
     assert TOKEN not in capsys.readouterr().err
     assert configured[1] == [TOKEN]
+
+
+def test_the_client_and_an_operator_verify_the_copy_after_rotation_without_a_database(
+    db_target: str,
+    configured: tuple[Bucket, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import io
+
+    import httpx
+
+    from mendari.client import Client, LogTrust
+    from tests.test_log_client import Served
+
+    bucket, _ = configured
+    monkeypatch.setattr("sys.stdin", io.StringIO(TOKEN + "\n"))
+    log = settings.log_settings()
+    assert log.archive is not None
+    with TestClient(create_app(db_path=db_target, agents_paths=minis(tmp_path))) as client:
+        with AuditStore(db_target) as store:
+            chained(store, 7)
+        assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
+        monkeypatch.setenv("MENDARI_LOG_NEXT_KEY", base64.b64encode(NEXT).decode())
+        assert main(["log", "rotate-key", "--archive-token-stdin", "--db", db_target]) == 0
+    monkeypatch.delenv("MENDARI_LOG_NEXT_KEY")
+    monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(NEXT).decode())
+    paths: list[str] = []
+
+    def public(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        assert "authorization" not in request.headers
+        return httpx.Response(200, content=bucket.read(request.url.path.removeprefix("/history/")))
+
+    with TestClient(create_app(db_path=db_target, agents_paths=minis(tmp_path / "new"))) as client:
+        with AuditStore(db_target) as store:
+            chained(store, 1)
+        reply = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert reply["signed"] and reply["archive"]["heads"] == 2
+        reader = Client(
+            "http://testserver",
+            transport=Served(client),
+            log=LogTrust(log.archive.root, export=log.archive.url),
+            log_state=tmp_path / "client.json",
+            export_transport=httpx.MockTransport(public),
+        )
+        assert reader.log_head().size == 10
+        assert reader.check_export().verified
+        assert paths == ["/history/checkpoint", "/history/log-keys.json"]
+    monkeypatch.delenv("MENDARI_LOG_KEY")
+    monkeypatch.setattr("sys.stdin", io.StringIO(TOKEN + "\n"))
+    directory = tmp_path / "archive"
+    args = ["log", "restore-archive", "--archive-token-stdin", "--dir", str(directory)]
+    assert main(args) == 0
+    answer = capsys.readouterr()
+    assert "10 leaves and 3 heads" in answer.out and TOKEN not in answer.out + answer.err
+    assert main(args) != 0
+
+
+def test_a_database_writer_cannot_reassign_a_tenant_binding(
+    db_target: str,
+    configured: tuple[Bucket, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, asked = configured
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari-org")
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=minis(tmp_path))) as client,
+        AuditStore(db_target) as store,
+    ):
+        north = signed_in(store, role="admin", org="north", host="testserver")
+        south = signed_in(store, role="admin", org="south", host="testserver")
+        chained(store, 3, orgs=("north", "south"))
+        assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
+        before = client.get(BINDING, headers=north).json()
+        assert before["archive"]["count"] == 2
+        with store._db.session(exclusive=False) as db:
+            rows = db.all("SELECT name, value FROM settings WHERE name LIKE ?", ("log.archive.%",))
+            assert len(rows) == 2 and before["archive"]["bundle_id"] not in str(rows)
+            for i, row in enumerate(rows):
+                db.all(
+                    "UPDATE settings SET value = ? WHERE name = ?",
+                    (rows[1 - i]["value"], row["name"]),
+                )
+        for who in (north, south):
+            assert client.get(BINDING, headers=who).status_code == 503
+        assert asked == [TOKEN]
+        assert client.get(JOB, headers={**SECRET, **OIDC}).json()["signed"]
+        assert client.get(BINDING, headers=north).json() == before
+        assert asked == [TOKEN, TOKEN]

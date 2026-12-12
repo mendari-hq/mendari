@@ -13,6 +13,7 @@ import heapq
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, TypeVar
@@ -140,6 +141,7 @@ class Archive:
         self._workers = workers
         self._until = until
         self._verified = False
+        self.committed = Cursor()
         self.root = root
         self._bucket = bucket
         self._records = Records(bucket, root.origin, mapping_key, self._time)
@@ -160,7 +162,9 @@ class Archive:
         if self._workers == 1 or len(tasks) <= 1:
             return [fn(value) for value in tasks]
         with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            return list(pool.map(fn, tasks))
+            # Each task needs its own context, including the run's clock and tracing.
+            futures = [pool.submit(copy_context().run, fn, value) for value in tasks]
+            return [future.result() for future in futures]
 
     def _check(self) -> None:
         if not self._verified:
@@ -362,6 +366,7 @@ class Archive:
             try:
                 while True:
                     held = self._position()
+                    self.committed = held.cursor
                     if held.previous is not None:
                         size, time = held.previous.head.size, held.previous.head.time
                     number, cursor = self._resume(held)
@@ -385,6 +390,7 @@ class Archive:
                             cursor = self._page(page, cursor, number)
                         if cursor.through == pending.head.size:
                             self._finish(held, pending, cursor, number)
+                            self.committed = cursor
                             size, time = pending.head.size, pending.head.time
                             heads += 1
                             if not number:  # a heartbeat also consumes a page budget

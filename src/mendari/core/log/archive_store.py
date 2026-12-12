@@ -28,6 +28,16 @@ MAX_TILE = fmt.TILE_WIDTH * fmt.HASH_BYTES
 _LABEL = b"mendari.hosted-log/1\0"
 
 
+def stream_tag(key: bytes, origin: str, org: str) -> str:
+    if not org or not fmt.leaf_text(org):
+        raise ArchiveRefused(fmt.ORG_WALK)
+    return _tag(hmac.digest(key, _LABEL + origin.encode(), "sha256"), org)
+
+
+def _tag(key: bytes, org: str) -> str:
+    return hmac.digest(key, b"organization\0" + org.encode(), "sha256").hex()
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -68,7 +78,7 @@ class Records:
     def tag(self, org: str) -> str:
         if not org or not fmt.leaf_text(org):
             raise ArchiveRefused(fmt.ORG_WALK)
-        return hmac.digest(self._key, b"organization\0" + org.encode(), "sha256").hex()
+        return _tag(self._key, org)
 
     def _mac(self, path: str, data: bytes) -> bytes:
         return hmac.digest(self._key, b"object\0" + path.encode() + b"\0" + data, "sha256")

@@ -222,9 +222,32 @@ def _expected_role(arn: str, owner: str, *, inspector: bool) -> str:
     return f"arn:aws:sts::{role[1]}:assumed-role/{role[2]}/{_SESSION}"
 
 
+def destination(
+    bucket: str,
+    region: str,
+    account: str,
+    prefix: str,
+    role_arn: str,
+    inspector_role_arn: str | None,
+) -> tuple[str, str, str, str]:
+    """Validate the destination without credentials or a network connection."""
+    _require(re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket))
+    _require(not bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-")))
+    _require(not bucket.endswith(("-s3alias", "--ol-s3", "--x-s3", "--table-s3")))
+    _require(region in _REGIONS and re.fullmatch("[0-9]{12}", account))
+    prefix = prefix.removesuffix("/")
+    _require(len(prefix) <= 256 and all(_SEGMENT.fullmatch(s) for s in prefix.split("/")))
+    if inspector_role_arn is None:
+        inspector_role_arn = f"arn:aws:iam::{account}:role/mendari-archive-inspector"
+    writer = _expected_role(role_arn, account, inspector=False)
+    inspector = _expected_role(inspector_role_arn, account, inspector=True)
+    return prefix, inspector_role_arn, writer, inspector
+
+
 class S3Archive:
-    """One target, used serially until a monotonic deadline. Only the inspector can read
-    bucket configuration in the owner's account. The writer cannot assume that role."""
+    """One target. Check once before concurrent reads and conditional writes.
+    Only the inspector can read bucket configuration in the owner's account.
+    The writer cannot assume that role."""
 
     @_boundary
     def __init__(
@@ -240,16 +263,9 @@ class S3Archive:
         inspector_role_arn: str | None = None,
     ) -> None:
         _remaining(until)
-        _require(re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket))
-        _require(not bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-")))
-        _require(not bucket.endswith(("-s3alias", "--ol-s3", "--x-s3", "--table-s3")))
-        _require(region in _REGIONS and re.fullmatch("[0-9]{12}", account))
-        prefix = prefix.removesuffix("/")
-        _require(len(prefix) <= 256 and all(_SEGMENT.fullmatch(s) for s in prefix.split("/")))
-        if inspector_role_arn is None:
-            inspector_role_arn = f"arn:aws:iam::{account}:role/mendari-archive-inspector"
-        writer = _expected_role(role_arn, account, inspector=False)
-        inspector = _expected_role(inspector_role_arn, account, inspector=True)
+        prefix, inspector_role_arn, writer, inspector = destination(
+            bucket, region, account, prefix, role_arn, inspector_role_arn
+        )
         _require(4 <= len(oidc_token) <= 20000 and re.fullmatch(r"[a-zA-Z0-9._-]+", oidc_token))
         self._bucket, self._account, self._prefix = bucket, account, prefix + "/"
         self._region, self._until = region, until

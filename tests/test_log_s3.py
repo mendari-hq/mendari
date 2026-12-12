@@ -1104,3 +1104,67 @@ def test_private_data_is_fenced_even_from_incidental_grants() -> None:
             ]
         }
     }
+
+
+def test_application_archive_and_recovery_through_the_recorded_transport(
+    aws: AWS, tmp_path: Any
+) -> None:
+    """Run publication, listing, conditional replay and recovery through the HTTP client."""
+    from threading import Lock
+
+    from mendari.core.audit import AuditStore
+    from mendari.core.log.hosted import Archive
+    from mendari.core.log.integrator import Integrator
+    from tests.support.log_tables import trusted
+    from tests.test_hosted_archive import MAPPING_KEY
+    from tests.test_log_integrator import KEY, NEXT, chained
+
+    held: dict[str, Versions] = {}
+    lock = Lock()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.host == STS or (
+            request.url.path == "/" and "list-type" not in request.url.params
+        ):
+            return aws.normal(request)
+        with lock:
+            if request.url.path != "/":
+                name = request.url.path.removeprefix(f"/{PREFIX}/")
+                return held.setdefault(name, Versions())(request)
+            query = request.url.params
+            at = query.get("start-after", "").removeprefix(f"{PREFIX}/")
+            limit = int(query["max-keys"])
+            paths = sorted(
+                key for key in held if key.startswith("heads/") and key > at and held[key].versions
+            )
+            listing = page(paths[:limit], after=at or None, more=len(paths) > limit)
+            return httpx.Response(
+                200, content=listing.replace(b"<MaxKeys>2", f"<MaxKeys>{limit}".encode())
+            )
+
+    aws.answer = answer
+    target = str(tmp_path / "application.db")
+    with (
+        clock.override(utc=lambda: aws.utc, monotonic=lambda: aws.now, chain_uses_clock=True),
+        AuditStore(target) as store,
+    ):
+        root = trusted(target, KEY)
+        chained(store, 261, orgs=("first", "second", None))
+        assert Integrator(store, KEY).turn().signed
+        chained(store, 5, orgs=("first", "second"))
+        assert Integrator(store, KEY, NEXT).turn(introduce=True).introduced
+        with aws.open() as objects:
+            writer = Archive(objects, root, mapping_key=MAPPING_KEY, until=30)
+            writer.bootstrap()
+            outcome = writer.publish(store)
+            assert not outcome.more and outcome.heads == 2
+    with aws.open() as again:
+        reader = Archive(again, root, mapping_key=MAPPING_KEY, until=30)
+        report = reader.restore(tmp_path / "copy")
+        assert (report.leaves, report.heads, report.streams) == (268, 2, 2)
+    assert len(held["checkpoint"].versions) == 2
+    assert all(
+        len(items.versions) <= 1
+        for name, items in held.items()
+        if name not in ("checkpoint", "log-keys.json")
+    )

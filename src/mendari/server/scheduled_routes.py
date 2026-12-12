@@ -367,12 +367,17 @@ def add_scheduled_routes(
                 registry_why = f"registry integration failed ({type(error).__name__})"
         try:
             with repeatable():  # a turn sent again takes up where the last committed
-                if registry_run is None:
+                if log_settings.archive is not None:
+                    from mendari.server import archive_job
+
+                    ran, why = archive_job.run(request, store, log_settings, started)
+                elif registry_run is None:
                     ran, why = log_runner.run_scheduled(store, log_settings)
                 else:
                     remaining = max(0.0, started + log_runner.LOG_RUN_S - clock.monotonic())
                     with within(started + log_runner.LOG_RUN_S + 10):
                         ran, why = log_runner.run_scheduled(store, log_settings, budget_s=remaining)
+                if registry_run is not None:
                     ran["registry"] = registry_run
                     if registry_run["alert"] and not ran["alert"]:
                         ran["alert"], why = registry_run["alert"], registry_why
