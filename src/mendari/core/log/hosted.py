@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, BinaryIO, TypeVar
 
 from mendari import log_format as fmt
 from mendari.core import clock
@@ -666,20 +666,32 @@ class Archive:
             files = dict(self._files(held))
             assert held.previous is not None
             files["heads.jsonl"] = b"".join(self._history(held.previous))
+            self._time()
             fmt.verify_log(files, self.root)
+            self._time()
             return files
 
     def restore(self, directory: Path) -> fmt.LogReport:
         """Write a new, private operator directory and verify it without the application DB."""
+
+        def read(name: str) -> BinaryIO:
+            self._time()
+            return (directory / name).open("rb")
+
         with _checked():
             held = self._position()
+            self._time()
             directory.mkdir(mode=0o700)
             for name, data in self._files(held):
+                self._time()
                 path = directory / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("xb") as out:
                     out.write(data)
             assert held.previous is not None
+            self._time()
             with (directory / "heads.jsonl").open("xb") as history:
                 history.writelines(self._history(held.previous))
-            return fmt.verify_log(lambda name: (directory / name).open("rb"), self.root)
+            report = fmt.verify_log(read, self.root)
+            self._time()
+            return report
