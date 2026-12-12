@@ -872,17 +872,20 @@ def _attempt(
 
 def _publish(staged: Path, target: Path) -> Agent:
     """Under the coordinate lock, retire the old directory whole and load our own build.
-    The staging directory's cleanup removes the previous copy after the lock is released."""
+    Keep the old copy until the last load succeeds. On failure the staging directory's
+    cleanup removes the rejected build instead, after the lock is released."""
     previous = staged.with_name("previous")
     if target.exists():
         target.rename(previous)
     try:
         staged.rename(target)
-    except OSError:
+        return load_agent(target, origin="hub")
+    except BaseException:
+        if not staged.exists():
+            target.rename(staged)
         if previous.exists():
             previous.rename(target)
         raise
-    return load_agent(target, origin="hub")
 
 
 def _verified(
