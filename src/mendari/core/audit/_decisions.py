@@ -32,6 +32,7 @@ from mendari.core.audit._usage import usage_rows
 from mendari.core.audit._write import (
     Answering,
     Prepared,
+    RecordAttempt,
     Stops,
     StopsMoved,
     Written,
@@ -100,6 +101,7 @@ class _Decisions(_Replays):
         store_input: Literal["full", "hash"] = "full",
         stops: Stops | None = None,
         answer: Answering | None = None,
+        attempt: RecordAttempt | None = None,
     ) -> str:
         """Keep a decision and chain its digest, and return the hash its `decision.created` was
         chained with: the event that committed, where this try met an earlier try's commit (read
@@ -138,6 +140,8 @@ class _Decisions(_Replays):
         carries outputs. The `decision.created` payload holds `answer_sha256`, made from the
         result's view (`answer_commitment`) before the lock. None: a salt is drawn here, served
         to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3)."""
+        if attempt is not None:
+            attempt.pending = True  # still preparing: no write can have left yet
         if answer is None:
             answer = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         prepared = self._prepared(result, inputs, store_input=store_input, answer=answer)
@@ -146,8 +150,12 @@ class _Decisions(_Replays):
         reads = self._opening_read([prepared], epoch, stops)
         try:
             with self._db.session(exclusive=True, reads=reads) as db:
-                written = self._write(db, [prepared], epoch=epoch, marking=marking, stops=stops)
+                written = self._write(
+                    db, [prepared], epoch=epoch, marking=marking, stops=stops, attempt=attempt
+                )
         except StopsMoved:
+            if attempt is not None:
+                attempt.pending = False  # the next read may find an earlier commit
             committed = self._recorded_already(prepared)
             if not committed:
                 raise
@@ -324,6 +332,7 @@ class _Decisions(_Replays):
         epoch: str | None,
         marking: tuple[str, str] | None,
         stops: Stops | None = None,
+        attempt: RecordAttempt | None = None,
     ) -> Written:
         """Write `prepared` as the session's last step (ADR-0033), from what its opening read
         found (`_opening_read`), with no other round trip: a fact that refuses the write raises
@@ -375,6 +384,8 @@ class _Decisions(_Replays):
                 for write in written
             )
             written = (*claim.guard(), *guarded)
+        if attempt is not None:
+            attempt.pending = False  # the store now owns usage, including on ClaimFenced
         db.commit_with(written, "")
         if claim is not None and not claim.in_write:
             if db.fenced:
