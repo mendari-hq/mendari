@@ -27,6 +27,7 @@ RELEASE = BASE / "releases" / "0.5.0"
 INDEX_SHA256 = "2c472e65c8acb61b3acdd069cf978ba0f70c6b10518828e96869bbf5f17a34c4"
 TRANSITION_SHA256 = "d6ecb99d4e70563135d45a884120e62659dfad108a00be1dc259e5385356bd6f"
 READINESS_SHA256 = "a546fafe491ec122fcf663d6598d1892d437966c230aeea563c6c67ed7688c1a"
+WRITES_SHA256 = "f16821ed111aea323eeb712f19e8a3e32cc20711c8c18b91e102b684a1f2b824"
 SURFACES = {"agent", "decisions", "events", "http"}
 LIMIT = 1 << 20
 Document = dict[str, Any]
@@ -194,6 +195,7 @@ def compare(before: Document, after: Document, *, changes: list[Document] | None
         changes = [
             *read(BASE / "registry-4.json", TRANSITION_SHA256),
             *read(BASE / "paired-readiness.json", READINESS_SHA256),
+            *read(BASE / "guarded-writes.json", WRITES_SHA256),
         ]
     rules = _rules(changes)
     for change in _delta(before, after):

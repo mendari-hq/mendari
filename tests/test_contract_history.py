@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import sys
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -132,7 +133,7 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     assert candidate["events"]["registry"]["mark"] == "mendari-registry/4"
     assert saved["events"]["engine"]["mark"] == "mendari-engine/5"
     initial, now = saved["events"]["engine"], candidate["events"]["engine"]
-    assert not ({"compatible"} & initial.keys())
+    assert "compatible" not in initial
     assert set(now) == set(initial) | {"compatible"}
     for key in initial.keys() - {"pin_sha256"}:
         assert initial[key] == now[key]
@@ -144,6 +145,21 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     assert len(saved["events"]["registry"]["kinds"]) == 27
     assert len(saved["events"]["engine"]["kinds"]) == 65
     check.compare(saved, candidate)
+
+    # Each known difference pins the precise new value, even when it
+    # changes an inactive dispatch flag or compatibility metadata.
+    changed = deepcopy(candidate)
+    changed["events"]["engine"]["compatible"][0]["keys"].append("other")
+    with pytest.raises(ValueError, match="unclassified change"):
+        check.compare(saved, changed)
+    changed = deepcopy(candidate)
+    changed["http"]["retry"]["POST /api/store/uploads"]["registry"] = True
+    with pytest.raises(ValueError, match="unclassified change"):
+        check.compare(saved, changed)
+    changed = deepcopy(candidate)
+    changed["http"]["permissions"]["GET /api/log/archive"]["viewer"] = ["memberships"]
+    with pytest.raises(ValueError, match="unclassified change"):
+        check.compare(saved, changed)
 
     # A second, standard-library-only process compares files. No candidate
     # interpreter, test imports or release installation are needed in this mode.

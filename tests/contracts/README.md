@@ -80,14 +80,21 @@ must refuse the cross-organization replay that the release allowed.
 The released index postdates the tag. Its digest is fixed in
 `scripts/check_contracts.py`, separately from the generator, and it binds the
 four released files. Never regenerate over an older baseline. The checker pins
-the [registry differences](registry-4.json) and the
-[paired readiness descriptions](paired-readiness.json) separately. The
+the [registry differences](registry-4.json),
+[paired readiness descriptions](paired-readiness.json) and
+[guarded writes and archive access](guarded-writes.json) separately. The
 six readiness entries cover the same handler across the six application
 configurations. They describe the registry's check and the shared time
 limit. The predecessor observations remain unchanged. Each field has an
 exact path and before and after values, with an absent side for an addition
 or removal. The groups explain the replay fix, registry migration, new log
-routes and revised withdrawal descriptions. Duplicate, wildcard, stale and
+routes, revised withdrawal descriptions, administrative archive lookup and
+the original per-route retry operation and response. The four new dispatch
+attributes are included for every observed route, even when inactive.
+The engine /5 pin's metadata also lists five interval fields already
+understood by 0.5.0. The observation requires their exact declaration and
+the revised pin digest. The physical catalog, event payloads and value sets
+must still match the predecessor. Duplicate, wildcard, stale and
 unclassified differences fail. A changed constraint or unknown keyword also
 changes its operation digest. Phase 0 makes no inference that an undemonstrated
 change is compatible. The checker reads regular files only, each at most 1 MiB,
