@@ -116,6 +116,10 @@ class StoreError(MendariError):
         super().__init__(message)
 
 
+class DatasetMoved(StoreError):
+    """The chain changed between source validation and the guarded write."""
+
+
 @dataclass(frozen=True)
 class CheckedDataset:
     """One ready dataset in a single snapshot. Keep bodies out of repr and out of responses.
@@ -126,6 +130,8 @@ class CheckedDataset:
     kind: str
     records: list[dict[str, Any]] = field(repr=False)
     head: str | None
+    org: str = field(repr=False)
+    dataset_id: str = field(repr=False)
 
 
 _DATASET_UNAVAILABLE = "the dataset or its source evidence is unavailable"
@@ -1437,7 +1443,28 @@ class AgentStore:
         if head is not None and (
             not db.exclusive or db.head_rows.get("audit_events", {}).get("hash") != head
         ):
+            raise DatasetMoved(_DATASET_UNAVAILABLE, 409)
+
+    def refresh_dataset(self, org: str, dataset_id: str, checked: CheckedDataset) -> CheckedDataset:
+        """Check before using another case. On a changed chain, validate every source again.
+
+        Deletions, purges and key retirement are chained. The read is a
+        point-in-time decision. A publication must still compare the head in
+        its own transaction. Never substitute a newer dataset mid-run.
+        """
+        org = _dataset_org(org)
+        if (org, dataset_id) != (checked.org, checked.dataset_id):
             raise StoreError(_DATASET_UNAVAILABLE, 409)
+        if checked.head is None:
+            return checked
+        with self.store._db.session(exclusive=False) as db:
+            seen = db.one("SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1")
+        if seen and seen["hash"] == checked.head:
+            return checked
+        fresh = self.checked_dataset(org, dataset_id)
+        if fresh.head is None or fresh.raw != checked.raw or fresh.name != checked.name:
+            raise StoreError(_DATASET_UNAVAILABLE, 409)
+        return fresh
 
     def checked_dataset(self, org: str, dataset_id: str) -> CheckedDataset:
         """Check a whole dataset and its sources at one cut. Never serve a partial version."""
@@ -1478,7 +1505,7 @@ class AgentStore:
                     sealed=bool(row["sealed"]),
                     before=created,
                 )
-            return CheckedDataset(raw, row["name"], kind, records, head)
+            return CheckedDataset(raw, row["name"], kind, records, head, org, dataset_id)
 
     def dataset_bytes(self, org: str, dataset_id: str) -> tuple[bytes, str]:
         """A ready dataset's original JSON Lines and name, for a job, never a route."""
@@ -1730,15 +1757,16 @@ class AgentStore:
         the case and the digest, never an input."""
         org, by = _org(org), _actor(by)
         self.version(org, digest)
-        row = self._dataset_row(org, dataset_id)
-        if row["kind"] != "improvement":
+        checked = self.checked_dataset(org, dataset_id)
+        if checked.kind != "improvement":
             raise StoreError("proposed tests come from an improvement dataset", 422)
-        if case_id not in {str(r.get("id")) for r in self.dataset_records(org, dataset_id)}:
+        if case_id not in {r["id"] for r in checked.records}:
             raise StoreError("no such case in that dataset", 404)
         state, now = ("accepted" if accept else "dismissed"), _now()
         # Nothing to read: the decision, one upsert of its key, and its event in one write sent
         # with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=[]) as db:
+            self.check_dataset_head(db, checked.head)
             decided = Insert(
                 "store_proposals",
                 ("id", "org", "digest", "dataset_id", "case_id", "state", "decided_by",

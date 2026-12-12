@@ -15,10 +15,12 @@ made, run slice by slice and reported, one failed (`evals/store_jobs.py`). Every
 clock moves only where the scenario moves it, with the chain stamped from it
 (`clock.override`), so the rows are the same bytes at each run.
 
-Every table's rows, the chain's included, are held equal to what the tree before the batch wrote
-(`tests/fixtures/store_rows/`, written by that tree with `MENDARI_STORE_ROWS=update`): the
-reference is today's path's own output, kept in the tests. `verify` passes after it. SQLite and
-Postgres, each against its own reference (a value's type is its database's)."""
+The original E3 scenario supplied three ordinary upload rows as corrections, with
+no source decisions. Its frozen references remain evidence of the precise input
+now refused. For parity of all tables, including the chain, run the full scenario
+with three actual reviews. The reviewed-* references were written with the prior
+writer at be37dec5, before the source checks. SQLite and Postgres each have a
+reference because row types depend on the database."""
 
 from __future__ import annotations
 
@@ -40,13 +42,14 @@ import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import AuditStore, Decision, load_agent
-from mendari.core import clock, ids
+from mendari.core import clock, ids, tenancy
 from mendari.core.agent_store import AgentStore, OrgPins, StoreError
 from mendari.core.connections import ConnectionRefused, ConnectionStore
 from mendari.core.phi import PhiPolicy
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NoAssignment
 from mendari.evals import harness, resolve_dataset, stats, store_jobs, written
+from mendari.evals.corrections import corrections_dataset, jsonl
 from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.archive import agent_files
@@ -54,7 +57,7 @@ from mendari.providers import reach
 from mendari.providers.base import Metered
 from mendari.providers.http import ALLOWED_ORIGINS_ENV
 from mendari.providers.judge import Judge
-from tests.conftest import ROOT, TRIAGE_DIR
+from tests.conftest import ROOT, TRIAGE_DIR, message
 
 REFERENCE = ROOT / "tests" / "fixtures" / "store_rows"
 WRITER = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
@@ -216,8 +219,19 @@ def lines(n: int) -> bytes:
 
 def kept_datasets(agents: AgentStore, moved: Clock, digest: str) -> dict[str, str]:
     cases = agents.add_dataset(ORG, lines(4), by="ada", name="cases", digest=digest)
+    agent = agents.load(ORG, digest)
+    with tenancy.acting_for(ORG):
+        decide = Decision(agent, store=agents.store)
+        for body in ("hello?", "an appointment", "a follow-up question"):
+            result = decide(message(body))
+            agents.store.resolve_review(result.id, final_label="billing", reviewer="bea")
+            moved.step(seconds=1)
+    records, skipped = corrections_dataset(
+        agents.store, org=ORG, agent_ids=[agent.id], reader="ada"
+    )
+    assert not skipped and len(records) == 3
     improvement = agents.add_dataset(
-        ORG, lines(3), by="ada", name="improvement", digest=digest, kind="improvement"
+        ORG, jsonl(records), by="ada", name="improvement", digest=digest, kind="improvement"
     )
     moved.step(seconds=1)
     return {"cases": str(cases["id"]), "improvement": str(improvement["id"])}
@@ -406,8 +420,28 @@ def dump(target: str) -> dict[str, list[str]]:
         }
 
 
+def test_original_batch_5_dataset_has_no_reviewed_sources(
+    db_target: str, tmp_path: Path, fixed: Clock
+) -> None:
+    with AuditStore(db_target, phi=PhiPolicy(mode="encrypt", key=KEY, hash_key=HASH)) as store:
+        expected = json.loads((REFERENCE / f"{store.backend}.json").read_text(encoding="utf-8"))
+        rows = [json.loads(row) for row in expected["store_datasets"]]
+        (old,) = [row for row in rows if row["kind"] == "improvement"]
+        assert old["sha256"] == hashlib.sha256(lines(3)).hexdigest()
+        assert old["cases"] == 3 and not expected["decisions"]
+        agents = AgentStore(store, scratch=tmp_path / "loaded")
+        digest, _ = versions(agents, fixed, tmp_path)
+        assert digest == old["digest"]
+        with pytest.raises(StoreError) as refused:
+            agents.add_dataset(
+                ORG, lines(3), by="ada", name="improvement", digest=digest, kind="improvement"
+            )
+        assert refused.value.status == 409
+        assert not agents.datasets(ORG) and store.verify()["ok"]
+
+
 @pytest.mark.parametrize("kind", ["sqlite", "postgres"])
-def test_every_site_writes_what_it_wrote_before_batch_5(
+def test_every_site_matches_the_previous_writer_with_reviewed_sources(
     kind: str, tmp_path: Path, fixed: Clock
 ) -> None:
     if kind == "sqlite":
@@ -420,7 +454,7 @@ def test_every_site_writes_what_it_wrote_before_batch_5(
         with postgres_target() as target:
             scenario(target, fixed, tmp_path)
             found = dump(target)
-    reference = REFERENCE / f"{kind}.json"
+    reference = REFERENCE / f"reviewed-{kind}.json"
     if os.environ.get("MENDARI_STORE_ROWS") == "update":
         reference.parent.mkdir(parents=True, exist_ok=True)
         reference.write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")

@@ -219,3 +219,65 @@ def test_job_publication_is_bound_to_the_prepared_cases(
     assert [(r["calls"], r["input_tokens"]) for r in rows] == [(len(calls), 11 * len(calls))]
     if change == "erase":
         assert sample.world.db.verify(notes=True)["ok"]
+
+
+def test_superseded_paid_improvement_saves_only_its_usage(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = sample.create().json()["id"]
+    save = JobStore._keep
+    decide = Decision.decide
+
+    def metered(self: Decision, *args: Any, **kw: Any) -> DecisionResult:
+        result = decide(self, *args, **kw)
+        return replace(result, usage={"llm": Metered(calls=1, priced=1, output_tokens=7)})
+
+    def superseded(self: JobStore, *args: Any, **kw: Any) -> Any:
+        with self.store._db.session(exclusive=False) as db:
+            db.all("UPDATE store_jobs SET claim='successor' WHERE id = ?", (job,))
+        return save(self, *args, **kw)
+
+    monkeypatch.setattr(Decision, "decide", metered)
+    monkeypatch.setattr(JobStore, "_keep", superseded)
+    answer = sample.run(job).json()
+    assert answer["lost"] == len(sample.cases) and answer["held"]
+    assert sample.run(job).json()["held"]
+    with sample.world.db._db.snapshot() as db:
+        row = db.one("SELECT * FROM store_jobs WHERE id = ?", (job,))
+        assert row and row["done"] == 0 and row["lines"] == "[]" and row["claim"] == "successor"
+        rows = db.all(
+            "SELECT calls, output_tokens FROM usage_ledger "
+            "WHERE org = ? AND purpose = 'evaluation'",
+            (ORG_A,),
+        )
+    n = len(sample.cases)
+    assert [(r["calls"], r["output_tokens"]) for r in rows] == [(n, n * 7)]
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+def test_finished_reports_survive_erasure_but_their_cases_cannot_be_compared(
+    sample: Sample,
+) -> None:
+    first = sample.create().json()["id"]
+    second = sample.create().json()["id"]
+    done = [sample.run(job).json() for job in (first, second)]
+    assert all(job["state"] == "done" for job in done)
+
+    def compare() -> Any:
+        return sample.world.client.get(
+            "/api/store/comparisons",
+            params={"draft": first, "current": second},
+            headers=sample.headers,
+        )
+
+    assert compare().status_code == 200
+    with sample.world.db._db.snapshot() as db:
+        reports = db.all("SELECT * FROM eval_reports ORDER BY id")
+    assert len(reports) == 2
+    sample.erase()
+    refused = compare()
+    assert refused.status_code == 409 and "changed" not in refused.json()
+    assert [sample.run(job).json() for job in (first, second)] == done
+    with sample.world.db._db.snapshot() as db:
+        assert db.all("SELECT * FROM eval_reports ORDER BY id") == reports
+    assert sample.world.db.verify(notes=True)["ok"]

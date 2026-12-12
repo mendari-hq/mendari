@@ -354,6 +354,8 @@ def _engine_results(fixture: JSON, results: JSON, failures: list[str]) -> None:
                 for key in ("inputs", "notes", "written")
             )
             and swept["remaining_inputs"] == fixture["rows"]["decision_inputs"] - events // 10
+            and swept["application_readable"] == 0
+            and swept["remaining_copies"] == fixture["expired_copies"] == 2
             and swept["verified_events"]
             == events + sum(swept["removed"][k] for k in ("inputs", "notes")) + 3
         ):

@@ -54,7 +54,7 @@ outside the first change.
 
 ### Stage 0 observations, 2026-12-12
 
-Run `uv run pytest tests/test_data_inventory.py tests/test_store_improvement.py -k 'data_inventory or known_gap'`
+Run `uv run pytest tests/test_data_inventory.py tests/test_store_improvement.py -k 'data_inventory or denied_copies'`
 with the disposable Postgres fixture enabled. Both SQLite and Postgres
 matched the two catalogs below, separately and in both opening orders.
 Every physical column has one initial classification. Of 592 columns, 91
@@ -66,7 +66,7 @@ The registry test confirmed that a nullable owner column breaks the /4
 whole-row digest on both backends. The explicit original projection still
 verified, and changing the display name failed the comparison.
 
-**Open erasure gap.** On each backend, one request and one scheduled-age
+**Original erasure gap at be37dec5.** On each backend, one request and one scheduled-age
 purge removed both encrypted source inputs and their notes. The sealed
 improvement dataset still yielded both cases. Both proposed tests ran,
 a job queued before erasure completed both cases, and a second dataset
@@ -75,6 +75,43 @@ unchanged. Chain verification with notes passed. The proposal response
 contained no input text. This is internal retention and reuse. Stage 4
 must replace this exact discrepancy check with assertions of zero retained
 copies and no use after erasure.
+
+### Source checks at the existing writer mark
+
+The application now refuses the whole improvement dataset when any source
+is missing or fails validation. A queued evaluation checks before dispatch,
+progress and report publication, including a report-only retry. A comparison
+checks both source references. Historical reports remain intact. Tests moved
+one source and then the job digest between preparation and each locked write.
+The attempted calls were counted once and no changed result was published.
+
+Ordinary uploads keep their unchained progress write. For improvements a
+read followed by an unchained save could publish after an acknowledged
+erase. The save takes the same chain lock as erasure and checks the verified
+head in its opening. It reads the claimed job with NOWAIT, compares the exact
+prepared step, then sends one write with COMMIT. JSON serialization and
+source validation run before the lock. On a moved head it rechecks eligibility
+within the existing save deadline. It never repeats paid calls to refresh a
+check. A superseded worker may settle only its own usage.
+
+On the two-backend, 26-case consumer run the additional protected save had
+one statement under the lock, seven returned rows, 17 parameters and 2,130
+parameter bytes at the measured maximum. Its three shapes cover progress,
+usage with progress, and usage alone after a lost claim. These are observed
+fixture costs. All earlier lock limits remain unchanged.
+
+The original batch-5 references contain ordinary upload bodies labelled
+as corrections without source decisions. The test preserves their digests
+and requires refusal. The full row comparison now uses three resolved
+synthetic reviews. The new `reviewed-*` fixtures came from the previous
+writer at `be37dec5` loaded from a Git archive into a separate interpreter.
+The candidate matched every row on both databases.
+
+Independent synthetic inspection still opens the two stored cases. The
+benchmark reports these separately from application access. Durable denial,
+reader drain, migration to source-linked storage, cleanup and restore checks
+remain required. No change here grants deletion guarantees for older
+processes, already admitted requests or retained backups.
 
 ### Evidence on the baseline
 

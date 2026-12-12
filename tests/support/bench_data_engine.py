@@ -19,7 +19,7 @@ import yaml
 
 from mendari import Agent, AuditStore, Decision, GovernanceOverride, load_agent
 from mendari.core import actions, clock, idempotency, ids, tenancy
-from mendari.core.agent_store import AgentStore
+from mendari.core.agent_store import AgentStore, StoreError
 from mendari.core.db import timing_the_lock
 from mendari.core.decision import ApprovedOverride
 from mendari.core.idempotency import IdempotencyKeys, KeyScope
@@ -552,7 +552,11 @@ def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool)
     require(all(after[key] == controls[key] for key in left), "deleted a control")
     with store._db.snapshot() as db:
         inputs = count(db, "decision_inputs")
-        dataset = db.one("SELECT id FROM store_datasets WHERE kind = 'improvement'")
+        datasets = db.all(
+            "SELECT id, sealed, data, cases FROM store_datasets "
+            "WHERE org = ? AND kind = 'improvement'",
+            (HOT,),
+        )
         events = groups(db, "audit_events", "event")
         require(
             events["input.purged"] == expected["inputs"]
@@ -561,9 +565,25 @@ def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool)
             and events["retention.purged"] == 2,
             "wrong deletion evidence",
         )
-    # Count cases with their original input bytes still readable, not dataset metadata.
-    copies = AgentStore(store).dataset_records(HOT, dataset["id"]) if dataset else []
-    require(not copies or digest(encoded(copies)) == fixture["copies_sha256"], "changed copies")
+    # These development fixtures are synthetic. Use an independent, privileged
+    # inspection to distinguish denial by the application from physical cleanup.
+    require(len(datasets) == 1, "missing or ambiguous improvement evidence")
+    dataset = datasets[0]
+    require(dataset["sealed"] == 1, "unprotected synthetic copies")
+    text = store.phi.open("dataset", dataset["data"], dataset["id"])[0]
+    copies = [json.loads(line) for line in text.splitlines()]
+    require(
+        len(copies) == dataset["cases"] == fixture["expired_copies"]
+        and digest(encoded(copies)) == fixture["copies_sha256"],
+        "changed copies",
+    )
+    try:
+        readable = len(AgentStore(store).dataset_records(HOT, dataset["id"]))
+    except StoreError as refusal:
+        require(refusal.status == 409, "unexpected source refusal")
+        readable = 0
+    else:
+        require(False, "application admitted expired improvement sources")
     return {
         "elapsed_ms": took,
         "peak_at_sweep_bytes": peak,
@@ -573,6 +593,7 @@ def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool)
         "interrupted_after_inputs": interrupted,
         "remaining_inputs": inputs,
         "remaining_copies": len(copies),
+        "application_readable": readable,
         "removed_parts": controls["parts"] - after["parts"],
         "lock_sessions": locks.sessions,
         "wait_ms": locks.wait_ms,

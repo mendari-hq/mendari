@@ -480,6 +480,19 @@ signed public reasons requires its own contract and retention decision.
 
 ### Deletion follows the copy
 
+**Interim protection at engine /5.** Each improvement dataset now requires the
+complete, verified set of live sources. Validate its original bytes and creation
+event, authenticated owner, version lineage, resolved reviews and exact inputs.
+One erased, purged or unverifiable case blocks the version. Compare the chain
+head in the same transaction that publishes a dataset, proposal, job, progress
+or report. Revalidate cases outside the lock. This check covers operations
+started after committed erasure and serializes publication with erasure.
+A call already admitted can still finish. The original sealed dataset remains
+in storage. All processes must run the protected implementation before relying
+on this application policy. An older process at the same writer mark lacks it.
+
+**Durable cleanup in a later migration.**
+
 Store a scoped lineage edge from each copied case to the source decision
 and each derivative. Require source eligibility in the transaction publishing
 a copy. For improvements prefer references with a checked source read, or

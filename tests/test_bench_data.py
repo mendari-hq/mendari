@@ -158,6 +158,8 @@ def test_count_commits_rebuild_and_check_each_independent_copy(report: dict[str,
         assert fixture["rotated"]["inputs"] == 100
         assert fixture["rotated"]["datasets"] == 1
         assert jobs["purge"]["remaining_copies"] == fixture["expired_copies"] == 2
+        assert jobs["resume"]["remaining_copies"] == fixture["expired_copies"]
+        assert jobs["purge"]["application_readable"] == jobs["resume"]["application_readable"] == 0
         assert jobs["purge"]["removed_parts"] == 6
         assert jobs["purge"]["batches"]["inputs"][0]["rows"] == 20
         assert jobs["resume"]["interrupted_after_inputs"] == 20

@@ -304,7 +304,7 @@ def test_a_busy_store_during_a_jobs_slice_is_a_503_and_the_job_runs_on(
     digest = _copy(world)
     dataset = _dataset(world, digest).json()
     job = _job(world, version=digest, dataset={"id": dataset["id"]})
-    calls = busy_once(monkeypatch, AgentStore, "dataset_bytes", "connection")
+    calls = busy_once(monkeypatch, AgentStore, "checked_dataset", "connection")
     step = world.client.post(f"/api/store/jobs/{job['id']}/advance", headers=_author(world))
     again = world.client.post(f"/api/store/jobs/{job['id']}/advance", headers=_author(world))
     assert calls and busy_answer(step), step.text

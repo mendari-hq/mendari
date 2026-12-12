@@ -29,6 +29,7 @@ from mendari.core.log import tiles
 from mendari.core.log.integrator import Integrator
 from mendari.core.phi import PhiPolicy
 from mendari.hub import yank
+from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, stated_head
 from tests.support.bench_data import JSON, Recipe, digest, elapsed, encoded, peak_bytes, rss_bytes
 
@@ -124,11 +125,15 @@ def drain(signer: Any, *, rotate: bool) -> int:
 def integrate(store: Store, scenario: Scenario, *, rotate: bool = False) -> JSON:
     start = time.perf_counter_ns()
     current = scenario.key("log-next")
-    signer = Integrator(
-        store,
-        scenario.key("log") if rotate else current,
-        current if rotate else None,
-        origin=scenario.origin,
+    signer = (
+        RegistryLog(store).integrator()
+        if isinstance(store, RegistryStore)
+        else Integrator(
+            store,
+            scenario.key("log") if rotate else current,
+            current if rotate else None,
+            origin=scenario.origin,
+        )
     )
     turns = drain(signer, rotate=rotate)
     took = elapsed(start)
@@ -404,12 +409,23 @@ def exercise(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON)
     os.environ.update(
         {
             "MENDARI_TIMEZONE": "UTC",
-            "MENDARI_LOG_ORIGIN": scenario.origin,
-            "MENDARI_REGISTRY_LOG_ORIGIN": scenario.origin,
+            "MENDARI_LOG_ORIGIN": "e7.example.org/engine/log",
+            "MENDARI_REGISTRY_LOG_ORIGIN": "e7.example.org/registry/log",
             "MENDARI_REGISTRY_REGRESSION": "off",
             yank.KEY_ENV: base64.b64encode(scenario.key("registry")).decode(),
         }
     )
+    if recipe.profile == "registry":
+        initial = job in ("seed", "rebuild")
+        os.environ["MENDARI_REGISTRY_LOG_KEY"] = base64.b64encode(
+            scenario.key("log" if initial else "log-next")
+        ).decode()
+        if initial:
+            os.environ["MENDARI_REGISTRY_LOG_NEXT_KEY"] = base64.b64encode(
+                scenario.key("log-next")
+            ).decode()
+        else:
+            os.environ.pop("MENDARI_REGISTRY_LOG_NEXT_KEY", None)
     if job in ("seed", "rebuild"):
         return _seed(scenario, target, folder)
     scenario.now = datetime.fromisoformat(fixture["cut_utc"])
