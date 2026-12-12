@@ -91,7 +91,7 @@ MADE: dict[tuple[str, str], str] = {
     ("core/decision.py", "_record"): "a salt",
     ("core/audit/_decisions.py", "record"): "a salt",
     # the 8 hex digits of a log's default origin (ADR-0039, point 12): a name, no secret
-    ("settings.py", "log_origin"): "an id",
+    ("settings.py", "_origin_for"): "an id",
     ("core/phi.py", "seal_with"): "a nonce",
     ("core/session_seal.py", "seal"): "a nonce",
     ("hub/site_signing.py", "sign"): "a signed record's nonce",
