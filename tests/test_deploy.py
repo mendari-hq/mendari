@@ -447,6 +447,7 @@ def test_the_site_template_parses_and_holds_no_secret() -> None:
         "jobs.sh",
         "mendari-site",
         "proxy.conf",
+        "restore.py",
         "upgrade.py",
     ]
 
@@ -1633,15 +1634,18 @@ def test_the_fork_check_before_an_upgrade_is_read_only_and_fails_on_a_fork(
 def test_the_restored_database_takes_the_live_ones_place_in_one_transaction(
     tmp_path: Path,
 ) -> None:
-    """Both names change, or neither: a swap that fails leaves the database in use as it was,
-    which is what a rollback that stops there relies on to start the newer version again."""
+    """Both names change together. A lost acknowledgement still needs independent readback."""
     jobs = Jobs(tmp_path)
-    ran = jobs.run("swap", "mendari_restore_1", "mendari_before_1")
+    ran = jobs.run("swap", "mendari_restore_1", "mendari_before_1", "123-42", "123-43")
     assert ran.returncode == 0, ran.stderr
     (asked,) = jobs.asked()
     assert "--single-transaction" in asked and "ON_ERROR_STOP=1" in asked
     assert in_order(
         asked,
+        "pg_advisory_xact_lock",
+        "pg_control_system()",
+        "123-42",
+        "123-43",
         'ALTER DATABASE "mendari" RENAME TO "mendari_before_1"',
         'ALTER DATABASE "mendari_restore_1" RENAME TO "mendari"',
     )
@@ -1655,6 +1659,9 @@ def test_the_jobs_take_only_the_names_a_restore_makes(tmp_path: Path) -> None:
         ["restore-into", "mendari_restore_1", "../../etc/passwd"],
         ["restore-into", "mendari_restore_1", "other.dump"],
         ["swap", "Mendari", "mendari_before_1"],
+        ["swap", "mendari_restore_1", "mendari_before_1"],
+        ["swap", "mendari_restore_1", "mendari_before_1", "12-34", "12-34"],
+        ["swap", "mendari_restore_1", "mendari_before_1", "12-34", "12-35'"],
         ["swap", "mendari_restore_1", 'x" OWNER TO postgres; --'],
         ["drop", "a b"],
         ["drop", ""],
@@ -1927,7 +1934,7 @@ STATE = Path(os.environ["DOCKER_STATE"])
 state = json.loads(STATE.read_text())
 SITE = Path(state["site"])
 SERVICES = ["engine", "jobs", "postgres", "proxy"]
-REOPENED = "restored.example/mendari/log/0badc0de"  # the name a restore's reopening draws
+LOST = False
 DRAWN = "site.example/mendari/log/{:08x}"  # the log's names an upgrade adds, one drawn a time
 
 
@@ -1944,6 +1951,8 @@ def engine_image():
 
 def done(status=0, out="", err=""):
     STATE.write_text(json.dumps(state))
+    if LOST:
+        sys.exit(1)
     sys.stdout.write(out)
     sys.stderr.write(err)
     sys.exit(status)
@@ -1961,8 +1970,14 @@ state["calls"].append(
 if command.endswith("-T migrate"):
     note = SITE / "backups" / ".upgrade"
     state["note_at_migration"] = note.read_text() if note.exists() else None
+if "jobs swap " in command:
+    pending = SITE / "backups" / ".restore-pending"
+    state["intent_at_swap"] = pending.read_text() if pending.exists() else None
 for rule in state["rules"]:
     if rule["when"] in command and rule.get("image", image) == image:
+        if rule.get("committed"):
+            LOST = True
+            break
         if "settings" in rule:
             values = {**settings(), **rule["settings"]}
             (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
@@ -1996,16 +2011,103 @@ if ARGS[0] == "compose":
             done(out=f"{name}\n" if asked.startswith("upgrade-backup ") else f"backup: {name}\n")
         if service == "jobs" and asked.startswith("restore-into "):
             state["restored"] = state["copies"].get(rest[-1], state["marks"])
+            state["restored_name"] = rest[-2]
+            state["staged_id"] = "123-43"
+            state["copy_origin"] = settings().get("MENDARI_LOG_ORIGIN", "original.example/log")
         if service == "jobs" and asked.startswith("swap "):
             state["marks"] = state["restored"]
-            state["database_id"] = "123-43"
+            state["kept_id"] = state["database_id"]
+            state["kept_name"] = rest[3]
+            state["database_id"] = state["staged_id"]
+            state.pop("restored_name")
+            state["sessions"] = True
+        if "restore.py cut" in asked or "restore.py inspect" in asked:
+            # Use the actual evidence reader on disposable rows. Substitute
+            # only the Postgres catalog and connection boundary.
+            import contextlib
+            import sqlite3
+            sys.path.insert(0, str(SITE))
+            import restore
+            os.environ.update(settings())
+            class Rows:
+                def one(self, sql, args=()):
+                    return self.conn.execute(sql, args).fetchone()
+                def all(self, sql, args=()):
+                    return self.conn.execute(sql, args).fetchall()
+            @contextlib.contextmanager
+            def snapshot(name=""):
+                db = Rows()
+                db.conn = c = sqlite3.connect(":memory:")
+                c.row_factory = sqlite3.Row
+                db.marks = state["restored"] if name else state["marks"]
+                db.history = state.get("copy_history" if name else "history", "unsigned")
+                key = state["staged_id"] if name else state["database_id"]
+                c.executescript('''
+                    CREATE TABLE pg_database(datname, oid);
+                    CREATE TABLE settings(name, value);
+                    CREATE TABLE audit_events(seq, event, payload, hash);
+                    CREATE TABLE hub_events(seq, hash);
+                    CREATE TABLE log_leaves(leaf, seq);
+                    CREATE TABLE log_heads(note);
+                    CREATE TABLE automation_holds(
+                        id, org, agent_id, agent_digest, lifted_at, reason);
+                    CREATE TABLE smart_sessions(kind);
+                    CREATE TABLE audit_checkpoints(seq, hash);
+                    INSERT INTO log_leaves VALUES(0, 7);
+                ''')
+                for label in ["restored", "kept"]:
+                    if label + "_name" in state:
+                        identity = state["kept_id" if label == "kept" else "staged_id"]
+                        c.execute("INSERT INTO pg_database VALUES(?,?)",
+                                  (state[label + "_name"], identity.split("-")[1]))
+                def event(seq, kind="", **payload):
+                    digest = f"{seq:064x}"
+                    c.execute("INSERT INTO audit_events VALUES(?,?,?,?)",
+                              (seq, kind, json.dumps(payload), digest))
+                event(7)
+                fresh = state["opens_log"] and not db.marks.startswith(state["writers"][image][0])
+                if image not in state.get("logless", []) and not fresh:
+                    origin = state.get("new_origin", state["copy_origin"])
+                    c.execute("INSERT INTO settings VALUES('log.origin',?)", (origin,))
+                if state.get("reopened"):
+                    event(8, "log.reopened", previous=state["copy_origin"], origin=origin)
+                if state.get("hold_event"):
+                    event(9, "automation.held", id="f" * 16, reason=restore.REASON)
+                if state.get("held"):
+                    c.execute("INSERT INTO automation_holds VALUES(?, NULL, NULL, NULL, NULL, ?)",
+                              ("f" * 16, restore.REASON))
+                if state.get("sessions"):
+                    c.execute("INSERT INTO smart_sessions VALUES('member')")
+                if state.get("ended"):
+                    event(10, "sessions.ended", reason=restore.REASON, kinds=restore.KINDS)
+                if state.get("checkpoint"):
+                    c.execute("INSERT INTO audit_checkpoints VALUES(10, ?)", (f"{10:064x}",))
+                try:
+                    yield db, key, "", not name
+                finally:
+                    c.close()
+            def marks_of(db):
+                if db.history != "unsigned":
+                    raise restore.Refused("registry")
+                return db.marks
+            restore.site.snapshot = snapshot
+            restore.marks_of = marks_of
+            try:
+                restore.main(*rest[rest.index("/restore.py") + 1:])
+            except restore.Refused as exc:
+                done(status=1, err=str(exc))
+            done()
         if service == "jobs" and asked == "forks":
             done(out="no fork in the audit trail\n")
-        if service == "migrate":
+        if service == "migrate" or "mendari migrate --db" in asked:
             engine, registry = state["writers"][image].split(".")
             if state["marks"].endswith(".0"):
                 registry = "0"
             state["marks"] = f"{engine}.{registry}"
+            if "mendari migrate --db" in asked:
+                for arg in ARGS:
+                    if arg.startswith("MENDARI_LOG_ORIGIN="):
+                        state["new_origin"] = arg.split("=", 1)[1]
             done(out=state["migrate_says"])
         if "upgrade.py probe" in asked:
             import runpy
@@ -2028,7 +2130,15 @@ if ARGS[0] == "compose":
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
         if "log reopen --new-log" in asked:
             state["reopened"] = asked
-            done(out=f"The log is now {REOPENED}.\n\n  MENDARI_LOG_ORIGIN={REOPENED}\n\n")
+            new = next(a.split("=", 1)[1] for a in ARGS if a.startswith("MENDARI_LOG_ORIGIN="))
+            state["new_origin"] = new
+            done(out=f"The log is now {new}.\n\n  MENDARI_LOG_ORIGIN={new}\n\n")
+        if "automation hold" in asked:
+            state["held"] = state["hold_event"] = True
+        if "access end-sessions" in asked:
+            state["sessions"], state["ended"] = False, True
+        if "audit checkpoint" in asked:
+            state["checkpoint"] = True
 elif ARGS[0] == "inspect":
     done(out="healthy\n" if ARGS[-1][2:] in state["running"] else "exited\n")
 elif ARGS[:2] == ["image", "inspect"]:
@@ -2036,6 +2146,10 @@ elif ARGS[:2] == ["image", "inspect"]:
     identity = state.get("ids", {}).get(ref, ref.split("@")[-1])
     done(out=identity + "\n")
 elif ARGS[0] == "run":
+    if "/site/restore.py" in ARGS:
+        STATE.write_text(json.dumps(state))
+        args = ARGS[ARGS.index("/site/restore.py") + 1 :]
+        os.execv(sys.executable, [sys.executable, "-B", str(SITE / "restore.py"), *args])
     if "/site/upgrade.py" in ARGS:  # Run the real record writer and verifier, offline.
         STATE.write_text(json.dumps(state))
         args = ARGS[ARGS.index("/site/upgrade.py") + 1 :]
@@ -2266,7 +2380,6 @@ def test_a_rollback_across_a_migration_asks_before_it_changes_anything(tmp_path:
     [
         "jobs restore-into",  # the backup could not be restored into a new database
         "audit verify --db",  # the restored audit trail does not verify
-        "jobs swap",  # it could not be put in place: both names, or neither (above)
     ],
 )
 def test_a_rollback_whose_restore_stops_before_the_swap_starts_the_newer_version_again(
@@ -2291,10 +2404,8 @@ def test_a_rollback_whose_restore_stops_before_the_swap_starts_the_newer_version
 @pytest.mark.parametrize(
     ("command", "failing", "held"),
     [
-        # The release before refuses a hold on a database nobody used (0.2.0 on a backup made
-        # before any decision): the case a review reproduced.
         ("rollback", "automation hold", False),
-        ("rollback", "migrate", False),
+        ("rollback", "log reopen --new-log", False),
         ("rollback", "audit checkpoint", True),
         ("rollback", "up -d --remove-orphans", True),
         ("restore", "automation hold", False),
@@ -2304,9 +2415,7 @@ def test_a_rollback_whose_restore_stops_before_the_swap_starts_the_newer_version
 def test_a_restore_that_stops_after_the_swap_starts_nothing_and_says_what_is_in_use(
     tmp_path: Path, command: str, failing: str, held: bool
 ) -> None:
-    """Once the restored copy is the database in use, nothing more is started on it: the newer
-    version would migrate the copy and serve it unprotected. It says which database is in use,
-    whether automation is held on it, and the commands that finish the restore."""
+    """Directions after a failure distinguish a pending restore from a verified start failure."""
     site = rolled_forward(tmp_path, rules=[{"when": failing, "status": 1, "err": "it failed\n"}])
     asked = ["rollback", "--restore"] if command == "rollback" else ["restore"]
     ran = site.run(*asked, f"backups/{KEPT}", "--yes")
@@ -2321,15 +2430,16 @@ def test_a_restore_that_stops_after_the_swap_starts_nothing_and_says_what_is_in_
     if command == "rollback":  # .env names the version the copy is for, not the newer one
         assert site.settings()["MENDARI_IMAGE"] == OLD
     told = ran.stderr
-    assert f"The database in use is now the copy of {KEPT}" in told
-    assert re.search(r"the one it replaced is kept as mendari_before_\d+", told)
-    if held:
-        assert "All automation is held on it" in told
-        assert "./mendari-site hold" not in told
+    (record,) = site.backups.glob(".restore-*.json")
+    receipt = json.loads(record.read_text())
+    assert receipt["plan"]["name"] == KEPT and receipt["plan"]["staged"] == "123-43"
+    assert (receipt["progress"][-1]["hold"] != "-") is held
+    if failing.startswith("up"):
+        assert receipt["status"] == "verified" and "./mendari-site start" in told
+        assert not (site.backups / ".restore-pending").exists()
     else:
-        assert "Automation is not held on it" in told
-        assert './mendari-site hold "restored from a backup"' in told
-    assert told.rindex("./mendari-site start") > told.find("./mendari-site hold")
+        assert receipt["status"] == "pending" and "./mendari-site restore --resume" in told
+        assert "./mendari-site start" not in told and site.run("start").returncode != 0
     assert "recorded again" not in told and "Nothing of the database was replaced" not in told
 
 
@@ -2348,7 +2458,9 @@ def test_a_restore_opens_a_new_log_with_the_engines_stopped_and_records_its_name
     assert "--engines-stopped" in lines[reopened]
     recorded = first(lines, "mendari.install log-origin")
     assert reopened < recorded < first(lines, STARTS)
-    assert site.settings()["MENDARI_LOG_ORIGIN"] == "restored.example/mendari/log/0badc0de"
+    reserved = site.settings()["MENDARI_LOG_ORIGIN"]
+    assert f"-e MENDARI_LOG_ORIGIN={reserved}" in lines[reopened]
+    assert reserved in json.loads(site.state.read_text())["intent_at_swap"]
 
 
 def upgrading(folder: Path, **state: Any) -> Site:

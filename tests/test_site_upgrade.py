@@ -9,7 +9,9 @@ import hashlib
 import json
 import re
 import runpy
+import shutil
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -461,6 +463,80 @@ def test_original_preflight_checks_stored_log_identities_with_both_marks_current
                 patch.setenv(name, "other.example/log" if name.endswith("ORIGIN") else seed(9))
                 with pytest.raises(helper["Refused"]):
                     check(db, 5, 4)
+
+
+def test_resume_reads_the_store_writers_actual_evidence_in_order(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the packaged reader against real records, including a restored session."""
+    from mendari import AuditStore
+    from mendari.core import clock
+    from mendari.hub.registry import RegistryStore
+
+    folder = tmp_path / "site"
+    folder.mkdir()
+    for name in ("restore.py", "upgrade.py"):
+        shutil.copyfile(SITE / name, folder / name)
+    monkeypatch.syspath_prepend(str(folder))
+    monkeypatch.delitem(sys.modules, "upgrade", raising=False)
+    restore = runpy.run_path(str(folder / "restore.py"))
+    site = restore["site"]
+    monkeypatch.delitem(sys.modules, "upgrade")
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", "site.example/original")
+    with AuditStore(db_target) as audit, RegistryStore(db_target) as registry:
+        registry.create_namespace("synthetic", "community", "Synthetic")
+        audit.smart_put("synthetic-user", "user", {"sub": "test"}, int(clock.epoch_s()) + 600)
+        audit.record_user(issuer="https://site.example", subject="test", name=None, email=None)
+        with audit._db.snapshot() as db:
+            marks = restore["marks_of"](db)
+            held = restore["engine_origin"](db)
+            original = site.commitment("origin", held)
+            plan = restore["Plan"](
+                stamp="20261212000000123456",
+                name="mendari-20261212T000000Z.dump",
+                source=CURRENT,
+                target=CURRENT,
+                source_id="sha256:" + "5" * 64,
+                target_id="sha256:" + "5" * 64,
+                database="123-42",
+                staged="123-43",
+                before=marks,
+                copy=marks,
+                after=marks,
+                mode="keep",
+                origin="site.example/reopened",
+                engine_log="-." + original,
+                registry_log="-",
+                audit=restore["head"](db, "audit_events"),
+                registry=restore["head"](db, "hub_events"),
+                old_origin=original,
+                sha256="6" * 64,
+                upgrade="-",
+            )
+
+        def observed(log: str) -> tuple[str, str]:
+            with audit._db.snapshot() as db:
+                step, handle = restore["next_step"](db, plan, marks, log)
+                return step, handle
+
+        assert observed(plan.engine_log) == ("reopen", "-")
+        audit.reopen_log(plan.origin, by="operator", engines_stopped=True)
+        assert observed(plan.engine_log) == ("configure", "-")
+        assert observed(plan.final_log) == ("hold", "-")
+        reason = restore["REASON"]
+        hold = audit.hold_automation(
+            org=None, agent_id=None, agent_digest=None, reason=reason, set_by="operator"
+        )
+        assert observed(plan.final_log) == ("sessions", hold["id"])
+        ended = audit.end_sessions("all", ended_by="operator", reason=reason)
+        assert ended["ended"] == 1 and ended["kinds"] == restore["KINDS"]
+        assert observed(plan.final_log) == ("checkpoint", hold["id"])
+        assert audit.record_checkpoint()["ok"]
+        assert observed(plan.final_log) == ("ready", hold["id"])
+        assert audit.verify()["ok"] and registry.verify()["ok"]
+        audit.smart_put("new-user", "user", {"sub": "test"}, int(clock.epoch_s()) + 600)
+        with pytest.raises(restore["Refused"], match="sign-out"):
+            observed(plan.final_log)
 
 
 @pytest.mark.parametrize("setting", SIGNERS)

@@ -16,7 +16,8 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -185,19 +186,13 @@ def registry_history(db: Any, mark: int) -> str:
     return "unsigned"
 
 
-def probe(name: str = "") -> None:
-    """Read the actual Compose target in one bounded, read-only snapshot.
-
-    Check the release's own migration preconditions too, without opening for write.
-    Never treat a database error, or an exception in the release's check, as a verdict.
-    """
+@contextmanager
+def snapshot(name: str = "") -> Iterator[tuple[Any, str, str, bool]]:
+    """A bounded, read-only snapshot of the site's live database or its staged copy."""
     import psycopg
     from psycopg.rows import dict_row
 
-    from mendari import __version__
-    from mendari.core import audit
-    from mendari.core.db import PostgresSession, check_baseline
-    from mendari.hub.registry import REGISTRY_SCHEMA
+    from mendari.core.db import PostgresSession
 
     target = os.environ["DATABASE_URL"]
     url = urlsplit(target)
@@ -210,7 +205,6 @@ def probe(name: str = "") -> None:
         if not re.fullmatch("mendari_restore_[0-9]+", name):
             raise Refused("invalid database name")
         target = url._replace(path="/" + name).geturl()
-    schemas = (audit.ENGINE_SCHEMA, REGISTRY_SCHEMA)
     with psycopg.connect(
         target, row_factory=dict_row, connect_timeout=15, prepare_threshold=None
     ) as connection:
@@ -227,6 +221,20 @@ def probe(name: str = "") -> None:
         if not identity:
             raise Refused("cannot establish the database identity")
         key = f"{identity['system_identifier']}-{identity['oid']}"
+        yield db, key, target, name == live
+
+
+def probe(name: str = "") -> None:
+    """Check the release's own migration preconditions too, without opening for write.
+    Never treat a database error, or an exception in the release's check, as a verdict.
+    """
+    from mendari import __version__
+    from mendari.core import audit
+    from mendari.core.db import check_baseline
+    from mendari.hub.registry import REGISTRY_SCHEMA
+
+    schemas = (audit.ENGINE_SCHEMA, REGISTRY_SCHEMA)
+    with snapshot(name) as (db, key, target, live):
         engine, registry = (observed(db, schema) for schema in schemas)
         if not engine:
             raise Refused("no engine store in the site's database")
@@ -236,7 +244,7 @@ def probe(name: str = "") -> None:
         if compatible:
             for schema in schemas:
                 check_baseline(db, schema)
-            if name == live:
+            if live:
                 check_identities(db, engine, registry)
 
     # 0.2.0 and earlier predate the named migration. Their own check_baseline

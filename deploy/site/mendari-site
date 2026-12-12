@@ -14,6 +14,7 @@
 #                              database; --restore F: across a migration, with its backup F
 #   ./mendari-site backup      back the database up now
 #   ./mendari-site restore F   put a backup back, verified, with all automation held
+#                              --resume for an interrupted restore or rollback restore
 #   ./mendari-site verify      verify the whole audit trail, read-only
 #   ./mendari-site hold WHY    stop all automation for everyone, even with the engine down
 #   ./mendari-site holds       the holds in force
@@ -56,9 +57,6 @@ except urllib.error.HTTPError as error:
     answer = error
 print(json.load(answer)["status"])'
 VERIFY='mendari audit verify --db "$DATABASE_URL"'
-# What a restore exits with once the restored copy has taken the database's place, whatever
-# stopped it then: a rollback that ran the restore starts nothing more (cmd_rollback).
-SWAPPED=3
 # Set by a rollback for the restore it runs: the newer version it leaves.
 rollback_from=
 
@@ -264,7 +262,7 @@ opens_with() {
     esac
     number='[1-9][0-9]{0,8}'
     hash='(-|[0-9a-f]{64})'
-    printf '%s\n' "$answer" | grep -Eq "^site/2 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) $hash[.]$hash $hash (unsigned|signed|unknown)$" ||
+    printf '%s\n' "$answer" | grep -Eq "^site/2 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) ${hash}[.]$hash $hash (unsigned|signed|unknown)$" ||
         die "the engine and registry check was incomplete. Nothing was switched."
     read -r _ db_id engine registry write_engine write_registry origin engine_log registry_log history <<EOF
 $answer
@@ -340,8 +338,9 @@ preflight() {
         engine_identity=$engine_log
         registry_identity=$registry_log
         opens_with "$image"
-        [ "$db_id" = "$database" ] && [ "$observed" = "$seen" ] && same_logs ||
+        if [ "$db_id" != "$database" ] || [ "$observed" != "$seen" ] || ! same_logs; then
             die "the two images saw different databases, marks or log identities. Nothing was changed."
+        fi
         after_marks=$supported
     fi
 }
@@ -354,7 +353,18 @@ pending() {
     [ -e "$here/backups/.upgrade-pending" ] || [ -L "$here/backups/.upgrade-pending" ]
 }
 
+restoring() {
+    [ -e "$here/backups/.restore-pending" ] || [ -L "$here/backups/.restore-pending" ]
+}
+
+require_no_restore() {
+    if restoring; then
+        die "a restore is unfinished. Keep the writers stopped and both databases intact. Once the first command has stopped run ./mendari-site restore --resume."
+    fi
+}
+
 require_finished() {
+    require_no_restore
     if pending; then
         die "an upgrade is unfinished. Keep the writers stopped. Check backups/.upgrade and run ./mendari-site upgrade --resume before starting, restoring or switching images."
     fi
@@ -426,6 +436,7 @@ explain() {
 # come and kept: when it cannot start a service, what it said last is the reason, and it is
 # said again after what each service wrote, with the usual causes in plain words.
 up_and_wait() {
+    require_finished
     said=$(mktemp)
     { compose up -d --remove-orphans 2>&1 || : >"$said.failed"; } | tee "$said"
     if [ -e "$said.failed" ]; then
@@ -447,6 +458,7 @@ up_and_wait() {
 # Check the settings as the server will read them, bring the database up to date, then start
 # everything and wait for it. Each step that fails stops here, before the next.
 start_all() {
+    require_finished
     step "Checking the settings as the server will read them"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
         die "these settings do not start Mendari (the line above says why), so nothing was started or changed. Run ./mendari-site install again to correct an answer, or put .env back from the copy you keep."
@@ -562,6 +574,9 @@ cmd_status() {
     if pending; then
         say "Upgrade unfinished. Keep the services stopped and check backups/.upgrade before ./mendari-site upgrade --resume."
     fi
+    if restoring; then
+        say "Restore unfinished. Keep both databases and backups/.restore-pending. Once the original command has stopped, use ./mendari-site restore --resume."
+    fi
     say ""
     compose ps
     say ""
@@ -580,6 +595,7 @@ cmd_status() {
 }
 
 cmd_backup() {
+    require_no_restore
     need_settings
     need_docker
     back_up || die "the backup failed. The lines above say why."
@@ -601,6 +617,7 @@ upgrade_step() {
 }
 
 cmd_upgrade() {
+    require_no_restore
     image=
     build=
     resume=
@@ -760,11 +777,12 @@ upgrade_to() {
         # Only additions made by the installer above are legitimate differences.
         # In particular, opening an engine log never changes a registry identity.
         opens_with "$image"
-        [ "$db_id" = "$database" ] && [ "$observed" = "$seen" ] && [ "$supported" = "$after_marks" ] &&
-            [ "$registry_log" = "$registry_identity" ] &&
-            { [ "${engine_identity%.*}" = - ] || [ "${engine_identity%.*}" = "${engine_log%.*}" ]; } &&
-            { [ -n "$fresh" ] || [ "${engine_identity#*.}" = - ] || [ "${engine_identity#*.}" = "${engine_log#*.}" ]; } ||
+        if [ "$db_id" != "$database" ] || [ "$observed" != "$seen" ] || [ "$supported" != "$after_marks" ] ||
+            [ "$registry_log" != "$registry_identity" ] ||
+            { [ "${engine_identity%.*}" != - ] && [ "${engine_identity%.*}" != "${engine_log%.*}" ]; } ||
+            { [ -z "$fresh" ] && [ "${engine_identity#*.}" != - ] && [ "${engine_identity#*.}" != "${engine_log#*.}" ]; }; then
             die "the database or log identities changed since the upgrade check. Nothing was switched."
+        fi
         engine_identity=$engine_log
     fi
     if [ -n "$due$resume" ]; then
@@ -964,80 +982,65 @@ cmd_rollback() {
         [ "$typed" = restore ] || die "not rolled back. Nothing was changed."
     fi
     check_images
-    # The restore, as its own command would run it but told it is a rollback's, stopping at its
-    # first failure (set -e: a subshell run under `||` would not stop there). Its status says
-    # whether the restored copy took the database's place.
     rollback_from=$current
-    set +e
-    (
-        set -e
-        cmd_restore --yes "$restore_from"
-    )
-    restored=$?
-    set -e
-    case $restored in
-    0) ;;
-    "$SWAPPED")
-        # The copy is the database in use: the restore said what finishes it. Never the newer
-        # version on it, which would migrate the copy and serve it unprotected.
-        exit 1
-        ;;
-    *)
-        # A lost acknowledgement is not evidence that the swap rolled back.
-        # Only the original database, still at its original marks, may restart.
-        expect_marks "$current" "$before_marks" "$before_marks" ||
-            die "the database swap could not be ruled out. Keep the services stopped and check which database is in use before resuming the restore."
-        check_images
-        if [ "$(setting MENDARI_IMAGE)" != "$current" ]; then
-            in_image "$previous" image --dir /site --image "$current" </dev/null ||
-                die "the restore did not go through and .env could not be changed back. Keep the services stopped until .env names $current again."
-        fi
-        up_and_wait ||
-            die "the restore did not go through (the lines above say why). Nothing of the database was replaced, and $current is recorded again in .env but did not come up: once that is put right, './mendari-site start' starts it."
-        die "the restore did not go through (the lines above say why). Nothing of the database was replaced: $current serves again, and .env names it again."
-        ;;
-    esac
-    say ""
-    say "Back on $previous, on the database as it was before the upgrade ($name)."
+    cmd_restore --yes "$restore_from"
 }
 
-# A restore that stops before the restored copy takes the database's place: nothing of the
-# database was replaced. In a rollback its caller checks the database identity
-# and both stores again before restarting the original version. $1: what stopped it.
+# Before intent publication no request to switch was possible. Check both
+# stores, the installed image and the database again before serving the original.
 not_restored() {
-    [ -z "$rollback_from" ] || die "$1. Nothing of the database was replaced."
-    up_and_wait ||
-        die "$1. Nothing of the database was replaced, but Mendari did not start again (the lines above say why): once that is put right, './mendari-site start' starts it."
-    die "$1. Nothing was changed, and Mendari serves again as it was."
+    unset MENDARI_IMAGE
+    require_finished
+    check_images
+    if [ "$(setting MENDARI_IMAGE)" != "$current" ] || ! expect_marks "$current" "$before_marks" "$before_marks"; then
+        die "$1. Cannot confirm the original database. Keep the services stopped."
+    fi
+    up_and_wait || die "$1. Nothing of the database was replaced, but $current did not start again."
+    die "$1. Nothing of the database was replaced: $current serves again."
 }
 
-# Said when a restore stops once the restored copy has taken the database's place, whatever
-# stopped it (one of its steps, or one they call): which database is in use, whether all
-# automation is held on it, and the commands that finish the restore. Nothing more is started
-# on it. It exits SWAPPED, which a rollback reads as "the database was replaced".
+# Only these commands have access to the site's files. They have no network.
+restore_file() {
+    docker run --rm --network none --user "$(id -u):$(id -g)" -v "$here:/site:z" \
+        "$(setting MENDARI_IMAGE)" python -B /site/restore.py "$@" </dev/null
+}
+
+restore_record() {
+    reply=$(restore_file "$@") || return 1
+    [ "$reply" = "site-restore/1 $1" ]
+}
+
+# Only the two scripts are mounted into the read-only database probe.
+restore_read() {
+    quietly run --rm --no-deps -T -v "$here/upgrade.py:/upgrade.py:ro,z" \
+        -v "$here/restore.py:/restore.py:ro,z" engine python -B /restore.py "$@"
+}
+
 restore_stopped() {
     trap - EXIT
-    [ "$1" -ne 0 ] || exit 0
-    {
-        say ""
-        say "The database in use is now the copy of $name, and the one it replaced is kept as $before."
-        if [ -z "$held" ]; then
-            say "Automation is not held on it, and nobody was signed out. Put right what stopped"
-            say "the restore (above), then hold all automation before you start Mendari on it:"
-            say "  ./mendari-site hold \"restored from a backup\""
-        elif [ -z "$signed_out" ]; then
-            say "All automation is held on it; nobody was signed out. Put right what stopped the"
-            say "restore (above), then start Mendari on it:"
-        else
-            say "All automation is held on it, and everyone was signed out. Put right what stopped"
-            say "the restore (above), then start Mendari on it:"
-        fi
-        say "  ./mendari-site start       (it starts $(setting MENDARI_IMAGE), which .env names)"
-        if [ -n "$rollback_from" ]; then
-            say "Not $rollback_from: it would migrate the copy, which is for the version before."
-        fi
-    } >&2
-    exit "$SWAPPED"
+    if restoring; then
+        say "Restore unfinished. Keep both databases, the backup, .env and restore records. Once the original command and containers have stopped, run ./mendari-site restore --resume. Do not start services manually." >&2
+    fi
+    exit 1
+}
+
+writers_stopped() {
+    for writer in proxy jobs engine migrate; do
+        active=$(compose ps -q --status running "$writer") ||
+            die "could not check for an unfinished $writer operation."
+        [ -z "$active" ] || die "$writer is still running. Wait until all restore operations have stopped."
+    done
+}
+
+verify_copy() {
+    engine_options="-e RESTORED=$restored"
+    MENDARI_IMAGE=$image in_engine 'mendari audit verify --db "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${RESTORED}"' ||
+        return 1
+    if [ "${copy_marks#*.}" != 0 ]; then
+        MENDARI_IMAGE=$image in_engine 'mendari registry verify --db "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${RESTORED}"' ||
+            return 1
+    fi
+    engine_options=
 }
 
 # The command that lists what was done after the backup ($since), from the database the restore
@@ -1060,26 +1063,33 @@ forget_log_origin() {
 }
 
 cmd_restore() {
+    if [ "${1:-}" = --resume ]; then
+        [ "$#" = 1 ] || die "restore --resume uses only the original restore intent."
+        restoring || die "there is no pending restore to resume."
+        if pending; then die "both restore and upgrade intents exist. Keep the services stopped."; fi
+        need_settings
+        need_docker
+        continue_restore
+        return
+    fi
     require_finished
     sure=
     file=
     while [ $# -gt 0 ]; do
         case $1 in
         --yes) sure=yes ;;
-        *) file=$1 ;;
+        --*) die "restore takes a backup and --yes, or --resume alone." ;;
+        *) [ -z "$file" ] || die "name one backup to restore."; file=$1 ;;
         esac
         shift
     done
     need_settings
     need_docker
     backup_named "$file"
-    stamp=$(date -u +%Y%m%d%H%M%S)
-    restored=mendari_restore_$stamp
-    before=mendari_before_$stamp
     if [ -z "$sure" ]; then
         say "This puts the backup $name in place of the database that is running now."
         say "Decisions made since that backup will no longer be in the audit trail. The database"
-        say "as it is now is kept beside it (as $before), so nothing is deleted."
+        say "as it is now is kept beside it, so nothing is deleted."
         printf 'Type the word restore to go on: '
         read -r typed || typed=
         [ "$typed" = restore ] || die "not restored. Nothing was changed."
@@ -1087,6 +1097,9 @@ cmd_restore() {
 
     if [ -z "$rollback_from" ]; then
         current=$(setting MENDARI_IMAGE)
+        image=$current
+        current_id=$(image_id "$current") || die "cannot identify the installed image."
+        next_id=$current_id
         has_database || die "the original database is missing. The registry history cannot be checked. Keep the backup and repair forward."
         need_database
         opens_with "$current"
@@ -1097,122 +1110,182 @@ cmd_restore() {
         registry_identity=$registry_log
     fi
     require_unsigned_registry
-    step "1 of 6. Stopping the engine, the jobs and the front (the database stays up)"
-    compose stop proxy jobs engine || not_restored "the engine, the jobs and the front could not all be stopped"
-    need_database
-
-    step "2 of 6. Restoring $name into a new database"
-    if ! in_jobs restore-into "$restored" "$name"; then
-        in_jobs drop "$restored" || true
-        not_restored "the backup could not be restored"
+    answer=$(restore_file backup "$name") || die "could not verify the backup file."
+    read -r tag checksum suffix <<EOF
+$answer
+EOF
+    if [ "$tag" != site-backup/1 ] || [ "${#suffix}" != 6 ] ||
+        ! printf '%s\n' "$suffix" | grep -Eq '^[0-9]{6}$'; then
+        die "missing backup evidence."
     fi
+    stamp=$(date -u +%Y%m%d%H%M%S)$suffix
+    restored=mendari_restore_$stamp
+    before=mendari_before_$stamp
+    step "1 of 6. Stopping the engine, the jobs and the front (the database stays up)"
+    stop_writers || not_restored "the engine, the jobs and the front could not all be stopped"
+    writers_stopped
+    step "2 of 6. Restoring $name into a new database"
+    in_jobs restore-into "$restored" "$name" ||
+        not_restored "the backup could not be restored. Check $restored before retrying"
 
     step "3 of 6. Verifying the restored audit trail, read-only"
-    if [ -n "$rollback_from" ]; then
-        # Keep .env on the current image until the *restored* database,
-        # including its registry, has passed the previous image's check.
-        export MENDARI_IMAGE="$previous"
-    fi
-    if ! restore_log=$(
-        reader=${MENDARI_IMAGE:-$(setting MENDARI_IMAGE)}
-        opens_with "$reader" "$restored"
+    if ! copy=$(
+        opens_with "$image" "$restored"
         require_unsigned_registry
+        same_logs && [ "$verdict" != newer ] && [ "${db_id%-*}" = "${database%-*}" ] &&
+            [ "$db_id" != "$database" ] || exit 1
         [ "${before_marks#*.}" != 0 ] || [ "$registry" = 0 ] ||
             die "the original registry history is unavailable. Preserve both copies and repair forward."
-        if [ "$verdict" = newer ]; then
-            die "$name was made by a newer Mendari than $reader. Restore a backup made before the upgrade to that newer version."
-        fi
         if [ -n "$rollback_from" ]; then
-            [ "$verdict" = same ] && [ "$observed" = "$after_marks" ] &&
-                [ "${db_id%-*}" = "${database%-*}" ] && [ "$db_id" != "$database" ] || exit 1
+            [ "$verdict" = same ] && [ "$observed" = "$after_marks" ] || exit 1
         fi
-        say "$origin"
+        say "$db_id $observed $supported $origin"
     ); then
-        in_jobs drop "$restored" || true
-        not_restored "the restored engine and registry could not be verified, so the backup was not put in place"
+        not_restored "the restored engine or registry could not be verified. Keep $restored for investigation"
     fi
-    engine_options="-e RESTORED=$restored"
-    if ! verified=$(in_engine 'mendari audit verify --db "postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/${RESTORED}"' 2>&1); then
-        engine_options=
-        say "$verified" >&2
-        in_jobs drop "$restored" || true
-        not_restored "the backup's audit trail does not verify, so it was not put in place. Try an earlier backup"
-    fi
-    engine_options=
-    say "$verified"
+    read -r staged copy_marks after_marks restore_log <<EOF
+$copy
+EOF
+    verify_copy || not_restored "the restored audit trail did not verify. Keep $restored for investigation"
+    cut=$(MENDARI_IMAGE=$image restore_read cut "$restored") ||
+        not_restored "the restored database could not be identified or held. Keep $restored for investigation"
+    case $cut in
+    "site-cut/1 $staged $copy_marks "*) ;;
+    *) die "the staged database changed before the restore. Keep both databases." ;;
+    esac
 
-    step "4 of 6. Putting it in place (the database as it was is kept as $before)"
+    step "4 of 6. Recording the restore of $name (the original will be kept as $before)"
     expect_marks "$current" "$before_marks" "$before_marks" ||
         die "the original database or log identities changed during the restore. Nothing was switched."
     require_unsigned_registry
+    check_images
     if [ -n "$rollback_from" ]; then
-        check_images
-        if ! record_back; then
-            die "the database, backup or upgrade record changed during the restore. Nothing was switched."
-        fi
-        in_image "$current" image --dir /site --back </dev/null ||
-            die "the version before could not be recorded in .env."
-        unset MENDARI_IMAGE
+        record_back || die "the backup or upgrade record changed during the restore. Nothing was switched."
     fi
-    if ! in_jobs swap "$restored" "$before"; then
-        # Both names change or neither, but the reply can be lost after commit.
-        # A rollback's caller checks the original database before restarting it.
-        die "the database swap was not confirmed. Keep the copies and check which of mendari, $before and $restored is in use before starting anything."
+    require_finished
+    if ! restore_record prepare "$stamp" "$name" "$checksum" "$current" "$current_id" "$image" \
+        "$next_id" "$database" "$before_marks" "$after_marks" "$restore_log" \
+        "$engine_identity" "$registry_identity" "$cut" || ! restoring; then
+        die "could not confirm a durable restore intent. Nothing was swapped. Keep both copies. If pending, use ./mendari-site restore --resume."
     fi
-    # From here the database in use is the restored copy: whatever stops the restore says so,
-    # starts nothing more, and exits SWAPPED.
-    held=
-    signed_out=
-    trap 'restore_stopped $?' EXIT
+    continue_restore
+}
 
-    step "5 of 6. Before serving from it: brought up to date, all automation held, everyone signed out, a checkpoint"
-    # A backup an older version made is migrated by the version that will serve it (ADR-0028),
-    # before anything is written to it.
-    migrate_now ||
-        die "the restored database could not be brought up to date by $(setting MENDARI_IMAGE) (the lines above say why)"
-    # A new log of a new name (ADR-0039, point 12): every head the log signed after the backup
-    # names leaves the restore took away, so the restored log is not signed on. Its name is drawn
-    # anew (not MENDARI_LOG_ORIGIN, which names the log replaced). An image older than the log's
-    # command has no log to replace.
-    if [ "$restore_log" != none ]; then
-        # Every engine is stopped here (step 3), so a log.alive the backup holds is not one.
-        engine_options="-e MENDARI_LOG_ORIGIN="
-        if ! reopened=$(in_engine 'mendari log reopen --new-log --engines-stopped --db "$DATABASE_URL"'); then
+# Only this path may act on a pending restore. A command's success is never
+# evidence that it committed. Read back the exact result before the next step.
+continue_restore() {
+    trap 'restore_stopped' EXIT
+    plan=$(restore_file load) || die "the restore intent, backup or settings could not be verified."
+    read -r tag stamp name current current_id image next_id database staged before_marks copy_marks after_marks mode reserved _ <<EOF
+$plan
+EOF
+    [ "$tag" = site-restore/1 ] && [ -n "$reserved" ] || die "incomplete restore intent."
+    restored=mendari_restore_$stamp
+    before=mendari_before_$stamp
+    if [ "$current" != "$image" ]; then rollback_from=$current; fi
+    check_images
+    has_database || die "the original database cluster is missing."
+    need_database
+    writers_stopped
+    step "5 of 6. Checking the swap, log, hold, sign-out and checkpoint"
+    previous_step=
+    while :; do
+        answer=$(restore_read inspect "$plan") ||
+            die "could not verify the restore on mendari, $restored and $before."
+        restore_record observe "$plan" "$answer" ||
+            die "could not verify or save the result of the restore step."
+        read -r tag next _ <<EOF
+$answer
+EOF
+        [ "$tag" = site-state/1 ] && [ "$next" != "$previous_step" ] ||
+            die "the result of the restore step was not confirmed."
+        previous_step=$next
+        if [ "$next" != swap ]; then
+            [ "$(setting MENDARI_IMAGE)" = "$image" ] ||
+                die "the restored database requires the recorded target image."
+        fi
+        case $next in
+        swap)
+            # A failed request may have committed. Retry only after a new
+            # inspection proves the original name-to-OID mapping still holds.
+            verify_copy >/dev/null || die "the staged audit trail no longer verifies."
+            if [ "$(setting MENDARI_IMAGE)" != "$image" ]; then
+                in_image "$current" image --dir /site --back </dev/null ||
+                    die "the previous image could not be recorded in .env."
+            fi
+            [ "$(setting MENDARI_IMAGE)" = "$image" ] && [ "$(restore_file load)" = "$plan" ] ||
+                die "the installed image or restore evidence changed."
+            check_images
+            in_jobs swap "$restored" "$before" "$database" "$staged" ||
+                die "the database swap was not confirmed. Keep mendari, $before and $restored."
+            ;;
+        migrate)
+            # The standalone migration does not build a server or start a
+            # signer. A pre-log engine opens under the reserved name directly.
+            if [ "$mode" = fresh ]; then engine_options="-e MENDARI_LOG_ORIGIN=$reserved"; fi
+            in_engine 'mendari migrate --db "$DATABASE_URL"' ||
+                die "the restored migration was not confirmed."
             engine_options=
-            die "a new log could not be opened on the restored database (the lines above say why)"
-        fi
-        engine_options=
-        say "$reopened"
-        # The engines sign only the log MENDARI_LOG_ORIGIN names: the new name, recorded in .env.
-        origin=$(printf '%s\n' "$reopened" | sed -n 's/^ *MENDARI_LOG_ORIGIN=//p')
-        if [ -z "$origin" ] || ! in_image "$(setting MENDARI_IMAGE)" log-origin --dir /site --origin "$origin" </dev/null >/dev/null; then
-            die "the new log's name could not be recorded in .env: set MENDARI_LOG_ORIGIN there to the name printed above before starting Mendari"
-        fi
-    else
-        # The restored database holds no log, and the version serving it opens none. The name
-        # .env holds named the log an upgrade opened since that backup: never to be opened
-        # again, so it is taken out of .env, and the upgrade that opens the log draws a new one.
-        forget_log_origin ||
-            die "the log's name could not be taken out of .env: remove the line MENDARI_LOG_ORIGIN=... there before the next upgrade"
-    fi
-    in_engine 'mendari automation hold --all-orgs --reason "restored from a backup" --db "$DATABASE_URL"' ||
-        die "automation could not be held on the restored database (the lines above say why)"
-    held=yes
-    in_engine 'mendari access end-sessions --kind all --reason "restored from a backup" --db "$DATABASE_URL"' ||
-        die "everyone signed in could not be signed out of the restored database (the lines above say why)"
-    signed_out=yes
-    # Without the signing key: a statement for today may be published already, and the next
-    # day's job signs the next one (docs/operations/incident-runbook.md).
-    engine_options="-e MENDARI_CHECKPOINT_KEY="
-    if ! in_engine 'mendari audit checkpoint --db "$DATABASE_URL"' >/dev/null; then
-        engine_options=
-        die "a checkpoint could not be recorded on the restored database: './mendari-site verify' says what is wrong"
-    fi
-    engine_options=
-
-    step "6 of 6. Starting"
-    start_all
+            ;;
+        reopen)
+            engine_options="-e MENDARI_LOG_ORIGIN=$reserved"
+            in_engine 'mendari log reopen --new-log --engines-stopped --db "$DATABASE_URL"' ||
+                die "a new log could not be opened with a confirmed reply."
+            engine_options=
+            ;;
+        configure)
+            if [ "$mode" = none ]; then
+                forget_log_origin || die "the old log name could not be removed from .env."
+            else
+                in_image "$image" log-origin --dir /site --origin "$reserved" </dev/null ||
+                    die "the new log name could not be recorded in .env."
+            fi
+            ;;
+        hold)
+            in_engine 'mendari automation hold --all-orgs --reason "restored from a backup" --db "$DATABASE_URL"' ||
+                die "the automation hold was not confirmed."
+            ;;
+        sessions)
+            in_engine 'mendari access end-sessions --kind all --reason "restored from a backup" --db "$DATABASE_URL"' ||
+                die "sign-out of all restored sessions was not confirmed."
+            ;;
+        checkpoint)
+            # Never sign another statement for a day already published.
+            engine_options="-e MENDARI_CHECKPOINT_KEY="
+            in_engine 'mendari audit checkpoint --db "$DATABASE_URL"' >/dev/null ||
+                die "the restore checkpoint was not confirmed."
+            engine_options=
+            ;;
+        ready)
+            ready=$answer
+            check_images
+            opens_with "$image"
+            [ "$db_id" = "$staged" ] && [ "$verdict" = same ] && [ "$observed" = "$after_marks" ] ||
+                die "the restored database or its two marks do not match."
+            require_unsigned_registry
+            quietly run --rm --no-deps -T engine python -m mendari.install check ||
+                die "the restored settings did not pass the server's check."
+            in_engine "$VERIFY" >/dev/null || die "the restored audit trail no longer verifies."
+            if [ "$registry" != 0 ]; then
+                in_engine 'mendari registry verify --db "$DATABASE_URL"' >/dev/null ||
+                    die "the restored registry no longer verifies."
+            fi
+            writers_stopped
+            again=$(restore_read inspect "$plan") || die "the final restore check failed."
+            if [ "$again" != "$ready" ] || ! restore_record finish "$plan" "$again" || restoring; then
+                die "could not confirm a verified, durable restore. Check ./mendari-site status."
+            fi
+            break
+            ;;
+        *) die "unknown restore step." ;;
+        esac
+    done
     trap - EXIT
+    step "6 of 6. Starting"
+    up_and_wait || die "the restore was verified and recorded. Resolve the startup failure, then run ./mendari-site start."
+    if [ -n "$rollback_from" ]; then
+        say "Back on $image, on the database as it was before the upgrade ($name)."
+    fi
     since=${name#mendari-}
     since=${since%.dump}
     reader=${rollback_from:-$(setting MENDARI_IMAGE)}
@@ -1236,6 +1309,7 @@ cmd_restore() {
 }
 
 cmd_forget() {
+    require_no_restore
     need_settings
     need_docker
     case ${1:-} in
@@ -1248,6 +1322,7 @@ cmd_forget() {
 }
 
 cmd_hold() {
+    require_no_restore
     need_settings
     need_docker
     [ -n "${1:-}" ] || die "say why, in a few words: ./mendari-site hold \"investigating a missed emergency\""
@@ -1267,6 +1342,7 @@ cmd_holds() {
 }
 
 cmd_lift() {
+    require_no_restore
     need_settings
     need_docker
     [ -n "${1:-}" ] || die "name the hold: ./mendari-site lift <id> (./mendari-site holds lists them)"
@@ -1282,7 +1358,7 @@ cmd_logs() {
 }
 
 usage() {
-    sed -n '4,27p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 command=${1:-help}

@@ -45,9 +45,8 @@ refuses and names that backup, resuming an interrupted upgrade preserves it, the
 prune keeps it past its days, `rollback --restore` asks first and, answered, brings back 0.2.0
 with that backup's data and takes the log's name out of .env (the restored database holds no
 log). A second upgrade opens the log under a new name. A different backup is refused
-before a rollback changes anything. An ordinary restore that stops once the restored copy is
-in place (0.2.0 refuses to hold automation on a database no decision was ever made on) starts
-nothing on it, and says what finishes it.
+before a rollback changes anything. An ordinary restore to a copy 0.2.0 cannot hold
+is refused while that copy is still staged.
 """
 
 from __future__ import annotations
@@ -740,17 +739,16 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert returned.returncode == 0, returned.stdout[-3000:] + returned.stderr[-3000:]
     assert site.engine_image() == RELEASED and site.serves()
 
-    # 9. 0.2.0 cannot hold automation on the empty database. An explicit restore
-    # of that older copy still stops after the swap, with directions to recover.
+    # 9. 0.2.0 cannot hold automation on the empty database. Refuse before swap.
     stopped = site.run("restore", f"backups/{unused}", "--yes")
     assert stopped.returncode != 0
     told = stopped.stderr
-    assert f"The database in use is now the copy of {unused}" in told
-    assert "Automation is not held on it" in told
-    assert './mendari-site hold "restored from a backup"' in told
-    assert not site.serves()
+    assert "cannot hold automation on a never-used backup" in told
+    assert "Nothing of the database was replaced" in told
+    assert not (backups / ".restore-pending").exists()
+    assert site.serves()
     assert install.parse(site.settings())["MENDARI_IMAGE"] == RELEASED
-    assert site.run("verify").returncode == 0  # 0.2.0 opens the copy: nothing migrated it
+    assert site.run("verify").returncode == 0
 
     # 10. Finish with the upgrade's own backup and 0.2.0.
     finished = site.run("restore", f"backups/{second}", "--yes")

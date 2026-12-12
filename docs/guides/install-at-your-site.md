@@ -288,6 +288,23 @@ The wrapper needs the original database to check the registry history. A fresh,
 empty installation cannot establish the history of a missing registry. Keep the
 original installation available when planning a move.
 
+If the command stops, keep both databases, the backup, `.env`, the exact images
+and the files in `backups/`. Check `./mendari-site status`. When it reports a
+pending restore, wait for the original command and its containers to stop, then run
+
+```sh
+./mendari-site restore --resume
+```
+
+This also resumes the restore step of a rollback. The pending record identifies
+the original and staged databases and the exact backup. The wrapper checks
+the actual database after a lost reply. It resumes the first unfinished step,
+including reopening the log, placing the automation hold, ending restored
+sessions and writing the checkpoint. Ordinary starts stay blocked until those
+checks pass. If they disagree with the recorded intent, keep services stopped
+and preserve the evidence for recovery. Never delete the pending record to
+force a start.
+
 ## Upgrades
 
 Update the whole `deploy/site` folder together. Keep the previous image available on
@@ -380,7 +397,7 @@ restored one. Automation is held, everyone is signed out and a checkpoint is mad
 before serving. If the restore stops before the swap, the script restarts the
 current version only after confirming the original database and both marks. If
 the swap is uncertain, keep everything stopped and check which database is in use.
-If the restored copy is in place, follow the printed steps to finish the restore.
+If a restore is pending, finish it with `./mendari-site restore --resume` as above.
 
 What was done after the backup is to be done again (the
 [incident runbook](../operations/incident-runbook.md#backup-and-restore) lists it). It is in the
@@ -430,6 +447,7 @@ own settings in full, and many more.
 | `MENDARI_RELEASE_KEY` | Signs the token an answer that releases an action carries, for the system that runs it to check (`/.well-known/mendari-release-keys`). `mendari release-key rotate` prints how to change it: `MENDARI_RELEASE_NEXT_KEY` first, then the new key with `MENDARI_RELEASE_PREVIOUS_KEYS` (lines you add to `.env`), with `MENDARI_PUBLIC_URL` as the server has it. `MENDARI_RELEASE_TTL_S` shortens a token's life (60 seconds at most). |
 | `MENDARI_LOG_KEY` | Signs the heads of the log over the audit trail ([ADR-0039](../decisions/ADR-0039-the-log.md)), which make each decision's receipt. Made by `mendari-site install`, also for a site installed before it; its first key is kept in the database with the first head, so a lost line signs nothing until it is put back. `mendari log rotate-key` changes it: `MENDARI_LOG_NEXT_KEY` first, on every instance, then the command, then the new key ([the runbook](../operations/incident-runbook.md)). `MENDARI_LOG_BATCH_MS` sets how often a batch is signed, `MENDARI_LOG_LAG_ALERT_S` how far behind it may fall before an alert, and `MENDARI_LOG_ORIGIN` the log's name. The installer writes the name with the key (`mendari-site upgrade` adds both to a site installed before them, before the new version migrates, and draws the name anew whenever that migration opens the log), and an engine signs only the log this name names, and does not start with the key and without the name; a restore opens a log of a new name and writes it here, or, where the restored database holds no log, takes the name out. |
 | `CRON_SECRET` | What the daily jobs show the engine. It is of no use from outside: the front refuses their routes. |
+| `MENDARI_REGISTRY_LOG_ORIGIN`, `MENDARI_REGISTRY_LOG_KEY`, `MENDARI_REGISTRY_LOG_NEXT_KEY`, `MENDARI_REGISTRY_SIGNING_KEY` | A mounted registry's permanent name, log signer, planned rotation and acceptance signer. The upgrade check compares public identities. Keep the original settings through a resume. See [registry signing](../operations/registry.md#checking-a-version-against-the-signed-log). |
 | `BACKUP_KEEP_DAYS` | How many days a backup is kept in `backups/`: all but the one the last upgrade that migrated the database made, kept until the next such upgrade. |
 | `MENDARI_ALERT_WEBHOOK`, `MENDARI_ALERT_SECRET` | Where alerts go (empty until you set it; treat it as a secret), and the secret that signs them. |
 | `MENDARI_TIMEZONE` | Calendar days and displayed times. |

@@ -12,7 +12,7 @@
 #   jobs.sh upgrade-backup ID      offline backup on database ID, printing its exact name
 #   jobs.sh forks                  exit 1 when the audit trail holds a fork; read-only
 #   jobs.sh restore-into DB FILE   a new database DB holding the backup FILE (in /backups)
-#   jobs.sh swap DB KEPT           DB takes the live database's place, which is kept as KEPT:
+#   jobs.sh swap DB KEPT LIVE_ID STAGED_ID   DB takes the live database's place, kept as KEPT:
 #                                  both names change, or neither
 #   jobs.sh drop DB                drop a database a restore made
 #
@@ -552,6 +552,7 @@ report() {
 prune() {
     # Never prune during an interrupted migration, including if its note was lost.
     [ ! -e "$BACKUPS/.upgrade-pending" ] || return 0
+    [ ! -e "$BACKUPS/.restore-pending" ] || return 0
     noted=$(sed -n 's/^backup=//p' "$BACKUPS/.upgrade" 2>/dev/null | tail -n 1)
     find "$BACKUPS" -maxdepth 1 -name 'mendari-*.dump' -mtime "+$KEEP_DAYS" |
         while IFS= read -r old; do
@@ -700,10 +701,27 @@ restore-into)
         pg_restore --no-owner --exit-on-error --dbname "$2" "$BACKUPS/$3"
     ;;
 swap)
+    database_name "${PGDATABASE:-}"
     database_name "${2:-}"
     database_name "${3:-}"
-    # One transaction: both names change, or neither, and the database in use is as it was.
-    psql -q -v ON_ERROR_STOP=1 --single-transaction -d postgres \
+    # Serialize an outstanding request with a retry. Recheck both identities
+    # in the transaction that renames the databases, including on a lost reply.
+    for identity in "${4:-}" "${5:-}"; do
+        case "$identity" in
+        '' | *[!0-9-]*) exit 2 ;;
+        esac
+        printf '%s\n' "$identity" | grep -Eq '^[0-9]+-[0-9]+$' || exit 2
+    done
+    [ "$4" != "$5" ] || exit 2
+    psql -Xq -v ON_ERROR_STOP=1 --single-transaction -d postgres \
+        -c "SET LOCAL lock_timeout = '5s'" \
+        -c "SELECT pg_advisory_xact_lock(638435091, 1)" \
+        -c "DO \$\$ BEGIN IF NOT EXISTS ( \
+                SELECT 1 FROM pg_control_system(), pg_database a, pg_database b \
+                WHERE NOT pg_is_in_recovery() AND a.datname = '$PGDATABASE' AND b.datname = '$2' \
+                AND system_identifier::text || '-' || a.oid::text = '$4' \
+                AND system_identifier::text || '-' || b.oid::text = '$5') \
+            THEN RAISE EXCEPTION 'restore databases changed'; END IF; END \$\$" \
         -c "ALTER DATABASE \"$PGDATABASE\" RENAME TO \"$3\"" \
         -c "ALTER DATABASE \"$2\" RENAME TO \"$PGDATABASE\""
     ;;
@@ -712,7 +730,7 @@ drop)
     psql -q -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$2\""
     ;;
 *)
-    say "usage: jobs.sh daily | once | log | backup | upgrade-backup ID | forks | restore-into DB FILE | swap DB KEPT | drop DB" >&2
+    say "usage: jobs.sh daily | once | log | backup | upgrade-backup ID | forks | restore-into DB FILE | swap DB KEPT LIVE_ID STAGED_ID | drop DB" >&2
     exit 2
     ;;
 esac
