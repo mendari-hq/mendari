@@ -65,6 +65,24 @@ def ledger(store: AuditStore) -> dict[str, Metered]:
     }
 
 
+def at_record_commit(stage: str, fault: Exception) -> dict[str, failpoints.Action]:
+    """Postgres commits reads too. Interrupt the decision's own write only, once."""
+    recording = False
+
+    def ready(name: str, context: Mapping[str, Any]) -> None:
+        nonlocal recording
+        if "INSERT INTO audit_events" in context["sql"]:
+            recording = True
+
+    def interrupt(name: str, context: Mapping[str, Any]) -> None:
+        nonlocal recording
+        if recording:
+            recording = False
+            raise fault
+
+    return {"db.statement.before": ready, stage: interrupt}
+
+
 @pytest.mark.parametrize("ordinary", [False, True], ids=["bug", "provider"])
 @pytest.mark.parametrize(
     "stage",
@@ -77,6 +95,7 @@ def ledger(store: AuditStore) -> dict[str, Metered]:
         "decision.record.before",
         "prepare",
         "rebuild",
+        "db.commit.before",
         "db.commit.after",
         "decision.record.after",
     ],
@@ -117,21 +136,8 @@ def test_a_send_is_kept_once_and_an_unexpected_error_still_escapes(
 
         monkeypatch.setattr(store, "record", move)
         monkeypatch.setattr(Basis, "moved", fail)
-    elif stage == "db.commit.after":
-        # Postgres commits read sessions too. Arm only for the decision's own write.
-        recording = False
-
-        def ready(name: str, context: Mapping[str, Any]) -> None:
-            nonlocal recording
-            if "INSERT INTO audit_events" in context["sql"]:
-                recording = True
-
-        def after(name: str, context: Mapping[str, Any]) -> None:
-            if recording:
-                raise fault
-
-        points["db.statement.before"] = ready
-        points[stage] = after
+    elif stage.startswith("db.commit."):
+        points = at_record_commit(stage, fault)
     else:
         points[stage] = once(failpoints.fail(fault))
 
@@ -217,6 +223,34 @@ def test_failure_of_standalone_usage_never_retries_or_masks_the_original_bug(
     assert attempted == [{"llm": PRICED}]
     assert ledger(store) == ({} if outcome == "busy" else {"llm": PRICED})
     assert not store.query()
+
+
+@pytest.mark.parametrize("after", ["commit", "record"])
+def test_a_lost_busy_reply_on_the_last_try_does_not_repeat_a_confirmed_write(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
+    """As in the retry contract, but with a paid call and no time left to retry."""
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = standalone(store, monkeypatch)
+    monkeypatch.setattr("mendari.core.decision.retried", lambda work, **kwargs: work())
+    points = {}
+    if after == "commit":
+        points = at_record_commit("db.commit.after", StoreBusy("statement"))
+    else:
+        record = store.record
+
+        def lost(*args: Any, **kwargs: Any) -> None:
+            record(*args, **kwargs)
+            raise StoreBusy("statement")
+
+        monkeypatch.setattr(store, "record", lost)
+    with failpoints.install(points):
+        result = subject(REFILL)
+    assert not attempts and ledger(store) == {"llm": PRICED}
+    assert len(store.query()) == 1 and store.verify(notes=True)["ok"]
+    kept = store.get(result.id)
+    assert kept is not None and kept["events"][0]["hash"] == result.event_hash
 
 
 def test_no_second_attempt_on_a_final_busy_record_and_a_busy_ledger(
