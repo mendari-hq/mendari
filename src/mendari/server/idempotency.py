@@ -109,6 +109,12 @@ class Route:
     never_shed: bool = False
     fhir: bool = False
     registry: bool = False
+    store_admin: bool = False
+
+    @property
+    def admin_write(self) -> bool:
+        """People-only administrative operations with a scoped result reader."""
+        return self.registry or self.store_admin
 
     def key_store(self, request: Request, engine: IdempotencyKeys) -> IdempotencyKeys:
         """Both admission and commit resolve the same store after the optional mount."""
@@ -212,10 +218,22 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/keys"): Route("pending", _STORE_PENDING),
-    ("DELETE", "/api/store/keys/{key_id}"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/promotions"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/promotions/{promotion_id}/retire"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/keys"): Route(
+        "in_write", "the original author key registration", "store_key.added", 201, store_admin=True
+    ),
+    ("DELETE", "/api/store/keys/{key_id}"): Route(
+        "in_write", "the original key id and revocation time", "store_key.revoked", store_admin=True
+    ),
+    ("POST", "/api/store/promotions"): Route(
+        "in_write",
+        "the original promotion before retirement",
+        "store_version.promoted",
+        201,
+        store_admin=True,
+    ),
+    ("POST", "/api/store/promotions/{promotion_id}/retire"): Route(
+        "in_write", "the promotion as retired", "store_version.retired", store_admin=True
+    ),
     ("POST", "/api/store/pulls"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/uploads"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/uploads/{upload_id}/complete"): Route("pending", _STORE_PENDING),
@@ -223,7 +241,12 @@ ROUTES: dict[tuple[str, str], Route] = {
         "natural", "natural: the same bytes for the same part are answered as the first"
     ),
     ("POST", "/api/store/versions"): Route("pending", _STORE_PENDING),
-    ("DELETE", "/api/store/versions/{digest}"): Route("pending", _STORE_PENDING),
+    ("DELETE", "/api/store/versions/{digest}"): Route(
+        "in_write",
+        "the withdrawn draft and its original withdrawal time",
+        "store_version.withdrawn",
+        store_admin=True,
+    ),
     ("POST", "/api/store/versions/{digest}/edits"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/versions/{digest}/tests"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"): Route(
@@ -495,7 +518,7 @@ class Idempotency:
         try:
             if len(headers.getlist(HEADER)) != 1:
                 raise KeyRefused("send a single Idempotency-Key header")
-            if route.registry and len(headers.getlist("x-mendari-org")) > 1:
+            if route.admin_write and len(headers.getlist("x-mendari-org")) > 1:
                 raise KeyRefused("send a single organization pin")
             key = idempotency.parse_key(raw)
         except KeyRefused as refused:
@@ -518,7 +541,7 @@ class Idempotency:
             await capped(scope, receive, send)
             return
         request = Request(scope)
-        if route.registry and body and route.status != 204:
+        if route.admin_write and body and route.status != 204:
             media = headers.get("content-type", "").partition(";")[0].strip().lower()
             if len(headers.getlist("content-type")) > 1 or not (
                 media == "application/json"
@@ -532,7 +555,7 @@ class Idempotency:
         # A browser's session cookie can change in another window while a reply
         # is in flight. A resend must not become a fresh write for another user.
         if (
-            route.registry
+            route.admin_write
             and "x-mendari-principal" in headers
             and headers.getlist("x-mendari-principal") != [principal.id]
         ):
@@ -584,9 +607,9 @@ class Idempotency:
         )
         if route.registry:
             keyed.keys = route.key_store(request, self.keys)
-            keyed.registry_replay = partial(
-                request.app.state.registry_replay, request, params, body
-            )
+            keyed.admin_replay = partial(request.app.state.registry_replay, request, params, body)
+        elif route.store_admin:
+            keyed.admin_replay = request.app.state.agent_store.replay_admin
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -620,10 +643,10 @@ class Idempotency:
                 if claim.result_kind != "decision":
                     await run_in_threadpool(keyed.given_back, claim)
                 raise
-            # A refusal before the opening (e.g. a namespace was refused or the
-            # registry signer retired) may have raced a commit after the guard read.
+            # A refusal before the opening (e.g. a namespace was refused or a
+            # version was promoted) may have raced a commit after the guard read.
             if (
-                route.registry
+                route.admin_write
                 and not (claim.committed or claim.raced)
                 and held
                 and held[0].get("status") in (404, 409, 429, 503)
@@ -737,7 +760,7 @@ class _Keyed:
         self.joining = joining
         self.fhir = fhir
         self.keys = owner.keys
-        self.registry_replay: Replayer | None = None
+        self.admin_replay: Replayer | None = None
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -807,8 +830,8 @@ class _Keyed:
                     response = self.fhir.replay(row)
                     self._said("erased" if response.status_code == 410 else "replayed")
                     return response
-                if self.route.registry:
-                    return self._registry_result(row)
+                if self.route.admin_write:
+                    return self._admin_result(row)
                 return self._replay(row)
             if row.live:
                 self._said("conflict")
@@ -818,9 +841,9 @@ class _Keyed:
                     KeyConflict("another request with this key is under way"),
                     **{"Retry-After": str(row.remaining_s)},
                 )
-            if self.route.registry:
-                # Registry administration has no reservation or takeover phase.
-                raise StoreBusy("row", "the registry key has no settled result")
+            if self.route.admin_write:
+                # These operations have no reservation or takeover phase.
+                raise StoreBusy("row", "the administrative key has no settled result")
             if again:
                 return self._claim(row)
             taken = keys.take_over(
@@ -857,11 +880,11 @@ class _Keyed:
             )
         return self._reply(row, replay)
 
-    def _registry_result(self, row: KeyRow) -> Response:
+    def _admin_result(self, row: KeyRow) -> Response:
         """Dispatch only by this request's matched route and authenticated context."""
         replay = None
         if (
-            self.registry_replay is not None
+            self.admin_replay is not None
             and row.route == self.name
             and row.result_kind == self.route.result_kind
             and row.status == self.route.status
@@ -871,14 +894,15 @@ class _Keyed:
             and row.key_hash == self.hashed
         ):
             try:
-                replay = self.registry_replay(row)
+                replay = self.admin_replay(row)
             except StarletteHTTPException as error:
                 return JSONResponse(
                     identified({"detail": error.detail}), error.status_code, error.headers
                 )
         if replay is None:
-            self._said("conflict")  # insufficient registry evidence, no confirmed erasure
-            return _answer(self.path, 410, KeyGone("the registry result cannot be verified"))
+            self._said("conflict")  # insufficient evidence, no confirmed erasure
+            source = "registry" if self.route.registry else "agent store"
+            return _answer(self.path, 410, KeyGone(f"the {source} result cannot be verified"))
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:
@@ -970,7 +994,7 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
     try:
         row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
-        if route.registry:
+        if route.admin_write:
             raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row

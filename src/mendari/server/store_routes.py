@@ -538,7 +538,7 @@ def add_store_routes(
         """Withdraw a draft of your organization's store: its row and events stay, its files are
         freed 30 days later."""
         by, org = person(request)
-        owned(org, digest, states=(DRAFT,))
+        # The scoped draft check shares the locked opening with the retry key.
         try:
             moved = store.withdraw(org, digest, by=by)
         except StoreError as error:

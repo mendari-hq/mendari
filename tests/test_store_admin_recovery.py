@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -67,7 +67,7 @@ def test_store_administration_costs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, keyed: bool
 ) -> None:
     """Measure a first promotion and a replacement. Replays take no chain lock."""
-    targets = {
+    targets: dict[str, AbstractContextManager[str]] = {
         "sqlite": nullcontext(str(tmp_path / "store.db")),
         "postgres": postgres_target(),
         "pool": pooled_database(),
