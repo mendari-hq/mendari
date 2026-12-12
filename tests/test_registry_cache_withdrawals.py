@@ -22,6 +22,7 @@ from mendari.core.origin import MARKER, pulled_record
 from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError, HubError
 from mendari.hub import client as hub
+from mendari.hub import pull_log
 from mendari.hub.client import fetch, pinned_in, pull
 from mendari.hub.log import RegistryLog
 from tests.conftest import Registry
@@ -171,7 +172,7 @@ def test_a_cache_lock_timeout_cannot_leave_the_withdrawn_version_usable(
 
 
 def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
-    alternate: Recording, store: AuditStore, tmp_path: Path
+    alternate: Recording, store: AuditStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agents = AgentStore(store, scratch=tmp_path / "first")
     with alternate.client() as client:
@@ -183,6 +184,10 @@ def test_store_withdrawals_are_scoped_to_the_organization_that_verified_them(
         north = approved(agents.load("north", digest))
         south = approved(agents.load("south", digest))
         assert north.decide(BILL).outcome is south.decide(BILL).outcome is Outcome.AUTO
+        with monkeypatch.context() as patch:
+            # Each decision reads its row, but identical bytes need no second signature check.
+            patch.setattr(pull_log, "_kept", lambda _: pytest.fail("rechecked an unchanged pin"))
+            assert north.vouched() and south.vouched()
         alternate.withdraw()
         with pinned_in(OrgPins(store, "north", "author")), pytest.raises(HubError, match="fetch"):
             pull(SUBJECT, client)

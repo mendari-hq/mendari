@@ -390,7 +390,7 @@ def _machine_withdrawn(
 def withdrawn(agent: Agent, origin: Mapping[str, Any]) -> bool:
     """Read the pin bound at load, never the current request's or a replacement's.
     No cache lock, directory walk or network lookup is needed for a decision."""
-    if agent.cache_pins is None and agent.registry_pin is None:
+    if agent.cache_pins is None and agent.registry_withdrawn is None:
         return False  # a caller-supplied agent, outside the cache and the store
     registry, root = origin.get("registry"), origin.get("log_root")
     if (
@@ -402,8 +402,8 @@ def withdrawn(agent: Agent, origin: Mapping[str, Any]) -> bool:
         raise HubError("the agent's registry or digest cannot be verified")
     try:
         address = _pin_url(registry)
-        if agent.registry_pin is not None:
-            return pull_log.withdrawn(agent.registry_pin(address), agent.ref, root)
+        if agent.registry_withdrawn is not None:
+            return agent.registry_withdrawn(address, agent.ref)
         path = agent.cache_pins
         assert path is not None
         try:

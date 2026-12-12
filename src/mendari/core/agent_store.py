@@ -50,7 +50,6 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -925,7 +924,7 @@ class AgentStore:
                         agent,
                         origin_record=dict(pulled),
                         cache_pins=None,
-                        registry_pin=partial(OrgPins.log, self.store, org),
+                        registry_withdrawn=_OrgWithdrawals(self.store, org),
                     )
             except BaseException:
                 shutil.rmtree(root, ignore_errors=True)
@@ -1743,6 +1742,44 @@ class AgentStore:
         }
 
 
+@dataclass
+class _OrgWithdrawals:
+    """One indexed read for the loaded agent's own organization and registry.
+    Keep just the last pin's hash and verdict. Consecutive writes can have the
+    same timestamp, so only identical contents can reuse the signature check."""
+
+    store: AuditStore
+    org: str
+    _last: tuple[tuple[str, str, bytes], bool] | None = None
+
+    def __call__(self, registry: str, subject: str) -> bool:
+        from mendari.hub.pull_log import PIN, unique_members, withdrawn
+
+        with self.store._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT value FROM store_pins WHERE org = ? AND registry = ? AND name = ?",
+                (self.org, registry, PIN),
+            )
+        if row is None:
+            return False  # a legacy registry with no log
+        try:
+            data = row["value"]
+            if not isinstance(data, str):
+                raise ValueError
+            key = registry, subject, hashlib.sha256(data.encode()).digest()
+            last = self._last
+            if last is not None and last[0] == key:
+                return last[1]
+            pin = json.loads(data, object_pairs_hook=unique_members)
+            if not isinstance(pin, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise HubError("this organization's registry log pin cannot be read") from None
+        result = withdrawn(pin, subject, None)
+        self._last = key, result
+        return result
+
+
 class OrgPins:
     """The registry keys one organization pinned (`hub/client.py` `Pins`), in the engine's
     database (`store_pins`): a namespace's key ids, each registry's own key id and the
@@ -1758,27 +1795,6 @@ class OrgPins:
         # What the last `read` found, by registry and name: what a `write` after it changes, and
         # refuses to change where another writer changed it since (None: nothing read yet).
         self._seen: dict[tuple[str, str], Any] | None = None
-
-    @staticmethod
-    def log(store: AuditStore, org: str, registry: str) -> dict[str, Any] | None:
-        """One indexed read for the loaded version's organization and registry.
-        The agent can outlive the request, its pin context and its scratch copy."""
-        from mendari.hub.pull_log import PIN, unique_members
-
-        with store._db.session(exclusive=False) as db:
-            row = db.one(
-                "SELECT value FROM store_pins WHERE org = ? AND registry = ? AND name = ?",
-                (org, registry, PIN),
-            )
-        if row is None:
-            return None
-        try:
-            pin = json.loads(row["value"], object_pairs_hook=unique_members)
-            if not isinstance(pin, dict):
-                raise ValueError
-            return pin
-        except (TypeError, ValueError, RecursionError):
-            raise HubError("this organization's registry log pin cannot be read") from None
 
     def read(self) -> dict[str, Any]:
         with self.store._db.session(exclusive=False) as db:

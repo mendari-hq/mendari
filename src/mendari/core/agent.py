@@ -95,7 +95,7 @@ class Agent:
     # organization follows that version even if its directory is replaced or evicted.
     origin_record: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
     cache_pins: Path | None = field(default=None, compare=False, repr=False)
-    registry_pin: Callable[[str], dict[str, Any] | None] | None = field(
+    registry_withdrawn: Callable[[str, str], bool] | None = field(
         default=None, compare=False, repr=False
     )
 
