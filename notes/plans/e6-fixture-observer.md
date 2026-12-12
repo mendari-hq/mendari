@@ -29,10 +29,13 @@ whole database, including both mounted stores. The comparison uses the exact
 union of revision-zero object hashes in the installed SQLite manifests, each
 writer mark, the absence of a layout row and both applicable trigger hashes.
 The observer checks SQLite's main database and matches a digest of device and
-inode across reopens. This catches an identical copy substituted at the same
-path. It cannot prove continuous ownership, rule out inode reuse or detect an
-in-place data change. Each memory constructor has a separate process-local
-ordinal. No application rows, SQL definitions or absolute paths enter the report.
+inode across reopens. A fixture file must have one link. Two distinct names
+cannot share an observed file identity. This catches an identical copy
+substituted at the same path. It cannot prove continuous ownership, rule out
+inode reuse or detect an in-place data change. Each memory constructor has
+a separate process-local ordinal and an explicit memory flag. A real filename
+such as `:memory:1` remains a file. No application rows, SQL definitions or
+absolute paths enter the report.
 
 ## Measured positive case
 

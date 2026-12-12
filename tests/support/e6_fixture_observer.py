@@ -41,6 +41,7 @@ class Open:
     before: tuple[str, ...] = ()
     phase: str = "call"
     read_only: bool = False
+    memory: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,8 @@ def _installed(stores: set[str]) -> Document:
 
 def _file_id(path: Path) -> str:
     stat = path.stat()
+    if stat.st_nlink != 1:
+        raise ValueError("fixture must be a private SQLite file")
     return digest([stat.st_dev, stat.st_ino])
 
 
@@ -157,6 +160,7 @@ class _Observer:
             }
             self.steps.append(step)
             file = None if path == ":memory:" else Path(path).resolve()
+            step["memory"] = file is None
             if file is None:
                 self.memories += 1
                 step["target"] = f":memory:{self.memories}"
@@ -341,20 +345,24 @@ def _process(run: Document, role: str) -> Document:
     return report
 
 
-def _check_open(expected: Open, actual: Document, process: Document, files: dict[str, str]) -> None:
+def _check_open(
+    expected: Open, actual: Document, process: Document, files: dict[tuple[str, str], str]
+) -> None:
     before = set(expected.before)
     identity = None
-    if not expected.target.startswith(":memory:"):
+    if not expected.memory:
         identity = actual.get("file_id")
         if (
             not isinstance(identity, str)
             or not re.fullmatch("[a-f0-9]{64}", identity)
-            or files.setdefault(expected.target, identity) != identity
+            or files.setdefault(("name", expected.target), identity) != identity
+            or files.setdefault(("file", identity), expected.target) != expected.target
         ):
             raise ValueError("missing or changed SQLite file identity")
     wanted = {
         "store": expected.store,
         "target": expected.target,
+        "memory": expected.memory,
         "existed": bool(before),
         "file_id": identity,
         "phase": expected.phase,
@@ -388,7 +396,7 @@ def reconcile(
     absent = {}
     empty = []
     children: set[str] = set()
-    files: dict[str, str] = {}
+    files: dict[tuple[str, str], str] = {}
     opens = 0
     for node, plan in expected.items():
         case = nodes[node]

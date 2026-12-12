@@ -26,7 +26,7 @@ BOTH = ("engine", "registry")
 # This side of the comparison stands in for a future bridge's frozen inventory.
 # Nothing in a worker or child report gets to choose these cases or exclusions.
 EXPECTED: dict[str, tuple[Open | Child, ...]] = {
-    MEMORY: (Open("engine", ":memory:1"), Open("registry", ":memory:2")),
+    MEMORY: (Open("engine", ":memory:1", memory=True), Open("registry", ":memory:2", memory=True)),
     FILE: (
         Open("engine", "shared.db", phase="setup"),
         Open("registry", "shared.db", ("engine",)),
@@ -34,7 +34,7 @@ EXPECTED: dict[str, tuple[Open | Child, ...]] = {
         Child(
             (
                 Open("registry", "shared.db", BOTH, read_only=True),
-                Open("engine", ":memory:1"),
+                Open("engine", ":memory:1", memory=True),
             )
         ),
         Open("registry", "shared.db", BOTH, phase="teardown"),
@@ -403,7 +403,7 @@ with observe_child():
     with pytest.raises(ValueError, match="source"):
         proof.reconcile(
             run,
-            {PROBE: (Child((Open("engine", ":memory:1"),)),)},
+            {PROBE: (Child((Open("engine", ":memory:1", memory=True),)),)},
             no_db=(),
             exceptions=((PROBE, "absent"),),
         )
