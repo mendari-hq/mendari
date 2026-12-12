@@ -14,6 +14,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -824,6 +825,22 @@ def test_a_repeated_member_must_agree_on_the_proposal_before_automatic_release(
             denied, _ = engine.ask_action(result.id, LOOK_UP["name"], {})
             assert (denied["disposition"], denied["reason"]) == ("denied", "overridden")
         assert store.verify(notes=True)["ok"]
+
+
+def test_a_refused_or_disputed_match_cannot_supply_agreement(tmp_path: Path) -> None:
+    from mendari.providers.base import ProviderOutput
+    from mendari.providers.check import CheckProvider
+
+    engine = Decision(load_agent(checking(tmp_path)))
+    checker = engine.providers["reader"]
+    assert isinstance(checker, CheckProvider)
+    item = Proposed("look_up_medications", {})
+    yes = ProviderOutput({}, actions=(item,))
+    for proposal in (replace(item, refused="composite_member"), replace(item, disputed=True)):
+        for ordered in ((proposal,), (item, proposal), (proposal, item)):
+            checked = ProviderOutput({}, actions=ordered)
+            taken, reasons = checker._proposals("agent", "second", yes, checked)
+            assert len(taken) == 1 and taken[0].disputed and reasons
 
 
 def test_a_second_member_that_failed_checked_nothing(
