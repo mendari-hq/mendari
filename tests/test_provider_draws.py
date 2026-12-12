@@ -666,3 +666,189 @@ def test_an_http_retry_keeps_its_draw_key_and_charges_once(
     assert keys == {key(0): 2, key(1): 2}
     assert result.usage["agent"] == Metered(2, 2, 20, 10, 0.002)
     assert not result.errors
+
+
+@pytest.mark.parametrize("stage", ["prepare", "send"])
+def test_cancellation_removes_a_queued_sibling_before_joining(
+    monkeypatch: pytest.MonkeyPatch, pool: Dispatcher, tmp_path: Path, stage: str
+) -> None:
+    from concurrent.futures import Future
+
+    from mendari.providers import draws
+    from mendari.providers.agent import AgentProvider
+
+    pending: list[Callable[[], None]] = []
+    sends: list[str] = []
+
+    def later(fn: Callable[..., None], *args: Any) -> Future[None]:
+        pending.append(lambda: fn(*args))
+        return Future()
+
+    def send(k: str) -> None:
+        sends.append(k)
+        if k == key(1):
+            raise asyncio.CancelledError("interrupted")
+
+    prepare = AgentProvider._prepare_draw
+
+    def make(*args: Any, **kwargs: Any) -> Any:
+        if pending and stage == "prepare":
+            raise asyncio.CancelledError("interrupted")
+        return prepare(*args, **kwargs)
+
+    original = draws._join
+
+    def joining(*args: Any, **kw: Any) -> Any:
+        pending[0]()
+        return original(*args, **kw)
+
+    fake(monkeypatch, send)
+    monkeypatch.setattr(AgentProvider, "_prepare_draw", make)
+    monkeypatch.setattr(pool._workers, "submit", later)
+    monkeypatch.setattr(draws, "_join", joining)
+    with AuditStore(":memory:") as store, upstream.scoped("test-case"):
+        with pytest.raises(asyncio.CancelledError, match="interrupted"):
+            Decision(load_agent(subject(tmp_path, 2)), store=store, _draws=pool)(REFILL)
+        assert len(pending) == 1
+        if not sends or sends == [key(1)]:
+            pending[0]()
+        assert sends == ([key(1)] if stage == "send" else [])
+        assert ledger(store) == ({"agent": Metered(1)} if stage == "send" else {})
+
+
+@pytest.mark.parametrize("measured", [False, True])
+def test_a_serial_header_refusal_keeps_its_historical_usage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, measured: bool
+) -> None:
+    from mendari.providers.agent import TOKEN_ENV
+
+    def denied(k: str) -> None:
+        pytest.fail("invalid local settings should have stopped before the transport")
+
+    fake(monkeypatch, denied)
+    monkeypatch.setenv(TOKEN_ENV, "not a header")
+    with AuditStore(":memory:") as store:
+        limits = CallBudget(store, {"agent": 1}, org_limits={"agent": 1}, evaluation=measured)
+        engine = Decision(
+            load_agent(subject(tmp_path, 2)), store=None if measured else store, budget=limits
+        )
+        with measuring() if measured else nullcontext() as run:
+            answer = engine(REFILL)
+        assert store.usage("agent") == 1
+        assert answer.cost_usd is None
+        assert answer.usage == {"agent": Metered(1)}
+        if run is not None:
+            assert run.cut_counted and run.paid_calls(answer.usage) == 0
+        else:
+            assert ledger(store) == answer.usage
+
+
+def test_start_failure_cannot_leave_queued_payloads_or_allow_an_unbounded_retry_loop(
+    monkeypatch: pytest.MonkeyPatch, pool: Dispatcher, tmp_path: Path
+) -> None:
+    import gc
+    import weakref
+
+    from mendari.providers import draws
+
+    calls = []
+    fake(monkeypatch, lambda k: calls.append(k) or answer())
+    engine = Decision(load_agent(subject(tmp_path, 2)), _draws=pool)
+    created = []
+    init = draws._Draw.__init__
+
+    def traced(self: Any, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        created.append(weakref.ref(self))
+
+    def broken() -> None:
+        raise RuntimeError("worker unavailable")
+
+    monkeypatch.setattr(draws._Draw, "__init__", traced)
+    monkeypatch.setattr(pool._workers, "_adjust_thread_count", broken)
+    with pytest.raises(RuntimeError, match="worker unavailable"):
+        engine(REFILL)
+    gc.collect()
+    assert created and all(ref() is None for ref in created)
+    assert not calls
+    # A retired pool takes no work. The coordinator still handles serial requests.
+    result = engine(REFILL)
+    assert len(calls) == 2 and result.usage["agent"].calls == 2
+
+
+@pytest.mark.parametrize("provider", ["agent", "llm"])
+@pytest.mark.parametrize("overlap", [True, False])
+def test_expiry_during_body_construction_never_charges(
+    tmp_path: Path,
+    agent_copy: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    pool: Dispatcher,
+    provider: str,
+    overlap: bool,
+) -> None:
+    from datetime import UTC, datetime
+
+    from mendari.core import clock
+    from mendari.providers import agent, llm
+
+    now = [0.0]
+
+    def early(request: Any) -> Any:
+        pytest.fail("no transport after the deadline")
+
+    if provider == "agent":
+        fake(monkeypatch, early)
+        built = load_agent(subject(tmp_path, 2))
+        use = {}
+        owner: Any = agent
+    else:
+        gateway(monkeypatch, early)
+
+        def repeat(manifest: dict[str, Any]) -> None:
+            manifest["providers"]["router"]["variants"]["llm"]["repeat"] = 2
+
+        built = load_agent(agent_copy(manifest=repeat))
+        use = {"router": "llm"}
+        owner = llm.LlmProvider
+    body = owner.request_body
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        now[0] += 2
+        return body(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "request_body", slow)
+    with (
+        AuditStore(":memory:") as store,
+        clock.override(utc=lambda: datetime(2026, 3, 14, tzinfo=UTC), monotonic=lambda: now[0]),
+    ):
+        limits = CallBudget(store, {provider: 2}, org_limits={provider: 2})
+        result = Decision(
+            built, providers=use, budget=limits, deadline_s=1, _draws=pool if overlap else None
+        )(REFILL)
+        assert result.errors and set(result.errors.values()) == {"timeout"}
+        assert not result.usage and store.usage(provider) == 0
+        assert store.org_usage("default").get(provider, 0) == 0
+
+
+def test_each_llm_draw_resolves_its_destination_once_on_the_coordinator(
+    pool: Dispatcher, agent_copy: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.providers import llm
+
+    def edit(manifest: dict[str, Any]) -> None:
+        manifest["providers"]["router"]["variants"]["llm"]["repeat"] = 2
+
+    gateway(monkeypatch, reply)
+    engine = Decision(
+        load_agent(agent_copy(manifest=edit)), providers={"router": "llm"}, _draws=pool
+    )
+    seen = []
+    caller = threading.get_ident()
+
+    def local(self: Any) -> str:
+        seen.append(threading.get_ident())
+        return llm.GATEWAY_URL
+
+    monkeypatch.setattr(llm.LlmProvider, "base_url", property(local))
+    assert engine(REFILL).usage["llm"].calls == 2
+    assert seen == [caller] * 3  # one preflight and one resolution per draw
