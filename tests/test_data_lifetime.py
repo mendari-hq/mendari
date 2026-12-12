@@ -219,3 +219,45 @@ def test_a_known_body_variant_cannot_disappear_or_gain_a_catch_all() -> None:
     variants["*"] = variants.pop("improvement/sealed")
     with pytest.raises(ValueError, match="variant"):
         lifetime.checked(data)
+
+
+def test_each_engine_kind_has_one_owner_lookup_including_non_organization_events() -> None:
+    from mendari.core.audit import _schema
+
+    rules = lifetime.checked(lifetime.read())
+    anchors = rules["audit_events", "payload"].column.variants
+    expected = {
+        **dict.fromkeys(_schema.DECISION_KINDS, "decisions.org"),
+        **dict.fromkeys(_schema.PERSON_KINDS, "@person"),
+        **dict.fromkeys(_schema.DEPLOYMENT_KINDS, "@deployment"),
+    }
+    for kind, subject in _schema.ADMINISTRATIVE_KINDS.items():
+        table, identity, owner = _schema.SUBJECT_TABLES[subject]
+        assert (table, identity) in rules
+        expected[kind] = f"{table}.{owner}"
+    assert anchors == expected
+
+
+def test_registry_events_keep_site_and_publisher_ownership_separate() -> None:
+    from mendari.hub.registry import REGISTRY_EVENTS, ROWS
+
+    rules = lifetime.checked(lifetime.read())
+    anchors = rules["hub_events", "payload"].column.variants
+    assert anchors and anchors.keys() == REGISTRY_EVENTS
+    assert {field.split(".")[0] for field in anchors.values()} == {row[0] for row in ROWS.values()}
+    for event, target in anchors.items():
+        table, column = target.split(".")
+        assert (table, column) in rules
+        if event == "report.shared" or event.startswith("site."):
+            assert table in {
+                "hub_sites",
+                "hub_site_keys",
+                "hub_tickets",
+                "hub_site_reports",
+                "hub_ticket_corrections",
+            }
+        else:
+            assert table.startswith("hub_") and column in {"name", "namespace", "org"}
+    assert anchors["report.shared"] == "hub_site_reports.site"
+    assert anchors["site.ticket_issued"] == "hub_tickets.site"
+    assert anchors["agent.published"] == "hub_versions.namespace"
