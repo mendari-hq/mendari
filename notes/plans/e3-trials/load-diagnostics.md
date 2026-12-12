@@ -168,3 +168,32 @@ with the smaller share cannot establish solo throughput, worker routing
 effects or performance under a different offered load. Next compare
 smaller shares and simultaneous reader and counter changes, then vary
 routing across two workers. Keep the stopped-writer failures visible.
+
+### Smaller shares and wider pools
+
+The [next eight trials](results/share-and-pools-2026-12-12.jsonl) used
+`58801886` with the same machine, diagnostics and four 15-second phases.
+A offered 223.5 requests per second directly and 224.1 through PgBouncer.
+B offered 19.6 on both paths. The pool experiment set `MENDARI_DB_COUNTERS=4`
+and `MENDARI_DB_POOL=8` together, adding six connections per writable store
+and process. The share experiments changed only `MENDARI_MAX_DECISIONS_PER_ORG`.
+
+| Trial | Load | Alone p99 | Beside p99 | B refused | B first | A/s | Counters | Readers | Chain | Flags |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| direct-counters4-readers8-1 | 8.4 / 8.0 | 25.4 | 248.3 | 0 | 101.3 | 108.1 | 1.5 | 2.7 | 4.7 | 2 |
+| direct-default-1 | 8.2 / 7.7 | 36.7 | 250.1 | 0 | 110.5 | 110.2 | 140.4 | 19.5 | 3.1 | 2 |
+| direct-share2-1 | 8.0 / 6.3 | 24.6 | 36.4 | 0 | 23.4 | 106.1 | 0.0 | 0.0 | 0.2 | 1 |
+| direct-share4-1 | 7.7 / 8.9 | 24.9 | 74.0 | 0 | 34.3 | 122.5 | 0.5 | 0.0 | 0.7 | 2 |
+| pooled-counters4-readers8-1 | 9.2 / 8.4 | 35.0 | 196.1 | 0 | 55.0 | 109.4 | 0.0 | 0.0 | 3.2 | 2 |
+| pooled-default-1 | 10.1 / 9.2 | 32.7 | 250.3 | 0 | 23.7 | 108.1 | 137.0 | 19.1 | 2.9 | 1 |
+| pooled-share2-1 | 6.3 / 5.8 | 28.6 | 44.9 | 0 | 24.5 | 97.7 | 0.0 | 0.0 | 1.0 | 1 |
+| pooled-share4-1 | 8.9 / 10.1 | 32.8 | 98.5 | 0 | 23.5 | 110.5 | 0.0 | 0.4 | 1.3 | 1 |
+
+All eight histories verified and all decisions were recorded. All eight
+missed the 1.20× threshold. There were no stopped-writer failures in
+this set. With two slots per organization, B's p99 ratio was 1.48×
+directly and 1.57× through PgBouncer. A completed 106.1 and 97.7 per
+second. With both pools enlarged, counter and reader waits each averaged
+under 3 ms in B's tail. Writer pool waits averaged 23.0 and 52.5 ms there.
+The added connections did not establish isolation. The results do not
+justify changing the defaults or the acceptance threshold.
