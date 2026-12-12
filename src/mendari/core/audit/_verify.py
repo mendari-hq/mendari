@@ -773,6 +773,30 @@ def _parents(db: _Session, names: set[str], rows: dict[str, dict[str, Any]]) -> 
             rows[row["id"]] = row
 
 
+def _per_subject(
+    db: _Session, marks: str, width: int, aggregates: str, *, earlier: bool = False
+) -> str:
+    """One batch request using the existing decision and sequence index.
+
+    On a fresh Postgres catalog, a large IN list can cause one table
+    scan per batch. A correlated aggregate gives each subject its own
+    bounded lookup in the same request. SQLite benefits from an explicit
+    index even with statistics when many links share the page.
+    """
+    bound = " AND seq < ?" if earlier else ""
+    if db.kind == "postgres":
+        values = ", ".join("(?::text)" for _ in range(width))
+        return (
+            f"SELECT wanted.decision_id, counts.* FROM (VALUES {values}) AS wanted(decision_id) "
+            f"CROSS JOIN LATERAL (SELECT {aggregates} FROM audit_events "
+            f"WHERE decision_id=wanted.decision_id{bound}) AS counts"
+        )
+    return (
+        f"SELECT decision_id, {aggregates} FROM audit_events INDEXED BY audit_events_decision "
+        f"WHERE decision_id IN ({marks}){bound} GROUP BY decision_id"
+    )
+
+
 def _earlier(db: _Session, names: set[str], before: int) -> dict[str, int]:
     """Full walks require a creation earlier in chain order, even on the same page.
 
@@ -780,17 +804,16 @@ def _earlier(db: _Session, names: set[str], before: int) -> dict[str, int]:
     event kinds inside aggregates so the index by subject and sequence serves
     every batch instead of scanning all events of a given kind.
     """
-    # Even with conditional MIN, SQLite statistics can favor a sequence
-    # prefix scan and a temporary grouping tree for a wide parent list.
-    index = " INDEXED BY audit_events_decision" if db.kind == "sqlite" else ""
     earlier = {}
     for marks, batch in _batches(sorted(names)):
-        found = db.all(
-            "SELECT decision_id, MIN(CASE WHEN event='decision.created' THEN seq END) AS first_seq "
-            f"FROM audit_events{index} WHERE decision_id IN ({marks}) "
-            "AND seq < ? GROUP BY decision_id",
-            (*batch, before),
+        statement = _per_subject(
+            db,
+            marks,
+            len(batch),
+            "MIN(CASE WHEN event='decision.created' THEN seq END) AS first_seq",
+            earlier=True,
         )
+        found = db.all(statement, (*batch, before))
         for row in found:
             if row["first_seq"] is not None:
                 earlier[row["decision_id"]] = row["first_seq"]
@@ -1055,14 +1078,18 @@ def _settlement(db: _Session, names: list[str]) -> dict[str, dict[str, Any]]:
     """The first creation, presence of a review, and only the last outcome's payload."""
     found = {}
     for marks, batch in _batches(names):
-        statements = db.all(
-            "SELECT s.decision_id, s.created, s.reviewed, last_outcome.payload FROM ("
-            "SELECT decision_id, "
+        grouped = _per_subject(
+            db,
+            marks,
+            len(batch),
             "MIN(CASE WHEN event='decision.created' THEN seq END) AS created, "
             "MAX(CASE WHEN event='review.resolved' THEN seq END) AS reviewed, "
-            "MAX(CASE WHEN event='outcome.recorded' THEN seq END) AS outcome_seq "
-            f"FROM audit_events WHERE decision_id IN ({marks}) GROUP BY decision_id"
-            ") s LEFT JOIN audit_events last_outcome ON last_outcome.seq=s.outcome_seq",
+            "MAX(CASE WHEN event='outcome.recorded' THEN seq END) AS outcome_seq",
+        )
+        statements = db.all(
+            "SELECT s.decision_id, s.created, s.reviewed, "
+            "(SELECT payload FROM audit_events WHERE seq=s.outcome_seq) AS payload "
+            f"FROM ({grouped}) s",
             batch,
         )
         for row in statements:
