@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from mendari.core.agent_store import LOG_PIN
 from mendari.core.audit._schema import (
     FIRST_ADMIN,
     HASH_EPOCH,
@@ -314,6 +315,7 @@ SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
     LOG_ORIGIN: (_REOPEN,),
 }
 SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
+    LOG_PIN: ("mendari.core.agent_store:OrgPins._compare",),
     # The rotation's target, set by `rotate_phi`'s unchained transaction (batch 3b).
     ROTATION_TARGET: (f"{_ROTATION}.rotate_phi",),
     PROTECTED: ("mendari.core.audit._base:_Base._protected",),

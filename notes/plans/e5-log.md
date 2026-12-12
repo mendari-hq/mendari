@@ -658,6 +658,20 @@ may omit a known withdrawal. See ADR-0039 point 10 for the alternatives and limi
 - `tests/test_registry_acceptance.py` (existing, extended): `mendari.registry-keys/2` read
   beside the shipped list it replaces.
 
+Review follow-up, 2026-12-12. The offline decision checks both a pin and its
+digest in one statement with two indexed lookups. Each organization has a
+separate setting per registry, keyed by hashes of the organization and the
+normalized registry URL from the admitted build. The digest covers the whole
+pin, including its root and signed list. A commit updating the log pin also
+updates that setting on the unchained pool. Legacy versions start observing
+the same binding when their registry first supplies a verified log. The
+engine /5 origin document and chained payloads keep their released shapes.
+This detects the loss or reversion of one side. Reverting both sides needs
+independent evidence at recovery. See `tests/test_registry_cache_withdrawals.py`
+for loss, early replacement, a second organization, restart, interrupted
+directory moves and the approval view. The two signed time bounds and the
+idle final turn after a key change are in `tests/test_registry_log.py`.
+
 **Acceptance:** `mendari pull` refuses each tampered registry; the registry migrates on
 Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
 

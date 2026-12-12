@@ -483,8 +483,9 @@ def test_an_idle_registry_refreshes_an_old_head_on_its_first_turn_after_restart(
         assert not log._runner.step()[0].signed
 
 
+@pytest.mark.parametrize("idle", [True, False])
 def test_short_hosted_runs_resume_a_walk_under_the_new_key(
-    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
+    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch, idle: bool
 ) -> None:
     """Every invocation gets a fresh process and time for just one turn."""
     new_key = base64.b64encode(os.urandom(32)).decode()
@@ -497,7 +498,11 @@ def test_short_hosted_runs_resume_a_walk_under_the_new_key(
         monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY")
         monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", new_key)
         monkeypatch.setattr(integration, "CHECKED_A_TURN", 3)
-        store.create_namespace("newer", "community", "Synthetic")
+        if not idle:
+            store.create_namespace("newer", "community", "Synthetic")
+        with RegistryLog(store).snapshot() as before:
+            now = max(before.head.time, clock.epoch_ms()) + 1_000
+        monkeypatch.setattr(clock, "epoch_ms", lambda: now)
         original = Integrator.turn
         elapsed = 0.0
         source = clock.monotonic
@@ -520,7 +525,11 @@ def test_short_hosted_runs_resume_a_walk_under_the_new_key(
         assert 2 < len(runs) < 8 and runs[-1]["signed"]
         assert store.verify()["ok"]
         with RegistryLog(store).snapshot() as view:
-            assert view.head.size == 15  # bridge, 13 namespaces, and the key
+            assert view.head.size == (14 if idle else 15)
+            assert view.head.time == now
+        with store._db.session(exclusive=False) as db:
+            walked = db.one("SELECT walk FROM hub_log_walked")
+            assert json.loads(walked["walk"])["size"] >= 14
 
 
 @pytest.mark.usefixtures("manual_turns")
@@ -554,6 +563,40 @@ def test_a_publisher_stream_never_contains_the_reporting_sites_private_evidence(
         assert client.get(entry, headers=headers).status_code == 404
         assert client.get(entry).status_code == 404
     assert store.verify()["ok"]
+
+
+@pytest.mark.usefixtures("manual_turns")
+def test_a_larger_head_must_follow_the_prior_sizes_latest_heartbeat(
+    signing: tuple[bytes, bytes], registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = registry.operator
+    assert registry.publish().status_code == 201
+    log = RegistryLog(store)
+    writer = log.integrator()
+    assert writer.turn().signed
+    with log.snapshot() as initial:
+        now = initial.head.time + 10_000
+    monkeypatch.setattr(clock, "epoch_ms", lambda: now)
+    assert writer.turn(heartbeat=True).signed
+    store.create_namespace("newer", "community", "Synthetic")
+    assert writer.turn().signed
+    with log.snapshot() as view:
+        event = view.db.one("SELECT created_at FROM hub_events ORDER BY seq DESC LIMIT 1")
+        assert event and fmt.ms(event["created_at"]) < now
+        bad = replace(view.head, time=now - 1)
+        note = view.trusted.signed(bad, [signing[0]])
+    with store._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE hub_log_heads SET note = ?, time = ? WHERE size = ?", (note, bad.time, bad.size)
+        )
+    assert not store.verify()["ok"]
+    for path in ("/v1/log/head", f"/v1/log/recalls?size={bad.size}"):
+        response = registry.client.get(path)
+        assert response.status_code == 503 and response.json()["error"] == fmt.TIME
+    # The preceding size is still good, including the heartbeat.
+    with log.snapshot(initial.head.size, now) as prior:
+        assert prior.head.time == now
+    assert RegistryLog(store).integrator().turn(heartbeat=True).alert == "log.untrusted"
 
 
 @pytest.mark.usefixtures("manual_turns")
@@ -603,3 +646,166 @@ def test_withdrawal_rows_without_events_still_block_the_current_head(
         )
     assert writer.turn(heartbeat=True).alert == "log.untrusted"
     assert registry.client.get("/v1/log/head").status_code == 503
+
+
+def test_a_full_public_tile_batches_visibility_and_checks_both_levels(
+    signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(RegistryLog, "start", lambda self: None)
+    with RegistryStore(db_target) as store:
+        for i in range(256):
+            store.create_namespace(f"listed-{i}", "community", "Synthetic")
+        log = RegistryLog(store)
+        assert log.integrator().turn().signed
+        with log.snapshot() as view:
+            original = view.db.one
+            checked = []
+
+            def counted(sql: str, *args: Any, **kwargs: Any) -> dict[str, Any] | None:
+                if "FROM hub_claims" in sql:
+                    checked.append(sql)
+                return original(sql, *args, **kwargs)
+
+            monkeypatch.setattr(view.db, "one", counted)
+            bundle = view.tile("entries/000", None)
+            assert len(checked) == 1
+            base = view.tile("0/000", None)
+            hashes = [base[i : i + fmt.HASH_BYTES] for i in range(0, len(base), fmt.HASH_BYTES)]
+            assert len(fmt.read_entries(bundle, 0, hashes)) == 256
+            assert view.tile("1/000.p/1", None) == fmt.tree_levels(hashes)[-1][0]
+            assert len(view.tile("0/001.p/1", None)) == fmt.HASH_BYTES
+        with TestClient(create_registry_app(store=store)) as client:
+            for path in (
+                "tile/entries/000.p/1",
+                "tile/8/000",
+                "tile/0/000.p/1",
+                "tile/bad",
+                "entries/-1",
+                "proof/consistency?from=1&to=258",
+            ):
+                answer = client.get("/v1/log/" + path)
+                assert answer.status_code == 404, (path, answer.text)
+        assert store.verify()["ok"]
+
+
+@pytest.mark.usefixtures("manual_turns")
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        ("payload-shape", fmt.MALFORMED),
+        ("payload-keys", fmt.ARTIFACT),
+        ("content", fmt.EVENT_HASH),
+        ("small", fmt.TOO_LARGE),
+        ("origin", fmt.ORIGIN),
+        ("time", fmt.FORK),
+        ("tile", fmt.TILES),
+    ],
+)
+def test_public_proofs_reject_altered_sources_without_serving_the_payload(
+    signing: tuple[bytes, bytes],
+    registry: Registry,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    code: str,
+) -> None:
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    log = RegistryLog(store)
+    assert log.integrator().turn().signed
+    with log.snapshot() as snapshot:
+        size = snapshot.head.size
+    with store._db.session(exclusive=False) as db:
+        if fault.startswith("payload") or fault == "content":
+            row = db.one("SELECT payload FROM hub_events WHERE event = 'agent.published'")
+            assert row
+            altered = json.loads(row["payload"])
+            altered["archive_sha256"] = "0" * 64
+            if fault == "payload-keys":
+                altered["private"] = "private-do-not-serve"
+            db.all(
+                "UPDATE hub_events SET payload = ? WHERE event = 'agent.published'",
+                ("[]" if fault == "payload-shape" else json.dumps(altered),),
+            )
+        elif fault == "origin":
+            db.all("UPDATE hub_meta SET value = ? WHERE key = 'log.origin'", ("other/log",))
+        elif fault == "time":
+            db.all("UPDATE hub_log_heads SET time = time + 1")
+        elif fault == "tile":
+            db.all("UPDATE hub_log_tiles SET hashes = ?", (bytes(size * fmt.HASH_BYTES),))
+        else:
+            monkeypatch.setattr(fmt, "MAX_RECEIPT_BYTES", 32)
+    result = registry.client.get("/v1/log/receipts", params={"version": SUBJECT, "size": size})
+    assert result.status_code == 503 and result.json()["error"] == code, result.text
+    assert "private-do-not-serve" not in result.text
+    if fault in ("time", "tile"):
+        assert not store.verify()["ok"]
+
+
+def test_the_hosted_registry_does_not_lose_a_committed_write_on_a_missed_turn(
+    signing: tuple[bytes, bytes],
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    as_hosted(monkeypatch)
+    with RegistryStore(db_target) as store:
+        log = RegistryLog(store)
+        store.create_namespace("published", "community", "Synthetic")
+        with monkeypatch.context() as patch:
+
+            def failed() -> integration.Turn:
+                raise RuntimeError("synthetic-private-detail")
+
+            patch.setattr(log._writer, "turn", failed)
+            log.after_write()
+            assert "synthetic-private-detail" not in caplog.text
+            patch.setattr(log._writer, "turn", lambda: integration.Turn(alert="log.untrusted"))
+            log.after_write()
+            assert "log.untrusted" in caplog.text
+        assert log.log_lag()["behind"] == 1
+        log.after_write()
+        with log.snapshot() as view:
+            assert view.head.size == 2
+        assert store.verify()["ok"]
+
+
+def test_two_log_names_must_be_different(
+    signing: tuple[bytes, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ORIGIN)
+    with pytest.raises(MendariError, match="different"):
+        settings.registry_log_settings()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_a_registry_turn_failure_keeps_the_engine_job_and_reports_the_failure(
+    signing: tuple[bytes, bytes],
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raises: bool,
+) -> None:
+    from tests.support.log_http import signing as engine_signing
+
+    as_hosted(monkeypatch)
+    engine_signing(monkeypatch)
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+
+    def failed(budget_s: float) -> tuple[dict[str, Any], str]:
+        if raises:
+            raise RuntimeError("private-error")
+        return {"alert": "log.order", "more": False, "signed": False}, "log.order"
+
+    monkeypatch.setattr(app.state.registry_log, "scheduled", failed)
+    try:
+        with TestClient(app) as client:
+            answer = client.get("/api/internal/log", headers=SECRET)
+            assert answer.status_code == 200 and answer.json()["signed"]
+            assert answer.json()["alert"] == ("log.failed" if raises else "log.order")
+            assert "private-error" not in answer.text
+            with AuditStore(db_target) as store:
+                assert store.runs()["log"]["outcome"] == "failed"
+    finally:
+        app.state.registry_store.close()
