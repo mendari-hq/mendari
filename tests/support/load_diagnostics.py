@@ -12,19 +12,25 @@ from typing import Any
 
 from tests.support import load_job as job
 from tests.support import load_observer as observer
+from tests.support.e3_latency_routing import Plan, Trial, audit_stream
+
+P99_MISS = "beside B p99 must be within 1.20 times B alone"
+FIRST_MISS = "beside B first must succeed within 1.20 times B alone p99"
 
 
-def worker_for(regime: str, org: str, ordinal: int) -> int:
+def worker_for(regime: str, org: str, ordinal: int, mirror: bool = False) -> int:
     """The server of a fixed offer in a two-process trial. Route consecutive pairs
     together so idempotency keys don't divide the workers into two different populations."""
     pair = ordinal // job.KEYED_EVERY
     if regime == "balanced":
-        return pair % 2
-    if regime == "segregated":
-        return int(org == job.ORG_B)
-    if regime == "skewed":
-        return int((pair % 4 == 3) != (org == job.ORG_B))
-    raise ValueError("unknown two-worker regime")
+        worker = pair % 2
+    elif regime == "segregated":
+        worker = int(org == job.ORG_B)
+    elif regime in ("skewed", "same-skew"):
+        worker = int((pair % 4 == 3) != (regime == "skewed" and org == job.ORG_B))
+    else:
+        raise ValueError("unknown two-worker regime")
+    return worker ^ mirror
 
 
 @dataclass
@@ -50,7 +56,11 @@ def _counts(rows: Sequence[_Row], end: float) -> dict[str, Any]:
     }
 
 
-def _timing(rows: Sequence[_Row]) -> dict[str, Any]:
+def _wait(sample: dict[str, Any]) -> float:
+    return sum(sample["ms"][name] for name in (*observer.POOLS, "guard_thread", "later_thread"))
+
+
+def _timing(rows: Sequence[_Row], detailed: bool = False) -> dict[str, Any]:
     """Marginal percentiles and, separately, means on the SAME slow responses."""
     measured = [(r.answer, r.sample) for r in rows if r.sample is not None]
     if not measured:
@@ -63,7 +73,14 @@ def _timing(rows: Sequence[_Row]) -> dict[str, Any]:
         "pool": observer.POOLS,
         "transaction_with_chain": ("transaction", "chain_wait", "chain_held"),
     }
+    extra: dict[str, Any] = {}
+    if detailed:
+        waits = [_wait(s) for _, s in measured]
+        extra["combined_wait_ms"] = {
+            f"p{p}": round(job.percentile(waits, p / 100), 4) for p in (50, 95, 99)
+        }
     return {
+        **extra,
         "count": len(measured),
         "p99_ms": {
             key: round(job.percentile([s["ms"][key] for _, s in measured], 0.99), 4)
@@ -90,6 +107,92 @@ def _timing(rows: Sequence[_Row]) -> dict[str, Any]:
     }
 
 
+def _outcomes(
+    rows: list[_Row],
+    stream: list[job.Answer],
+    start: float,
+    end: float,
+    org: str,
+    trial: Trial | None,
+) -> dict[str, Any]:
+    """A send cohort in actual send order. Include its own due cohort and first arrival."""
+    detailed = trial is not None
+    metered = trial is None or trial.observe
+    seconds = end - start
+    sent = [r.answer for r in rows]
+    due = [a for a in stream if start <= a.intended < end]
+    longest = streak = 0
+    refused: dict[str, list[_Row]] = {}
+    for row in rows:
+        if row.answer.status == 503:
+            sample = row.sample
+            cause = f"{sample['stage']}.{sample['reason']}" if sample else "unobserved"
+            refused.setdefault(cause, []).append(row)
+            streak += 1
+            longest = max(longest, streak)
+        else:
+            streak = 0
+    counts = _counts(rows, end)
+    if not metered:
+        counts["admitted"] = None
+    first = sent[0] if sent else None
+    observation = (rows[0].sample or {}) if rows else {}
+    p99_s = job.p99_answered(sent) if sent else math.inf
+    result = {
+        **counts,
+        "seconds": seconds,
+        "due": len(due),
+        "timely": sum(
+            start <= a.sent < end
+            and 0 <= round((a.sent - a.intended) * 1e9) <= job.CLIENT_LAG_S * 1e9
+            for a in due
+        ),
+        "successes_per_s": round(counts["successes"] / seconds, 3) if seconds > 0 else None,
+        "attempts_per_success": round(len(sent) / counts["successes"], 3)
+        if counts["successes"]
+        else None,
+        "first": {
+            "after_ms": round((first.sent - start) * 1000, 4),
+            "lag_ms": round((first.sent - first.intended) * 1000, 4),
+            "status": first.status,
+            "refused": first.status == 503,
+            "stage": observation.get("stage"),
+            "reason": observation.get("reason") if first.status == 503 else None,
+            "took_ms": first.took * 1000,
+            "keyed": first.keyed,
+            "worker": first.worker,
+        }
+        if first
+        else None,
+        "longest_refusal_run": longest,
+        "scored_p99_ms": p99_s * 1000 if math.isfinite(p99_s) else None,
+        "invalid_samples": sum(r.sample is None for r in rows) if metered else 0,
+        "timing": _timing(
+            [r for r in rows if r.useful or (org == job.STRANGERS and r.answer.status == 401)],
+            detailed,
+        ),
+        "refusals": {
+            cause: {
+                "latency": job.latency([r.answer for r in group], 503),
+                "timing": _timing(group, detailed),
+            }
+            for cause, group in sorted(refused.items())
+        },
+    }
+    if detailed:
+        result.update(
+            carry_in=sum(a.intended < start for a in sent),
+            sent_after=sum(a.sent >= end for a in due),
+            in_flight_at_start=sum(a.sent < start < a.sent + a.took for a in stream),
+        )
+        if first:
+            result["first"]["carry_in"] = first.intended < start
+            if observation:
+                result["first"]["combined_wait_ms"] = round(_wait(observation), 4)
+                result["first"]["ms"] = observation["ms"]
+    return result
+
+
 def _interval(
     phase: str,
     org: str,
@@ -101,6 +204,7 @@ def _interval(
     owners: dict[str, job.Answer],
     workers: int,
     failures: list[str],
+    trial: Trial | None,
 ) -> dict[str, Any]:
     label = f"{phase} {org}"
     seconds = end - start
@@ -130,90 +234,55 @@ def _interval(
         failures.append(f"{label} harness: empty, duplicate, late or under-driven stream")
 
     rows = []
-    longest = streak = 0
-    refused: dict[str, list[_Row]] = {}
     for a in sent:
         useful = False
         if a.status == 200 and a.decision and owners.get(a.decision) is a:
             owners.pop(a.decision)
             useful = a.decision in recorded
-        sample = observer.decode(a.timing, a.took)
+        sample = observer.decode(a.timing, a.took) if trial is None or trial.observe else None
         if (
             a.org != org
             or not 0 <= a.worker < workers
             or (sample is not None and a.status == 200 and sample["stage"] != "admitted")
         ):
             sample = None
-        row = _Row(a, sample, useful)
-        rows.append(row)
-        if a.status == 503:
-            cause = f"{sample['stage']}.{sample['reason']}" if sample else "unobserved"
-            refused.setdefault(cause, []).append(row)
-            streak += 1
-            longest = max(longest, streak)
-        else:
-            streak = 0
-    counts = _counts(rows, end)
-    invalid = sum(r.sample is None for r in rows)
-    if invalid:
+        rows.append(_Row(a, sample, useful))
+    result = _outcomes(rows, stream, start, end, org, trial)
+    if invalid := result["invalid_samples"]:
         failures.append(f"{label} harness: {invalid} missing or invalid diagnostic samples")
-    if org != job.STRANGERS and not counts["successes"]:
+    if org != job.STRANGERS and not result["successes"]:
         failures.append(f"{label} no distinct recorded success")
-    if org == job.ORG_A and phase == "stopped" and not counts["completed_in_phase"]:
+    if org == job.ORG_A and phase == "stopped" and not result["completed_in_phase"]:
         failures.append(f"{label} no completion while the writer was stopped")
     if org == job.ORG_B and any(a.status != 200 for a in sent):
         failures.append(f"{label} refused")
-    if counts["statuses"].get("200", 0) != counts["successes"]:
+    if result["statuses"].get("200", 0) != result["successes"]:
         failures.append(f"{label} duplicate or unrecorded success")
-    first = sent[0] if sent else None
-    observation = (rows[0].sample or {}) if rows else {}
-    p99_s = job.p99_answered(sent) if sent else math.inf
-    return {
-        **counts,
-        "offered_per_s": rate,
-        "seconds": seconds,
-        "due": len(due),
-        "timely": timely,
-        "lag_p99_ms": p99 / 1e6 if lag or sent_lag else None,
-        "successes_per_s": round(counts["successes"] / seconds, 3) if seconds > 0 else None,
-        "attempts_per_success": round(len(sent) / counts["successes"], 3)
-        if counts["successes"]
-        else None,
-        "first": {
-            "after_ms": round((first.sent - start) * 1000, 4),
-            "lag_ms": round((first.sent - first.intended) * 1000, 4),
-            "status": first.status,
-            "refused": first.status == 503,
-            "stage": observation.get("stage"),
-            "reason": observation.get("reason") if first.status == 503 else None,
-            "took_ms": first.took * 1000,
-            "keyed": first.keyed,
-            "worker": first.worker,
-        }
-        if first
-        else None,
-        "longest_refusal_run": longest,
-        "scored_p99_ms": p99_s * 1000 if math.isfinite(p99_s) else None,
-        "by_key": {
-            key: _counts([r for r in rows if r.answer.keyed == keyed], end)
-            for key, keyed in (("keyed", True), ("unkeyed", False))
-        },
-        "by_worker": {
-            str(worker): _counts([r for r in rows if r.answer.worker == worker], end)
-            for worker in range(workers)
-        },
-        "invalid_samples": invalid,
-        "timing": _timing(
-            [r for r in rows if r.useful or (org == job.STRANGERS and r.answer.status == 401)]
-        ),
-        "refusals": {
-            cause: {
-                "latency": job.latency([r.answer for r in group], 503),
-                "timing": _timing(group),
-            }
-            for cause, group in sorted(refused.items())
-        },
-    }
+
+    def group(worker: int | None = None, keyed: bool | None = None) -> dict[str, Any]:
+        def selected(a: job.Answer) -> bool:
+            return (worker is None or a.worker == worker) and (keyed is None or a.keyed == keyed)
+
+        chosen = [r for r in rows if selected(r.answer)]
+        if trial is None:
+            return _counts(chosen, end)
+        return _outcomes(chosen, [a for a in stream if selected(a)], start, end, org, trial)
+
+    def by_key(worker: int | None = None) -> dict[str, Any]:
+        return {"keyed": group(worker, True), "unkeyed": group(worker, False)}
+
+    result.update(
+        offered_per_s=rate,
+        lag_p99_ms=p99 / 1e6 if lag or sent_lag else None,
+        by_key=by_key(),
+        by_worker={str(w): group(w) for w in range(workers)},
+    )
+    if trial is not None:
+        result["due_lag_p99_ms"] = job.percentile(lag, 0.99) / 1e6 if lag else None
+        result["sent_lag_p99_ms"] = job.percentile(sent_lag, 0.99) / 1e6 if sent_lag else None
+        for w in range(workers):
+            result["by_worker"][str(w)]["by_key"] = by_key(w)
+    return result
 
 
 def _isolation(phases: dict[str, Any], failures: list[str]) -> dict[str, Any]:
@@ -227,9 +296,9 @@ def _isolation(phases: dict[str, Any], failures: list[str]) -> dict[str, Any]:
         limit is not None and first and first["status"] == 200 and first["took_ms"] <= limit
     )
     if not p99_held:
-        failures.append("beside B p99 must be within 1.20 times B alone")
+        failures.append(P99_MISS)
     if not first_held:
-        failures.append("beside B first must succeed within 1.20 times B alone p99")
+        failures.append(FIRST_MISS)
     stop_limit = (
         beside + max(beside * job.ORG_MARGIN, 1000 * job.ORG_FLOOR_S)
         if beside is not None
@@ -261,15 +330,14 @@ def assess(
     recorded: set[str],
     workers: int,
     regime: str,
+    *,
+    trial: Trial | None = None,
+    plans: dict[str, Plan] | None = None,
+    primed: set[str] | None = None,
 ) -> dict[str, Any]:
     """Judge the planned streams, even when an entire client's answers are absent."""
     failures: list[str] = []
     result: dict[str, Any] = {"routing": regime, "phases": {}, "failures": failures}
-    # A later response for a warm-up or another stream's decision earns no progress.
-    owners: dict[str, job.Answer] = {}
-    for a in sorted((a for _, group in streams.values() for a in group), key=lambda a: a.sent):
-        if a.status == 200 and a.decision:
-            owners.setdefault(a.decision, a)
     expected = (
         {"overload": (job.LOAD_ORG,)}
         if "overload" in phases
@@ -280,6 +348,27 @@ def assess(
             "stopped": (job.ORG_B, job.ORG_A),
         }
     )
+    eligible: set[int] = set()
+    if trial is not None:
+        if workers != 2 or regime != trial.routing or not plans:
+            raise ValueError("the routing experiment needs its two workers and offer plan")
+        result.update(
+            schedule={}, mirrored=trial.mirror, observed=trial.observe, scored=trial.score
+        )
+        for org in (job.ORG_A, job.ORG_B, job.STRANGERS):
+            intervals = {name: phases[name] for name, orgs in expected.items() if org in orgs}
+            summary, unique = audit_stream(
+                org, plans[org], streams.get(org, (0.0, []))[1], intervals, trial, failures
+            )
+            result["schedule"][org] = summary
+            eligible.update(unique)
+    # A later answer for a prime, warm-up or another stream's decision earns no progress.
+    owners: dict[str, job.Answer] = {}
+    for a in sorted((a for _, group in streams.values() for a in group), key=lambda a: a.sent):
+        if a.status == 200 and a.decision and (not primed or a.decision not in primed):
+            owners.setdefault(a.decision, a)
+    if trial is not None:
+        owners = {d: a for d, a in owners.items() if id(a) in eligible}
     for name, orgs in expected.items():
         start, end = phases[name]
         result["phases"][name] = {
@@ -293,6 +382,7 @@ def assess(
                 owners,
                 workers,
                 failures,
+                trial,
             )
             for org in orgs
         }
