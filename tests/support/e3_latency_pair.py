@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -20,12 +19,15 @@ def _valid(run: dict[str, Any], d: dict[str, Any]) -> bool:
     """Allow the two isolation misses the experiment is trying to explain, no other failures."""
     limits, priming = d["limits_by_worker"], d["priming"]
     isolation = d["isolation"]
+    outside = d["schedule"][B].get("outside_statuses")
     return bool(
         run["verified"]
         and run["unrecorded"] == 0
         and set(d["failures"]) <= {P99_MISS, FIRST_MISS}
         and set(run["failures"]) <= {f"diagnostics: {f}" for f in d["failures"]}
         and isolation["zero_refusals"]
+        and isinstance(outside, dict)
+        and all(code == "200" or count == 0 for code, count in outside.items())
         and isolation["stopped_held"]
         and d["stop_confirmed"]
         and priming["successes"] == priming["recorded"] == 4
@@ -81,11 +83,14 @@ def _sparse(d: dict[str, Any]) -> dict[str, Any]:
     timing = b["timing"]
     wait = None
     if d["observed"] and timing["count"] == b["sent"] > 0:
-        wait = timing.get("combined_wait_ms", {}).get("p99")
+        wait = timing.get("combined_wait_p99_ns")
+    p99 = b.get("scored_p99_ns")
     return {
         "sent": b["sent"],
-        "p99_ms": b["scored_p99_ms"],
-        "combined_wait_p99_ms": wait,
+        "p99_ns": p99,
+        "combined_wait_p99_ns": wait,
+        "p99_ms": p99 / 1e6 if type(p99) is int else None,
+        "combined_wait_p99_ms": wait / 1e6 if type(wait) is int else None,
         "p99_held": d["isolation"]["p99_held"],
         "first_held": d["isolation"]["first_held"],
     }
@@ -109,8 +114,8 @@ def compare(same: dict[str, Any], skew: dict[str, Any]) -> dict[str, Any]:
     if not matched:
         withheld.append("A useful rates must be positive and within 5% in each key class")
     b = {arm: _sparse(d) for arm, d in zip(ARMS, diagnostics, strict=True)}
-    metrics = ("p99_ms", "combined_wait_p99_ms")
-    if any(row[m] is None or not math.isfinite(row[m]) for row in b.values() for m in metrics):
+    metrics = ("p99_ns", "combined_wait_p99_ns")
+    if any(type(row[m]) is not int or row[m] < 0 for row in b.values() for m in metrics):
         withheld.append("missing or incomplete B latency or wait measurements")
     return {
         "shape": runs[0]["shape"],

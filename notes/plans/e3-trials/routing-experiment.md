@@ -105,7 +105,10 @@ also fails the job. Ordinary and harness failures always fail it.
   group. Successes count one distinct recorded 200 per logical offer by send
   phase. `completed_in_phase` also requires the full read before the end.
   With the meter off, admissions and refusal causes are unknown.
-- Any B non-200 fails. Each non-200 scores infinity (nonfinite or absent
+- Any B non-200 fails, including warm-up, the gap before the stopped writer
+  and drain. Each schedule records `outside_statuses` by send time. The pair
+  reader withholds attribution if those counts are missing or B was refused.
+  Each non-200 scores infinity (nonfinite or absent
   scores appear as JSON null). B's beside p99 and first must each be at most
   1.20× its alone p99. Only stopped B gets beside p99 plus the larger of
   20% of beside and 250 ms. A must finish recorded work during the confirmed
@@ -115,7 +118,10 @@ also fails the job. Ordinary and harness failures always fail it.
 ## Attribution and limits
 
 `timing.combined_wait_ms` takes p50, p95 and p99 **after** summing the four
-local pool checkouts and both dispatch waits per response. Validation and
+local pool checkouts and both dispatch waits per response. The pair comparator
+uses `scored_p99_ns` and `timing.combined_wait_p99_ns` before display rounding.
+The ordinary and diagnostic scores apply the inclusive margin to nanoseconds.
+Validation and
 chain waits are separate. Success timing uses distinct recorded 200s (401s
 for strangers). Refusals have separate timing by stage and cause. Each tail
 uses its own group's full-read p99 and includes ties.
@@ -124,7 +130,8 @@ With `--wire`, the 512-byte timing value also carries a second partition.
 Add `timing.wire.tail_mean_ms` to the site tail means within that view only.
 The site fields cover checkout, check, entry, statement, finish (commit or
 rollback) and combined write/commit. Each pipeline counts once, including
-its client work through Sync. The existing chain durations overlap those
+its client work through Sync. A rollback after an unsuccessful opening is
+counted as finish time. The existing chain durations overlap those
 turns and remain in the original view. Worker CPU overlaps wall time.
 Caller labels are closed, with unclassified sites under `other`. Compact
 durations round down to microseconds, leaving fractions in the residual.

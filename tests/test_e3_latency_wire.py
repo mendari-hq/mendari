@@ -23,7 +23,7 @@ def test_rollback_of_an_unentered_session_is_a_finish_even_after_a_failed_openin
     counter = trips.RoundTrips()
     events: list[tuple[str, float, float]] = []
     counter.listen_wire(lambda kind, sent, answered: events.append((kind, sent, answered)))
-    connection = SimpleNamespace(pgconn=object())
+    connection = SimpleNamespace(pgconn=object(), closed=False)
     monkeypatch.setattr(trips, "_replace", monkeypatch.setattr)
     monkeypatch.setattr(
         trips.db_module, "_roll_back", lambda conn: counter._trip(conn.pgconn, 0.006, 0.010)

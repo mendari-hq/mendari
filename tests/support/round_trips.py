@@ -483,7 +483,10 @@ class RoundTrips:
         if session is None:
             return
         if self._wire is not None:
-            self._wire(("entry", "statement", "finish")[session._phase], sent, answered)
+            phase = ("entry", "statement", "finish")[session._phase]
+            if getattr(self._local, "rolling_back", None) is connection:
+                phase = "finish"
+            self._wire(phase, sent, answered)
         session._last_answered = answered
         if session._phase == _OPENING:
             session.opening += 1
@@ -741,6 +744,19 @@ def _wrap_backend(counter: RoundTrips) -> None:
     ping = PostgresBackend.ping
     open_backend = PostgresBackend.__init__
     check_baseline = db_module.check_baseline
+    roll_back = db_module._roll_back
+
+    def counted_rollback(connection: Any) -> None:
+        # A failed opening can roll back without ever reaching _enter or
+        # _leave. Change the wire label only, preserving the trip inventory.
+        if counter._wire is None or connection.closed:
+            return roll_back(connection)
+        previous = getattr(counter._local, "rolling_back", None)
+        counter._local.rolling_back = connection.pgconn
+        try:
+            roll_back(connection)
+        finally:
+            counter._local.rolling_back = previous
 
     def in_session(kind: str, exclusive: bool, opened: Any) -> Iterator[Any]:
         """Run a pooled session's context manager, in its three parts."""
@@ -807,6 +823,7 @@ def _wrap_backend(counter: RoundTrips) -> None:
         return check_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
+    _replace(db_module, "_roll_back", counted_rollback)
     _replace(PostgresBackend, "snapshot", counted_snapshot)
     _replace(PostgresBackend, "unchained", counted_unchained)
     _replace(PostgresBackend, "ping", counted_ping)
