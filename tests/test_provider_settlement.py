@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Usage for live decisions that stop between a send and the record (ADR-0032).
+
+On both databases, check what the decision actually kept, and count attempts to write
+usage on its own. A claim's guard leaves usage unconditional even when it writes no
+decision. A caller that lost the answer to COMMIT cannot infer rollback from an error.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+import psycopg
+import pytest
+
+from mendari import Agent, AuditStore, CallBudget, Decision
+from mendari.core import failpoints, idempotency, tenancy
+from mendari.core.audit import StopsMoved
+from mendari.core.db import PostgresBackend
+from mendari.core.decision import Basis
+from mendari.errors import DecisionUnrecorded, ProviderError, StoreBusy
+from mendari.providers.base import METER, OVER_QUOTA, Metered, measuring
+from tests.conftest import postgres_target
+from tests.support.confidence_agents import REFILL, serve
+from tests.test_idempotency import SCOPE, claim_of, hashed
+from tests.test_provider_accounting import reply
+from tests.test_record_write import cut
+from tests.test_usage_counted_once import once
+from tests.test_usage_ledger import gateway
+
+PRICED = Metered(1, 1, 10, 5, 0.001)
+SENT = Metered(1)
+
+
+def standalone(store: AuditStore, monkeypatch: pytest.MonkeyPatch) -> list[Mapping[str, Metered]]:
+    """Every attempt, including an empty or failed one, outside the record."""
+    attempts: list[Mapping[str, Metered]] = []
+    original = store.add_usage
+
+    def add(purpose: str, usage: Mapping[str, Metered]) -> None:
+        assert purpose == "decision"
+        attempts.append(usage)
+        original(purpose, usage)
+
+    monkeypatch.setattr(store, "add_usage", add)
+    return attempts
+
+
+def ledger(store: AuditStore) -> dict[str, Metered]:
+    rows = store.usage_ledger()
+    assert all(row["purpose"] == "decision" for row in rows)
+    assert len(rows) == len({row["provider_type"] for row in rows})
+    return {
+        row["provider_type"]: Metered(
+            row["calls"],
+            row["priced_calls"],
+            row["input_tokens"],
+            row["output_tokens"],
+            row["cost_usd"] or 0.0,
+        )
+        for row in rows
+    }
+
+
+@pytest.mark.parametrize("ordinary", [False, True], ids=["bug", "provider"])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "preflight",
+        "upstream.provider.after",
+        "make_answer",
+        "next_slot",
+        "decision.hold.after_read",
+        "decision.record.before",
+        "prepare",
+        "rebuild",
+        "db.commit.after",
+        "decision.record.after",
+    ],
+)
+def test_a_send_is_kept_once_and_an_unexpected_error_still_escapes(
+    store: AuditStore,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    ordinary: bool,
+) -> None:
+    """Only an ordinary error *in* a slot is reduced to a failure in a recorded result."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return reply(request)
+
+    gateway(monkeypatch, respond)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = standalone(store, monkeypatch)
+    fault = ProviderError("invalid_response", "synthetic") if ordinary else RuntimeError("bug")
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise fault
+
+    points: dict[str, failpoints.Action] = {}
+    if stage in ("preflight", "make_answer"):
+        monkeypatch.setattr(subject.providers["router"], stage, fail)
+    elif stage == "next_slot":
+        monkeypatch.setattr(subject.providers["screen"], "preflight", fail)
+    elif stage == "prepare":
+        monkeypatch.setattr(store, "_prepared", fail)
+    elif stage == "rebuild":
+
+        def move(*args: Any, **kwargs: Any) -> None:
+            raise StopsMoved(hold="synthetic")
+
+        monkeypatch.setattr(store, "record", move)
+        monkeypatch.setattr(Basis, "moved", fail)
+    elif stage == "db.commit.after":
+        # Postgres commits read sessions too. Arm only for the decision's own write.
+        recording = False
+
+        def ready(name: str, context: Mapping[str, Any]) -> None:
+            nonlocal recording
+            if "INSERT INTO audit_events" in context["sql"]:
+                recording = True
+
+        def after(name: str, context: Mapping[str, Any]) -> None:
+            if recording:
+                raise fault
+
+        points["db.statement.before"] = ready
+        points[stage] = after
+    else:
+        points[stage] = once(failpoints.fail(fault))
+
+    handled = ordinary and stage in (
+        "preflight",
+        "upstream.provider.after",
+        "make_answer",
+        "next_slot",
+    )
+    committed = handled or stage in ("decision.record.after", "db.commit.after")
+    expected = (
+        {}
+        if stage == "preflight"
+        else {"llm": SENT if stage == "upstream.provider.after" else PRICED}
+    )
+    with tenancy.acting_for("synthetic"), failpoints.install(points):
+        if handled:
+            result = subject(REFILL)
+            assert set(result.errors.values()) == {"invalid_response"}
+            assert result.usage == expected
+            if expected:
+                assert result.cost_usd == (None if expected["llm"] == SENT else 0.001)
+                assert result.input_tokens == expected["llm"].input_tokens
+        else:
+            with pytest.raises(type(fault)) as caught:
+                subject(REFILL)
+            assert caught.value is fault
+    assert METER.get() is None and OVER_QUOTA.get() is None
+    assert len(requests) == int(bool(expected))
+    assert len(store.query()) == int(committed)
+    assert attempts == ([expected] if expected and not committed else [])
+    assert ledger(store) == expected
+    assert all(row["org"] == "synthetic" for row in store.usage_ledger())
+    assert store.verify(notes=True)["ok"]
+
+
+def test_a_later_bug_keeps_the_first_calls_price_and_the_unanswered_send(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway(monkeypatch, lambda request: reply(request, "destination"))
+    calls = serve(monkeypatch, [ValueError("unexpected")])
+    budget = CallBudget(store, {"llm": 1, "agent": 1}, org_limits={"agent": 1, "llm": 1})
+    subject = Decision(
+        triage_agent, providers={"router": "llm", "screen": "agent"}, store=store, budget=budget
+    )
+    attempts = standalone(store, monkeypatch)
+    with pytest.raises(ValueError, match="unexpected"):
+        subject(REFILL)
+    assert len(calls) == store.usage("agent") == store.usage("llm") == 1
+    assert store.org_usage("default") == {"agent": 1, "llm": 1}
+    assert attempts == [{"llm": PRICED, "agent": SENT}]
+    assert ledger(store) == attempts[0] and not store.query()
+    assert {row["provider_type"]: row["cost_usd"] for row in store.usage_ledger()} == {
+        "llm": 0.001,
+        "agent": None,
+    }
+
+
+@pytest.mark.parametrize("outcome", ["busy", "lost"])
+def test_failure_of_standalone_usage_never_retries_or_masks_the_original_bug(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    original = store.add_usage
+    attempted = []
+
+    def refuse(purpose: str, usage: Mapping[str, Metered]) -> None:
+        attempted.append(usage)
+        if outcome == "busy":
+            raise StoreBusy("connection")
+        original(purpose, usage)
+        raise RuntimeError("reply lost")
+
+    monkeypatch.setattr(store, "add_usage", refuse)
+    bug = ValueError("original bug")
+    with (
+        failpoints.install({"decision.record.before": failpoints.fail(bug)}),
+        pytest.raises(ValueError) as caught,
+    ):
+        subject(REFILL)
+    assert caught.value is bug and caught.value.__cause__ is not None
+    assert attempted == [{"llm": PRICED}]
+    assert ledger(store) == ({} if outcome == "busy" else {"llm": PRICED})
+    assert not store.query()
+
+
+def test_no_second_attempt_on_a_final_busy_record_and_a_busy_ledger(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = []
+
+    def busy(*args: Any, **kwargs: Any) -> None:
+        attempts.append("busy")
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(store, "record", busy)
+    monkeypatch.setattr(store, "add_usage", busy)
+    monkeypatch.setattr("mendari.core.decision.retried", lambda work, **kwargs: work())
+    with pytest.raises(DecisionUnrecorded) as caught:
+        subject(REFILL)
+    assert caught.value.calls_unkept == 1 and attempts == ["busy", "busy"]
+    assert not ledger(store) and not store.query()
+
+
+def test_a_fenced_claim_already_wrote_its_usage_with_its_guard(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = standalone(store, monkeypatch)
+    keys = store.idempotency
+    row, _ = keys.reserve(
+        SCOPE,
+        hashed("stale"),
+        fingerprint="f" * 64,
+        route="POST /api/test",
+        result_kind="decision",
+        ids=(str(uuid.uuid4()),),
+        lease_s=-1.0,
+    )
+    stale = claim_of(keys, row)
+    taken = keys.take_over(SCOPE, row.key_hash, lease_s=60.0)
+    assert taken is not None
+    with idempotency.claiming(stale), pytest.raises(idempotency.ClaimFenced):
+        subject(REFILL)
+    assert stale.fenced and not store.query() and ledger(store) == {"llm": PRICED}
+    with idempotency.claiming(claim_of(keys, taken)):
+        current = subject(REFILL)
+    assert current.id == stale.ids[0] and len(store.query()) == 1
+    assert ledger(store) == {"llm": Metered(2, 2, 20, 10, 0.002)}
+    assert not attempts and store.verify(notes=True)["ok"]
+
+
+def test_an_unknown_commit_never_writes_usage_again(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test knows the server committed. The engine cannot learn that from its lookup."""
+    gateway(monkeypatch, reply)
+    monkeypatch.setattr(PostgresBackend, "outcome", lambda *_: None)
+    with postgres_target() as url, AuditStore(url) as store:
+        subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+        attempts = standalone(store, monkeypatch)
+        with (
+            failpoints.install({"db.commit.sent": once(cut(completed=True, url=url))}),
+            pytest.raises(psycopg.OperationalError),
+        ):
+            subject(REFILL)
+        assert not attempts and ledger(store) == {"llm": PRICED}
+        assert len(store.query()) == 1 and store.verify(notes=True)["ok"]
+
+
+def test_an_exception_in_a_measured_case_does_not_write_live_usage(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway(monkeypatch, reply)
+    attempts = standalone(store, monkeypatch)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    with (
+        measuring(),
+        failpoints.install({"decision.record.before": failpoints.fail(ValueError("case"))}),
+        pytest.raises(ValueError, match="case"),
+    ):
+        subject(REFILL)
+    assert not attempts and not ledger(store) and not store.query()
