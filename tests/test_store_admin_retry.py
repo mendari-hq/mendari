@@ -612,3 +612,60 @@ def test_an_incomplete_event_cannot_be_used_as_a_result_locator(
     incomplete = business(world)
     gone(call.send(world.client))
     assert business(world) == incomplete
+
+
+def test_retry_values_and_sign_off_text_stay_out_of_logs_and_key_rows(
+    world: Store, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from mendari.core import telemetry
+    from tests.support.otel_capture import Capture
+
+    call = prepare(world, "promote_version")
+    pem = archive.generate_key()[1].decode()
+    add = Call("add_store_key", call.headers, body={"public_pem": pem})
+    capture = Capture()
+    caplog.set_level(logging.DEBUG)
+    capsys.readouterr()
+    with telemetry.override(
+        tracer_provider=capture.tracer_provider, meter_provider=capture.meter_provider
+    ):
+        same(call.send(world.client), call.send(world.client), 201)
+        same(add.send(world.client, "author-key"), add.send(world.client, "author-key"), 201)
+        mismatch = call.send(world.client, json={"note": NOTE})
+        assert mismatch.status_code == 422
+    printed = capsys.readouterr()
+    traces = capture.text()
+    assert capture.spans and "mendari.idempotency" in traces
+    logged = " ".join((printed.out, printed.err, caplog.text, traces, mismatch.text))
+    keys = business(world)["idempotency_keys"]
+    for secret in (
+        NOTE,
+        KEY,
+        "committee",
+        pem.splitlines()[1],
+        call.headers["cookie"].split("=")[1],
+    ):
+        assert secret not in logged and secret not in json.dumps(keys)
+    for key in keys:
+        for column in ("claim", "key_hash", "fingerprint", "ids"):
+            assert key[column] not in logged
+
+
+def test_a_replacement_replay_requires_both_events_in_the_original_order(world: Store) -> None:
+    call = prepare(world, "promote_version")
+    first = call.send(world.client)
+    assert first.status_code == 201
+    retired, promoted = business(world)["audit_events"][-2:]
+    assert retired["hash"] == promoted["prev_hash"]
+    # The event hashes alone do not bind sequence numbers. A reordered
+    # replacement must not pass simply because both hashes can be found.
+    with world.db._db.session(exclusive=True) as db:
+        db.all(
+            "UPDATE audit_events SET seq = ? WHERE seq = ?",
+            (promoted["seq"] + 1, retired["seq"]),
+        )
+    before = business(world)
+    gone(call.send(world.client))
+    assert business(world) == before

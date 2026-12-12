@@ -92,3 +92,51 @@ def test_lost_withdrawal_reply_does_not_strand_the_dialog(site: Site) -> None:
     expect(dialog(page)).to_have_count(0)
     expect(page.locator("#agents-body")).to_contain_text("Nothing is waiting.")
     assert len(sent) == 2 and site.store.verify()["ok"]
+
+
+@pytest.mark.parametrize("fault", ["changed-person", "busy", "limited", "old-server"])
+def test_a_store_retry_cannot_change_person_or_drop_its_key(site: Site, fault: str) -> None:
+    roles = ["agent_author", "viewer"]
+    page = site.window(person(site, sub="author", org=CLINIC_A, roles=roles))
+    digest = copy(page)
+    agents(page)
+    replacement = person(site, sub="other", email="other@example.org", org=CLINIC_A, roles=roles)
+    seen: list[str] = []
+
+    def intercept(route: Route) -> None:
+        request = route.request
+        assert request.method == "DELETE"
+        assert request.headers["x-mendari-principal"] == person_id(IDP, "author")
+        seen.append(request.headers["idempotency-key"])
+        if fault == "old-server":
+            route.fulfill(status=400, json={"detail": "Unsupported key"})
+        elif len(seen) > 1:
+            route.continue_()
+        elif fault == "changed-person":
+            name, _, value = replacement["cookie"].partition("=")
+            page.context.add_cookies(
+                [{"name": name, "value": value, "url": site.base, "secure": True, "httpOnly": True}]
+            )
+            route.abort("failed")
+        else:
+            route.fulfill(
+                status=409 if fault == "busy" else 429,
+                headers={"retry-after": "0"},
+                json={"detail": "Retry later"},
+            )
+
+    page.route("**/api/store/versions/*", intercept)
+    page.locator(f'[data-withdraw="{digest}"]').click()
+    dialog(page).get_by_role("button", name="Withdraw", exact=True).click()
+    if fault in ("changed-person", "old-server"):
+        failure = "signed-in person changed" if fault == "changed-person" else "Unsupported key"
+        expect(dialog(page).get_by_role("alert")).to_contain_text(failure)
+        expected = "draft"
+    else:
+        expect(dialog(page)).to_have_count(0)
+        expected = "withdrawn"
+    assert len(seen) == (1 if fault == "old-server" else 2) and len(set(seen)) == 1
+    with site.store._db.snapshot() as db:
+        assert db.one("SELECT state FROM store_versions WHERE digest = ?", (digest,)) == {
+            "state": expected
+        }
