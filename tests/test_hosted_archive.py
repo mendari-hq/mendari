@@ -4,24 +4,27 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from threading import Lock
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from threading import Barrier, Lock
 
 import pytest
 
 from mendari import log_format as fmt
+from mendari.core import clock, ids
 from mendari.core.audit import AuditStore
-from mendari.core.log import hosted
+from mendari.core.log import archive_stage, hosted
 from mendari.core.log.integrator import Integrator
+from mendari.core.log.s3 import Conflict
+from mendari.core.log.s3 import Object as Version
 from tests.support.log_tables import trusted
+from tests.test_log_export import CLI, NODE, entry_file
 from tests.test_log_integrator import KEY, NEXT, chained
 
-
-@dataclass(frozen=True)
-class Version:
-    data: bytes
-    etag: str
-    version: str
+MAPPING_KEY = os.urandom(32)
 
 
 class Cut(BaseException):
@@ -42,7 +45,7 @@ class Bucket:
     def get(self, path: str, *, limit: int) -> Version | None:
         assert self.checked
         with self.lock:
-            value = self.objects.get(path, [None])[-1]
+            value = self.objects[path][-1] if path in self.objects else None
         if value is not None and len(value.data) > limit:
             raise ValueError("object too large")
         return value
@@ -66,7 +69,7 @@ class Bucket:
         with self.lock:
             versions = self.objects.setdefault(path, [])
             if (versions[-1].etag if versions else None) != etag:
-                raise FileExistsError(path)
+                raise Conflict("archive_conflict")
             item = Version(data, hashlib.sha256(data).hexdigest(), str(len(versions) + 1))
             versions.append(item)
             self.writes.append(path)
@@ -94,7 +97,7 @@ def test_the_hosted_archive_is_a_complete_independently_verifiable_export(
 ) -> None:
     root = _made(db_target, store)
     bucket = Bucket()
-    writer = hosted.Archive(bucket, root)
+    writer = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY)
     writer.bootstrap()
     result = writer.publish(store)
     assert result.heads == 3 and not result.more
@@ -111,8 +114,9 @@ def test_the_hosted_archive_is_a_complete_independently_verifiable_export(
     restored = writer.reconstruct()
     report = fmt.verify_log(restored, root)
     assert (report.leaves, report.heads, report.streams) == (538, 3, 2)
-    assert writer.binding("private-a").count == 366
-    assert writer.binding("private-b").count == 86
+    a, b = writer.binding("private-a"), writer.binding("private-b")
+    assert a and a.count == 366
+    assert b and b.count == 86 and a.bundle != b.bundle
     assert writer.binding("unknown") is None
     wrote = len(bucket.writes)
     assert writer.publish(store).heads == 0
@@ -124,16 +128,16 @@ def test_resume_after_every_durable_write_keeps_one_successor(
 ) -> None:
     root = _made(db_target, store)
     complete = Bucket()
-    writer = hosted.Archive(complete, root)
+    writer = hosted.Archive(complete, root, mapping_key=MAPPING_KEY)
     writer.bootstrap()
     writer.publish(store)
     for end in range(1, len(complete.writes) + 1):
         bucket = Bucket(cut=end)
-        first = hosted.Archive(bucket, root)
+        first = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, workers=1)
         with pytest.raises(Cut):
             first.bootstrap()
             first.publish(store)
-        resumed = hosted.Archive(bucket, root)
+        resumed = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY)
         resumed.bootstrap()
         resumed.publish(store)
         assert bucket.list_heads() == complete.list_heads()
@@ -151,14 +155,14 @@ def test_a_prepared_head_is_a_signing_floor_before_it_is_public(
 ) -> None:
     root = _made(db_target, store)
     bucket = Bucket()
-    writer = hosted.Archive(bucket, root)
+    writer = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY)
     writer.bootstrap()
     bucket.cut = len(bucket.writes) + 1
     with pytest.raises(Cut):
         writer.publish(store)
     assert "checkpoint" not in bucket.objects
     assert bucket.writes[-1].startswith("private/next/")
-    floor = hosted.Archive(bucket, root).floor()
+    floor = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY).floor()
     assert floor is not None and fmt.verify_head(floor.note, root).size == 255
 
 
@@ -167,7 +171,7 @@ def test_a_changed_unsigned_stream_index_never_reaches_a_private_bundle(
 ) -> None:
     root = _made(db_target, store)
     bucket = Bucket()
-    writer = hosted.Archive(bucket, root)
+    writer = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY)
     writer.bootstrap()
     before = list(bucket.writes)
     with store._db.session(exclusive=False) as db:
@@ -175,3 +179,242 @@ def test_a_changed_unsigned_stream_index_never_reaches_a_private_bundle(
     with pytest.raises(hosted.ArchiveRefused, match="org_walk"):
         writer.publish(store)
     assert bucket.writes == before
+
+
+def _archive(bucket: Bucket, root: fmt.TrustEntry) -> hosted.Archive:
+    return hosted.Archive(bucket, root, mapping_key=MAPPING_KEY)
+
+
+def test_private_reconstruction_after_cold_pages_and_heartbeats(
+    store: AuditStore, db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    _archive(bucket, root).bootstrap()
+    monkeypatch.setattr(archive_stage, "PAGE", 23)
+    monkeypatch.setattr(archive_stage, "TOUCHED", 2)
+    # One page per invocation, including across a key introduction and partial tiles.
+    for _ in range(300):
+        ran = _archive(bucket, root).publish(store, max_pages=1)
+        if not ran.more:
+            break
+    assert not ran.more and ran.size == 538
+    assert len(bucket.list_heads()) == 3
+    assert Integrator(store, NEXT).turn(heartbeat=True).signed
+    assert _archive(bucket, root).publish(store).heads == 1
+    copy = tmp_path / "recovered"
+    entry = entry_file(db_target, tmp_path)
+    store.close()
+    report = _archive(bucket, root).restore(copy)
+    assert (report.leaves, report.heads, report.streams) == (538, 4, 2)
+    assert not copy.stat().st_mode & 0o077
+    with pytest.raises(FileExistsError):
+        _archive(bucket, root).restore(copy)
+    if NODE is None or not CLI.exists():
+        pytest.skip("build verifiers/log to check the offline copy with Node")
+    process = subprocess.run(
+        [NODE, str(CLI), "verify-dir", str(copy), "--entry", str(entry)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert process.returncode == 0, process.stdout + process.stderr
+    assert "valid: 538 leaves, 4 heads, 2 organizations' streams" in process.stdout
+
+
+def test_a_cut_before_the_first_public_key_cannot_undo_a_rotation(
+    store: AuditStore, db_target: str
+) -> None:
+    chained(store, 2)
+    assert Integrator(store, KEY, NEXT).turn(introduce=True).introduced
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    bucket.cut = len(bucket.writes) + 1
+    with pytest.raises(Cut):
+        archive.publish(store)
+    assert "log-keys.json" not in bucket.objects
+    floor = _archive(bucket, root).floor()
+    assert floor and floor.trusted.introductions
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM log_heads")
+    with pytest.raises(hosted.ArchiveRefused):
+        _archive(bucket, root).publish(store)
+    assert "checkpoint" not in bucket.objects
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        "missing-root",
+        "wrong-root",
+        "wrong-binding-key",
+        "missing-binding",
+        "missing-reverse",
+        "stale-checkpoint",
+        "hidden-checkpoint",
+        "changed-keys",
+        "changed-head",
+        "bad-receipt",
+        "unexpected-head",
+        "missing-preparation",
+        "wrong-tenant",
+        "lost-tile",
+        "missing-head",
+    ],
+)
+def test_an_incomplete_archive_never_passes_as_a_whole_copy(
+    store: AuditStore, db_target: str, corrupt: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    archive.publish(store)
+    a, b = archive.binding("private-a"), archive.binding("private-b")
+    assert a and b
+    paths = bucket.objects
+    if corrupt == "missing-root":
+        del paths["root.json"]
+    elif corrupt == "wrong-root":
+        paths["root.json"] = paths["checkpoint"]
+    elif corrupt == "wrong-binding-key":
+        archive = hosted.Archive(bucket, root, mapping_key=os.urandom(32))
+    elif corrupt == "missing-binding":
+        del paths[next(path for path in paths if path.startswith("private/bind/"))]
+    elif corrupt == "missing-reverse":
+        del paths["private/id/" + a.bundle]
+    elif corrupt == "stale-checkpoint":
+        paths["checkpoint"] = paths["checkpoint"][:1]
+    elif corrupt == "hidden-checkpoint":
+        del paths["checkpoint"]
+    elif corrupt == "changed-keys":
+        paths["log-keys.json"] = paths["log-keys.json"][:1]
+    elif corrupt == "changed-head":
+        paths[bucket.list_heads()[-1]] = paths[bucket.list_heads()[0]]
+    elif corrupt == "bad-receipt":
+        done = "private/complete/" + hashlib.sha256(bucket.read("checkpoint")).hexdigest()
+        paths[done] = [replace(paths[done][0], data=bytes(42))]
+    elif corrupt == "unexpected-head":
+        paths["heads/" + "9" * 20 + "-" + "9" * 20] = paths["checkpoint"]
+    elif corrupt == "missing-preparation":
+        del paths["private/next/start"]
+    elif corrupt == "wrong-tenant":
+        paths[fmt.org_path(a.bundle, 0, 256)] = paths[fmt.org_path(b.bundle, 0, b.count)]
+    elif corrupt == "lost-tile":
+        del paths[fmt.tile_path(0, 0, 256)]
+    else:
+        del paths[bucket.list_heads()[1]]
+    with pytest.raises(hosted.ArchiveRefused):
+        archive.reconstruct()
+
+
+def test_reservation_collision_never_shares_a_bundle(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    archive = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, workers=1)
+    archive.bootstrap()
+    choices = iter(["a" * 32, "a" * 32, "b" * 32])
+    monkeypatch.setattr(ids, "token_hex", lambda n: next(choices))
+    archive.publish(store)
+    a, b = archive.binding("private-a"), archive.binding("private-b")
+    assert a and b and {a.bundle, b.bundle} == {"a" * 32, "b" * 32}
+    with pytest.raises(hosted.ArchiveRefused):
+        archive.binding("")
+    assert fmt.verify_log(archive.reconstruct(), root).streams == 2
+
+
+def test_concurrent_exporters_finish_the_same_preparation(
+    store: AuditStore, db_target: str
+) -> None:
+    ready = Barrier(2)
+
+    class Race(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            if path == "private/next/start":
+                ready.wait(timeout=20)
+            return super().create(path, data)
+
+    chained(store, 250)
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Race()
+    _archive(bucket, root).bootstrap()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(_archive(bucket, root).publish, store) for _ in range(2)]
+        assert all(not job.result().more for job in jobs)
+    assert all(len(items) == 1 for items in bucket.objects.values())
+    assert fmt.verify_log(_archive(bucket, root).reconstruct(), root).heads == 1
+
+
+def test_deadline_prevents_all_new_operations(store: AuditStore, db_target: str) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    archive = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, until=clock.monotonic() - 1)
+    result = archive.publish(store)
+    assert result.more and result.heads == 0 and not bucket.checked
+
+
+def test_a_missing_mapping_is_not_reassigned_on_the_next_export(
+    store: AuditStore, db_target: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    archive.publish(store)
+    checkpoint = bucket.read("checkpoint")
+    for path in list(bucket.objects):
+        if path.startswith("private/bind/"):
+            del bucket.objects[path]
+    with pytest.raises(hosted.ArchiveRefused, match="missing_binding"):
+        archive.binding("private-b")
+    chained(store, 1, orgs=("private-b",))
+    assert Integrator(store, NEXT).turn().signed
+    with pytest.raises(hosted.ArchiveRefused, match="missing_binding"):
+        archive.publish(store)
+    assert bucket.read("checkpoint") == checkpoint
+
+
+def test_a_signer_checks_the_outside_root_before_the_first_head(
+    store: AuditStore, db_target: str
+) -> None:
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    assert archive.floor() is None
+    wrong = Integrator(store, NEXT, anchor=archive.anchor).turn()
+    assert not wrong.signed and wrong.alert == "log.untrusted"
+    right = Integrator(store, KEY, anchor=archive.anchor)
+    assert right.turn().signed
+    del bucket.objects["root.json"]
+    with pytest.raises(hosted.ArchiveRefused, match="missing_identity"):
+        right.turn(heartbeat=True)
+
+
+@pytest.mark.parametrize("remove", ["prepared", "committed"])
+def test_signing_and_rotation_refuse_a_lost_note_even_under_a_later_head(
+    store: AuditStore, db_target: str, remove: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    archive = _archive(bucket, root)
+    archive.bootstrap()
+    if remove == "prepared":
+        bucket.cut = len(bucket.writes) + 1
+        with pytest.raises(Cut):
+            archive.publish(store)
+    else:
+        archive.publish(store, max_pages=1)
+    floor = archive.floor()
+    assert floor is not None
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM log_heads WHERE note = ?", (floor.note,))
+    signer = Integrator(store, NEXT, os.urandom(32), anchor=archive.anchor)
+    turn = signer.turn(introduce=True)
+    assert turn.alert == "log.untrusted" and not turn.signed and not turn.introduced
