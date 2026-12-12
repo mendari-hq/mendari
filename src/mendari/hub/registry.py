@@ -1007,6 +1007,10 @@ class RegistryStore(
         """Why this store writes nothing (ADR-0028), None while it may."""
         return self._db.refusal
 
+    def ping(self, timeout_s: float) -> None:
+        """Read this registry's own writer mark and chain within the caller's budget."""
+        self._db.check_mark(timeout_s)
+
     @property
     def migrated(self) -> tuple[int, int] | None:
         """The versions this open migrated the store from and to, None when it migrated none."""

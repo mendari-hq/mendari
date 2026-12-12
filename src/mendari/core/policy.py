@@ -73,6 +73,15 @@ from enum import StrEnum
 from typing import Literal
 
 from mendari.core.actions import Checked, Disposition, Reason
+from mendari.core.policy_view import (
+    CheckedView,
+    PolicyView,
+    begin,
+    observed,
+    observed_caps,
+    observed_inputs,
+    probability_mass,
+)
 from mendari.core.spec import AgentManifest, Condition, Effect, Outcome, Priority, RiskLevel
 from mendari.providers.base import Answer
 
@@ -129,7 +138,7 @@ class PolicyResult:
 
 
 def apply_policy(
-    manifest: AgentManifest,
+    manifest: AgentManifest | PolicyView,
     answers: Mapping[str, Answer],
     failures: Mapping[str, str],
     governance: GovernanceOverride | None = None,
@@ -160,6 +169,7 @@ def apply_policy(
     AUTO decision, why (`action_stops`), and `workflow_run` names why a decision it follows
     through `after` caps automation (`workflow_runs.caps`): for each, AUTO becomes HUMAN_REVIEW,
     and nothing else changes (`lowered`, `_action_capped`)."""
+    begin(manifest)
     translated = tuple(sorted(set(site_code)))
     limits = tuple(dict.fromkeys(not_offered))
     policy = manifest.policy
@@ -167,8 +177,9 @@ def apply_policy(
     reasons: list[str] = []
     rule_name = None
 
-    for rule in policy.rules:
+    for rule_index, rule in enumerate(policy.rules):
         if matches(rule.when, answers.get(rule.when.question)):
+            observed(manifest, "rule", rule_index)
             rule_name = rule.name
             outcome = rule.outcome
             recommendation = rule.recommendation or (primary.label if primary else None)
@@ -178,6 +189,7 @@ def apply_policy(
     else:
         priority = policy.default_priority
         if primary is None:
+            observed(manifest, "absent", policy.primary)
             outcome, recommendation = Outcome.ABSTAIN, None
             reasons.append(
                 f"no answer for {policy.primary!r} "
@@ -191,13 +203,16 @@ def apply_policy(
             recommendation = primary.label
             if primary.confidence < policy.thresholds.review:
                 outcome, recommendation = Outcome.ABSTAIN, None
+                observed(manifest, "below_review", policy.primary)
                 shown, bound = _figures(primary.confidence, policy.thresholds.review)
                 reasons.append(f"confidence {shown} < review threshold {bound}")
             elif primary.confidence >= auto_at:
+                observed(manifest, "auto", policy.primary)
                 outcome = Outcome.AUTO
                 shown, bound = _figures(primary.confidence, auto_at)
                 reasons.append(f"confidence {shown} >= auto threshold {bound}")
             else:
+                observed(manifest, "review", policy.primary)
                 outcome = Outcome.HUMAN_REVIEW
                 shown, bound = _figures(primary.confidence, auto_at)
                 reasons.append(
@@ -208,11 +223,13 @@ def apply_policy(
     if blocks_to_person and was_block:
         # An agent from a registry not approved here, or recalled (`core/decision.py`): its own
         # rule's BLOCK, final at once and seen by nobody, goes to a person too.
+        observed(manifest, "unapproved_block")
         reasons.append(f"{blocks_to_person}: a person decides instead of its rule's BLOCK")
         outcome = Outcome.HUMAN_REVIEW
     if translated and was_block:
         # A rule's BLOCK on an input read through a site's translation (LP-23i): a wrong
         # translation must reach a person, and a block is final at once and seen by nobody.
+        observed(manifest, "translated_block")
         reasons.append(
             f"site code translated ({', '.join(translated)}): a person decides instead of its "
             "rule's BLOCK"
@@ -220,15 +237,18 @@ def apply_policy(
         outcome = Outcome.HUMAN_REVIEW
     if limits and was_block:
         # A rule's BLOCK on a list the EHR could not give whole: a person decides, as above.
+        observed(manifest, "limited_block")
         reasons.extend(f"{limit}: a person decides instead of its rule's BLOCK" for limit in limits)
         outcome = Outcome.HUMAN_REVIEW
     if canned is not None and was_block:
         # A rule's BLOCK on canned answers: a block is final at once and seen by nobody, and
         # canned answers never decide alone on a server with sign-in.
+        observed(manifest, "canned_block")
         reasons.append(f"{canned}: a person decides instead of its rule's BLOCK")
         outcome = Outcome.HUMAN_REVIEW
     if outcome is Outcome.AUTO and recommendation is None:
         outcome = Outcome.ABSTAIN
+        observed(manifest, "recommendation")
         reasons.append("automation requires a recommendation")
     if outcome is Outcome.AUTO:
         outcome = _cap(
@@ -243,6 +263,8 @@ def apply_policy(
             limits,
             canned,
         )
+    else:
+        observed_inputs(manifest, translated, limits, canned)
     site_reason = f"site code translated ({', '.join(translated)}): a person decides"
     if translated and not any(reason.startswith(site_reason) for reason in reasons):
         # Already HUMAN_REVIEW or ABSTAIN: the reason only says a translation was read, for the
@@ -255,6 +277,10 @@ def apply_policy(
         reasons.append(canned_reason(canned))  # likewise, last as its step is (6)
     if outcome is Outcome.ABSTAIN:
         recommendation = None
+    observed_caps(manifest, "provider_cap", caps)
+    if outcome is not Outcome.BLOCK:
+        observed_caps(manifest, "action_cap", actions)
+    observed_caps(manifest, "workflow", workflow_run)
     decided = PolicyResult(outcome, recommendation, priority, tuple(reasons), rule_name)
     # Steps 7, 8 and 9, after every other cap and in this order: each only adds reasons, and
     # turns AUTO into HUMAN_REVIEW and no other outcome into anything.
@@ -285,7 +311,7 @@ class PolicyInputs:
     # Why a decision it follows through `after` caps automation (`workflow_runs.caps`).
     workflow_run: Sequence[str] = ()
 
-    def apply(self, manifest: AgentManifest) -> PolicyResult:
+    def apply(self, manifest: AgentManifest | PolicyView) -> PolicyResult:
         return apply_policy(
             manifest,
             self.answers,
@@ -470,7 +496,12 @@ def risk_permits_auto(level: RiskLevel, governance: GovernanceOverride | None) -
     return level in OVERRIDABLE_RISK and governance is not None and governance.allow_auto
 
 
-def action_stops(checked: Sequence[Checked], *, vouched: bool = True) -> tuple[str, ...]:
+def action_stops(
+    checked: Sequence[Checked | CheckedView],
+    *,
+    vouched: bool = True,
+    trace: PolicyView | None = None,
+) -> tuple[str, ...]:
     """Why each proposed action could not be released with an AUTO decision, in order and once
     each: what `apply_policy` takes as `actions`. An agent that proposes what it never declared,
     or arguments its own schema refuses, is not trusted to automate; an action never released
@@ -480,27 +511,36 @@ def action_stops(checked: Sequence[Checked], *, vouched: bool = True) -> tuple[s
     the first that applies in that order. A reason names a declared action only: any other name
     is the agent's text."""
     stops: list[str] = []
-    for item in checked:
+    for position, item in enumerate(checked):
         name = item.proposed.name
         if item.refusal == "invalid_arguments" and item.spec is not None:
+            code = "action_invalid"
             stops.append(f"action {name!r}: its arguments do not match its schema")
         elif item.refusal == "composite_member":
+            code = "action_composite"
             stops.append(
                 "a composite's member proposed an action, which this version does not take"
             )
         elif item.refusal is not None or item.spec is None:
+            code = "action_undeclared"
             stops.append("the agent proposed an action its manifest does not declare")
         elif not item.spec.allow_auto:
+            code = "action_disabled"
             stops.append(f"action {name!r} is never released without a person (allow_auto: false)")
         elif gate_of(item.spec.effect, vouched=vouched) is Gate.PERSON:
+            code = "action_effect"
             effect = item.spec.effect.value
             stops.append(f"action {name!r} ({effect}) is never released without a person")
         else:
             gate = gate_of(item.spec.effect, vouched=vouched, free_text=item.spec.free_text)
-            if gate is Gate.PERSON:  # only its free text made it so: the effect alone did not
-                stops.append(
-                    f"action {name!r} can carry free text and is never released without a person"
-                )
+            if gate is not Gate.PERSON:
+                continue
+            code = "action_free_text"
+            stops.append(
+                f"action {name!r} can carry free text and is never released without a person"
+            )
+        if trace is not None:
+            trace.bind("action_cap", stops[-1], code, position)
     return tuple(dict.fromkeys(stops))
 
 
@@ -567,7 +607,7 @@ def matches(condition: Condition, answer: Answer | None) -> bool:
     if answer is None or answer.confidence < condition.min_confidence:
         return False
     if condition.min_probability is not None:
-        mass = sum(answer.probabilities.get(label, 0.0) for label in frozenset(condition.labels))
+        mass = probability_mass(condition, answer)
         if mass < condition.min_probability:
             return False
     elif condition.labels and answer.label not in condition.labels:
@@ -583,7 +623,7 @@ def matches(condition: Condition, answer: Answer | None) -> bool:
 
 
 def _cap(
-    manifest: AgentManifest,
+    manifest: AgentManifest | PolicyView,
     recommendation: str | None,
     failures: Mapping[str, str],
     governance: GovernanceOverride | None,
@@ -597,6 +637,7 @@ def _cap(
     """AUTO, or HUMAN_REVIEW with why. The site code, not-offered and canned caps and a hold
     keep the reason the other caps would give too."""
     outcome = _caps(manifest, recommendation, failures, governance, variants, reasons)
+    observed_inputs(manifest, site_code, not_offered, canned)
     if site_code:
         reasons.append(f"site code translated ({', '.join(site_code)}): a person decides")
         outcome = Outcome.HUMAN_REVIEW
@@ -607,13 +648,14 @@ def _cap(
         reasons.append(canned_reason(canned))
         outcome = Outcome.HUMAN_REVIEW
     if hold is not None:
+        observed(manifest, "hold")
         reasons.append(f"automation is on hold: {hold}")
         return Outcome.HUMAN_REVIEW
     return outcome
 
 
 def _caps(
-    manifest: AgentManifest,
+    manifest: AgentManifest | PolicyView,
     recommendation: str | None,
     failures: Mapping[str, str],
     governance: GovernanceOverride | None,
@@ -622,9 +664,11 @@ def _caps(
 ) -> Outcome:
     label_policy = manifest.policy.labels.get(recommendation or "")
     if label_policy is not None and not label_policy.allow_auto:
+        observed(manifest, "label", recommendation)
         reasons.append(f"policy never automates {recommendation!r}")
         return Outcome.HUMAN_REVIEW
     if failures:
+        observed(manifest, "provider")
         reasons.append(
             f"provider failure ({', '.join(sorted(set(failures.values())))}); "
             "safety checks may be incomplete"
@@ -633,6 +677,7 @@ def _caps(
     for slot, allowed in manifest.policy.automation_requires.items():
         running = variants.get(slot)
         if running not in allowed:
+            observed(manifest, "variant", slot)
             reasons.append(
                 f"automation requires {slot} = {' or '.join(allowed)} (running: {running})"
             )
@@ -641,10 +686,12 @@ def _caps(
     if level <= MAX_AUTONOMOUS_RISK:
         return Outcome.AUTO
     if level in OVERRIDABLE_RISK and governance is not None and governance.allow_auto:
+        observed(manifest, "governance")
         reasons.append(
             f"risk level {int(level)} AUTO permitted by governance override "
             f"({governance.approved_by}, {governance.reference})"
         )
         return Outcome.AUTO
+    observed(manifest, "risk")
     reasons.append(f"risk level {int(level)} requires human review")
     return Outcome.HUMAN_REVIEW

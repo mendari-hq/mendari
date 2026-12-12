@@ -57,6 +57,7 @@ from mendari.core.policy import (
     risk_permits_auto,
     start_required,
 )
+from mendari.core.policy_view import CheckedView, PolicyView
 from mendari.core.registry import origin_of, resolve_agent
 from mendari.core.site_codes import SiteCodeMap, SiteCodeMaps
 from mendari.core.spec import AgentManifest, Effect, Outcome, Priority
@@ -647,28 +648,10 @@ class Decision:
         review; one that was automated or blocked has none. `ids` are the actions' ids where
         they were drawn already (a decision rebuilt, ADR-0037), in order; None: drawn here."""
         hash_of = actions.plain_hash if self.store is None else self.store.phi.arguments_hash
-        review: Review = "pending" if policy.outcome in _REVIEWED else "none"
         acted = []
         for n, item in enumerate(checked):
             spec = item.spec
-            if item.refusal is not None or spec is None:
-                found: tuple[actions.Disposition, actions.Reason] = (
-                    "blocked",
-                    item.refusal or "undeclared",
-                )
-            else:
-                found = disposition(
-                    gate_of(
-                        spec.effect,
-                        allow_auto=spec.allow_auto,
-                        vouched=vouched,
-                        agreed=not item.proposed.disputed,
-                        free_text=spec.free_text,
-                    ),
-                    outcome=policy.outcome,
-                    recommendation=policy.recommendation,
-                    review=review,
-                )
+            found = judged_action(item, policy, vouched)
             acted.append(
                 ActionResult(
                     id=actions.new_id() if ids is None else ids[n],
@@ -1150,36 +1133,12 @@ class Decision:
                     schema_problems = []
                     stopped = ProviderError("time_budget", f"its schema check stopped: {error}")
             problems = [*rejected, *schema_problems]
-            if problems:
-                # A refusal is final, so no person decides; a list read without a source the EHR
-                # does not offer is still said to be incomplete.
-                policy = lowered(
-                    PolicyResult(
-                        outcome=Outcome.BLOCK,
-                        recommendation=None,
-                        priority=manifest.policy.default_priority,
-                        reasons=(
-                            *(f"{REJECTED}{problem}" for problem in problems),
-                            *unread_reasons,
-                            *dict.fromkeys(not_offered),
-                        ),
-                    ),
-                    run_caps,
-                )
-                held_from = policy.outcome if shadow else None
-            elif unread:
-                # Part of the record could not be read: a person decides, and no provider is
-                # asked about a record known to be incomplete (policy only lowers automation).
-                policy = lowered(
-                    PolicyResult(
-                        outcome=Outcome.ABSTAIN,
-                        recommendation=None,
-                        priority=manifest.policy.default_priority,
-                        reasons=(
-                            *unread_reasons,
-                            *(f"{limit}: a person decides" for limit in dict.fromkeys(not_offered)),
-                        ),
-                    ),
+            if problems or unread:
+                policy = pre_policy(
+                    manifest.policy.default_priority,
+                    problems,
+                    unread_reasons,
+                    not_offered,
                     run_caps,
                 )
                 held_from = policy.outcome if shadow else None
@@ -1658,10 +1617,57 @@ SHADOW_NOTE = "shadow mode: held for clinician comparison"
 QUOTA_NOTE = "this organization's daily decisions quota is used up"
 
 
+def pre_policy(
+    priority: Priority,
+    problems: Sequence[str],
+    unread_reasons: Sequence[str],
+    not_offered: Sequence[str],
+    run_caps: Sequence[str],
+) -> PolicyResult:
+    """A refusal wins over unreadable sources. Neither path invokes a provider or the policy."""
+    limits = tuple(dict.fromkeys(not_offered))
+    if problems:
+        reasons = (*(f"{REJECTED}{problem}" for problem in problems), *unread_reasons, *limits)
+        outcome = Outcome.BLOCK
+    else:
+        reasons = (*unread_reasons, *(f"{limit}: a person decides" for limit in limits))
+        outcome = Outcome.ABSTAIN
+    return lowered(PolicyResult(outcome, None, priority, reasons), run_caps)
+
+
+def judged_action(
+    item: Checked | CheckedView,
+    policy: PolicyResult,
+    vouched: bool,
+) -> tuple[actions.Disposition, actions.Reason]:
+    """The pure judgment shared by the running decision and detached replay."""
+    review: Review = "pending" if policy.outcome in _REVIEWED else "none"
+    spec = item.spec
+    if item.refusal is not None or spec is None:
+        found: tuple[actions.Disposition, actions.Reason] = (
+            "blocked",
+            item.refusal or "undeclared",
+        )
+    else:
+        found = disposition(
+            gate_of(
+                spec.effect,
+                allow_auto=spec.allow_auto,
+                vouched=vouched,
+                agreed=not item.proposed.disputed,
+                free_text=spec.free_text,
+            ),
+            outcome=policy.outcome,
+            recommendation=policy.recommendation,
+            review=review,
+        )
+    return found
+
+
 def _policed(
-    manifest: AgentManifest,
+    manifest: AgentManifest | PolicyView,
     base: PolicyInputs,
-    checked: Sequence[Checked],
+    checked: Sequence[Checked | CheckedView],
     hold_read: str | None,
     origin_holds: Sequence[str],
     governance: GovernanceOverride | None,
@@ -1686,7 +1692,11 @@ def _policed(
         governance=governance,
         hold=hold,
         blocks_to_person="; ".join(origin_holds) or None,
-        actions=action_stops(checked, vouched=not origin_holds),
+        actions=action_stops(
+            checked,
+            vouched=not origin_holds,
+            trace=manifest if isinstance(manifest, PolicyView) else None,
+        ),
     )
     policy = policy_inputs.apply(manifest)
     held_from = None

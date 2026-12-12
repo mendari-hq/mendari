@@ -161,6 +161,7 @@ from mendari.core.audit._schema import (
     QuestionLabels,
     Rating,
     _migrate,
+    check_engine_opening,
 )
 from mendari.core.audit._sessions import (
     _SESSION_KIND,

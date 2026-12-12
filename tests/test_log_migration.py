@@ -225,6 +225,10 @@ def test_a_chain_naming_an_organization_no_leaf_can_hold_is_not_migrated(
             chained(store, 4, (org, "y" * 255))
     downgrade(db_target, "engine", to=4)
     schema, rows = catalog(db_target), contents(db_target)
+    assert main(["migrate", "--db", db_target, "--check"]) == 1
+    dry = capsys.readouterr()
+    assert "2 events" in dry.err and org[:8] not in dry.err + dry.out
+    assert (catalog(db_target), contents(db_target)) == (schema, rows)
     with pytest.raises(MendariError) as refused:
         AuditStore(db_target, migrate=True)
     said = str(refused.value)

@@ -215,6 +215,19 @@ a probe does not restart an overloaded engine.
 
 ## Backup and restore
 
+**A signed registry requires forward repair.** Keep the original database, registry
+exports, signed heads, trust entries and client pins together with the incident evidence.
+If the registry has signed a log head, or you cannot establish whether it has, keep
+the registry and its signers isolated. Repair the current history with a compatible
+release. Do not restore a registry snapshot over it, even one from before the log
+existed. A registry `/3` dump has no record of the heads signed after the move to
+`/4`. Repeating that migration with the same origin and keys could sign a second
+history. Removing the key, changing the name by hand or clearing client pins does
+not repair the history. The engine's `log reopen` handles only the engine log.
+The one-machine site's `restore` and `rollback --restore` refuse this path. There
+is no supported registry reopen in this procedure. A same-mark binary switch
+that preserves the database can still be used.
+
 Back up the whole of the database the server writes (`DATABASE_URL`). The chain, the decisions,
 the holds, the keys and the memberships are all in it.
 

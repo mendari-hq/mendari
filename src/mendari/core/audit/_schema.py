@@ -1052,6 +1052,12 @@ def _refuse_unleafable(db: _Session) -> None:
     )
 
 
+def check_engine_opening(db: _Session) -> None:
+    """Check the existing chain and the proposed log name on a read-only snapshot."""
+    _refuse_unleafable(db)
+    identity.engine_opening(db)
+
+
 def _first_rows(db: _Session, found: int | None, initial: Initial | None) -> list[str]:
     """What opens the log (ADR-0039, point 12) in the transaction that makes the schema or brings it
     from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
