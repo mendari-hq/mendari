@@ -104,6 +104,59 @@ def test_an_unconfigured_registry_draws_a_distinct_name(monkeypatch: pytest.Monk
     assert one != settings.registry_log_origin()
 
 
+@pytest.mark.usefixtures("manual_turns")
+@pytest.mark.parametrize(
+    "operation", ["announce", "publish", "approve", "checkpoint", "countersign", "recall"]
+)
+def test_registry_operations_share_the_log_acceptance_identity(
+    registry: Registry,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    store = registry.operator
+    registry.fixture_publisher()
+    if operation == "recall":
+        assert registry.publish().status_code == 201
+    if operation == "approve":
+        Claimed(registry, db_target, tmp_path).publish()
+    assert RegistryLog(store).integrator().turn().signed
+    before = store.verify()
+    assert before["ok"]
+    public = registry.client.get("/v1/registry-key").json()
+    changed = base64.b64encode(os.urandom(32)).decode()
+    with monkeypatch.context() as other:
+        other.setenv(yank.KEY_ENV, changed)
+        if operation in ("announce", "publish"):
+            reply = (
+                registry.publish()
+                if operation == "publish"
+                else registry.client.get("/v1/registry-key")
+            )
+            assert reply.status_code == 503 and changed not in reply.text
+        else:
+            with pytest.raises(HubError) as rejected:
+                if operation == "approve":
+                    store.decide_claim("acme", approve=True, by="operator")
+                elif operation == "checkpoint":
+                    store.checkpoint()
+                elif operation == "countersign":
+                    store.countersign(by="operator")
+                else:
+                    store.recall_as_registry(
+                        NAMESPACE,
+                        NAME,
+                        TRIAGE.version,
+                        reason="withdrawn",
+                        severity="high",
+                        by="operator",
+                    )
+            assert rejected.value.status == 503 and changed not in str(rejected.value)
+    assert store.verify() == before
+    assert registry.client.get("/v1/registry-key").json() == public
+
+
 def test_a_lost_signing_turn_keeps_the_hosted_job_incomplete(
     signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -129,7 +182,9 @@ def test_registry_and_engine_share_a_database_without_sharing_a_log(
     with AuditStore(db_target) as audit, RegistryStore(db_target) as registry:
         registry.create_namespace("publisher", "community", "Publisher")
         assert Integrator(audit, os.urandom(32)).turn().signed
-        assert Integrator(registry, seed, origin=ORIGIN).turn().signed
+        # A log key alone cannot introduce itself on a registry.
+        assert Integrator(registry, seed, origin=ORIGIN).turn().alert == "log.untrusted"
+        assert RegistryLog(registry).integrator().turn().signed
         with registry._db.session(exclusive=False) as db:
             engine = db.one("SELECT note FROM log_heads")
             hub = db.one("SELECT note FROM hub_log_heads")
@@ -144,9 +199,9 @@ def test_registry_and_engine_share_a_database_without_sharing_a_log(
 def test_the_signed_publication_and_withdrawal_disclose_no_private_actor(
     signing: tuple[bytes, bytes], registry: Registry
 ) -> None:
-    seed, public = signing
+    _, public = signing
     assert registry.publish().status_code == 201
-    signer = Integrator(registry.operator, seed, origin=ORIGIN)
+    signer = RegistryLog(registry.operator).integrator()
     assert signer.turn().alert is None
     with TestClient(create_registry_app(store=registry.operator)) as client:
         root = fmt.root_entry(client.get("/v1/log/root").json()["note"], public)
