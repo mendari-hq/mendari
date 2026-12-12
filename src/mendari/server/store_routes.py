@@ -711,7 +711,7 @@ def add_store_routes(
                         store.checked_dataset(org, dataset_id)
             except StoreError as error:
                 raise _refused(error) from None
-        return store_tests.answer(digest, outcomes, accepted if reader is not None else None)
+        return store_tests.results_body(digest, outcomes, accepted if reader is not None else None)
 
     @app.delete("/api/store/versions/{digest}", tags=[TAG], summary="Withdraw a draft")
     def withdraw_version(request: Request, digest: str) -> dict[str, Any]:

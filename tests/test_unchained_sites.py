@@ -84,7 +84,7 @@ def a_claimed_job(
         db.all(
             "INSERT INTO store_jobs (id, org, target, dataset, dataset_sha256, dataset_cases, "
             "config, state, done, total, lines, claim, claimed_until, created_by, created_at) "
-            "VALUES (?, ?, ?, ?, ?, 2, '{}', ?, 0, 2, '[]', ?, ?, 'user:a', ?)",
+            "VALUES (?, ?, ?, ?, ?, 2, '{\"variants\":{}}', ?, 0, 2, '[]', ?, ?, 'user:a', ?)",
             (job_id, org, '{"digest": "d"}', '{"name": "examples"}', "0" * 64, state, claim,
              until, datetime.now(UTC).isoformat()),
         )  # fmt: skip

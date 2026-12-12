@@ -19,7 +19,7 @@
 
 import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, confirmedPause, emptyState, esc, figureHtml, focusHeading, jobGoesOn, keyedWrite, may, orgPin, OWN_REQUEST, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, confirmedPause, emptyState, esc, figureHtml, focusHeading, jobGoesOn, keyedWrite, may, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.

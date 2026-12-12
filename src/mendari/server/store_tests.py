@@ -312,7 +312,7 @@ def proposed_case(case: str, state: str, wanted: Any, result: DecisionResult) ->
     }
 
 
-def answer(
+def results_body(
     digest: str, outcomes: list[CaseOutcome], accepted: list[dict[str, Any]] | None
 ) -> dict[str, Any]:
     return {
@@ -388,7 +388,7 @@ def _execute(
                     number = store.store.chain_input_reads(org, attempted, reader=reader)
                 if number != len(attempted):
                     raise StoreError("The proposed tests' input reads could not be verified.", 409)
-    return answer(decision.agent.digest, outcomes, accepted if reader is not None else None)
+    return results_body(decision.agent.digest, outcomes, accepted if reader is not None else None)
 
 
 def _resolve(
