@@ -27,7 +27,7 @@ from mendari.core import clock, idempotency, ids
 from mendari.core.agent import Agent
 from mendari.core.audit import HOLD_TRIES_S, AuditStore
 from mendari.core.db import retried
-from mendari.errors import ReviewError
+from mendari.errors import HubError, ReviewError
 from mendari.providers.deadline import within_stop
 from mendari.server.auth import Auth, org_of
 from mendari.server.shared import AgentFilter, acting_as, log_event, operators_hold, principal_of
@@ -167,12 +167,23 @@ def add_governance_routes(
         if agent_id is None:
             return {"approvals": found}
         agent = agent_or_404(agent_id)
+        from mendari.hub.client import withdrawn
+
+        pulled = agent.pulled
+        try:
+            recalled = pulled.get("yank") is not None or (
+                agent.origin == "hub" and withdrawn(agent, pulled)
+            )
+        except HubError:
+            raise HTTPException(
+                503, "the registry's withdrawal state could not be verified"
+            ) from None
         return {
             "agent_id": agent.id,
             "digest": agent.digest,
             "origin": agent.origin,
-            "pulled": {k: v for k, v in agent.pulled.items() if k != "yank"},
-            "recalled": agent.pulled.get("yank") is not None,
+            "pulled": {k: v for k, v in pulled.items() if k != "yank"},
+            "recalled": recalled,
             "active": store.registry_approval(agent.id, agent.digest),
             "approvals": found,
         }
