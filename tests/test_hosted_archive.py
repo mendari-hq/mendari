@@ -412,6 +412,44 @@ def test_the_last_database_read_cannot_report_success_after_timeout(
     assert cold.committed == writer.committed and bucket.writes == writes
 
 
+@pytest.mark.parametrize("late", ["public-note", "checkpoint-ack"])
+def test_a_late_commit_response_is_resolved_only_by_a_fresh_read(
+    store: AuditStore, db_target: str, late: str
+) -> None:
+    now = [1.0]
+
+    class Delayed(Bucket):
+        def get(self, path: str, *, limit: int) -> Version | None:
+            assert now[0] < 2
+            item = super().get(path, limit=limit)
+            if path.startswith("heads/") and late == "public-note":
+                now[0] = 2.0
+            return item
+
+        def create(self, path: str, data: bytes) -> Version:
+            assert now[0] < 2
+            item = super().create(path, data)
+            if path == "checkpoint" and late == "checkpoint-ack":
+                now[0] = 2.0
+            return item
+
+    root = _made(db_target, store)
+    bucket = Delayed()
+    utc = clock.utc_now()
+    with clock.override(utc=lambda: utc, monotonic=lambda: now[0]):
+        writer = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, until=2)
+        writer.bootstrap()
+        assert writer.publish(store) == hosted.Published(0, True, 0, None)
+        assert writer.committed.through == 0
+    assert ("checkpoint" in bucket.objects) == (late == "checkpoint-ack")
+    # A late response can hide a durable write. A cold resume must discover
+    # it without publishing another version of the same checkpoint.
+    resumed = Bucket()
+    resumed.objects = bucket.objects
+    assert _archive(resumed, root).publish(store).heads == (2 if late == "checkpoint-ack" else 3)
+    assert len(resumed.objects["checkpoint"]) == 3
+
+
 @pytest.mark.parametrize("workers", [1, 2])
 def test_the_shared_deadline_stops_queued_work_and_drains_the_active_page(
     store: AuditStore, db_target: str, workers: int
@@ -695,6 +733,48 @@ def test_a_committed_receipt_alone_can_be_rebuilt_from_the_checked_page(
     assert bucket.writes[writes:] == [first]
 
 
+def test_a_one_page_budget_can_repair_history_before_a_heartbeat(
+    store: AuditStore, db_target: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    before = writer.publish(store)
+    assert Integrator(store, NEXT).turn(heartbeat=True).signed
+    first = next(p for p in bucket.writes if p.startswith("private/progress/"))
+    del bucket.objects[first]
+    partial = _archive(bucket, root).publish(store, max_pages=1)
+    assert partial == hosted.Published(0, True, before.size, before.time)
+    assert len(bucket.list_heads()) == 3
+    result = _archive(bucket, root).publish(store, max_pages=1)
+    assert result.heads == 1 and result.size == before.size and result.time != before.time
+    assert first in bucket.objects and fmt.verify_log(writer.reconstruct(), root).heads == 4
+
+
+@pytest.mark.parametrize("limit", ["leaves", "streams"])
+def test_rebuilding_a_gap_never_raises_the_current_page_limits(
+    store: AuditStore, db_target: str, limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    with monkeypatch.context() as split:
+        split.setattr(archive_stage, "PAGE", 100)
+        assert writer.publish(store, max_pages=2).more
+    first = next(p for p in bucket.writes if p.startswith("private/progress/"))
+    del bucket.objects[first]
+    if limit == "leaves":
+        monkeypatch.setattr(archive_stage, "PAGE", 99)
+    else:
+        monkeypatch.setattr(archive_stage, "TOUCHED", 1)
+    writes = len(bucket.writes)
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
+        _archive(bucket, root).publish(store)
+    assert len(bucket.writes) == writes
+
+
 @pytest.mark.parametrize("heartbeat", [False, True])
 @pytest.mark.parametrize(
     "fault",
@@ -786,7 +866,9 @@ def test_an_obsolete_partial_is_not_part_of_either_export(
     assert fmt.verify_log(writer.reconstruct(), root).heads == 4
 
 
-@pytest.mark.parametrize("fault", ["tile", "bundle", "version", "preparation", "binding"])
+@pytest.mark.parametrize(
+    "fault", ["tile", "bundle", "version", "preparation", "binding", "receipt"]
+)
 def test_the_last_page_is_read_back_before_its_head_is_public(
     store: AuditStore, db_target: str, fault: str
 ) -> None:
@@ -803,6 +885,7 @@ def test_the_last_page_is_read_back_before_its_head_is_public(
                         "bundle": "org/",
                         "preparation": "private/next/",
                         "binding": "private/bind/",
+                        "receipt": "private/progress/",
                     }[fault]
                     del self.objects[next(k for k in self.objects if k.startswith(prefix))]
             return item
@@ -815,6 +898,64 @@ def test_the_last_page_is_read_back_before_its_head_is_public(
         writer.publish(store, max_pages=1)
     assert not bucket.list_heads() and "checkpoint" not in bucket.objects
     assert writer.committed == hosted.Cursor()
+
+
+@pytest.mark.parametrize("fault", ["heads/", "log-keys.json", "private/complete/", "listing"])
+def test_checkpoint_waits_for_readable_publication_records(
+    store: AuditStore, db_target: str, fault: str
+) -> None:
+    class Unavailable(Bucket):
+        blocked = True
+
+        def get(self, path: str, *, limit: int) -> Version | None:
+            if self.blocked and path.startswith(fault) and path in self.objects:
+                return None
+            return super().get(path, limit=limit)
+
+        def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:
+            if self.blocked and fault == "listing":
+                return []
+            return super().list_heads(after=after, limit=limit)
+
+    root = _made(db_target, store)
+    bucket = Unavailable()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    with pytest.raises(hosted.ArchiveRefused):
+        writer.publish(store, max_pages=1)
+    assert "checkpoint" not in bucket.objects and writer.committed.through == 0
+    bucket.blocked = False
+    assert _archive(bucket, root).publish(store).heads == 3
+    assert fmt.verify_log(writer.reconstruct(), root).heads == 3
+
+
+@pytest.mark.parametrize("change", ["empty-list", "bundle", "cursor", "from"])
+def test_progress_must_cover_the_exact_objects_and_end_at_the_committed_cursor(
+    store: AuditStore, db_target: str, change: str
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    writer.publish(store)
+    path = next(p for p in reversed(bucket.writes) if p.startswith("private/progress/"))
+    item = bucket.objects[path][0]
+    # Simulate a writer sealing an internally inconsistent record. Merely
+    # authenticating each object it happens to list cannot establish coverage.
+    body = writer._records.open(path, item.data)
+    if change == "empty-list":
+        body["objects"] = []
+    elif change == "bundle":
+        body["cursor"]["streams"][writer._records.tag("private-a")]["bundle"] = "0" * 32
+    elif change == "cursor":
+        body["cursor"]["seq"] += 1
+    else:
+        body["from"] += 1
+    bucket.objects[path][0] = replace(item, data=writer._records.seal(path, body))
+    writes = len(bucket.writes)
+    with pytest.raises(hosted.ArchiveRefused):
+        _archive(bucket, root).publish(store)
+    assert len(bucket.writes) == writes
 
 
 @pytest.mark.parametrize(
