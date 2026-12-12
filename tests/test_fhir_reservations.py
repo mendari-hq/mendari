@@ -347,7 +347,7 @@ def test_a_new_owner_at_the_same_generation_fences_the_old_fhir_worker(
         TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])) as client,
         AuditStore(db_target) as store,
     ):
-        replaced = []
+        replaced: list[dict[str, Any]] = []
 
         def stolen(*args: Any, **kwargs: Any) -> None:
             if not replaced:

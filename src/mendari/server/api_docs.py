@@ -17,7 +17,7 @@ from typing import Any
 from mendari import notices
 from mendari.core.agent import Agent
 from mendari.evals.behaviour_tests import load_cases
-from mendari.server import scopes
+from mendari.server import fhir_contract, scopes
 
 TAGS = [
     {"name": "Decisions", "description": "Run an agent on an input and get its decision."},
@@ -207,7 +207,11 @@ a FHIR Bundle (a `GuidanceResponse` first; act on its `outcome`, not its `status
 bare Bundle, one resource or CDS Hooks prefetch and get Mendari's JSON back, use
 `POST /api/agents/{{namespace}}/{{name}}/fhir/decide`. FHIR input first passes a structural R4
 check (a `400` otherwise), then R4 and US Core 6.1.0 rules; an error on a FHIR route is an
-`OperationOutcome`.
+`OperationOutcome`. Both operations take an optional `Idempotency-Key`. A retry returns the
+original proposal with `Idempotent-Replayed: true`. The JSON replay lists unavailable fields
+and omits a Task it cannot safely reconstruct. The collection Bundle uses informational
+`OperationOutcome` issues. A Bundle replay without a safe Task returns a terminal `409`
+OperationOutcome identifying the decision.
 
 Decisions are also read and searched as FHIR, your organization's only: each is a read-only
 `Task` (`GET /fhir/Task/{{id}}`; `/_history/{{n}}` for a version; `GET /fhir/Task?status=requested`
@@ -312,6 +316,11 @@ def document(
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)
             if limit_for is not None and limit_for(method.upper(), path) is not None:
                 operation.setdefault("responses", {})["429"] = TOO_MANY
+            if method == "post" and path in (
+                "/api/agents/{namespace}/{name}/fhir/decide",
+                "/fhir/$decide",
+            ):
+                fhir_contract.describe(operation, bundle=path == "/fhir/$decide")
     if permission_for is not None:
         schemes: dict[str, Any] = {
             "apiKey": {

@@ -256,7 +256,7 @@ layers = [
     _workflow_runs | _log""",
     "_decisions",
     "_replay",
-    "_write",
+    "_write | _fhir_replay",
     "_notes | _usage | _order",
     "_chain",
     "_base",

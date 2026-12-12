@@ -80,6 +80,7 @@ from mendari.server.cors import Cors
 from mendari.server.decide_routes import add_cds_routes, add_decide_routes
 from mendari.server.errors import add_error_handlers, error_response
 from mendari.server.feedback_routes import _NOTE, add_feedback_routes
+from mendari.server.fhir_replay import FhirDecisions
 from mendari.server.fhir_routes import MAX_SEARCH_FORM_BYTES, add_fhir_media_types, add_fhir_routes
 from mendari.server.governance_routes import add_governance_routes
 from mendari.server.guard import BodyCap, add_guard, body_within_s, give_slot_back
@@ -92,6 +93,7 @@ from mendari.server.headers import (
 from mendari.server.health_routes import add_health_routes, health_details_for
 from mendari.server.hub_routes import add_hub_routes
 from mendari.server.idempotency import (
+    ROUTES,
     Idempotency,
     action_replay,
     approval_replay,
@@ -894,11 +896,24 @@ def create_app(
     # A decision's lease: its deadline, its record's first try, its read back and the client's
     # margin (ADR-0037, section 2, point 5); any other keyed route's is a minute.
     decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+    decision_routes = {
+        f"{method} {path}"
+        for (method, path), route in ROUTES.items()
+        if route.policy == "keyed" and route.result_kind == "decision"
+    }
     app.add_middleware(
         Idempotency,
         keys=keys,
         secret=key_secret,
         accepted=store.replay_accepted,
+        fhir=FhirDecisions(
+            store,
+            serving.installed_by_digest,
+            site_maps,
+            connection_store if connections_on else None,
+            receipts,
+            deadline_s,
+        ),
         replays={
             "decision": decision_replay(
                 store, NOTICE, tokens=releases is not None, receipts=receipts
@@ -943,7 +958,7 @@ def create_app(
             "start": effect_replay(store, actions.STARTED),
             "receipt": effect_replay(store, actions.EFFECTED),
         },
-        lease_s=lambda name: decision_lease_s if name.endswith("/decide") else 60.0,
+        lease_s=lambda name: decision_lease_s if name in decision_routes else 60.0,
         ids=lambda kind: (str(engine_ids.uuid4()),) if kind == "decision" else (),
         routes=lambda: app.router.routes,
     )

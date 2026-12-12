@@ -36,6 +36,7 @@ from mendari.server.asgi import Handled
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, read_body
 from mendari.server.backend_services import DISCOVERY_PATH, BackendSettings
 from mendari.server.errors import fhir_route, operation_outcome
+from mendari.server.fhir_contract import FhirCollection
 from mendari.server.shared import (
     AfterQuery,
     JsonBody,
@@ -240,6 +241,7 @@ def add_fhir_routes(
         "/fhir/$decide",
         tags=["FHIR and CDS Hooks"],
         summary="$decide: a decision as FHIR",
+        responses={200: {"model": FhirCollection}},
     )
     def fhir_decide(
         http: Request,
@@ -257,6 +259,11 @@ def add_fhir_routes(
         OperationOutcome issue (`information`, `incomplete`) says so and where to read it
         (`GET /fhir/Provenance?target=Task/{id}`). The definition:
         `/fhir/OperationDefinition/decide`. Errors are OperationOutcomes.
+
+        Reuse the same `Idempotency-Key` and Parameters to recover the original decision for
+        one day. A replay carries creation Provenance and reports unavailable fields as
+        informational issues. If the original proposal cannot be targeted safely, a terminal
+        `409` OperationOutcome identifies the decision without proposing another Task.
 
         Pass `?after=<id>` or header `X-Mendari-After` (at most 16) to link into an existing
         workflow run (`422` malformed/empty/full, `404` unknown/other org/other agent, `409` two

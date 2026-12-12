@@ -27,6 +27,9 @@ makes it again harmlessly, so it is no part of what the request `kept`):
   answer is never "no row" (on Postgres under READ COMMITTED an insert that waited on another's
   insert of the key gets nothing, and its snapshot does not see that row): a fresh read follows,
   a new statement, within `READ_BACK_S`.
+- `bind_decision`: append only two digests to the reserved id and set a versioned kind
+  with two bounded finding counts for a FHIR decision. The id never changes. The update
+  requires the live reservation's original random ownership token and generation.
 - `take_over`: one `UPDATE` raising the generation of a row whose lease has passed, or that was
   given back (`released`) or left part way (`partial`).
 - `release`: a row whose request committed nothing chained is given back (`released`) with its
@@ -56,11 +59,11 @@ import hashlib
 import hmac
 import json
 import secrets
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -80,6 +83,9 @@ from mendari.core.db import (
 )
 from mendari.core.db import Session as _Session
 from mendari.errors import ChainWriteDiverged, MendariError, StoreBusy
+
+if TYPE_CHECKING:
+    from mendari.core.decision import Decision
 
 State = Literal["reserved", "released", "partial", "committed"]
 STATES: tuple[State, ...] = ("reserved", "released", "partial", "committed")
@@ -435,6 +441,12 @@ class Claim:
     raced: bool = False
     upstream: bool = False
     answered_ids: tuple[str, ...] | None = None
+    # A reserved decision can bind its resolved inputs before the first dependent call.
+    # Its guard and upstream id still belong to the ordinary decision claim.
+    before_decision: Callable[[Claim, Decision, Mapping[str, Any], int, int], None] | None = field(
+        default=None, repr=False
+    )
+    decision_deadline: float | None = None
     owner: str = field(default="", repr=False)
     committed_kind: str | None = None
     busy_hold: bool = False
@@ -579,6 +591,32 @@ class IdempotencyKeys:
         with self._db.session(exclusive=False) as db:
             found = self._read(db, scope, hashed)
         return None if found is None or found.expired else found
+
+    def bind_decision(self, row: KeyRow, kind: str, references: tuple[str, str]) -> bool:
+        """Bind one reserved decision to its work and immutable reference before providers.
+
+        The original id stays first. Only an unbound live owner may append these two
+        digests. A takeover reads them back and must match them instead of rebinding.
+        As for reserve, one counter write travels with COMMIT, outside the chain lock.
+        """
+        if self.tables != ENGINE_TABLES or len(row.ids) != 1:
+            raise ValueError("a single engine decision is required")
+        bound = Update(
+            "idempotency_keys",
+            ("org", "principal", "key_hash"),
+            ("ids", "result_kind"),
+            ((row.org, row.principal, row.key_hash, " ".join((*row.ids, *references)), kind),),
+            where=(
+                "state = 'reserved' AND result_kind = 'decision' AND parts = 1 AND ids = ? "
+                "AND generation = ? AND claim = ? AND fingerprint = ? AND route = ? "
+                f"AND expires_at > {self._now} AND lease_until > {self._now}"
+            ),
+            where_params=(row.ids[0], row.generation, row.claim, row.fingerprint, row.route),
+            guard=True,
+        )
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            db.commit_with([bound], "")
+            return db.counts == [1]
 
     def reserve(
         self,

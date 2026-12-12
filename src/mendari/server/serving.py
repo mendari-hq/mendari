@@ -91,6 +91,7 @@ class Serving:
     """What `start_serving` found and built, as `create_app` hands it to the routes."""
 
     agents: dict[str, Agent]  # the newest version of every served agent, read from disk
+    installed_by_digest: dict[str, Agent]  # historical FHIR rendering only, no new providers
     site_maps: SiteCodeMaps | None
     declarations: EhrDeclarations | None
     terms: Terminology
@@ -657,6 +658,7 @@ def start_serving(
 
     return Serving(
         agents=agents,
+        installed_by_digest={a.digest: a for a in found.agents if a.id in agents},
         site_maps=site_maps,
         declarations=declarations,
         terms=terms,

@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -71,8 +71,17 @@ from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.log_format import LogRefused
 from mendari.server import sessions
 from mendari.server.auth import COOKIE, InvitationAcceptRequest, OrganizationRequest
-from mendari.server.errors import error_response, identified, log_busy, unavailable_response
+from mendari.server.errors import (
+    error_response,
+    identified,
+    log_busy,
+    operation_outcome,
+    unavailable_response,
+)
 from mendari.server.shared import principal_of
+
+if TYPE_CHECKING:
+    from mendari.server.fhir_replay import FhirDecisions, FhirRequest
 
 Policy = Literal["keyed", "in_write", "derived", "natural", "excluded", "pending"]
 # What became of a request's key, as the access line and the counter say it.
@@ -97,6 +106,7 @@ class Route:
     result_kind: str = "record"
     status: int = 200
     never_shed: bool = False
+    fhir: bool = False
 
 
 _DECISION = "a decision, rebuilt from its record (ADR-0037, section 2, point 7)"
@@ -112,8 +122,12 @@ _SIGNED = (
 ROUTES: dict[tuple[str, str], Route] = {
     # Decisions and actions.
     ("POST", "/api/agents/{namespace}/{name}/decide"): Route("keyed", _DECISION, "decision"),
-    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): Route("pending", _PENDING),
-    ("POST", "/fhir/$decide"): Route("pending", _PENDING),
+    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): Route(
+        "keyed", "the original nested decision, proposed Task and receipt", "decision", fhir=True
+    ),
+    ("POST", "/fhir/$decide"): Route(
+        "keyed", "the original collection Bundle and creation Provenance", "decision", fhir=True
+    ),
     ("POST", "/api/smart/decide"): Route("pending", _PENDING),
     ("POST", "/cds-services/{service_id}"): Route("pending", _PENDING),
     ("POST", "/api/agents/{namespace}/{name}/actions"): Route(
@@ -413,6 +427,7 @@ class Idempotency:
         keys: IdempotencyKeys,
         secret: bytes,
         replays: Mapping[str, Replayer],
+        fhir: FhirDecisions,
         lease_s: Callable[[str], float],
         ids: Callable[[str], tuple[str, ...]],
         routes: Callable[[], Sequence[BaseRoute]],
@@ -422,6 +437,7 @@ class Idempotency:
         self.keys = keys
         self.secret = secret
         self.replays = replays
+        self.fhir = fhir
         self.lease_s = lease_s
         self.ids = ids
         self.routes = routes
@@ -457,9 +473,16 @@ class Idempotency:
         try:
             body = await _body(receive)
         except StarletteHTTPException as refused:
-            capped = JSONResponse(
-                identified({"detail": refused.detail}), refused.status_code, refused.headers
-            )
+            if route.fhir:
+                capped = operation_outcome(
+                    refused.status_code,
+                    [{"code": "too-costly", "diagnostics": str(refused.detail)}],
+                    refused.headers,
+                )
+            else:
+                capped = JSONResponse(
+                    identified({"detail": refused.detail}), refused.status_code, refused.headers
+                )
             await capped(scope, receive, send)
             return
         request = Request(scope)
@@ -470,9 +493,18 @@ class Idempotency:
             return
         hashed = idempotency.key_hash(self.secret, key_scope.org, key_scope.principal, key)
         method = scope["method"]
-        print_ = idempotency.fingerprint(
-            self.secret, method, template, params, semantic_query(request), body
-        )
+        fhir = None
+        if route.fhir:
+            try:
+                fhir = self.fhir.request(request, template, params, body, self.secret)
+                print_ = fhir.fingerprint(method, template, params, semantic_query(request), body)
+            except KeyRefused as refused:
+                await _answer(path, 400, refused)(scope, receive, send)
+                return
+        else:
+            print_ = idempotency.fingerprint(
+                self.secret, method, template, params, semantic_query(request), body
+            )
         state = scope.setdefault("state", {})
         # The guard's look-up, where it made one (`look_up_first`): its row, or none, is not read
         # again; the reservation's fresh read covers a row that came meanwhile.
@@ -487,6 +519,7 @@ class Idempotency:
             f"{method} {template}",
             path,
             state,
+            fhir=fhir,
             joining=body if route.result_kind in _JOINING else None,
         )
         try:
@@ -517,7 +550,10 @@ class Idempotency:
                 with claiming(claim):
                     await self.app(scope, _replayed(body), kept)
             except BaseException:
-                await run_in_threadpool(keyed.given_back, claim)
+                # An interrupted decision can have an unknown commit outcome.
+                # Keep its reservation until the database settles it or its lease lapses.
+                if fhir is None:
+                    await run_in_threadpool(keyed.given_back, claim)
                 raise
             if not (claim.fenced or claim.raced):
                 if not claim.committed:
@@ -608,6 +644,7 @@ class _Keyed:
         name: str,
         path: str,
         state: dict[str, Any],
+        fhir: FhirRequest | None = None,
         *,
         joining: bytes | None = None,
     ) -> None:
@@ -615,6 +652,7 @@ class _Keyed:
         self.hashed, self.fingerprint, self.name, self.path = hashed, fingerprint, name, path
         self.state = state
         self.joining = joining
+        self.fhir = fhir
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -622,7 +660,7 @@ class _Keyed:
         self.state["idempotency"] = outcome
 
     def _claim(self, row: KeyRow | None, *, in_write: bool = False) -> Claim:
-        return Claim(
+        claim = Claim(
             keys=self.owner.keys,
             scope=self.scope,
             key_hash=self.hashed,
@@ -636,6 +674,9 @@ class _Keyed:
             in_write=in_write,
             status=self.route.status,
         )
+        if self.fhir is not None and row is not None:
+            self.fhir.prepare(claim, row)
+        return claim
 
     def settle(
         self, found: KeyRow | None, again: bool = False, looked: bool = False
@@ -664,10 +705,23 @@ class _Keyed:
                 if ours:
                     self._said("new")
                     return self._claim(row)
-            if row.fingerprint != self.fingerprint:
+            if row.fingerprint != self.fingerprint or (
+                self.fhir is not None and row.route != self.name
+            ):
                 self._said("mismatch")
                 return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
+            if self.fhir is not None and (
+                (row.org, row.principal, row.key_hash)
+                != (self.scope.org, self.scope.principal, self.hashed)
+                or not self.fhir.valid(row)
+            ):
+                self._said("erased")
+                return _answer(self.path, 410, KeyGone("the original decision cannot be verified"))
             if row.state == "committed":
+                if self.fhir is not None:
+                    response = self.fhir.replay(row)
+                    self._said("erased" if response.status_code == 410 else "replayed")
+                    return response
                 return self._replay(row)
             if row.live:
                 self._said("conflict")
@@ -683,6 +737,16 @@ class _Keyed:
                 self.scope, self.hashed, lease_s=self.owner.lease_s(self.name), observed=row
             )
             if taken is not None:
+                if self.fhir is not None and (
+                    taken.fingerprint != self.fingerprint
+                    or taken.route != self.name
+                    or taken.ids != row.ids
+                    or taken.result_kind != row.result_kind
+                    or taken.state != "reserved"
+                    or not self.fhir.valid(taken)
+                ):
+                    row = keys.look_up(self.scope, self.hashed)
+                    continue
                 self._said("takeover")
                 return self._claim(taken)
             row = keys.look_up(self.scope, self.hashed)

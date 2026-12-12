@@ -85,6 +85,7 @@ from mendari.core.audit._decisions import (
     _withhold,
 )
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
+from mendari.core.audit._fhir_replay import DecisionReplay
 from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
 from mendari.core.audit._health import HealthFigures, _Health
 from mendari.core.audit._log import LAG, LAG_COUNTED, LOG_CHAIN, _Log, lag_of

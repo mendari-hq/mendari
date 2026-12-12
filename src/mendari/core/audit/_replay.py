@@ -17,10 +17,11 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 from mendari.core import actions, tenancy
 from mendari.core.audit._base import _commitment_salt, _parsed, _record, _scope
+from mendari.core.audit._fhir_replay import DecisionReplay, original, valid_arguments
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._schema import TEXT_HELD
 from mendari.core.db import GUARD, MAX_WRITE_PARAMETERS, Read, Session, Write
@@ -101,15 +102,23 @@ class _Replays(_Notes):
         event = self.replay_event(ids, kind, org, administrative=True)
         return Replay({}) if event is not None else None
 
-    def replay_decision(self, decision_id: str, *, tokens: bool = False) -> Replay | None:
+    def replay_decision(
+        self,
+        decision_id: str,
+        *,
+        tokens: bool = False,
+        fhir: Literal["json", "bundle"] | None = None,
+    ) -> DecisionReplay | None:
         """A decision's answer as `/decide` first gave it, rebuilt from its record, its events
         and its notes (ADR-0037, section 2, point 7). None: no such decision (another
         organization's included). `tokens`: the deployment signs release tokens, which a replay
-        never carries."""
+        never carries. FHIR never carries drafts or tokens, and the operation's Bundle
+        also has no action arguments. Read the original creation history in this same snapshot."""
         scope, scoped = _scope()
         with self._db.snapshot() as db:
             row = db.one(
-                "SELECT id, org, record, review_status FROM decisions d "
+                "SELECT id, org, record, review_status, refused, confidence, agent_id, "
+                "agent_version, agent_digest FROM decisions d "
                 f"WHERE d.id = ? AND {scope}",
                 (decision_id, *scoped),
             )
@@ -120,7 +129,7 @@ class _Replays(_Notes):
                 for event in db.all(
                     # Each with its leaf in the log, where it has one (ADR-0039): the replay's
                     # receipt, pending or full, from this read (`created`).
-                    "SELECT e.seq, e.event, e.payload, e.hash, l.leaf, "
+                    "SELECT e.seq, e.event, e.payload, e.hash, e.prev_hash, e.created_at, l.leaf, "
                     "(SELECT b.seq FROM log_leaves b WHERE b.leaf = 0) AS opened "
                     "FROM audit_events e LEFT JOIN log_leaves l ON l.seq = e.seq AND l.leaf > 0 "
                     "WHERE e.decision_id = ? ORDER BY e.seq",
@@ -130,33 +139,48 @@ class _Replays(_Notes):
             refs = [
                 str(event["payload"]["note_ref"]["id"])
                 for event in events
-                if isinstance(event["payload"].get("note_ref"), Mapping)
+                if (
+                    fhir is None
+                    or (
+                        fhir == "json"
+                        and event["event"] == actions.PROPOSED
+                        and event["payload"].get("source") == "answer"
+                    )
+                )
+                and isinstance(event["payload"].get("note_ref"), Mapping)
             ]
             marks = ", ".join("?" for _ in refs)
             notes = (
                 {
                     str(note["id"]): note
                     for note in db.all(
-                        "SELECT id, decision_id, sealed FROM notes "
-                        f"WHERE decision_id = ? AND id IN ({marks})",
-                        (decision_id, *refs),
+                        "SELECT id, decision_id, org, event, sealed FROM notes "
+                        f"WHERE decision_id = ? AND org = ? AND id IN ({marks})",
+                        (decision_id, row["org"], *refs),
                     )
                 }
                 if refs
                 else {}
             )
             sealed_details = db.one(
-                "SELECT details FROM decision_inputs WHERE decision_id = ?", (decision_id,)
+                "SELECT details IS NOT NULL AS has_evidence FROM decision_inputs "
+                "WHERE decision_id = ?",
+                (decision_id,),
             )
         record: dict[str, Any] = _record(row["record"])
-        replay = Replay(body={})
+        replay = DecisionReplay(body={}) if fhir is None else original(row, record, events)
+        if replay is None:
+            return None
         created = next((e for e in events if e["event"] == DECISION_CREATED), None)
         # Not one chained before the log was opened: that has no receipt (`before_log`).
         if created is not None and not before_log(
             created["seq"], created["leaf"], created["opened"]
         ):
             replay.created = Created(str(created["hash"]), created["leaf"] is not None)
-        if any(event["event"] == "input.erased" for event in events):
+        if any(
+            event["event"] == "input.erased" or (fhir and event["event"] == "input.purged")
+            for event in events
+        ):
             replay.gone = True
             return replay
         held_input = record.pop("input", None) is not None
@@ -164,17 +188,23 @@ class _Replays(_Notes):
             (answer or {}).get("evidence") == []
             for answer in (record.get("answers") or {}).values()
         ):
-            replay.unavailable["evidence"] = (
-                "sealed"
-                if sealed_details is not None and sealed_details["details"] is not None
-                else "not_kept"
-            )
+            if sealed_details is not None and sealed_details["has_evidence"]:
+                replay.unavailable["evidence"] = "sealed"
+            elif not fhir or sealed_details is None:
+                replay.unavailable["evidence"] = "not_kept"
+        if fhir and held_input and self.phi.mode != "off":
+            for answer in record["answers"].values():
+                if answer.get("evidence"):
+                    replay.unavailable["evidence"] = "not_kept"
+                    answer["evidence"] = []
         if record.get("input_issues"):
             replay.unavailable["input_issues.resource"] = "not_kept"
+            if fhir and replay.refused:
+                replay.unavailable["reasons"] = "not_kept"
         reviewed = row["review_status"] not in ("pending", "not_required")
         proposed = [e for e in events if e["event"] == actions.PROPOSED]
         answered = [e for e in proposed if e["payload"].get("source") != "request"]
-        if answered:
+        if answered and fhir != "bundle":
             shown, why = [], None
             for event in answered:
                 payload = event["payload"]
@@ -184,7 +214,19 @@ class _Replays(_Notes):
                 text, why_not = self._replayed_note(payload.get("note_ref"), notes, False)
                 if reviewed and text is not None:
                     text, why_not = None, "not_kept"
+                if fhir and text is not None:
+                    ref = payload["note_ref"]
+                    note = notes[ref["id"]]
+                    if not valid_arguments(note, ref, json.loads(note["sealed"]), row["org"]):
+                        return None
                 item = _action(payload)
+                if fhir and item["reason"] == "invalid_arguments":
+                    replay.unavailable["actions.problems"] = "not_kept"
+                if fhir and item["name"] is None:
+                    if text is None:
+                        replay.unavailable["actions.name"] = why_not
+                    else:
+                        item["name"] = json.loads(text)["name"]
                 if text is not None:
                     item["arguments"] = json.loads(text).get("arguments", {})
                 else:
@@ -200,7 +242,7 @@ class _Replays(_Notes):
                 # the action again judges the stops now and makes a fresh one.
                 replay.unavailable["actions.release"] = "not_replayed"
         held = [e for e in events if e["event"] == TEXT_HELD]
-        if held:
+        if held and not fhir:
             drafts: dict[str, str] = {}
             why = None
             for event in held:

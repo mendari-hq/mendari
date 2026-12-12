@@ -31,6 +31,7 @@ from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
 from mendari.server.errors import log_busy
+from mendari.server.fhir_contract import FhirDecision, FhirDecisionReplay
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import (
@@ -158,6 +159,7 @@ def add_decide_routes(
         "/api/agents/{namespace}/{name}/fhir/decide",
         tags=["FHIR and CDS Hooks"],
         summary="Make a decision from FHIR",
+        responses={200: {"model": FhirDecision | FhirDecisionReplay}},
     )
     async def decide_fhir(
         request: Request,
@@ -191,7 +193,11 @@ def add_decide_routes(
         agent's own codes.
 
         The answer's `receipt`, `Prefer: wait` and `Mendari-Answer-Salt` are as `…/decide`'s: the
-        answer's `decision` is what `answer_sha256` commits to."""
+        answer's `decision` is what `answer_sha256` commits to.
+
+        Send the same `Idempotency-Key` and input to recover the original proposal for one day.
+        A replay carries the receipt without a salt. Check `replay.unavailable` before using it.
+        When the original mapping or target cannot be recovered, `task` is absent."""
 
         def decided_now() -> tuple[DecisionResult, dict[str, Any]]:
             answering = answering_of(request, outputs=False)

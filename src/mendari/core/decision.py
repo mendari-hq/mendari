@@ -42,7 +42,14 @@ from mendari.core.origin import (
     long_text,
     shape_problem,
 )
-from mendari.core.patterns import OutOfTime, budget_active, check_time, search, time_budget
+from mendari.core.patterns import (
+    OutOfTime,
+    budget_active,
+    check_time,
+    outside_the_budget,
+    search,
+    time_budget,
+)
 from mendari.core.policy import (
     GovernanceOverride,
     PolicyInputs,
@@ -1061,7 +1068,11 @@ class Decision:
         # Its id, drawn once for the request (ADR-0037): a decision rebuilt keeps it. A request
         # with an idempotency key takes the one its key's row holds, so a takeover makes the same
         # decision, and asks the agent's service with the same upstream keys.
-        claim = idempotency.claimed("decision")
+        claim = idempotency.claimed("decision") if self.store is not None else None
+        if claim is not None and claim.decision_deadline is not None:
+            due_at = (
+                claim.decision_deadline if due_at is None else min(due_at, claim.decision_deadline)
+            )
         decision_id = claim.ids[0] if claim is not None and claim.ids else str(engine_ids.uuid4())
         ids = workflow_runs.named(after)
         if ids and self.store is None:
@@ -1150,6 +1161,11 @@ class Decision:
                     schema_problems = []
                     stopped = ProviderError("time_budget", f"its schema check stopped: {error}")
             problems = [*rejected, *schema_problems]
+            if claim is not None and claim.before_decision is not None:
+                # Preserve the two ranges of refusal findings without parsing policy prose
+                # later. The binding itself spends none of a bounded agent's pattern budget.
+                with outside_the_budget():
+                    claim.before_decision(claim, self, inputs, len(rejected), len(schema_problems))
             if problems:
                 # A refusal is final, so no person decides; a list read without a source the EHR
                 # does not offer is still said to be incomplete.
