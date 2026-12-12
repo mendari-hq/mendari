@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from mendari.core import failpoints
 from mendari.core.agent import load_agent
+from mendari.core.db import repeatable
 from mendari.core.idempotency import IdempotencyKeys, KeyRow, claimed
 from mendari.errors import StoreBusy
 from mendari.hub import archive
@@ -637,7 +638,8 @@ def test_an_expired_lease_cannot_admit_files_even_without_a_successor(
     def expire(files: Mapping[str, bytes]) -> None:
         keep(files)
         staged.append(len(files))
-        with world.db._db.session(exclusive=False, counter=True) as db:
+        # Simulated clock advance is not a write made by this request.
+        with repeatable(), world.db._db.session(exclusive=False, counter=True) as db:
             db.all("UPDATE idempotency_keys SET lease_until = 0")
 
     with monkeypatch.context() as patch:
