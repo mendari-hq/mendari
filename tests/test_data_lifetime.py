@@ -260,8 +260,14 @@ def test_input_echoes_and_improvement_case_references_have_distinct_destinations
     assert body.column.references.keys() == references
     dataset_id = rules["store_datasets", "id"]
     assert "store_proposals.case_id" not in dataset_id.copies
-    assert "store_proposals.dataset_id" in dataset_id.column.references
+    assert {
+        "audit_events.decision_id",
+        "audit_events.payload",
+        "store_jobs.dataset",
+        "store_proposals.dataset_id",
+    } == dataset_id.column.references.keys()
     assert "store_proposals.dataset_id" not in body.copies
+    assert "audit_events.decision_id" not in body.copies
 
 
 def test_a_reference_must_describe_a_listed_destination() -> None:

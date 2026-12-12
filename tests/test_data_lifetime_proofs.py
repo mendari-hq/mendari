@@ -303,10 +303,17 @@ def test_retained_proposal(tmp_path: Path, triage_agent: Agent) -> None:
             assert db.all("SELECT dataset_id, case_id, state FROM store_proposals") == [
                 {"dataset_id": dataset, "case_id": case, "state": "accepted"}
             ]
-            (event,) = db.all(
-                "SELECT payload FROM audit_events WHERE event = 'store_dataset.proposal_accepted'"
+            creation, event = db.all(
+                "SELECT decision_id, event, payload FROM audit_events WHERE decision_id = ? "
+                "ORDER BY seq",
+                (f"store_dataset:{dataset}",),
             )
-            (row,) = db.all("SELECT sealed, data FROM store_datasets WHERE id = ?", (dataset,))
+            (row,) = db.all("SELECT id, sealed, data FROM store_datasets WHERE id = ?", (dataset,))
+        assert row["id"] == dataset
+        assert creation["event"] == "store_dataset.created"
+        assert event["event"] == "store_dataset.proposal_accepted"
+        assert creation["decision_id"] == event["decision_id"] == f"store_dataset:{dataset}"
+        assert lifetime.parse(creation["payload"])["dataset"] == dataset
         assert lifetime.parse(event["payload"]) == {
             "dataset": dataset,
             "case": case,
@@ -317,7 +324,10 @@ def test_retained_proposal(tmp_path: Path, triage_agent: Agent) -> None:
         assert (
             row["sealed"] and reopened.phi.open("dataset", row["data"], dataset)[0].encode() == raw
         )
-        hits = inspect_store(path, reopened.phi, {"case": case, "text": text})
+        hits = inspect_store(path, reopened.phi, {"case": case, "text": text, "dataset": dataset})
+        assert hits["dataset"].count("audit_events.decision_id") == 2
+        assert hits["dataset"].count("audit_events.payload") == 2
+        assert {"store_datasets.id", "store_proposals.dataset_id"} <= set(hits["dataset"])
         assert {"store_datasets.data", "store_proposals.case_id", "audit_events.payload"} <= set(
             hits["case"]
         )
@@ -594,7 +604,13 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "hub_archives.data",
         },
         test_retained_improvement.__name__: {"store_datasets.data"},
-        test_retained_proposal.__name__: {"store_proposals.case_id", "audit_events.payload"},
+        test_retained_proposal.__name__: {
+            "store_datasets.id",
+            "store_proposals.case_id",
+            "store_proposals.dataset_id",
+            "audit_events.payload",
+            "audit_events.decision_id",
+        },
         test_retained_legacy.__name__: {"decisions.record"},
         test_retained_registry.__name__: {
             "hub_namespaces.display_name",
