@@ -1064,3 +1064,40 @@ No plan item can be closed merely by changing a reason string.
   lint, types, mutation and coverage gates. The release decision requires
   passing evidence for every route or a reviewed protocol exception with
   its own repeat test. No production data is needed to build that evidence.
+
+## First implemented changes and measured costs, 2026-12-12
+
+The keyed action stores the ask's closed disposition, reason and release check in
+its versioned result kind. Its two ids stay as before. An earlier key that names
+only its original proposal cannot establish the later judgment. The new engine
+returns a terminal conflict and asks for a fresh authorization. Older processes
+do not recognize the new kind. Quiesce mixed writers and retries before this
+transition and test the old reader against an actual key. No table, chained
+event or released pin changed in this step.
+
+Hold writers can recover a committed hold and its fingerprint in the opening
+read when readers are busy. A repeated receipt binds its key to the original
+event. An unclaimed partial yields to one owner with a fresh lease. The parent
+guard checks the random ownership token, generation, expiry, scope, route and
+fingerprint. The same identity check gates cleanup. The extra active-owner
+test covered deletion and re-reservation at the same generation. A receipt
+report reads the decision's organization through the existing event join,
+saving the extra row. The lock check passed its original ceiling.
+
+Retention of 164 expired 50-part keys previously required 32,800 SQL
+parameters. The new sweep deletes at most 8,191 four-column child keys per
+statement, rechecks expiry, skips locked parents on Postgres and only then
+removes parents with no parts. An additional unexpired key with 50 parts
+stayed intact on SQLite, direct Postgres and PgBouncer.
+
+The outcome route now commits an optional key with the update and event.
+The key stores the decision id, unique event predecessor and exact event
+digest. A replay reads that scoped event and checks its digest. It cannot
+replace the current observed label. For a new keyed outcome the Postgres
+ratchet measured 761 parameter bytes and 24 parameters in the one statement,
+up from 352 and 9 on the unkeyed path. The 15 additional columns are
+`KEY_COLUMNS`, including the request fingerprint and result references.
+Only those two measured maxima change in `lock_bytes.json`. Joining the clock
+and key into the decision lookup keeps the existing seven-row limit. The
+statement limit stays at one. The changed shapes include the receipt no-op
+which writes a key without a second receipt.

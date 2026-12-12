@@ -189,7 +189,7 @@ load, or its request changed something before the database became busy, or befor
 short (`PartlyDone`): look before you send it again. A request whose answer
 never came may have been done: send it again with the same `Idempotency-Key` header (1 to 255
 printable ASCII characters, kept for a day). A decision, an action asked for, an online action's
-start or receipt, or a hold that was done is answered as it was first (`Idempotent-Replayed:
+start, receipt, outcome or hold that was done is answered as it was first (`Idempotent-Replayed:
 true`, and a `replay` object naming what it does not carry, such as a release token:
 `not_replayed`); one still under way is a `409` with `Retry-After`; the same key with another
 request is a `422`; a route that takes no key yet refuses one (`400`). Without a key, a decision

@@ -136,7 +136,9 @@ ROUTES: dict[tuple[str, str], Route] = {
         "in_write", "the lift as done (a second lift is no longer `404`)", "lift", status=204
     ),
     ("POST", "/api/review/{decision_id}"): Route("pending", _PENDING),
-    ("POST", "/api/audit/{decision_id}/outcome"): Route("pending", _PENDING),
+    ("POST", "/api/audit/{decision_id}/outcome"): Route(
+        "in_write", "the exact outcome event committed with the key", "outcome"
+    ),
     ("POST", "/api/audit/{decision_id}/feedback"): Route("pending", _PENDING),
     ("POST", "/api/audit/{decision_id}/erase"): Route("pending", _PENDING),
     ("POST", "/api/written/labelling/{assignment_id}"): Route("pending", _PENDING),
@@ -763,6 +765,25 @@ def effect_replay(store: Any, kind: str) -> Replayer:
         if found is not None and kind == "action.effected":
             found.body = {**found.body, "repeated": True}
         return found
+
+    return replay
+
+
+def outcome_replay(store: Any) -> Replayer:
+    """An outcome's original answer even after another label was observed."""
+
+    def replay(row: KeyRow) -> Replay | None:
+        event = store.replay_event(row.ids, "outcome.recorded", row.org)
+        if event is None:
+            return None
+        payload = event["payload"]
+        return Replay(
+            body={
+                "id": row.ids[0],
+                "final_label": payload["final_label"],
+                "recorded_by": payload["recorded_by"],
+            }
+        )
 
     return replay
 

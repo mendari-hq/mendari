@@ -26,7 +26,7 @@ from mendari.core.db import Read, Write
 from mendari.core.idempotency import Claim, Created, IdempotencyKeys, Replay, Why, claimed
 from mendari.core.log.tiles import before_log
 from mendari.core.spec import Effect
-from mendari.log_format import DECISION_CREATED
+from mendari.log_format import DECISION_CREATED, event_hash
 
 
 class _Replays(_Notes):
@@ -197,6 +197,32 @@ class _Replays(_Notes):
             return None, "not_kept"
         body = json.loads(sealed)
         return str(body["text"]), "not_kept"
+
+    def replay_event(self, ids: Sequence[str], kind: str, org: str) -> dict[str, Any] | None:
+        """Find an exact decision event using its unique predecessor and verify its binding."""
+        if len(ids) != 3:
+            return None
+        decision_id, before, expected = ids
+        scope, scoped = _scope()
+        with self._db.snapshot() as db:
+            row = db.one(
+                "SELECT e.payload, e.created_at, e.hash FROM audit_events e "
+                "JOIN decisions d ON e.decision_id = d.id "
+                "WHERE e.prev_hash = ? AND e.decision_id = ? AND e.event = ? "
+                f"AND d.org = ? AND {scope}",
+                (before, decision_id, kind, org, *scoped),
+            )
+        if not row or row["hash"] != expected:
+            return None
+        if event_hash(before, decision_id, kind, row["payload"], row["created_at"]) != expected:
+            return None
+        try:
+            payload = json.loads(row["payload"])
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(payload, dict) or payload.get("org") != org:
+            return None
+        return {"payload": payload, "created_at": row["created_at"]}
 
     def replay_action(
         self, decision_id: str, action_id: str, *, tokens: bool = False

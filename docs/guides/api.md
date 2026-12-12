@@ -341,7 +341,7 @@ Do not send again:
   its `Retry-After` where its cause has one, and sent again pays for nothing twice;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Send it again with the same `Idempotency-Key` header (1 to 255
-  printable ASCII characters, kept for a day): a decision, an action asked for or a hold that
+  printable ASCII characters, kept for a day): a decision, action, receipt, outcome or hold that
   was done is answered as it was first, with `Idempotent-Replayed: true` and a `replay` object
   that names what could not be rebuilt and why; one still under way is a `409` with
   `Retry-After`; the same key with another request is a `422`. Without a key, a decision sent
@@ -360,7 +360,12 @@ may read the `Retry-After`.
 The code that runs an agent's actions can use `mendari.client`, which ships with Mendari and
 holds the retry contract for you ([ADR-0037](../decisions/ADR-0037-the-retry-contract.md),
 section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, `receipt`,
-`hold`, `lift` and `run_action`:
+`outcome`, `hold`, `lift` and `run_action`.
+
+- Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
+  observation. Keep the key across retries. If another observation later corrects
+  the label, the first key returns the original label and recorder and leaves
+  the correction in force. A correction needs a new key.
 
 - **Every one of those calls carries an `Idempotency-Key`**, one for each logical call (or yours,
   `key=`), kept across every try. A keyed call is sent again after a cut connection or a timeout

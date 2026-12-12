@@ -574,14 +574,25 @@ class _Review(_Decisions):
             raise ReviewError("who records an outcome is required")
         scope, scoped = _scope()
         read = Read(
-            f"SELECT review_status, agent_id, record, org FROM decisions d "
+            f"SELECT review_status, agent_id, record, org AS decision_org FROM decisions d "
             f"WHERE id = ? AND {scope}",
             (decision_id, *scoped),
         )
         # The decision in the opening; its outcome and the event in one write sent with its
         # COMMIT (ADR-0038).
+        claim = self.keyed("outcome")
+        if claim is not None:
+            # A single opening row covers both the key and the decision. Keep
+            # the key even if the requested decision no longer exists.
+            lookup = self.idempotency.now_read(claim)
+            read = Read(
+                f"SELECT k.*, d.* FROM ({lookup.sql}) k LEFT JOIN ({read.sql}) d ON 1 = 1",
+                (*lookup.params, *read.params),
+            )
         with self._db.session(exclusive=True, reads=[read]) as db:
-            if not db.found[0]:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if not db.found[0] or db.found[0][0]["decision_org"] is None:
                 raise ReviewError(f"unknown decision {decision_id}")
             row = db.found[0][0]
             if row["review_status"] == "pending":
@@ -591,9 +602,15 @@ class _Review(_Decisions):
                 "decisions", ("id",), ("observed_label",), ((decision_id, final_label),)
             )
             payload = {"final_label": final_label, "source": source, "recorded_by": recorded_by}
-            chained = self._bound(payload, row["org"])
-            self._append(db, decision_id, "outcome.recorded", chained)
-            db.commit_with([observed], "")
+            chained = self._bound(payload, row["decision_org"])
+            (event,) = self._append_many(db, "outcome.recorded", [(decision_id, chained)])
+            # A correction may have replaced the label by the time a retry arrives.
+            # The unique predecessor identifies this event before its sequence is known.
+            answered = (decision_id, event["prev_hash"], event["hash"])
+            if claim is not None:
+                observed = replace(observed, when=GUARD)
+            db.commit_with([*self.key_written(db, claim, answered), observed], "")
+            self.key_settled(db, claim, answered)
 
     def pending_reviews(
         self,

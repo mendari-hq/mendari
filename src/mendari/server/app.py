@@ -98,6 +98,7 @@ from mendari.server.idempotency import (
     effect_replay,
     hold_replay,
     look_up_first,
+    outcome_replay,
 )
 from mendari.server.limits import DailyCap, Limiter, client_ip, limit_settings
 from mendari.server.log_routes import LogAnswers, add_log_routes
@@ -900,6 +901,7 @@ def create_app(
                 store, NOTICE, tokens=releases is not None, receipts=receipts
             ),
             "action": action_replay(store, NOTICE, tokens=releases is not None),
+            "outcome": outcome_replay(store),
             "hold": hold_replay(store, lifted=False),
             "lift": hold_replay(store, lifted=True),
             "start": effect_replay(store, actions.STARTED),

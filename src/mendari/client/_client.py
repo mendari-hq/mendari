@@ -46,6 +46,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/agents/{namespace}/{name}/actions"): "ask_action",
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
+    ("POST", "/api/audit/{decision_id}/outcome"): "outcome",
     ("POST", "/api/holds"): "hold",
     ("DELETE", "/api/holds/{hold_id}"): "lift",
 }
@@ -386,6 +387,14 @@ class Client:
         body = {"decision_id": decision_id, "start_id": start_id, "outcome": outcome}
         path = f"/api/actions/{quote(action_id, safe='')}/receipt"
         return self._ok("receipt", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def outcome(
+        self, decision_id: str, final_label: str, *, source: str, key: str | None = None
+    ) -> Answer:
+        """Report an observation once. A deliberate correction gets a fresh key."""
+        path = f"/api/audit/{quote(decision_id, safe='')}/outcome"
+        body = {"final_label": final_label, "source": source}
+        return self._ok("outcome", self._send("POST", path, json=body, key=key, keyed=True))
 
     def hold(
         self,
