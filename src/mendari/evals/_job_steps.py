@@ -205,6 +205,7 @@ class End:
                     done=done,
                     total=total,
                     calls_unkept=self.unkept,
+                    uncertain=self.under_way,
                 ),
             )
         if code in ("waiting", "deadline", "time", "patience", "refusal"):
