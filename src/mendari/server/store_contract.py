@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Public response fields for keyed agent-store administration."""
+"""Public request and response fields for keyed agent store writes."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ Schema = dict[str, Any]
 _TEXT = {"type": "string"}
 _NULL = {"type": "null"}
 _LIST = {"type": "array", "items": _TEXT}
+_COUNT = {"type": "integer", "minimum": 0}
 _ERRORS = {
     400: "Supply a single valid Idempotency-Key and at most one organization pin.",
     401: "Sign in first.",
@@ -21,7 +22,7 @@ _ERRORS = {
     410: "The committed result cannot be verified. Check the store before making another request.",
     413: "The request exceeds the body limit.",
     422: "Invalid request or this key was used for another request.",
-    429: "Rate limit reached. Retry the same request after Retry-After.",
+    429: "Rate limit or daily quota reached. Retry only with Retry-After.",
     503: "Service unavailable. Retry the same request only with Retry-After.",
 }
 
@@ -33,6 +34,32 @@ def _object(**fields: Any) -> Schema:
         "required": list(fields),
         "additionalProperties": False,
     }
+
+
+def _draft(source: str) -> Schema:
+    """Both responses describe creation, even after withdrawal or promotion."""
+    copied = _object(id=_TEXT, version=_TEXT, digest=_TEXT)
+    file = _object(path=_TEXT, sha256=_TEXT, size=_COUNT)
+    problem = _object(kind=_TEXT, file=_TEXT, place=_TEXT, text=_TEXT)
+    return _object(
+        digest=_TEXT,
+        agent_id=_TEXT,
+        version=_TEXT,
+        state={"const": "draft"},
+        valid={"type": "boolean"},
+        source={"const": source},
+        parent_digest=_TEXT if source == "edit" else _NULL,
+        copied_from=copied if source == "copy" else _NULL,
+        created_by=_TEXT,
+        created_at=_TEXT,
+        state_at=_TEXT,
+        files={"type": "array", "items": file},
+        validation={"type": "array", "items": problem},
+        checks=_object(
+            phi=_object(files=_COUNT, findings=_COUNT),
+            datasets={"type": "array", "items": {"type": "object"}},
+        ),
+    )
 
 
 def _answer(kind: str) -> Schema:
@@ -81,7 +108,14 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
     responses = operation["responses"]
     success = responses[str(route.status)]
     success["description"] = f"A retry returns {route.reason}. Read the store for current state."
-    schema = _answer(route.result_kind)
+    if route.store_source == "upload":
+        binary = {"schema": {"type": "string", "format": "binary"}}
+        operation["requestBody"] = {
+            "description": "A signed archive. Resend its exact bytes with the original key.",
+            "required": True,
+            "content": {"application/octet-stream": binary, "application/gzip": binary},
+        }
+    schema = _draft(route.store_source) if route.store_source else _answer(route.result_kind)
     schema["properties"]["replay"] = _object(complete={"const": True}, unavailable=_object())
     success["content"]["application/json"]["schema"] = schema
     for status, description in _ERRORS.items():
@@ -101,6 +135,11 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
                 }
             },
         }
+        if status == 422 and route.store_source is not None:
+            error["content"]["application/json"]["schema"]["properties"]["phi"] = {
+                "type": "object",
+                "description": "Detector report with kinds, file names and locations only.",
+            }
         if status in (409, 429, 503):
             error["headers"] = {
                 "Retry-After": {

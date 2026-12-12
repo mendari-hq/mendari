@@ -43,7 +43,7 @@ from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
-from mendari.server.errors import log_waiting, provider_s
+from mendari.server.errors import identified, log_waiting, provider_s
 from mendari.server.limits import DEFAULT_RATES, Rate
 
 TAG = "Agent store"
@@ -242,7 +242,9 @@ def add_store_routes(
                 org=org,
                 count=len(error.report["findings"]),
             )
-            return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
+            return JSONResponse(
+                identified({"detail": str(error), "phi": error.report}), status_code=422
+            )
         except StoreError as error:
             security_log.event(
                 "store.version.refused", outcome="refused", reason="checks", actor=by, org=org
