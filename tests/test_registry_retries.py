@@ -177,14 +177,14 @@ def test_duplicate_and_stale_lookup_do_one_write(
     assert call.send(world, params={"changed": "1"}).status_code == 422
     if call.body is not None:
         assert call.send(world, json={**call.body, "changed": 1}).status_code == 422
-    assert (
-        call.send(world, method="POST", url=SITES if call.path != SITES else TOKENS).status_code
-        == 422
-    )
+    other = SITES if call.path != SITES else TOKENS
+    if call.path.startswith(REVIEW):
+        other = DECIDE if call.path != DECIDE else TYPE
+    assert call.send(world, method="POST", url=other).status_code == 422
     # A second caller missed the winner before waiting for the registry lock. It must
     # discover the winner before testing a consumed claim, existing key or tombstone.
     lookup = IdempotencyKeys.look_up
-    missed = []
+    missed: list[bool] = []
 
     def stale(keys: IdempotencyKeys, scope: KeyScope, hashed: str) -> KeyRow | None:
         if keys.tables == REGISTRY_TABLES and not missed:
@@ -257,7 +257,7 @@ def test_two_owners(world: World, operation: str, monkeypatch: pytest.MonkeyPatc
             [f.result() for f in [pool.submit(together) for _ in range(2)]],
             key=lambda a: REPLAY in a.headers,
         )
-    same(*answers, status)
+    same(answers[0], answers[1], status)
     assert [e["event"] for e in world.events()[before:]] == events
     assert len(rows(world)) == 1
     verified(world)
@@ -404,7 +404,7 @@ def test_review_recall_and_tombstone_remember_the_exact_version(
     same(listed, decide.send(world, "approve"), 200)
     assert [e["event"] for e in world.events()].count("agent.yanked") == 1
     assert [e["event"] for e in world.events()].count("agent.reviewed") == 2
-    assert world.http.get(VERSION.replace(REVIEW, "/registry/v1") + "/archive").status_code == 404
+    assert world.http.get(VERSION.replace(REVIEW, "/registry/v1") + "/archive").status_code == 410
     verified(world)
 
 
