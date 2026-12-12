@@ -925,20 +925,25 @@ before deciding what to do next. Reviewed jobs require current
 Use a **new key** for each next slice or poll. A held slice, a short slice,
 a lost claim and progress with a provider wait are all completed observations.
 Honor `retry_after`. On a `429` or `503` with `Mendari-Job-Step: settled`,
-the original step has ended. The Python client raises `CallFailed` with the
-original result in `answer`. If present, `Retry-After` is the delay before
-a new step. A busy report save without that header can be retried with
-the original key. After the last cases are saved, recovery can only write
+the original step has ended. The Python client raises `CallFailed` with
+the original result in `answer`. Read `answer.job_step_settled` and
+`answer.retry_after_s`. The latter preserves the requested delay in
+seconds, or `None` when absent. A settled step's delay applies to the
+next step. A busy report save with a wait and no settlement marker can
+be retried with the original key. After the last cases are saved, recovery can only write
 the report or verify the one another author wrote.
 
 When `paid_again` is true, stop and show the refusal. No automatic advance
 is safe. If the person agrees to pay again, use a fresh key and
 `client.advance_job(job_id, pay_again=True, pause=refusal["pause"], key=confirmation_key)`.
 Over HTTP send `{"pay_again": true}` with the pause identifier in
-`X-Mendari-Job-Pause`. This optional pin prevents an old confirmation
-from accepting a later pause, even at the same case. Keep both the pin
-and the body unchanged on a resend. Without the pin, the request binds
-the pause at reservation. An interrupted claim can require a new
+`X-Mendari-Job-Pause`. This pin prevents an old confirmation from accepting
+a later pause, even at the same case. The Python client and both dashboard
+controls require it. If the refusal lacks a pause identifier, ask for
+progress without payment consent first. Keep both the pin and the body
+unchanged on a resend. For compatibility an unpinned HTTP confirmation
+binds at reservation. Never retry such a confirmation automatically.
+An interrupted claim can require a new
 confirmation because a direct model call may already have been paid for.
 
 The job claim still lasts at most 290 seconds. The key lease includes

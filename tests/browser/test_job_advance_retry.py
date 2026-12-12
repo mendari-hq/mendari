@@ -165,3 +165,88 @@ def test_pending_retries_keep_their_key_but_a_provider_wait_starts_a_new_step(
     button.click()
     expect(button).to_have_count(0, timeout=20_000)
     assert len(sent) == 3 and sent[0] == sent[1] != sent[2]
+
+
+@pytest.mark.parametrize("view", ["results", "dialog"])
+def test_a_failed_pause_save_never_authorizes_payment_and_only_a_pinned_pause_retries(
+    site: Site, view: str
+) -> None:
+    page = site.window(person(site, sub="author", org=CLINIC_A, roles=["viewer", "agent_author"]))
+    digest = copy(page)
+    jobs: list[str] = []
+    attempts: list[tuple[str, str, str | None]] = []
+    pause = "1" * 64
+
+    def created(route: Route) -> None:
+        if route.request.method == "POST":
+            jobs.append(route.request.headers.get("idempotency-key", ""))
+        route.continue_()
+
+    def asked(route: Route) -> None:
+        headers = route.request.headers
+        attempts.append(
+            (
+                headers["idempotency-key"],
+                str(route.request.post_data),
+                headers.get("x-mendari-job-pause"),
+            )
+        )
+        n = len(attempts)
+        if n == 1:
+            route.fulfill(
+                status=503,
+                json={
+                    "error": "EvaluationUnrecorded",
+                    "detail": "Check whether work was counted.",
+                    "paid_again": True,
+                },
+            )
+        elif n == 2:
+            route.fulfill(
+                status=503,
+                headers={"Mendari-Job-Step": "settled"},
+                json={
+                    "error": "JobPaused",
+                    "detail": "Confirm the specific pause.",
+                    "paid_again": True,
+                    "pause": pause,
+                },
+            )
+        elif n in (3, 4):
+            route.fulfill(
+                status=429 if n == 3 else 503,
+                headers={"Retry-After": "1"},
+                json={"detail": "Try this step again."},
+            )
+        else:
+            route.fulfill(status=409, json={"detail": "The job has moved."})
+
+    page.route("**/api/store/jobs", created)
+    page.route("**/api/store/jobs/*/advance", asked)
+    if view == "results":
+        store_tab(page, "results")
+        page.get_by_label("Version").select_option(digest)
+        page.get_by_role("button", name="Make the job").click()
+        button = page.locator("button[data-advance]")
+        message = page.locator("#toast")
+    else:
+        agents(page)
+        page.locator(f'article[data-waiting="{digest}"]').get_by_role(
+            "button", name="Evaluate…"
+        ).click()
+        prompt = dialog(page)
+        prompt.get_by_label("Dataset").select_option("examples")
+        button = prompt.locator("button.primary")
+        message = prompt.locator(".error")
+    for text in (
+        "Check whether work was counted.",
+        "Confirm the specific pause.",
+        "The job has moved.",
+    ):
+        button.click()
+        expect(message).to_contain_text(text, timeout=12_000)
+        expect(button).to_be_enabled()
+    assert len(jobs) == 1 and UUID(jobs[0]).version == 4
+    assert [a[1:] for a in attempts[:2]] == [("{}", None)] * 2
+    assert len(set(a[0] for a in attempts)) == 3 and len(attempts) == 5
+    assert attempts[2:] == [(attempts[2][0], '{"pay_again":true}', pause)] * 3

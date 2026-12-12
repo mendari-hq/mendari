@@ -17,9 +17,8 @@
 import { connectionDialog, connectionWords } from "./connection.js";
 import { holdsFor, originBadge, agentOptions } from "./manifest.js";
 import { views, wire } from "./router.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, storeWrite, time, toast, toastError } from "./ui.js";
+import { $, actionDialog, advanceJob, api, confirmedPause, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, storeWrite, time, toast, toastError } from "./ui.js";
 
-const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const short = (digest) => esc(String(digest ?? "").replace("sha256:", "").slice(0, 12));
 const digestCode = (digest) => `<code title="${esc(digest)}">${short(digest)}</code>`;
 const hubLink = (id) => `#agents/hub/${String(id).split("/").map(encodeURIComponent).join("/")}`;
@@ -312,7 +311,7 @@ async function evaluate(digest, name) {
     run: async (form, relabel, pausing) => {
       const progress = form.querySelector("[data-progress]");
       if (!job) {
-        job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
+        job = await storeWrite("POST", "/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } }, { reserved: true });
         form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
         relabel("Advance again");
       }
@@ -348,7 +347,7 @@ async function evaluate(digest, name) {
             payAgain: i === 0 && payAgain,
           });
         } catch (error) {
-          if (error.body?.paid_again === true) confirmPayAgain = error.body.pause ?? true;
+          confirmPayAgain = confirmedPause(error.body);
           throw error;
         }
         if (!next) return null; // closed while it waited: nothing more is asked

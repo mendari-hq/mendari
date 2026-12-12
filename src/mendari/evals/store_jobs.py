@@ -143,6 +143,7 @@ from mendari.errors import (
     cut_refusal,
     slice_cut,
     slice_unkept,
+    usage_said,
 )
 from mendari.evals import _job_evidence, _job_steps, figures, paired
 from mendari.evals import ledger as ledgers
@@ -155,7 +156,7 @@ from mendari.evals.harness import (
 )
 from mendari.evals.result import result_from_ledger, result_of, result_sha256
 from mendari.providers import deadline, upstream
-from mendari.providers.base import Metered, measuring
+from mendari.providers.base import Meter, Metered, measuring
 from mendari.providers.deadline import within_stop
 from mendari.settings import REQUEST_LIMIT_S
 
@@ -287,6 +288,24 @@ class _Whole:
     prepared: _Prepared | None = field(default=None, repr=False)
 
 
+@dataclass
+class _Attempts:
+    """Per-call evidence that survives a failure to construct the slice."""
+
+    results: list[DecisionResult] = field(default_factory=list, repr=False)
+    reads: list[str] = field(default_factory=list, repr=False)
+    current: Meter | None = None
+
+    def usage(self) -> dict[str, Metered]:
+        # A returned result already includes its meter. Only an interrupted
+        # decision needs its independent tally of sends and prices.
+        total = usage_of(self.results)
+        if self.current is not None:
+            for name, calls in self.current.totals().items():
+                total.setdefault(name, Metered()).add(calls)
+        return total
+
+
 @dataclass(frozen=True)
 class _Slice:
     """What a slice did: the cases it decided whole (`whole`; None: not one, so there is no
@@ -318,6 +337,8 @@ class _Slice:
     short_s: float | None = None
     denied: StoreError | None = None
     attempted: tuple[str, ...] = ()
+    discarded: int = 0
+    uncertain: bool = False
 
     @property
     def turned(self) -> TurnedAway | None:
@@ -633,6 +654,10 @@ class JobStore:
                 step.check_member(db, reviewed or _job_steps.needs_reader(step.key))
                 step.begin(row, reviewed, pay_again)
                 claim = _job_steps.ACTIVE + claim
+            elif pay_again and row["claim"]:
+                # If a confirming client disappears during an unkeyed
+                # request, expiry must not erase the need for consent.
+                claim = _job_steps.ACTIVE + claim
             if reviewed:
                 claim = _REVIEWED + claim
 
@@ -716,40 +741,85 @@ class JobStore:
             return self._attach(org, job_id, step)
         if done >= total:
             return self._report(org, job_id, total, step=step)
+        attempts = _Attempts()
+        # An unkeyed confirmation can encounter a short slice or a first-call
+        # rate limit as well. Preserve its pause unless progress actually commits.
+        prior = (
+            (row["claim"], row["claimed_until"])
+            if step is None
+            and pay_again
+            and str(row["claim"]).startswith((_PAUSED, _REVIEWED, _job_steps.ACTIVE))
+            else None
+        )
         try:
-            part = self._slice(org, row, done, total, ends, reviewed=reviewed, step=step)
+            part = self._slice(
+                org, row, done, total, ends, reviewed=reviewed, step=step, attempts=attempts
+            )
         except Unavailable as refused:
             # A cut returned as a _Slice has known usage. An exception after
             # dispatch does not prove that no call was sent or paid for.
-            if step is not None and step.dispatched:
-                step.claim.unconfirmed = True
+            if (step is not None and step.dispatched) or (
+                (reviewed or prior is not None) and (attempts.results or attempts.current)
+            ):
+                if step is not None:
+                    step.claim.unconfirmed = True
+                # No slice save was attempted. Keep independently known sends
+                # and reads without releasing the uncertain job or its key.
+                with last_step(), tenancy.acting_for(org):
+                    unkept = counted(self.store, attempts.usage())
+                    if attempts.reads:
+                        assert reader is not None
+                        with suppress(Unavailable):
+                            self.store.chain_input_reads(org, attempts.reads, reader=reader)
+                if unkept:
+                    raise EvaluationUnrecorded(
+                        "connection",
+                        calls_unkept=unkept,
+                        work="slice",
+                        paid_again=True,
+                        said=(
+                            f"The job stopped during a case. {usage_said(unkept)} "
+                            "Check its progress before authorizing another payment."
+                        ),
+                    ) from None
                 raise PartlyDone("connection") from None
             # Nothing of the slice was kept: the next call takes it again at once, rather than
             # when its claim expires (when the store can say so now). A busy store met as the
             # slice read what it runs (a refusal of its own has its own words) is the job's to
             # say.
-            self._release(org, job_id, claim, step=step)
+            self._release(org, job_id, claim, step=step, prior=prior)
             if type(refused) is StoreBusy:
                 raise _busy_step(refused, done, total) from None
             raise
-        except (MendariError, StoreError) as error:
-            try:
-                return self._fail(org, job_id, claim, str(error), step=step)
-            except Unavailable as refused:
-                # Nor of this one, whose job could not be written failed: its claim is given
-                # back all the same, and the next call ends the job.
-                if step is None or not step.claim.unconfirmed:
-                    self._release(org, job_id, claim, step=step)
-                if type(refused) is StoreBusy:
-                    raise _busy_step(refused, done, total, cannot=str(error)) from None
-                raise
+        except MendariError as error:
+            if attempts.results or attempts.current is not None:
+                # Take the same guarded terminal path as a source denial.
+                # Losing that write must preserve the charge and paid pause.
+                part = _Slice(
+                    None,
+                    attempts.usage(),
+                    None,
+                    denied=StoreError(str(error), 409),
+                    attempted=tuple(attempts.reads),
+                    discarded=len(attempts.results),
+                    uncertain=attempts.current is not None,
+                )
+            else:
+                try:
+                    return self._fail(org, job_id, claim, str(error), step=step)
+                except Unavailable as refused:
+                    if step is None or not step.claim.unconfirmed:
+                        self._release(org, job_id, claim, step=step, prior=prior)
+                    if type(refused) is StoreBusy:
+                        raise _busy_step(refused, done, total, cannot=str(error)) from None
+                    raise
         if part.short_s is not None:
             # It had not the time for one case: nothing decided, nothing paid for, and the
             # slice free again at once. The job as its claim left it, with why.
             short = {**self._shown(row), "state": RUNNING, "short_s": part.short_s}
             if step is not None:
                 step.shown = short
-            return self._release(org, job_id, claim, step=step) or short
+            return self._release(org, job_id, claim, step=step, prior=prior) or short
         self._give_back(part)
         # Its cases are paid for: what is written of them meets a busy store and is tried again
         # while the claim holds, every wait ending by its end (the pool's check of a connection
@@ -837,7 +907,8 @@ class JobStore:
             step.end, step.refusal, step.shown = facts, refusal, progress
             if pause:
                 step.pause = _job_steps.pause_id(job_id, pause)
-        if whole is not None or part.attempted:
+        if whole is not None or part.attempted or part.denied is not None:
+            decided_now = kept_now + part.discarded
             try:
                 try:
                     if part.attempted:
@@ -869,13 +940,19 @@ class JobStore:
                     if step is not None and step.claim.unconfirmed:
                         raise
                     return self._fail(
-                        org, job_id, claim, str(invalid), usage=part.usage, lost=kept_now, step=step
+                        org,
+                        job_id,
+                        claim,
+                        str(invalid),
+                        usage=part.usage,
+                        lost=decided_now,
+                        step=step,
                     )
             except StoreBusy as busy:
                 # No progress committed. Settle the pause and its receipt together.
                 if step is not None and step.claim.unconfirmed:
                     raise
-                paid = any(metered.calls for metered in part.usage.values())
+                paid = part.uncertain or any(metered.calls for metered in part.usage.values())
                 with tenancy.acting_for(org):
                     unkept = counted(self.store, part.usage, instant)
                 unrecorded = EvaluationUnrecorded(
@@ -883,11 +960,11 @@ class JobStore:
                     calls_unkept=unkept,
                     work="slice",
                     said=slice_unkept(
-                        decided=kept_now, paid=paid, done=done, total=total, calls_unkept=unkept
+                        decided=decided_now, paid=paid, done=done, total=total, calls_unkept=unkept
                     ),
                     paid_again=paid,
                 )
-                failed = _job_steps.End("unsaved", kept_now, paid=paid, unkept=unkept)
+                failed = _job_steps.End("unsaved", decided_now, paid=paid, unkept=unkept)
                 if step is not None:
                     step.end, step.refusal = failed, unrecorded
                     step.shown = {**self._shown(row), "state": RUNNING}
@@ -897,6 +974,7 @@ class JobStore:
                     claim,
                     pause=_pause(unrecorded, failed) if paid else None,
                     step=step,
+                    prior=prior,
                 )
                 if lost is not None:
                     return lost
@@ -909,7 +987,9 @@ class JobStore:
                     facts = replace(facts, unkept=unkept)
                     refusal = end_refusal(kept=kept, kept_now=0, unkept=unkept)
                     pause = _pause(refusal, facts)
-            lost = self._release(org, job_id, claim, pause=pause, step=step, usage=part.usage)
+            lost = self._release(
+                org, job_id, claim, pause=pause, step=step, usage=part.usage, prior=prior
+            )
             if lost is not None:
                 return lost
         if refusal is not None:
@@ -1114,7 +1194,10 @@ class JobStore:
                 raise PartlyDone("connection") from None
             if usage:
                 with tenancy.acting_for(org):
-                    counted(self.store, usage, lambda: engine_clock.monotonic())
+                    unkept = counted(self.store, usage, lambda: engine_clock.monotonic())
+                if unkept and step.end is not None and step.original is not None:
+                    facts = replace(step.end, unkept=unkept)
+                    raise _refusal(facts, step.original, int(step.original["done"])) from None
             if step.refusal is not None and getattr(step.refusal, "paid_again", False):
                 raise step.refusal from None
             raise
@@ -1186,6 +1269,7 @@ class JobStore:
         pause: str | None = None,
         step: _job_steps.Step | None = None,
         usage: Mapping[str, Metered] | None = None,
+        prior: tuple[str, str | None] | None = None,
     ) -> dict[str, Any] | None:
         """Give back the claim of a slice that kept nothing, so that the next call takes it at
         once (another instance's, when a stop cut it: a last step, given 2 s at the least past
@@ -1204,13 +1288,14 @@ class JobStore:
         ):
             (rows,) = db.found
             if rows and rows[0]["claim"] == claim:
+                marker = prior if prior is not None and pause is None else (pause, None)
                 db.commit_with(
                     [
                         Update(
                             "store_jobs",
                             ("id",),
                             ("claim", "claimed_until"),
-                            ((job_id, pause, None, claim),),
+                            ((job_id, *marker, claim),),
                             compared=("claim",),
                         )
                     ],
@@ -1229,6 +1314,7 @@ class JobStore:
         *,
         reviewed: bool,
         step: _job_steps.Step | None = None,
+        attempts: _Attempts | None = None,
     ) -> _Slice:
         """Decide the next cases within `SLICE_SECONDS`, inside the slice's own time, which ends at
         `ends` (the job's clock) and which its claim covers whole (the module's docstring).
@@ -1284,8 +1370,9 @@ class JobStore:
                 _job_evidence.check_dispatch(decision, target, data, variants, previous)
         case_s = decision.deadline_s or 0.0
         started = self.clock()
-        results: list[DecisionResult] = []
-        attempted: list[str] = []
+        attempts = attempts or _Attempts()
+        results = attempts.results
+        attempted = attempts.reads
         under_way: DecisionResult | None = None  # the case it ended at, which is not kept
         held_s = 0.0  # the waits it made part-way through a case past its first 20 s
         gave_up: Literal["refusal", "patience", "time"] = "refusal"
@@ -1350,7 +1437,9 @@ class JobStore:
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
                     if step is not None:
                         step.dispatched = True
+                    attempts.current = run.measured = Meter()
                     result = decision.decide(record["input"])
+                    attempts.current = run.measured = None
                 if run.cut is not None or _drained():
                     under_way = result  # cut as it was decided: not among its cases
                     break
