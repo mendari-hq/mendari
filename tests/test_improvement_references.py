@@ -353,3 +353,52 @@ def test_a_conflicting_old_reference_cannot_choose_a_name_over_a_reviewed_id(
     sent = meter(monkeypatch)
     assert jobs.advance(ORG_A, job["id"], reader="reviewer")["state"] == "failed"
     assert not sent and not _reports(sample)
+
+
+@pytest.mark.parametrize("damage", ["broken-check", "truncated-answer", "invalid-first-count"])
+def test_an_unreadable_report_retry_is_refused_without_rerunning_cases(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    jobs = _jobs(sample, sample.agents.load(ORG_A, sample.version))
+    job = sample.create().json()["id"]
+    _wait_for_report(jobs, job, monkeypatch)
+    sent = meter(monkeypatch)
+    with sample.world.db._db.session(exclusive=False) as db:
+        if damage == "broken-check":
+            db.all("UPDATE store_datasets SET report='{' WHERE id=?", (sample.dataset,))
+        else:
+            saved = db.one("SELECT header, lines FROM store_jobs WHERE id=?", (job,))
+            assert saved
+            if damage == "invalid-first-count":
+                header = json.loads(saved["header"])
+                header["cases"]["n"] = False
+                db.all("UPDATE store_jobs SET header=? WHERE id=?", (audit._canonical(header), job))
+            else:
+                lines = json.loads(saved["lines"])
+                lines[0]["q"]["destination"] = []
+                db.all("UPDATE store_jobs SET lines=? WHERE id=?", (audit._canonical(lines), job))
+    reply = sample.run(job)
+    assert reply.status_code == 200 and reply.json()["state"] == "failed"
+    assert not sent and not _reports(sample)
+    assert all(body not in reply.text for body in BODIES)
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("target", '{"digest":"changed","id":"another"}'),
+        ("dataset", '{"id":[]}'),
+        ("header", "[]"),
+        ("header", '{"cases":{"n":1},"dataset":{},"agent":{}}'),
+    ],
+)
+def test_invalid_reference_types_and_headers_never_display_compared_figures(
+    sample: Sample, field: str, invalid: str
+) -> None:
+    job = sample.run(sample.create().json()["id"]).json()["id"]
+    with sample.world.db._db.session(exclusive=False) as db:
+        db.all(f"UPDATE store_jobs SET {field}=? WHERE id=?", (invalid, job))
+    reply = sample.world.client.get(
+        "/api/store/comparisons", params={"draft": job, "current": job}, headers=sample.headers
+    )
+    assert reply.status_code == 409 and "changed" not in reply.json()
