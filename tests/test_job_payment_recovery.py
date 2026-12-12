@@ -271,6 +271,39 @@ def test_the_first_possible_remote_send_requires_a_durable_claim(
     assert len(seen) == 1 and not usage(world)
 
 
+def test_a_refused_remote_marker_starts_no_work_and_can_be_retried(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = job(world, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(Decision, "is_remote", property(lambda self: True))
+        patch.setattr(Decision, "decide", lambda *a, **kw: pytest.fail("premature dispatch"))
+        patch.setattr(JobStore, "_protect_dispatch", busy)
+        response = advance(world, job_id, None)
+    assert response.status_code == 503 and not response.json().get("paid_again")
+    assert usage(world) == 0 and stored(world, job_id)["claim"] is None
+    assert advance(world, job_id, "retry").json()["state"] == "done"
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_custom_slice_reporting_a_charge_survives_a_refused_remote_marker(
+    world: Store, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    job_id = job(world, 1)
+    with monkeypatch.context() as patch:
+        if whole:
+            meter(patch)
+        else:
+            patch.setattr(JobStore, "_slice", dropped)
+        patch.setattr(JobStore, "_protect_dispatch", busy)
+        response = advance(world, job_id, None)
+    assert response.status_code == 503 and "retry-after" not in response.headers
+    assert usage(world) == 1 and reports(world) == 0
+    pause = advance(world, job_id, "later")
+    assert pause.status_code == 503 and pause.json()["paid_again"] and pause.json()["pause"]
+    assert usage(world) == 1 and reports(world) == 0
+
+
 @pytest.mark.parametrize("key", [None, KEY])
 def test_a_local_failure_before_any_send_never_claims_payment(
     world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None
