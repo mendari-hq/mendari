@@ -415,16 +415,7 @@ def test_a_missing_or_substituted_result_never_causes_a_new_admission(
 
 def test_the_other_agent_store_operations_still_refuse_unimplemented_keys(world: Store) -> None:
     who = {**operator(world), HEADER: KEY}
-    for path in (
-        "uploads",
-        "uploads/missing/complete",
-        "datasets",
-        "jobs",
-        "jobs/missing/advance",
-        "versions/missing/tests",
-        "versions/missing/proposed-tests/data/case",
-        "agents/here/one/improvement",
-    ):
+    for path in ("uploads/missing/complete", "datasets", "jobs/missing/advance"):
         assert world.client.post("/api/store/" + path, headers=who, json={}).status_code == 400
     assert not business(world)["idempotency_keys"]
 

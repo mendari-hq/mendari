@@ -8,6 +8,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Recovering test counts.** Authors can [retry a version's tests](docs/guides/api.md#retrying-a-versions-tests)
+  in the dashboard or with `Client.test_version`. A completed retry returns the
+  original totals without reading cases or calling providers again.
+
 - **CDS decision retries.** A hook accepts `Idempotency-Key`. Without that header,
   reusing a valid `hookInstance` for the same caller, service and context now
   replays completed decisions and resumes unfinished orders. Use a new instance

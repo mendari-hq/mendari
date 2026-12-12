@@ -120,7 +120,10 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "a keyed route's one chained write takes its key's row in its own statement "
         "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
         "commits it in its guard (`Claim.guard`), as do an evaluation report and a request "
-        "to join. Outside the lock, `bind_evaluation` commits the resolved inputs and "
+        "to join. A version's tests use the same guard to publish protected counts under "
+        "the lock. Binding the tests and publishing counts without protected inputs use "
+        "one statement with COMMIT on the counters pool. Outside the lock, "
+        "`bind_evaluation` commits the resolved inputs and "
         "`acknowledge` settles masked requests with the same guard. Multipart upload "
         "creation and part replacement use a reservation in the unchained write, sent "
         "with COMMIT after the upload lock. Assembly holds neither the upload lock nor the "
@@ -422,7 +425,9 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
         "mendari.core.agent_store:AgentStore.retire",
         "mendari.core.agent_store:AgentStore.withdraw",
         "mendari.core.audit._reports:_Reports.save_report",
+        "mendari.server.store_tests:_write",
     } <= inventory.tables["idempotency_keys"][LOCKED]
+    assert "mendari.server.store_tests:_write" in inventory.tables["idempotency_keys"][OUTSIDE]
     assert f"{_IDEMPOTENCY}.acknowledge" in inventory.tables["idempotency_keys"][OUTSIDE]
     assert f"{_IDEMPOTENCY}.bind_evaluation" in inventory.tables["idempotency_keys"][OUTSIDE]
 

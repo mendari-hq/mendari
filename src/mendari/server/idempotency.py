@@ -77,7 +77,7 @@ from mendari.errors import (
 )
 from mendari.log_format import LogRefused
 from mendari.providers import deadline
-from mendari.server import evaluation_replay, sessions
+from mendari.server import evaluation_replay, sessions, store_tests
 from mendari.server.auth import COOKIE, Auth, InvitationAcceptRequest, OrganizationRequest
 from mendari.server.errors import (
     error_response,
@@ -302,7 +302,12 @@ ROUTES: dict[tuple[str, str], Route] = {
         store_admin=True,
     ),
     ("POST", "/api/store/versions/{digest}/edits"): _admission("edit"),
-    ("POST", "/api/store/versions/{digest}/tests"): Route("pending", _STORE_PENDING),
+    ("POST", store_tests.PATH): Route(
+        "keyed",
+        "the original pass and fail counts without case details",
+        store_admin.TESTS,
+        store_admin=True,
+    ),
     ("POST", "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"): Route(
         "in_write",
         "the original decision on the proposed test",
@@ -806,7 +811,20 @@ class Idempotency:
             # Its write found the key taken: answered from the row as it stands now (a replay,
             # a `409` with `Retry-After` while another holds it, a `422`).
             try:
+                if claim.result_kind == store_admin.TESTS:
+                    # A takeover keeps the UUID and any bound work. An expired
+                    # and recycled key can have the same wire fingerprint.
+                    keyed.test_work = claim.ids[:-1]
                 settled = await run_in_threadpool(keyed.settle, None, True)
+                if claim.result_kind == store_admin.TESTS and (
+                    isinstance(settled, Claim)
+                    or (claim.evaluation_paid and settled.status_code == 409)
+                ):
+                    # A stale attempt can return the winner's receipt, never its own
+                    # case details or permission to silently repeat a paid run.
+                    lost_tests = store_tests.TestReservationLost(claim.evaluation_paid)
+                    await _answer(path, 409, lost_tests)(scope, receive, send)
+                    return
                 if isinstance(settled, Claim) and claim.result_kind == "evaluation":
                     # Never start another potentially paid run in this same request.
                     lost = evaluation_replay.EvaluationLeaseLost(claim.evaluation_paid)
@@ -826,6 +844,12 @@ class Idempotency:
                     # left part way): the request is settled once more, as a new one.
                     settled = await run_in_threadpool(keyed.settle, None)
             except StoreBusy as busy:
+                if claim.result_kind == store_admin.TESTS and claim.evaluation_paid:
+                    log_busy(busy)
+                    await _answer(path, 503, store_tests.TestReservationLost(True))(
+                        scope, receive, send
+                    )
+                    return
                 await self._busy(busy, scope, receive, send)
                 return
             except Unavailable as unavailable:
@@ -905,12 +929,13 @@ class _Keyed:
         self.state = state
         self.joining = joining
         self.fhir = fhir
-        self.evaluation_started = (
+        self.measurement_started = (
             state.pop(EVALUATION_STARTED, deadline.now())
-            if route.result_kind == "evaluation"
+            if route.result_kind in ("evaluation", store_admin.TESTS)
             else None
         )
         self.keys = owner.keys
+        self.test_work: tuple[str, ...] = ()
         self.request_replay: Replayer | None = None
         self.work_target: Callable[[], str] | None = None
 
@@ -936,8 +961,10 @@ class _Keyed:
         )
         if self.fhir is not None and row is not None:
             self.fhir.prepare(claim, row)
-        if self.evaluation_started is not None and row is not None:
-            evaluation_replay.prepare(claim, row, self.evaluation_started)
+        if self.measurement_started is not None and row is not None:
+            evaluation_replay.prepare(claim, row, self.measurement_started)
+            if claim.result_kind == store_admin.TESTS:
+                claim.bound = row
         return claim
 
     def _reserved_work(self, row: KeyRow) -> bool:
@@ -984,6 +1011,11 @@ class _Keyed:
                     result_kind=self.route.result_kind,
                     ids=reserved_ids,
                     lease_s=lease,
+                    # One test run, no child rows. The explicit ordinal
+                    # enables exact generation read-back on a cut reserve.
+                    part_ids=reserved_ids[:1]
+                    if self.route.result_kind == store_admin.TESTS
+                    else None,
                 )
                 if ours:
                     self._said("new")
@@ -995,8 +1027,11 @@ class _Keyed:
             ):
                 self._said("mismatch")
                 return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
-            if self.evaluation_started is not None and not self._valid_evaluation(row):
+            if self.route.result_kind == "evaluation" and not self._valid_evaluation(row):
                 return self._missing_evaluation()
+            if self.test_work and row.ids[: len(self.test_work)] != self.test_work:
+                self._said("conflict")
+                return _answer(self.path, 409, store_tests.TestReservationLost(False))
             if self.fhir is not None and (
                 (row.org, row.principal, row.key_hash)
                 != (self.scope.org, self.scope.principal, self.hashed)
@@ -1039,7 +1074,7 @@ class _Keyed:
             if taken is not None:
                 if (
                     self.fhir is not None
-                    or self.evaluation_started is not None
+                    or self.measurement_started is not None
                     or self.route.reserved_store
                 ) and (
                     taken.fingerprint != self.fingerprint
@@ -1048,7 +1083,9 @@ class _Keyed:
                     or taken.result_kind != row.result_kind
                     or taken.state != "reserved"
                     or (self.fhir is not None and not self.fhir.valid(taken))
-                    or (self.evaluation_started is not None and not self._valid_evaluation(taken))
+                    or (
+                        self.route.result_kind == "evaluation" and not self._valid_evaluation(taken)
+                    )
                     or (self.route.reserved_store and not self._reserved_work(taken))
                 ):
                     row = keys.look_up(self.scope, self.hashed)
@@ -1115,7 +1152,7 @@ class _Keyed:
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:
-        if self.evaluation_started is not None:
+        if self.route.result_kind == "evaluation":
             original = self.owner.replays["evaluation"](row)
             return self._missing_evaluation() if original is None else self._reply(row, original)
         if self.joining is not None:
@@ -1221,7 +1258,7 @@ def look_up_first(
     route = None if found is None else ROUTES.get((request.method, found[0]))
     if found is None or route is None or route.policy not in ("keyed", "in_write", "derived"):
         return None
-    if route.result_kind == "evaluation":
+    if route.result_kind in ("evaluation", store_admin.TESTS):
         # Include key lookup and the body read in the budget for new work.
         request.scope.setdefault("state", {})[EVALUATION_STARTED] = deadline.now()
     try:

@@ -58,7 +58,22 @@ def test_a_stored_version_runs_and_counts_the_probes_tests(
         assert [case["passed"] for case in tested.json()["cases"]] == [True, True, False]
         assert (tested.json()["passed"], tested.json()["failed"]) == (2, 1)
 
+        keyed = {**author, "Idempotency-Key": "synthetic-probe-case"}
+        assert client.post(tests, headers=keyed).json() == tested.json()
+        recovered = client.post(tests, headers=keyed)
+        assert recovered.headers["Idempotent-Replayed"] == "true"
+        assert recovered.json() == {
+            "digest": stored.json()["digest"],
+            "passed": 2,
+            "failed": 1,
+            "proposed": None,
+            "replay": {"complete": False, "unavailable": {"cases": "not_kept"}},
+        }
+
         monkeypatch.setattr(store_routes, "MAX_TEST_CASES", 2)
+        smaller = client.post(tests, headers={**author, "Idempotency-Key": "too-many"})
+        assert smaller.status_code == 422
+        assert client.post(tests, headers=keyed).json() == recovered.json()
         refused = client.post(tests, headers=author)
         assert refused.status_code == 422
         assert refused.json()["detail"] == "a version has at most 2 tests here"

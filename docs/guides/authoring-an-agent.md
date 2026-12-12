@@ -462,6 +462,11 @@ slipped into the message) and reports the answers that change. With `--write` it
 failure as a test in `tests/probe.yaml`, which `mendari test` runs after yours:
 [Finding failures](finding-failures.md).
 
+In the agent store, **Run the tests** also runs accepted corrections if you can
+read inputs. A [recovered reply](api.md#retrying-a-versions-tests) shows the
+original pass and fail counts. Only the first reply includes case details.
+Clicking again starts another measurement and can incur provider charges.
+
 ## 11. Measure it
 
 `data/examples.jsonl` has one labelled case per line: an `id`, the `input`, and the right

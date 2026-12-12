@@ -189,6 +189,16 @@ input. An author accepts or dismisses each; accepted ones run with the draft's o
 are shown apart. They are never written into the agent's files, so the draft's digest does not
 change and no agent carries a patient's input.
 
+For a [keyed test run](../guides/api.md#retrying-a-versions-tests), the server
+binds the build, provider configuration, reader permission, accepted selection
+and each dataset's content before the first provider call. The deployment's
+evaluation quotas apply to keyed calls. Each attempted correction is audited, including a case cut
+short. After those reads the server checks every source again and compares
+the verified chain head under the publication lock. A stale check cannot
+publish counts. The key keeps the original totals and commitments for one day.
+It holds no case list, labels, failures, arguments or patient text. The totals
+describe that earlier run even when a source can no longer be used.
+
 ## Limits
 
 | Setting | Default | What it bounds |

@@ -37,7 +37,7 @@ from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.audit import _sha
 from mendari.core.db import repeatable
-from mendari.core.decision import Decision, DecisionResult
+from mendari.core.decision import CallBudget, Decision, DecisionResult
 from mendari.errors import (
     EvaluationUnrecorded,
     HubError,
@@ -50,7 +50,7 @@ from mendari.errors import (
 )
 from mendari.evals.harness import REQUEST_PATIENCE_S, counted, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
-from mendari.server import security_log
+from mendari.server import security_log, store_tests
 from mendari.server.auth import Auth, org_of
 from mendari.server.errors import identified, log_waiting, provider_s
 from mendari.server.limits import DEFAULT_RATES, Rate
@@ -58,7 +58,7 @@ from mendari.server.limits import DEFAULT_RATES, Rate
 TAG = "Agent store"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 MAX_EDITED_FILES = 20
-MAX_TEST_CASES = 500
+MAX_TEST_CASES = store_admin.MAX_TEST_CASES
 _TOP_LEVEL_ID = re.compile(r"^id:[^\n]*$", re.MULTILINE)
 # How soon a call that found a job's slice held by another call is told to ask again
 # (`advance_job`; re-check 6, R6-1): the time the `store` rate limit takes to give one write back
@@ -196,6 +196,7 @@ def add_store_routes(
     served: Callable[[], Mapping[str, Agent]],
     claimed: Callable[[str, str], bool] | None = None,
     deadline_s: float | None = None,
+    test_budget: CallBudget | None = None,
     jobs: Any = None,
     limits: Callable[[], Mapping[str, int]] = dict,
     on_promotion: Callable[[], None] = lambda: None,
@@ -599,18 +600,49 @@ def add_store_routes(
             raise HTTPException(422, "an edit does not change which files are trained")
         return admitted(org, by, files, source="edit", parent=digest)
 
-    @app.post("/api/store/versions/{digest}/tests", tags=[TAG], summary="Run a draft's tests")
-    def test_version(request: Request, digest: str) -> dict[str, Any]:
+    @app.post(store_tests.PATH, tags=[TAG], summary="Run a draft's tests", response_model=None)
+    def test_version(request: Request, digest: str) -> dict[str, Any] | JSONResponse:
         """Run the version's behaviour tests on the engine it runs on, as `mendari test` does
         (its own, and those `mendari probe` found): each case's name, whether it passed and why
         not. The reviewers' corrections accepted as tests run too, shown apart, for someone who
         may read inputs, each case chained as their read of its decision's input; for anyone else
-        they are left out (`proposed` is null)."""
+        they are left out (`proposed` is null).
+
+        Use a fresh Idempotency-Key for each measurement. A committed retry returns
+        the original counts with case arrays omitted as `not_kept`. Proposed counts
+        require input access on both requests. Keyed work has four minutes in all.
+        An interrupted attempt can start over and incur charges again. Review usage
+        before retrying a refusal with `paid_again` or without Retry-After."""
         from mendari.evals.behaviour_tests import every_case, run_behaviour_tests
 
         acting = auth.acting(request)
-        reader = acting.actor if acting.may("read_input") else None
         _, org = person(request)
+        claim = idempotency.claimed(store_admin.TESTS)
+        if claim is not None:
+            try:
+                return store_tests.run(
+                    store,
+                    claim,
+                    digest,
+                    acting,
+                    request.state.member_session["membership"],
+                    deadline_s=deadline_s,
+                    budget=test_budget,
+                    limit=MAX_TEST_CASES,
+                )
+            except StoreError as error:
+                if claim.evaluation_paid:
+                    return JSONResponse(
+                        identified(
+                            {
+                                "detail": f"{error} {store_tests.PAID_WARNING}",
+                                "paid_again": True,
+                            }
+                        ),
+                        error.status,
+                    )
+                raise _refused(error) from None
+        reader = acting.actor if acting.may("read_input") else None
         owned(org, digest, states=(DRAFT, "promoted", "retired"))
         try:
             agent = store.load(org, digest)
@@ -655,23 +687,7 @@ def add_store_routes(
                         store.checked_dataset(org, dataset_id)
             except StoreError as error:
                 raise _refused(error) from None
-        return {
-            "digest": digest,
-            "passed": sum(outcome.passed for outcome in outcomes),
-            "failed": sum(not outcome.passed for outcome in outcomes),
-            "cases": [
-                {"name": o.name, "passed": o.passed, "failures": list(o.failures)} for o in outcomes
-            ],
-            # The reviewers' corrections accepted as tests (LP-20i), shown apart, to someone who
-            # may read inputs.
-            "proposed": None
-            if reader is None
-            else {
-                "passed": sum(item["passed"] for item in accepted),
-                "failed": sum(not item["passed"] for item in accepted),
-                "cases": accepted,
-            },
-        }
+        return store_tests.answer(digest, outcomes, accepted if reader is not None else None)
 
     @app.delete("/api/store/versions/{digest}", tags=[TAG], summary="Withdraw a draft")
     def withdraw_version(request: Request, digest: str) -> dict[str, Any]:
@@ -1018,20 +1034,7 @@ def add_store_routes(
                     attempted.append(case)
                     result = decision.decide(record["input"])
                     made.append(result)
-                    got = result.recommendation
-                    passed = got == wanted
-                    failures = (
-                        [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
-                    )
-                    results.append(
-                        {
-                            "case": case,
-                            "expect": {"recommendation": wanted},
-                            "passed": passed,
-                            "failures": failures,
-                            "state": state,
-                        }
-                    )
+                    results.append(store_tests.proposed_case(case, state, wanted, result))
         finally:
             # Every attempted case is an authorized read, even if no figure can be shown.
             try:
@@ -1184,6 +1187,13 @@ def add_store_routes(
             return idempotency.Replay(
                 {"detail": "The original dataset upload was refused. Begin a new upload."}
             )
+        if key.result_kind == store_admin.TESTS:
+            try:
+                return store_tests.replay(
+                    store, key, auth.acting(request), request.state.member_session["membership"]
+                )
+            except StoreError as error:
+                raise _refused(error) from None
         if key.result_kind == store_admin.PROPOSAL:
             case_reader(request, "deciding a proposed test")
         if key.result_kind == store_admin.IMPROVEMENT:

@@ -635,8 +635,11 @@ keeps what it would have been.
   `mendari-up1-` + base64url(SHA-256(`mendari-upstream-key/1`, then the length-prefixed fields:
   scope, slot, purpose, run, draw)), cut to 43 characters.
   - A decision uses its id as its **scope**. A stored evaluation job uses
-    `eval:<job id>:<case>` and a keyed `POST .../evals` uses `eval:<run id>:<case>`.
-    The case index starts at zero in the bound dataset. A synchronous run cut short
+    `eval:<job id>:<case>`. Keyed evaluations and version tests use
+    `eval:<run id>:<case>`. The case index starts at zero. Version tests number
+    the agent's own cases first, then probe cases and accepted corrections in
+    dataset-id order and file order within each dataset. An input in two datasets
+    has two distinct positions. A synchronous run cut short
     starts over from case zero with the same scopes. The command `mendari eval` and
     an unkeyed HTTP run use each case's own decision id. A connection check uses
     `check:<id>` with a fresh id per check.
@@ -893,7 +896,8 @@ chain's lock after its release, which is why "every effect online" is rejected (
 | `PUT`/`DELETE /api/connections/{ns}/{name}` | keyed | The original connection revision or the original empty deletion acknowledgement |
 | `POST /api/connections/{ns}/{name}/check` | excluded | Each probe intentionally contacts the service again. Its response is transient. |
 | `POST /api/agents/{ns}/{name}/evals` | The reservation draws a run id and binds the resolved inputs before provider work. The lease covers the whole run. | The original report and comparison, with figures from that report |
-| `POST /api/store/…` (agents' improvement, copies, datasets, jobs, a job's `advance`, keys, promotions, a promotion's `retire`, uploads, an upload's `complete`, versions, a version's `edits`, `tests`, proposed tests, pulls); `DELETE /api/store/keys/{id}`, `…/versions/{digest}` | keyed (`advance` today runs a second slice when sent twice) | The object as recorded |
+| `POST /api/store/versions/{digest}/tests` | Bind the ordered run and reader mode before any call. Audit attempted corrections and check the common source head under the publication lock. | [Aggregate receipt](../guides/api.md#retrying-a-versions-tests), with case arrays `not_kept`. Proposed counts require original and current input permission. |
+| `POST /api/store/…` (agents' improvement, copies, datasets, jobs, a job's `advance`, keys, promotions, a promotion's `retire`, uploads, an upload's `complete`, versions, a version's `edits`, proposed tests, pulls); `DELETE /api/store/keys/{id}`, `…/versions/{digest}` | keyed (`advance` today runs a second slice when sent twice) | The object as recorded |
 | `PUT /api/store/uploads/{id}/parts/{n}` | keyed; natural: the same bytes for the same part are answered as the first | As recorded |
 | `POST /api/auth/access-requests`, `…/{id}`, `POST`/`DELETE /api/auth/invitations…`, `…/accept`, `POST /api/auth/keys`, `…/rotate`, `DELETE /api/auth/keys/{id}`, `DELETE /api/auth/members/{id}`, `PUT …/roles`, `POST /api/auth/clients`, `…/keys`, `DELETE /api/auth/clients/{id}` | keyed | As recorded; an invitation's link and a key's secret `shown_once` |
 | `POST /api/registry/…` (namespaces, their keys, reviews of agents, namespaces, publisher types and sites, a version's recall and deletion, sites and their keys, tokens); `DELETE` of a site key or token | keyed (`hub_idempotency`) | As recorded; a token `shown_once` |

@@ -56,6 +56,7 @@ _STORE_CALLS = {
     "add_dataset": ("POST", "/api/store/datasets"),
     "build_improvement": ("POST", "/api/store/agents/{namespace}/{name}/improvement"),
     "create_job": ("POST", "/api/store/jobs"),
+    "test_version": ("POST", "/api/store/versions/{digest}/tests"),
     "decide_proposed_test": (
         "POST",
         "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}",
@@ -847,6 +848,7 @@ class Client(RegistryClient):
                 key=key,
                 keyed=True,
                 retry_body=True,
+                evaluation=operation == "test_version",
             ),
         )
 
@@ -938,6 +940,15 @@ class Client(RegistryClient):
         if variants is not None:
             body["variants"] = dict(variants)
         return self._store_write("create_job", key, body)
+
+    def test_version(self, digest: str, *, key: str | None = None) -> Answer:
+        """Run a version's tests once per key. A replay returns counts without case arrays.
+
+        Use a fresh key for a new measurement. An interrupted attempt can restart
+        from the first case and incur charges again. Check usage before retrying
+        a refusal that reports `paid_again`.
+        """
+        return self._store_write("test_version", key, digest=digest)
 
     def decide_proposed_test(
         self, digest: str, dataset_id: str, case_id: str, *, accept: bool, key: str | None = None

@@ -158,6 +158,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/smart_check.py",
     "server/smart_routes.py",
     "server/store_routes.py",
+    "server/store_tests.py",  # authenticated version-test requests and aggregate replays
     "server/system_routes.py",
     "server/written_routes.py",
     "hub/registry.py",  # the registry's own routes, mounted under /registry in the fourth mode

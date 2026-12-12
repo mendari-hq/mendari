@@ -245,7 +245,7 @@ export async function api(path, options = {}, asked = false) {
 // A refusal (including a server that does not take keys) never loses its key.
 export async function keyedWrite(path, options, { empty = false, lost, store = false, draft = false } = {}) {
   // A draft can wait out one 60 s reservation after an interrupted upload.
-  const until = Date.now() + BUSY_PATIENCE_MS + (draft ? 60_000 : 0);
+  const until = options.pendingUntil ?? Date.now() + BUSY_PATIENCE_MS + (draft ? 60_000 : 0);
   const headers = {
     "content-type": options.body instanceof Blob ? "application/octet-stream" : "application/json", ...orgPin(),
     "idempotency-key": crypto.randomUUID(),
