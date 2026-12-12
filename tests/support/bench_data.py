@@ -472,40 +472,90 @@ def _batches(data: Any, rows: int, compact: bool) -> bool:
     return True
 
 
+def _positive(value: Any) -> bool:
+    """A JSON boolean is never a duration, even when it compares equal to one."""
+    return type(value) in (float, int) and 0 < value < math.inf
+
+
+def _tail(recipe: Recipe, fixture: JSON, job: JSON) -> None:
+    events, cutoff = fixture["events"], fixture["checkpoint_events"]
+    if (
+        type(events) is not int
+        or type(cutoff) is not int
+        or events != recipe.events
+        or not 0 < cutoff < events
+        or "notes" in job
+    ):
+        raise ValueError("invalid checkpoint or suffix evidence")
+    expected = events - cutoff
+    if (
+        job["ok"] is True
+        and type(job.get("verified_events")) is int
+        and job["verified_events"] == expected
+        and "failure" not in job
+        and "attempted_events" not in job
+    ):
+        return
+    # A historical development failure is evidence of a particular log walk,
+    # never evidence of successful verification. At this checkpoint both
+    # the bridge and key introduction precede the zero-based suffix leaves.
+    failure = job.get("failure")
+    if (
+        not recipe.engineering
+        and job["ok"] is False
+        and "verified_events" not in job
+        and "order_findings" not in job
+        and type(job.get("attempted_events")) is int
+        and job["attempted_events"] == expected
+        and isinstance(failure, dict)
+        and failure.get("reason") == "log"
+        and failure.get("code") == "org_walk"
+        and all(
+            type(failure.get(k)) is int
+            for k in ("sequence", "leaf", "previous_leaf", "first_tail_leaf", "page_size")
+        )
+        and 0 < failure["previous_leaf"] < failure["first_tail_leaf"] == cutoff + 2
+        and 0 < failure["page_size"] <= failure["leaf"] - failure["first_tail_leaf"]
+        and failure["leaf"] == failure["sequence"] + 1 <= events + 1
+    ):
+        return
+    raise ValueError("incomplete tail")
+
+
 def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: bool) -> None:
     events = fixture["events"]
     if name == "tail":
-        if not 0 < fixture["checkpoint_events"] < events:
-            raise ValueError("empty checkpoint or suffix")
-        expected = events - fixture["checkpoint_events"]
-        if job["ok"] is True and job["verified_events"] == expected:
-            return
-        if (
-            not recipe.engineering
-            and job["ok"] is False
-            and job["failure"]["code"] == "org_walk"
-            and "verified_events" not in job
-            and job["attempted_events"] == expected
-        ):
-            return
-        raise ValueError("incomplete tail")
+        _tail(recipe, fixture, job)
+        return
     if name == "export":
         if not (
-            job["verified_leaves"] == fixture["leaves"]
+            type(job["verified_leaves"]) is int
+            and job["verified_leaves"] == fixture["leaves"]
             and type(job["bytes"]) is int
             and job["bytes"] > 0
             and re.fullmatch(r"[0-9a-f]{64}", job["sha256"])
+            and type(job["streams"]) is int
             and job["streams"] == len(fixture["decisions_per_owner"]) + 1
+            and ("typescript" in job) == typescript
         ):
             raise ValueError("incomplete export")
+        phases = [job["write_ms"], job["elapsed_ms"]]
         if typescript:
             node = job["typescript"]
             if not (
-                node["verified_leaves"] == fixture["leaves"]
-                and 0 < node["elapsed_ms"] <= job["wall_ms"]
+                type(node["verified_leaves"]) is int
+                and node["verified_leaves"] == fixture["leaves"]
+                and type(node["peak_rss_bytes"]) is int
                 and node["peak_rss_bytes"] > 0
             ):
                 raise ValueError("missing second verifier")
+            phases.append(node["elapsed_ms"])
+        # Writing and each independent verification run in sequence. None of
+        # these intervals overlaps another or extends beyond the worker.
+        if not (_positive(job["wall_ms"]) and all(map(_positive, phases))) or (
+            sum(phases) > job["wall_ms"]
+        ):
+            raise ValueError("inconsistent export durations")
         return
     check_notes(fixture, name, job)
     if name in ("purge", "resume") and not (
@@ -589,10 +639,18 @@ def _check_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: 
             if job["turns"] < 1 or job["leaves"] != job["verified_events"] + 2:
                 raise ValueError("incomplete signed cut")
     if not (
-        job["peak_rss_bytes"] > 0
-        and job["prepare_database_ms"] >= 0
+        type(job["peak_rss_bytes"]) is int
+        and job["peak_rss_bytes"] > 0
+        and type(job["prepare_database_ms"]) in (int, float)
+        and 0 <= job["prepare_database_ms"] < math.inf
         and len(job["load_1m"]) == 2
-        and all(job["wall_ms"] >= job[key] > 0 for key in durations)
+        and _positive(job["wall_ms"])
+        and all(_positive(job[key]) and job["wall_ms"] >= job[key] for key in durations)
+        and all(
+            type(job[key]) is int and job[key] >= 0
+            for key in ("order_findings", "verified_events", "starting_events", "turns", "leaves")
+            if key in job
+        )
     ):
         raise ValueError("missing measurement")
     if name != "tail" and job.get("ok", True) is not True:
@@ -662,7 +720,7 @@ def validate_report(report: JSON) -> None:
                 recipe.profile == "engine"
                 and re.fullmatch(r"v24\.\d+\.\d+", build["node"])
                 and re.fullmatch(r"[0-9a-f]{64}", build["lock_sha256"])
-                and build["build_ms"] > 0
+                and _positive(build["build_ms"])
             ):
                 raise ValueError("incomplete second verifier build")
         for name, job in results.items():
