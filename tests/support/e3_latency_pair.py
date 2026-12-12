@@ -15,19 +15,38 @@ from tests.support.load_diagnostics import FIRST_MISS, P99_MISS
 ARMS = ("same-skew", "skewed")
 
 
+def _sparse_population(d: dict[str, Any]) -> bool:
+    """Reconcile B's whole offer plan, including everything between windows."""
+    schedule = d["schedule"][B]
+    outside = schedule.get("outside", {})
+    if set(outside) != {"warm", "gap", "drain"}:
+        return False
+    counts = [interval.get("sent") for interval in outside.values()]
+    if not all(type(n) is int and n >= 0 for n in counts):
+        return False
+    total = sum(counts)
+    if schedule.get("outside_statuses") != ({"200": total} if total else {}):
+        return False
+    for phase in ("alone", "strangers", "beside", "stopped"):
+        cell = d["phases"].get(phase, {}).get(B, {})
+        n = cell.get("sent")
+        if type(n) is not int or n <= 0 or cell.get("statuses") != {"200": n}:
+            return False
+        total += n
+    return bool(total == schedule["planned"])
+
+
 def _valid(run: dict[str, Any], d: dict[str, Any]) -> bool:
     """Allow the two isolation misses the experiment is trying to explain, no other failures."""
     limits, priming = d["limits_by_worker"], d["priming"]
     isolation = d["isolation"]
-    outside = d["schedule"][B].get("outside_statuses")
     return bool(
         run["verified"]
         and run["unrecorded"] == 0
         and set(d["failures"]) <= {P99_MISS, FIRST_MISS}
         and set(run["failures"]) <= {f"diagnostics: {f}" for f in d["failures"]}
         and isolation["zero_refusals"]
-        and isinstance(outside, dict)
-        and all(code == "200" or count == 0 for code, count in outside.items())
+        and _sparse_population(d)
         and isolation["stopped_held"]
         and d["stop_confirmed"]
         and priming["successes"] == priming["recorded"] == 4
