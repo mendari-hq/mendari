@@ -1019,6 +1019,13 @@ def _alone_keys(lock_key: int, name: str) -> tuple[int, int]:
 # The two logs have separate locks. Only the choice of permanent identity,
 # first signature and key introductions need exclusion across both stores.
 LOG_IDENTITY_LOCK = _alone_keys(0, "mendari.log.identities")
+# Postgres advisory locks are database-wide. Use the active schema's OID
+# to keep each engine and registry pair together without coupling separate
+# deployments. Both setup and signing use the very same transaction lock.
+TRY_LOG_IDENTITY = (
+    "pg_try_advisory_xact_lock(?::int, "
+    "(?::int # quote_ident(current_schema())::regnamespace::oid::int))"
+)
 
 
 def _opening_statements(
@@ -1183,8 +1190,10 @@ def _schema_opening(
         # Take this before the metadata statement's READ COMMITTED snapshot.
         # Never wait for it. A current or unmigrated store can always open.
         parts[locked] = (
-            parts[locked][0] + ", set_config('mendari.identity_lock', CASE WHEN "
-            "pg_try_advisory_xact_lock(%s::int, %s::int) THEN 'on' ELSE 'off' END, true)",
+            parts[locked][0]
+            + ", set_config('mendari.identity_lock', CASE WHEN "
+            + _pg_sql(TRY_LOG_IDENTITY, True)
+            + " THEN 'on' ELSE 'off' END, true)",
             LOG_IDENTITY_LOCK,
         )
         # A current store needs none of its first-open evidence. When the
