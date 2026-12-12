@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.routing import compile_path
 
 from mendari import retrying
 from mendari.client import (
@@ -71,7 +72,7 @@ class Dropping(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         self.sent.append((request.method, request.url.path, request.headers.get("idempotency-key")))
-        planned = self.plan.get((request.method, _template(request.url.path)))
+        planned = self.plan.get(_operation(request.method, request.url.path))
         drop = planned.pop(0) if planned else None
         if drop == "before":
             raise httpx.ConnectError("the connection was cut", request=request)
@@ -83,42 +84,20 @@ class Dropping(httpx.BaseTransport):
         return httpx.Response(served.status_code, headers=served.headers, content=served.content)
 
 
-def _template(path: str) -> str:
-    parts = path.split("/")
-    if path.startswith("/api/agents/"):
-        return "/".join([*parts[:3], "{namespace}", "{name}", *parts[5:]])
-    if path.startswith("/api/review/"):
-        return "/api/review/{decision_id}"
-    if path.startswith("/api/audit/"):
-        return "/".join([*parts[:3], "{decision_id}", *parts[4:]])
-    if path.startswith("/api/actions/"):
-        return "/".join([*parts[:3], "{action_id}", *parts[4:]])
-    if path.startswith("/api/holds/"):
-        return "/api/holds/{hold_id}"
-    if path.startswith("/api/written/labelling/"):
-        return "/api/written/labelling/{assignment_id}"
-    if path.startswith("/api/connections/"):
-        return "/api/connections/{namespace}/{name}"
-    if path.startswith("/api/auth/keys/") and len(parts) == 6:
-        return "/api/auth/keys/{key_id}/rotate"
-    if path.startswith("/api/auth/clients/") and len(parts) == 6:
-        return "/api/auth/clients/{client_id}/keys"
-    if path.startswith("/api/auth/members/") and len(parts) == 6:
-        return "/api/auth/members/{membership_id}/roles"
-    if path.startswith("/api/auth/") and len(parts) == 5:
-        return "/".join(
-            [
-                *parts[:4],
-                {
-                    "keys": "{key_id}",
-                    "invitations": "{invitation_id}",
-                    "members": "{membership_id}",
-                    "access-requests": "{request_id}",
-                    "clients": "{client_id}",
-                }.get(parts[3], parts[4]),
-            ]
-        )
-    return path
+_PATHS = {route: compile_path(route[1])[0] for route in OPERATIONS}
+
+
+def _operation(method: str, path: str) -> tuple[str, str]:
+    """A cut attaches to the actual method and template, including overlapping paths."""
+    matches = [
+        route for route, pattern in _PATHS.items() if method == route[0] and pattern.fullmatch(path)
+    ]
+    if not matches:
+        return (method, path)
+    if (method, path) in matches:
+        return (method, path)
+    assert len(matches) == 1, matches
+    return matches[0]
 
 
 @pytest.fixture(autouse=True)

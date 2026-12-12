@@ -389,6 +389,11 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   empty 204 response. A retry never clears a new connection or revokes
   a later membership, invitation or credential. It needs the original
   caller's current permission in the same organization.
+- `handle_access_request` replays a refusal or the membership originally
+  granted, even after a role change or removal. `set_membership_roles` returns
+  the roles assigned by that request. If a pending member has since signed in,
+  the retry omits the personal fields and marks them unavailable. Read the
+  current membership before relying on any present-day permission.
 - Call `acknowledge_notice` only after the person reviews the current notice.
   Reuse the key when retrying that acknowledgement. A replay of an earlier
   version never acknowledges a newer notice.

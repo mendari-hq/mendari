@@ -912,6 +912,8 @@ def create_app(
             "create_api_key": store.replay_api_key,
             "rotate_api_key": store.replay_api_key,
             "create_invitation": lambda row: store.replay_invitation(row, auth.review_org),
+            "handle_access_request": lambda row: store.replay_access_handled(row, auth.review_org),
+            "set_membership_roles": lambda row: store.replay_roles(row, auth.review_org),
             "register_client": lambda row: store.replay_client(
                 row, None if backend is None else backend.token_url
             ),

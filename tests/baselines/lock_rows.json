@@ -18,7 +18,7 @@
     "mendari.core.audit._accounts:_Accounts.bootstrap": 7,
     "mendari.core.audit._accounts:_Accounts.create_invitation": 7,
     "mendari.core.audit._accounts:_Accounts.first_administrator": 10,
-    "mendari.core.audit._accounts:_Accounts.handle_access_request": 11,
+    "mendari.core.audit._accounts:_Accounts.handle_access_request": 12,
     "mendari.core.audit._accounts:_Accounts.record_user": 6,
     "mendari.core.audit._accounts:_Accounts.remove_membership": 15,
     "mendari.core.audit._accounts:_Accounts.request_access": 9,

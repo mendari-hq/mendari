@@ -1200,3 +1200,13 @@ now read one key row.
 | Rotate API key | 1,177 / 27 | 1,549 / 42 | 8 |
 | Register Backend Services client | 1,662 / 15 | 2,140 / 30 | 7 |
 | Replace client keys | 1,438 / 14 | 1,838 / 29 | 9 |
+| Handle access request | 808 / 25 | 1,304 / 40 | 12 |
+| Replace membership roles | 403 / 9 | 929 / 24 | 15 |
+
+The last two measurements come from the lost-response cases in
+`tests/test_membership_retry.py` on PostgreSQL. Each adds the 15 fields of
+one committed key in the existing statement. Handling a request adds one
+opening row. A grant binds its adjacent membership event and the creation
+facts. A subsequent sign-in cannot add identity information to the
+replayed answer for a pending membership. Every retry still requires the
+administrator's current authority.

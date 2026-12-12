@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import pytest
 from fastapi.testclient import TestClient
 
 from mendari import AuditStore
 from mendari.client import Client
-from tests.test_admin_retry import ORG, admin  # noqa: F401
+from tests.test_admin_retry import ORG
+from tests.test_admin_retry import admin as admin
 from tests.test_client_contract import Dropping
 from tests.test_written_routes import HTTPS, IDP
 
@@ -25,7 +28,7 @@ def test_access_handled_once_even_when_the_new_membership_ends(
     user = store.record_user(issuer=IDP, subject="joiner", email=None, name="Joiner")
     request = store.request_access(user_id=user["id"], org=ORG)
     path = f"{ACCESS}/{request['id']}"
-    outcome = "granted" if granted else "refused"
+    outcome: Literal["granted", "refused"] = "granted" if granted else "refused"
     role = ["reviewer"]
     transport = Dropping(app, {("POST", ACCESS + "/{request_id}"): [cut]})
     with Client(

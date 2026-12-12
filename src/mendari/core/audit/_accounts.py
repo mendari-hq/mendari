@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Any, Literal
 
 from mendari.core import accounts
-from mendari.core.audit._base import _key, _later, _now
+from mendari.core.audit._base import _key, _later, _now, _sha
 from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import FIRST_ADMIN, FIRST_ADMIN_BY
 from mendari.core.db import Insert, Read, Update, Write
@@ -412,26 +412,83 @@ class _Accounts(_Replays):
         `org` without an administrator. `accounts.MembershipRefused` (a `ValueError`) for one not
         in force (`no_membership`) or the last administrator's (`last_admin`)."""
         chosen = accounts.check_roles(roles)
-        reads = [Read(_MEMBERSHIP, (membership_id, org)), Read(_ACTING, (org,))]
+        claim = self.keyed("set_membership_roles")
+        reads = [
+            Read(_MEMBERSHIP, (membership_id, org)),
+            Read(_ACTING, (org,)),
+            *self.key_reads(claim),
+        ]
         # The membership and who else administers `org` in the opening; the change and its
         # event in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, acting = db.found
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            found, acting = db.found[:2]
             row = _membership_row(found)
             previous = json.loads(row["roles"])
             if accounts.ADMIN in previous and accounts.ADMIN not in chosen:
                 _keep_an_admin(org, row, acting)
             roles_set = ((membership_id, json.dumps(chosen)),)
             changed = Update("memberships", ("id",), ("roles",), roles_set)
-            self._append(
-                db,
-                f"membership:{membership_id}",
-                "membership.roles_changed",
-                {"id": membership_id, "org": org, "roles": chosen, "previous": previous,
-                 "changed_by": changed_by},
-            )  # fmt: skip
-            db.commit_with([changed], "")
-        return _membership({**_columns(row, MEMBERSHIP_ROW), "roles": json.dumps(chosen)})
+            payload = {
+                "id": membership_id,
+                "org": org,
+                "roles": chosen,
+                "previous": previous,
+                "changed_by": changed_by,
+            }
+            (event,) = self._append_many(
+                db, "membership.roles_changed", [(f"membership:{membership_id}", payload)]
+            )
+            answer = _membership({**_columns(row, MEMBERSHIP_ROW), "roles": json.dumps(chosen)})
+            digests = self._role_bindings(answer) if claim is not None else ()
+            self.commit_event(db, claim, event, [changed], digests=digests)
+        return answer
+
+    def _role_bindings(self, body: Mapping[str, Any]) -> tuple[str, str]:
+        """Bind creation facts separately from the person who can later claim a pending seat."""
+        address = body["pending_email"]
+        return (
+            _sha([body["id"], body["org"], body["created_at"], body["created_by"]]),
+            _sha(
+                [
+                    body["id"],
+                    body["user_id"],
+                    accounts.email_digest(self.phi, address) if address else None,
+                ]
+            ),
+        )
+
+    def replay_roles(self, key: KeyRow, review_org: str | None) -> Replay | None:
+        """Never disclose a new user's identity through an old pending membership."""
+        if len(key.ids) != 5:
+            return None
+        event = self.replay_event(
+            key.ids[:3], "membership.roles_changed", key.org, administrative=True
+        )
+        if event is None:
+            return None
+        original = event["payload"]
+        if key.ids[0] != f"membership:{original['id']}":
+            return None
+        if key.org != review_org and set(original["roles"]) & set(accounts.REVIEW_ORG_ONLY):
+            return None
+        with self._db.snapshot() as db:
+            row = db.one(
+                "SELECT id,org,created_at,created_by,user_id,pending_email FROM memberships "
+                "WHERE id = ? AND org = ?",
+                (original["id"], key.org),
+            )
+        if not row:
+            return None
+        created, person = self._role_bindings(row)
+        if created != key.ids[3]:
+            return None
+        body = {**row, "roles": original["roles"], "removed_at": None, "removed_by": None}
+        if person != key.ids[4]:
+            del body["user_id"], body["pending_email"]
+            return Replay(body, unavailable={"user_id": "not_kept", "pending_email": "not_kept"})
+        return Replay(body)
 
     def remove_membership(self, membership_id: str, *, org: str, removed_by: str) -> bool:
         """End a membership of `org` (`membership.removed`); never its last administrator's
@@ -859,22 +916,22 @@ class _Accounts(_Replays):
         reads = [Read(f"SELECT * {open_one}", (request_id, org))]
         if outcome == "granted":
             reads += _membership_reads(_named(org), asker, None)
+        claim = self.keyed("handle_access_request")
+        reads += self.key_reads(claim)
         # The request, and what a membership granted depends on, in the opening; the request
         # handled, the membership and their events in one write sent with its COMMIT
         # (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
             requested, *rest = db.found
+            if claim is not None:
+                claim.check_opening(rest.pop()[0])
             if not requested:
                 return None
             row = requested[0]
             handled = ((request_id, _now(), handled_by, outcome),)
             writes: list[Write] = [Update("access_requests", ("id",), _HANDLED, handled)]
-            self._append(
-                db,
-                f"access:{request_id}",
-                "access.handled",
-                {"id": request_id, "org": org, "outcome": outcome, "handled_by": handled_by},
-            )
+            payload = {"id": request_id, "org": org, "outcome": outcome, "handled_by": handled_by}
+            (event,) = self._append_many(db, "access.handled", [(f"access:{request_id}", payload)])
             membership = None
             if outcome == "granted":  # after: it is no longer open for the membership to close
                 membership, made = self._membership_made(
@@ -887,8 +944,56 @@ class _Accounts(_Replays):
                     handled=request_id,
                 )
                 writes += made
-            db.commit_with(writes, "")
+            digests = (_sha(membership),) if membership and claim is not None else ()
+            self.commit_event(db, claim, event, writes, digests=digests)
         return {"id": request_id, "outcome": outcome, "membership": membership}
+
+    def replay_access_handled(self, key: KeyRow, review_org: str | None) -> Replay | None:
+        """The grant's membership creation immediately follows its handling on the chain."""
+        event = self.replay_event(key.ids[:3], "access.handled", key.org, administrative=True)
+        if event is None:
+            return None
+        original = event["payload"]
+        if key.ids[0] != f"access:{original['id']}":
+            return None
+        body = {"id": original["id"], "outcome": original["outcome"], "membership": None}
+        if original["outcome"] == "refused" and len(key.ids) == 3:
+            return Replay(body)
+        if original["outcome"] != "granted" or len(key.ids) != 4:
+            return None
+        with self._db.snapshot() as db:
+            next_row = db.one(
+                "SELECT decision_id,hash FROM audit_events "
+                "WHERE prev_hash = ? AND event = 'membership.created'",
+                (key.ids[2],),
+            )
+        if not next_row:
+            return None
+        ids = (next_row["decision_id"], key.ids[2], next_row["hash"])
+        created = self.replay_event(ids, "membership.created", key.org, administrative=True)
+        if created is None:
+            return None
+        member = created["payload"]
+        if ids[0] != f"membership:{member['id']}" or member["created_by"] != original["handled_by"]:
+            return None
+        if key.org != review_org and set(member["roles"]) & set(accounts.REVIEW_ORG_ONLY):
+            return None
+        with self._db.snapshot() as db:
+            row = db.one(
+                "SELECT created_at FROM memberships WHERE id = ? AND org = ? AND user_id = ?",
+                (member["id"], key.org, member.get("user")),
+            )
+        if not row:
+            return None
+        membership = {
+            **{name: member[name] for name in ("id", "org", "roles", "created_by")},
+            "user_id": member["user"],
+            "pending_email": None,
+            "created_at": row["created_at"],
+        }
+        if _sha(membership) != key.ids[3]:
+            return None
+        return Replay({**body, "membership": membership})
 
     def bootstrap(self, *, email: str, created_by: str) -> dict[str, Any]:
         """The owner in their existing data: `default`'s record if it has none, and an

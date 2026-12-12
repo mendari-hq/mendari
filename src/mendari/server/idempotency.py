@@ -203,7 +203,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ),
     # Accounts.
     ("POST", "/api/auth/access-requests"): Route("pending", _AUTH_PENDING),
-    ("POST", "/api/auth/access-requests/{request_id}"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/access-requests/{request_id}"): Route(
+        "in_write", "the grant and original membership or the refusal", "handle_access_request"
+    ),
     ("POST", "/api/auth/invitations"): Route(
         "in_write", "original invitation, with its link shown once", "create_invitation", status=201
     ),
@@ -229,7 +231,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("DELETE", "/api/auth/members/{membership_id}"): Route(
         "in_write", "the membership as ended", "remove_membership", status=204
     ),
-    ("PUT", "/api/auth/members/{membership_id}/roles"): Route("pending", _AUTH_PENDING),
+    ("PUT", "/api/auth/members/{membership_id}/roles"): Route(
+        "in_write", "the roles as assigned on that change", "set_membership_roles"
+    ),
     ("POST", "/api/auth/clients"): Route(
         "in_write", "the initial registration and key summaries", "register_client", status=201
     ),

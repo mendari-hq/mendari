@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -55,6 +55,8 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/auth/keys"): "create_api_key",
     ("POST", "/api/auth/keys/{key_id}/rotate"): "rotate_api_key",
     ("POST", "/api/auth/invitations"): "create_invitation",
+    ("POST", "/api/auth/access-requests/{request_id}"): "handle_access_request",
+    ("PUT", "/api/auth/members/{membership_id}/roles"): "set_membership_roles",
     ("POST", "/api/auth/clients"): "register_client",
     ("POST", "/api/auth/clients/{client_id}/keys"): "replace_client_keys",
     ("DELETE", "/api/connections/{namespace}/{name}"): "clear_connection",
@@ -464,6 +466,33 @@ class Client:
     def remove_membership(self, membership_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/members/{quote(membership_id, safe='')}"
         return self._ok("remove_membership", self._send("DELETE", path, key=key, keyed=True))
+
+    def set_membership_roles(
+        self, membership_id: str, roles: Sequence[str], *, key: str | None = None
+    ) -> Answer:
+        """Replace one membership's roles. A retry returns the original roles."""
+        path = f"/api/auth/members/{quote(membership_id, safe='')}/roles"
+        return self._ok(
+            "set_membership_roles",
+            self._send("PUT", path, json={"roles": list(roles)}, key=key, keyed=True),
+        )
+
+    def handle_access_request(
+        self,
+        request_id: str,
+        outcome: Literal["granted", "refused"],
+        *,
+        roles: Sequence[str] | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Grant or refuse one request once, even after that membership ends."""
+        body: dict[str, Any] = {"outcome": outcome}
+        if roles is not None:
+            body["roles"] = list(roles)
+        path = f"/api/auth/access-requests/{quote(request_id, safe='')}"
+        return self._ok(
+            "handle_access_request", self._send("POST", path, json=body, key=key, keyed=True)
+        )
 
     def create_api_key(
         self,
