@@ -71,7 +71,8 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ("parallel.py", "parallel_map", "futures", "wait(futures, return_when=FIRST_EXCEPTION)"): (
         1,
         "the caller's own items, each bounded by its own waits (a decision's deadline, a "
-        "provider's timeouts); a stop or Ctrl-C cancels what has not started",
+        "provider's timeouts or the archive session's shared deadline checked on each "
+        "worker and S3 request). A stop or Ctrl-C cancels what has not started",
     ),
     ("parallel.py", "parallel_map", "result", "future.result()"): (
         2,

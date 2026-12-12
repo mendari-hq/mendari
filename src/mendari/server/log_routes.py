@@ -195,6 +195,8 @@ def add_log_routes(
                 raise HTTPException(422, "the archive takes no parameters")
             try:
                 item = archive_binding(org)
+            except Unavailable:
+                raise
             except MendariError:
                 raise HTTPException(503, "the archive binding could not be verified") from None
             return JSONResponse({"archive": item}, headers={"Cache-Control": "no-store"})

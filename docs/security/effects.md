@@ -26,6 +26,7 @@ action is the runner's effect, and Mendari records what it is told of it:
 |---|---|---|
 | `providers/http.py` | An agent's service, a model gateway or a judge model, one attempt of a decision's call (`providers/agent.py`, `llm.py` and `judge.py` go through it) | The usage ledger, and the decision's record |
 | `providers/reach.py` | The same calls, where an address must be public (the client that connects only to public addresses) | As `providers/http.py` |
+| `core/log/s3.py` | The hosted archive exchanges a runtime identity with AWS STS, checks bucket protections and reads or conditionally writes versioned S3 objects | The scheduled archive job records progress or failure. Object versions, the prepared target, verified page receipts and signed heads let a later run check and resume the export. The checkpoint moves last. Credentials are never part of the receipts. |
 | `alerts.py` | A post to the alert webhook | `alert_deliveries`, which a receiver deduplicates by its `Mendari-Delivery` id (HMAC-signed) |
 | `standards/fhir_client.py` | A FHIR server's read, or an identity provider's token | None: a read |
 | `hub/client.py` | A registry: a pull, a search, a push or a key's registration (`mendari pull`, the console's Agents view) | The agent store's version, for a pull; the registry's own records, for what is pushed |

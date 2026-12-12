@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, TypeVar
@@ -42,6 +40,7 @@ from mendari.core.log.archive_store import (
 )
 from mendari.core.log.heads import Anchor, Trusted
 from mendari.core.log.s3 import ArchiveError, Object
+from mendari.parallel import parallel_map
 
 _ROOT = "root.json"
 _IDENTITY = "private/identity"
@@ -159,12 +158,17 @@ class Archive:
             raise ArchiveError("archive_deadline")
 
     def _map(self, fn: Callable[[_T], _U], tasks: list[_T]) -> list[_U]:
-        if self._workers == 1 or len(tasks) <= 1:
-            return [fn(value) for value in tasks]
-        with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            # Each task needs its own context, including the run's clock and tracing.
-            futures = [pool.submit(copy_context().run, fn, value) for value in tasks]
-            return [future.result() for future in futures]
+        def bounded(value: _T) -> _U:
+            # Recheck on the worker, including work queued before the deadline.
+            # The storage transport uses the same absolute cutoff on every exchange.
+            self._time()
+            result = fn(value)
+            self._time()
+            return result
+
+        # Preserve the caller's clock, cancel queued work on the first failure,
+        # and finish in-flight calls before their credential session closes.
+        return parallel_map(bounded, tasks, self._workers)
 
     def _check(self) -> None:
         if not self._verified:

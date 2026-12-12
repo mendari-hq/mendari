@@ -379,9 +379,11 @@ def test_the_shared_deadline_stops_queued_work_and_drains_the_active_page(
         finished.append(index)
         return index
 
-    with clock.override(utc=lambda: utc, monotonic=lambda: now[0]):
-        with pytest.raises(hosted.ArchiveError, match="archive_deadline"):
-            archive._map(work, list(range(8)))
+    with (
+        clock.override(utc=lambda: utc, monotonic=lambda: now[0]),
+        pytest.raises(hosted.ArchiveError, match="archive_deadline"),
+    ):
+        archive._map(work, list(range(8)))
     assert sorted(started) == sorted(finished) == list(range(workers))
 
 
