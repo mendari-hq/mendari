@@ -149,6 +149,70 @@ def test_a_fresh_registry_also_checks_the_engine_before_making_tables(
     assert (catalog(db_target), contents(db_target)) == before
 
 
+def test_the_first_registry_signer_must_match_an_existing_shipped_root(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mendari import log_format as fmt
+    from mendari.core.log.heads import verifier_key
+    from mendari.hub import acceptance, yank
+
+    with RegistryStore(db_target) as store:
+        as_released(store, db_target)
+    before = catalog(db_target), contents(db_target)
+    monkeypatch.setenv(yank.KEY_ENV, base64.b64encode(bytes([21]) * 32).decode())
+    signer = yank.registry_key()
+    assert signer is not None
+    first = bytes([22]) * 32
+    origin = "registry.example/installed"
+    root = {"origin": origin, "keys": [fmt.key_text(verifier_key(origin, first))]}
+    path = tmp_path / "keys.json"
+    path.write_text(
+        json.dumps(
+            {
+                "format": "mendari.registry-keys/2",
+                "keys": [{**yank.registry_public(signer), "log": root}],
+            }
+        )
+    )
+    monkeypatch.setattr(acceptance, "KEYS_FILE", path)
+    for name, seed in [(ORIGIN, first), (origin, bytes([23]) * 32)]:
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", name)
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(seed).decode())
+        for check in (True, False):
+            with pytest.raises(MendariError, match="shipped identity"):
+                migrate_database(db_target, check=check)
+            assert (catalog(db_target), contents(db_target)) == before
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(first).decode())
+    assert any(state.migrated for state in migrate_database(db_target))
+
+
+@pytest.mark.parametrize("broken", ["origin", "root", "introduction"])
+def test_the_migration_refuses_incomplete_engine_identity_evidence(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    from mendari.core.log.integrator import Integrator
+
+    with AuditStore(db_target) as engine:
+        writer = Integrator(engine, bytes([31]) * 32, bytes([32]) * 32)
+        assert writer.turn(heartbeat=True).signed and writer.turn(introduce=True).signed
+    with RegistryStore(db_target) as store:
+        as_released(store, db_target)
+    with direct(db_target) as db:
+        if broken == "introduction":
+            db.all("UPDATE log_leaves SET introduction = 'invalid' WHERE seq IS NULL")
+        else:
+            db.all("DELETE FROM settings WHERE name = ?", (f"log.{broken}",))
+    before = catalog(db_target), contents(db_target)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
+    monkeypatch.setenv("MENDARI_REGISTRY_SIGNING_KEY", base64.b64encode(bytes([33]) * 32).decode())
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(bytes([34]) * 32).decode())
+    with pytest.raises(MendariError, match="stored engine"):
+        migrate_database(db_target, check=True)
+    with pytest.raises(MendariError, match="stored engine"):
+        RegistryStore(db_target, migrate=True).close()
+    assert (catalog(db_target), contents(db_target)) == before
+
+
 def test_new_registry_has_a_separate_empty_bridge_and_fixed_origin(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -662,4 +726,4 @@ def test_future_migrations_do_not_reopen_the_registry_log(db_target: str) -> Non
 
     with RegistryStore(db_target) as store, store._db.snapshot() as db:
         assert _migrate(db, 4) is None
-        assert _first_rows(4) == []
+        assert _first_rows(db, 4, None) == []

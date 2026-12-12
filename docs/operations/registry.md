@@ -641,7 +641,12 @@ registry. If it already opened without a name, read `log.origin` from `hub_meta`
 and use that exact name. Keep these signing keys out of copied databases and
 preview deployments. The engine has a separate key and origin.
 Before moving an older registry to its first logged layout, `mendari migrate --check`
-validates the configured signing identities. Resolve any conflict before migration.
+validates the configured signing identities. For a shared database it also checks
+the stored engine origin and its public signing history, even if the engine's keys
+are absent from the migration environment. A registry log signer requires its
+acceptance key. If the client already ships a root for that key, the first signer
+must match it. The migration repeats these checks before committing the registry
+origin. Resolve any conflict before migration.
 
 The 0.5.1 client binds Mendari's existing acceptance key
 (`ed25519:85f132e2be678b2c`) to the initial registry log entry for

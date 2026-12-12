@@ -111,19 +111,30 @@ from pydantic_core import from_json, to_json
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 
-from mendari import __version__, settings
+from mendari import __version__, log_format, settings
 from mendari.core import clock, idempotency
 from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
-from mendari.core.audit import GENESIS, _canonical, _chain_hash
+from mendari.core.audit import (
+    ENGINE_SCHEMA,
+    GENESIS,
+    LOG_OPENED_AT,
+    LOG_ORIGIN,
+    LOG_ROOT,
+    _canonical,
+    _chain_hash,
+)
 from mendari.core.db import (
+    SCHEMA_ROW,
     AfterDDL,
     Backend,
     Baseline,
     Delete,
+    Initial,
     Insert,
     Session,
     Update,
     Write,
+    check_baseline,
     connect,
     keep_head,
     keeping,
@@ -132,6 +143,7 @@ from mendari.core.db import (
 )
 from mendari.core.db import chain_head as read_chain_head
 from mendari.core.https_only import is_local_host
+from mendari.core.log.heads import Trusted, verifier_key
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
@@ -203,6 +215,22 @@ REGISTRY_SCHEMA = Baseline(
     table="hub_meta",
     key="key",
     missing="not a Mendari registry (no registry chain in it): give the registry's --db",
+    # One scalar per existing table, read in the Postgres schema opening.
+    # The registry may share a database with an older or unsigned engine.
+    initial_reads=(
+        (
+            "settings",
+            "SELECT COALESCE(json_object_agg(name, value)::text, '{}') AS value FROM settings "
+            f"WHERE name IN ('{SCHEMA_ROW}', '{LOG_ORIGIN}', '{LOG_ROOT}')",
+        ),
+        ("log_heads", "SELECT note AS value FROM log_heads ORDER BY size DESC, time DESC LIMIT 1"),
+        (
+            "log_leaves",
+            "SELECT COALESCE(json_agg(ordered)::text, '[]') AS value FROM "
+            "(SELECT leaf, introduction FROM log_leaves WHERE seq IS NULL AND leaf > 0 "
+            f"ORDER BY leaf LIMIT {log_format.MAX_INTRODUCTIONS + 1}) AS ordered",
+        ),
+    ),
 )
 _TABLES = (
     """
@@ -2421,12 +2449,93 @@ def _migrate(db: Session, found: int) -> AfterDDL | None:
     return AfterDDL(_attest, additions)
 
 
-def _first_rows(found: int | None) -> list[str]:
+def _engine_identity(
+    db: Session, initial: Initial | None
+) -> tuple[str, str | None, str | None, list[dict[str, Any]]] | None:
+    """Read the public engine identity from one snapshot or the locked opening's values."""
+    if initial is not None:
+        metadata, newest, introductions = initial
+        if metadata is None:
+            return None
+        values = json.loads(metadata)
+        mark = values.get(SCHEMA_ROW)
+        if mark in {f"{ENGINE_SCHEMA.name}/{v}" for v in range(1, LOG_OPENED_AT)}:
+            return None
+        if mark != ENGINE_SCHEMA.mark or introductions is None:
+            raise MendariError("the stored engine log metadata is incomplete")
+        return values.get(LOG_ORIGIN, ""), values.get(LOG_ROOT), newest, json.loads(introductions)
+    if (check_baseline(db, ENGINE_SCHEMA) or 0) < LOG_OPENED_AT:
+        return None
+    held = db.one(
+        "SELECT (SELECT value FROM settings WHERE name = ?) AS origin, "
+        "(SELECT value FROM settings WHERE name = ?) AS signer, "
+        "(SELECT note FROM log_heads ORDER BY size DESC, time DESC LIMIT 1) AS newest",
+        (LOG_ORIGIN, LOG_ROOT),
+    )
+    assert held is not None  # single row of scalar subqueries
+    rows = db.all(
+        "SELECT leaf, introduction FROM log_leaves WHERE seq IS NULL AND leaf > 0 "
+        "ORDER BY leaf LIMIT ?",
+        (log_format.MAX_INTRODUCTIONS + 1,),
+    )
+    return held["origin"], held["signer"], held["newest"], rows
+
+
+def registry_opening_origin(db: Session, initial: Initial | None = None) -> str:
+    """Check the first registry signer and any engine already in the database.
+
+    A migration process need not have the engine's credentials. Its stored
+    origin and public key history remain authoritative even in their absence.
+    """
+    config = settings.registry_log_settings()
+    if config.origin is None:
+        return settings.registry_log_origin()
+    origin = config.origin
+    if config.key is not None:
+        signer = _signing_key("introduce the registry log")
+        if signer is None:
+            raise MendariError(f"{settings.REGISTRY_LOG_KEY} requires {yank.KEY_ENV}")
+        shipped = acceptance.authorities().get(yank.registry_public(signer)["key_id"])
+        if shipped is not None:
+            actual = Trusted.first(verifier_key(origin, config.key), kind=log_format.REGISTRY_LOG)
+            if shipped.key.public_bytes_raw() != signer.public_key().public_bytes_raw() or (
+                shipped.log is not None and shipped.log != actual.root
+            ):
+                raise MendariError("the initial registry log differs from its shipped identity")
+
+    held = _engine_identity(db, initial)
+    if held is None:
+        return origin
+    engine_origin, root, newest, rows = held
+    if not engine_origin:
+        raise MendariError("the stored engine log has no origin")
+    if origin == engine_origin:
+        raise MendariError("the registry log needs a different origin from the stored engine log")
+    if (root is None) != (newest is None) or (root is None and rows):
+        raise MendariError("the stored engine log is missing its signing key or signed head")
+    if root is not None and newest is not None:
+        try:
+            if len(rows) > log_format.MAX_INTRODUCTIONS:
+                raise log_format.LogRefused(log_format.TOO_LARGE)
+            engine = Trusted.read(engine_origin, root, rows)
+            engine.head(newest)
+        except log_format.LogRefused:
+            raise MendariError("the stored engine log key history could not be verified") from None
+        used = {key.public for key in engine.root.keys}
+        used.update(step.key.public for step in engine.introductions)
+        for seed in (config.key, config.next_key):
+            if seed is not None and verifier_key(origin, seed).public in used:
+                raise MendariError(
+                    "the registry log needs a different key from the stored engine log"
+                )
+    return origin
+
+
+def _first_rows(db: Session, found: int | None, initial: Initial | None) -> list[str]:
     """Open the registry's own log once. Its first signature will set `log.root`."""
     if found is not None and found >= 4:
         return []
-    config = settings.registry_log_settings()
-    origin = (config.origin or settings.registry_log_origin()).replace("'", "''")
+    origin = registry_opening_origin(db, initial).replace("'", "''")
     return [
         f" INSERT INTO hub_meta (key, value) VALUES ('log.origin', '{origin}');",
         " INSERT INTO hub_log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM hub_events;",

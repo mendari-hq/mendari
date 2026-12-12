@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Literal
 
-from mendari.core.db import Baseline
+from mendari.core.db import Baseline, Initial
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
@@ -1051,7 +1051,7 @@ def _refuse_unleafable(db: _Session) -> None:
     )
 
 
-def _first_rows(found: int | None) -> list[str]:
+def _first_rows(_db: _Session, found: int | None, _initial: Initial | None) -> list[str]:
     """What opens the log (ADR-0039, point 12) in the transaction that makes the schema or brings it
     from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
     bridge, leaf 0, which names the chain's last event (0: an empty chain). An older release chains
