@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from mendari.core.db import GUARD, Insert, Read, Session, Write
+from mendari.core.db import GUARD, SCHEMA_ROW, Insert, Read, Session, Write
 from mendari.core.idempotency import REGISTRY_TABLES, Claim, IdempotencyKeys, claimed
 from mendari.errors import HubError
 from mendari.hub.opening import Found, Opening, found_in
@@ -53,9 +53,10 @@ def prepare(
         raise RuntimeError("a registry key belongs to one operation and one caller")
     lookup = (
         f"SELECT {key.keys._now} AS retry_now, (SELECT expires_at FROM hub_idempotency "
-        "WHERE org = ? AND principal = ? AND key_hash = ?) AS retry_expiry"
+        "WHERE org = ? AND principal = ? AND key_hash = ?) AS retry_expiry, "
+        "(SELECT value FROM hub_meta WHERE key = ?) AS retry_mark"
     )
-    params: tuple[str, ...] = (key.scope.org, key.scope.principal, key.key_hash)
+    params: tuple[str, ...] = (key.scope.org, key.scope.principal, key.key_hash, SCHEMA_ROW)
     if holder is not None:
         lookup += (
             ", (SELECT status FROM hub_claims WHERE org = ? AND namespace = ?) AS retry_holder"
@@ -85,6 +86,9 @@ def opened(db: Session, opening: Opening, key: Pending | None) -> Found:
             raise RuntimeError("a registry key must commit on its own database")
         rows = db.found[key.slot]
         (row,) = rows
+        # A key-only success has no chained insert to fire the writer fence.
+        # The migration and this opening hold the same registry lock.
+        key.claim.keys._db.judge_mark(row.pop("retry_mark") or "")
         key.now = int(row.pop("retry_now"))
         expires = row.pop("retry_expiry")
         if expires is not None and expires > key.now:

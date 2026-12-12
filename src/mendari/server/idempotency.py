@@ -862,7 +862,7 @@ class _Keyed:
                     identified({"detail": error.detail}), error.status_code, error.headers
                 )
         if replay is None:
-            self._said("erased")
+            self._said("conflict")  # insufficient registry evidence, no confirmed erasure
             return _answer(self.path, 410, KeyGone("the registry result cannot be verified"))
         return self._reply(row, replay)
 
