@@ -1301,3 +1301,30 @@ def test_a_key_whose_lifetime_ended_cannot_be_claimed_while_awaiting_purge(
     claim = claim_of(keys, old)
     assert keys.take_over(SCOPE, old.key_hash, lease_s=60) is None
     assert not keys.release(claim) and not keys.forget(claim) and not keys.partial(claim)
+
+
+def test_multipart_cleanup_bounds_each_child_delete_and_preserves_live_work(
+    keys: IdempotencyKeys,
+) -> None:
+    """164 times 50 children require more than 32,766 SQL parameters in one statement."""
+    for n in range(165):
+        key = f"many-{n}"
+        row, ours = keys.reserve(
+            SCOPE,
+            hashed(key),
+            fingerprint="d" * 64,
+            route="POST /api/test",
+            result_kind="decisions",
+            ids=(f"request-{n}",),
+            part_ids=tuple(f"{n}-{i}" for i in range(50)),
+            lease_s=60,
+            ttl_s=-1 if n < 164 else 3600,
+        )
+        assert ours and row.parts == 50
+    assert keys.purge(batch=164) == 164
+    assert keys.purge(batch=164) == 0
+    live = keys.look_up(SCOPE, hashed("many-164"))
+    assert live and live.live and len(live.uncommitted_parts()) == 50
+    with keys._db.snapshot() as db:
+        assert db.one("SELECT COUNT(*) AS n FROM idempotency_parts") == {"n": 50}
+        assert db.one("SELECT COUNT(*) AS n FROM idempotency_keys") == {"n": 1}
