@@ -6,6 +6,35 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## 0.5.1
+
+- **Scoped retries.** The store checks the current organization when rebuilding
+  a decision, action, effect receipt or hold from its ID. A replay can use only
+  notes that belong to the requested decision.
+- **Signed registry history.** A registry can now sign its publications and withdrawals.
+  A pull checks the version, build digest, archive bytes and withdrawal list against a
+  fresh signed head. It also checks consistency with the last head it accepted. A signed
+  withdrawal holds a cached copy for offline decisions, including when a pull finds
+  that every version has been recalled. Simultaneous pulls of the same
+  version serialize the final cache update. The client ships the hosted registry's
+  public log root and requires its signed history on the first pull. For registries
+  without a shipped root, it warns until it accepts the first signed head.
+- **Registry migration required.** The registry moves to `mendari-registry/4` and keeps
+  its original chain. Stop older registry writers and back up the database first. See
+  [Upgrading](docs/operations/upgrades.md#from-050-to-051) and the
+  [registry signing instructions](docs/operations/registry.md#checking-a-version-against-the-signed-log).
+  The engine remains on `mendari-engine/5`. The hosted log job runs every half hour.
+- **Lower memory use for offline verification.** The Python verifier streams entries
+  and checks for substitutions on reread. Median peak memory dropped from 532 MB to
+  59 MB over one million synthetic events in one stream. Median time rose from
+  7.52 to 8.30 seconds. Both verifiers accepted the same 245-head export.
+- **Verification from a checkpoint.** An organization that next appears
+  several pages after a checkpoint is now checked against its last earlier
+  event. Previously a valid log could fail that check even when a full walk
+  passed. An incorrect predecessor still fails.
+- **Reproducible builds.** The source distribution pins the build backend and its
+  dependencies. Both CI and release builds check that the pins resolve across platforms.
+
 ## 0.5.0
 
 - **The log's format, its verifier and its test vectors** (E5 phase 0, ADR-0039;

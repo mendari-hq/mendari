@@ -8,7 +8,7 @@ import json
 import math
 import os
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
@@ -91,10 +91,13 @@ class Agent:
     # /api/health's `agent_warnings`); `mendari validate` refuses it. An agent the deployment does
     # not own is refused at load instead, so it has none.
     warnings: tuple[str, ...] = field(default=(), compare=False)
-    # For a version an organization's agent store keeps that was pulled from a registry
-    # (`core/agent_store.py`, source `hub`): where it came from, as the database holds it. None
-    # for every other agent; one in the registry cache reads the marker beside it (`pulled`).
+    # The provenance at load. The machine's pin file or a reader bound to the owning
+    # organization follows that version even if its directory is replaced or evicted.
     origin_record: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
+    cache_pins: Path | None = field(default=None, compare=False, repr=False)
+    registry_withdrawn: Callable[[str, str], bool] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     @property
     def id(self) -> str:
@@ -116,14 +119,18 @@ class Agent:
 
     @property
     def pulled(self) -> dict[str, Any]:
-        """For an agent from a registry, what its verified marker records of where it came from
-        (`core/origin.py` `pulled_record`), or, for one an organization's agent store keeps,
-        the record the database holds (`origin_record`); for any other agent, nothing."""
+        """The original registry and build, with updates only from that copy. A new
+        counter-signature or recall of the same archive still reaches a running server."""
         if self.origin != "hub":
             return {}
-        if self.origin_record is not None:
-            return dict(self.origin_record)
-        return pulled_record(self.root)
+        if self.origin_record is None:
+            return pulled_record(self.root)
+        original = dict(self.origin_record)
+        if self.cache_pins is not None:
+            from mendari.hub.client import refreshed_origin
+
+            return refreshed_origin(original, pulled_record(self.root), self.digest)
+        return original
 
     @property
     def origin_label(self) -> str:
@@ -356,6 +363,14 @@ def load_agent(path: str | Path, *, origin: Origin = "local") -> Agent:
     loads, with the problems as its `warnings`, and a variant with one fails when it is
     built."""
     root = Path(path).resolve()
+    record, pins = None, None
+    if origin == "hub":
+        from mendari.core.registry import is_within
+        from mendari.hub.client import _pins_path, agents_cache
+
+        marker = pulled_record(root)
+        if marker or is_within(root, agents_cache()):
+            record, pins = marker, _pins_path().absolute()
     links = _outside_links(root)
     if links:
         raise AgentValidationError(
@@ -462,6 +477,8 @@ def load_agent(path: str | Path, *, origin: Origin = "local") -> Agent:
         parsed=parsed,
         digested=digested,
         origin=origin,
+        origin_record=record,
+        cache_pins=pins,
     )
     # Every variant against its provider's closed config, as `mendari validate` checks it.
     from mendari.providers import config_problems  # `providers/base.py` imports this module

@@ -20,7 +20,7 @@ STATEMENTS = 15
 # How many statements still have something to hold. Lower it when a statement becomes fully
 # held (its "Still to hold" cell is emptied). It is never raised: a statement that loses a
 # check is a regression, not a new plan.
-STILL_TO_HOLD = 11
+STILL_TO_HOLD = 10
 
 
 class Row(NamedTuple):

@@ -1280,20 +1280,16 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2, installed
+    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, installed
     # from PyPI (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as
     # of its upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
-    # older mark (every one: ADR-0039 raised the engine's mark to /5): started after the migration, its engine refuses
-    # the database, its read-only commands too; running through it, its engine or server gets 0
-    # chained writes accepted, nothing of a refused transaction is kept and the chain verifies;
-    # a running 0.1.2 cannot resolve a review held with texts; this tree writes nothing to an
-    # older store until `mendari migrate` has run. No release is at this tree's engine mark yet.
-    # The registry's mark is still 0.4.1's (/3): beside this tree on Postgres, 0.4.1's registry
-    # deletes a site's old nonces under the chain's lock and this tree forgets them outside it
-    # (E3 batch 6), neither waiting for the other; 0.3.1, the last to admit a NUL
-    # byte in a file an agent digest covers, shares this tree's names for agents, stores,
-    # registry and holds (ADR-0034). Each run installs the releases again, so it also proves
-    # the pins still resolve. Not a required check.
+    # older engine mark refuses the migrated database. Neither a running writer nor a
+    # restarting one can commit to it. Release 0.5.0 shares the engine mark /5 and
+    # exercises a rolling upgrade in both directions. The registry moves to /4.
+    # Its migration preserves the old chain and fences old writers. A 0.5.0 pull
+    # still works after opening and rotating the registry log. The old site nonce
+    # overlap and the 0.3.1 digest trial still run against the compatible layouts.
+    # Each run resolves the published release pins again.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -1317,5 +1313,5 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
-      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2 against this tree, on SQLite and Postgres
+      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto

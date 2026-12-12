@@ -10,7 +10,7 @@ of a backup made before it
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row
 `schema` (`mendari-engine/5`; 0.4.0 to 0.4.2 wrote `/4`), and the registry's `hub_meta` row `schema`
-(`mendari-registry/3` since 0.4.0). Every open reads the mark first:
+(`mendari-registry/4` with the registry log, `/3` on 0.4.0 through 0.5.0). Every open reads the mark first:
 
 | The mark is | A release of Mendari |
 |---|---|
@@ -166,6 +166,70 @@ gave up waiting for the chain's table (above) fails that request, and the next s
 again. Across a mark, promote the new release whole: a Rolling Release or a staged promotion
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
+
+### From 0.5.0 to 0.5.1
+
+The engine stays on `mendari-engine/5`. The registry moves from `mendari-registry/3`
+to `mendari-registry/4`. A deployment that serves both stores must stop old registry
+writers before migrating. On an engine without a registry there is no registry to migrate.
+
+1. Verify the registry against the last signed checkpoint held elsewhere. Arrange a
+   maintenance window for the final backup and migration.
+2. Choose the permanent registry log name. For signing, configure
+   `MENDARI_REGISTRY_LOG_ORIGIN` and a fresh `MENDARI_REGISTRY_LOG_KEY`, together with
+   the existing acceptance key. The [registry guide](registry.md#checking-a-version-against-the-signed-log)
+   explains their roles. A copied preview database must never sign with the live key.
+3. Stop the old service and jobs, then back up the database. Keep the backup until the
+   upgrade and an independent pull have succeeded. A rollback across this mark requires
+   that backup. Run the new release's `mendari migrate` with the deployment's settings.
+   If it reports a version with a name outside the log's
+   grammar, the registry migration rolled back. Investigate the named version on
+   the old release. Preserve the old archive and chain before deciding whether to
+   delete it or keep running that release. Never change the version in place.
+4. Start the new service. The bridge commits to the old head. Listed versions and
+   withdrawals have new public statements linked to their original rows. A signed
+   pull can be unavailable while the first batch catches up. Verify the old checkpoint
+   again, then check the registry's signed head and pull a known listed version.
+   For Mendari's hosted registry, compare the root to the
+   [published trust entry hash](registry.md#checking-a-version-against-the-signed-log)
+   from an independent client before distributing 0.5.1. This client requires a signed
+   log on its very first pull from that registry. An older deployment cannot satisfy it.
+
+#### Check the signed registry from a separate machine
+
+With old writers stopped, take a **final** signed registry checkpoint and keep it
+outside the deployment alongside the previous checkpoint. Verify continuity with
+the earlier checkpoint before using the final one. A public chain head alone lacks
+the signature needed here. The [registry guide](registry.md#the-chain) covers
+checkpoint creation.
+
+After migration, use the matching release's `scripts/check_registry_upgrade.py`
+and install its wheel on the checking machine. Use a version listed before the
+upgrade. Set `REGISTRY` to the registry base URL and `REF` to its exact
+`namespace/name@version`. Save the pre-upgrade version's public `checked.accepted`
+object as `accepted.json`. No operator token, database URL or signing key is needed.
+
+```bash
+python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json > first.json
+# After the next scheduled signing turn, check the next signed head.
+python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json > next.json
+```
+
+Both commands must exit zero. The first checks the public key introduction,
+the bridge's inclusion in the same signed tree as the pull, and the exact
+pre-upgrade chain hash. It checks the downloaded version's counter-signature
+against the checkpoint's exact public key, extracts the archive to a temporary
+directory and removes it afterward. It leaves installed agents and existing
+pins untouched. The second also checks for a later
+signature over the same tree or a consistent extension. Compare the signed times
+with the authenticated job history. The signatures alone cannot establish what
+triggered a signing turn. If a head changes during a check, rerun that command.
+Keep both reports with the independent checkpoint. A newer head over a larger
+tree proves an extension. To demonstrate an idle heartbeat, pass `--idle` with
+`--previous` during a quiet interval. This requires a newer signature over the
+same tree and withdrawal commitment.
 
 ### From 0.4.2 to 0.5.0
 

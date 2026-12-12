@@ -191,8 +191,13 @@ version, with the record, and its archive stays. `GET /v1/yanks` lists every rec
 
 A deletion is for a version that must not be served at all: its archive answers `410` with the
 reason, its bytes go once no version that is not deleted needs them, and its row and a
-tombstone stay, so the version is never published again. `mendari pull` refuses a deleted
-version and removes a cached copy.
+tombstone stay, so the version is never published again. `mendari pull` refuses a
+deleted version. An exact pull removes the matching local copy after the registry's
+signed withdrawal list confirms the deletion notice. A listing alone does not remove
+files. For a registry without a signed log, prevent further use of a deleted
+version until the operator removes its legacy copy. On a case-insensitive volume, two versions
+that differ only in capitalization cannot share a cache directory. Fetching the second
+one leaves the first copy untouched.
 
 ### When an agent must stop
 
@@ -621,6 +626,132 @@ mendari registry recall acme/intake-agent@1.2.0 --db var/registry.db --severity 
 mendari registry delete acme/intake-agent@1.2.0 --db var/registry.db --reason "carried what it should not"
 ```
 
+## Checking a version against the signed log
+
+The registry can give a puller a signed history of the version it just fetched.
+Its acceptance signature names the build. Its log proves that the build was listed
+and that the list of withdrawals belongs to the same history as the previous pull.
+The [log specification](../spec/log.md) describes the checks and their limits.
+
+To enable signing, keep the existing `MENDARI_REGISTRY_SIGNING_KEY` and give the
+registry its own **new** 32-byte Ed25519 seed, in base64, as
+`MENDARI_REGISTRY_LOG_KEY`. Set `MENDARI_REGISTRY_LOG_ORIGIN` to a permanent name
+such as `registry.example.org/mendari/registry-log` before creating or migrating the
+registry. If it already opened without a name, read `log.origin` from `hub_meta`
+and use that exact name. Keep these signing keys out of copied databases and
+preview deployments. The engine has a separate key and origin.
+Before moving an older registry to its first logged layout, `mendari migrate --check`
+validates the configured signing identities. For a shared database it also checks
+the stored engine origin and its public signing history, even if the engine's keys
+are absent from the migration environment. A registry log signer requires its
+acceptance key. If the client already ships a root for that key, the first signer
+must match it. The migration repeats these checks before committing the registry
+origin. Resolve any conflict before migration.
+
+The registry records the public acceptance key as `log.acceptance` if configured
+at opening. Keep it separate from the engine's current and next keys even while
+registry log signing is off. Until enrollment, an operator can defer counter-signing
+and later use the original key to sign the waiting versions.
+
+With log signing configured at opening, the registry records the public log
+and acceptance keys together in `hub_meta` under `log.expected`. If signing is
+enabled later, the first signature records both public keys in its own
+transaction. The first signed head establishes `log.root` and its signed
+`log.root-introduction`. Preserve all these rows in backups. If the public pair
+or its signed introduction is missing after activation, restore the verified
+evidence before resuming. Subsequent key changes must follow the
+rotation procedure below. Changing either setting before the first signature
+does not replace the original choice.
+The public key endpoint, publication, claim approval, counter-signing, checkpoints
+and registry recalls check the same acceptance identity. A mismatched key stops
+these operations. A rotation retry checks the original evidence even when the
+new log key is already in force.
+
+In a shared database the same separation applies when the registry is created
+first. Both signers check the other log before first signing and before key
+rotation. Migration and signing roles need access to that public log metadata.
+An ordinary open of a current store, or an older store opened without migration,
+does not require the other store's tables.
+
+The 0.5.1 client binds Mendari's existing acceptance key
+(`ed25519:85f132e2be678b2c`) to the initial registry log entry for
+`openhealth-hub-gray.vercel.app/mendari/registry-log`. Its SHA-256 trust entry hash is
+`a58a5fa79af487b78e9d63a992ce18148449546cd32b7bbfffe3e001cadeef69`.
+The origin is a permanent name inside signed notes. Changing the address clients
+connect to leaves that name in place. A key rotation extends this history through
+a signed introduction. Keep the original root in the client.
+
+The standalone service signs on a background thread. The hosted deployment checks
+for new entries after a publisher write and runs the authenticated log job every
+half hour, including a heartbeat on an idle registry. A configured registry with
+no signed head yet, or a withdrawal waiting for its signature, can answer 503.
+Retry when it has caught up. The System view flags a partial run or a log job
+that has not run for an hour. Check the registry log and the schedule if this persists.
+
+The complete withdrawal list for each signed head must fit in 16 MiB. Monitor the
+length of `GET /v1/log/recalls?size=<signed-size>` as the registry grows. Plan a
+format upgrade before reaching the limit. The signer refuses a head that would
+exceed it and raises `log.untrusted`. A withdrawal still takes effect and the
+registry withholds the current head while that withdrawal is unsigned. Never
+discard a withdrawal to make the list fit.
+
+On a registry with signing enabled, a client verifies the key history, head age,
+consistency with the last head it kept, the withdrawal list and the version's
+publication receipt. The archive hash and the digest computed from its files must
+agree with the receipt. The default maximum age is six hours.
+`MENDARI_REGISTRY_MAX_HEAD_AGE_S` can lower it to as little as 300 seconds.
+The client requires a log from the first pull when the acceptance key has a
+shipped log root. For other registries it warns until it accepts a log, then
+refuses a missing log. Preserve both signed notes if it reports a fork.
+A client seeing a private fork for the first time needs a comparison with another
+client or an independent copy to discover it.
+
+A verified withdrawal applies to every matching build already loaded or cached
+for that registry, even if a later pull asks for a different version. A pull
+without a version still checks the signed list when every version is recalled.
+The empty listing alone cannot establish a withdrawal. A machine
+keeps this evidence in its registry pins. An organization keeps it in
+`store_pins` and commits a digest of the latest log pin to `settings` in the
+same transaction. A missing or mismatched copy holds automation and the
+approval view reports that the withdrawal state is unavailable. Preserve both
+tables when restoring a database. Restoring both from an older backup can
+also restore an older list. Compare the restored head with independent
+evidence and fetch current withdrawals before allowing automation again.
+
+On a machine, back up `trusted_keys.json` together with every
+`registry-log-<digest>.json` in the same Mendari configuration directory.
+The digest in the filename identifies the normalized registry address.
+These private checkpoint files let the client detect the loss or restoration
+of an older pin, even for a build first cached before logging was enabled.
+The client holds automation when the files disagree or an update is pending.
+A subsequent pull can finish an interrupted update from its exact predecessor
+or finalize one already installed. It never rewinds another registry.
+
+If the files still disagree, preserve them for diagnosis. Compare the
+last signed head and key history with independent evidence before restoring
+matching files. Restoring or deleting the entire trust directory together
+can conceal a rollback. A local checkpoint cannot detect that loss.
+
+The registry checks a head against the latest heartbeat of the preceding
+size as well as the newest event it covers. During a signing key change the
+hosted job saves progress through the final partial batch and can sign a
+heartbeat on the same turn. An idle registry needs no dummy publication.
+
+The public records cover listed versions. Only the publisher's own token can
+read its private namespace stream. An exact-version recall and a deletion each
+withdraw the version permanently. The public log commits to the withdrawal once
+even if the publisher recalls a version before the operator deletes it. A pending
+or refused namespace discloses no version or withdrawal through the public log.
+The registry keeps a reporting site's private ticket and organization details
+in its own stream, including when the report concerns a listed agent. A publisher
+can verify its entire namespace history without receiving that private evidence.
+
+To rotate a registry log key, add a fresh `MENDARI_REGISTRY_LOG_NEXT_KEY` alongside
+the current one on every instance, then run `mendari log rotate-key --registry --db
+<registry-database>` with both keys and the same origin. Once the introduction has
+committed, change the current key to the next one and remove the next-key setting.
+Restart the registry. Keep the acceptance key separate throughout.
+
 ## The counter-signature
 
 With `MENDARI_REGISTRY_SIGNING_KEY` set, the registry signs a record for each version when it
@@ -642,7 +773,7 @@ before it fetches the archive:
 | published a key before, and now publishes none or another | (any) | **refused**, as a changed host key is |
 
 A machine trusts the registry's key when it is one shipped with the client
-(`src/mendari/hub/registry_keys.json`, public keys only, never a hostname) or the one it pinned
+(`src/mendari/hub/registry_keys.json`, public keys and signed log identities) or the one it pinned
 for that registry's URL on first use (`trusted_keys.json` in `~/.config/mendari`, the
 `@registry` entry). The shipped file holds the Mendari registry's key (`ed25519:85f132e2be678b2c`,
 made 2026-11-15); a self-hosted registry's key is pinned on first use
@@ -707,8 +838,8 @@ Known limits, stated plainly:
     | `required` | the registry shows no key: every pull is counter-signed by a shipped or pinned key |
     | `shipped` | the registry's key is not one shipped with the client: nothing is trusted on first use |
 
-    Use `shipped` on any machine that pulls from the hosted registry once its key ships with
-  the client, and `required` for a self-hosted registry that has a key. A value that is not one
+    Use `shipped` on any machine that pulls from the hosted registry
+  and `required` for a self-hosted registry that has a key. A value that is not one
   of the three refuses every pull.
 - **A cached copy is re-checked by a running server, not by the command line.** A server
   asks each registry its agents came from whether it publishes a signing key, in the same read

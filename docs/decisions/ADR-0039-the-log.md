@@ -373,10 +373,11 @@ All organizations of a deployment share one tree, as they share one chain.
   - **The hosted job** is `GET /api/internal/log` (`CRON_SECRET`, as the other scheduled routes,
     and its first read the store's mark): turns until none says `more`, for at most 240 s of the
     function's 300 (`LOG_RUN_S`), then a heartbeat; its run recorded for the System view (`log`),
-    and what a turn says alerted as at a site. `vercel.json` calls it daily at 10:30 UTC, the
-    cadence of every other schedule there (each once a day, as the plan the hosted service runs
-    takes a job): a hosted receipt can stay pending up to a day, short of a `Prefer: wait`
-    caller.
+    and what a turn says alerted as at a site. In 0.5.0 the job runs daily at 10:30 UTC.
+    Phase 4 moves the authenticated GET jobs to Vercel Schedules. The log job runs every
+    half hour so even 15 minutes of jitter leaves room for the registry's hourly heartbeat.
+    A mounted registry with a key takes up to 45 seconds of the shared budget before
+    the engine's turn. The registry also attempts one turn after each hosted publisher write.
   - **Alerts** (`MENDARI_ALERT_WEBHOOK`, critical, recorded and sent again as every alert, and
     a security log line with the specification's code, never more): `log.order`,
     `log.untrusted` and `log.clock` as a turn says them, and `log.lagging` when the oldest event
@@ -396,9 +397,9 @@ All organizations of a deployment share one tree, as they share one chain.
       transaction of its own) once a minute with the lag. `mendari log reopen` uses it (point 12).
     - The hosted job is listed among the System view's jobs (`log`) where it runs (Vercel with
       `CRON_SECRET`). A run that raises is alerted (`log.failed`, critical) before the error is
-      recorded. Since that job runs once a day, the hosted default of `MENDARI_LOG_LAG_ALERT_S`
-      is 90,000 s (25 hours), and the bound's maximum is 172,800 s (48 hours); a site's default
-      stays 300 s.
+      recorded. The hosted default of `MENDARI_LOG_LAG_ALERT_S` was 90,000 s (25 hours)
+      with the daily job. Phase 4 lowers it to 3,600 s. The maximum stays 172,800 s and
+      a site's default stays 300 s.
   - **As built, after phase 2b's re-check (2026-12-11): one clock.** The chain's events are
     stamped by the database's clock, so the lag is that clock's time now (read in the statement
     that reads the lag) less the oldest unsigned event's, and `log.alive` is stamped with it and
@@ -671,7 +672,8 @@ All organizations of a deployment share one tree, as they share one chain.
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
   years, versioning on, in an account apart from the deployment's. Every scheduled run exports
   the newest committed head, so every head served is in the store within the job's interval.
-  Which provider is open (Not decided here); nothing in phases 0 to 3 depends on it.
+  The owner selected AWS S3 Object Lock for the archive on 2026-12-12. Neon remains
+  the application database. The archive is phase 6 and has its own verification gates.
   - **Who reads it** (spec §8.2). Public, and listable: `tile/` (hashes only), `heads/`,
     `checkpoint`, `log-keys.json` and the root entry. An organization's bundles are readable
     by that organization only, by credentials scoped to its prefix or, where the provider
@@ -800,6 +802,31 @@ Patients do not verify the log, and nothing in a leaf is theirs.
 
 ### 10. The registry the same
 
+**The opening and visibility decision for 0.5.1 (2026-12-12).** Two independent design reviews
+examined existing publications, recalls, deletions, claims and clients. The registry keeps
+the old head as its bridge and appends the public statements defined in spec §10.6 in
+the migration transaction, under the new writer fence. Replaying from genesis would
+break the bridge rule. Old immutable chains can also contain non-monotonic times and
+withdrawals of versions no new leaf can name, even after the operator deletes a version.
+The original hash chain and earlier signed checkpoints remain verifiable.
+
+Private submissions and recalls retain their audit details. Only the public statements
+of listed versions enter the pull protocol. A deletion also withdraws a version, exactly
+once. A pending version and its recall stay private until approval. The registry checks
+the original chained record and its immutable row before issuing an opening or approval
+statement. A statement binds that row by `source_sha256`, never by a new `row` member
+that could vouch for a change to it. Integration may take several turns, but a signed
+head offered for a pull must cover the withdrawals visible when it is made. A receipt
+names the particular heartbeat as well as its size. No change to the leaf encoding,
+the proof algorithms, or either verifier's acceptance rules is needed.
+
+The reporting site's ticket and report identify the evaluated version by
+`site_agent` and `version` in new private event payloads. They name no publisher
+stream under §4. This keeps the site's organization and ticket evidence in the
+registry's own stream. A publisher still verifies its entire namespace walk,
+without a redaction that would break the event hash. Historical events behind
+the bridge retain their original bytes.
+
 - **The registry's chain gets its own log:** leaves `mendari.registry-log-leaf/1` whose stream
   is the namespace (a publisher proves its namespace's history is complete): the stream key
   spec §4 computes from the payload's `namespace` or `agent`, or a `namespace:` subject, never
@@ -807,6 +834,25 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   its own origin, its own key (`MENDARI_REGISTRY_LOG_KEY`), heads signed after its writes and
   at least hourly (a scheduled job in the root `vercel.json`, where the registry runs) so a
   fresh one always exists.
+- **Separate identities in a shared database.** Opening either log with a configured
+  identity checks the other log's name, first public key and introductions. A
+  registry records the public acceptance key as `log.acceptance` when configured,
+  even while log signing is off. This key must also differ from both the current
+  and next engine key. With log signing configured the registry records its
+  chosen public log key and public acceptance key as `log.expected`. This
+  records intent only. If the
+  registry enables signing later, its first signed head commits that pair
+  in the same transaction as its root introduction. Once rooted, the registry
+  requires both the original pair and the signed `log.root-introduction`.
+  A reader cannot recreate missing evidence with its current keys. The first
+  head and its introduction still require the configured signers. A shipped
+  root must match the original key, including when the first signing turn runs
+  in a later process. Check the other store again before the first signature
+  or a rotation. On Postgres the two logs try a common transaction lock for
+  those changes, before reading each other's public history. The schema opening
+  takes that lock in its existing round trip and only requires it for creation
+  or migration. SQLite rechecks the choice inside its write transaction. A busy
+  lock defers work. Ordinary log turns retain their independent locks.
 - **The recalled set in every head.** The registry's head has a `recalls` line: the hash of the
   sorted list of every recalled version with its `agent.yanked` event's hash, up to that head
   (spec §10.6). A version is recalled at most once and nothing un-recalls one (the registry
@@ -814,9 +860,9 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   is no version in the spec's form would make every client refuse the list for good: releases up to
   0.4.2 took a version in another script's digits, so the log opens only where no such version is
   left to recall (the plan, phase 4), and a log that holds such a recall is refused (spec §10.4
-  step 6). `agent.yanked` is a public
-  kind: its payload is the recall record the registry already serves with the version
-  (`yank`). The list is served beside the head (`GET /v1/log/recalls`).
+  step 6). `agent.yanked` is the public withdrawal statement of §10.6. Its source
+  is the private recall or deletion. The list is served beside the head
+  (`GET /v1/log/recalls`).
 - **What the client checks on every pull:** the registry's key document, where it serves one,
   before the head, so that the first pull after a key is replaced passes; the head's signatures
   against the entry it trusts for that registry; its age, at most 6 hours by default
@@ -1056,8 +1102,28 @@ under 3.
 | `log_tiles` at one event a batch (5,000 turns of one event, from an empty log) | SQLite: 50.0 B a leaf (pages reused). Postgres: 3,886 B a leaf as left, the partial tile's replaced versions (8 KB, out of line) not yet vacuumed 25 s on; 49.1 B after `VACUUM FULL`. A site at one event a batch relies on autovacuum to reuse that space | 2.0 to 2.4 |
 | Answer | a pending receipt 350 B (compact JSON); a full receipt 1,422 B at 22,116 leaves (11 hashes of proof) | |
 | Export growth | 229.1 MB a million events with the organization `default` (7,834 files), in 10.6 s from SQLite and 15.4 s from Postgres | 2.2 to 2.6 |
-| Verifying an export of a million events | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
+| Verifying an export of a million events before streaming | `mendari log verify --dir`: 7.6 to 7.8 s, peak 540 to 564 MB; the TypeScript `verify-dir` (Node): 22.9 to 23.2 s, peak 1,049 to 1,069 MB (the re-check's figures, 7.7 s and 0.57 GB, 25 s and 1.07 GB, again) | 2.2 to 2.3 |
 | One receipt checked, pending receipt and answer with it | Python 0.198 ms (p99 0.213); TypeScript in Node 0.408 ms (p99 0.629); TypeScript in Chromium 153 0.2 ms (p99 0.6, the page's clock in steps of 0.1 ms); 200 runs each after 20 | 2.8 |
+
+**Streaming verification, 2026-12-12.** We ran the 0.5.0 and streaming Python
+commands in fresh processes on the same synthetic SQLite exports. These are the
+medians of three alternating pairs after warmup, including startup, on an Apple
+M2 Pro with Python 3.12.12 and one-minute load averages of 2.72 to 3.92. Each
+export had one stream, no withdrawals, a bridge and one signed head.
+
+| Events | 0.5.0 peak RSS | Streaming peak RSS | 0.5.0 elapsed | Streaming elapsed |
+|---:|---:|---:|---:|---:|
+| 10,000 | 61.5 MB | 56.9 MB | 0.30 s | 0.30 s |
+| 300,000 | 206.4 MB | 57.0 MB | 2.46 s | 2.44 s |
+| 1,000,000 | 532.0 MB | 59.0 MB | 7.52 s | 8.30 s |
+
+The verifier keeps a Merkle frontier and the current bundle. It retains state per
+distinct stream and recalled version, and rereads the signed heads and base tiles
+to detect substitution and preserve the order of refusals. In a separate trial
+with 65,537 leaves, increasing the number of streams from 1 to 65,536 raised peak
+allocations from 15 kB to 7.04 MB, excluding caller inputs. Both verifiers accepted
+a million-event export with 245 signed heads. The Python process used 59.2 MB in
+that run. The independent TypeScript implementation still holds the tree.
 
 **At ten million events:**
 
@@ -1110,11 +1176,8 @@ stays at 326 of 600).
 
 ## Not decided here
 
-- **The hosted object store's provider.** Its retention (6 years, compliance mode) and
-  versioning are settled; nothing before the hosted export's phase depends on the provider.
-- **The hosted service's scheduled interval**, which the platform's plan sets: it bounds how
-  long a hosted receipt stays pending, and the registry's hourly head needs an hourly job.
-- **The default batch interval** at a site, from the plan's measurement.
+- **Provisioning the hosted archive.** The separate account, bucket, region and
+  production role are deployment choices. The provider is AWS S3.
 - **Release numbers**: the plan proposes the phases' releases; the owner approves each.
 
 ## Alternatives considered

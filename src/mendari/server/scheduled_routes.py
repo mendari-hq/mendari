@@ -33,7 +33,7 @@ from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
-from mendari.core.db import repeatable
+from mendari.core.db import repeatable, within
 from mendari.core.log import export as log_export
 from mendari.core.log import runner as log_runner
 from mendari.errors import MendariError, Unavailable
@@ -352,11 +352,33 @@ def add_scheduled_routes(
         run, and the alert (None). The run is recorded `ok`, `partial` (`more`) or `failed` (the
         alert's kind). `Authorization: Bearer $CRON_SECRET` only, as the purge."""
         require_cron(request, "log")
+        started = clock.monotonic()
+        registry = getattr(app.state, "registry_log", None)
+        registry_run: dict[str, Any] | None = None
+        registry_why = None
+        if registry is not None and registry.config.key is not None:
+            # Independent logs share one authenticated invocation. Leave the engine most of
+            # its time even when a registry is catching up or its database stops answering.
+            try:
+                with repeatable(), within(started + 45):
+                    registry_run, registry_why = registry.scheduled(40)
+            except Exception as error:
+                registry_run = {"alert": log_runner.FAILED, "signed": False, "more": False}
+                registry_why = f"registry integration failed ({type(error).__name__})"
         try:
             with repeatable():  # a turn sent again takes up where the last committed
-                ran, why = log_runner.run_scheduled(store, log_settings)
+                if registry_run is None:
+                    ran, why = log_runner.run_scheduled(store, log_settings)
+                else:
+                    remaining = max(0.0, started + log_runner.LOG_RUN_S - clock.monotonic())
+                    with within(started + log_runner.LOG_RUN_S + 10):
+                        ran, why = log_runner.run_scheduled(store, log_settings, budget_s=remaining)
+                    ran["registry"] = registry_run
+                    if registry_run["alert"] and not ran["alert"]:
+                        ran["alert"], why = registry_run["alert"], registry_why
+                    ran["more"] = ran["more"] or registry_run["more"]
         except Exception as error:
-            # Nothing was signed this run, and the next is a day away: recorded failed first,
+            # Record the failure before sending the alert,
             # then said now, as an alert a turn says is, by the error's type alone; neither
             # hides this error, which is raised on (`scheduled_run` never raises).
             scheduled_run(store, "log", ok=False, detail="error")

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from mendari.core.agent_store import LOG_PIN
 from mendari.core.audit._schema import (
     FIRST_ADMIN,
     HASH_EPOCH,
@@ -33,6 +34,7 @@ from mendari.core.audit._schema import (
     RETIRED,
     ROTATION_TARGET,
 )
+from mendari.core.log import ENGINE, REGISTRY
 from tests.conftest import ROOT
 from tests.support.lock_tables import LOCKED, OUTSIDE, Inventory, read_package
 
@@ -199,7 +201,31 @@ OUTSIDE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
 # reach it are read as writing it there: a converted site's reservation, the guard of its one
 # write (ADR-0038), on the engine's keys (the registry's chained writes reserve none).
 RESERVATION = (f"{_IDEMPOTENCY}.reservation", "Insert(keys, ...)")
+_LOG_BUILT = "mendari.core.log.integrator:Integrator._built"
+_LOG_TURN = "mendari.core.log.integrator:Integrator._tried"
+# The same SQL builder runs on either store. Resolve every dynamic write to both
+# actual table names, including the registry's metadata and the walk checkpoint.
+_LOG_WRITES = {
+    (_LOG_BUILT, "Insert(self._layout.settings, ...)"): (ENGINE.settings, REGISTRY.settings),
+    (_LOG_BUILT, "Insert(self._layout.leaves, ...)"): (ENGINE.leaves, REGISTRY.leaves),
+    (_LOG_BUILT, "Insert(self._layout.heads, ...)"): (ENGINE.heads, REGISTRY.heads),
+    (_LOG_BUILT, "Insert(self._layout.tiles, ...)"): (ENGINE.tiles, REGISTRY.tiles),
+    ("mendari.core.log.walked:written", "Insert(walk.layout.walked, ...)"): (
+        ENGINE.walked,
+        REGISTRY.walked,
+    ),
+}
 BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
+    **dict.fromkeys(_LOG_WRITES, "an engine or registry integrator's unchained log write"),
+    ("mendari.core.log.heads:newest_head", "a statement: NEWEST_HEAD"): (
+        "nothing: ENGINE.newest selects the most recent signed engine head"
+    ),
+    ("mendari.core.log.receipts:Receipts.find", "a statement: NEWEST_HEAD"): (
+        "nothing: ENGINE.newest selects the head covering a decision"
+    ),
+    ("mendari.core.log.integrator:Integrator._resting", "a statement: self._idle_read"): (
+        "nothing: SELECT the last event, leaf and head of the selected store"
+    ),
     **dict.fromkeys(OUTSIDE_KEYS, _KEYS_OUTSIDE),
     RESERVATION: (
         "`idempotency_keys`, under the chain's lock: a route's key reserved by the guard of a "
@@ -251,6 +277,7 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
 # Every write named there, with the tables it writes: read into the inventory as the source's
 # own, so that a table written by a value is placed under the lock or outside it as any other.
 SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
+    **_LOG_WRITES,
     **OUTSIDE_KEYS,
     RESERVATION: ("idempotency_keys",),
 }
@@ -288,6 +315,7 @@ SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
     LOG_ORIGIN: (_REOPEN,),
 }
 SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
+    LOG_PIN: ("mendari.core.agent_store:OrgPins._compare",),
     # The rotation's target, set by `rotate_phi`'s unchained transaction (batch 3b).
     ROTATION_TARGET: (f"{_ROTATION}.rotate_phi",),
     PROTECTED: ("mendari.core.audit._base:_Base._protected",),
@@ -339,6 +367,9 @@ def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None
     }
     assert writes == set(SPELLED), sorted(writes ^ set(SPELLED))
     assert all(SPELLED[named] for named in SPELLED)
+    for layouts in _LOG_WRITES.values():
+        for table in layouts:
+            assert _LOG_TURN in inventory.tables[table][OUTSIDE], table
     for named, tables in OUTSIDE_KEYS.items():
         # A reservation's parts are built by a function of the module its session calls.
         site = f"{_IDEMPOTENCY}.reserve" if named[0] == _PARTS_WRITTEN else named[0]
@@ -416,6 +447,12 @@ def test_a_d_table_is_written_outside_the_lock_only_with_its_commit(inventory: I
     for table, (how, _, _) in BOTH_WAYS.items():
         if how == "d":
             assert not inventory.stated.get(table), (table, sorted(inventory.stated[table]))
+
+
+def test_the_registry_migrations_post_ddl_insert_is_under_the_lock(inventory: Inventory) -> None:
+    site = "mendari.hub.registry:_attest"
+    assert site in inventory.migrations
+    assert site in inventory.tables["hub_events"][LOCKED]
 
 
 def test_it_lists_create_round_s_usage_from_the_source(inventory: Inventory) -> None:

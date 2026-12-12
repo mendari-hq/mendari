@@ -52,14 +52,25 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 
 from mendari import log_format
 from mendari.core import clock, failpoints, ids
-from mendari.core.audit import LOG_ORIGIN, LOG_ROOT, AuditStore
-from mendari.core.db import SCHEMA_ROW, Insert, PostgresBackend, Read, Session, Write, _alone_keys
+from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
+from mendari.core.db import (
+    LOG_IDENTITY_LOCK,
+    SCHEMA_ROW,
+    Backend,
+    Insert,
+    PostgresBackend,
+    Read,
+    Session,
+    Write,
+    _alone_keys,
+)
+from mendari.core.log import ENGINE, REGISTRY, Layout, identity
 from mendari.core.log import walked as checkpoint
-from mendari.core.log.heads import NEWEST_HEAD, Trusted, verifier_key
+from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
 from mendari.core.log.tiles import (
     Checked,
     Tiles,
@@ -71,12 +82,13 @@ from mendari.core.log.tiles import (
     walked,
 )
 from mendari.errors import MendariError
-from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused
+from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused, VerifierKey
 
 # What a turn may say is wrong, as an alert names it.
 ORDER = "log.order"
 UNTRUSTED = "log.untrusted"
 CLOCK = "log.clock"
+ROOT_NOTE = identity.INTRODUCTION
 
 MAX_EVENTS = 4_096  # in one turn: what its write holds SQLite's lock for
 # Leaves of the log walked in one turn, at most, before the integrator makes any (about 20 µs a
@@ -97,49 +109,59 @@ _LOCK = (
 )
 
 
-def _reads(held: str) -> tuple[Read, ...]:
+def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
     """What a turn reads first, each read only where `held` (the log's lock, on Postgres). The tiles
     are the right edge of the stored tree and of the last head's: in each level the partial tile a
     root of that size is made of."""
+    heads = (
+        REGISTRY_HEAD
+        if layout is REGISTRY
+        else f"SELECT size, time, root, note FROM {layout.heads}"
+    )
+    settings = (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT)
+    names = (
+        (*settings, identity.EXPECTED, ROOT_NOTE, identity.ACCEPTANCE)
+        if layout is REGISTRY
+        else settings
+    )
+    marks = ", ".join("?" for _ in names)
     return (
         Read(
-            f"SELECT name, value FROM settings WHERE name IN (?, ?, ?) AND {held} ORDER BY name",
-            (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT),
+            f"SELECT {layout.key} AS name, value FROM {layout.settings} "
+            f"WHERE {layout.key} IN ({marks}) AND {held} ORDER BY {layout.key}",
+            names,
             lock=True,
             share=True,  # a migration raises the mark only once the turn is over
         ),
-        Read(f"SELECT MAX(leaf) AS leaf FROM log_leaves WHERE {held}"),
-        Read(NEWEST_HEAD.replace("FROM log_heads", f"FROM log_heads WHERE {held}")),
+        Read(f"SELECT MAX(leaf) AS leaf FROM {layout.leaves} WHERE {held}"),
+        Read(f"{heads} WHERE {held} ORDER BY size DESC, time DESC LIMIT 1"),
         Read(
             "WITH levels(level) AS (VALUES (0), (1), (2), (3), (4), (5), (6)), "
             # Each MAX a select of its own: SQLite reads the whole index for one in an
             # expression or a compound select.
-            "sizes(size) AS (SELECT (SELECT MAX(leaf) FROM log_leaves) + 1 "
-            "UNION SELECT (SELECT MAX(size) FROM log_heads)) "
+            f"sizes(size) AS (SELECT (SELECT MAX(leaf) FROM {layout.leaves}) + 1 "
+            f"UNION SELECT (SELECT MAX(size) FROM {layout.heads})) "
             "SELECT t.level, t.idx, t.width, t.hashes FROM levels CROSS JOIN sizes "
-            "JOIN log_tiles t ON t.level = levels.level "
+            f"JOIN {layout.tiles} t ON t.level = levels.level "
             f"AND t.idx = sizes.size >> (8 * (levels.level + 1)) WHERE {held}"
         ),
         Read(
-            "SELECT seq, decision_id, event, payload, created_at, prev_hash, hash "
-            "FROM audit_events WHERE seq > (SELECT MAX(seq) FROM log_leaves) "
+            f"SELECT seq, {layout.subject} AS decision_id, event, payload, "
+            "created_at, prev_hash, hash "
+            f"FROM {layout.events} WHERE seq > (SELECT MAX(seq) FROM {layout.leaves}) "
             f"AND {held} ORDER BY seq LIMIT ?",
             (MAX_EVENTS,),
         ),
     )
 
 
-_POSTGRES_READS = _reads(_HELD)
 _SQLITE_READS = _reads("1 = 1")
-# What a write on SQLite finds as it was read (the mark, the last leaf, the last head), or drops.
-_GUARD = _SQLITE_READS[:3]
-# Whether a turn after an idle one has anything to do, read with no transaction of the log's: the
-# chain's last event, the last event leaf's, the last leaf, the last head's size.
-_RESTING = (
-    "SELECT (SELECT COALESCE(MAX(seq), 0) FROM audit_events) AS chained, "
-    "(SELECT MAX(seq) FROM log_leaves) AS leafed, (SELECT MAX(leaf) FROM log_leaves) AS leaf, "
-    "(SELECT MAX(size) FROM log_heads) AS signed"
-)
+
+
+class ChainStore(Protocol):
+    """Both stores expose their own backend and schema mark."""
+
+    _db: Backend
 
 
 @dataclass(frozen=True)
@@ -183,6 +205,7 @@ class _State:
     checked: Checked  # the whole log, walked
     trusted: Trusted | None  # None: no head was ever signed, and there is no key
     rooted: bool  # whether the first key is written down, as it is with the first head
+    registered: bool  # the registry may enable signing after the migration
     head: Head | None
     # each with its stream, the leaf before it there, and its place there (`org_n`)
     events: list[tuple[Mapping[str, Any], str, int, int]]
@@ -245,18 +268,32 @@ class Integrator:
 
     def __init__(
         self,
-        store: AuditStore,
+        store: ChainStore,
         key: bytes | None,
         next_key: bytes | None = None,
         *,
         origin: str | _AsRead | None = AS_READ,
         exported: Callable[[], str | None] = lambda: None,
+        introduce_root: Callable[[VerifierKey, int], str] | None = None,
+        acceptance_key: bytes | None = None,
     ):
         self._db = store._db
+        layout = REGISTRY if self._db.baseline.name == "mendari-registry" else ENGINE
+        self._layout = layout
+        self._postgres_reads = _reads(_HELD, layout)
+        self._sqlite_reads = _SQLITE_READS if layout is ENGINE else _reads("1 = 1", layout)
+        self._idle_read = (
+            f"SELECT (SELECT COALESCE(MAX(seq), 0) FROM {layout.events}) AS chained, "
+            f"(SELECT MAX(seq) FROM {layout.leaves}) AS leafed, "
+            f"(SELECT MAX(leaf) FROM {layout.leaves}) AS leaf, "
+            f"(SELECT MAX(size) FROM {layout.heads}) AS signed"
+        )
         self._key, self._next = key, next_key
         self._named = origin
         self._seeds = [seed for seed in (key, next_key) if seed is not None]
         self._exported = exported
+        self._introduce_root = introduce_root
+        self._acceptance_key = acceptance_key
         self._published: str | None = None
         self._read_at: float | None = None
         self._known: Head | None = None  # the newest head this process saw committed
@@ -311,7 +348,7 @@ class Integrator:
         if heartbeat or introduce or not self._idle or self._checked is None:
             return False
         with self._db.session(exclusive=False) as db:
-            row = db.one(_RESTING)
+            row = db.one(self._idle_read)
         if row is None or row["leaf"] is None or row["chained"] != row["leafed"]:
             return False
         signed = self._key is None or row["signed"] == self._checked.size
@@ -325,7 +362,7 @@ class Integrator:
             return Turn()
         if isinstance(backend, PostgresBackend):
             lock = Read(_LOCK, _alone_keys(backend.lock_key, "log"))
-            with backend.unchained((lock, *_POSTGRES_READS)) as db:
+            with backend.unchained((lock, *self._postgres_reads)) as db:
                 if db.found[0][0]["held"] != "on":
                     return Turn(ran=False)
                 built = self._planned(db, db.found[1:], heartbeat, introduce)
@@ -333,12 +370,17 @@ class Integrator:
                     db.commit_with(built.writes, "")
         else:
             with backend.snapshot() as db:
-                found = [db.all(read.sql, read.params) for read in _SQLITE_READS]
+                found = [db.all(read.sql, read.params) for read in self._sqlite_reads]
                 built = self._planned(db, found, heartbeat, introduce)
             if built.writes:
-                with backend.unchained(_GUARD) as db:
+                # Guard the mark, the last leaf and the last head before writing.
+                with backend.unchained(self._sqlite_reads[:3]) as db:
                     if db.found != found[:3]:
                         raise _Lost
+                    if built.head is not None and (not found[2] or built.turn.introduced):
+                        # An independent signer may have committed since our snapshot.
+                        # BEGIN IMMEDIATE serializes this final check with both logs.
+                        self._separate(db, built.head.origin)
                     db.commit_with(built.writes, "")
         if built.checked is not None:
             self._checked = built.checked
@@ -347,6 +389,22 @@ class Integrator:
         if built.saved is not None:
             self._saved = built.saved
         return replace(built.turn, seen=0 if self._known is None else self._known.size)
+
+    def _separate(self, db: Session, origin: str) -> None:
+        """Serialize the two stores' first signatures and rotations, never ordinary turns."""
+        if isinstance(self._db, PostgresBackend):
+            held = db.one(
+                "SELECT pg_try_advisory_xact_lock(?::int, ?::int) AS held",
+                LOG_IDENTITY_LOCK,
+            )
+            if not held or not held["held"]:
+                raise _Lost
+        try:
+            identity.separate(
+                db, self._layout, origin, self._seeds, acceptance=self._acceptance_key
+            )
+        except identity.IdentityError:
+            raise LogRefused(log_format.KEYS) from None
 
     def _planned(
         self, db: Session, found: Sequence[Rows], heartbeat: bool, introduce: bool
@@ -370,21 +428,59 @@ class Integrator:
         self._origin = origin
         # The migration wrote the bridge and no tile: the first turn puts it in the tree.
         begun = size > 1 or bool(tiles) or bool(heads)
-        stored = stored_tiles(db, size if begun else 0, tiles)
+        stored = stored_tiles(db, size if begun else 0, tiles, layout=self._layout)
         checked, saved = self._checked, self._saved
         if checked is not None and checked.size > size:  # leaves this process checked are gone
             raise LogRefused(log_format.ROLLED_BACK, checked.size)
         if checked is None and begun and self._walk_key is not None:
-            checked = checkpoint.resumed(db, origin, stored, self._walk_key)
+            checked = checkpoint.resumed(db, origin, stored, self._walk_key, layout=self._layout)
             saved = 0 if checked is None else checked.size
         if checked is None or checked.size < size:
-            checked = walked(db, origin, stored, size, checked, CHECKED_A_TURN)
+            checked = walked(db, origin, stored, size, checked, CHECKED_A_TURN, layout=self._layout)
             if checked.size < size:
+                # A hosted registry can exhaust a scheduled run rechecking a prefix after
+                # rotation. Save authenticated progress independently of publishing a head.
+                if self._layout is REGISTRY and self._walk_key is not None:
+                    progress = checkpoint.written(origin, checked, self._walk_key)
+                    return _Built(
+                        [progress], None, Turn(more=True), checked=checked, saved=checked.size
+                    )
                 return _Built([], None, Turn(more=True), checked=checked, saved=saved)
         if begun and Tiles(size, stored.tile).root() != checked.tree.root():
             raise LogRefused(log_format.TILES, size)
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
-        return self._built(state, self._signing(state, heartbeat, introduce))
+        signing = self._signing(state, heartbeat, introduce)
+        # A retry may affirm that a rotation is complete without writing a
+        # new head. It requires exactly the evidence a new signature needs.
+        if self._layout is REGISTRY and self._key is not None:
+            if self._introduce_root is None or self._acceptance_key is None:
+                raise LogRefused(log_format.KEYS)
+            pair = identity.bound(said)
+            if identity.acceptance_key(said) not in (None, self._acceptance_key):
+                raise LogRefused(log_format.KEYS)
+            if pair is not None:
+                first, signer = pair
+                if (
+                    state.trusted is None
+                    or state.trusted.root.keys != (first,)
+                    or self._acceptance_key != signer
+                ):
+                    raise LogRefused(log_format.KEYS)
+        if signing.time is not None and (not state.rooted or signing.introduce):
+            self._separate(db, state.origin)
+        if self._layout is REGISTRY and signing.time is not None:
+            from mendari.hub.publications import withdrawals_match
+
+            if not withdrawals_match(db, set(state.walk.recalls)):
+                # A writer may have committed after the opening read. Retry that case with
+                # the new events. Never sign when the chain itself lacks the withdrawal.
+                later = db.one(
+                    "SELECT 1 AS pending FROM hub_events WHERE seq > ? LIMIT 1", (state.walk.seq,)
+                )
+                if later:
+                    raise _Lost
+                raise LogRefused(log_format.RECALLS, state.size)
+        return self._built(state, signing)
 
     # -- what was read, checked ----------------------------------------------------------------
 
@@ -404,13 +500,15 @@ class Integrator:
         the database is not to be trusted, `_Late` where the events do not follow the last leaf."""
         trusted = self._trusted(origin, said.get(LOG_ROOT), checked.walk.keys)
         head = self._checked_head(trusted, heads, stored, size)
+        if head is not None and head.recalls != checked.walk.recall_hash(head.size):
+            raise LogRefused(log_format.RECALLS, head.size)
         if (head is None) != (LOG_ROOT not in said):  # one write makes both
             raise LogRefused(log_format.KEYS)
         walk = checked.walk.copy()
         placed = []
         for index, event in enumerate(events, size):
             try:
-                org = stream_of(event)
+                org = stream_of(event, self._layout)
                 place = walk.counts.get(org, 0)  # its record in the organization's bundles
                 placed.append((event, org, walk.follow(index, event, org), place))
             except LogRefused as refused:
@@ -424,6 +522,7 @@ class Integrator:
             checked=checked,
             trusted=trusted,
             rooted=LOG_ROOT in said,
+            registered=identity.EXPECTED in said,
             head=head,
             events=placed,
             walk=walk,
@@ -439,11 +538,15 @@ class Integrator:
             kept = (origin, root, len(keys))
             if self._trust is None or self._trust[0] != kept:
                 rows = [{"leaf": leaf, "introduction": note} for leaf, note in keys]
-                self._trust = (kept, Trusted.read(origin, root, rows))
+                self._trust = (kept, Trusted.read(origin, root, rows, kind=self._layout.kind))
             return self._trust[1]
         if keys:
             raise LogRefused(log_format.KEYS)
-        return None if self._key is None else Trusted.first(verifier_key(origin, self._key))
+        return (
+            None
+            if self._key is None
+            else Trusted.first(verifier_key(origin, self._key), kind=self._layout.kind)
+        )
 
     def _checked_head(
         self, trusted: Trusted | None, rows: Rows, stored: Tiles, size: int
@@ -459,6 +562,8 @@ class Integrator:
                 head.root,
             ]:
                 raise LogRefused(log_format.FORK, head.size)
+            if self._layout is REGISTRY:
+                check_registry_time(head, rows[0])
             if head.size > size or Tiles(head.size, stored.tile).root() != head.root:
                 raise LogRefused(log_format.TILES, head.size)
         outside = [] if self._known is None else [self._known]
@@ -480,6 +585,10 @@ class Integrator:
         later time; nothing with no key, nor while the clock holds. Every leaf it covers was walked
         (`tiles.walked`) or is made here."""
         if self._key is None or state.trusted is None:
+            return _Signing()
+        # A partial batch may have a withdrawal just beyond it, including at migration or
+        # claim approval. Finish the visible prefix before signing even a heartbeat.
+        if self._layout is REGISTRY and len(state.events) == MAX_EVENTS:
             return _Signing()
         if introduce:
             assert self._next is not None  # `turn` asked
@@ -516,14 +625,14 @@ class Integrator:
                 "org_n": org_n,
             }
             rows.append({**event, **placed, "introduction": None})
-            hashes.append(entry_hash(state.origin, rows[-1]))  # placed at its index, if refused
+            hashes.append(entry_hash(state.origin, rows[-1], self._layout))
         if signing.introduce:
             assert trusted is not None and time is not None and self._next is not None
             index = size + len(rows)
             trusted = trusted.introducing(self._seeds, self._next, index + 1, time)
             note = trusted.introductions[-1].note
             rows.append({"leaf": index, "seq": None, "introduction": note})
-            hashes.append(entry_hash(state.origin, rows[-1]))
+            hashes.append(entry_hash(state.origin, rows[-1], self._layout))
             walk.keys.append((index, note))
         checked, changed = state.checked.grown(hashes, walk)
         if not state.begun:  # the bridge, in the tree since the walk, in no tile until now
@@ -532,12 +641,12 @@ class Integrator:
         if rows:
             columns = ("leaf", "seq", "org", "org_prev", "org_n", "nonce", "introduction")
             values = tuple(tuple(row.get(name) for name in columns) for row in rows)
-            writes.append(Insert("log_leaves", columns, values))
+            writes.append(Insert(self._layout.leaves, columns, values))
         if changed:
             width = log_format.HASH_BYTES
             writes.append(
                 Insert(
-                    "log_tiles",
+                    self._layout.tiles,
                     ("level", "idx", "width", "hashes"),
                     tuple((*at, len(tile) // width, tile) for at, tile in changed.items()),
                     # A partial tile's row, widened: the write of its leaves, each once, is its own.
@@ -547,20 +656,55 @@ class Integrator:
             )
         head = None
         if time is not None and trusted is not None:
-            head = Head(state.origin, checked.size, checked.tree.root(), time)
+            head = Head(
+                state.origin,
+                checked.size,
+                checked.tree.root(),
+                time,
+                walk.recall_hash(checked.size, signing_for=state.origin),
+            )
             note = trusted.signed(head, self._seeds)
             if failpoints.ENABLED:
                 failpoints.hit("log.sign", note=note)
             said = (head.size, head.time, head.root, note)
-            writes.append(Insert("log_heads", ("size", "time", "root", "note"), (said,)))
+            writes.append(Insert(self._layout.heads, ("size", "time", "root", "note"), (said,)))
             if not state.rooted:
-                first = log_format.key_text(trusted.root.keys[0])
-                writes.append(Insert("settings", ("name", "value"), ((LOG_ROOT, first),)))
+                root_key = trusted.root.keys[0]
+                first = log_format.key_text(root_key)
+                roots = [(LOG_ROOT, first)]
+                if self._layout is REGISTRY and self._introduce_root is not None:
+                    # Bind the locally generated root at creation. Never ask an acceptance
+                    # signer to introduce a key read from a database it does not trust.
+                    roots.append((ROOT_NOTE, self._introduce_root(root_key, time)))
+                    if not state.registered and self._acceptance_key is not None:
+                        # Signing was enabled after creation. Publish both public
+                        # identities, the introduction and first head atomically.
+                        roots.append(
+                            (identity.EXPECTED, identity.expected(root_key, self._acceptance_key))
+                        )
+                writes.append(
+                    Insert(self._layout.settings, (self._layout.key, "value"), tuple(roots))
+                )
         saved = state.saved
         # With a head, once the walk is a turn past the one stored: a process that starts walks no
         # more than about that many leaves.
         key = self._walk_key
-        if head is not None and key is not None and checked.size - saved >= CHECKED_A_TURN:
+        # A registry rotation invalidates the old checkpoint's MAC. Save the final short
+        # piece of a cold walk too, even if the clock did not permit a new heartbeat.
+        # Ordinary appends by a warm signer still checkpoint at the normal interval.
+        finished_walk = (
+            self._layout is REGISTRY
+            and state.begun
+            and state.checked.size > saved
+            and (self._checked is None or self._checked.size < state.checked.size)
+        )
+        if key is not None and (
+            finished_walk
+            or (
+                checked.size - saved >= CHECKED_A_TURN
+                and (head is not None or self._layout is REGISTRY)
+            )
+        ):
             writes.append(checkpoint.written(state.origin, checked, key))
             saved = checked.size
         turn = Turn(

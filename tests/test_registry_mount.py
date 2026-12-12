@@ -241,7 +241,7 @@ def test_a_member_claims_mints_publishes_and_only_to_the_claimed_namespace(
         "namespace.created",
         "namespace.claimed",
         "token.issued",
-        "agent.published",
+        "agent.submitted",
         "token.revoked",
     ]
     # Each by the person, but the publish: by the token, named by its id.
@@ -285,7 +285,7 @@ def test_a_session_cookie_is_not_a_publish_credential(world: World) -> None:
         assert added.status_code == 403
         # Nor does it read what only the namespace's own token reads: a pending namespace.
         assert world.http.get("/registry/v1/namespaces/acme", headers=headers).status_code == 404
-    assert "agent.published" not in [e["event"] for e in world.events()]
+    assert not {"agent.published", "agent.submitted"} & {e["event"] for e in world.events()}
 
 
 def test_the_mounted_registry_has_no_administrator_token(
@@ -520,7 +520,7 @@ def test_an_archive_over_the_engines_body_limit_is_a_413_that_names_it(
             assert answer.status_code == 413, answer.text
             assert answer.json()["detail"] == "a request body is 65536 bytes at most"
             carries_the_registrys_headers(answer)
-        assert "agent.published" not in [e["event"] for e in world.events()]
+        assert not {"agent.published", "agent.submitted"} & {e["event"] for e in world.events()}
 
 
 def test_the_registry_chain_and_the_audit_chain_both_verify_in_one_database(world: World) -> None:

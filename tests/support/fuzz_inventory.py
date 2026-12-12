@@ -46,6 +46,8 @@ FUZZED: dict[str, str] = {
     "release_format.py": CORE,
     # What a verifier of a log is given: heads, receipts, keys, tiles, an answer (ADR-0039).
     "log_format.py": LOG,
+    "core/log/identity.py": LOG,
+    "hub/pull_log.py": LOG,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,
@@ -153,6 +155,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/system_routes.py",
     "server/written_routes.py",
     "hub/registry.py",  # the registry's own routes, mounted under /registry in the fourth mode
+    "hub/log.py",  # registry proofs use the same tile paths and log documents as the engine
     # What those routes hand a caller's checked values to.
     "core/accounts.py",
     "core/agent_store.py",
@@ -230,6 +233,7 @@ OWN: tuple[str, ...] = (
     "server/system.py",
     "server/vercel.py",
     "hub/client.py",  # a registry's answers: each archive and record through the parsers above
+    "hub/publications.py",  # a registry's own rows and their original chained projections
     "client/_client.py",  # the deployment a runner names: its answers; tokens as AFTER says
     # An evaluation the operator runs, on datasets the operator names.
     "evals/__init__.py",

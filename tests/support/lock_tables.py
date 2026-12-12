@@ -638,12 +638,14 @@ class Reader:
 
     def _migrations(self, found: Inventory, module: Module, function: Function) -> None:
         """A store's migration (`migration=_migrate`, given to its open) runs in the open's
-        transaction, under its exclusive lock: what it writes is written under the lock, by
-        the migration's own site."""
+        transaction, under its exclusive lock, as does the callback it gives `AfterDDL`.
+        What either writes is written under the lock, by the function's own site."""
         for node in ast.walk(function.node):
             if not isinstance(node, ast.Call):
                 continue
             given = _keyword(node, "migration")
+            if isinstance(node.func, ast.Name) and node.func.id == "AfterDDL":
+                given = node.args[0] if node.args else _keyword(node, "finish")
             if not isinstance(given, ast.Name):
                 continue
             named = self._lookup(module, given.id)

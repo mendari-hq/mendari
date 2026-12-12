@@ -16,6 +16,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import strategies as st
 
 from mendari import log_format
+from mendari.core.log import identity
+from mendari.hub import pull_log
 from mendari.log_format import LogRefused
 from tests.support.parser_cases import (
     JSON_BYTES_FORMS,
@@ -145,6 +147,81 @@ NOTE_FORMS = (
     HEAD, INTRODUCTION, "", "\n\n", "\n\n\n", LONE, "x" * 17_000, HEAD + "— a b\n", HEAD[:-1],
     HEAD + "\n" + HEAD, HEAD.replace("\n2\n", "\n" + "9" * 5000 + "\n"),
 )  # fmt: skip
+
+PUBLIC_PAIR = identity.expected(KEY, NEXT_KEY.public)
+PUBLIC_ACCEPTANCE = base64.b64encode(NEXT_KEY.public).decode()
+ROOT_NOTE = log_format.signed(log_format.root_text(ORIGIN, KEY, CLOCK), ORIGIN, [NEXT])
+BOUND = {
+    "log.origin": ORIGIN,
+    "log.root": log_format.key_text(KEY),
+    identity.ACCEPTANCE: PUBLIC_ACCEPTANCE,
+    identity.EXPECTED: PUBLIC_PAIR,
+    identity.INTRODUCTION: ROOT_NOTE,
+}
+
+
+@fuzz(
+    wild_text | near(PUBLIC_PAIR) | json_bytes.map(lambda data: data.decode("utf-8", "replace")),
+    LogRefused,
+    examples=(PUBLIC_PAIR, PUBLIC_PAIR + " ", "[" * 2000, LONE, "x" * 17_000, "[null,null]"),
+)
+def test_first_key_commitment(value: str) -> None:
+    first, acceptance = identity.registered(value)
+    assert len(acceptance) == 32
+    assert identity.expected(first, acceptance) == value
+
+
+@fuzz(
+    st.dictionaries(st.sampled_from(tuple(BOUND)), wild_text)
+    | st.tuples(
+        st.sampled_from(tuple(BOUND)), notes | near(PUBLIC_ACCEPTANCE) | near(ROOT_NOTE)
+    ).map(lambda item: {**BOUND, item[0]: item[1]}),
+    LogRefused,
+    examples=(
+        BOUND,
+        {},
+        {identity.ACCEPTANCE: PUBLIC_ACCEPTANCE},
+        {**BOUND, identity.ACCEPTANCE: "=" * 44},
+        {**BOUND, identity.INTRODUCTION: HEAD},
+    ),
+)
+def test_registry_identity_records(meta: dict[str, str]) -> None:
+    try:
+        pair = identity.bound(meta)
+    except LogRefused as exc:
+        one_of_ours(exc)
+        raise
+    if pair is None:
+        assert not {"log.root", identity.INTRODUCTION, identity.EXPECTED}.intersection(meta)
+        return
+    first, signer = pair
+    assert identity.expected(first, signer) == meta[identity.EXPECTED]
+    assert identity.acceptance_key(meta) in (None, signer)
+    if "log.root" in meta:
+        assert meta["log.root"] == log_format.key_text(first)
+        assert log_format.root_entry(meta[identity.INTRODUCTION], signer).keys == (first,)
+
+
+@fuzz(
+    documents({"origin": ORIGIN, "note": HEAD}),
+    LogRefused,
+    examples=(*JSON_BYTES_FORMS, encoded({"origin": ORIGIN, "note": HEAD})),
+)
+def test_the_registry_head_envelope(data: bytes) -> None:
+    note = pull_log._note(data, origin=ORIGIN)
+    assert isinstance(note, str)
+    assert log_format.parsed(data) == {"origin": ORIGIN, "note": note}
+
+
+@fuzz(
+    documents({"proof": [base64.b64encode(bytes(32)).decode()]}),
+    LogRefused,
+    examples=(*JSON_BYTES_FORMS, encoded({"proof": []})),
+)
+def test_the_registry_proof_envelope(data: bytes) -> None:
+    proof = pull_log._proof(data, 123)
+    assert len(proof) <= log_format.MAX_CONSISTENCY_HASHES
+    assert all(len(item) == log_format.HASH_BYTES for item in proof)
 
 
 @fuzz(json_bytes, LogRefused, examples=JSON_BYTES_FORMS)

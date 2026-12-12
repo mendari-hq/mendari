@@ -872,14 +872,15 @@ def test_vercel_schedules_the_purge_the_monitor_and_the_checkpoint_daily(
     (ADR-0028): each run goes on where the last stopped, a finished day does nothing, and each
     entry is once a day, as a plan that runs a job once a day takes it. Each is a route of the
     server's that runs with Vercel Cron's secret and refuses a request without it."""
-    crons = json.loads((ROOT / "vercel.json").read_text())["crons"]
-    assert crons == [
-        {"path": "/api/internal/retention", "schedule": "0 8 * * *"},
-        {"path": "/api/internal/monitor", "schedule": "0 9 * * *"},
-        {"path": "/api/internal/monitor", "schedule": "10 9 * * *"},
-        {"path": "/api/internal/monitor", "schedule": "20 9 * * *"},
-        {"path": "/api/internal/checkpoint", "schedule": "0 10 * * *"},
-        {"path": "/api/internal/log", "schedule": "30 10 * * *"},
+    crons = list(json.loads((ROOT / "vercel.json").read_text())["schedules"].values())
+    assert all(cron["requestMethod"] == "GET" for cron in crons)
+    assert [(cron["path"], cron["schedule"]) for cron in crons] == [
+        ("/api/internal/retention", "0 8 * * *"),
+        ("/api/internal/monitor", "0 9 * * *"),
+        ("/api/internal/monitor", "10 9 * * *"),
+        ("/api/internal/monitor", "20 9 * * *"),
+        ("/api/internal/checkpoint", "0 10 * * *"),
+        ("/api/internal/log", "*/30 * * * *"),
     ]
     paths = {getattr(route, "path", "") for route in create_app(db_path=tmp_path / "b.db").routes}
     client = cron_client(tmp_path, monkeypatch)

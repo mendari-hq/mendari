@@ -279,15 +279,12 @@ def test_a_recall_by_a_revoked_key_verifies_only_when_signed_before_it(
     assert "lists as revoked since" in str(shown["problem"])
 
 
-def test_a_deleted_version_is_removed_from_the_cache_and_never_pulled(
+def test_an_unsigned_deletion_holds_the_cached_copy_without_purging_it(
     hub: Hub,  # noqa: F811
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The LP-18c review: a version deleted after it was pulled was still served from the cache
-    with no word. A pull now refuses it and removes the cached copy."""
-
-    from mendari.hub import client
+    """A legacy registry cannot prove a withdrawal. Its warning still stops automation."""
 
     token, key = hub.namespace("site-a")
     agent = copy_agent(tmp_path, "site-a/inbox")
@@ -298,8 +295,8 @@ def test_a_deleted_version_is_removed_from_the_cache_and_never_pulled(
         store.delete("site-a", "inbox", agent.version, reason="carried a file", by="operator")
     assert main(["pull", f"site-a/inbox@{agent.version}", "--registry", hub.url]) == 1
     assert "was deleted from the registry: carried a file" in capsys.readouterr().err
-    assert not cached.root.exists()
-    assert not (client.agents_cache() / "site-a" / "inbox" / agent.version).exists()
+    assert cached.root.is_dir() and load_agent(cached.root).digest == agent.digest
+    assert "unverified" in cached.pulled["yank"]["reason"]
 
 
 def test_a_recall_body_is_read_only_after_its_sender_is_checked(registry: Registry) -> None:

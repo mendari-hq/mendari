@@ -22,27 +22,17 @@ The loop, and where the platform stands:
 
 ## Plan: the engine to the state of the art in engineering (2026-11-28, owner request), the current work
 
-**Execution resumed 2026-12-08.** The owner authorized completion of the engineering
-program and its pending enhancements, with delegated implementation and independent
-reviews. Baseline: `a26be3cb`, matching remote `main`; no open pull requests or issues at
-inspection. E0 and E1 are complete. E2's instruments merged in #428 (`3298ddc8`), followed
-by coverage floors in #432; its provider enhancements remain pending. E3's first trial
-merged in #436 (`48845e4b`), with CI benchmark and lock-ratchet follow-ups in #441 and
-#442. This does not close E3: other exclusive sessions, counter isolation, overload and
-tenant interference still need their acceptance evidence. The historical detail below
-records the work as it happened; the unchecked E2 review entry predates its merge.
+**State on 2026-12-12.** Release 0.5.0 is on `main` at `99732607` (#475).
+The release and documentation workflows succeeded. The hosted engine and registry
+report 0.5.0. The authenticated engine head still needs independent confirmation.
+The historical entries below describe earlier stages of the program.
 
-Order: finish E3, then E4, E5, E6 and E7, and the provider enhancements reserved for
-ADR-0032. ADR-0035 applies when one of these changes moves a signed format; group commit
-still waits for ADR-0033's measured trigger. The parked trust-core methods program remains
-separate. A wave is complete only with its implementation, independent reviews, required
-checks and deployment evidence; a merged ancestor alone is not evidence of a live check.
-
-**State, 2026-12-09.** 0.4.2 is released: every batch of `notes/plans/e3-completion.md` is merged,
-with one organization's isolation from another under load measured and not yet held
-(`NOT_YET_HELD`, `tests/support/load_job.py`). E5's design (ADR-0039) is accepted; its phases are
-`notes/plans/e5-log.md`; phase 0 (the format, its verifier, the vectors, the order test) is built
-and not merged.
+The [completion checklist](../notes/plans/engineering-completion.md) tracks current
+acceptance gaps. E5 phases 4 and 5 cover the registry log and verification at scale.
+The owner selected AWS S3 Object Lock for the hosted archive and Neon for the app.
+Keep ADR-0033's group commit conditional on the measured trigger and the trust-core
+methods separate. The unfinished retry routes and tenant-interference check remain
+open even though the earlier implementation batches shipped.
 
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is

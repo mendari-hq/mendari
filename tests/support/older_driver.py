@@ -12,7 +12,7 @@ the type and the message of whatever the step raised. A step that runs longer th
 error too; the caller also gives up on a child that stops answering, and kills it.
 
 The steps use only the public Python API that 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2,
-0.3.3, 0.4.0, 0.4.1 and 0.4.2 all have (`mendari.AuditStore`, `mendari.Decision`):
+0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 all have (`mendari.AuditStore`, `mendari.Decision`):
 
 - `open` (`target`: a SQLite path or a Postgres URL): the audit store, and the release's bundled
   demo agent bound to it (`Decision.from_hub`), as a deployment opens them;
@@ -42,7 +42,11 @@ These take an organization's agent store and a registry as 0.3.1 has them (`Agen
 - `ticket` (`registry`, `site`, `fields`): a site's ticket request, signed with the keys in the
   folder `site` and sent to the registry at `registry`: the ticket and its secret.
 
-And, for the side-by-side case of 0.4.1 and this tree forgetting a site's old nonces (E3 batch
+The registry of the older release opens on `registry_open` and stays open through a migration.
+`registry_publish` builds and signs a synthetic agent in that release, publishes it, and optionally
+recalls it. `registry_delete` deletes a version and `registry_create` creates a namespace.
+
+For the side-by-side case of 0.4.1 and this tree forgetting a site's old nonces (E3 batch
 6: 0.4.1 deletes every old nonce in a site record's session, under the chain's lock; this tree
 after it, outside the lock):
 
@@ -200,6 +204,47 @@ class Driver:
             issued: dict[str, Any] = client.request_ticket(record)
         return issued
 
+    def registry_open(self, target: str, *, acceptance: str | None = None) -> dict[str, Any]:
+        from mendari.hub.registry import RegistryStore
+
+        if acceptance is not None:
+            os.environ["MENDARI_REGISTRY_SIGNING_KEY"] = acceptance
+        self.registry = RegistryStore(target)
+        checked: dict[str, Any] = self.registry.verify()
+        return checked
+
+    def registry_create(self, name: str) -> None:
+        self.registry.create_namespace(name, "community", "Synthetic publisher")
+
+    def registry_publish(self, path: str, *, recall: bool = False) -> dict[str, Any]:
+        from mendari import load_agent
+        from mendari.hub import archive, yank
+
+        agent = load_agent(Path(path))
+        namespace, name = agent.id.split("/")
+        private, public = archive.generate_key()
+        key = archive.load_private_key(private)
+        self.registry.add_key(namespace, public.decode(), by="operator")
+        made = self.registry.publish(namespace, name, agent.version, archive.build(agent, key))
+        if recall:
+            signed = yank.sign(
+                agent=agent.id,
+                version=agent.version,
+                digest=agent.digest,
+                archive_sha256=made["archive_sha256"],
+                reason="a synthetic recall",
+                severity="high",
+                signer="publisher",
+                key=key,
+                key_id=archive.key_id(key.public_key()),
+            )
+            self.registry.recall(namespace, name, agent.version, signed, by="publisher")
+        checked: dict[str, Any] = self.registry.verify()
+        return checked
+
+    def registry_delete(self, namespace: str, name: str, version: str) -> None:
+        self.registry.delete(namespace, name, version, reason="withdrawn", by="operator")
+
     # -- a site's records under the chain's lock (0.4.1) -----------------------------------------
 
     def withdraw_ticket(
@@ -316,6 +361,10 @@ def main() -> int:
         "served": driver.served,
         "approve": driver.approve,
         "ticket": driver.ticket,
+        "registry_open": driver.registry_open,
+        "registry_create": driver.registry_create,
+        "registry_publish": driver.registry_publish,
+        "registry_delete": driver.registry_delete,
         "withdraw_ticket": driver.withdraw_ticket,
     }
     for line in sys.stdin:

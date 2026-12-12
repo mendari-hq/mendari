@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from mendari.core import actions
-from mendari.core.audit._base import _record
+from mendari.core.audit._base import _record, _scope
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import TEXT_HELD
 from mendari.core.db import Read, Write
@@ -64,10 +64,12 @@ class _Replays(_Notes):
         and its notes (ADR-0037, section 2, point 7). None: no such decision (another
         organization's included). `tokens`: the deployment signs release tokens, which a replay
         never carries."""
-        with self._db.session(exclusive=False) as db:
+        scope, scoped = _scope()
+        with self._db.snapshot() as db:
             row = db.one(
-                "SELECT id, org, record, review_status FROM decisions WHERE id = ?",
-                (decision_id,),
+                "SELECT id, org, record, review_status FROM decisions d "
+                f"WHERE d.id = ? AND {scope}",
+                (decision_id, *scoped),
             )
             if row is None:
                 return None
@@ -93,8 +95,9 @@ class _Replays(_Notes):
                 {
                     str(note["id"]): note
                     for note in db.all(
-                        f"SELECT id, decision_id, sealed FROM notes WHERE id IN ({marks})",
-                        refs,
+                        "SELECT id, decision_id, sealed FROM notes "
+                        f"WHERE decision_id = ? AND id IN ({marks})",
+                        (decision_id, *refs),
                     )
                 }
                 if refs
@@ -201,10 +204,12 @@ class _Replays(_Notes):
         """An action's answer as `/actions` first gave it (its `action.proposed`), never as it
         stands now: its id, disposition and reason. None: no such action. `tokens`: the
         deployment signs release tokens, which a replay never carries."""
+        scope, scoped = _scope()
         with self._db.session(exclusive=False) as db:
             found = db.all(
-                "SELECT payload FROM audit_events WHERE decision_id = ? AND event = ? ORDER BY seq",
-                (decision_id, actions.PROPOSED),
+                "SELECT e.payload FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+                f"WHERE e.decision_id = ? AND e.event = ? AND {scope} ORDER BY e.seq",
+                (decision_id, actions.PROPOSED, *scoped),
             )
         for event in found:
             payload = json.loads(event["payload"])
@@ -229,11 +234,13 @@ class _Replays(_Notes):
         (`action.effected`, by its `receipt_id`) as its route first answered it, from its
         event (ADR-0037, section 5). None: no such event."""
         field = "start_id" if kind == actions.STARTED else "receipt_id"
+        scope, scoped = _scope()
         with self._db.session(exclusive=False) as db:
             found = db.all(
-                "SELECT payload, created_at FROM audit_events WHERE decision_id = ? AND event = ? "
-                "ORDER BY seq",
-                (decision_id, kind),
+                "SELECT e.payload, e.created_at FROM audit_events e "
+                "JOIN decisions d ON d.id = e.decision_id "
+                f"WHERE e.decision_id = ? AND e.event = ? AND {scope} ORDER BY e.seq",
+                (decision_id, kind, *scoped),
             )
         for event in found:
             payload = json.loads(event["payload"])
@@ -243,8 +250,12 @@ class _Replays(_Notes):
 
     def replay_hold(self, hold_id: str, *, lifted: bool) -> Replay | None:
         """A hold as it was set (or, `lifted`, as it was lifted): its row."""
+        scope, scoped = _scope()
         with self._db.session(exclusive=False) as db:
-            row = db.one("SELECT * FROM automation_holds WHERE id = ?", (hold_id,))
+            row = db.one(
+                f"SELECT d.* FROM automation_holds d WHERE d.id = ? AND {scope}",
+                (hold_id, *scoped),
+            )
         if row is None:
             return None
         hold = dict(row)
