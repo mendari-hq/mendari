@@ -415,12 +415,13 @@ def test_keyed_success_must_include_its_actual_lookup_and_reservation_turns() ->
 
 def test_inconsistent_counts_and_disjoint_time_overlaps_do_not_decode() -> None:
     import base64
+    import struct
 
     from tests.support import e3_latency_wire as wire
 
     header, took = sample()
-    assert wire._HEADER.size == 384
-    fields = wire._HEADER.unpack(base64.b64decode(header))
+    assert struct.calcsize(wire._HEADER) == 384
+    fields = struct.unpack(wire._HEADER, base64.b64decode(header))
     offset = 5 + len(spy.PARTS)
     for index, value in (
         (1, 255),  # unknown stage
@@ -435,4 +436,7 @@ def test_inconsistent_counts_and_disjoint_time_overlaps_do_not_decode() -> None:
     ):
         changed = list(fields)
         changed[index] = value
-        assert wire.decode(base64.b64encode(wire._HEADER.pack(*changed)).decode(), took) is None
+        assert (
+            wire.decode(base64.b64encode(struct.pack(wire._HEADER, *changed)).decode(), took)
+            is None
+        )

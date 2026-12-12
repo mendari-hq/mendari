@@ -44,7 +44,7 @@ TRANSACTION = ("transaction", "chain_wait", "chain_held")
 # v1, stage, reason, inclusive guard/auth (us), the original disjoint clocks (ns), then
 # attempts, turns and six durations (us) per site, provider attempts, extra times and CPU (us).
 # Exactly 384 bytes before base64. struct.pack rejects out-of-range fields instead of clipping.
-_HEADER = struct.Struct(f"!BBBII{len(spy.PARTS)}Q" + "BB6I" * len(SITES) + "B4I")
+_HEADER = f"!BBBII{len(spy.PARTS)}Q" + "BB6I" * len(SITES) + "B4I"
 
 
 class Meter(spy.Meter):
@@ -117,7 +117,7 @@ class Meter(spy.Meter):
             [self.providers, *(self.extra[p] // 1000 for p in EXTRA), self.cpu_ns // 1000]
         )
         try:
-            encoded = base64.b64encode(_HEADER.pack(*values))
+            encoded = base64.b64encode(struct.pack(_HEADER, *values))
         except struct.error:
             return "invalid"
         return encoded.decode("ascii") if len(encoded) <= spy.MAX_HEADER else "invalid"
@@ -127,8 +127,8 @@ def decode(header: str | None, took: float) -> dict[str, Any] | None:
     if not header or len(header) > spy.MAX_HEADER or not math.isfinite(took):
         return None
     try:
-        version, stage, reason, guard, auth, *values = _HEADER.unpack(
-            base64.b64decode(header, validate=True)
+        version, stage, reason, guard, auth, *values = struct.unpack(
+            _HEADER, base64.b64decode(header, validate=True)
         )
         base = [spy.STAGES[stage], spy.REASONS[reason], guard * 1000, auth * 1000]
     except (ValueError, binascii.Error, struct.error, IndexError):
