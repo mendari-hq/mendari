@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import random
 import secrets
@@ -24,14 +25,24 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import AuditStore, __version__, log_format
 from mendari.core import checkpoint, clock, ids
-from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
+from mendari.core.audit._schema import LOG_ORIGIN, LOG_ROOT
 from mendari.core.log import tiles
-from mendari.core.log.integrator import Integrator
+from mendari.core.log.integrator import CHECKED_A_TURN, MAX_EVENTS, Integrator
 from mendari.core.phi import PhiPolicy
 from mendari.hub import yank
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, stated_head
-from tests.support.bench_data import JSON, Recipe, digest, elapsed, encoded, peak_bytes, rss_bytes
+from tests.support.bench_data import (
+    JSON,
+    Recipe,
+    check_notes,
+    digest,
+    elapsed,
+    encoded,
+    peak_bytes,
+    rss_bytes,
+)
+from tests.support.bench_data_stream import sorted_hashes, stream
 
 START = datetime(2026, 1, 1, 12, tzinfo=UTC)
 Store = AuditStore | RegistryStore
@@ -108,11 +119,14 @@ def cut(store: Store) -> tuple[int, str]:
         return count(db, table), str(last["hash"]) if last else ""
 
 
-def drain(signer: Any, *, rotate: bool) -> int:
+def drain(signer: Any, *, rotate: bool, events: int | None = None) -> int:
     """The engine can introduce on the first of several turns. The registry waits
     for a complete prefix. In both cases check all turns and exactly one introduction."""
     introductions = 0
-    for number in range(1, 101):
+    # A cold signer can first walk the old leaves and then integrate the new suffix.
+    # An exact multiple of MAX_EVENTS needs a final turn to finish signing.
+    limit = 100 if events is None else (events + 2) // CHECKED_A_TURN + events // MAX_EVENTS + 2
+    for number in range(1, limit + 1):
         turn = signer.turn(introduce=rotate and not introductions)
         require(turn.ran and turn.alert is None, "log turn failed")
         introductions += int(turn.introduced)
@@ -123,6 +137,7 @@ def drain(signer: Any, *, rotate: bool) -> int:
 
 
 def integrate(store: Store, scenario: Scenario, *, rotate: bool = False) -> JSON:
+    budget = cut(store)[0] if scenario.recipe.engineering else None
     start = time.perf_counter_ns()
     current = scenario.key("log-next")
     signer = (
@@ -135,7 +150,7 @@ def integrate(store: Store, scenario: Scenario, *, rotate: bool = False) -> JSON
             origin=scenario.origin,
         )
     )
-    turns = drain(signer, rotate=rotate)
+    turns = drain(signer, rotate=rotate, events=budget)
     took = elapsed(start)
     prefix = "hub_" if isinstance(store, RegistryStore) else ""
     with store._db.snapshot() as db:
@@ -186,7 +201,7 @@ def _row_digest(row: JSON) -> str:
     )
 
 
-def _image(store: Store) -> JSON:
+def _image(store: Store, folder: Path) -> JSON:
     """Digest every table including sealed bytes, log tiles and unchained rows, ignoring
     only physical row order. The two backends may serialize values differently."""
     with store._db.snapshot(long=True) as db:
@@ -196,11 +211,21 @@ def _image(store: Store) -> JSON:
             else "SELECT table_name AS name FROM information_schema.tables "
             "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
         )
-        sizes, hashes = {}, {}
+        references = 0
+
+        def row_hashes(name: str) -> Iterator[str]:
+            nonlocal references
+            for row in stream(db, f'SELECT * FROM "{name}"'):
+                if name == "audit_events" and '"note_ref"' in row["payload"]:
+                    references += isinstance(json.loads(row["payload"]).get("note_ref"), dict)
+                yield _row_digest(row)
+
+        sizes: dict[str, int] = {}
+        hashes: dict[str, str] = {}
         for table in sorted(r["name"] for r in names):
-            rows = db.all(f'SELECT * FROM "{table}"')
-            sizes[table] = len(rows)
-            hashes[table] = digest(encoded(sorted(map(_row_digest, rows))))
+            sizes[table], hashes[table] = sorted_hashes(row_hashes(table), folder)
+        if isinstance(store, AuditStore):
+            require(references == sizes["notes"], "wrong number of note references")
         events = groups(db, store._db.baseline.anchor, "event")
     return {"rows": sizes, "by_event": events, "rows_sha256": digest(encoded(hashes))}
 
@@ -280,6 +305,15 @@ def _checked(store: Store, scenario: Scenario, fixture: JSON, *, tail: bool = Fa
     }
 
 
+def _verification(checked: JSON) -> JSON:
+    return {
+        "verified_events": checked["verified_events"],
+        "order_findings": checked["order_findings"],
+        "verify_ms": checked["elapsed_ms"],
+        **({"notes": checked["notes"]} if "notes" in checked else {}),
+    }
+
+
 def _seed(scenario: Scenario, target: str, folder: Path) -> JSON:
     from tests.support import bench_data_engine, bench_data_registry
 
@@ -307,9 +341,11 @@ def _seed(scenario: Scenario, target: str, folder: Path) -> JSON:
             "start_utc": START.isoformat(),
             "cut_utc": scenario.now.isoformat(),
             **manifest,
-            **_image(store),
+            **_image(store, folder),
         }
-        _checked(store, scenario, fixture)
+        checked = _checked(store, scenario, fixture)
+        if isinstance(store, AuditStore):
+            check_notes(fixture, "seed", checked)
         fixture["sha256"] = digest(encoded(fixture))
         verification = elapsed(measuring)
         storage = _storage(store, target)
@@ -321,6 +357,7 @@ def _seed(scenario: Scenario, target: str, folder: Path) -> JSON:
         "validation_ms": verification,
         "storage": storage,
         **integrated,
+        **_verification(checked),
     }
 
 
@@ -447,10 +484,7 @@ def exercise(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON)
                     result.update(integrate(store, scenario))
                 else:
                     result = bench_data_registry.purge(store, fixture)
-                checked = _checked(store, scenario, fixture)
-                result.update(
-                    verified_events=checked["verified_events"], verify_ms=checked["elapsed_ms"]
-                )
+                result.update(_verification(_checked(store, scenario, fixture)))
         elif isinstance(store, AuditStore) and job == "export":
             result = _export(store, scenario, folder, fixture["leaves"])
         elif isinstance(store, AuditStore) and job in ("queue", "benchmark"):
@@ -459,10 +493,9 @@ def exercise(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON)
             result = requests(job, store, target, scenario, fixture, folder)
             result["peak_at_requests_bytes"] = peak_bytes()
             result.update(integrate(store, scenario))
-            checked = _checked(store, scenario, fixture)
-            result.update(
-                verified_events=checked["verified_events"], verify_ms=checked["elapsed_ms"]
-            )
+            result.update(_verification(_checked(store, scenario, fixture)))
         else:
             raise ValueError("invalid job")
+        if isinstance(store, AuditStore) and job not in ("tail", "export"):
+            check_notes(fixture, job, result)
     return {"starting_events": events, "starting_head": head, **result}

@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, ClassVar, Never
 
 from tests.support.child_env import measured
 
@@ -55,6 +55,7 @@ JSON = dict[str, Any]
 
 @dataclass(frozen=True)
 class Recipe:
+    engineering: ClassVar[bool] = False
     profile: str
     events: int
     seed: int
@@ -325,8 +326,27 @@ def _child(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON) -
     return {**result, "wall_ms": wall}
 
 
+def check_notes(fixture: JSON, job: str, result: JSON) -> None:
+    """Every synthetic reference names one note, including those erased by a sweep.
+    Each new HTTP decision contributes one proposal. A replay contributes none."""
+    references = fixture["rows"]["notes"]
+    if references != sum(
+        fixture["by_event"][event]
+        for event in ("action.proposed", "output.held", "review.resolved", "feedback.recorded")
+    ):
+        raise ValueError("wrong note population")
+    erased = fixture["expired"]["notes"] if job in ("purge", "resume") else 0
+    if job == "benchmark":
+        references += result["created"] + result["warmup"]
+    expected = {"checked": references - erased, "erased": erased, "unchecked": 0}
+    if result.get("notes") != expected or any(type(n) is not int for n in result["notes"].values()):
+        raise ValueError("incomplete note checks")
+
+
 def _engine_results(fixture: JSON, results: JSON, failures: list[str]) -> None:
     events = fixture["events"]
+    for name in ("seed", "rebuild", "verify", "purge", "resume", "queue", "benchmark"):
+        check_notes(fixture, name, results[name])
     tail = results["tail"]
     expected = events - fixture["checkpoint_events"]
     if tail["ok"]:
@@ -421,6 +441,9 @@ def validate_report(report: JSON) -> None:
             and fixture["sha256"]
             == digest(encoded({k: v for k, v in fixture.items() if k != "sha256"}))
             and results["seed"]["storage"]["database_bytes"] > 0
+            and all(
+                results[name]["verified_events"] == recipe.events for name in ("seed", "rebuild")
+            )
             and results["verify"]["ok"] is True
             and results["verify"]["order_findings"] == 0
             and fixture["leaves"] == recipe.events + 2

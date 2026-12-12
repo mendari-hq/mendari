@@ -12,7 +12,7 @@ import socket
 import sys
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -29,8 +29,9 @@ from mendari.server.app import create_app
 from mendari.server.origin import OWN_REQUEST
 from tests.support import round_trips
 from tests.support.bench_data import JSON, ROOT, digest, elapsed, encoded, latencies
-from tests.support.bench_data_engine import EMPTY, HOT, MARKER, PRIMARY, SMALL
+from tests.support.bench_data_engine import EMPTY, HOT, MARKER, PRIMARY, PRIORITIES, SMALL
 from tests.support.bench_data_fixture import Scenario, count, require
+from tests.support.bench_data_stream import list_digest
 from tests.support.metered import USAGE, ledger_counts
 
 HOST = "127.0.0.1"
@@ -135,23 +136,56 @@ def _postgres(counter: Any) -> JSON:
     }
 
 
+class _ExpectedQueue:
+    """Check the whole independent witness, retaining only the pages the caller requests."""
+
+    def __init__(self, path: Path, fixture: JSON) -> None:
+        self.first: dict[tuple[str, str | None], list[JSON]] = defaultdict(list)
+        self.summary: dict[str, Counter[str]] = defaultdict(Counter)
+        self.last: deque[str] = deque(maxlen=50)
+        self.hot = 0
+        self.total = 0
+        require(list_digest(self._read(path)) == fixture["queue_sha256"], "wrong queue witness")
+        require(self.total == fixture["reviews"]["pending"] and self.hot > 0, "missing pending")
+        self.offset = self.hot - 50 if self.hot > 50 else self.hot // 2
+
+    def _read(self, path: Path) -> Iterator[bytes]:
+        previous = (-1, "", "")
+        with path.open("rb") as source:
+            for line in source:
+                row = json.loads(line)
+                order = (PRIORITIES.index(row["priority"]), row["at"], row["id"])
+                require(previous < order, "unsorted queue witness")
+                previous = order
+                self.total += 1
+                org, agent = row["org"], row["agent"]
+                if org == HOT:
+                    self.hot += 1
+                    self.summary[agent]["pending"] += 1
+                    self.summary[agent][row["priority"]] += 1
+                    self.last.append(row["id"])
+                if org in (HOT, SMALL, EMPTY):
+                    if len(self.first[org, None]) < (500 if org == HOT else 50):
+                        self.first[org, None].append(row)
+                    if len(self.first[org, agent]) < 50:
+                        self.first[org, agent].append(row)
+                yield line.rstrip(b"\n")
+
+
 def _queue(
     store: AuditStore, client: httpx.Client, fixture: JSON, witness: Path, counter: Any
 ) -> JSON:
-    raw = witness.read_bytes()
-    require(digest(raw) == fixture["queue_sha256"], "wrong queue witness")
-    pending = json.loads(raw)
+    pending = _ExpectedQueue(witness, fixture)
     with store._db.snapshot() as db:
         before = db.one("SELECT MAX(seq) AS last FROM audit_events")["last"]
     reads: Counter[str] = Counter()
     total_ms = 0.0
     cells = {}
     for label, org in (("hot", HOT), ("small", SMALL), ("empty", EMPTY)):
-        mine = [r for r in pending if r["org"] == org]
         for role in ("viewer", "reviewer"):
             headers = _person(store, org, role)
             for match, agent in (("all", None), ("many", PRIMARY), ("missing", "e7-00/no-hits")):
-                wanted = [r for r in mine if not agent or r["agent"] == agent][:50]
+                wanted = pending.first[org, agent][:50]
                 params = {"limit": "50", **({"agent_id": agent} if agent else {})}
                 timings = []
                 if counter is not None:
@@ -175,32 +209,28 @@ def _queue(
                 for params, limit in (({}, 100), ({"limit": "501"}, 500)):
                     answer = client.get("/api/review", params=params, headers=headers)
                     require(answer.status_code == 200, "queue limit refused")
-                    _check_page(answer.json(), mine[:limit], False)
+                    _check_page(answer.json(), pending.first[org, None][:limit], False)
                 summary = client.get("/api/review/summary", headers=headers)
                 require(summary.status_code == 200, "queue summary refused")
                 listed = summary.json()
                 require(
-                    sorted(row["agent_id"] for row in listed) == sorted({r["agent"] for r in mine}),
+                    sorted(row["agent_id"] for row in listed) == sorted(pending.summary),
                     "missing or duplicate summary",
                 )
                 for item in listed:
-                    rows = [r for r in mine if item["agent_id"] == r["agent"]]
+                    totals = pending.summary[item["agent_id"]]
                     require(
-                        item["pending"] == len(rows)
-                        and all(
-                            item[p] == sum(row["priority"] == p for row in rows)
-                            for p in ("stat", "asap", "urgent")
-                        ),
+                        all(item[p] == totals[p] for p in ("pending", "stat", "asap", "urgent")),
                         "wrong summary",
                     )
         if org == HOT:
-            offset = max(0, len(mine) - 50) if len(mine) > 50 else len(mine) // 2
+            offset = pending.offset
             with tenancy.acting_for(org):
                 start = time.perf_counter_ns()
                 deep = store.query(review_status="pending", limit=50, offset=offset)
                 deep_ms = elapsed(start)
                 require(
-                    [r["id"] for r in deep] == [r["id"] for r in mine[offset : offset + 50]],
+                    [r["id"] for r in deep] == list(pending.last)[-(pending.hot - offset) :],
                     "wrong deep page",
                 )
     with store._db.snapshot() as db:
@@ -328,5 +358,5 @@ def requests(
         url = stack.enter_context(_serve(app))
         client = stack.enter_context(httpx.Client(base_url=url, trust_env=False, timeout=30))
         if job == "queue":
-            return _queue(store, client, fixture, folder.parent / "seed/queue.json", counter)
+            return _queue(store, client, fixture, folder.parent / "seed/queue.jsonl", counter)
         return _benchmark(store, client, fixture, chain, counter)

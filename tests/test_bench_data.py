@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +129,7 @@ def report(
         )
     )
     assert not list(tmp.iterdir())
-    data = json.loads(result.stdout)
+    data: dict[str, Any] = json.loads(result.stdout)
     assert data["recipe"]["profile"] == request.param
     return data
 
@@ -261,10 +264,10 @@ def test_a_fault_in_a_child_cleans_only_its_own_database(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in list(bench.os.environ):
+    for name in list(os.environ):
         if name.startswith(bench.SETTINGS):
             monkeypatch.delenv(name)
-    monkeypatch.setattr(bench.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     existing = tmp_path / "seed.db"
     existing.write_bytes(b"untouched")
 
@@ -316,7 +319,7 @@ def test_typescript_build_is_offline_and_uses_a_private_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(bench.shutil, "which", lambda name: str(tmp_path / name))
+    monkeypatch.setattr(shutil, "which", lambda name: str(tmp_path / name))
 
     def command(args: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         calls.append(args)
@@ -326,7 +329,7 @@ def test_typescript_build_is_offline_and_uses_a_private_copy(
         return subprocess.CompletedProcess(args, 0, "v24.0.0\n", "")
 
     monkeypatch.setenv("MENDARI_AGENT_TOKEN", "unset-in-child")
-    monkeypatch.setattr(bench.subprocess, "run", command)
+    monkeypatch.setattr(subprocess, "run", command)
     result = bench.build_typescript(tmp_path / "build")
     assert result["node"] == "v24.0.0"
     install = next(args for args in calls if "ci" in args)
@@ -401,7 +404,7 @@ def test_postgres_stops_only_its_own_container_on_a_port_conflict(
             output = ""
         return subprocess.CompletedProcess(argv, 0, output, "")
 
-    monkeypatch.setattr(bench.subprocess, "run", command)
+    monkeypatch.setattr(subprocess, "run", command)
     with pytest.raises(ValueError, match="ambiguous"), bench._postgres():
         pytest.fail("another container's port was accepted")
     assert "stop" in ran[-1] and len(ran) == 5

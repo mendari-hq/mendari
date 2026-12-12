@@ -168,6 +168,7 @@ def test_engineering_purge_evidence_is_constant_size_and_counts_all_commits() ->
     with pytest.raises(ValueError):
         partial.result()
     partial.add(1, 2.0)
-    assert partial.result()["last"]["rows"] == 1
+    final = partial.result()
+    assert isinstance(final, dict) and final["last"]["rows"] == 1
     with pytest.raises(ValueError):
         partial.add(1, 1.0)

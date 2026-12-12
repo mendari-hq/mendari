@@ -4,15 +4,16 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import time
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, TextIO
 from unittest.mock import patch
 
 import yaml
@@ -20,6 +21,7 @@ import yaml
 from mendari import Agent, AuditStore, Decision, GovernanceOverride, load_agent
 from mendari.core import actions, clock, idempotency, ids, tenancy
 from mendari.core.agent_store import AgentStore, StoreError
+from mendari.core.audit._schema import PURGE_BATCH
 from mendari.core.db import timing_the_lock
 from mendari.core.decision import ApprovedOverride
 from mendari.core.idempotency import IdempotencyKeys, KeyScope
@@ -31,6 +33,7 @@ from mendari.hub.archive import agent_files
 from mendari.providers.judge import Judge
 from tests.support.bench_data import JSON, ROOT, digest, elapsed, encoded, peak_bytes
 from tests.support.bench_data_fixture import Scenario, count, cut, groups, require
+from tests.support.bench_data_stream import list_digest, stream
 
 MINI = ROOT / "tests/fixtures/mini-agents"
 PRIORITIES = ("stat", "asap", "urgent", "routine")
@@ -49,7 +52,7 @@ def owner(group: int, slot: int) -> str:
         return SECOND
     block = group // 10
     if slot < 2:
-        return "e7-62" if block == 49 else f"e7-{block + 2:02d}"
+        return "e7-62" if block == 49 else f"e7-{2 + block % 60:02d}"
     return f"e7-{2 + (8 * block + slot - 2) % 60:02d}"
 
 
@@ -204,11 +207,15 @@ def _copies(store: AuditStore, agent: Agent, folder: Path, records: list[JSON]) 
 
 
 def _traffic(
-    store: AuditStore, scenario: Scenario, agents: list[Decision], folder: Path
-) -> tuple[JSON, list[tuple[str, str]]]:
+    store: AuditStore,
+    scenario: Scenario,
+    agents: list[Decision],
+    folder: Path,
+    candidates: TextIO,
+    lanes: Mapping[str, BinaryIO],
+) -> JSON:
     n_groups = scenario.recipe.events // 20
     pending: list[JSON] = []
-    candidates: list[tuple[str, str]] = []
     assigned: Counter[str] = Counter()
     sizes: Counter[int] = Counter()
     checkpoint: JSON = {}
@@ -218,7 +225,8 @@ def _traffic(
             copies = _copies(store, agents[0].agent, folder, reviewed)
             _reservations(store, fresh=False)
             scenario.step(days=DAYS + 1)
-            _reservations(store, fresh=True)
+            if not scenario.recipe.engineering:
+                _reservations(store, fresh=True)
         if g == n_groups // 2:
             checkpoint = store.record_checkpoint(signer=scenario.signer("checkpoint"))
             require(checkpoint["ok"] and checkpoint["signed"], "unsigned checkpoint")
@@ -324,20 +332,55 @@ def _traffic(
                         receipt_id=actions.new_id(),
                     )
                 if slot >= 5:
-                    candidates.append((org, result.id))
+                    candidates.write(f"{org} {result.id}\n")
+        # All ties are in this group. Each priority is therefore already a sorted run.
+        for row in sorted(pending, key=lambda item: (item["at"], item["id"])):
+            lanes[row["priority"]].write(encoded(row) + b"\n")
+        pending.clear()
         scenario.step(seconds=1)
-    pending.sort(key=lambda row: (PRIORITIES.index(row["priority"]), row["at"], row["id"]))
-    witness = encoded(pending)
-    (folder / "queue.json").write_bytes(witness)
+    if scenario.recipe.engineering:
+        # At ten million events up to 400,000 simulated seconds follow the cutoff.
+        # Reserve at the cut, with the real writer's ordinary one-day lifetime.
+        _reservations(store, fresh=True)
+
+    def witness() -> Iterator[bytes]:
+        with (folder / "queue.jsonl").open("xb") as output:
+            for lane in lanes.values():
+                lane.seek(0)
+                for line in lane:
+                    output.write(line)
+                    yield line.rstrip(b"\n")
+
     return {
-        "queue_sha256": digest(witness),
+        "queue_sha256": list_digest(witness()),
         "checkpoint": checkpoint["signed"],
         "checkpoint_events": checkpoint["events"],
         "decisions_per_owner": dict(assigned),
         "payload_bytes": {str(size): n for size, n in sizes.items()},
         "expired_copies": copies,
         "copies_sha256": digest(encoded(reviewed)),
-    }, candidates
+    }
+
+
+def _survey(store: AuditStore, candidates: TextIO, decisions: int, remaining: int) -> None:
+    # The same uniformly spaced positions as the development list, in a single pass.
+    total = decisions // 2
+    require(0 <= remaining <= total, "engine recipe does not fit the cut")
+    candidates.seek(0)
+    sent = seen = 0
+    for line in candidates:
+        if sent < remaining and seen == sent * total // remaining:
+            org, decision = line.split()
+            with tenancy.acting_for(org):
+                store.record_feedback(
+                    decision,
+                    rating="down" if sent % 4 == 0 else "up",
+                    reporter="follow-up",
+                    note="synthetic rating",
+                )
+            sent += 1
+        seen += 1
+    require(sent == remaining and seen == total, "incomplete survey")
 
 
 def _population(store: AuditStore, scenario: Scenario) -> tuple[JSON, JSON]:
@@ -345,7 +388,7 @@ def _population(store: AuditStore, scenario: Scenario) -> tuple[JSON, JSON]:
     cutoff = (scenario.now - timedelta(days=DAYS)).isoformat()
     expired: JSON = {}
     controls: JSON = {}
-    with store._db.snapshot() as db:
+    with store._db.snapshot(long=True) as db:
         for kind, table, field, present, when, bound in (
             ("inputs", "decision_inputs", "decision_id", "1=1", "created_at < ?", cutoff),
             ("notes", "notes", "id", "sealed IS NOT NULL", "created_at < ?", cutoff),
@@ -359,15 +402,24 @@ def _population(store: AuditStore, scenario: Scenario) -> tuple[JSON, JSON]:
                 int(scenario.now.timestamp() * 1000),
             ),
         ):
-            rows = db.all(
+            rows = stream(
+                db,
                 f"SELECT {field} AS item, CASE WHEN {when} THEN 1 ELSE 0 END AS due "
                 f"FROM {table} WHERE {present} ORDER BY {field}",
                 (bound,),
             )
-            expired[kind] = sum(r["due"] for r in rows)
-            controls[kind] = digest(encoded([r["item"] for r in rows if not r["due"]]))
+            expired[kind] = 0
+            controls[kind] = list_digest(_survivors(rows, expired, kind))
         controls["parts"] = count(db, "idempotency_parts")
     return expired, controls
+
+
+def _survivors(rows: Iterator[JSON], expired: JSON, kind: str) -> Iterator[bytes]:
+    for row in rows:
+        if row["due"]:
+            expired[kind] += 1
+        else:
+            yield encoded(row["item"])
 
 
 def seed(store: AuditStore, scenario: Scenario, folder: Path, target: str) -> JSON:
@@ -396,8 +448,14 @@ def seed(store: AuditStore, scenario: Scenario, folder: Path, target: str) -> JS
     # The old writer exits before rotation. Verification and serving will have only
     # the new key. The survey below adds fresh notes under that key.
     previous = replace(scenario.phi, key=scenario.key("previous"))
-    with AuditStore(target, phi=previous) as old:
-        manifest, candidates = _traffic(old, scenario, [_decider(old, a) for a in agents], folder)
+    with ExitStack() as stack, AuditStore(target, phi=previous) as old:
+        candidates = stack.enter_context((folder / "candidates").open("x+"))
+        lanes = {p: stack.enter_context((folder / p).open("x+b")) for p in PRIORITIES}
+        manifest = _traffic(
+            old, scenario, [_decider(old, a) for a in agents], folder, candidates, lanes
+        )
+    for lane in PRIORITIES:
+        (folder / lane).unlink()
     moved = store.rotate_phi(to=key_id(store.phi.key))
     require(
         not moved["unopenable"] and moved["inputs"] == scenario.recipe.events // 2,
@@ -409,25 +467,19 @@ def seed(store: AuditStore, scenario: Scenario, folder: Path, target: str) -> JS
     # A final, deterministic survey of automated decisions. Every response is one whole
     # one-event write. The count includes all setup, holds, actions, reviews and copies.
     remaining = scenario.recipe.events - cut(store)[0]
-    require(0 <= remaining <= len(candidates), "engine recipe does not fit the cut")
-    for i in range(remaining):
-        org, decision = candidates[i * len(candidates) // remaining]
-        with tenancy.acting_for(org):
-            store.record_feedback(
-                decision,
-                rating="down" if i % 4 == 0 else "up",
-                reporter="follow-up",
-                note="synthetic rating",
-            )
+    with (folder / "candidates").open() as source:
+        _survey(store, source, scenario.recipe.events // 2, remaining)
+    (folder / "candidates").unlink()
     expired, controls = _population(store, scenario)
     with store._db.snapshot() as db:
         decisions = scenario.recipe.events // 2
         assigned = groups(db, "decisions", "org")
         require(
-            count(db, "organizations") == len(owners)
+            set(groups(db, "organizations", "id")) == set(owners)
             and set(assigned) == set(owners) - {EMPTY}
             and assigned[HOT] == decisions * 8 // 10
-            and assigned[SECOND] == decisions // 10,
+            and assigned[SECOND] == decisions // 10
+            and (scenario.recipe.events == 200 or assigned["e7-62"] == 2),
             "wrong owner population",
         )
         priorities = groups(db, "decisions", "priority")
@@ -492,10 +544,54 @@ class _Interrupted(Exception):
     """A synthetic interruption after a real batch committed."""
 
 
+class Batches:
+    """Record every committed row. Only the small development cuts keep every timing."""
+
+    def __init__(self, expected: int, *, compact: bool) -> None:
+        self.expected = expected
+        self.total = math.ceil(expected / PURGE_BATCH)
+        self.compact = compact
+        self.count = self.rows = 0
+        self.elapsed_ms = 0.0
+        self.samples: JSON = {}
+        self.all: list[JSON] = []
+
+    def add(self, rows: int, ms: float) -> None:
+        require(
+            0 < rows == min(PURGE_BATCH, self.expected - self.rows)
+            and math.isfinite(ms)
+            and ms > 0,
+            "wrong batch",
+        )
+        self.rows += rows
+        self.count += 1
+        self.elapsed_ms += ms
+        batch = {"rows": rows, "elapsed_ms": ms}
+        if not self.compact:
+            self.all.append(batch)
+        for name, ordinal in (("first", 1), ("middle", 1 + self.total // 2), ("last", self.total)):
+            if self.count == ordinal:
+                self.samples[name] = {"number": self.count, **batch}
+
+    def result(self) -> JSON | list[JSON]:
+        require(self.rows == self.expected and self.count == self.total, "missing batch")
+        if not self.compact:
+            return self.all
+        return {
+            "count": self.count,
+            "rows": self.rows,
+            "elapsed_ms": self.elapsed_ms,
+            **self.samples,
+        }
+
+
 def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool) -> JSON:
     expected, controls = _population(store, scenario)
     require(expected == fixture["expired"] and controls == fixture["controls"], "backlog changed")
-    batches: dict[str, list[JSON]] = {"inputs": [], "notes": [], "written": []}
+    batches = {
+        name: Batches(expected[name], compact=scenario.recipe.engineering)
+        for name in ("inputs", "notes", "written")
+    }
     original = store._db.session
 
     @contextmanager
@@ -516,8 +612,8 @@ def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool)
                 )
                 if f"FROM {table} " in sql
             )
-            batches[kind].append({"rows": size, "elapsed_ms": elapsed(opened)})
-            if resume and kind == "inputs" and len(batches[kind]) == 1:
+            batches[kind].add(size, elapsed(opened))
+            if resume and kind == "inputs" and batches[kind].count == 1:
                 raise _Interrupted
 
     interrupted = 0
@@ -529,17 +625,13 @@ def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool)
             try:
                 summary = store.purge(DAYS, source="command")
             except _Interrupted:
-                interrupted = batches["inputs"][0]["rows"]
+                interrupted = batches["inputs"].rows
                 summary = store.purge(DAYS, source="command")
         took = elapsed(start)
         peak = peak_bytes()
         require(bool(interrupted) == resume, "interruption did not run")
         totals = {**summary, "inputs": summary["inputs"] + interrupted}
         require(all(totals.get(k, 0) == v for k, v in expected.items()), "wrong sweep totals")
-        require(
-            all(sum(b["rows"] for b in items) == expected[key] for key, items in batches.items()),
-            "incomplete batch samples",
-        )
         empty = time.perf_counter_ns()
         again = store.purge(DAYS, source="command")
         empty_ms = elapsed(empty)
@@ -589,7 +681,7 @@ def purge(store: AuditStore, scenario: Scenario, fixture: JSON, *, resume: bool)
         "peak_at_sweep_bytes": peak,
         "empty_ms": empty_ms,
         "removed": expected,
-        "batches": batches,
+        "batches": {name: values.result() for name, values in batches.items()},
         "interrupted_after_inputs": interrupted,
         "remaining_inputs": inputs,
         "remaining_copies": len(copies),
