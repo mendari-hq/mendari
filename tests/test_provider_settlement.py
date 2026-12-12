@@ -308,9 +308,9 @@ def test_a_fenced_claim_already_wrote_its_usage_with_its_guard(
     assert not attempts and store.verify(notes=True)["ok"]
 
 
-@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize(("known", "guarded"), [(True, False), (False, False), (True, True)])
 def test_a_busy_error_while_commit_is_in_flight_is_not_proof_of_rollback(
-    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, known: bool
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, known: bool, guarded: bool
 ) -> None:
     gateway(monkeypatch, reply)
     monkeypatch.setattr("mendari.core.decision.retried", lambda work, **kwargs: work())
@@ -319,17 +319,33 @@ def test_a_busy_error_while_commit_is_in_flight_is_not_proof_of_rollback(
     with postgres_target() as url, AuditStore(url) as store:
         subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
         attempts = standalone(store, monkeypatch)
+        claim = None
+        if guarded:
+            row, _ = store.idempotency.reserve(
+                SCOPE,
+                hashed("sent"),
+                fingerprint="f" * 64,
+                route="POST /api/test",
+                result_kind="decision",
+                ids=(str(uuid.uuid4()),),
+                lease_s=60.0,
+            )
+            claim = claim_of(store.idempotency, row)
 
         def interrupted(name: str, context: Mapping[str, Any]) -> None:
             cut(completed=True, url=url)(name, context)
             raise StoreBusy("statement")
 
-        with failpoints.install({"db.commit.sent": once(interrupted)}):
-            if known:
+        with (
+            idempotency.claiming(claim),
+            failpoints.install({"db.commit.sent": once(interrupted)}),
+        ):
+            if known and not guarded:
                 assert subject(REFILL).event_hash is not None
             else:
-                with pytest.raises(RuntimeError, match="unknown"):
+                with pytest.raises(RuntimeError, match="unknown") as raised:
                     subject(REFILL)
+                assert isinstance(raised.value.__cause__, StoreBusy)
         assert not attempts and ledger(store) == {"llm": PRICED}
         assert len(store.query()) == 1 and store.verify(notes=True)["ok"]
 

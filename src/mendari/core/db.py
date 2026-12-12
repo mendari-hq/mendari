@@ -3655,10 +3655,13 @@ class PostgresSession(Session):
                 if failpoints.ENABLED:
                     failpoints.hit("db.commit.sent", session=self)
             rows = list(cursor.fetchall()) if cursor.description else []
-        except psycopg.Error as error:
+        except (psycopg.Error, StoreBusy) as error:
             cut = armed is not None and _WATCHDOG.disarm(armed)
             armed = None
-            if not (cut or _unanswered(error)):
+            # A wait that interrupts the pipeline itself is not the server's refusal.
+            # COMMIT can already have left, so it needs the same lookup as a lost socket.
+            interrupted = isinstance(error, StoreBusy)
+            if not (interrupted or cut or _unanswered(error)):
                 # The counts' own check (`_checked_sql`): raised before COMMIT, which the
                 # pipeline skipped; the session's block rolls the transaction back.
                 checked = _write_refused(error)
@@ -3674,6 +3677,10 @@ class PostgresSession(Session):
             outcome = self._outcome()
             if outcome == "aborted":
                 raise StoreBusy("statement") from None  # nothing was kept: tried again
+            if interrupted and (outcome is None or writes.guard is not None):
+                # StoreBusy promises rollback. Without a reply the lookup cannot say
+                # whether a committed guard wrote the effect or only its unfenced usage.
+                raise RuntimeError("the outcome of the interrupted write is unknown") from error
             if outcome != "committed":
                 raise  # not to be told: whether it committed is unknown, as for a cut COMMIT
         finally:
