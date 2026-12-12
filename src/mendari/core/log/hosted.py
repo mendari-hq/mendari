@@ -352,14 +352,21 @@ class Archive:
 
     def _page(self, page: Page, before: Cursor, number: int) -> Cursor:
         streams = dict(page.cursor.streams)
-        objects = dict(page.tiles)
+        # Group the changes of a whole signing batch before writing. These smaller
+        # windows limit the number of old tails held in memory, without producing
+        # another retained partial bundle at every change of organization.
+        versions = self._map(self._write, sorted(page.tiles.items()))
         codes = list(page.records)
-        results = self._map(lambda code: self._bundle(code, before, page), codes)
-        for code, (stream, parts) in zip(codes, results, strict=True):
-            streams[code] = stream
-            objects.update(parts)
+        for start in range(0, len(codes), 16):
+            window = codes[start : start + 16]
+            results = self._map(lambda code: self._bundle(code, before, page), window)
+            objects: dict[str, bytes] = {}
+            for code, (stream, parts) in zip(window, results, strict=True):
+                streams[code] = stream
+                objects.update(parts)
+            versions.extend(self._map(self._write, sorted(objects.items())))
         cursor = replace(page.cursor, streams=streams)
-        versions = self._map(self._write, sorted(objects.items()))
+        versions.sort()
         path = _progress(page.target, number)
         receipt = {"from": before.through, "cursor": asdict(cursor), "objects": versions}
         self._records.keep(path, self._records.seal(path, receipt))

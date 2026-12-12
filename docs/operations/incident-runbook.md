@@ -421,6 +421,17 @@ keeps the log signing.
   and tell whoever holds heads (receipts, exports) that heads signed by the old key past the
   introduction's size are not the log's.
 
+### Rotating an engine key with a hosted archive
+
+Keep the original public root and the independent mapping key unchanged.
+Supply the same archive settings and a fresh production identity through a
+private pipe to `mendari log rotate-key --archive-token-stdin --db "$DATABASE_URL"`.
+The command must verify the independent history before writing an introduction.
+Wait for a successful export containing that introduction and compare the new
+head with a client-held head. Keep the old and new public evidence. If a restore
+requires a new origin, preserve the old prefix and prepare a fresh one under
+the [hosted archive procedure](log-export.md#hosted-archive-on-s3).
+
 ## The firewall (the owner's)
 
 The hosted deployment's per-address limit on `/auth/` and `/smart/` is in log mode

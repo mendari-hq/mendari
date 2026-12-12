@@ -23,7 +23,7 @@ from mendari.log_format import HASH_BYTES, TILE_HEIGHT, TILE_WIDTH, LogRefused
 # Limit both database work and the number of existing partial bundles a page may touch.
 PAGE = 4096
 READ = 256
-TOUCHED = 24
+TOUCHED = 256
 INTERNAL = "internal"  # bridge and key leaves
 DEPLOYMENT = "deployment"  # the empty event stream
 _HEAD = "SELECT size, time, root, note FROM log_heads "

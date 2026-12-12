@@ -129,3 +129,56 @@ References include [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/
 [conditional write policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html),
 [retention metadata](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)
 and [Vercel federation with AWS](https://vercel.com/docs/oidc/aws).
+
+## Implementation and evidence on 2026-12-12
+
+The implementation uses the separate owner-side inspector for versioning and
+bucket configuration. The writer uses a separate role and checks current and
+version-specific metadata. A user request never exchanges credentials. The
+scheduled writer projects each verified binding into an encrypted row for a
+single administrator's organization. Restoring this cache can only show the
+original binding and an older covered size. It has no role in assigning an ID.
+A missing, corrupt or incomplete archive blocks signing and rotation.
+The operator procedure is in [Log export](../../docs/operations/log-export.md#hosted-archive-on-s3).
+
+A review reproduced an interruption after a receipt followed by loss of a
+referenced object. A cold resume now re-reads every completed page for the
+pending head and checks object digests, version IDs and both mapping directions
+before accepting its progress. It issues no storage requests inside a database
+transaction. The application tests interrupt each durable write and check that
+two exporting workers agree. They also cover the OIDC exchange and S3 transport
+with recorded synthetic HTTP responses, rejection of an older or unrelated
+identity and private recovery across signing-key rotation.
+
+The [raw trials](e5-trials/hosted-synthetic.json) include load and elapsed time.
+These are local computations. They cannot establish AWS latency, cost, permissions
+or the live interval to independent coverage. The database was closed before
+reconstruction. Every recovery passed both independent verifiers.
+
+| Synthetic events | Organizations | Heads | Writes | Bytes including old versions |
+|---:|---:|---:|---:|---:|
+| 10,000 | 4 | 4 | 121 | 2,469,073 |
+| 100,000 | 64 | 26 | 2,307 | 55,539,379 |
+| 1,000,000 | 8 | 246 | 9,577 | 241,925,196 |
+
+The initial cap of 24 changed streams per page caused 104,854 writes and
+2,691,744,996 retained bytes with 64 interleaved organizations. The updated
+page covers up to 256 streams while materializing earlier tails in groups of
+16. A greater number of interleaved streams can still require multiple retained
+partials per head. Size the workload and measure cold restarts at the intended
+network latency before activation. A cold invocation must have time to recheck
+the completed pages of one pending head and advance it. A job that repeatedly
+cannot do so must be reported as incomplete.
+
+For an isolated repeat, first build the independent verifier in `verifiers/log`.
+Then run from the repository root.
+
+```sh
+uv run python -m tests.support.archive_trial --events 100000 --organizations 64
+uv run python -m tests.support.archive_trial --events 1000000 --organizations 8
+```
+
+Open acceptance work includes an authorized disposable-prefix drill, independent
+inspection of locked versions and custodian policies, CloudFront delivery,
+organization-scoped access, the first deployed checkpoint and the longest
+measured gap to external coverage. No live resources were created in these trials.
