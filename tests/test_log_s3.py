@@ -1213,3 +1213,23 @@ def test_application_archive_and_recovery_through_the_recorded_transport(
         for name, items in held.items()
         if name not in ("checkpoint", "log-keys.json")
     )
+
+
+@pytest.mark.parametrize("cutoff", [False, True])
+def test_read_timeout_at_cutoff_preserves_the_deadline_classification(
+    aws: AWS, archive: S3Archive, monkeypatch: pytest.MonkeyPatch, cutoff: bool
+) -> None:
+    def delayed() -> Iterator[bytes]:
+        yield b"x"
+        aws.now += 60 if cutoff else 0.5
+        raise httpx.ReadTimeout("synthetic timing detail")
+
+    @contextmanager
+    def stream(*args: Any, **kwargs: Any) -> Iterator[httpx.Response]:
+        yield httpx.Response(200, content=delayed())
+
+    monkeypatch.setattr(archive._client, "stream", stream)
+    code = "archive_deadline" if cutoff else "archive_unavailable"
+    with pytest.raises(ArchiveError, match=code) as caught:
+        archive.get(BUNDLE, limit=100)
+    assert caught.value.__context__ is None
