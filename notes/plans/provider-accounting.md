@@ -1,0 +1,47 @@
+# Provider accounting before overlap
+
+ADR-0032, 2026-12-12. Local comparison with `d3b28f4a`, Python 3.12.12, synthetic inputs
+and in-process services. No scheduling or admission changes.
+
+The sender reports each call once. `DecisionUsage` groups validated prices by run, member
+and slot. A batch keeps its first valid share's position even when unread, or the sender's
+if none is valid. Local and canned leaves add only to the decision. An unpriced send
+makes its total unknown. Ten USD 0.001 replies in a 5 + 5 check still give 0.01 on the
+decision and 0.010000000000000002 on the meter.
+
+## Measurements
+
+Returned and stored decision totals in USD and input/output tokens, from
+`tests/test_provider_accounting.py` on SQLite and disposable Postgres 16.16.
+
+| Synthetic case | Before | After |
+|---|---:|---:|
+| Three LLM draws, one invalid distribution | 0.002 · 20/10 | 0.003 · 30/15 |
+| Three invalid distributions | 0 · 0/0 | 0.003 · 30/15 |
+| Invalid sender, valid share on a skipped checker | 0 · 0/0 | 0.001 · 10/5 |
+| Live answer then canned fallback | 0.25 · 7/3 | 0.375 · 14/6 |
+
+- All valid/invalid patterns for 1–5 primary and 0–5 checker draws, with and without
+  prices on invalid replies, gave 7,812 decisions and 61,920 sends. Token or cost
+  mismatches fell from 7,752 to zero. Across 17,888 mixed two-slot decisions, 50,394
+  sends and 25,824 local or canned outputs also reconciled exactly. Answers, signals,
+  outcomes and meters matched the base. The 390 budget/quota cases retained 1,220
+  sends with their ordered upstream keys.
+- `RUN` and evaluation budgets retain output-based totals pending compatibility review.
+  The 600-case demo and synthetic repeats and checks gave identical ledger bytes and
+  result hashes at one and eight workers. Prior records, reports and chain hashes stayed
+  byte-identical after new writes on both databases in off, hash and encrypt modes.
+
+## Settlement and open boundary
+
+`tests/test_provider_settlement.py` interrupts sends, rebuilds and writes. Only known
+unrecorded work gets a separate bounded usage write. An uncertain COMMIT or fenced claim
+never triggers one. Direct and pooled Postgres retained one statement under the chain
+lock for a metered record and none for separate usage. Process death remains uncovered.
+Future dispatchers must fold each draw's meter and grouped price once in logical order.
+
+**Lost guard count.** On both revisions, take over an expired claim, let the stale
+claimant write and cut the Postgres reply after COMMIT (`test_record_write.cut`).
+The transaction lookup confirms usage once. With `counts=None`, driver recovery can
+return an answer despite zero decision rows. Proving the guarded effect needs separate
+ADR-0037 review. Never infer it from usage or replay the call.
