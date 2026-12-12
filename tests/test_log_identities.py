@@ -231,6 +231,23 @@ def test_racing_first_signatures_cannot_accept_the_same_key(
         assert store.verify()["ok"] and engine.verify()["ok"]
 
 
+def test_an_unrelated_postgres_schema_can_open_while_a_peer_selects_its_identity(
+    signer: bytes,
+) -> None:
+    from mendari.core.db import LOG_IDENTITY_LOCK
+    from tests.conftest import postgres_target
+
+    with postgres_target() as first, postgres_target() as other, direct(first) as holder:
+        holder.all("BEGIN")
+        holder.all("SELECT pg_advisory_xact_lock(?::int, ?::int)", LOG_IDENTITY_LOCK)
+        # A fresh store in another schema is an independent deployment,
+        # even when both schemas share one physical Postgres database.
+        with AuditStore(other) as audit, RegistryStore(other) as registry:
+            assert RegistryLog(registry).integrator().turn().signed
+            assert audit.verify()["ok"] and registry.verify()["ok"]
+        holder.all("ROLLBACK")
+
+
 def test_enabling_signing_later_anchors_both_public_keys_on_the_first_turn(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
