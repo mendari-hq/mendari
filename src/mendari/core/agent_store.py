@@ -132,6 +132,7 @@ class CheckedDataset:
     head: str | None
     org: str = field(repr=False)
     dataset_id: str = field(repr=False)
+    created_seq: int = field(repr=False)
 
 
 _DATASET_UNAVAILABLE = "the dataset or its source evidence is unavailable"
@@ -293,6 +294,9 @@ def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
     large = sorted(path for path, data in kept.items() if len(data) > MAX_FILE_BYTES)
     if large:
         raise StoreError(f"{large[0]}: larger than {MAX_FILE_BYTES} bytes", 413)
+    with _dataset_evidence():
+        for data in kept.values():
+            _improvement.check_agent_file(data)
     with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
         root = Path(scratch) / "agent"
         _write(kept, root)
@@ -929,6 +933,8 @@ class AgentStore:
         for item in listed:
             if hashlib.sha256(blobs[item["path"]]).hexdigest() != item["sha256"]:
                 raise StoreError(f"version {digest}: a stored file does not match its hash", 500)
+            with _dataset_evidence():
+                _improvement.check_agent_file(blobs[item["path"]])
         return blobs
 
     def load(self, org: str, digest: str) -> Agent:
@@ -1505,7 +1511,7 @@ class AgentStore:
                     sealed=bool(row["sealed"]),
                     before=created,
                 )
-            return CheckedDataset(raw, row["name"], kind, records, head, org, dataset_id)
+            return CheckedDataset(raw, row["name"], kind, records, head, org, dataset_id, created)
 
     def dataset_bytes(self, org: str, dataset_id: str) -> tuple[bytes, str]:
         """A ready dataset's original JSON Lines and name, for a job, never a route."""

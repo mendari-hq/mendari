@@ -153,7 +153,7 @@ from mendari.evals.harness import (
     record_problems,
     usage_of,
 )
-from mendari.evals.result import result_from_ledger, result_sha256
+from mendari.evals.result import result_from_ledger, result_of, result_sha256
 from mendari.providers import deadline, upstream
 from mendari.providers.base import Metered, measuring
 from mendari.providers.deadline import within_stop
@@ -238,6 +238,7 @@ def _job_inputs(row: Mapping[str, Any]) -> tuple[Any, ...]:
         for name in (
             "id",
             "org",
+            "created_by",
             "target",
             "config",
             "dataset",
@@ -369,26 +370,44 @@ class JobStore:
         return found, {"agent": found.id, "digest": found.digest}
 
     def _dataset(
-        self, org: str, agent: Agent, ref: Mapping[str, str]
+        self, org: str, agent: Agent, ref: Mapping[str, str], *, before: int | None = None
     ) -> tuple[Dataset, CheckedDataset | None]:
         """A job's dataset: one the agent declares (`{"name": ...}`) or one of the organization's
-        uploaded datasets (`{"id": ...}`), loaded with its case key. A stored job's reference is
-        read as 0.3.1 read it, by `name` first: one that release kept may hold a key more. A new
-        job's holds the one key (`create`)."""
-        from mendari.evals.harness import declared_dataset, load_dataset
+        stored datasets (`{"id": ...}`), loaded with its case key. 0.3.1 could keep unrelated
+        extra keys. Two competing selectors are ambiguous at this writer mark."""
+        from mendari.evals.harness import load_dataset
 
+        if ("name" in ref) == ("id" in ref):
+            raise StoreError("the job's dataset reference is ambiguous", 409)
         if "name" in ref:
-            declared = sorted(agent.manifest.evaluation.datasets)
-            if ref["name"] not in declared:
-                raise StoreError(f"{agent.id} declares no dataset of that name (it has {declared})")
-            return declared_dataset(agent, ref["name"]), None
-        source = self.agents.checked_dataset(org, str(ref.get("id")))
+            name = ref["name"]
+            declared = agent.manifest.evaluation.datasets
+            if name not in declared:
+                raise StoreError(
+                    f"{agent.id} declares no dataset of that name (it has {sorted(declared)})"
+                )
+            path = declared[name]
+            raw = agent.read_bytes(path)
+            # Also covers an agent served from disk, and a job made by an older process.
+            with _dataset_evidence():
+                _improvement.check_agent_file(raw)
+            return load_dataset(agent.path(path), name=name, raw=raw, label=path), None
+        source = self.agents.checked_dataset(org, ref["id"])
+        if (source.org, source.dataset_id) != (org, ref["id"]) or (
+            before is not None and source.created_seq >= before
+        ):
+            raise StoreError("the job's dataset changed since it was created", 409)
         name = source.name
         data = load_dataset(f"{name}.jsonl", name=name, raw=source.raw, label=name)
         return data, source if source.head is not None else None
 
     def _job_dataset(
-        self, org: str, job: Mapping[str, Any], target: Agent, header: Mapping[str, Any] | None
+        self,
+        org: str,
+        row: Mapping[str, Any],
+        target: Agent,
+        *,
+        report: Mapping[str, Any] | None = None,
     ) -> tuple[Dataset, CheckedDataset | None]:
         """A name and a stored id both have to resolve to the verified job input.
 
@@ -397,23 +416,28 @@ class JobStore:
         and dataset that produced them.
         """
         with _dataset_evidence():
+            job = self._shown(row)
+            recorded = self.store.report_record(report, org) if report is not None else None
             with self.store._db.snapshot() as db, db.text_as_found():
-                _improvement.job_commitment(db, org, job)
-            data, source = self._dataset(org, target, job["dataset"])
+                created = _improvement.job_commitment(db, org, job, recorded)
+            data, source = self._dataset(org, target, job["dataset"], before=created)
             if (
                 target.digest != job["digest"]
                 or data.sha256 != job["dataset_sha256"]
-                or (
-                    header is not None
-                    and (
-                        header["dataset"]["sha256"] != data.sha256
-                        or header["dataset"]["name"] != data.name
-                        or header["agent"]["id"] != target.id
-                        or header["agent"]["digest"] != target.digest
-                    )
-                )
+                or type(row["dataset_cases"]) is not int
+                or row["dataset_cases"] != len(data.records)
+                or not 0 <= row["done"] <= row["total"] <= len(data.records)
+                or row["total"] == 0
             ):
                 raise StoreError("the job's dataset changed since it was created", 409)
+            if row["done"] or row["header"] is not None:
+                # This header belongs to the FIRST slice. A later slice can have a
+                # different size and a limited run can cover only part of the file.
+                header = json.loads(row["header"], object_pairs_hook=_improvement._once)
+                first = header["cases"]["n"]
+                if type(first) is not int or not 0 < first <= row["done"]:
+                    raise StoreError("the job's case count changed", 409)
+                _check_header(header, data, target, n=first, cases=first)
         return data, source
 
     # -- writes ------------------------------------------------------------------------------
@@ -970,9 +994,7 @@ class JobStore:
         # What it reads first: whether a case then still fits is asked after (`fits_a_case`).
         with within(lambda: engine_clock.monotonic() + room()):
             target = self._agent(org, row)
-            data, source = self._job_dataset(
-                org, self._shown(row), target, json.loads(row["header"]) if row["header"] else None
-            )
+            data, source = self._job_dataset(org, row, target)
             decision = self.decision_for(target, json.loads(row["config"])["variants"])
         case_s = decision.deadline_s or 0.0
         started = self.clock()
@@ -1128,11 +1150,16 @@ class JobStore:
 
         inputs = _job_inputs(row)
         job_id = str(row["id"])
-        header, total = json.loads(row["header"]), int(row["total"])
-        _data, source = self._job_dataset(org, self._shown(row), self._agent(org, row), header)
-        n = int(row["dataset_cases"])
-        joined = _joined(header, json.loads(row["lines"]), n, None if total == n else total, order)
-        found = result_from_ledger(joined)
+        target = self._agent(org, row)
+        data, source = self._job_dataset(org, row, target)
+        with _dataset_evidence():
+            header, total = json.loads(row["header"]), row["total"]
+            n = len(data.records)
+            joined = _joined(
+                header, json.loads(row["lines"]), n, None if total == n else total, order
+            )
+            _check_cases(row, data, joined)
+            found = result_from_ledger(joined)
         run = {
             "id": str(uuid.uuid4()),
             "created_at": engine_clock.utc_iso("seconds"),
@@ -1419,42 +1446,102 @@ def _engine() -> str:
     return __version__
 
 
+def _check_header(
+    header: Mapping[str, Any], data: Dataset, target: Agent, *, n: int, cases: int
+) -> None:
+    """The dataset size is the first slice's or the full file's, as appropriate."""
+    dataset = {
+        "name": data.name,
+        "sha256": data.sha256,
+        "n": n,
+        "limit": None if cases == n else cases,
+    }
+    if (
+        _canonical(header["dataset"]) != _canonical(dataset)
+        or header["agent"] != {"id": target.id, "version": target.version, "digest": target.digest}
+        or type(header["cases"]["n"]) is not int
+        or header["cases"]["n"] != cases
+    ):
+        raise StoreError("the job's ledger header has changed", 409)
+
+
+def _check_cases(row: Mapping[str, Any], data: Dataset, ledger: ledgers.Ledger) -> None:
+    """Every kept line belongs to the actual, ordered prefix of the resolved dataset."""
+    if (
+        row["done"] != row["total"]
+        or len(ledger.cases) != row["total"]
+        or any(
+            line["c"] != ledgers.case_hash(data.case_key, data.records[i]["id"])
+            for i, line in enumerate(ledger.cases)
+        )
+    ):
+        raise StoreError("the job's ledger cases have changed", 409)
+
+
+def _saved_report(
+    row: Mapping[str, Any], saved: Mapping[str, Any]
+) -> tuple[dict[str, Any], ledgers.Ledger]:
+    """Check the original report and ledger before using either side's figures.
+
+    The result digest omits the run, so check the run's links to its job and report
+    separately. Do not recompute an older writer's figures with today's algorithms.
+    """
+    report = json.loads(saved["report"], object_pairs_hook=_improvement._once)
+    raw = saved["ledger"].encode("ascii")
+    ledger = ledgers.Ledger.loads(raw)
+    if (
+        report["run"]["job"] != row["id"]
+        or report["run"]["id"] != row["report_id"]
+        or report["run"]["created_at"] != saved["created_at"]
+        or report["agent"]["id"] != saved["agent_id"]
+        or report["dataset"]["name"] != saved["dataset"]
+        or report["agent"] != ledger.header["agent"]
+        or _canonical(report["dataset"]) != _canonical(ledger.header["dataset"])
+        or ledger.dumps() != raw
+        or report["ledger"]["id"] != ledger.id
+        or type(report["ledger"]["cases"]) is not int
+        or report["ledger"]["cases"] != len(ledger.cases)
+        or report["result_sha256"] != result_sha256(result_of(report))
+    ):
+        raise StoreError("the job's report has changed", 409)
+    return report, ledger
+
+
 def compare_jobs(jobs: JobStore, org: str, draft: str, current: str) -> dict[str, Any]:
     """Draft against current: `paired.compare` of two of `org`'s finished jobs on the same
     dataset (by its SHA-256), each side's figures as k of n with exact intervals
     (`figures.report`), and the cases that changed by the dataset's own ids. A figure on too few
     cases reads "insufficient evidence" (the method's floor)."""
-    a, b = jobs.job(org, draft), jobs.job(org, current)
-    for name, job in (("draft", a), ("current", b)):
-        if job["state"] != DONE:
-            raise StoreError(f"the {name} job has not finished ({job['state']})", 409)
-    if a["dataset_sha256"] != b["dataset_sha256"]:
-        raise StoreError(
-            "the two jobs ran on different datasets: compare runs on the same cases", 422
-        )
+    org = _dataset_org(org)
     reports = {}
-    with jobs.store._db.session(exclusive=False) as db:
+    with jobs.store._db.snapshot() as db, _dataset_evidence():
+        a, b = jobs._row(db, org, draft), jobs._row(db, org, current)
+        for name, job in (("draft", a), ("current", b)):
+            if job["state"] != DONE:
+                raise StoreError(f"the {name} job has not finished ({job['state']})", 409)
+        if a["dataset_sha256"] != b["dataset_sha256"]:
+            raise StoreError(
+                "the two jobs ran on different datasets: compare runs on the same cases", 422
+            )
         for side, job in (("draft", a), ("current", b)):
             row = db.one(
-                "SELECT report, ledger FROM eval_reports WHERE id = ? AND org = ?",
+                "SELECT created_at, agent_id, dataset, report, ledger FROM eval_reports "
+                "WHERE id = ? AND org = ?",
                 (job["report_id"], org),
             )
             if row is None or row["ledger"] is None:
                 raise StoreError(f"the {side} job's report is not kept", 409)
-            reports[side] = (
-                json.loads(row["report"]),
-                ledgers.Ledger.loads(row["ledger"].encode()),
-            )
+            reports[side] = _saved_report(job, row)
     validated = {}
     for side, job in (("draft", a), ("current", b)):
-        target, _ = jobs._target(org, *_named(job))
-        report, ledger = reports[side]
-        if report["run"].get("job") != job["id"]:
-            raise StoreError("the job's report has changed", 409)
-        validated[side] = jobs._job_dataset(org, job, target, ledger.header)
-    data, source = validated["draft"]
-    if source is not None:
-        jobs.agents.refresh_dataset(org, source.dataset_id, source)
+        with _dataset_evidence():
+            target = jobs._agent(org, job)
+            report, ledger = reports[side]
+            data, source = jobs._job_dataset(org, job, target, report=report)
+            _check_header(ledger.header, data, target, n=len(data.records), cases=job["total"])
+            _check_cases(job, data, ledger)
+            validated[side] = data, source
+    data = validated["draft"][0]
     compared = paired.compare(
         reports["draft"][1],
         reports["current"][1],
@@ -1468,6 +1555,9 @@ def compare_jobs(jobs: JobStore, org: str, draft: str, current: str) -> dict[str
         {"case": ids.get(item["case"], item["case"]), "changes": item["changes"]}
         for item in compared["changed"]
     ]
+    for _, source in validated.values():
+        if source is not None:
+            jobs.agents.refresh_dataset(org, source.dataset_id, source)
     return {
         **compared,
         "draft_job": a["id"],
