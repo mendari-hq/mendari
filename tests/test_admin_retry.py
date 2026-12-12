@@ -123,3 +123,41 @@ def test_admin_retries_preserve_a_later_replacement_and_return_only_the_original
     assert app.delete(path, headers={**other, "Idempotency-Key": "once"}).status_code == 404
     assert app.delete(template.split("{", 1)[0] + replacement, headers=who).status_code == 204
     assert store.verify()["ok"]
+
+
+def test_revoking_an_active_client_stops_its_tokens_and_never_includes_them_in_a_retry(
+    admin: tuple[TestClient, AuditStore, dict[str, str]],
+) -> None:
+    app, store, who = admin
+    ident = fresh(store, "revoke_client")
+    token, _ = store.issue_token(ident, "system/*.rs", 300)
+    assert store.access_token(token)
+    path = f"/api/auth/clients/{ident}"
+    headers = {**who, "Idempotency-Key": "token-removal"}
+    response = app.delete(path, headers=headers)
+    assert response.status_code == 204 and not response.content
+    assert store.access_token(token) is None
+    retried = app.delete(path, headers=headers)
+    assert retried.status_code == 204 and not retried.content
+    assert retried.headers["Idempotent-Replayed"] == "true"
+    with store._db.session(exclusive=False) as db:
+        assert db.one("SELECT 1 FROM oauth_tokens WHERE client_id = ?", (ident,)) is None
+        assert token not in str(db.all("SELECT * FROM idempotency_keys"))
+    assert store.verify()["ok"]
+
+
+def test_replaying_membership_removal_cannot_cancel_a_later_join(
+    admin: tuple[TestClient, AuditStore, dict[str, str]],
+) -> None:
+    app, store, who = admin
+    email = "member@example.org"
+    original = store.add_membership(org=ORG, roles=["viewer"], created_by="ops", email=email)
+    path = f"/api/auth/members/{original['id']}"
+    hdr = {**who, "Idempotency-Key": "end-membership"}
+    assert app.delete(path, headers=hdr).status_code == 204
+    replacement = store.add_membership(org=ORG, roles=["viewer"], created_by="ops", email=email)
+    assert app.delete(path, headers=hdr).status_code == 204
+    assert app.delete(path, headers=who).status_code == 404
+    assert app.delete(f"/api/auth/members/{replacement['id']}", headers=hdr).status_code == 422
+    assert store.remove_membership(replacement["id"], org=ORG, removed_by="operator")
+    assert store.verify()["ok"]

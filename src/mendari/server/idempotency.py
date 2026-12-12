@@ -171,7 +171,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ),
     # Connections and evaluations.
     ("PUT", "/api/connections/{namespace}/{name}"): Route("pending", _PENDING),
-    ("DELETE", "/api/connections/{namespace}/{name}"): Route("pending", _PENDING),
+    ("DELETE", "/api/connections/{namespace}/{name}"): Route(
+        "in_write", "the connection as cleared", "clear_connection", status=204
+    ),
     ("POST", "/api/connections/{namespace}/{name}/check"): Route(
         "excluded", "a probe of the service: again is a second check, its purpose"
     ),
@@ -204,15 +206,23 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/auth/access-requests/{request_id}"): Route("pending", _AUTH_PENDING),
     ("POST", "/api/auth/invitations"): Route("pending", _AUTH_PENDING),
     ("POST", "/api/auth/invitations/accept"): Route("pending", _AUTH_PENDING),
-    ("DELETE", "/api/auth/invitations/{invitation_id}"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/invitations/{invitation_id}"): Route(
+        "in_write", "the original invitation revocation", "revoke_invitation", status=204
+    ),
     ("POST", "/api/auth/keys"): Route("pending", _AUTH_PENDING),
     ("POST", "/api/auth/keys/{key_id}/rotate"): Route("pending", _AUTH_PENDING),
-    ("DELETE", "/api/auth/keys/{key_id}"): Route("pending", _AUTH_PENDING),
-    ("DELETE", "/api/auth/members/{membership_id}"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/keys/{key_id}"): Route(
+        "in_write", "the original key revocation", "revoke_api_key", status=204
+    ),
+    ("DELETE", "/api/auth/members/{membership_id}"): Route(
+        "in_write", "the membership as ended", "remove_membership", status=204
+    ),
     ("PUT", "/api/auth/members/{membership_id}/roles"): Route("pending", _AUTH_PENDING),
     ("POST", "/api/auth/clients"): Route("pending", _AUTH_PENDING),
     ("POST", "/api/auth/clients/{client_id}/keys"): Route("pending", _AUTH_PENDING),
-    ("DELETE", "/api/auth/clients/{client_id}"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/clients/{client_id}"): Route(
+        "in_write", "the original client revocation", "revoke_client", status=204
+    ),
     # The registry's people's routes.
     ("POST", "/api/registry/namespaces"): Route("pending", _REGISTRY_PENDING),
     ("POST", "/api/registry/namespaces/{namespace}/keys"): Route("pending", _REGISTRY_PENDING),

@@ -51,6 +51,11 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/audit/{decision_id}/feedback"): "feedback",
     ("POST", "/api/audit/{decision_id}/erase"): "erase",
     ("POST", "/api/written/labelling/{assignment_id}"): "grade",
+    ("DELETE", "/api/connections/{namespace}/{name}"): "clear_connection",
+    ("DELETE", "/api/auth/keys/{key_id}"): "revoke_api_key",
+    ("DELETE", "/api/auth/invitations/{invitation_id}"): "revoke_invitation",
+    ("DELETE", "/api/auth/clients/{client_id}"): "revoke_client",
+    ("DELETE", "/api/auth/members/{membership_id}"): "remove_membership",
     ("POST", "/api/governance"): "approve_automation",
     ("DELETE", "/api/governance/{approval_id}"): "revoke_approval",
     ("POST", "/api/registry-approvals"): "approve_registry_agent",
@@ -433,6 +438,26 @@ class Client:
             "approve_automation",
             self._send("POST", "/api/governance", json=body, key=key, keyed=True),
         )
+
+    def clear_connection(self, agent_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/connections/{self._agent(agent_id)}"
+        return self._ok("clear_connection", self._send("DELETE", path, key=key, keyed=True))
+
+    def revoke_api_key(self, key_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/keys/{quote(key_id, safe='')}"
+        return self._ok("revoke_api_key", self._send("DELETE", path, key=key, keyed=True))
+
+    def revoke_invitation(self, invitation_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/invitations/{quote(invitation_id, safe='')}"
+        return self._ok("revoke_invitation", self._send("DELETE", path, key=key, keyed=True))
+
+    def revoke_client(self, client_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/clients/{quote(client_id, safe='')}"
+        return self._ok("revoke_client", self._send("DELETE", path, key=key, keyed=True))
+
+    def remove_membership(self, membership_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/members/{quote(membership_id, safe='')}"
+        return self._ok("remove_membership", self._send("DELETE", path, key=key, keyed=True))
 
     def revoke_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/governance/{quote(approval_id, safe='')}"

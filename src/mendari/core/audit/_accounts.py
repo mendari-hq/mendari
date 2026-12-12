@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from mendari.core import accounts
 from mendari.core.audit._base import _key, _later, _now
-from mendari.core.audit._chain import _Chain
+from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import FIRST_ADMIN, FIRST_ADMIN_BY
 from mendari.core.db import Insert, Read, Update, Write
 from mendari.core.db import Session as _Session
@@ -77,7 +77,7 @@ _INVITED_MEMBER = (
 _Expr = tuple[str, tuple[Any, ...]]
 
 
-class _Accounts(_Chain):
+class _Accounts(_Replays):
     # -- people, organizations and memberships (LP-12, ADR-0008) --------------------------------
     # Memberships mode reads these; claims mode never does. Each write chains an event of ids and
     # digests only (an e-mail address as `accounts.email_digest`, an organization's name as a
@@ -440,16 +440,20 @@ class _Accounts(_Chain):
         (`invitation.revoked`, by `removed_by`), so no link left open earlier (one they could not
         accept while a member) lets them back in; the invitations, keys and clients they made
         stay as they were."""
+        claim = self.keyed("remove_membership")
         reads = [
             Read(_MEMBERSHIP, (membership_id, org)),
             Read(_ACTING, (org,)),
             Read(_INVITED_MEMBER, (org, membership_id, org)),
+            *self.key_reads(claim),
         ]
         # The membership, who else administers `org` and the open invitations to its address
         # in the opening; its end, theirs and their events in one write sent with its COMMIT
         # (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, acting, invited = db.found
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            found, acting, invited = db.found[:3]
             try:
                 row = _membership_row(found)
             except ValueError:
@@ -461,18 +465,16 @@ class _Accounts(_Chain):
             writes: list[Write] = [
                 Update("memberships", ("id",), ("removed_at", "removed_by"), ended)
             ]
-            self._append(
-                db,
-                f"membership:{membership_id}",
-                "membership.removed",
-                {"id": membership_id, "org": org, "removed_by": removed_by},
+            ended_member = {"id": membership_id, "org": org, "removed_by": removed_by}
+            (event,) = self._append_many(
+                db, "membership.removed", [(f"membership:{membership_id}", ended_member)]
             )
             address = row["pending_email"] if row["user_id"] is None else row["user_email"]
             if address:
                 revoked = self._invitations_revoked(db, invited, org=org, by=removed_by)
                 if revoked:
                     writes.append(revoked)
-            db.commit_with(writes, "")
+            self.commit_event(db, claim, event, writes)
         return True
 
     def _invitations_revoked(
@@ -618,6 +620,7 @@ class _Accounts(_Chain):
 
     def revoke_invitation(self, invitation_id: str, *, org: str, revoked_by: str) -> bool:
         """Revoke an open invitation of `org` (`invitation.revoked`); False otherwise."""
+        claim = self.keyed("revoke_invitation")
         read = Read(
             "SELECT id FROM invitations WHERE id = ? AND org = ? AND accepted_at IS NULL "
             "AND revoked_at IS NULL",
@@ -625,18 +628,21 @@ class _Accounts(_Chain):
         )
         # The invitation in the opening; its revocation and its event in one write sent with
         # its COMMIT (ADR-0038).
-        with self._db.session(exclusive=True, reads=[read]) as db:
-            if not db.found[0]:
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, read)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
+            if not db.found[0] or db.found[0][0]["id"] is None:
                 return False
             revoked = ((invitation_id, _now(), revoked_by),)
-            self._append(
-                db,
-                f"invitation:{invitation_id}",
-                "invitation.revoked",
-                {"id": invitation_id, "org": org, "revoked_by": revoked_by},
+            payload = {"id": invitation_id, "org": org, "revoked_by": revoked_by}
+            (event,) = self._append_many(
+                db, "invitation.revoked", [(f"invitation:{invitation_id}", payload)]
             )
-            db.commit_with(
-                [Update("invitations", ("id",), ("revoked_at", "revoked_by"), revoked)], ""
+            self.commit_event(
+                db,
+                claim,
+                event,
+                [Update("invitations", ("id",), ("revoked_at", "revoked_by"), revoked)],
             )
         return True
 

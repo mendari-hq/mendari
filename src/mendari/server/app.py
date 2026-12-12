@@ -907,6 +907,17 @@ def create_app(
             "feedback": lambda row: store.replay_feedback(row.ids, row.org),
             "erase": lambda row: store.replay_erasure(row.ids, row.org),
             "grade": WrittenStore(store).replay_grade,
+            "clear_connection": lambda row: store.replay_removal(
+                row.ids, row.org, "agent_connection.cleared"
+            ),
+            "revoke_api_key": lambda row: store.replay_removal(row.ids, row.org, "key.revoked"),
+            "revoke_invitation": lambda row: store.replay_removal(
+                row.ids, row.org, "invitation.revoked"
+            ),
+            "revoke_client": lambda row: store.replay_removal(row.ids, row.org, "client.revoked"),
+            "remove_membership": lambda row: store.replay_removal(
+                row.ids, row.org, "membership.removed"
+            ),
             "approval": approval_replay(store, "governance.approved", "governance"),
             "revoke_approval": approval_replay(store, "governance.revoked", "governance"),
             "registry_approval": approval_replay(

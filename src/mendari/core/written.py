@@ -61,7 +61,7 @@ from mendari.core.audit import (
     _parsed,
     usage_insert,
 )
-from mendari.core.db import GUARD, Insert, Read, Update, Write
+from mendari.core.db import Insert, Read, Update, Write
 from mendari.core.idempotency import KeyRow, Replay
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
@@ -1150,7 +1150,6 @@ class WrittenStore:
                 ("id",),
                 ("grades", "graded_at", "ended_at"),
                 ((assignment_id, kept, now, now),),
-                when=None if claim is None else GUARD,
             )
             self.store.commit_event(db, claim, event, [graded])
         return {"remaining": remaining}

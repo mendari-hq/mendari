@@ -611,8 +611,6 @@ class _Review(_Decisions):
             (event,) = self._append_many(db, "outcome.recorded", [(decision_id, chained)])
             # A correction may have replaced the label by the time a retry arrives.
             # The unique predecessor identifies this event before its sequence is known.
-            if claim is not None:
-                observed = replace(observed, when=GUARD)
             self.commit_event(db, claim, event, [observed])
 
     def pending_reviews(

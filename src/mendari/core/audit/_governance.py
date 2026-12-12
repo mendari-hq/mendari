@@ -76,7 +76,6 @@ class _Governance(_Replays):
                 "governance_approvals",
                 tuple(approval),
                 row,
-                when=GUARD if claim is not None else None,
             )
             self.commit_event(db, claim, event, [written])
         return approval
@@ -249,7 +248,6 @@ class _Governance(_Replays):
                 ("revoked_at", "revoked_by"),
                 ((approval_id, _now(), revoked_by),),
                 where="revoked_at IS NULL",
-                when=GUARD if claim is not None else None,
             )
             payload = self._bound({"id": approval_id, "revoked_by": revoked_by}, org)
             (event,) = self._append_many(
@@ -308,7 +306,6 @@ class _Governance(_Replays):
                 "registry_approvals",
                 tuple(approval),
                 row,
-                when=GUARD if claim is not None else None,
             )
             self.commit_event(db, claim, event, [written])
         return approval
@@ -332,7 +329,6 @@ class _Governance(_Replays):
                 ("revoked_at", "revoked_by"),
                 ((approval_id, _now(), revoked_by),),
                 where="revoked_at IS NULL",
-                when=GUARD if claim is not None else None,
             )
             payload = self._bound({"id": approval_id, "revoked_by": revoked_by}, org)
             (event,) = self._append_many(

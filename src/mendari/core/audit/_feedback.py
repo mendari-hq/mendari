@@ -6,14 +6,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
 from mendari.core import ids, tenancy
 from mendari.core.audit._base import _now, _record, _scope
 from mendari.core.audit._decisions import _Decisions
 from mendari.core.audit._schema import Rating
-from mendari.core.db import GUARD, Insert, Read, Update, Write
+from mendari.core.db import Insert, Read, Update, Write
 from mendari.errors import ReviewError, UnknownCard
 
 # A rating's row (`feedback`), its columns in order.
@@ -167,8 +166,6 @@ class _Feedback(_Decisions):
             chained = self._bound(payload, row["decision_org"])
             (event,) = self._append_many(db, "feedback.recorded", [(decision_id, chained)])
             writes.extend(kept)
-            if claim is not None:
-                writes = [replace(write, when=GUARD) for write in writes]
             self.commit_event(db, claim, event, writes)
         return {
             "id": feedback_id,

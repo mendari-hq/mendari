@@ -1152,3 +1152,24 @@ runs from -1 to 0, with no draws dropped. The rating, statistics and written
 report modules are identical to v0.5.0. The pin adds the existing explanation
 and the high and low bounds on the two judge variants to its compatibility list.
 The released schema, document keys, event kinds and value sets are unchanged.
+
+The five administrative removals now commit the key with the event and
+the row changes. The server verifies the original event before returning an
+empty 204. No secret, address or path is retained for the reply. Removing
+a membership also revokes its open invitations. Client revocation keeps
+the existing token-row locks and deletes those rows. All five cases pass
+with a cut before or after commit, replacement records and a second
+organization. Each adds exactly the 15 parameters of the same key guard.
+
+| Operation | Previous bytes / parameters | Keyed bytes / parameters |
+|---|---:|---:|
+| End membership | 696 / 20 | 1,127 / 35 |
+| Revoke invitation | 354 / 10 | 786 / 25 |
+| Revoke API key | 421 / 10 | 789 / 25 |
+| Revoke client and delete its token | 534 / 11 | 922 / 26 |
+| Clear connection | 452 / 17 | 876 / 32 |
+
+The opening row limits and the single write remain unchanged. Seven
+write shapes cover clients with or without tokens and removals with or
+without invitations. The Postgres and SQLite selection passed 793 checks
+with one skip, including the lock inventory and the client contract.

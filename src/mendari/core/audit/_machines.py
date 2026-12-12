@@ -14,7 +14,7 @@ from typing import Any
 
 from mendari.core import clock
 from mendari.core.audit._base import _canonical, _key, _later, _now, break_glass_reason
-from mendari.core.audit._chain import _Chain
+from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import (
     HISTORY_LIMIT,
     KEY_DAYS,
@@ -29,7 +29,7 @@ from mendari.core.db import Session as _Session
 from mendari.errors import AuthError
 
 
-class _Machines(_Chain):
+class _Machines(_Replays):
     # -- API keys (server/auth.py) --------------------------------------------------------------
     # Stored as SHA-256 (the secret is in the creation's answer and nowhere else), with a role
     # (viewer or service), optional scopes (server/scopes.py), an expiry and, once revoked, who
@@ -224,18 +224,29 @@ class _Machines(_Chain):
         """Revoke a key of `org` (any, if None); False for an unknown or already revoked one.
         The break-glass (`mendari access revoke`) chains why too (`reason`)."""
         why = None if reason is None else break_glass_reason(reason)
-        live = Read("SELECT org FROM api_keys WHERE id = ? AND revoked_at IS NULL", (key_id,))
-        with self._db.session(exclusive=True, reads=[live]) as db:
+        claim = self.keyed("revoke_api_key")
+        live = Read(
+            "SELECT org AS owner_org FROM api_keys WHERE id = ? AND revoked_at IS NULL", (key_id,)
+        )
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
             row = db.found[0][0] if db.found[0] else None
-            if row is None or (org is not None and row["org"] != org):
+            if (
+                row is None
+                or row["owner_org"] is None
+                or (org is not None and row["owner_org"] != org)
+            ):
                 return False
             revoked = {"id": key_id, "revoked_by": revoked_by, "revoked_at": _now()}
             if why is not None:
                 revoked["reason"] = why
-            chained = self._bound(revoked, row["org"])
-            self._append(db, f"key:{key_id}", "key.revoked", chained)
+            chained = self._bound(revoked, row["owner_org"])
+            (event,) = self._append_many(db, "key.revoked", [(f"key:{key_id}", chained)])
             ended = ((key_id, revoked["revoked_at"], revoked_by),)
-            db.commit_with([Update("api_keys", ("id",), ("revoked_at", "revoked_by"), ended)], "")
+            self.commit_event(
+                db, claim, event, [Update("api_keys", ("id",), ("revoked_at", "revoked_by"), ended)]
+            )
         return True
 
     # -- SMART Backend Services: clients and access tokens (ADR-0004) -------------------------
@@ -331,22 +342,32 @@ class _Machines(_Chain):
         already revoked one. Its tokens stop working at once either way (`access_token`). The
         break-glass (`mendari access revoke`) chains why too (`reason`)."""
         why = None if reason is None else break_glass_reason(reason)
+        claim = self.keyed("revoke_client")
         live = Read(
-            "SELECT org FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL", (client_id,)
+            "SELECT org AS owner_org FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL",
+            (client_id,),
         )
-        with self._db.session(exclusive=True, reads=[live, _tokens_of(client_id)]) as db:
-            row = db.found[0][0] if db.found[0] else None
-            if row is None or (org is not None and row["org"] != org):
+        reads = [_tokens_of(client_id), self.key_lookup(claim, live)]
+        with self._db.session(exclusive=True, reads=reads) as db:
+            tokens, found = db.found
+            if claim is not None:
+                claim.check_opening(found[0])
+            row = found[0] if found else None
+            if (
+                row is None
+                or row["owner_org"] is None
+                or (org is not None and row["owner_org"] != org)
+            ):
                 return False
             revoked = {"client_id": client_id, "revoked_by": revoked_by, "revoked_at": _now()}
             if why is not None:
                 revoked["reason"] = why
-            chained = self._bound(revoked, row["org"])
-            self._append(db, f"client:{client_id}", "client.revoked", chained)
+            chained = self._bound(revoked, row["owner_org"])
+            (event,) = self._append_many(db, "client.revoked", [(f"client:{client_id}", chained)])
             ended = ((client_id, revoked["revoked_at"], revoked_by),)
             columns = ("revoked_at", "revoked_by")
             writes: list[Write] = [Update("oauth_clients", ("client_id",), columns, ended)]
-            db.commit_with([*writes, *_tokens_dropped(db.found[1])], "")
+            self.commit_event(db, claim, event, [*writes, *_tokens_dropped(tokens)])
         return True
 
     def replace_client_keys(

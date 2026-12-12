@@ -446,21 +446,26 @@ class ConnectionStore:
         agent answers as it did before one was set. Chained `agent_connection.cleared`. A
         `ConnectionRefused` (404) when there is none."""
         org, agent_id, by = _org(org), _agent(agent_id), _actor(by)
+        claim = self.store.keyed("clear_connection")
         held = Read(
             "SELECT id, endpoint FROM agent_connections WHERE org = ? AND agent_id = ?",
             (org, agent_id),
         )
         # The connection in the opening; its row cleared and its event in one write sent with
         # its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[held]) as db:
+        with self.store._db.session(
+            exclusive=True, reads=[self.store.key_lookup(claim, held)]
+        ) as db:
             (rows,) = db.found
+            if claim is not None:
+                claim.check_opening(rows[0])
             if not rows or rows[0]["endpoint"] is None:
                 raise ConnectionRefused("this agent has no connection set here", 404)
             row = rows[0]
             now = _now()
             chained = self.store._bound({"agent_id": agent_id, "changed_by": by}, org)
-            self.store._append(
-                db, f"agent_connection:{row['id']}", "agent_connection.cleared", chained
+            (event,) = self.store._append_many(
+                db, "agent_connection.cleared", [(f"agent_connection:{row['id']}", chained)]
             )
             cleared = Update(
                 "agent_connections",
@@ -469,7 +474,7 @@ class ConnectionStore:
                  "allowed_by", "allowed_at", "changed_by", "changed_at"),
                 ((row["id"], None, None, None, None, None, None, None, by, now),),
             )  # fmt: skip
-            db.commit_with([cleared], "")
+            self.store.commit_event(db, claim, event, [cleared])
 
     def resolve(self, org: str, agent_id: str) -> Connection | None:
         """What a live call of `org`'s for an agent uses: its endpoint and its token, opened;

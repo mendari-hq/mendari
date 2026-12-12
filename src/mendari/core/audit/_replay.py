@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, get_args
 
 from mendari.core import actions, tenancy
 from mendari.core.audit._base import _commitment_salt, _parsed, _record, _scope
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._schema import TEXT_HELD
-from mendari.core.db import MAX_WRITE_PARAMETERS, Read, Session, Write
+from mendari.core.db import GUARD, MAX_WRITE_PARAMETERS, Read, Session, Write
 from mendari.core.idempotency import Claim, Created, IdempotencyKeys, Replay, Why, claimed
 from mendari.core.log.tiles import before_log
 from mendari.core.spec import Effect
@@ -80,8 +81,15 @@ class _Replays(_Notes):
     ) -> None:
         """Commit a result's immutable event reference in the same transaction as its rows."""
         answered = (event["decision_id"], event["prev_hash"], event["hash"])
+        if claim is not None:
+            changes = [replace(change, when=GUARD) for change in changes]
         db.commit_with([*self.key_written(db, claim, answered), *changes], "")
         self.key_settled(db, claim, answered)
+
+    def replay_removal(self, ids: Sequence[str], org: str, kind: str) -> Replay | None:
+        """A successful 204 is a fact about one event, not the current state of its row."""
+        event = self.replay_event(ids, kind, org, administrative=True)
+        return Replay({}) if event is not None else None
 
     def replay_decision(self, decision_id: str, *, tokens: bool = False) -> Replay | None:
         """A decision's answer as `/decide` first gave it, rebuilt from its record, its events
