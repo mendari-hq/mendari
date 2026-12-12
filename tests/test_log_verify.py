@@ -15,6 +15,7 @@ import pytest
 
 from mendari import log_format
 from mendari.core.audit import AuditStore
+from mendari.core.log import tiles
 from mendari.core.log.integrator import Integrator
 from mendari.core.log.tiles import (
     LEAVES,
@@ -151,6 +152,28 @@ def test_an_event_passed_over_by_the_log_is_found(store: AuditStore, db_target: 
         for leaf in (4, 5):
             db.all("UPDATE log_leaves SET leaf = ? WHERE leaf = ?", (leaf - 1, leaf))
     assert store.verify()["reason"] == "log"
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 3])
+def test_a_stream_can_return_on_a_later_page_after_the_checkpoint(
+    store: AuditStore, db_target: str, page_size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Late streams start from their actual predecessor, including across partial pages."""
+    for i, org in enumerate(("north", "west", "east", "east", "south", "north", "west", "north")):
+        store.hold_automation(
+            org=org, agent_id=None, agent_digest=None, reason="synthetic", set_by="operator"
+        )
+        if i == 1:
+            assert store.record_checkpoint()["recorded"] is not None
+    assert Integrator(store, KEY).turn().signed
+    assert store.verify(since_checkpoint=True)["ok"]
+    monkeypatch.setattr(tiles, "PAGE", page_size)
+    assert store.verify()["ok"]
+    assert store.verify(since_checkpoint=True)["ok"]
+    with direct(db_target) as db:
+        db.all("UPDATE log_leaves SET org_prev = 0 WHERE leaf = 6")
+    refused = store.verify(since_checkpoint=True)
+    assert not refused["ok"] and refused["reason"] == "log"
 
 
 def test_from_a_checkpoint_the_log_is_checked_from_there(store: AuditStore, db_target: str) -> None:

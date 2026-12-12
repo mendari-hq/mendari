@@ -68,7 +68,346 @@ def held(decision: Decision) -> None:
     assert not decision.vouched() and decision.automation_stopped()
 
 
-def check_in_another_process(digest: str) -> None:
+def test_scoped_fetch_never_names_or_writes_a_machine_cache_entry(
+    alternate: Recording, store: AuditStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> Path:
+        pytest.fail("server-side fetch accessed the local machine's agent cache")
+
+    # The agent loader compares the scratch folder to the trusted cache root
+    # to establish its origin. No entry inside that root may be looked up.
+    cache = tmp_path / "machine-cache"
+    monkeypatch.setattr(hub, "agents_cache", lambda: cache)
+    monkeypatch.setattr(hub, "_cached_at", unexpected)
+    monkeypatch.setattr(hub, "_cache_lock", unexpected)
+    monkeypatch.setattr(hub, "_publish", unexpected)
+    with alternate.client() as client, pinned_in(OrgPins(store, "north", "author")):
+        assert fetch(SUBJECT, client).agent_id == TRIAGE.id
+        alternate.withdraw()
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+    assert not cache.exists()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_restored_machine_pin_cannot_clear_a_later_verified_withdrawal(
+    alternate: Recording, legacy: bool, lost: bool
+) -> None:
+    path = hub._pins_path()
+    with alternate.client() as client:
+        if legacy:
+            alternate.override = {KEYS: 404, HEAD: 404}
+        agent = pull(SUBJECT, client)
+        loaded = approved(agent)
+        assert loaded.vouched()
+        assert ("log_root" not in agent.pulled) == legacy
+        before = path.read_bytes()
+        alternate.override.clear()
+        alternate.withdraw()
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+        held(loaded)
+        latest = path.read_bytes()
+        if lost:
+            path.unlink()
+        else:
+            path.write_bytes(before)
+        assert not loaded.vouched()
+        assert not approved(load_agent(cached(), origin="hub")).vouched()
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert not alternate.calls
+        path.write_bytes(latest)
+        held(loaded)
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+
+
+@pytest.mark.parametrize("where", ["file", "sync"])
+@pytest.mark.parametrize("stage", range(1, 7))
+def test_local_log_pin_recovers_an_interrupted_commit_without_releasing_the_cached_agent(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch, where: str, stage: int
+) -> None:
+    """Head then withdrawal list, with three durable replacements for each."""
+    with alternate.client() as registry:
+        loaded = approved(pull(SUBJECT, registry))
+        assert loaded.vouched()
+        alternate.withdraw()
+        writes = synced = 0
+        save, sync = hub._write_private, hub._sync_directory
+
+        def after_write(path: Path, data: dict[str, Any]) -> None:
+            nonlocal writes
+            save(path, data)
+            writes += 1
+            if where == "file" and writes == stage:
+                raise OSError("simulated interruption")
+
+        def after_sync(fd: int) -> None:
+            nonlocal synced
+            sync(fd)
+            synced += 1
+            if where == "sync" and synced == stage:
+                raise OSError("simulated interruption")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", after_write)
+            patch.setattr(hub, "_sync_directory", after_sync)
+            with pytest.raises(HubError, match="cannot be locked or saved"):
+                fetch(SUBJECT, registry)
+        assert not loaded.vouched()
+        assert not approved(load_agent(cached(), origin="hub")).vouched()
+        if stage in (1, 4):
+            check_in_another_process(loaded.agent.digest, pending=True)
+        # An ordinary subsequent pull finishes a prepared update under the lock.
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, registry)
+        held(loaded)
+        assert SUBJECT in dict(pins()["@log"]["withdrawals"]["entries"])
+
+
+def test_losing_only_the_machine_companion_cannot_reset_trust(
+    alternate: Recording,
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        witness = hub._pin_checkpoint(hub._pins_path(), URL)
+        saved = witness.read_bytes()
+        witness.unlink()
+        assert not decision.vouched()
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert not alternate.calls and not witness.exists()
+        witness.write_bytes(saved)
+        assert decision.vouched()
+
+
+@pytest.mark.parametrize("transition", ["introduction", "rollback", "fork", "initial"])
+def test_restart_finishes_a_verified_transition_even_if_the_next_request_fails(
+    alternate: Recording, transition: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = hub._pins_path()
+    witness = hub._pin_checkpoint(path, URL)
+    with alternate.client() as client:
+        if transition != "initial":
+            fetch(SUBJECT, client)
+        if transition == "introduction":
+            alternate.rotate()
+        elif transition == "rollback":
+            alternate.record(size=2)
+        elif transition == "fork":
+            alternate.fork()
+        write = hub._write_private
+
+        def crash(file: Path, value: dict[str, Any]) -> None:
+            write(file, value)
+            if file == witness and "pending" in value:
+                raise OSError("stopped before pin replacement")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", crash)
+            with pytest.raises(HubError, match="cannot be locked or saved"):
+                fetch(SUBJECT, client)
+        prepared = json.loads(witness.read_bytes())["pending"]["state"]
+        # Recovery must precede HTTP, including when the registry no longer answers.
+        alternate.override[HEAD] = 503
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="fork" if transition == "fork" else "503"):
+            fetch(SUBJECT, client)
+        assert pins()["@log"] == prepared
+        assert "pending" not in json.loads(witness.read_bytes())
+        assert path.is_file()
+        if transition == "fork":
+            assert prepared["evidence"] and not alternate.calls
+        elif transition == "rollback":
+            assert prepared["rolled_back"]
+        elif transition == "introduction":
+            assert prepared["introductions"]
+        else:
+            assert not prepared["note"]
+
+
+def test_recovery_preserves_other_registries_and_rejects_a_stale_pending_change(
+    alternate: Recording, recorded: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        path = hub._pins_path()
+        marker = hub._pin_checkpoint(path, URL)
+        alternate.record(when=NOW + 1)
+        write = hub._write_private
+
+        def crash(file: Path, value: dict[str, Any]) -> None:
+            write(file, value)
+            if file == marker and "pending" in value:
+                raise OSError("stop")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", crash)
+            with pytest.raises(HubError, match="saved"):
+                fetch(SUBJECT, client)
+        old = marker.read_bytes()
+        with recorded.client(OTHER) as other:
+            fetch(SUBJECT, other)
+        unrelated = json.loads(path.read_bytes())[OTHER]
+        assert not decision.vouched()
+        fetch(SUBJECT, client)
+        assert json.loads(path.read_bytes())[OTHER] == unrelated
+        assert decision.vouched()
+        alternate.withdraw()
+        alternate.record(when=NOW + 2)
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+        latest = path.read_bytes()
+        marker.write_bytes(old)
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert path.read_bytes() == latest and not decision.vouched()
+
+
+@pytest.mark.parametrize(
+    "damage", ["cut", "registry", "root", "pending", "digest", "proof", "duplicate"]
+)
+def test_unusable_pin_recovery_evidence_never_overwrites_the_predecessor(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    path = hub._pins_path()
+    marker = hub._pin_checkpoint(path, URL)
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+        before = path.read_bytes()
+        alternate.withdraw()
+        save = hub._write_private
+
+        def cut(file: Path, value: dict[str, Any]) -> None:
+            save(file, value)
+            if file == marker:
+                raise OSError("interrupt")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", cut)
+            with pytest.raises(HubError, match="saved"):
+                fetch(SUBJECT, client)
+        interrupted = json.loads(marker.read_bytes())
+        if damage == "cut":
+            marker.write_bytes(b"{")
+        elif damage == "duplicate":
+            marker.write_bytes(b'{"digest":null,' + marker.read_bytes()[1:])
+        else:
+            if damage == "proof":
+                pending = interrupted["pending"]
+                pending["proof"] = [ZERO]
+                # Also check the actual consistency proof after the receipt check.
+                pending["binding"] = pull_log._digest(
+                    URL, [pending["previous"], interrupted["digest"], pending["proof"]]
+                )
+            else:
+                interrupted[damage] = ZERO
+            save(marker, interrupted)
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert alternate.calls == [] and path.read_bytes() == before
+        assert not approved(agent).vouched()
+
+
+def test_offline_verdict_does_not_use_files_replaced_during_its_read(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+    original = hub._witness
+    invoked = 0
+
+    def moved(path: Path) -> dict[str, Any] | None:
+        nonlocal invoked
+        result = original(path)
+        assert result is not None
+        invoked += 1
+        hub._write_private(path, result)
+        return result
+
+    decision = approved(agent)
+    hub._machine_withdrawn.cache_clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(hub, "_witness", moved)
+        assert not decision.vouched()
+    assert invoked == 1
+    assert decision.vouched()
+
+
+def test_a_legacy_build_holds_once_the_registry_root_is_observed_without_a_head(
+    alternate: Recording,
+) -> None:
+    with alternate.client() as client:
+        alternate.override = {KEYS: 404, HEAD: 404}
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        alternate.override = {HEAD: 503}
+        with pytest.raises(HubError, match="503"):
+            fetch(SUBJECT, client)
+        assert pins()["@log"]["root"] and not pins()["@log"]["note"]
+        assert not decision.vouched()
+        alternate.override.clear()
+        fetch(SUBJECT, client)
+        assert decision.vouched()
+
+
+def test_an_explicit_zero_port_names_the_same_registry_in_the_marker_and_pin() -> None:
+    address = "https://REGISTRY.example:0/path/"
+    assert hub._pin_url(hub._shown_url(address)) == hub._pin_url(address)
+
+
+@pytest.mark.usefixtures("manual_turns", "release_agents")
+def test_a_case_distinct_registry_version_never_replaces_withdraws_or_deletes_its_peer(
+    registry: Registry, tmp_path: Path
+) -> None:
+    def version(text: str) -> Agent:
+        return load_agent(
+            outside_agent(
+                tmp_path / ("upper" if text.endswith("RC") else "lower"),
+                agent_id=TRIAGE.id,
+                manifest=lambda m: m.update(version=text),
+            )
+        )
+
+    upper, lower = version("1.0.0-RC"), version("1.0.0-rc")
+    for agent in (upper, lower):
+        assert registry.publish(agent).status_code == 201
+    signer = RegistryLog(registry.operator).integrator()
+    assert signer.turn().signed
+    with _client(registry) as client:
+        cached_upper = pull(upper.ref, client)
+        path = cached_upper.root
+        original = pulled_record(path)
+        if path.with_name(lower.version).exists():
+            with pytest.raises(HubError, match="version"):
+                pull(lower.ref, client)
+        else:
+            assert pull(lower.ref, client).version == lower.version
+        assert pulled_record(path) == original
+        namespace, name = upper.id.split("/")
+        registry.operator.recall_as_registry(
+            namespace, name, lower.version, reason="synthetic recall", severity="high", by="op"
+        )
+        assert signer.turn().signed
+        with pytest.raises(HubError):
+            pull(lower.ref, client)
+        assert pulled_record(path) == original and approved(cached_upper).vouched()
+        registry.operator.delete(namespace, name, lower.version, reason="removed", by="op")
+        assert signer.turn().signed
+        with pytest.raises(HubError):
+            pull(lower.ref, client)
+        assert pulled_record(path) == original
+        assert load_agent(path, origin="hub").ref == upper.ref
+        assert fetch(upper.ref, client).verified.manifest["digest"] == upper.digest
+
+
+def check_in_another_process(digest: str, *, pending: bool = False) -> None:
     """A fresh interpreter with just the cache and pins, no registry or in-memory holds."""
     child = """
 import json, sys
@@ -76,12 +415,19 @@ from mendari import Decision
 from mendari.core.spec import Outcome
 decision = Decision.from_path(sys.argv[1], origin_approval=lambda a: a.digest == sys.argv[2])
 answer = decision.decide(json.loads(sys.argv[3]))
-assert answer.outcome is Outcome.HUMAN_REVIEW and any(
-    'recalled by its registry' in reason for reason in answer.reasons
-), answer.outcome
+assert answer.outcome is Outcome.HUMAN_REVIEW, answer.outcome
+assert any(sys.argv[4] in reason for reason in answer.reasons)
 """
     subprocess.run(
-        [sys.executable, "-c", child, str(cached()), digest, json.dumps(BILL)],
+        [
+            sys.executable,
+            "-c",
+            child,
+            str(cached()),
+            digest,
+            json.dumps(BILL),
+            "withdrawal state could not be verified" if pending else "recalled by its registry",
+        ],
         check=True,
         timeout=30,
     )
@@ -121,6 +467,46 @@ def test_a_loaded_agent_keeps_its_own_withdrawal_without_its_directory(
         shutil.rmtree(cached())
     saved.rename(cached())
     held(Decision.from_hub(SUBJECT, origin_approval=lambda a: a.digest == agent.digest))
+
+
+@pytest.mark.usefixtures("manual_turns", "release_agents")
+def test_a_latest_pull_with_no_available_version_still_learns_the_signed_list(
+    registry: Registry, store: AuditStore, tmp_path: Path
+) -> None:
+    """An empty latest listing is neither a withdrawal proof nor a reason to skip it."""
+    first = load_agent(outside_agent(tmp_path / "latest", agent_id=TRIAGE.id))
+    assert registry.publish(first).status_code == 201
+    signer = RegistryLog(registry.operator).integrator()
+    assert signer.turn().signed
+    agents = AgentStore(store, scratch=tmp_path / "stored")
+    seen: list[str] = []
+    with _client(registry, seen=seen) as client:
+        machine = approved(pull(first.id, client))
+        with pinned_in(OrgPins(store, "north", "author")):
+            agents.admit_pulled("north", fetch(first.id, client), by="author")
+        north = approved(agents.load("north", first.digest))
+        assert machine.vouched() and north.vouched()
+        namespace, name = first.id.split("/")
+        registry.operator.recall_as_registry(
+            namespace, name, first.version, reason="synthetic recall", severity="high", by="op"
+        )
+        assert signer.turn().signed
+        seen.clear()
+        with pytest.raises(HubError, match="every version") as missing:
+            pull(first.id, client)
+        assert missing.value.status == 404 and north.vouched()
+        held(machine)
+        with (
+            pinned_in(OrgPins(store, "north", "author")),
+            pytest.raises(HubError, match="every version"),
+        ):
+            fetch(first.id, client)
+        held(north)
+        assert sum("/v1/log/recalls" in path for path in seen) == 2
+        assert not any("archive" in path or "receipts" in path for path in seen)
+        with pytest.raises(pull_log.Withdrawn) as refused:
+            fetch(first.ref, client)
+        assert refused.value.status == 409
 
 
 @pytest.mark.usefixtures("manual_turns", "release_agents")
@@ -397,7 +783,7 @@ def test_an_interrupted_list_write_is_not_clearance(
         write = hub._write_private
 
         def before_list(path: Path, data: dict[str, Any]) -> None:
-            if "withdrawals" in data[URL]["@log"]:
+            if path == hub._pins_path() and "withdrawals" in data[URL]["@log"]:
                 raise OSError("full")
             write(path, data)
 
