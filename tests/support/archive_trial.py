@@ -4,7 +4,8 @@
 Build verifiers/log first, then run e.g.
     uv run python -m tests.support.archive_trial --events 100000 --organizations 64
 The SQLite store and recovered files are temporary. The bucket holds every version
-in memory. Elapsed times describe local computation, not S3 latency or throughput.
+in memory. Measure publication through a cold heartbeat, then a separate idle
+retry and restore. No scheduled cutoff applies to these local computations.
 """
 
 from __future__ import annotations
@@ -29,14 +30,36 @@ from tests.test_log_integrator import KEY, NEXT
 
 
 class Metered(Bucket):
+    """Count bucket calls and returned object bodies, including each repeated read."""
+
     def __init__(self) -> None:
         super().__init__()
         self.gets = 0
+        self.read_bytes = 0
+        self.lists = 0
 
     def get(self, path: str, *, limit: int) -> Object | None:
+        item = super().get(path, limit=limit)
         with self.lock:
             self.gets += 1
-        return super().get(path, limit=limit)
+            if item is not None:
+                self.read_bytes += len(item.data)
+        return item
+
+    def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:
+        self.lists += 1
+        return super().list_heads(after=after, limit=limit)
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "gets": self.gets,
+            "read_bytes": self.read_bytes,
+            "lists": self.lists,
+            "puts": len(self.writes),
+        }
+
+    def since(self, before: dict[str, int]) -> dict[str, int]:
+        return {key: count - before[key] for key, count in self.counts().items()}
 
 
 def trial(events: int, organizations: int) -> dict[str, Any]:
@@ -65,19 +88,42 @@ def trial(events: int, organizations: int) -> dict[str, Any]:
                 result = signer.turn(introduce=first == MAX_EVENTS)
                 if not result.signed or result.alert:
                     raise RuntimeError("incomplete signing trial")
-            if not signer.turn(heartbeat=True).signed:
-                raise RuntimeError("missing heartbeat")
             integrated = time.monotonic()
             writer = Archive(bucket, root, mapping_key=MAPPING_KEY)
             writer.bootstrap()
             pub = writer.publish(db)
             if pub.more or pub.size != events + 2:
                 raise RuntimeError("incomplete archive")
+            grown = time.monotonic()
+            growth = bucket.counts()
+            if not signer.turn(heartbeat=True).signed:
+                raise RuntimeError("missing heartbeat")
+            signed = time.monotonic()
+            cold = Archive(bucket, root, mapping_key=MAPPING_KEY)
+            cold.bootstrap()
+            beat = cold.publish(db)
+            if beat.more or beat.heads != 1 or beat.size != pub.size or beat.time == pub.time:
+                raise RuntimeError("incomplete heartbeat")
             published = time.monotonic()
-        gets = bucket.gets
+            heartbeat = bucket.since(growth)
+            total = bucket.counts()
+            again = Archive(bucket, root, mapping_key=MAPPING_KEY)
+            again.bootstrap()
+            idle = again.publish(db)
+            idle_counts = bucket.since(total)
+            if (
+                idle.more
+                or idle.heads
+                or (idle.size, idle.time) != (beat.size, beat.time)
+                or idle_counts["puts"]
+            ):
+                raise RuntimeError("unexpected work on idle retry")
+            finished = time.monotonic()
+        before_restore = bucket.counts()
+        restoring = time.monotonic()
         recovered = Archive(bucket, root, mapping_key=MAPPING_KEY).restore(folder / "copy")
         if (recovered.heads, recovered.leaves, recovered.streams) != (
-            pub.heads,
+            pub.heads + beat.heads,
             pub.size,
             organizations,
         ):
@@ -90,18 +136,22 @@ def trial(events: int, organizations: int) -> dict[str, Any]:
             timeout=600,
             check=True,
         )
+        restore = bucket.since(before_restore)
         return {
             "events": events,
             "organizations": organizations,
-            "heads": pub.heads,
+            "heads": recovered.heads,
             "objects": len(bucket.objects),
-            "puts": len(bucket.writes),
-            "gets": gets,
-            "restore_gets": bucket.gets - gets,
+            **total,
+            "heartbeat": {**heartbeat, "seconds": round(published - signed, 3)},
+            "idle": {**idle_counts, "seconds": round(finished - published, 3)},
+            "restore_gets": restore["gets"],
+            "restore_lists": restore["lists"],
+            "restore_read_bytes": restore["read_bytes"],
             "bytes": sum(len(v.data) for versions in bucket.objects.values() for v in versions),
-            "db_seconds": round(integrated - start, 2),
-            "publish_seconds": round(published - integrated, 2),
-            "reconstruct_verify_seconds": round(verified - published, 2),
+            "db_seconds": round(integrated - start + signed - grown, 2),
+            "publish_seconds": round(grown - integrated + published - signed, 2),
+            "reconstruct_verify_seconds": round(verified - restoring, 2),
             "independent_verify_seconds": round(time.monotonic() - verified, 2),
             "independent": node.stdout.strip(),
             "load_before": load,
