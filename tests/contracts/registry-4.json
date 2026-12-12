@@ -1,0 +1,621 @@
+[
+  {
+    "fields": [
+      {
+        "after": false,
+        "before": true,
+        "path": [
+          "decisions",
+          "cross_org_replay"
+        ]
+      }
+    ],
+    "reason": "The candidate scopes store replay to the decision's organization. The earlier helper returned an answer to another organization."
+  },
+  {
+    "fields": [
+      {
+        "after": [
+          {
+            "kind": "agent.submitted",
+            "payload": {
+              "agent": "mendari-test/triage",
+              "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+              "by": "operator",
+              "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+              "key_id": "ed25519:56475aa75463474c",
+              "listed": true,
+              "org": null,
+              "row": {
+                "key": "mendari-test/triage@1.0.0",
+                "kind": "versions",
+                "sha256": "c5bc4263f39b3ae04638d3479109fb5bb63af860bf44a9de8fb2aa95e5aad8a1"
+              },
+              "version": "1.0.0"
+            },
+            "subject": "mendari-test/triage@1.0.0"
+          },
+          {
+            "kind": "agent.published",
+            "payload": {
+              "agent": "mendari-test/triage",
+              "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+              "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+              "source_sha256": "c5bc4263f39b3ae04638d3479109fb5bb63af860bf44a9de8fb2aa95e5aad8a1",
+              "version": "1.0.0"
+            },
+            "subject": "mendari-test/triage@1.0.0"
+          },
+          {
+            "kind": "agent.recalled",
+            "payload": {
+              "agent": "mendari-test/triage",
+              "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+              "by": "publisher",
+              "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+              "key_id": "ed25519:56475aa75463474c",
+              "reason": "synthetic withdrawal",
+              "row": {
+                "key": "mendari-test/triage@1.0.0",
+                "kind": "yanks",
+                "sha256": "0304f6bf163f264cbd5b472ddf53b74b76ca66d29aee26da233a4da09fde934d"
+              },
+              "severity": "high",
+              "signer": "publisher",
+              "version": "1.0.0"
+            },
+            "subject": "mendari-test/triage@1.0.0"
+          },
+          {
+            "kind": "agent.yanked",
+            "payload": {
+              "agent": "mendari-test/triage",
+              "cause": "yank",
+              "source_sha256": "0304f6bf163f264cbd5b472ddf53b74b76ca66d29aee26da233a4da09fde934d",
+              "version": "1.0.0"
+            },
+            "subject": "mendari-test/triage@1.0.0"
+          }
+        ],
+        "before": [
+          {
+            "kind": "agent.published",
+            "payload": {
+              "agent": "mendari-test/triage",
+              "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+              "by": "operator",
+              "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+              "key_id": "ed25519:56475aa75463474c",
+              "listed": true,
+              "org": null,
+              "row": {
+                "key": "mendari-test/triage@1.0.0",
+                "kind": "versions",
+                "sha256": "cc1a05e6b9dd3b41980bc4c1626ce8b405c5e8c2e3cf1b9a97a16898c850ab95"
+              },
+              "version": "1.0.0"
+            },
+            "subject": "mendari-test/triage@1.0.0"
+          },
+          {
+            "kind": "agent.yanked",
+            "payload": {
+              "agent": "mendari-test/triage",
+              "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+              "by": "publisher",
+              "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+              "key_id": "ed25519:56475aa75463474c",
+              "reason": "synthetic withdrawal",
+              "row": {
+                "key": "mendari-test/triage@1.0.0",
+                "kind": "yanks",
+                "sha256": "0304f6bf163f264cbd5b472ddf53b74b76ca66d29aee26da233a4da09fde934d"
+              },
+              "severity": "high",
+              "signer": "publisher",
+              "version": "1.0.0"
+            },
+            "subject": "mendari-test/triage@1.0.0"
+          }
+        ],
+        "path": [
+          "events",
+          "publication"
+        ]
+      },
+      {
+        "after": "dc0bb4b6ddf905a0bd963d92d7dbd7027d9e71b4ceb87eebfdac384c4e995ee4",
+        "before": "de93db950b65cfb4b06b658449618ea660d25aa261e51dc99df5e2220fad8cc4",
+        "path": [
+          "events",
+          "registry",
+          "catalog_sha256"
+        ]
+      },
+      {
+        "after": [
+          "agent",
+          "archive_sha256",
+          "digest",
+          "source_sha256",
+          "version"
+        ],
+        "before": [
+          "agent",
+          "archive_sha256",
+          "by",
+          "digest",
+          "key_id",
+          "listed",
+          "org",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "version"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "kinds",
+          "agent.published"
+        ]
+      },
+      {
+        "after": [
+          "agent",
+          "archive_sha256",
+          "by",
+          "digest",
+          "key_id",
+          "reason",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "severity",
+          "signer",
+          "version"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "kinds",
+          "agent.recalled"
+        ]
+      },
+      {
+        "after": [
+          "agent",
+          "archive_sha256",
+          "by",
+          "digest",
+          "key_id",
+          "listed",
+          "org",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "version"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "kinds",
+          "agent.submitted"
+        ]
+      },
+      {
+        "after": [
+          "agent",
+          "cause",
+          "source_sha256",
+          "version"
+        ],
+        "before": [
+          "agent",
+          "archive_sha256",
+          "by",
+          "digest",
+          "key_id",
+          "reason",
+          "row",
+          "row.key",
+          "row.kind",
+          "row.sha256",
+          "severity",
+          "signer",
+          "version"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "kinds",
+          "agent.yanked"
+        ]
+      },
+      {
+        "after": "mendari-registry/4",
+        "before": "mendari-registry/3",
+        "path": [
+          "events",
+          "registry",
+          "mark"
+        ]
+      },
+      {
+        "after": "250092932a61942025c748d3b333a76f4e0f64e0a9c8d178f8f89c25880f2bae",
+        "before": "4277bd85bdc17d3faf86a2e034bb19f4b5f35df4e7f4e95dd389c336f10f067d",
+        "path": [
+          "events",
+          "registry",
+          "pin_sha256"
+        ]
+      },
+      {
+        "after": {
+          "severity": [
+            "critical",
+            "high",
+            "low",
+            "medium"
+          ]
+        },
+        "path": [
+          "events",
+          "registry",
+          "values",
+          "agent.recalled"
+        ]
+      },
+      {
+        "after": [
+          "delete",
+          "yank"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "values",
+          "agent.yanked",
+          "cause"
+        ]
+      },
+      {
+        "before": [
+          "critical",
+          "high",
+          "low",
+          "medium"
+        ],
+        "path": [
+          "events",
+          "registry",
+          "values",
+          "agent.yanked",
+          "severity"
+        ]
+      }
+    ],
+    "reason": "Registry /4 adds the E5 log tables and indexes. Submissions and recalls now precede separate public statements bound to their source rows. These are different writer generations."
+  },
+  {
+    "fields": [
+      {
+        "after": {
+          "registry": "2162183a25868dc6b7c2e9c124e03839a8e330ac37de31e585fc7d2ba6f1d256"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/entries/{index}"
+        ]
+      },
+      {
+        "after": {
+          "registry": "e54a5483e2eb9d9d93d8816a24cb504aff00a56e8ad4f71b7fbd506c300a54ae"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/head"
+        ]
+      },
+      {
+        "after": {
+          "registry": "dc129027cef188145bc33217d783d0fbd5e79ec8bb91d57c2941356e57f3b989"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/keys"
+        ]
+      },
+      {
+        "after": {
+          "registry": "edaf7218b848c8defefa6849be64ffbb4346aa7b1336e9de1039b364d8f58374"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/proof/consistency"
+        ]
+      },
+      {
+        "after": {
+          "registry": "90a8f6732d74cb4dcb8021f37e63df9e5b69531645ff183a6a300c4fc82d5dc1"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/recalls"
+        ]
+      },
+      {
+        "after": {
+          "registry": "ac6ad811d641ac6af9b909fadffc53ed7dddfb73ef002b584196fca1b34961f7"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/receipts"
+        ]
+      },
+      {
+        "after": {
+          "registry": "023c000faba219e2edae414338017bdbd3a5856caf27f26794ecdd4f66961a99"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/root"
+        ]
+      },
+      {
+        "after": {
+          "registry": "46bb083f7401de1c69f6d2816a72374da3b371c7a8d3fe76f62aa16a1dab058e"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/stream"
+        ]
+      },
+      {
+        "after": {
+          "registry": "2ee81ead68fcd184eb6158558566612c1919eaa08622a626b8e6ec3ab0884cd0"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /registry/v1/log/tile/{path:path}"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "0cdaf5f348bd4741044a3b47246da233dbef9034bfe4b020e05311fd598e6114"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/entries/{index}"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "84885f3493378007f42ae74f9f5f1ffd8afbbe8e7f9dd7d8aa1a1e3ac1f50809"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/head"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "ffc4d585780dd8dd14f1cf86d9f7fb838d856927214bcbd6dbd2a2c44e9a44ed"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/keys"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "40463b65054290ee6f42bd1fc014601392bea41f48c8bbc3395797f7642211d9"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/proof/consistency"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "b7605d6eb1635a895045c0eb91efabcab12caab5843f8e81e7ca54f0108635dc"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/recalls"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "d5a7d4e959e4326e4467d7ee2258a4e7b9819952604c14b0375ee15be71b3c92"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/receipts"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "8232013ec65b3e7a750ddfdbd4fbb7eb5f37932799a0c351387e4eeb553ea617"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/root"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "0b0522e38f82845155a067731dffc3db6673ee675b8835b676ee1582d6e98e65"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/stream"
+        ]
+      },
+      {
+        "after": {
+          "standalone": "e1ea16204e755b9abd739a63b56817da8dcf0a0c0586b2db72bf6cb6b871452c"
+        },
+        "path": [
+          "http",
+          "operations",
+          "GET /v1/log/tile/{path:path}"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/entries/{index}"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/head"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/keys"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/proof/consistency"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/recalls"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/receipts"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/root"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/stream"
+        ]
+      },
+      {
+        "after": {
+          "public": [
+            "registry"
+          ]
+        },
+        "path": [
+          "http",
+          "permissions",
+          "GET /registry/v1/log/tile/{path:path}"
+        ]
+      }
+    ],
+    "reason": "Nine read routes expose the registry log both directly and on the mounted registry. Their documents and permissions are fixed individually."
+  },
+  {
+    "fields": [
+      {
+        "after": "186e931247af387bcae857e5a07f81aa07a9603cc953d6c1304c4d2d76225a70",
+        "before": "0bb491b240b64338774c2679571d175a59e9fbbeac770b5962f5d101001d915f",
+        "path": [
+          "http",
+          "operations",
+          "POST /registry/v1/agents/{namespace}/{name}/{version}/yank",
+          "registry"
+        ]
+      },
+      {
+        "after": "a4078b92e739985696e63722faaefa6ffd0ea651a4f3eb13d5664e9b0bde5708",
+        "before": "740498b91f6111e0e0ce92cd609c6191a3a6c31947d2206b436759afeeef8d37",
+        "path": [
+          "http",
+          "operations",
+          "POST /v1/agents/{namespace}/{name}/{version}/yank",
+          "standalone"
+        ]
+      }
+    ],
+    "reason": "The mounted and direct withdrawal descriptions now name the private recall and the public withdrawal. The request and response declarations are unchanged."
+  }
+]

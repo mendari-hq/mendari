@@ -104,7 +104,7 @@ def test_undeclared_differences_are_rejected_without_a_payload_dump(
     value[path[-1]] = replacement
     with pytest.raises(ValueError) as caught:
         check.compare(before, changed, changes=[])
-    assert path[0] in str(caught.value)
+    assert str(path[0]) in str(caught.value)
     assert "private-sentinel" not in str(caught.value)
     assert len(str(caught.value)) < 300
 
@@ -115,3 +115,53 @@ def test_a_missing_operation_fails_even_if_its_declaration_was_hidden() -> None:
     del changed["http"]["operations"]["GET /api/internal/log"]
     with pytest.raises(ValueError, match="http"):
         check.compare(before, changed, changes=[])
+
+
+@pytest.mark.parametrize("fault", ["private", "source", "subject", "writer", "order", "missing"])
+def test_public_statements_are_closed_and_bound_to_distinct_private_sources(fault: str) -> None:
+    data = check.release()
+    groups = check.read(check.BASE / "registry-4.json")
+    events = data["events"]
+    events["registry"]["mark"] = "mendari-registry/4"
+    publication = next(
+        field["after"]
+        for group in groups
+        for field in group["fields"]
+        if field["path"] == ["events", "publication"]
+    )
+    events["publication"] = publication
+    check.compare(data, data, changes=[])
+    if fault == "private":
+        publication[1]["payload"]["by"] = "operator"
+    elif fault == "source":
+        publication[1]["payload"]["source_sha256"] = publication[2]["payload"]["row"]["sha256"]
+    elif fault == "subject":
+        publication[3]["subject"] = "other/agent@1.0.0"
+    elif fault == "writer":
+        historical = check.release()["events"]["publication"][0]
+        publication[1] = {**historical, "writer": 4}
+    elif fault == "order":
+        publication.reverse()
+    else:
+        del publication[0]
+    with pytest.raises(ValueError, match="registry"):
+        check.compare(data, data, changes=[])
+
+
+def test_a_difference_cannot_be_ignored_twice_or_by_a_pattern() -> None:
+    changes = check.read(check.BASE / "registry-4.json")
+    before = check.release()
+    for damaged in (
+        [*changes, changes[0]],
+        [{"reason": "all", "fields": [{"path": ["http", "*"]}]}],
+    ):
+        with pytest.raises(ValueError, match="transition"):
+            check.compare(before, before, changes=damaged)
+
+
+def test_no_empty_pair_or_equal_unknown_sample_is_success() -> None:
+    with pytest.raises(ValueError):
+        check.compare({}, {}, changes=[])
+    empty: dict[str, Any] = {kind: {} for kind in ("agent", "http", "events", "decisions")}
+    with pytest.raises(ValueError):
+        check.compare(empty, empty, changes=[])

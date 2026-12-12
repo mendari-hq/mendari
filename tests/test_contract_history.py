@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -123,7 +125,7 @@ def test_an_unreviewed_delta_or_a_stale_exception_never_passes() -> None:
         check.compare(saved, saved)
 
 
-def test_the_local_candidate_is_a_separate_producer() -> None:
+def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     candidate: dict[str, Any] = snapshot.candidate()
     saved = check.release(RELEASE)
     assert saved["events"]["registry"]["mark"] == "mendari-registry/3"
@@ -134,3 +136,18 @@ def test_the_local_candidate_is_a_separate_producer() -> None:
     assert len(saved["events"]["registry"]["kinds"]) == 27
     assert len(saved["events"]["engine"]["kinds"]) == 65
     check.compare(saved, candidate)
+
+    # A second, standard-library-only process compares files. No candidate
+    # interpreter, test imports or release installation are needed in this mode.
+    folder = tmp_path / "candidate"
+    snapshot.write(folder, candidate)
+    command = [sys.executable, "-I", "-S", check.__file__, "--compare", str(folder)]
+    clean = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=15)
+    assert clean.returncode == 0
+    path = folder / "http.json"
+    changed = json.loads(path.read_bytes())
+    changed["probes"]["smart"]["challenge"] = "private-sentinel"
+    path.write_bytes(snapshot.encode(changed))
+    refused = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=15)
+    assert refused.returncode != 0 and b"/http/probes/smart/challenge" in refused.stderr
+    assert b"private-sentinel" not in refused.stderr + refused.stdout

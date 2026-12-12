@@ -1,0 +1,379 @@
+{
+  "declared": {
+    "parsed": {
+      "actions": [
+        {
+          "description": "Choose a queue.",
+          "effect": "write",
+          "name": "assign",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "queue": {
+                "enum": [
+                  "z",
+                  "a"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "queue"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "agent_id": "synthetic/contract",
+      "input": {},
+      "instructions": null,
+      "outputs": [
+        {
+          "description": "Draft.",
+          "max_chars": 40,
+          "name": "draft"
+        }
+      ],
+      "questions": [
+        {
+          "choices": [
+            "z",
+            "a"
+          ],
+          "criteria": {
+            "a": "Last",
+            "z": "First"
+          },
+          "instructions": "Select a route.",
+          "key": "route",
+          "levels": null,
+          "type": "choice"
+        },
+        {
+          "choices": [
+            "first",
+            "last"
+          ],
+          "criteria": {
+            "first": "Low",
+            "last": "High"
+          },
+          "instructions": "Select a level.",
+          "key": "rank",
+          "levels": {
+            "first": {
+              "criterion": "Low",
+              "score": 0.0
+            },
+            "last": {
+              "criterion": "High",
+              "score": 2.0
+            }
+          },
+          "type": "score"
+        }
+      ],
+      "service_id": "router",
+      "slot": "reader"
+    },
+    "request": {
+      "actions": [
+        {
+          "description": "Choose a queue.",
+          "effect": "write",
+          "name": "assign",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "queue": {
+                "enum": [
+                  "z",
+                  "a"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "queue"
+            ],
+            "type": "object"
+          }
+        }
+      ],
+      "agent_id": "synthetic/contract",
+      "input": {},
+      "outputs": [
+        {
+          "description": "Draft.",
+          "max_chars": 40,
+          "name": "draft"
+        }
+      ],
+      "questions": [
+        {
+          "choices": [
+            "z",
+            "a"
+          ],
+          "criteria": {
+            "a": "Last",
+            "z": "First"
+          },
+          "instructions": "Select a route.",
+          "key": "route",
+          "type": "choice"
+        },
+        {
+          "choices": [
+            "first",
+            "last"
+          ],
+          "criteria": {
+            "first": "Low",
+            "last": "High"
+          },
+          "instructions": "Select a level.",
+          "key": "rank",
+          "levels": {
+            "first": {
+              "criterion": "Low",
+              "score": 0.0
+            },
+            "last": {
+              "criterion": "High",
+              "score": 2.0
+            }
+          },
+          "type": "score"
+        }
+      ],
+      "service_id": "router",
+      "slot": "reader"
+    },
+    "response": {
+      "actions": [
+        {
+          "arguments": {
+            "queue": "z"
+          },
+          "name": "assign"
+        }
+      ],
+      "answers": {
+        "rank": {
+          "confidence": 0.75,
+          "value": "first"
+        },
+        "route": {
+          "probabilities": {
+            "a": 0.5,
+            "z": 0.5
+          },
+          "value": "z"
+        }
+      },
+      "service_version": "r1",
+      "usage": {
+        "input_tokens": 2,
+        "output_tokens": 1
+      }
+    },
+    "validated": {
+      "actions": [
+        {
+          "arguments": {
+            "queue": "z"
+          },
+          "name": "assign"
+        }
+      ],
+      "answers": {
+        "rank": {
+          "confidence": 0.75,
+          "label": "first",
+          "probabilities": {
+            "first": 0.75,
+            "last": 0.25
+          },
+          "rationale": null
+        },
+        "route": {
+          "confidence": 0.5,
+          "label": "z",
+          "probabilities": {
+            "a": 0.5,
+            "z": 0.5
+          },
+          "rationale": null
+        }
+      },
+      "model": null,
+      "outputs": {},
+      "service_version": "r1",
+      "tool_calls": [],
+      "usage": {
+        "cost_usd": null,
+        "input_tokens": 2,
+        "output_tokens": 1
+      }
+    }
+  },
+  "draws_sha256": "630f66182b46f3b448dfdafac49041b3607b9f66d73a08bd34427912a85dffb2",
+  "limits": {
+    "actions": 16,
+    "arguments": 16000,
+    "input": 100000,
+    "questions": 64,
+    "response": 65536
+  },
+  "manifest_sha256": "7c415bd9cf26de5a2a55890337f426edd066a963ddd84d545d538935b2853dfc",
+  "manifest_version": "0.4",
+  "minimal": {
+    "parsed": {
+      "actions": [],
+      "agent_id": "synthetic/contract",
+      "input": {},
+      "instructions": null,
+      "outputs": [],
+      "questions": [
+        {
+          "choices": [
+            "z",
+            "a"
+          ],
+          "criteria": {
+            "a": "Last",
+            "z": "First"
+          },
+          "instructions": "Select a route.",
+          "key": "route",
+          "levels": null,
+          "type": "choice"
+        },
+        {
+          "choices": [
+            "first",
+            "last"
+          ],
+          "criteria": {
+            "first": "Low",
+            "last": "High"
+          },
+          "instructions": "Select a level.",
+          "key": "rank",
+          "levels": {
+            "first": {
+              "criterion": "Low",
+              "score": 0.0
+            },
+            "last": {
+              "criterion": "High",
+              "score": 2.0
+            }
+          },
+          "type": "score"
+        }
+      ],
+      "service_id": null,
+      "slot": "reader"
+    },
+    "request": {
+      "agent_id": "synthetic/contract",
+      "input": {},
+      "questions": [
+        {
+          "choices": [
+            "z",
+            "a"
+          ],
+          "criteria": {
+            "a": "Last",
+            "z": "First"
+          },
+          "instructions": "Select a route.",
+          "key": "route",
+          "type": "choice"
+        },
+        {
+          "choices": [
+            "first",
+            "last"
+          ],
+          "criteria": {
+            "first": "Low",
+            "last": "High"
+          },
+          "instructions": "Select a level.",
+          "key": "rank",
+          "levels": {
+            "first": {
+              "criterion": "Low",
+              "score": 0.0
+            },
+            "last": {
+              "criterion": "High",
+              "score": 2.0
+            }
+          },
+          "type": "score"
+        }
+      ],
+      "service_id": null,
+      "slot": "reader"
+    },
+    "response": {
+      "answers": {
+        "rank": {
+          "confidence": 0.75,
+          "value": "first"
+        },
+        "route": {
+          "probabilities": {
+            "a": 0.5,
+            "z": 0.5
+          },
+          "value": "z"
+        }
+      }
+    },
+    "validated": {
+      "answers": {
+        "rank": {
+          "confidence": 0.75,
+          "label": "first",
+          "probabilities": {
+            "first": 0.75,
+            "last": 0.25
+          },
+          "rationale": null
+        },
+        "route": {
+          "confidence": 0.5,
+          "label": "z",
+          "probabilities": {
+            "a": 0.5,
+            "z": 0.5
+          },
+          "rationale": null
+        }
+      },
+      "model": null,
+      "service_version": null,
+      "tool_calls": [],
+      "usage": {
+        "cost_usd": null,
+        "input_tokens": 0,
+        "output_tokens": 0
+      }
+    }
+  },
+  "provider_sha256": "206783c903ba669c014fd8ab98ef73381444c47873782a531d045c8dc94b151a",
+  "refusals": {
+    "arguments": "invalid_response",
+    "incomplete": "invalid_response",
+    "missing_label": "invalid_response",
+    "probability": "invalid_response",
+    "score": "invalid_response",
+    "usage": "invalid_response"
+  }
+}
