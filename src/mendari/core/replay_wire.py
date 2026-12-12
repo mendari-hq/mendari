@@ -200,6 +200,23 @@ class Step(Record):
         "unreadable",
     ]
     at: Ordinal | None
+    changed: bool = False
+    causes: Annotated[
+        list[
+            Literal[
+                "quota",
+                "origin_unapproved",
+                "origin_unavailable",
+                "origin_withdrawn",
+                "origin_untrusted",
+                "origin_unknown",
+                "operator",
+                "unavailable",
+                "shadow",
+            ]
+        ],
+        Field(max_length=9),
+    ] = Field(default_factory=list)
 
 
 class Output(Record):
@@ -323,9 +340,11 @@ class Link(Record):
     after: Annotated[list[str], Field(min_length=1, max_length=16)]
     upstream: Annotated[list[Previous], Field(min_length=1, max_length=199)]
 
-    def agrees(self, facts: Facts) -> bool:
+    def agrees(self, facts: Facts, current_id: str) -> bool:
         names = [entry.id for entry in self.upstream]
         _unique(names)
+        if self.id != names[0] or current_id in names:
+            return False
         if any(not workflow_runs.DECISION_ID.fullmatch(name) for name in names):
             return False
         if len(self.upstream) != len(facts.upstream):
@@ -342,6 +361,12 @@ class Link(Record):
             ):
                 return False
         return True
+
+
+class StoredOverride(Record):
+    approved_by: str
+    reference: str
+    allow_auto: bool
 
 
 class Stored(Record):
@@ -366,7 +391,7 @@ class Stored(Record):
     cost_usd: float | None
     usage: Usage
     input_hash: str
-    governance: dict[str, Any] | None
+    governance: StoredOverride | None
     input_issues: list[dict[str, Any]]
     data_coverage: dict[str, Any] | None
     site_codes: dict[str, str] | None
@@ -390,14 +415,29 @@ class Stored(Record):
             and (self.shadow is not None) == member.facts.shadow
             and (self.shadow.held_from if self.shadow is not None else None) == observed.held_from
             and (self.workflow_run is not None) == bool(member.facts.upstream)
-            and (self.workflow_run is None or self.workflow_run.agrees(member.facts))
+            and (self.workflow_run is None or self.workflow_run.agrees(member.facts, self.id))
             and self._answers_agree(member)
         )
 
     def _answers_agree(self, member: Member) -> bool:
         policy, bindings = member.facts.evaluation, member.bindings
         if policy is None:
-            return not self.answers and not self.written and self.confidence is None
+            return (
+                not self.answers
+                and not self.errors
+                and not self.written
+                and self.confidence is None
+            )
+        if self.governance is None:
+            if policy.governance is not None:
+                return False
+        elif (
+            policy.governance is None
+            or self.governance.allow_auto is not policy.governance.allow_auto
+            or not self.governance.approved_by.strip()
+            or not self.governance.reference.strip()
+        ):
+            return False
         if bindings is None:
             return False
         primary = self.answers.get(self.primary)
@@ -477,6 +517,10 @@ def _constraints(data: Member) -> None:
         x.position for x in facts.upstream
     }:
         raise ValueError("after")
+    # The ancestry is topologically ordered. Its final element has no
+    # descendant in the list, so the current decision must name it directly.
+    if facts.upstream and len(facts.upstream) - 1 not in facts.after:
+        raise ValueError("unlinked ancestor")
     if any(p >= 8 for p in facts.outputs) or len(facts.limits) > 2048:
         raise ValueError("limits")
     _unique([x.output for x in observed.outputs])
@@ -486,7 +530,12 @@ def _constraints(data: Member) -> None:
         raise ValueError("action order")
     policy = facts.evaluation
     if policy is None:
-        if facts.outputs or observed.rule is not None or observed.recommendation is not None:
+        if (
+            data.bindings is not None
+            or facts.outputs
+            or observed.rule is not None
+            or observed.recommendation is not None
+        ):
             raise ValueError("no policy")
         return
     primary = _question(policy, policy.primary)

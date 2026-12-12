@@ -1498,23 +1498,32 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
         candidates: Counter[str] = Counter()
         policy_changes = runtime_changes = 0
         cap = replay_wire.MAX_BYTES + 2
-        while line := stream.readline(cap):
-            n += 1
-            if len(line) == cap:
-                # Discard the rest of only this row. A malformed row cannot hide the next.
-                while line and not line.endswith(b"\n"):
-                    line = stream.readline(cap)
-                checked = replay.Report("invalid")
-            else:
-                checked = replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
-            print(json.dumps({"row": n, **checked.public()}))
-            counts[checked.status] += 1
-            if args.candidate:
-                candidates[checked.candidate or "not_run"] += 1
-                policy_changes += bool(checked.candidate_differences)
-                runtime_changes += bool(checked.runtime_differences)
-            status = max(status, checked.exit_code)
+        incomplete = False
+        try:
+            while line := stream.readline(cap):
+                if len(line) == cap:
+                    # Discard the rest of only this row. A malformed row cannot hide the next.
+                    while line and not line.endswith(b"\n"):
+                        line = stream.readline(cap)
+                    checked = replay.Report("invalid")
+                else:
+                    checked = replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
+                n += 1
+                print(json.dumps({"row": n, **checked.public()}))
+                counts[checked.status] += 1
+                if args.candidate:
+                    candidates[checked.candidate or "not_run"] += 1
+                    policy_changes += bool(checked.candidate_differences)
+                    runtime_changes += bool(checked.runtime_differences)
+                status = max(status, checked.exit_code)
+        except OSError:
+            # A source that stopped mid-row supplied no result for that row.
+            # Keep the counts for every complete preceding reply.
+            incomplete = True
+            status = 2
         summary: dict[str, Any] = {"rows": n, "counts": dict(counts)}
+        if incomplete:
+            summary["incomplete"] = True
         if args.candidate:
             summary.update(
                 candidates=dict(candidates),

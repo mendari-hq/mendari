@@ -131,7 +131,7 @@ def test_provider_workflow_and_scope_reasons_remain_in_order() -> None:
         for k, i in [("calibration", 0), ("repeat", 1), ("check", 1), ("check", 2)]
     ]
     f.update(
-        after=[0],
+        after=[1],
         upstream=[
             {"position": 0, "state": "waits", "version": "other"},
             {"position": 1, "state": "blocked", "version": "same"},
@@ -236,7 +236,7 @@ def test_the_workflow_summary_begins_exactly_after_the_third_position(
 ) -> None:
     case = independent()
     case["facts"].update(
-        after=[0],
+        after=[length - 1],
         upstream=[{"position": i, "state": "blocked", "version": "other"} for i in range(length)],
     )
     assert steps(case) == [
@@ -291,7 +291,10 @@ def test_shadow_recomputes_without_removing_any_other_stop(stop: str) -> None:
         review="pending",
         held_from="AUTO" if stop == "shadow only" else "HUMAN_REVIEW",
     )
-    case["observed"]["reasons"].append({"code": "hold", "at": None})
+    other = {"holds": ["operator"], "origin": ["origin_withdrawn"], "quota": ["quota"]}
+    case["observed"]["reasons"].append(
+        {"code": "hold", "at": None, "changed": True, "causes": [*other.get(stop, []), "shadow"]}
+    )
     assert replay.verify(wire(case), candidate=True).exit_code == 0
 
 
@@ -395,3 +398,68 @@ def test_hold_reason_keeps_the_closed_source_without_any_rendered_text(cause: st
     else:
         p["origin"] = ["withdrawn"]
     assert replay.verify(wire(case)).differences == ("reasons",)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "label",
+        "risk",
+        "variant",
+        "provider",
+        "recommendation",
+        "translated",
+        "limit",
+        "canned",
+        "unapproved_block",
+        "translated_block",
+        "limited_block",
+        "canned_block",
+    ],
+)
+def test_the_effective_reason_precedes_later_restrictions(reason: str) -> None:
+    case = independent()
+    facts = case["facts"]
+    p = facts["evaluation"]
+    if reason.endswith("_block"):
+        p["rules"][0]["outcome"] = "BLOCK"
+    if reason == "label":
+        p["labels"] = [{"label": 0, "allow_auto": False, "threshold": None}]
+    elif reason == "risk":
+        p.update(risk=4, rules=[])
+        case["observed"]["rule"] = None
+    elif reason == "variant":
+        p["variants"] = [{"slot": 0, "allowed": [0], "running": 1}]
+    elif reason == "provider":
+        p["failures"] = [{"question": 0, "category": "timeout"}]
+    elif reason == "recommendation":
+        p["questions"] = [2, 2]
+        p["answers"][0]["question"] = p["rules"][0]["question"] = 1
+        p["rules"][0]["recommendation"] = None
+    elif reason == "unapproved_block":
+        p["origin"] = ["unapproved", "withdrawn"]
+    elif reason.startswith("translated"):
+        p["translated"] = [0, 1]
+    elif reason in ("limit", "limited_block"):
+        facts["limits"] = [4, 5]
+    else:
+        p["canned"] = True
+    p["caps"] = [{"kind": "check", "group": 0}]
+    checked = replay.evaluate(grammar.Facts.model_validate(facts), case["arithmetic"])
+    assert checked["outcome"] == ("ABSTAIN" if reason == "recommendation" else "HUMAN_REVIEW")
+    assert [r["code"] for r in checked["reasons"] if r.get("changed")] == [reason]
+    if reason == "unapproved_block":
+        assert checked["reasons"][1]["causes"] == ["origin_unapproved", "origin_withdrawn"]
+
+
+def test_a_cap_is_informational_on_a_decision_already_sent_to_review() -> None:
+    case = independent()
+    facts = case["facts"]
+    p = facts["evaluation"]
+    p["rules"][0]["outcome"] = "HUMAN_REVIEW"
+    p.update(translated=[0], canned=True, caps=[{"kind": "repeat", "group": 0}])
+    facts.update(
+        limits=[0], upstream=[{"position": 0, "state": "waits", "version": "other"}], after=[0]
+    )
+    checked = replay.evaluate(grammar.Facts.model_validate(facts), case["arithmetic"])
+    assert len(checked["reasons"]) == 7 and not any(s.get("changed") for s in checked["reasons"])

@@ -614,7 +614,13 @@ ENUMS: dict[str, dict[str, Any]] = {
 DATACLASSES: dict[str, dict[str, Any]] = {
     "mendari.core.policy_view.PolicyView": {
         "frozen": True,
-        "fields": {"policy": "required", "risk": "required", "passes": [], "causes": {}},
+        "fields": {
+            "policy": "required",
+            "risk": "required",
+            "passes": [],
+            "changed_at": [],
+            "causes": {},
+        },
     },
     "mendari.core.policy_view.Proposal": {
         "frozen": True,
@@ -925,7 +931,9 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
     },
     "mendari.core.policy.action_stops": {"vouched": "True", "trace": "None"},
     "mendari.core.workflow_runs.caps": {"trace": "None"},
-    "mendari.core.policy_view.observed": {"ref": "None"},
+    "mendari.core.policy_view.observed": {"ref": "None", "lowers": "False"},
+    "mendari.core.policy_view.observed_caps": {"lowers": "False"},
+    "mendari.core.policy_view.observed_inputs": {"lowers": "False"},
     "mendari.core.policy.disposition": {"automating": "True", "refused_before": "False"},
     "mendari.core.policy._cap": {
         "hold": "None",
@@ -1045,6 +1053,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "risk: Risk",
         "passes: list[list[tuple[str, str | int | None]]] = "
         "field(default_factory=list, repr=False, compare=False)",
+        "changed_at: list[int | None] = field(default_factory=list, repr=False, compare=False)",
         "causes: dict[tuple[str, str], tuple[str, int]] = "
         "field(default_factory=dict, repr=False, compare=False)",
     ],

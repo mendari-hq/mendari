@@ -181,15 +181,15 @@ def test_a_workflow_binding_preserves_prefix_equality_and_actual_predecessors(
     ids = ["12345678-0000-4000-8000-00000000000" + str(i) for i in range(2)]
     rows = [{"state": "settled", "version": "same", "id": ident} for ident in ids]
     value["workflow_run"] = {
-        "id": "91234567-0000-4000-8000-000000000000",
-        "after": ids[:1],
+        "id": ids[0],
+        "after": ids[1:],
         "upstream": rows,
     }
     facts = value["policy_replay"]["facts"]
     facts["upstream"] = [
         {"position": n, "prefix": 0, "state": "settled", "version": "same"} for n in range(2)
     ]
-    facts["after"] = [0]
+    facts["after"] = [1]
     assert replay.document(wire(value)).status == "same"
     rows[1]["id"] = "invalid"
     assert replay.document(wire(value)).status == "invalid"
@@ -200,9 +200,9 @@ def test_a_workflow_binding_preserves_prefix_equality_and_actual_predecessors(
     rows[0]["state"] = "waits"
     assert replay.document(wire(value)).status == "invalid"
     rows[0]["state"] = "settled"
-    value["workflow_run"]["after"] = ids[1:]
-    assert replay.document(wire(value)).status == "invalid"
     value["workflow_run"]["after"] = ids[:1]
+    assert replay.document(wire(value)).status == "invalid"
+    value["workflow_run"]["after"] = ids[1:]
     rows[1]["id"] = "87654321" + ids[1][8:]
     assert replay.document(wire(value)).status == "invalid"
 
@@ -406,11 +406,12 @@ def test_a_detached_workflow_must_describe_a_possible_ancestry(
 ) -> None:
     value = copy.deepcopy(record)
     ids = [f"1234567{i}-0000-4000-8000-000000000000" for i in range(3)]
-    value["workflow_run"] = link = {
+    link: dict[str, Any] = {
         "id": ids[0],
         "after": [ids[-1]],
         "upstream": [{"state": "settled", "version": "same", "id": name} for name in ids],
     }
+    value["workflow_run"] = link
     facts = value["policy_replay"]["facts"]
     facts["upstream"] = [{"position": i, "state": "settled", "version": "same"} for i in range(3)]
     facts["after"] = [2]
@@ -436,7 +437,7 @@ def test_a_read_error_after_one_record_retains_the_completed_counts(
     from mendari.cli import main
 
     class Stops(BytesIO):
-        def readline(self, size: int = -1) -> bytes:
+        def readline(self, size: int | None = -1) -> bytes:
             if self.tell():
                 raise OSError("private-input-marker")
             return super().readline(size)

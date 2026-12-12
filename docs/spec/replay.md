@@ -25,7 +25,9 @@ oversized line and continues at the next line. The final summary gives the
 row count and counts by status. With `--candidate`, it includes `candidates`
 (including `not_run` for rows that did not qualify), `policy_changes` and
 `runtime_changes`. A row can contribute to both change counts. Empty input
-and unreadable files exit 2 without printing a file path.
+and unreadable files exit 2 without printing a file path. A read error
+partway through a stream preserves counts for the complete rows and sets
+`incomplete` to true in the summary.
 
 Protect files as decision metadata. A member omits free text, names and
 arguments, but its exact scores and the sequence of applied restrictions
@@ -36,7 +38,7 @@ can still be sensitive. A full record can contain plaintext.
 | Status | Meaning |
 |---|---|
 | `same` | The installed historical evaluator reproduced all compared fields. |
-| `no_policy` | The refusal or unreadable-input path agreed. Rules were never invoked. |
+| `no_policy` | The pre-policy result agreed. The `branch` field names `refused` or `unreadable`. Rules were never invoked. |
 | `changed` | At least one structural field differed. |
 | `legacy` | An earlier record lacks the original operands. |
 | `unavailable` | The producer explicitly reported `bounds` or `no_basis`. |
@@ -106,6 +108,11 @@ The output positions follow sorted written-output names. A detached member
 can omit these bindings. The reader checks displayed values at six decimal
 places and uses the original binary64 values for the judgment. It checks
 the predecessor sequence, states, versions and direct links as well.
+The root is the first upstream decision. The last upstream decision must
+be a direct predecessor. A decision cannot be its own ancestor. Where
+the policy ran, the recorded override and the policy facts must agree
+on its presence and on the boolean `allow_auto`. A pre-policy branch
+has no provider answers, provider errors or bindings.
 
 The engine applies the same rule selection, caps, workflow and action gates
 as a live decision. A shadow replay also evaluates without the shadow hold,
@@ -113,6 +120,14 @@ keeping all other restrictions. The comparator checks `observed` separately.
 It checks the outcome, recommendation, priority, selected rule, fallback,
 shadow outcome, initial review state, reason sequence, output states and
 ordered action judgments. It never substitutes a later reviewer decision.
+
+A reason carries `changed: true` when it lowered the outcome. Omitted
+`changed` means false. Only the first restriction that lowers the outcome
+can have this effect in a pass. An identical reason on a decision already
+sent to review is informational. The `causes` of a hold preserve the ordered
+quota, registry, operator, unavailability and shadow codes that applied.
+The registry restriction on a block keeps its registry causes. These codes
+carry no operator messages or identifying labels.
 
 | Ordered reason codes | What they identify |
 |---|---|
