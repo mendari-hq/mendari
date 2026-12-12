@@ -94,7 +94,7 @@ def _made(target: str, store: AuditStore) -> fmt.TrustEntry:
 
 
 def test_the_hosted_archive_is_a_complete_independently_verifiable_export(
-    store: AuditStore, db_target: str
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _made(db_target, store)
     bucket = Bucket()
@@ -119,8 +119,14 @@ def test_the_hosted_archive_is_a_complete_independently_verifiable_export(
     assert a and a.count == 366
     assert b and b.count == 86 and a.bundle != b.bundle
     assert writer.binding("unknown") is None
+
+    def no_write(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("an idle healthy call attempted a conditional write")
+
+    monkeypatch.setattr(bucket, "create", no_write)
+    monkeypatch.setattr(bucket, "replace", no_write)
     wrote = len(bucket.writes)
-    assert writer.publish(store).heads == 0
+    assert _archive(bucket, root).publish(store) == hosted.Published(0, False, 538, result.time)
     assert len(bucket.writes) == wrote
 
 
@@ -448,6 +454,40 @@ def test_a_late_commit_response_is_resolved_only_by_a_fresh_read(
     resumed.objects = bucket.objects
     assert _archive(resumed, root).publish(store).heads == (2 if late == "checkpoint-ack" else 3)
     assert len(resumed.objects["checkpoint"]) == 3
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_the_offline_verification_must_finish_before_the_archive_deadline(
+    store: AuditStore,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    directory: bool,
+) -> None:
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    writer.publish(store)
+    now = [1.0]
+    verify = fmt.verify_log
+
+    def late(*args: Any) -> fmt.LogReport:
+        result = verify(*args)
+        now[0] = 2.0
+        return result
+
+    monkeypatch.setattr(fmt, "verify_log", late)
+    utc = clock.utc_now()
+    reader = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, until=2)
+    with (
+        clock.override(utc=lambda: utc, monotonic=lambda: now[0]),
+        pytest.raises(hosted.ArchiveError, match="archive_deadline"),
+    ):
+        if directory:
+            reader.restore(tmp_path / "late")
+        else:
+            reader.reconstruct()
 
 
 @pytest.mark.parametrize("workers", [1, 2])
