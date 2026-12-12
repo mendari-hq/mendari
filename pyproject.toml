@@ -82,8 +82,16 @@ docs = [
 ]
 
 [build-system]
-# Pinned, so wheels and images always build with the same backend; bump it deliberately.
-requires = ["hatchling==1.32.4"]
+# Isolated builds of the sdist have no uv.lock. Pin the backend's entire dependency
+# tree here. scripts/check_rebuild.py checks the resolution for every target.
+requires = [
+    "hatchling==1.32.4",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
 build-backend = "hatchling.build"
 
 # The source distribution holds what a wheel is built from (the package, with its vendored
