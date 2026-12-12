@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Decision-policy operands with exact bits and the original summation order (ADR-0040)."""
+
+from __future__ import annotations
+
+import math
+import random
+import struct
+import sys
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from mendari.core import replay_arithmetic as math64
+from mendari.core.policy import matches
+from mendari.core.spec import Condition
+from mendari.providers.base import Answer, ProviderInfo
+
+
+def test_display_precision_is_not_a_replay_source() -> None:
+    p = math.nextafter(0.9, 0.0)
+    a = Answer(
+        "q",
+        "a",
+        p,
+        {"a": p, "b": 1 - p},
+        ProviderInfo("s", "v", "rules"),
+        value=math.nextafter(2.0, 0.0),
+    )
+    shown = a.to_dict()
+    rounded = replace(
+        a,
+        confidence=shown["confidence"],
+        value=shown["value"],
+        probabilities=shown["probabilities"],
+    )
+    assert a.value is not None
+    actual = replace(
+        a,
+        confidence=math64.real(math64.bits(a.confidence)),
+        value=math64.real(math64.bits(a.value)),
+        probabilities={k: math64.real(math64.bits(v)) for k, v in a.probabilities.items()},
+    )
+    for rule in (
+        Condition(question="q", labels=["a"], min_confidence=0.9),
+        Condition(question="q", labels=["a"], min_probability=0.9),
+        Condition(question="q", min_score=2.0),
+    ):
+        assert not matches(rule, a) and matches(rule, rounded)
+        assert not matches(rule, actual)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0.0,
+        -0.0,
+        math.ulp(0.0),
+        sys.float_info.min,
+        -1.0,
+        sys.float_info.max,
+        math.nextafter(0.9, 0.0),
+        0.9,
+    ],
+)
+def test_preserves_every_bit_and_signed_zero(value: float) -> None:
+    encoded = struct.pack(">d", value).hex()
+    assert math64.bits(value) == encoded
+    assert math64.real(encoded).hex() == value.hex()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        None,
+        -1,
+        "0",
+        "+000000000000000",
+        "A" * 16,
+        " " * 16,
+        "fff0000000000000",
+        "7ff0000000000000",
+        "7ff8000000000000",
+        "0" * 16 + "\n",
+        ["0" * 16],
+        b"0" * 16,
+    ],
+)
+def test_numbers_do_not_coerce_or_round(value: Any) -> None:
+    with pytest.raises(ValueError):
+        math64.real(value)
+
+
+@pytest.mark.parametrize("value", [True, None, 1, "0", math.nan, -math.inf, math.inf])
+def test_only_finite_binary64_inputs_are_encoded(value: Any) -> None:
+    with pytest.raises(ValueError):
+        math64.bits(value)
+
+
+@pytest.mark.parametrize("value", [-0.1, math.nextafter(1, 2)])
+def test_probability_range_is_checked_before_evaluation(value: float) -> None:
+    assert math64.real(math64.bits(value)) == value
+    with pytest.raises(ValueError):
+        math64.probability(math64.bits(value))
+
+
+def test_actual_permutation_is_preserved_even_with_repeated_labels() -> None:
+    p = {0: 0.1, 1: 0.2, 2: 0.3, 3: 0.4}
+    labels = (0, 1, 2, 0)
+    first, second = (0, 1, 2), (2, 1, 0)
+    assert math64.mass(labels, first, p, math64.LEFT) == 0.6000000000000001
+    assert math64.mass(labels, second, p, math64.LEFT) == 0.6
+    assert math64.mass(labels, first, p, math64.COMPENSATED) == 0.6
+    assert math64.mass(labels, second, p, math64.COMPENSATED) == 0.6
+    assert math64.mass(labels, second, {0: 0.2}, math64.COMPENSATED) == 0.2
+    assert math64.mass(labels, first, p, math64.NATIVE) == sum(p[k] for k in first)
+    for bad in ((0, 1, 1), (0, 1), (0, 1, 2, 3), (0, 2, False)):
+        with pytest.raises(ValueError):
+            math64.mass(labels, bad, p, math64.LEFT)
+    with pytest.raises(ValueError):
+        math64.mass(labels, first, p, "future")
+
+
+def test_ten_thousand_synthetic_traversals_agree_bit_for_bit_with_this_runtime() -> None:
+    rand = random.Random(40617)
+    profile = math64.LEFT if sys.version_info[:2] == (3, 11) else math64.COMPENSATED
+    for i in range(10_000):
+        count = rand.randint(2, 255)
+        values = [rand.random() for _ in range(count)]
+        if i % 3 == 0:
+            values[0] = math.ulp(0.0)
+        if i % 4 == 0 and count > 2:
+            values[1] = -0.0
+        scale = math.fsum(values)
+        normalized = [v / scale for v in values]
+        assert math64.total(normalized, profile).hex() == sum(normalized).hex()
