@@ -851,8 +851,10 @@ the bridge retain their original bytes.
   head and its introduction still require the configured signers. A shipped
   root must match the original key, including when the first signing turn runs
   in a later process. Check the other store again before the first signature
-  or a rotation. On Postgres the two logs try a common transaction lock for
-  those changes, before reading each other's public history. The schema opening
+  or a rotation. On Postgres the two logs try a common transaction lock in
+  the active schema before reading each other's public history. The schema
+  OID keeps independent installations in one database from contending for
+  the same identity lock. The schema opening
   takes that lock in its existing round trip and only requires it for creation
   or migration. SQLite rechecks the choice inside its write transaction. A busy
   lock defers work. Ordinary log turns retain their independent locks.

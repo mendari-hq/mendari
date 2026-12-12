@@ -60,6 +60,7 @@ from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
 from mendari.core.db import (
     LOG_IDENTITY_LOCK,
     SCHEMA_ROW,
+    TRY_LOG_IDENTITY,
     Backend,
     Insert,
     PostgresBackend,
@@ -401,10 +402,7 @@ class Integrator:
     def _separate(self, db: Session, origin: str) -> None:
         """Serialize the two stores' first signatures and rotations, never ordinary turns."""
         if isinstance(self._db, PostgresBackend):
-            held = db.one(
-                "SELECT pg_try_advisory_xact_lock(?::int, ?::int) AS held",
-                LOG_IDENTITY_LOCK,
-            )
+            held = db.one(f"SELECT {TRY_LOG_IDENTITY} AS held", LOG_IDENTITY_LOCK)
             if not held or not held["held"]:
                 raise _Lost
         try:

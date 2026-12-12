@@ -513,7 +513,15 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/vectors/log/keys\.json$"],
         [r"^tests/test_log_format\.py$"],
         [r"^tests/test_deploy\.py$"],
+        [r"^src/mendari/hub/registry\.py$"],
     ]
+    # This allowance is only the _require_signer parameter's Python type.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    signer_type = config["allowlists"][-1]
+    assert signer_type["targetRules"] == ["generic-api-key"]
+    assert signer_type["regexTarget"] == "match"
+    assert signer_type["regexes"] == [rf"^key: {Ed25519PrivateKey.__name__}\s*$"]
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()
     marker = "gitleaks" + ":allow"
