@@ -94,6 +94,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from asyncio import CancelledError
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -165,7 +166,7 @@ from mendari.settings import REQUEST_LIMIT_S
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 # Prefix stored in `store_jobs.claim` (with `claimed_until` NULL) when a slice dropped a case
 # with paid calls or could not save paid cases (re-check 9, R9-1). Disjoint from active claims
-# (32-char lowercase UUID4 hex), requires no schema change (`mendari-engine/2`), and is never
+# (a prefixed UUID, plain on older jobs), requires no schema change, and is never
 # exposed by `_shown()`.
 _PAUSED = "paused:"
 _REVIEWED = "reviewed:"
@@ -319,6 +320,18 @@ class _Attempts:
             for name, calls in self.current.totals().items():
                 total.setdefault(name, Metered()).add(calls)
         return total
+
+    def interrupted(self, store: AuditStore, org: str, reader: str | None) -> tuple[bool, int]:
+        """Settle only work before any progress write. A returned slice owns its own usage."""
+        known = self.usage()
+        billed = any(m.calls for m in known.values())
+        with last_step(), tenancy.acting_for(org):
+            unkept = counted(store, known) if billed else 0
+            if self.reads:
+                assert reader is not None
+                with suppress(Unavailable):
+                    store.chain_input_reads(org, self.reads, reader=reader)
+        return billed, unkept
 
 
 @dataclass(frozen=True)
@@ -766,7 +779,10 @@ class JobStore:
             (row["claim"], row["claimed_until"])
             if step is None
             and pay_again
-            and str(row["claim"]).startswith((_PAUSED, _REVIEWED, _job_steps.ACTIVE))
+            and (
+                (reviewed and row["claimed_until"] is not None)
+                or str(row["claim"]).startswith((_PAUSED, _REVIEWED, _job_steps.ACTIVE))
+            )
             else None
         )
         if not claim_confirmed:
@@ -783,20 +799,13 @@ class JobStore:
             # A local decision can be interrupted before making any call.
             # Only a local decision that handed back its meter establishes
             # a zero-send result. A missing report leaves the claim active.
-            known = attempts.usage()
-            billed = any(m.calls for m in known.values())
+            billed, unkept = attempts.interrupted(self.store, org, reader)
             uncertain = attempts.current is not None and (
                 attempts.remote or not attempts.current.reported
             )
-            if attempts.reads:
-                assert reader is not None
-                with last_step(), tenancy.acting_for(org), suppress(Unavailable):
-                    self.store.chain_input_reads(org, attempts.reads, reader=reader)
             if billed or uncertain:
                 if step is not None:
                     step.claim.unconfirmed = True
-                with last_step(), tenancy.acting_for(org):
-                    unkept = counted(self.store, known)
                 if step is None and billed:
                     failed = _job_steps.End(
                         "unsaved", len(attempts.results), paid=True, unkept=unkept
@@ -820,7 +829,9 @@ class JobStore:
             # when its claim expires (when the store can say so now). A busy store met as the
             # slice read what it runs (a refusal of its own has its own words) is the job's to
             # say.
-            self._release(org, job_id, claim, step=step, prior=prior)
+            lost = self._release(org, job_id, claim, step=step, prior=prior)
+            if lost is not None:
+                return lost
             if type(refused) is StoreBusy:
                 raise _busy_step(refused, done, total) from None
             raise
@@ -842,10 +853,28 @@ class JobStore:
                     return self._fail(org, job_id, claim, str(error), step=step)
                 except Unavailable as refused:
                     if step is None or not step.claim.unconfirmed:
-                        self._release(org, job_id, claim, step=step, prior=prior)
+                        lost = self._release(org, job_id, claim, step=step, prior=prior)
+                        if lost is not None:
+                            return lost
                     if type(refused) is StoreBusy:
                         raise _busy_step(refused, done, total, cannot=str(error)) from None
                     raise
+        except (Exception, CancelledError) as error:
+            # Unexpected provider errors and cancellation can interrupt a
+            # partially metered case. Nothing has tried to save this slice.
+            # Keep its claim through expiry and preserve the underlying error.
+            if step is not None:
+                step.claim.unconfirmed = True
+            _, unkept = attempts.interrupted(self.store, org, reader)
+            if unkept:
+                if isinstance(error, CancelledError):
+                    error.add_note(usage_said(unkept))
+                else:
+                    failed = _job_steps.End(
+                        "unsaved", len(attempts.results), paid=True, unkept=unkept
+                    )
+                    raise _refusal(failed, row, done) from None
+            raise
         if part.short_s is not None:
             # It had not the time for one case: nothing decided, nothing paid for, and the
             # slice free again at once. The job as its claim left it, with why.

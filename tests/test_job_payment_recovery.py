@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from contextvars import Context
 from typing import Any
 
@@ -12,13 +13,13 @@ import pytest
 from mendari import Decision, retrying
 from mendari.client import CallFailed, Client
 from mendari.core import tenancy
-from mendari.errors import AccountRefused, MendariError, OutOfTime, StoreBusy
+from mendari.errors import AccountRefused, EvaluationUnrecorded, MendariError, OutOfTime, StoreBusy
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
 from mendari.providers.rules import RulesProvider
 from mendari.server.security_log import InternalError
 from tests.support.registry import HTTPS
-from tests.test_improvement_accounting import meter, reads
+from tests.test_improvement_accounting import library, meter, reads
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_job_advance_recovery import interrupt_at, phase_of
@@ -485,6 +486,46 @@ def test_a_provider_exception_preserves_earlier_usage_and_attempted_reads(
     again = advance(world, ident, "another", who=sample.headers)
     assert again.status_code == 503 and again.json()["paid_again"]
     assert usage(world) == len(calls) == 1 and world.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_partial_meter_survives_exceptional_exit_and_a_lost_ledger_is_reported(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, cancelled: bool, missing: bool
+) -> None:
+    from mendari.providers.base import RUN
+
+    site = sample.world
+    ident = sample.create().json()["id"]
+    before = reads(sample)
+    error = CancelledError if cancelled else RuntimeError
+
+    def stop(*a: Any, **kw: Any) -> None:
+        run = RUN.get()
+        assert run and run.measured
+        run.measured.call("agent")
+        run.measured.answered("agent", 5, 2, 0.01)
+        raise error("synthetic interruption")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Decision, "decide", stop)
+        if missing:
+            patch.setattr(type(site.db), "add_usage", busy)
+        expected = EvaluationUnrecorded if missing and not cancelled else error
+        with pytest.raises(expected) as caught:
+            library(sample).advance(ORG_A, ident, reader="reader")
+    if missing and cancelled:
+        assert "could not be counted" in caught.value.__notes__[0]
+    if missing and not cancelled:
+        assert isinstance(caught.value, EvaluationUnrecorded)
+        assert caught.value.paid_again and caught.value.calls_unkept == 1
+    assert usage(site) == int(not missing) and reads(sample) - before == 1
+    expire(site, ident)
+    paused = advance(site, ident, "fresh", who=sample.headers)
+    assert paused.status_code == 503 and paused.json()["paid_again"]
+    assert (
+        usage(site) == int(not missing) and not reports(site) and site.db.verify(notes=True)["ok"]
+    )
 
 
 @pytest.mark.parametrize("key", [None, KEY])
