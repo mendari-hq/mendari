@@ -99,6 +99,7 @@
     "mendari.hub.sites:SiteStore.register_site": {"WRITE hub_idempotency,hub_sites,hub_events": 1, "WRITE hub_sites,hub_events": 1},
     "mendari.hub.sites:SiteStore.request_ticket": {"WRITE hub_site_nonces": 1, "WRITE hub_tickets,hub_events": 1, "WRITE hub_tickets,hub_ticket_corrections,hub_events": 1},
     "mendari.hub.sites:SiteStore.revoke_site_key": {"WRITE hub_idempotency,hub_site_keys,hub_events": 1, "WRITE hub_site_keys,hub_events": 1},
-    "mendari.hub.sites:SiteStore.withdraw_ticket": {"WRITE hub_site_nonces,hub_tickets,hub_events": 1}
+    "mendari.hub.sites:SiteStore.withdraw_ticket": {"WRITE hub_site_nonces,hub_tickets,hub_events": 1},
+    "mendari.server.store_tests:_write": {"WRITE idempotency_keys": 1}
   }
 }

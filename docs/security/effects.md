@@ -38,6 +38,13 @@ admission, including when a signed withdrawal stops the pull. The store commits
 the draft, quota usage, creation event and request key together. A completed
 retry reads that evidence locally without contacting the registry or changing pins.
 
+A [keyed version test](../guides/api.md#retrying-a-versions-tests) uses the
+provider clients above. Each attempt meters its sends as evaluation usage,
+including interrupted cases. The agent's service receives a stable key for each
+case position, slot and draw. A service that ignores that key or a direct model
+call can charge again on restart. Each attempted correction chains an input read.
+The key row holds the aggregate receipt. A completed retry makes no provider call.
+
 ## Excluded, and why
 
 | Module | Why it is not one of Mendari's effects |

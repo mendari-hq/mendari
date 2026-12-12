@@ -36,6 +36,40 @@ def _object(**fields: Any) -> Schema:
     }
 
 
+def _test_results() -> Schema:
+    """Exactly one of a fresh run, the author's receipt, or a reader's receipt."""
+    counts = {"passed": _COUNT, "failed": _COUNT}
+    result = {"digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, **counts}
+    verdict = {"passed": {"type": "boolean"}, "failures": _LIST}
+    own = _object(name=_TEXT, **verdict)
+    proposed = _object(
+        case=_TEXT,
+        state={"const": "accepted"},
+        expect=_object(recommendation={"type": ["string", "null"]}),
+        **verdict,
+    )
+    reviewed = _object(**counts, cases={"type": "array", "items": proposed})
+    fresh = _object(
+        **result,
+        cases={"type": "array", "items": own},
+        proposed={"oneOf": [_NULL, reviewed]},
+    )
+    missing = {"const": "not_kept"}
+    receipts = []
+    for reader in (False, True):
+        unavailable = {"cases": missing}
+        if reader:
+            unavailable["proposed.cases"] = missing
+        receipts.append(
+            _object(
+                **result,
+                proposed=_object(**counts) if reader else _NULL,
+                replay=_object(complete={"const": False}, unavailable=_object(**unavailable)),
+            )
+        )
+    return {"oneOf": [fresh, *receipts]}
+
+
 def _draft(source: str) -> Schema:
     """Both responses describe creation, even after withdrawal or promotion."""
     copied = _object(id=_TEXT, version=_TEXT, digest=_TEXT)
@@ -186,11 +220,20 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
             "required": True,
             "content": {"application/octet-stream": binary, "application/gzip": binary},
         }
-    source = "upload" if route.store_source == "complete" else route.store_source
-    schema = _draft(source) if source else _answer(route.result_kind)
-    schema["properties"]["replay"] = _object(complete={"const": True}, unavailable=_object())
+    tests = route.result_kind == "store_version.tests/1"
+    if tests:
+        schema = _test_results()
+    else:
+        source = "upload" if route.store_source == "complete" else route.store_source
+        schema = _draft(source) if source else _answer(route.result_kind)
+        schema["properties"]["replay"] = _object(complete={"const": True}, unavailable=_object())
     success["content"]["application/json"]["schema"] = schema
     errors = dict(_ERRORS)
+    if tests:
+        errors[409] = (
+            "The run is in progress, its reservation changed or its original inputs are "
+            "unavailable. Retry only with Retry-After. Review usage if paid_again is true."
+        )
     if route.store_source == "hub":
         errors[404] = "The registry does not list this agent or version, or it was deleted."
         errors[409] = (
@@ -215,6 +258,11 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
                 }
             },
         }
+        if tests and status in (403, 404, 409, 429, 503):
+            error["content"]["application/json"]["schema"]["properties"]["paid_again"] = {
+                "const": True,
+                "description": "A new attempt can incur charges again. No automatic retry.",
+            }
         if status == 422 and (
             route.store_source is not None or route.result_kind == "store_dataset.created"
         ):

@@ -250,7 +250,7 @@ class Lease:
             self.settle(db, claim, (), refs, status)
 
 
-def acquire(store: AuditStore, org: str, ident: str, claim: Claim | None) -> Lease | None:
+def reserve(store: AuditStore, org: str, ident: str, claim: Claim | None) -> Lease | None:
     """Reserve the immutable declared bytes. The upload lock ends before assembly."""
     if not issued(ident):
         return None

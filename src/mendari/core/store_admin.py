@@ -9,14 +9,15 @@ A replacement promotion also names its adjacent retirement's predecessor.
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from mendari.core import ids, tenancy, upload_lease
+from mendari.core import idempotency, ids, tenancy, upload_lease
 from mendari.core.audit import AuditStore, _parsed, _sha, store_version_sha256
 from mendari.core.db import GUARD, Session, Write
 from mendari.core.idempotency import Claim, KeyRow, Replay, commit_reserved
@@ -24,6 +25,8 @@ from mendari.core.spec import is_version
 from mendari.log_format import event_hash
 
 _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+_RUN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_COUNT = re.compile(r"0|[1-9][0-9]{0,14}")
 _HASH = re.compile(r"[0-9a-f]{64}")
 _KEY_ID = re.compile(r"ed25519:[0-9a-f]{16}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -31,6 +34,8 @@ CREATED = "store_version.created"
 BEGUN = "store_upload.begun"
 PART = "store_upload.part"
 PROPOSAL = "store_dataset.proposal"
+TESTS = "store_version.tests/1"
+MAX_TEST_CASES = 500
 JOB = "store_job.created"
 IMPROVEMENT = "store_dataset.improvement"
 DATASET = "store_dataset.created"
@@ -133,6 +138,12 @@ def work_ids(kind: str, hashed: str, fingerprint: str, target: str | None) -> tu
     return (*work, _work_hash(kind, hashed, fingerprint, work))
 
 
+def test_selection(claim: Claim, commitment: str) -> tuple[str, ...]:
+    """Append the resolved work to this test run without drawing a second id."""
+    work = (claim.ids[0], commitment)
+    return (*work, _work_hash(TESTS, claim.key_hash, claim.fingerprint, work))
+
+
 def pull_registry(address: str) -> str:
     """The configured endpoint, including its path, before the first registry request."""
     return _sha(["store-pull-registry/1", address.rstrip("/")])
@@ -180,6 +191,7 @@ def reserved_work(row: KeyRow, *, kind: str, targeted: bool, source: str | None)
         and row.parts == 1
         and (
             len(row.ids) == (3 if targeted else 2)
+            or (kind == TESTS and len(row.ids) == 3 and _HASH.fullmatch(row.ids[1]) is not None)
             or (
                 source == "hub"
                 and len(row.ids) == 5
@@ -188,9 +200,94 @@ def reserved_work(row: KeyRow, *, kind: str, targeted: bool, source: str | None)
             )
         )
         and _UUID.fullmatch(row.ids[0]) is not None
+        and (kind != TESTS or (not row.part_rows and _RUN.fullmatch(row.ids[0]) is not None))
         and (not targeted or _HASH.fullmatch(row.ids[1]) is not None)
         and row.ids[-1] == _work_hash(kind, row.key_hash, row.fingerprint, row.ids[:-1])
     )
+
+
+def _test_proof(store: AuditStore, key: KeyRow, fields: tuple[str, ...]) -> str:
+    return idempotency._keyed(
+        idempotency.derived_key(store.phi.hash_key),
+        "store-test-receipt/1",
+        key.org,
+        key.principal,
+        key.key_hash,
+        key.route,
+        key.fingerprint,
+        key.result_kind,
+        key.claim,
+        str(key.generation),
+        str(key.created_at),
+        str(key.expires_at),
+        *fields,
+    )
+
+
+@dataclass(frozen=True)
+class TestReceipt:
+    """The only new facts that the author can recover from a completed run."""
+
+    digest: str
+    passed: int
+    failed: int
+    proposed: tuple[int, int] | None
+
+    def references(self, store: AuditStore, key: KeyRow) -> tuple[str, ...]:
+        # The run id and work commitment survive takeover. Two dashes
+        # distinguish no input access from an authorized empty selection.
+        counts = (self.passed, self.failed, *(self.proposed or ()))
+        if (
+            not _DIGEST.fullmatch(self.digest)
+            or any(type(n) is not int or not _COUNT.fullmatch(str(n)) for n in counts)
+            or self.passed + self.failed > MAX_TEST_CASES
+        ):
+            raise ValueError("invalid test totals")
+        fields = (
+            key.ids[0],
+            key.ids[1],
+            self.digest,
+            str(self.passed),
+            str(self.failed),
+            "-" if self.proposed is None else str(self.proposed[0]),
+            "-" if self.proposed is None else str(self.proposed[1]),
+        )
+        return (*fields, _test_proof(store, key, fields))
+
+
+def replay_tests(store: AuditStore, key: KeyRow, *, reader: bool) -> Replay | None:
+    """Verify the entire receipt before projecting the counts this caller can still see."""
+    if (
+        tenancy.current() != key.org
+        or key.result_kind != TESTS
+        or key.part_rows
+        or len(key.ids) != 8
+        or not _RUN.fullmatch(key.ids[0])
+    ):
+        return None
+    _, work, digest, passed, failed, accepted, missed, proof = key.ids
+    if (
+        not _HASH.fullmatch(work)
+        or not _DIGEST.fullmatch(digest)
+        or not _COUNT.fullmatch(passed)
+        or not _COUNT.fullmatch(failed)
+        or int(passed) + int(failed) > MAX_TEST_CASES
+        or (
+            (accepted, missed) != ("-", "-")
+            and (not _COUNT.fullmatch(accepted) or not _COUNT.fullmatch(missed))
+        )
+        or not _HASH.fullmatch(proof)
+        or not hmac.compare_digest(proof, _test_proof(store, key, key.ids[:-1]))
+    ):
+        return None
+    replay = Replay(
+        {"digest": digest, "passed": int(passed), "failed": int(failed), "proposed": None},
+        {"cases": "not_kept"},
+    )
+    if reader and accepted != "-":
+        replay.body["proposed"] = {"passed": int(accepted), "failed": int(missed)}
+        replay.unavailable["proposed.cases"] = "not_kept"
+    return replay
 
 
 def job_target(

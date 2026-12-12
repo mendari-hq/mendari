@@ -19,7 +19,7 @@
 
 import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, keyedWrite, may, orgPin, OWN_REQUEST, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -35,8 +35,6 @@ const cellTable = ({ id, columns, rows }) =>
     })),
   });
 
-// A JSON request through `api` (its refusals in words).
-const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const draft = (path, body) => storeWrite("POST", path, body, { draft: true });
 
 const TABS = [
@@ -214,9 +212,9 @@ async function showVersion(main, digest) {
     ${versionBody(version)}`;
   $("#run-tests")?.addEventListener("click", (event) =>
     whileBusy(event.currentTarget, "Running…", async () => {
-      const ran = await post(`/api/store/versions/${encodeURIComponent(digest)}/tests`, {});
       const box = $("#tests-result");
-      if (!box) return;
+      const ran = await testVersion(digest);
+      if (!box?.isConnected) return;
       box.innerHTML = testsHtml(ran);
       wire(box);
     }).catch((error) => toastError(error.message)));
@@ -283,7 +281,30 @@ async function loadFile(digest, path) {
   if (file && seq === fileLoadSeq && area.isConnected) area.value = file.text;
 }
 
+// One key and deadline across the initial send, busy responses and a lost reply.
+async function testVersion(digest) {
+  const controller = new AbortController();
+  const patience = 300_000;
+  const pendingUntil = Date.now() + patience;
+  const timer = setTimeout(() => controller.abort(), patience);
+  const lost = "The test reply was lost. Check usage before running the tests again.";
+  try {
+    return await keyedWrite(`/api/store/versions/${encodeURIComponent(digest)}/tests`,
+      { method: "POST", pendingUntil, signal: controller.signal }, { store: true, lost });
+  } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") throw new Error(lost);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function testsHtml(ran) {
+  if (ran.replay) {
+    const counts = (group) => `<p>${esc(group.passed)} passed, ${esc(group.failed)} failed.</p>`;
+    const accepted = ran.proposed ? `<h3>Accepted from reviewers' corrections</h3>${counts(ran.proposed)}` : "";
+    return `<p>Recovered the original counts. Case details were not kept. Running the tests again starts a new measurement.</p>${counts(ran)}${accepted}`;
+  }
   const row = (c) => [{ html: esc(c.name ?? c.case) }, { html: c.passed ? "Passed" : '<span class="badge o-ABSTAIN">Failed</span>' }, { html: esc((c.failures ?? []).join("; ")) }];
   const own = cellTable({ id: "tests-own", columns: ["Test", "Result", "Why"], rows: ran.cases.map(row) });
   const proposed = ran.proposed?.cases?.length

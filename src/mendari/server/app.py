@@ -61,7 +61,7 @@ from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
 from mendari.providers import http as provider_http
 from mendari.providers import provider_allow_list
-from mendari.server import api_docs, evaluation_replay, security_log, sessions
+from mendari.server import api_docs, evaluation_replay, security_log, sessions, store_tests
 from mendari.server.action_routes import add_action_routes
 from mendari.server.agent_routes import (
     add_agent_report_routes,
@@ -941,6 +941,7 @@ def create_app(
     }
     leases = dict.fromkeys(decision_routes, decision_lease_s)
     leases[f"POST {evaluation_replay.PATH}"] = evaluation_replay.LEASE_S
+    leases[f"POST {store_tests.PATH}"] = evaluation_replay.LEASE_S
     app.add_middleware(
         Idempotency,
         keys=keys,
@@ -1135,6 +1136,7 @@ def create_app(
             served=lambda: agents,
             claimed=claimed_namespace,
             deadline_s=deadline_s,
+            test_budget=None if budget is None else budget.for_evaluation(),
             jobs=store_jobs,
             limits=lambda: org_limits,
             on_promotion=forget_promoted,

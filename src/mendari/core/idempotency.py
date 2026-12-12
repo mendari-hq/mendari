@@ -487,8 +487,8 @@ class Claim:
     committed_kind: str | None = None
     busy_hold: bool = False
     previous_hold: tuple[KeyRow, Replay | None] | None = field(default=None, repr=False)
-    # A decision inside an ordered operation has the one decision's id in ids.
-    # Keep the parent and *all* ordinals separately, including those already done.
+    # The exact parent a test run or ordered operation owns. A decision in
+    # an ordered operation has only its own id in ids. Keep all ordinals here.
     bound: KeyRow | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
@@ -692,15 +692,27 @@ class Claim:
         compare the *previous* references. Only the last write commits the key.
         """
         guard = self._parent(finished=finished)
+        # An exact parent (a version's tests) already compared the lease,
+        # kind and previous references in owns(). Send those values once.
+        if self.bound is None:
+            guard = replace(
+                guard,
+                where=(
+                    f"{guard.where} AND lease_until > {self.keys._now} AND parts = 1 "
+                    "AND status IS NULL AND result_kind = ? AND ids = ?"
+                ),
+                where_params=(*guard.where_params, self.result_kind, " ".join(self.ids)),
+            )
+        elif (self.bound.parts, self.bound.result_kind, self.bound.ids) != (
+            1,
+            self.result_kind,
+            self.ids,
+        ):
+            raise ValueError("expected a single reservation bound to this exact work")
         return replace(
             guard,
             columns=(*guard.columns, "ids"),
             rows=((*guard.rows[0], " ".join(references)),),
-            where=(
-                f"{guard.where} AND lease_until > {self.keys._now} AND parts = 1 "
-                "AND status IS NULL AND result_kind = ? AND ids = ?"
-            ),
-            where_params=(*guard.where_params, self.result_kind, " ".join(self.ids)),
         )
 
 

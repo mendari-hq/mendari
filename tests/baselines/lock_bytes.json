@@ -99,6 +99,7 @@
     "mendari.hub.sites:SiteStore.register_site": {"bytes": 961, "parameters": 33},
     "mendari.hub.sites:SiteStore.request_ticket": {"bytes": 1456, "parameters": 33},
     "mendari.hub.sites:SiteStore.revoke_site_key": {"bytes": 984, "parameters": 26},
-    "mendari.hub.sites:SiteStore.withdraw_ticket": {"bytes": 500, "parameters": 12}
+    "mendari.hub.sites:SiteStore.withdraw_ticket": {"bytes": 500, "parameters": 12},
+    "mendari.server.store_tests:_write": {"bytes": 660, "parameters": 13}
   }
 }

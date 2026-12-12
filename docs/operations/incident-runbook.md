@@ -145,7 +145,8 @@ in the security log. Count the lines by event and `reason` for the window:
   its remote calls (its budget could not be counted, its agent's connection could not be read)
   or kept its report from being saved before its deadline: run it again once the database
   answers, and like `decide.unrecorded` it is to be 0. `evaluation_deadline` means a keyed
-  synchronous run reached its four-minute work limit. Request fewer cases with `limit`.
+  synchronous run reached its four-minute work limit. For an evaluation request,
+  ask for fewer cases with `limit`. A version's tests run the whole selection.
   For `evaluation_changed`, reconcile calls made before the provider configuration changed.
   If `paid_again` is true, review costs before restarting. No partial report was saved.
   `stop` is an instance told to stop while
@@ -208,6 +209,19 @@ in the security log. Count the lines by event and `reason` for the window:
 A hold is tried for a minute before it is refused, so holding automation (First moves, 1) works
 through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:
 a probe does not restart an overloaded engine.
+
+## A version's test run lost its response
+
+1. For a [keyed run](../guides/api.md#retrying-a-versions-tests) within 24 hours,
+   retry the same request as the same author in the same organization. Keep the
+   original key. A completed retry shows the counts without rerunning cases.
+   Clicking **Run the tests** again creates a new key.
+2. Follow `Retry-After` for an active reservation. Stop on `paid_again`, a
+   conflict without a retry time or an unverifiable receipt. Check usage and
+   provider records before approving another attempt. An `input.read` event
+   records an attempted case and cannot establish that the run completed.
+3. If a source was erased or purged, rebuild from eligible reviews. Use a new
+   key for a new selection. Earlier counts do not authorize using the old data.
 
 ## A FHIR decision or Task lost its response
 
