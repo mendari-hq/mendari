@@ -1,0 +1,2974 @@
+{
+  "layouts": {"engine": "mendari-engine/5", "registry": "mendari-registry/4"},
+  "revision": 0,
+  "media": {
+    "process": {
+      "custodian": "Calling process and library",
+      "expiry": "Release references when the operation ends",
+      "unknowns": "Python representations, exception chains and memory reuse are outside a row scan"
+    },
+    "diagnostics": {
+      "custodian": "Application, database, pooler and telemetry operators",
+      "expiry": "Redact before logging and apply each sink's own deletion schedule",
+      "unknowns": "Statement parameters, traces, metrics, security events and pooled logs were not captured"
+    },
+    "sqlite": {
+      "custodian": "SQLite file custodian",
+      "expiry": "Journal, WAL and temporary index lifetime depends on transactions and file reuse",
+      "unknowns": "Logical deletion does not prove old pages or journal bytes have expired"
+    },
+    "postgres": {
+      "custodian": "Database and replica operators",
+      "expiry": "WAL recycling and replica retention follow the installation",
+      "unknowns": "No Postgres, replication or managed history observation"
+    },
+    "backup": {
+      "custodian": "Backup and restore operator",
+      "expiry": "Expire snapshots and point-in-time branches under the separate media policy",
+      "unknowns": "No pre-erasure restore or independent denial replay"
+    },
+    "journal": {
+      "custodian": "Recovery operator",
+      "expiry": "Independent recovery journal needs its own disposition before any restore can serve",
+      "unknowns": "Proposed recovery mechanism, no implementation claim"
+    },
+    "api": {
+      "custodian": "API caller and UI operator",
+      "expiry": "Responses leave the service on delivery. Clear browser storage and caches separately",
+      "unknowns": "Projection, intermediaries, client persistence and recipient deletion not established"
+    },
+    "fhir": {
+      "custodian": "FHIR and CDS recipients",
+      "expiry": "Apply recipient retention after resource or card delivery",
+      "unknowns": "Export includes identifiers. No recall or recipient sweep measured"
+    },
+    "export": {
+      "custodian": "Operator or downstream importer",
+      "expiry": "Dispose of exports, grading files and evaluation artifacts after their authorized use",
+      "unknowns": "Files and prior downloads survive database changes"
+    },
+    "provider": {
+      "custodian": "Agent or model service and its operator",
+      "expiry": "Provider disposition applies once a call has been admitted",
+      "unknowns": "No outbound service, cancellation, cache or provider expiry evidence"
+    },
+    "worker": {
+      "custodian": "Job runner",
+      "expiry": "Release messages and temporary results when the worker finishes or abandons a claim",
+      "unknowns": "Crash residue, leases, queues and concurrent publication not measured"
+    },
+    "scratch": {
+      "custodian": "Local store or client operator",
+      "expiry": "Remove scratch trees and cached agent files independently of their source version",
+      "unknowns": "No filesystem expiry observation"
+    },
+    "webhook": {
+      "custodian": "Alert recipient",
+      "expiry": "Remote disposition after each delivery or retry",
+      "unknowns": "No callback, intermediate log or remote deletion check"
+    },
+    "archive": {
+      "custodian": "Log exporter and archive custodian",
+      "expiry": "Apply the separate archive retention and immutable media policy",
+      "unknowns": "No independent archive or expiry evidence. A commitment is not a plaintext copy"
+    },
+    "receipt": {
+      "custodian": "Receipt or proof holder",
+      "expiry": "Recipient controls retention of the original answer, salt and proofs",
+      "unknowns": "Server erasure cannot recall a delivered receipt"
+    },
+    "registry": {
+      "custodian": "Publisher, registry and downstream mirrors",
+      "expiry": "Withdrawal and deletion are distinct. Each mirror must dispose of its own files",
+      "unknowns": "No remote publication, cache invalidation or mirror expiry exercised"
+    },
+    "auth": {
+      "custodian": "Identity provider and browser",
+      "expiry": "End sign-in or authorization through its own service and cookie lifecycle",
+      "unknowns": "Remote claims, grants and browser copies not assessed"
+    }
+  },
+  "common_copies": ["@process", "@diagnostics", "@sqlite", "@postgres", "@backup", "@journal"],
+  "retention": {
+    "history": {
+      "clock": "Append or commit time, no case retention deadline",
+      "erasure": "No in-place case erasure of committed evidence",
+      "residual": "Keep exact history and commitments. Restrict any embedded legacy prose pending separate disposition"
+    },
+    "decision": {
+      "clock": "Original decision time. Review and outcome update the projection",
+      "erasure": "erase_input and purge operate on separate bodies only",
+      "residual": "Decision, result labels, identifiers and original record digest persist. Off/full input and evidence can persist too"
+    },
+    "input": {
+      "clock": "created_at in UTC milliseconds before the fixed cutoff. Zero days includes the current tick",
+      "erasure": "erase_input or purge_inputs deletes the row with its details",
+      "residual": "Only decision metadata, commitments and erasure events intended here. Inspect datasets, notes and prior recipients separately"
+    },
+    "note": {
+      "clock": "Own created_at before the UTC cutoff. Zero days includes the current tick",
+      "erasure": "erase_note, erase_input or purge_notes clears sealed, including salt",
+      "residual": "Row, owner, erasure actor, time and commitment stay. A newer note can outlive timed source deletion"
+    },
+    "grading": {
+      "clock": "Close or own created_at before the UTC cutoff. Zero days includes the current tick",
+      "erasure": "WrittenStore.close or purge_written nulls the body and stamps erased_at",
+      "residual": "Item ids, grades, evidence and report remain outside the body"
+    },
+    "dataset": {
+      "clock": "Version creation. A reviewed source can become unavailable before the dataset",
+      "erasure": "No demonstrated body erasure. Source eligibility can deny application reuse",
+      "residual": "Original JSON Lines or ciphertext may survive. A refused read is not deletion"
+    },
+    "job": {
+      "clock": "Creation, lease, progression and completion. No general purge demonstrated",
+      "erasure": "Failure or completion changes state. Source checks can prevent further work",
+      "residual": "Job definitions, partial results and earlier reports need independent review"
+    },
+    "upload": {
+      "clock": "Database creation plus 24 hours exclusive, or earlier consumption. Outstanding leases delay sweeping",
+      "erasure": "Finish or sweep eligible upload and parts, separately from retry state",
+      "residual": "Published files or datasets and accounting may remain. Failed cleanup can leave parts"
+    },
+    "file": {
+      "clock": "All referring versions. Withdrawn files become candidates after 30 days. Unreferenced staging checked separately",
+      "erasure": "AgentStore.purge rechecks references before deleting unneeded bytes",
+      "residual": "Version entries, digests, history, other references and local caches can remain"
+    },
+    "archive": {
+      "clock": "Last non-deleted version reference, not a recall or listing change",
+      "erasure": "RegistryStore.delete and purge_archives remove eligible bytes",
+      "residual": "Tombstone, metadata, withdrawal evidence and earlier downloads remain"
+    },
+    "identity": {
+      "clock": "Account creation, membership changes or revocation. No general deletion deadline established",
+      "erasure": "Remove access or update identity under its own account lifecycle",
+      "residual": "Identity and past attribution can remain outside case erasure"
+    },
+    "invitation": {
+      "clock": "expires_at, acceptance or revocation",
+      "erasure": "Invalidate pending access. No age-based row removal established",
+      "residual": "Address, token digest, actors and invitation history may remain"
+    },
+    "credential": {
+      "clock": "Active through the configured validity interval until expiry, replacement or revocation",
+      "erasure": "Revoke or rotate. No automatic erasure of credential history assumed",
+      "residual": "Public material, labels, digests and attribution may remain"
+    },
+    "oauth": {
+      "clock": "Epoch seconds. Live only before expires_at, also tied to the client key version",
+      "erasure": "New issuance removes expired tokens. Client revocation and key changes invalidate tokens",
+      "residual": "Client and event history remain. Expired rows can await another operation"
+    },
+    "session": {
+      "clock": "Epoch seconds. Only expires_at greater than now is live",
+      "erasure": "Take once, end the applicable session or sweep expired rows on put or claim",
+      "residual": "Expired rows can remain until swept. One-time claim digests survive logout until expiry"
+    },
+    "connection": {
+      "clock": "Configuration replacement, token reset, endpoint change or clear",
+      "erasure": "Replace connection state or clear the bound credential. Check each mutation independently",
+      "residual": "Actor, origin and setting history may remain. External credentials have separate custody"
+    },
+    "configuration": {
+      "clock": "New configuration, operator action or migration, depending on key",
+      "erasure": "Replace only mutable state. No case purge of deployment facts",
+      "residual": "Historical settings, key references and pinned commitments can remain"
+    },
+    "monitor": {
+      "clock": "Calendar day strictly before the listing day minus seven days",
+      "erasure": "list_monitoring drops old days and corresponding report markers",
+      "residual": "Boundary day and recent claims persist until a later listing"
+    },
+    "usage": {
+      "clock": "Count in the configured local day. Changing day does not delete old rows",
+      "erasure": "No history sweep established. Counting and any refunds are separate operations",
+      "residual": "Prior totals, dates and grouping labels can remain"
+    },
+    "limiter": {
+      "clock": "expires_at at or before supplied epoch milliseconds",
+      "erasure": "rate_purge deletes up to the requested batch size",
+      "residual": "Unexpired buckets and rows beyond the batch remain"
+    },
+    "retry": {
+      "clock": "Database epoch milliseconds, expires_at at or before now. Usual key window 24 hours",
+      "erasure": "Purge expired keys and parts separately from claim lease takeover",
+      "residual": "Spent work, business records and chain facts outlive replay state"
+    },
+    "latest": {
+      "clock": "Next update for this key, without a fixed deadline",
+      "erasure": "Overwrite current progress or result. No guaranteed sweep",
+      "residual": "Last value can remain while the writer is idle"
+    },
+    "alert": {
+      "clock": "Attempt and next_attempt_at govern delivery, not content expiry",
+      "erasure": "Retry updates the record. No case purge of the delivery established",
+      "residual": "Body, last status, error code and recipient copies may remain"
+    },
+    "log": {
+      "clock": "Log sequence or signed size. No ordinary case expiry",
+      "erasure": "Preserve commitments and required verification material across erasure",
+      "residual": "Head statements, leaf metadata and hashes remain. A separate operator reset is outside this test"
+    },
+    "nonce": {
+      "clock": "created_at strictly before UTC now less twice the 600 second signature skew",
+      "erasure": "Best-effort bounded cleanup after site operations",
+      "residual": "Recent and skipped replay markers remain. Ticket history has a separate lifetime"
+    },
+    "ticket": {
+      "clock": "Open ticket expires at its deadline, normally 30 days from issue",
+      "erasure": "Report, withdraw or let the ticket lapse. No age-based deletion of the entry",
+      "residual": "Consent, commitments and unreported or superseded history remain"
+    }
+  },
+  "observations": {
+    "source": {
+      "status": "covered",
+      "fields": ["decision_inputs.ciphertext", "decision_inputs.details", "notes.sealed"],
+      "scope": "Encrypted input and evidence row removed, feedback and review bodies cleared, second owner still readable after reopen"
+    },
+    "cutoff": {
+      "status": "covered",
+      "fields": ["decision_inputs.ciphertext", "notes.sealed"],
+      "scope": "Command and schedule calls at the millisecond cutoff retain equality and a newer note until their own deadlines"
+    },
+    "omission": {
+      "status": "covered",
+      "fields": ["decisions.record", "decision_inputs.ciphertext", "decision_inputs.details"],
+      "scope": "Hash deployment or agent hash storage omits these synthetic input and evidence markers at write time"
+    },
+    "immutable_input": {
+      "status": "unsupported",
+      "fields": ["decisions.record"],
+      "scope": "Off/full input and evidence only. A direct erase with no mutable body is refused"
+    },
+    "legacy": {
+      "status": "retained",
+      "fields": ["decisions.record"],
+      "scope": "Off/full record bytes remain after note erasure, zero-day purge and reopening under encrypt"
+    },
+    "improvement": {
+      "status": "retained",
+      "fields": ["store_datasets.data"],
+      "scope": "A sealed correction still opens with both cases after one source erase despite denied reuse, proposal and queued work"
+    },
+    "registry": {
+      "status": "retained",
+      "fields": ["hub_claims.note", "hub_events.payload", "hub_namespaces.display_name"],
+      "scope": "Refused claim note in two cells and display label in one survive an engine purge on the shared file"
+    },
+    "grading": {
+      "status": "covered",
+      "fields": ["written_items.body"],
+      "scope": "An encrypted grading item loses answer and context on close or zero-day purge"
+    },
+    "limiter": {
+      "status": "covered",
+      "fields": ["rate_limits.bucket", "rate_limits.expires_at", "rate_limits.tat"],
+      "scope": "Each caller removes an expired bucket at equality on a shared file"
+    },
+    "younger_note": {
+      "status": "retained",
+      "fields": ["notes.sealed"],
+      "scope": "A newer review note echoes its input. It remains readable after the scheduled-age source purge until its own cutoff"
+    },
+    "staging": {
+      "status": "covered",
+      "fields": ["store_files.data", "hub_archives.data", "store_upload_parts.data"],
+      "scope": "One two-part compressed archive and corresponding file. Upload completion and each orphan sweep remove only the relevant staging bytes"
+    }
+  },
+  "tables": {
+    "access_requests": {
+      "stores": ["engine"],
+      "purpose": "Track requests to join an organization",
+      "source": "Applicant and administrator decision",
+      "writers": ["core/audit/_accounts.py"],
+      "owner": "Applicant and requested organization",
+      "readers": "Applicant, organization administrators and account resolver",
+      "lifetime": "identity",
+      "copies": ["audit_events.payload", "memberships.user_id", "@api"],
+      "unknowns": "Unresolved requests and historical applicant identity",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "user_id": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "handled_at": {"sql": "TEXT", "check": "scalar"},
+        "handled_by": {"sql": "TEXT", "check": "identity"},
+        "outcome": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "agent_connections": {
+      "stores": ["engine"],
+      "purpose": "Route the agent to its configured service",
+      "source": "Organization configuration and origin consent",
+      "writers": ["core/connections.py", "core/audit/_rotation.py"],
+      "owner": "Recorded organization",
+      "readers": "Connection operators and the bound service sender",
+      "lifetime": "connection",
+      "copies": ["audit_events.payload", "@provider", "@api"],
+      "unknowns": "Endpoint history, reset races and recipient token disposal",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "endpoint": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "2048 ASCII characters at validation. Stored normalization requires review",
+          "variants": {"value": "Bound URL including path"}
+        },
+        "token": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "AES-GCM envelope",
+          "key": "Connection seal bound to row, organization and agent",
+          "max_bytes": "4096 ASCII bytes before sealing. Stored envelope limit unknown",
+          "variants": {"value": "Write-only service credential"},
+          "copies": ["@provider"]
+        },
+        "token_set_by": {"sql": "TEXT", "check": "identity"},
+        "token_set_at": {"sql": "TEXT", "check": "scalar"},
+        "changed_by": {"sql": "TEXT", "check": "identity"},
+        "changed_at": {"sql": "TEXT", "check": "scalar"},
+        "allowed_origin": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Operator-authorized origin, excluding endpoint path"}
+        },
+        "allowed_by": {"sql": "TEXT", "check": "identity"},
+        "allowed_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "alert_deliveries": {
+      "stores": ["engine"],
+      "purpose": "Queue alert deliveries and retries",
+      "source": "Alert renderer and delivery worker",
+      "writers": ["core/audit/_operations.py", "alerts.py"],
+      "owner": "Organization or deployment according to alert",
+      "readers": "Delivery worker and operator",
+      "lifetime": "alert",
+      "copies": ["@webhook", "@api"],
+      "unknowns": "Body format variants, retry copies and remote message retention",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "updated_at": {"sql": "TEXT", "check": "scalar"},
+        "event": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "body": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Webhook signature is for delivery, not storage encryption",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "mendari": "Source, delivery, event, organization and alert list",
+            "slack": "Escaped message text and lines"
+          }
+        },
+        "status": {"sql": "TEXT", "check": "scalar"},
+        "attempts": {"sql": "INTEGER", "check": "number"},
+        "next_attempt_at": {"sql": "TEXT", "check": "scalar"},
+        "last_status": {"sql": "INTEGER", "check": "number"},
+        "last_error": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Retry failure reason or status label. Check for exception text"}
+        }
+      }
+    },
+    "api_keys": {
+      "stores": ["engine"],
+      "purpose": "Recognize machine credentials and grants",
+      "source": "Organization administrator",
+      "writers": ["core/audit/_machines.py"],
+      "owner": "Recorded organization",
+      "readers": "Credential resolver and scoped administrators",
+      "lifetime": "credential",
+      "copies": ["audit_events.payload", "@api", "@auth"],
+      "unknowns": "Revocations, rotation overlap and previous external holders",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "identity"},
+        "key_sha256": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Lookup digest, no plaintext credential expected",
+          "max_bytes": "64 hex characters for SHA-256",
+          "encoding": "SHA-256 text"
+        },
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Machine display label also present in registration history"}
+        },
+        "role": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "scopes": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Space-separated scope names, potentially resource-specific"}
+        },
+        "expires_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "replaced_by": {"sql": "TEXT", "check": "identity"},
+        "preset": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "audit_checkpoints": {
+      "stores": ["engine"],
+      "purpose": "Record a chain position and hash",
+      "source": "Audit verifier checkpoint",
+      "writers": ["core/audit/_verify.py"],
+      "owner": "Deployment",
+      "readers": "Operator and verifier",
+      "lifetime": "history",
+      "copies": ["checkpoint_statements.statement", "@export", "@api"],
+      "unknowns": "External checkpoint copies and retention",
+      "columns": {
+        "seq": {"sql": "BIGINT", "check": "number"},
+        "hash": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "audit_events": {
+      "stores": ["engine"],
+      "purpose": "Commit ordered engine facts and subject bindings",
+      "source": "Engine business writers and maintenance transactions",
+      "writers": ["core/audit/_chain.py", "core/audit/_write.py", "core/audit/_decisions.py"],
+      "owner": "Resolve by kind through the subject lookup in payload.variants. A null hold owner denotes deployment. Personal notices belong to the actor even with an organization in the payload",
+      "readers": "Scoped audit readers, chain verifier and whole-stream log integrator",
+      "lifetime": "history",
+      "copies": ["log_leaves.seq", "audit_checkpoints.hash", "@archive", "@fhir", "@export", "@api", "@receipt"],
+      "unknowns": "Subject mapping, prose and identity inside old events. Pin paths do not prove safe values",
+      "columns": {
+        "seq": {"sql": "INTEGER", "check": "number"},
+        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "event": {"sql": "TEXT", "check": "scalar"},
+        "payload": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "access.handled": "access_requests.org",
+            "access.requested": "access_requests.org",
+            "action.effected": "decisions.org",
+            "action.proposed": "decisions.org",
+            "action.resolved": "decisions.org",
+            "action.started": "decisions.org",
+            "agent_connection.cleared": "agent_connections.org",
+            "agent_connection.origin_allowed": "agent_connections.org",
+            "agent_connection.set": "agent_connections.org",
+            "automation.held": "automation_holds.org",
+            "automation.lifted": "automation_holds.org",
+            "card.feedback": "decisions.org",
+            "client.keys_replaced": "oauth_clients.org",
+            "client.registered": "oauth_clients.org",
+            "client.revoked": "oauth_clients.org",
+            "decision.created": "decisions.org",
+            "deployment.recorded": "@deployment",
+            "eval.recorded": "eval_reports.org",
+            "feedback.recorded": "decisions.org",
+            "governance.approved": "governance_approvals.org",
+            "governance.revoked": "governance_approvals.org",
+            "input.erased": "decisions.org",
+            "input.purged": "decisions.org",
+            "input.read": "decisions.org",
+            "input_hash.epoch": "@deployment",
+            "invitation.accepted": "invitations.org",
+            "invitation.created": "invitations.org",
+            "invitation.revoked": "invitations.org",
+            "key.created": "api_keys.org",
+            "key.revoked": "api_keys.org",
+            "key.rotated": "api_keys.org",
+            "log.reopened": "@deployment",
+            "membership.bound": "memberships.org",
+            "membership.created": "memberships.org",
+            "membership.removed": "memberships.org",
+            "membership.roles_changed": "memberships.org",
+            "note.erased": "decisions.org",
+            "notice.acknowledged": "@person",
+            "organization.created": "organizations.id",
+            "outcome.recorded": "decisions.org",
+            "output.held": "decisions.org",
+            "output.resolved": "decisions.org",
+            "phi.rotated": "@deployment",
+            "registry_agent.approved": "registry_approvals.org",
+            "registry_agent.revoked": "registry_approvals.org",
+            "retention.purged": "@deployment",
+            "review.resolved": "decisions.org",
+            "sessions.ended": "@deployment",
+            "store_dataset.created": "store_datasets.org",
+            "store_dataset.proposal_accepted": "store_datasets.org",
+            "store_dataset.proposal_dismissed": "store_datasets.org",
+            "store_job.created": "store_jobs.org",
+            "store_key.added": "store_keys.org",
+            "store_key.revoked": "store_keys.org",
+            "store_version.created": "store_versions.org",
+            "store_version.promoted": "store_versions.org",
+            "store_version.retired": "store_versions.org",
+            "store_version.withdrawn": "store_versions.org",
+            "user.recorded": "@deployment",
+            "written.assigned": "written_rounds.org",
+            "written.erased": "written_rounds.org",
+            "written.graded": "written_rounds.org",
+            "written.item_read": "written_rounds.org",
+            "written.round_closed": "written_rounds.org",
+            "written.round_created": "written_rounds.org"
+          }
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "prev_hash": {"sql": "TEXT", "check": "scalar"},
+        "hash": {"sql": "TEXT", "check": "scalar"},
+        "writer": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "automation_holds": {
+      "stores": ["engine"],
+      "purpose": "Stop a specific or shared automation scope",
+      "source": "Operator stop and lift",
+      "writers": ["core/audit/_governance.py"],
+      "owner": "Recorded organization or deployment-wide hold",
+      "readers": "Relevant policy evaluators and authorized operators",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "decisions.record", "@api"],
+      "unknowns": "Lifting a hold does not remove the reason or past copies",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "reason": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Free-form reason, including deployment-wide stops"}
+        },
+        "set_by": {"sql": "TEXT", "check": "identity"},
+        "set_at": {"sql": "TEXT", "check": "scalar"},
+        "lifted_by": {"sql": "TEXT", "check": "identity"},
+        "lifted_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "capability_versions": {
+      "stores": ["engine"],
+      "purpose": "Track when each deployment capability became available",
+      "source": "Capability resolution",
+      "writers": ["core/audit/_operations.py"],
+      "owner": "Deployment",
+      "readers": "System metadata readers",
+      "lifetime": "configuration",
+      "copies": ["@api", "@fhir"],
+      "unknowns": "Environment and version labels and old capability dates",
+      "columns": {
+        "environment": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "since": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "checkpoint_statements": {
+      "stores": ["engine"],
+      "purpose": "Keep signed daily checkpoint evidence",
+      "source": "Checkpoint signer and verified head",
+      "writers": ["core/audit/_verify.py"],
+      "owner": "Deployment",
+      "readers": "Operators and independent verifiers",
+      "lifetime": "history",
+      "copies": ["@export", "@api"],
+      "unknowns": "Same-day replacement and independent statement custody",
+      "columns": {
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "seq": {"sql": "BIGINT", "check": "number"},
+        "statement": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Daily signed checkpoint document including time and digest"}
+        }
+      }
+    },
+    "decision_inputs": {
+      "stores": ["engine"],
+      "purpose": "Keep separable input and answer evidence",
+      "source": "Full encrypted decision writer",
+      "writers": ["core/audit/_decisions.py", "core/audit/_retention.py", "core/audit/_rotation.py"],
+      "owner": "Through decisions.id = decision_id",
+      "readers": "Scoped input reader and maintenance operators",
+      "lifetime": "input",
+      "copies": ["store_datasets.data", "@api", "@export", "@provider"],
+      "unknowns": "Erasing this row does not erase pre-existing derivatives, newer notes or recipients",
+      "columns": {
+        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "ciphertext": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["source", "cutoff", "omission"],
+          "encoding": "AES-GCM over JSON",
+          "key": "Input seal bound to decision id",
+          "max_bytes": "Part of core.db._record_bytes, no independent field limit",
+          "variants": {"value": "Agent-defined nested input including narratives and optional attachments"}
+        },
+        "details": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["source", "omission"],
+          "encoding": "AES-GCM over JSON",
+          "key": "Details seal bound to decision id and separated from input",
+          "max_bytes": "Part of core.db._record_bytes, no independent field limit",
+          "variants": {"value": "Optional evidence map by question and quoted strings"},
+          "copies": ["@api", "@export"]
+        }
+      }
+    },
+    "decisions": {
+      "stores": ["engine"],
+      "purpose": "Record immutable decision evidence and mutable review state",
+      "source": "Agent request, answers and policy, later review or outcome",
+      "writers": ["core/audit/_decisions.py", "core/audit/_review.py"],
+      "owner": "Recorded organization",
+      "readers": "Scoped audit and review readers. Protected content needs input rights",
+      "lifetime": "decision",
+      "copies": [
+        "audit_events.payload",
+        "decision_inputs.ciphertext",
+        "decision_inputs.details",
+        "notes.sealed",
+        "store_datasets.data",
+        "@api",
+        "@fhir",
+        "@export",
+        "@provider",
+        "@receipt"
+      ],
+      "unknowns": "Free text in labels, governance, model metadata and historical records. Recipient copies unmeasured",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_version": {"sql": "TEXT", "check": "scalar"},
+        "outcome": {"sql": "TEXT", "check": "scalar"},
+        "recommendation": {"sql": "TEXT", "check": "scalar"},
+        "priority": {"sql": "TEXT", "check": "scalar"},
+        "confidence": {"sql": "REAL", "check": "number"},
+        "latency_ms": {"sql": "REAL", "check": "number"},
+        "cost_usd": {"sql": "REAL", "check": "number"},
+        "record": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["omission", "immutable_input", "legacy"],
+          "encoding": "JSON",
+          "key": "No record seal. Input commitment uses the configured hash policy. Chain commits to original bytes",
+          "max_bytes": "Part of core.db._record_bytes, no independent field limit",
+          "variants": {
+            "off/full": "Original input and answers.*.evidence can remain in immutable bytes",
+            "encrypt/full": "Input and evidence stored apart. Inspect labels, provider metadata, issues, governance and answers.*.value",
+            "hash": "Agent or deployment omission of input and evidence. Review commitments and metadata"
+          },
+          "copies": ["audit_events.payload", "store_datasets.data", "@api", "@fhir", "@export", "@receipt"]
+        },
+        "review_status": {"sql": "TEXT", "check": "scalar"},
+        "final_label": {"sql": "TEXT", "check": "scalar"},
+        "human_override": {"sql": "INTEGER", "check": "number"},
+        "reviewer": {"sql": "TEXT", "check": "identity"},
+        "resolved_at": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "refused": {"sql": "INTEGER", "check": "number"},
+        "provider_errors": {"sql": "INTEGER", "check": "number"},
+        "observed_label": {"sql": "TEXT", "check": "scalar"},
+        "workflow_run_id": {"sql": "TEXT", "check": "scalar"},
+        "after_ids": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Ordered predecessor decision identifiers"}
+        },
+        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "held_from": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "deployments": {
+      "stores": ["engine"],
+      "purpose": "Record active runtime and agent configuration",
+      "source": "Observed deployment change",
+      "writers": ["core/audit/_operations.py"],
+      "owner": "Deployment",
+      "readers": "System operators and audit readers",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "@api"],
+      "unknowns": "Provider labels and older deployment metadata",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "environment": {"sql": "TEXT", "check": "scalar"},
+        "release": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_version": {"sql": "TEXT", "check": "scalar"},
+        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "providers": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Slot names mapped to the chosen provider variants"}
+        },
+        "started_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "eval_reports": {
+      "stores": ["engine"],
+      "purpose": "Preserve results and evaluation reproducibility",
+      "source": "Evaluation and completed job",
+      "writers": ["core/audit/_reports.py", "evals/store_jobs.py"],
+      "owner": "Recorded organization",
+      "readers": "Evaluation readers and promotion reviewers",
+      "lifetime": "history",
+      "copies": [
+        "audit_events.payload",
+        "store_jobs.report_id",
+        "store_promotions.reports",
+        "@api",
+        "@export",
+        "@registry"
+      ],
+      "unknowns": "Subgroups, errors, identifiers and private ledgers are not proven text-free",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "dataset": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Dataset name or source label duplicated in report"}
+        },
+        "report": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Result and ledger commitments are distinct from display data. No cell seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Result, optional comparison, labels, subgroups, counts, errors, case references and provider metadata"
+          }
+        },
+        "org": {"sql": "TEXT", "check": "identity"},
+        "ledger": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "ASCII JSON Lines",
+          "key": "Content digest and recorded ledger id. No cell seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Evaluation ledger header, ordered case references, measurements and models"}
+        }
+      }
+    },
+    "feedback": {
+      "stores": ["engine"],
+      "purpose": "Keep ratings, expected labels and replacement links",
+      "source": "Reporter and decision reference",
+      "writers": ["core/audit/_feedback.py"],
+      "owner": "Through decisions.id = decision_id",
+      "readers": "Scoped feedback readers and correction builders",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "notes.sealed", "store_datasets.data", "@api", "@export"],
+      "unknowns": "Replaced labels and derived corrections can remain",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "rating": {"sql": "TEXT", "check": "scalar"},
+        "reporter": {"sql": "TEXT", "check": "identity"},
+        "expected_question": {"sql": "TEXT", "check": "scalar"},
+        "expected_label": {"sql": "TEXT", "check": "scalar"},
+        "superseded_by": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "governance_approvals": {
+      "stores": ["engine"],
+      "purpose": "Authorize automation for one digest and risk level",
+      "source": "Approver and supporting reference",
+      "writers": ["core/audit/_governance.py"],
+      "owner": "Recorded organization",
+      "readers": "Policy evaluation and governance readers",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "decisions.record", "@api"],
+      "unknowns": "Expiry or revocation ends eligibility without proving reference deletion",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "risk_level": {"sql": "INTEGER", "check": "number"},
+        "approver": {"sql": "TEXT", "check": "identity"},
+        "reference": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Approver's governance or minutes reference"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "expires_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "hub_acceptances": {
+      "stores": ["registry"],
+      "purpose": "Preserve registry approval of a signed archive",
+      "source": "Registry countersignature",
+      "writers": ["hub/registry.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions",
+      "readers": "Listing readers and signature verifiers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@registry", "@api", "@export"],
+      "unknowns": "Signed legacy statement and recipient copies",
+      "columns": {
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "record": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Signed version, archive and publisher key binding"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_archives": {
+      "stores": ["registry"],
+      "purpose": "Serve an exact signed version archive",
+      "source": "Staging and publication",
+      "writers": ["hub/registry.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions or unresolved staging bytes",
+      "readers": "Authorized downloader, publication validator and cleanup operator",
+      "lifetime": "archive",
+      "copies": [
+        "hub_versions.metadata",
+        "hub_versions.archive_sha256",
+        "store_files.data",
+        "@scratch",
+        "@registry",
+        "@export"
+      ],
+      "unknowns": "Only staged orphan bytes observed here. Published archives, live and shared references and recipient copies remain open",
+      "columns": {
+        "archive_sha256": {"sql": "TEXT", "check": "scalar"},
+        "data": {
+          "sql": "BLOB",
+          "check": "content",
+          "encoding": "Compressed tar archive",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "104857600 compressed, 52428800 per member and 419430400 total expansion ceiling plus ratio checks",
+          "variants": {
+            "manifest": "Names, publisher, digest and signature",
+            "files": "Paths and member bytes including examples and configuration"
+          },
+          "proofs": ["staging"]
+        }
+      }
+    },
+    "hub_claims": {
+      "stores": ["registry"],
+      "purpose": "Determine namespace ownership and listing",
+      "source": "Claimant and reviewer decision",
+      "writers": ["hub/registry.py"],
+      "owner": "Claimant organization",
+      "readers": "Claimant and registry reviewer",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@api"],
+      "unknowns": "Old claimant prose and unlisted identities can remain",
+      "columns": {
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "claimed_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "status": {"sql": "TEXT", "check": "scalar"},
+        "decided_by": {"sql": "TEXT", "check": "identity"},
+        "decided_at": {"sql": "TEXT", "check": "scalar"},
+        "note": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["registry"],
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "300 characters in decide_claim. Byte limit unverified",
+          "variants": {"value": "Decision note copied to namespace approval or refusal event"}
+        }
+      }
+    },
+    "hub_deletions": {
+      "stores": ["registry"],
+      "purpose": "Keep the tombstone when a version is deleted",
+      "source": "Operator deletion",
+      "writers": ["hub/registry.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions",
+      "readers": "Operator, verifier and permitted listing readers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@registry", "@api"],
+      "unknowns": "Deletion reason, metadata and earlier downloads survive archive removal",
+      "columns": {
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "reason": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Deletion prose copied to version event"}
+        },
+        "deleted_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_evaluations": {
+      "stores": ["registry"],
+      "purpose": "Preserve publisher-signed results per configuration",
+      "source": "Submitted evaluation and supersession",
+      "writers": ["hub/evaluations.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions",
+      "readers": "Publisher, verifier and permitted result readers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@api", "@registry", "@export"],
+      "unknowns": "Signer fields, configuration labels and prior signed versions",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "configuration": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Declared slots mapped to variants"}
+        },
+        "dataset": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Public evaluation dataset name"}
+        },
+        "status": {"sql": "TEXT", "check": "scalar"},
+        "rerun": {"sql": "TEXT", "check": "scalar"},
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "body": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "256000 per submitted evaluation record",
+          "variants": {"value": "Signed publisher evaluation with dataset attribution, configuration and measures"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_events": {
+      "stores": ["registry"],
+      "purpose": "Commit ordered registry facts and row digests",
+      "source": "Registry, evaluation, claim, withdrawal and site writers",
+      "writers": [
+        "hub/registry.py",
+        "hub/publications.py",
+        "hub/sites.py",
+        "hub/site_reports.py",
+        "hub/evaluations.py"
+      ],
+      "owner": "Follow payload.variants through the indicated row to the namespace, site or token owner. A public statement does not transfer ownership",
+      "readers": "Whole-store verifier and integrator. Listing-dependent log projections distinguish public publication and withdrawal statements, visible labels and private entries",
+      "lifetime": "history",
+      "copies": ["hub_log_leaves.seq", "@archive", "@registry", "@export", "@api"],
+      "unknowns": "Registry-private entries, public projections and old reason strings require independent checks",
+      "columns": {
+        "seq": {"sql": "INTEGER", "check": "number"},
+        "subject": {"sql": "TEXT", "check": "scalar"},
+        "event": {"sql": "TEXT", "check": "scalar"},
+        "payload": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["registry"],
+          "encoding": "JSON",
+          "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "agent.accepted": "hub_acceptances.namespace",
+            "agent.deleted": "hub_deletions.namespace",
+            "agent.published": "hub_versions.namespace",
+            "agent.recalled": "hub_yanks.namespace",
+            "agent.reviewed": "hub_reviews.namespace",
+            "agent.submitted": "hub_versions.namespace",
+            "agent.yanked": "hub_versions.namespace",
+            "evaluation.published": "hub_evaluations.namespace",
+            "evaluation.superseded": "hub_evaluations.namespace",
+            "key.added": "hub_keys.namespace",
+            "key.revoked": "hub_key_revocations.namespace",
+            "namespace.approved": "hub_claims.org",
+            "namespace.claimed": "hub_claims.org",
+            "namespace.created": "hub_namespaces.name",
+            "namespace.publisher_type_set": "hub_namespaces.name",
+            "namespace.refused": "hub_claims.org",
+            "report.shared": "hub_site_reports.site",
+            "site.closed": "hub_sites.org",
+            "site.correction_opened": "hub_ticket_corrections.ticket",
+            "site.key_added": "hub_site_keys.site",
+            "site.key_revoked": "hub_site_keys.site",
+            "site.refused": "hub_sites.org",
+            "site.registered": "hub_sites.org",
+            "site.ticket_issued": "hub_tickets.site",
+            "site.ticket_reported": "hub_tickets.site",
+            "site.ticket_withdrawn": "hub_tickets.site",
+            "site.verified": "hub_sites.org",
+            "token.issued": "hub_publisher_tokens.org",
+            "token.revoked": "hub_publisher_tokens.org"
+          }
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "prev_hash": {"sql": "TEXT", "check": "scalar"},
+        "hash": {"sql": "TEXT", "check": "scalar"},
+        "writer": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "hub_idempotency": {
+      "stores": ["registry"],
+      "purpose": "Reconcile scoped retry outcomes and references",
+      "source": "Scoped request identity, claim and result",
+      "writers": ["core/idempotency.py", "hub/admin_keys.py"],
+      "owner": "Store, organization, authenticated principal and lookup digest",
+      "readers": "Claim holder and retry resolver",
+      "lifetime": "retry",
+      "copies": ["hub_idempotency_parts.key_hash", "@api", "@worker"],
+      "unknowns": "Route-specific references, interrupted generations and cleanup scheduling",
+      "columns": {
+        "org": {"sql": "TEXT", "check": "identity"},
+        "principal": {"sql": "TEXT", "check": "identity"},
+        "key_hash": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Retry HMAC derived from input hash material. Internal upload reservations also use fixed digests",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
+        },
+        "fingerprint": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Retry HMAC derived from input hash material. Internal upload reservations also use fixed digests",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
+        },
+        "route": {"sql": "TEXT", "check": "scalar"},
+        "state": {"sql": "TEXT", "check": "scalar"},
+        "generation": {"sql": "INTEGER", "check": "number"},
+        "claim": {"sql": "TEXT", "check": "identity"},
+        "lease_until": {"sql": "BIGINT", "check": "number"},
+        "ids": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Space-delimited references",
+          "key": "No cell seal. Some references are keyed commitments",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "empty": "No assigned reference",
+            "single": "One stable operation or result id",
+            "multiple": "Ordered ids, digests and route-specific recovery references. No response body"
+          }
+        },
+        "parts": {"sql": "INTEGER", "check": "number"},
+        "result_kind": {"sql": "TEXT", "check": "scalar"},
+        "status": {"sql": "INTEGER", "check": "number"},
+        "created_at": {"sql": "BIGINT", "check": "number"},
+        "expires_at": {"sql": "BIGINT", "check": "number"}
+      }
+    },
+    "hub_idempotency_parts": {
+      "stores": ["registry"],
+      "purpose": "Track individual retry work items",
+      "source": "Multipart reservation and settlement",
+      "writers": ["core/idempotency.py", "hub/admin_keys.py"],
+      "owner": "Parent key by organization, principal and digest",
+      "readers": "Retry resolver and authorized worker",
+      "lifetime": "retry",
+      "copies": ["hub_idempotency.state", "@worker"],
+      "unknowns": "Presence of columns does not prove use on any route or expiry of every part",
+      "columns": {
+        "org": {"sql": "TEXT", "check": "identity"},
+        "principal": {"sql": "TEXT", "check": "identity"},
+        "key_hash": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Reference to parent retry lookup digest",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
+        },
+        "part": {"sql": "INTEGER", "check": "number"},
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "state": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_key_revocations": {
+      "stores": ["registry"],
+      "purpose": "Disable publisher keys without changing signed bytes",
+      "source": "Registry operator revocation",
+      "writers": ["hub/registry.py"],
+      "owner": "Through publisher key and namespace",
+      "readers": "Registry verifier and withdrawal readers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@registry", "@api"],
+      "unknowns": "Reason text and previously published signatures",
+      "columns": {
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "reason": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Reason copied to key revocation event"}
+        },
+        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_keys": {
+      "stores": ["registry"],
+      "purpose": "Register publisher verification keys",
+      "source": "Namespace signing-key registration",
+      "writers": ["hub/registry.py"],
+      "owner": "Through namespace claim or operator registration",
+      "readers": "Registry verifier and permitted key readers",
+      "lifetime": "credential",
+      "copies": ["hub_events.payload", "hub_key_revocations.key_id", "@registry", "@api"],
+      "unknowns": "Historical signing evidence and withdrawn versions",
+      "columns": {
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "public_pem": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "PEM text",
+          "key": "Public verification key only",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Publisher or site verification material"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_log_heads": {
+      "stores": ["registry"],
+      "purpose": "Publish signed tree sizes and roots",
+      "source": "Verified hub_events prefix",
+      "writers": ["core/log/integrator.py"],
+      "owner": "Registry log",
+      "readers": "Verifiers and proof consumers",
+      "lifetime": "log",
+      "copies": ["@archive", "@receipt", "@api", "@export"],
+      "unknowns": "Earlier signed notes, public introduction and recovery copies",
+      "columns": {
+        "size": {"sql": "BIGINT", "check": "number"},
+        "time": {"sql": "BIGINT", "check": "number"},
+        "root": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "Merkle commitment, no encryption",
+          "max_bytes": "32",
+          "encoding": "Raw SHA-256 root"
+        },
+        "note": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Signed note text",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Origin, tree size, root, time and signatures. Registry heads can commit to recalls"
+          }
+        }
+      }
+    },
+    "hub_log_leaves": {
+      "stores": ["registry"],
+      "purpose": "Bind leaf position, stream and nonce to the source sequence",
+      "source": "hub_events or bridge and key introduction",
+      "writers": ["core/log/integrator.py", "hub/registry.py"],
+      "owner": "Derived from source event and stream. Bridge and key leaves are shared",
+      "readers": "Integrator, verifier and authorized disclosure readers",
+      "lifetime": "log",
+      "copies": ["hub_log_tiles.hashes", "hub_log_walked.walk", "@archive", "@receipt", "@export"],
+      "unknowns": "Stream identity, private entries and prior disclosures",
+      "columns": {
+        "leaf": {"sql": "BIGINT", "check": "number"},
+        "seq": {"sql": "BIGINT", "check": "number"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "org_prev": {"sql": "BIGINT", "check": "number"},
+        "org_n": {"sql": "BIGINT", "check": "number"},
+        "nonce": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "Per-leaf nonce, not a reader key",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "encoding": "Raw nonce or null for non-event leaves"
+        },
+        "introduction": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Signed note text",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"}
+        }
+      }
+    },
+    "hub_log_tiles": {
+      "stores": ["registry"],
+      "purpose": "Serve a Merkle subtree",
+      "source": "Log integrator hashes",
+      "writers": ["core/log/integrator.py"],
+      "owner": "Registry log",
+      "readers": "Log integrator and permitted proof readers",
+      "lifetime": "log",
+      "copies": ["hub_log_heads.root", "@archive", "@api", "@receipt"],
+      "unknowns": "Proof visibility, superseded tiles and cached copies",
+      "columns": {
+        "level": {"sql": "INTEGER", "check": "number"},
+        "idx": {"sql": "BIGINT", "check": "number"},
+        "width": {"sql": "INTEGER", "check": "number"},
+        "hashes": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "Merkle commitments, no encryption",
+          "max_bytes": "32 bytes per hash, row limit not independently verified",
+          "encoding": "Concatenated hashes"
+        }
+      }
+    },
+    "hub_log_walked": {
+      "stores": ["registry"],
+      "purpose": "Resume a verified walk from authenticated state",
+      "source": "Log integrator progress",
+      "writers": ["core/log/integrator.py", "core/log/walked.py"],
+      "owner": "Whole Registry log across streams",
+      "readers": "Integrator and verification operator",
+      "lifetime": "latest",
+      "copies": ["@archive"],
+      "unknowns": "Mixed streams, historical checkpoints and recall maps need independent decoding",
+      "columns": {
+        "one": {"sql": "INTEGER", "check": "number"},
+        "walk": {
+          "sql": "BLOB",
+          "check": "content",
+          "encoding": "Canonical JSON bytes",
+          "key": "Authenticated by companion MAC derived from log key. Not encrypted",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Streams, counts, keys, tree edge, size, time and chain cursor, plus registry recalls"
+          }
+        },
+        "mac": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "HMAC-SHA-256 with log-derived checkpoint key",
+          "max_bytes": "32",
+          "encoding": "Raw MAC bytes"
+        }
+      }
+    },
+    "hub_meta": {
+      "stores": ["registry"],
+      "purpose": "Recognize registry layout and bind log identity",
+      "source": "Migration and signer initialization",
+      "writers": ["core/db.py", "hub/registry.py", "core/log/integrator.py"],
+      "owner": "Registry",
+      "readers": "Registry opener, signer and log verifier",
+      "lifetime": "configuration",
+      "copies": ["@registry", "@api", "@archive"],
+      "unknowns": "Exact historical identity and key introductions remain under review",
+      "columns": {
+        "key": {"sql": "TEXT", "check": "scalar"},
+        "value": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Key-specific control text",
+          "key": "Public verification values and layout identifiers. No private key expected",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "schema": "Registry writer mark",
+            "layout": "Optional revision, absence denotes layout zero",
+            "log.origin": "Registry log identity",
+            "log.root": "First verifier key",
+            "log.acceptance": "Public acceptance key",
+            "log.expected": "Expected public log identity",
+            "log.root-introduction": "Signed initial key binding"
+          }
+        }
+      }
+    },
+    "hub_namespaces": {
+      "stores": ["registry"],
+      "purpose": "Identify a publisher and display name",
+      "source": "Claim or operator registration",
+      "writers": ["hub/registry.py"],
+      "owner": "Claiming organization or legacy operator registration",
+      "readers": "Owner, registry reviewer and permitted listing readers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "hub_versions.namespace", "@registry", "@api"],
+      "unknowns": "Legacy owner derivation and public visibility of display labels",
+      "columns": {
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "publisher_type": {"sql": "TEXT", "check": "scalar"},
+        "display_name": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["registry"],
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "200 characters in claim. Full writer byte limit unverified",
+          "variants": {"value": "Publisher-facing display label"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_publisher_tokens": {
+      "stores": ["registry"],
+      "purpose": "Bind a publishing grant to a namespace",
+      "source": "Scoped token issuance and revocation",
+      "writers": ["hub/registry.py"],
+      "owner": "Recorded owner, organization and namespace",
+      "readers": "Credential resolver and token administrators",
+      "lifetime": "credential",
+      "copies": ["hub_events.payload", "hub_token_use.token_id", "@auth", "@api"],
+      "unknowns": "Prior grant delivery, names and revocation attribution",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "identity"},
+        "token_sha256": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Lookup digest, no plaintext credential expected",
+          "max_bytes": "64 hex characters for SHA-256",
+          "encoding": "SHA-256 text"
+        },
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "owner": {"sql": "TEXT", "check": "identity"},
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Publisher grant label"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "expires_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "hub_reviews": {
+      "stores": ["registry"],
+      "purpose": "Keep reviewer classification and ordinal",
+      "source": "Registry reviewer",
+      "writers": ["hub/registry.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions and reviewer attribution",
+      "readers": "Reviewer and permitted listing readers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@registry", "@api"],
+      "unknowns": "Note prose, reviewer identity and prior public views",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "risk_level": {"sql": "INTEGER", "check": "number"},
+        "reviewer": {"sql": "TEXT", "check": "identity"},
+        "note": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Reviewer-supplied publication note, also in history"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "ordinal": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "hub_site_keys": {
+      "stores": ["registry"],
+      "purpose": "Identify the signer of local evidence",
+      "source": "Site enrollment, key addition and revocation",
+      "writers": ["hub/sites.py"],
+      "owner": "Site organization through site id",
+      "readers": "Site operators and report verifier",
+      "lifetime": "credential",
+      "copies": ["hub_events.payload", "hub_tickets.key_id", "hub_site_reports.key_id", "@api"],
+      "unknowns": "Compromise flags and prior signed material",
+      "columns": {
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar"},
+        "public_pem": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "PEM text",
+          "key": "Public verification key only",
+          "max_bytes": "2000 bytes for site registration",
+          "variants": {"value": "Publisher or site verification material"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "added_by": {"sql": "TEXT", "check": "identity"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "compromised": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "hub_site_nonces": {
+      "stores": ["registry"],
+      "purpose": "Track recently accepted site records",
+      "source": "Signed site request or submission",
+      "writers": ["hub/sites.py", "hub/site_reports.py"],
+      "owner": "Site organization through site id",
+      "readers": "Registry submission processor",
+      "lifetime": "nonce",
+      "copies": ["@worker"],
+      "unknowns": "Cleanup can wait for a later record and skip busy rows",
+      "columns": {
+        "site": {"sql": "TEXT", "check": "scalar"},
+        "nonce": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_site_reports": {
+      "stores": ["registry"],
+      "purpose": "Preserve reported results and correction lineage",
+      "source": "Signed site submission against a ticket",
+      "writers": ["hub/site_reports.py"],
+      "owner": "Through signer, site and original ticket",
+      "readers": "Site, verifier and permitted evidence readers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@api", "@registry", "@export"],
+      "unknowns": "Signed body, consent groups, prior reports and recipient copies",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar"},
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "ticket": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "configuration": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Configuration copied from the related ticket"}
+        },
+        "body_sha256": {"sql": "TEXT", "check": "scalar"},
+        "body": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "2000000 on report submission route, independent stored limit unknown",
+          "variants": {
+            "value": "Signed report envelope and aggregate evidence. Inspect site name, configuration and consent"
+          }
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "supersedes": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_sites": {
+      "stores": ["registry"],
+      "purpose": "Record a site and verification or closure outcome",
+      "source": "Site applicant and registry operator",
+      "writers": ["hub/sites.py"],
+      "owner": "Recorded site organization",
+      "readers": "Site administrator, reviewer and public site projection",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "hub_site_reports.site", "@api"],
+      "unknowns": "Names, decision notes, closure and prior site disclosures",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Site display label, also copied to registry history"}
+        },
+        "status": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "decided_at": {"sql": "TEXT", "check": "scalar"},
+        "decided_by": {"sql": "TEXT", "check": "identity"},
+        "note": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Decision note on approval or refusal, separate from site closure event"}
+        },
+        "closed_at": {"sql": "TEXT", "check": "scalar"},
+        "closed_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "hub_ticket_corrections": {
+      "stores": ["registry"],
+      "purpose": "Link a correction ticket to the superseded observation",
+      "source": "Site correction request",
+      "writers": ["hub/sites.py"],
+      "owner": "Through ticket and original site report",
+      "readers": "Site and report processors",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "hub_site_reports.supersedes", "@api"],
+      "unknowns": "Supersession does not remove the old report",
+      "columns": {
+        "ticket": {"sql": "TEXT", "check": "scalar"},
+        "supersedes": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_tickets": {
+      "stores": ["registry"],
+      "purpose": "Bind a promised report, case count and consent",
+      "source": "Site request, withdrawal and submission",
+      "writers": ["hub/sites.py", "hub/site_reports.py"],
+      "owner": "Site organization through site id",
+      "readers": "Site submitter, registry and limited public ticket views",
+      "lifetime": "ticket",
+      "copies": ["hub_events.payload", "hub_site_reports.configuration", "hub_ticket_corrections.ticket", "@api"],
+      "unknowns": "Submission digest, identifying commitments and expired ticket history",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "site": {"sql": "TEXT", "check": "scalar"},
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "configuration": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Requested slot to variant mapping, checked with remote consent"}
+        },
+        "remote_consent": {"sql": "INTEGER", "check": "number"},
+        "commitment": {"sql": "TEXT", "check": "scalar"},
+        "n": {"sql": "INTEGER", "check": "number"},
+        "nonce": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "expires_at": {"sql": "TEXT", "check": "scalar"},
+        "status": {"sql": "TEXT", "check": "scalar"},
+        "submit_sha256": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Lookup digest, no plaintext credential expected",
+          "max_bytes": "64 hex characters for SHA-256",
+          "encoding": "SHA-256 text"
+        }
+      }
+    },
+    "hub_token_use": {
+      "stores": ["registry"],
+      "purpose": "Record the last day a grant was used",
+      "source": "Successful publisher token use",
+      "writers": ["hub/registry.py"],
+      "owner": "Through hub_publisher_tokens.id",
+      "readers": "Publisher token administrators",
+      "lifetime": "latest",
+      "copies": ["@api"],
+      "unknowns": "Stale usage can outlive the grant",
+      "columns": {
+        "token_id": {"sql": "TEXT", "check": "identity"},
+        "last_used_day": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "hub_versions": {
+      "stores": ["registry"],
+      "purpose": "Describe an accepted or pending agent version",
+      "source": "Archive admission and manifest extraction",
+      "writers": ["hub/registry.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions",
+      "readers": "Publisher, reviewer and permitted listing readers",
+      "lifetime": "history",
+      "copies": [
+        "hub_events.payload",
+        "hub_acceptances.record",
+        "hub_yanks.record",
+        "@registry",
+        "@api",
+        "@export"
+      ],
+      "unknowns": "Extracted cards, metadata and names may survive archive deletion",
+      "columns": {
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "archive_sha256": {"sql": "TEXT", "check": "scalar"},
+        "metadata": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Committed by registry event. Not a cell seal",
+          "max_bytes": "Card component up to 1000000 UTF-8 bytes, entire document maximum unknown",
+          "variants": {
+            "value": "Published card, publisher, engine, risk, configuration names, regression and standards metadata"
+          }
+        }
+      }
+    },
+    "hub_yanks": {
+      "stores": ["registry"],
+      "purpose": "Record a signed withdrawal or recall",
+      "source": "Publisher or registry withdrawal",
+      "writers": ["hub/registry.py"],
+      "owner": "Publisher via namespace and version, including unlisted versions",
+      "readers": "Listing readers and withdrawal verifiers",
+      "lifetime": "history",
+      "copies": ["hub_events.payload", "@registry", "@api", "@export"],
+      "unknowns": "Signed reason remains in withdrawal history",
+      "columns": {
+        "namespace": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "record": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Signed recall with reason, severity, signer, digest, version and time"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "idempotency_keys": {
+      "stores": ["engine"],
+      "purpose": "Reconcile scoped retry outcomes and references",
+      "source": "Scoped request identity, claim and result",
+      "writers": ["core/idempotency.py", "core/upload_lease.py"],
+      "owner": "Store, organization, authenticated principal and lookup digest",
+      "readers": "Claim holder and retry resolver",
+      "lifetime": "retry",
+      "copies": ["idempotency_parts.key_hash", "@api", "@worker"],
+      "unknowns": "Route-specific references, interrupted generations and cleanup scheduling",
+      "columns": {
+        "org": {"sql": "TEXT", "check": "identity"},
+        "principal": {"sql": "TEXT", "check": "identity"},
+        "key_hash": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Retry HMAC derived from input hash material. Internal upload reservations also use fixed digests",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
+        },
+        "fingerprint": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Retry HMAC derived from input hash material. Internal upload reservations also use fixed digests",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
+        },
+        "route": {"sql": "TEXT", "check": "scalar"},
+        "state": {"sql": "TEXT", "check": "scalar"},
+        "generation": {"sql": "INTEGER", "check": "number"},
+        "claim": {"sql": "TEXT", "check": "identity"},
+        "lease_until": {"sql": "BIGINT", "check": "number"},
+        "ids": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Space-delimited references",
+          "key": "No cell seal. Some references are keyed commitments",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "empty": "No assigned reference",
+            "single": "One stable operation or result id",
+            "multiple": "Ordered ids, digests and route-specific recovery references. No response body"
+          }
+        },
+        "parts": {"sql": "INTEGER", "check": "number"},
+        "result_kind": {"sql": "TEXT", "check": "scalar"},
+        "status": {"sql": "INTEGER", "check": "number"},
+        "created_at": {"sql": "BIGINT", "check": "number"},
+        "expires_at": {"sql": "BIGINT", "check": "number"}
+      }
+    },
+    "idempotency_parts": {
+      "stores": ["engine"],
+      "purpose": "Track individual retry work items",
+      "source": "Multipart reservation and settlement",
+      "writers": ["core/idempotency.py", "core/upload_lease.py"],
+      "owner": "Parent key by organization, principal and digest",
+      "readers": "Retry resolver and authorized worker",
+      "lifetime": "retry",
+      "copies": ["idempotency_keys.state", "@worker"],
+      "unknowns": "Presence of columns does not prove use on any route or expiry of every part",
+      "columns": {
+        "org": {"sql": "TEXT", "check": "identity"},
+        "principal": {"sql": "TEXT", "check": "identity"},
+        "key_hash": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Reference to parent retry lookup digest",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one"
+        },
+        "part": {"sql": "INTEGER", "check": "number"},
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "state": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "invitations": {
+      "stores": ["engine"],
+      "purpose": "Offer time-limited membership roles",
+      "source": "Inviter, recipient and acceptance",
+      "writers": ["core/audit/_accounts.py"],
+      "owner": "Recorded organization",
+      "readers": "Inviter, recipient, membership resolver",
+      "lifetime": "invitation",
+      "copies": ["audit_events.payload", "memberships.roles", "@api", "@auth"],
+      "unknowns": "Prior delivery, unaccepted addresses and revocations",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "token_sha256": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Lookup digest, no plaintext credential expected",
+          "max_bytes": "64 hex characters for SHA-256",
+          "encoding": "SHA-256 text"
+        },
+        "org": {"sql": "TEXT", "check": "identity"},
+        "email": {"sql": "TEXT", "check": "identity"},
+        "roles": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"}
+        },
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "expires_at": {"sql": "TEXT", "check": "scalar"},
+        "accepted_at": {"sql": "TEXT", "check": "scalar"},
+        "accepted_by": {"sql": "TEXT", "check": "identity"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "log_heads": {
+      "stores": ["engine"],
+      "purpose": "Publish signed tree sizes and roots",
+      "source": "Verified audit_events prefix",
+      "writers": ["core/log/integrator.py"],
+      "owner": "Deployment log",
+      "readers": "Verifiers and proof consumers",
+      "lifetime": "log",
+      "copies": ["@archive", "@receipt", "@api", "@export"],
+      "unknowns": "Earlier signed notes, public introduction and recovery copies",
+      "columns": {
+        "size": {"sql": "BIGINT", "check": "number"},
+        "time": {"sql": "BIGINT", "check": "number"},
+        "root": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "Merkle commitment, no encryption",
+          "max_bytes": "32",
+          "encoding": "Raw SHA-256 root"
+        },
+        "note": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Signed note text",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Origin, tree size, root, time and signatures. Registry heads can commit to recalls"
+          }
+        }
+      }
+    },
+    "log_leaves": {
+      "stores": ["engine"],
+      "purpose": "Bind leaf position, stream and nonce to the source sequence",
+      "source": "audit_events or bridge and key introduction",
+      "writers": ["core/log/integrator.py", "core/audit/_schema.py"],
+      "owner": "Derived from source event and stream. Bridge and key leaves are shared",
+      "readers": "Integrator, verifier and authorized disclosure readers",
+      "lifetime": "log",
+      "copies": ["log_tiles.hashes", "log_walked.walk", "@archive", "@receipt", "@export"],
+      "unknowns": "Stream identity, private entries and prior disclosures",
+      "columns": {
+        "leaf": {"sql": "BIGINT", "check": "number"},
+        "seq": {"sql": "BIGINT", "check": "number"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "org_prev": {"sql": "BIGINT", "check": "number"},
+        "org_n": {"sql": "BIGINT", "check": "number"},
+        "nonce": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "Per-leaf nonce, not a reader key",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "encoding": "Raw nonce or null for non-event leaves"
+        },
+        "introduction": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Signed note text",
+          "key": "Signature authenticates the bytes without concealing their contents",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Public key introduction for rotation, absent for ordinary event leaves"}
+        }
+      }
+    },
+    "log_tiles": {
+      "stores": ["engine"],
+      "purpose": "Serve a Merkle subtree",
+      "source": "Log integrator hashes",
+      "writers": ["core/log/integrator.py"],
+      "owner": "Deployment log",
+      "readers": "Log integrator and permitted proof readers",
+      "lifetime": "log",
+      "copies": ["log_heads.root", "@archive", "@api", "@receipt"],
+      "unknowns": "Proof visibility, superseded tiles and cached copies",
+      "columns": {
+        "level": {"sql": "INTEGER", "check": "number"},
+        "idx": {"sql": "BIGINT", "check": "number"},
+        "width": {"sql": "INTEGER", "check": "number"},
+        "hashes": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "Merkle commitments, no encryption",
+          "max_bytes": "32 bytes per hash, row limit not independently verified",
+          "encoding": "Concatenated hashes"
+        }
+      }
+    },
+    "log_walked": {
+      "stores": ["engine"],
+      "purpose": "Resume a verified walk from authenticated state",
+      "source": "Log integrator progress",
+      "writers": ["core/log/integrator.py", "core/log/walked.py"],
+      "owner": "Whole Deployment log across streams",
+      "readers": "Integrator and verification operator",
+      "lifetime": "latest",
+      "copies": ["@archive"],
+      "unknowns": "Mixed streams, historical checkpoints and recall maps need independent decoding",
+      "columns": {
+        "one": {"sql": "INTEGER", "check": "number"},
+        "walk": {
+          "sql": "BLOB",
+          "check": "content",
+          "encoding": "Canonical JSON bytes",
+          "key": "Authenticated by companion MAC derived from log key. Not encrypted",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Streams, counts, keys, tree edge, size, time and chain cursor"}
+        },
+        "mac": {
+          "sql": "BLOB",
+          "check": "scalar",
+          "key": "HMAC-SHA-256 with log-derived checkpoint key",
+          "max_bytes": "32",
+          "encoding": "Raw MAC bytes"
+        }
+      }
+    },
+    "memberships": {
+      "stores": ["engine"],
+      "purpose": "Bind roles to a person or pending address",
+      "source": "Administrator grant, acceptance and removal",
+      "writers": ["core/audit/_accounts.py"],
+      "owner": "Member and recorded organization",
+      "readers": "Member, grant administrators and role resolver",
+      "lifetime": "identity",
+      "copies": ["audit_events.payload", "smart_sessions.data", "written_assignments.membership_id", "@api"],
+      "unknowns": "Pending addresses, history and prior role copies",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "identity"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "user_id": {"sql": "TEXT", "check": "identity"},
+        "pending_email": {"sql": "TEXT", "check": "identity"},
+        "roles": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"}
+        },
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "removed_at": {"sql": "TEXT", "check": "scalar"},
+        "removed_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "monitor_days": {
+      "stores": ["engine"],
+      "purpose": "Claim daily monitoring for each organization",
+      "source": "Monitor listing, claim and completion",
+      "writers": ["core/audit/_operations.py"],
+      "owner": "Recorded organization",
+      "readers": "Scheduler and monitoring operators",
+      "lifetime": "monitor",
+      "copies": ["settings.value", "alert_deliveries.body", "@api"],
+      "unknowns": "Backlog and skipped scheduler days",
+      "columns": {
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "claimed_at": {"sql": "TEXT", "check": "scalar"},
+        "claimed_by": {"sql": "TEXT", "check": "identity"},
+        "done_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "notes": {
+      "stores": ["engine"],
+      "purpose": "Keep the erasable body and salt apart from its commitment",
+      "source": "Review, feedback, held output and action writers",
+      "writers": [
+        "core/audit/_notes.py",
+        "core/audit/_decisions.py",
+        "core/audit/_retention.py",
+        "core/audit/_rotation.py"
+      ],
+      "owner": "Recorded organization and referenced decision",
+      "readers": "Input reader or decision reader for plaintext mode",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "@api", "@export"],
+      "unknowns": "Held output and action release, former plain notes and prior recipients are separate cases",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "event": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "sealed": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["source", "cutoff", "younger_note"],
+          "encoding": "Clear JSON or an AES-GCM envelope, nullable",
+          "key": "Note seal bound to note and decision ids under encrypt. Off stores plain JSON. Chain keeps a salted commitment",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "off": "Clear salt and text",
+            "encrypt": "Sealed salt and text",
+            "erased": "SQL NULL for both body and salt",
+            "review.resolved": "Review note",
+            "feedback.recorded": "Rating note",
+            "output.held": "Held draft, including after verdict",
+            "action.proposed": "Serialized arguments from an agent or caller"
+          },
+          "lifetime": "note"
+        },
+        "erased_at": {"sql": "TEXT", "check": "scalar"},
+        "erased_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "oauth_clients": {
+      "stores": ["engine"],
+      "purpose": "Register machine identity, scopes and public verification keys",
+      "source": "Client registration and key replacement",
+      "writers": ["core/audit/_machines.py"],
+      "owner": "Recorded organization",
+      "readers": "Machine authorization service and administrators",
+      "lifetime": "credential",
+      "copies": ["audit_events.payload", "oauth_tokens.client_id", "@api", "@auth"],
+      "unknowns": "Arbitrary labels, scope strings and historic public keys",
+      "columns": {
+        "client_id": {"sql": "TEXT", "check": "identity"},
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Machine display label also present in registration history"}
+        },
+        "org": {"sql": "TEXT", "check": "identity"},
+        "role": {"sql": "TEXT", "check": "scalar"},
+        "scopes": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Space-separated scope names, potentially resource-specific"}
+        },
+        "jwks": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Verification material only. Review every JWK field",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Public key set with key ids and algorithm-specific fields"}
+        },
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "keys_version": {"sql": "INTEGER", "check": "number"},
+        "keys_replaced_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "oauth_tokens": {
+      "stores": ["engine"],
+      "purpose": "Recognize a time-limited machine grant",
+      "source": "Token issuance from a registered client",
+      "writers": ["core/audit/_machines.py"],
+      "owner": "Client registration and keys_version",
+      "readers": "Token resolver",
+      "lifetime": "oauth",
+      "copies": ["@auth", "@api"],
+      "unknowns": "Expiry without later issuance and prior recipient copies",
+      "columns": {
+        "token_sha256": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Lookup digest, no plaintext credential expected",
+          "max_bytes": "64 hex characters for SHA-256",
+          "encoding": "SHA-256 text"
+        },
+        "client_id": {"sql": "TEXT", "check": "identity"},
+        "scope": {"sql": "TEXT", "check": "identity"},
+        "expires_at": {"sql": "INTEGER", "check": "number"},
+        "keys_version": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "org_usage": {
+      "stores": ["engine"],
+      "purpose": "Count work by daily organization metric",
+      "source": "Quota accounting",
+      "writers": ["core/audit/_usage.py"],
+      "owner": "Recorded organization",
+      "readers": "Organization quota manager",
+      "lifetime": "usage",
+      "copies": ["alert_deliveries.body", "@api"],
+      "unknowns": "Daily reset does not establish row removal",
+      "columns": {
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "metric": {"sql": "TEXT", "check": "scalar"},
+        "count": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "organizations": {
+      "stores": ["engine"],
+      "purpose": "Name the organization in account mode",
+      "source": "Organization registration",
+      "writers": ["core/audit/_accounts.py"],
+      "owner": "Organization id itself",
+      "readers": "Membership resolver and authorized administrators",
+      "lifetime": "identity",
+      "copies": ["audit_events.payload", "memberships.org", "invitations.org", "@api"],
+      "unknowns": "Claims-only owners may lack a row here",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "identity"},
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Organization label. The event can carry its digest"}
+        },
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "principal_usage": {
+      "stores": ["engine"],
+      "purpose": "Apply the principal-wide daily budget",
+      "source": "Principal accounting",
+      "writers": ["core/audit/_usage.py"],
+      "owner": "Principal across organization memberships",
+      "readers": "Principal quota manager",
+      "lifetime": "usage",
+      "copies": ["@api"],
+      "unknowns": "External identity mapping and shared budget history",
+      "columns": {
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "principal": {"sql": "TEXT", "check": "identity"},
+        "count": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "provider_usage": {
+      "stores": ["engine"],
+      "purpose": "Track daily provider spend in calls",
+      "source": "Provider accounting",
+      "writers": ["core/audit/_usage.py"],
+      "owner": "Deployment",
+      "readers": "Global quota manager and operator",
+      "lifetime": "usage",
+      "copies": ["alert_deliveries.body", "@api"],
+      "unknowns": "Provider labels and accounting history",
+      "columns": {
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "provider": {"sql": "TEXT", "check": "scalar"},
+        "calls": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "rate_limits": {
+      "stores": ["engine", "registry"],
+      "purpose": "Coordinate consumption in one physical bucket table",
+      "source": "Engine and registry limiters",
+      "writers": ["core/rate_buckets.py"],
+      "owner": "Bucket for the relevant principal, client or network source, possibly global",
+      "readers": "Both stores' limiter operations",
+      "lifetime": "limiter",
+      "copies": ["@api"],
+      "unknowns": "Only aggregate retry timing intended externally. Bucket construction and backlog unmeasured",
+      "columns": {
+        "bucket": {
+          "sql": "TEXT",
+          "check": "identity",
+          "proofs": ["limiter"]
+        },
+        "tat": {
+          "sql": "BIGINT",
+          "check": "number",
+          "proofs": ["limiter"]
+        },
+        "expires_at": {
+          "sql": "BIGINT",
+          "check": "number",
+          "proofs": ["limiter"]
+        }
+      }
+    },
+    "registry_approvals": {
+      "stores": ["engine"],
+      "purpose": "Approve local use of a pulled agent digest",
+      "source": "Local approver and registry reference",
+      "writers": ["core/audit/_governance.py"],
+      "owner": "Recorded organization",
+      "readers": "Serving policy and local governance readers",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "decisions.record", "@api"],
+      "unknowns": "Revocation, earlier decision copies and free-form references",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "registry": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Registry identifier or address"}
+        },
+        "approver": {"sql": "TEXT", "check": "identity"},
+        "reference": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Locally supplied supporting reference"}
+        },
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "settings": {
+      "stores": ["engine"],
+      "purpose": "Bind the engine layout and operational facts",
+      "source": "Migration, protection, bootstrap, monitoring, pinning and log writers",
+      "writers": [
+        "core/db.py",
+        "core/audit/_schema.py",
+        "core/audit/_base.py",
+        "core/audit/_rotation.py",
+        "core/audit/_chain.py",
+        "core/audit/_accounts.py",
+        "core/audit/_operations.py",
+        "core/agent_store.py",
+        "core/audit/_log.py",
+        "core/log/integrator.py",
+        "core/log/archive_session.py"
+      ],
+      "owner": "Per key. Includes deployment, membership, organization pin and archive stream",
+      "readers": "Key-specific configuration, maintenance and log consumers",
+      "lifetime": "configuration",
+      "copies": ["@api", "@archive", "@auth"],
+      "unknowns": "Unknown keys fail. Archive mappings, historical migrations and idle settings need separate validation",
+      "columns": {
+        "name": {"sql": "TEXT", "check": "scalar"},
+        "value": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "Key-specific text or envelope",
+          "key": "Archive projection uses a mapping-derived seal. Others are public or restricted control values, not key bytes",
+          "max_bytes": "Archive binding reader accepts up to 512 characters. Other per-key limits unknown",
+          "variants": {
+            "schema": "Engine writer mark",
+            "layout": "Optional revision, absence denotes layout zero",
+            "first_admin": "Bootstrap membership id",
+            "phi_protected": "Deployment protection marker",
+            "phi_key_target": "Rotation target id",
+            "phi_key_known:{id}": "Known encryption-key marker",
+            "phi_key_retired:{id}": "Retired encryption-key marker",
+            "hash_epoch:{id}": "First input-hash epoch timestamp",
+            "monitor_reported:{day}": "Report timestamp, removed with old monitoring days",
+            "log.origin": "Engine log identity",
+            "log.root": "First verifier key",
+            "log.alive": "Integrator heartbeat, replaced on update",
+            "registry.log-pin.{sha}.{sha}": "Organization and registry derived key, SHA-256 of pinned log data",
+            "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size"
+          }
+        }
+      }
+    },
+    "smart_sessions": {
+      "stores": ["engine"],
+      "purpose": "Hold sign-in state, launches and single-use claims",
+      "source": "Browser, identity provider, EHR or replay check",
+      "writers": ["core/audit/_sessions.py"],
+      "owner": "Person, launch or claim by kind and digest. Selected organization can change",
+      "readers": "Session resolver and holder of the matching binding",
+      "lifetime": "session",
+      "copies": ["@auth", "@api", "@fhir"],
+      "unknowns": "No independent idle sweep measured. Launch data, EHR tokens and browser state require their own review",
+      "columns": {
+        "key_sha256": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Kind-separated lookup digest",
+          "max_bytes": "64",
+          "encoding": "Hex SHA-256"
+        },
+        "kind": {"sql": "TEXT", "check": "scalar"},
+        "expires_at": {"sql": "INTEGER", "check": "number"},
+        "data": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Cookie-derived seal only for pending, session and member. Other rows are clear",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "pending": "Binding-cookie seal over launch state, redirect and verifier",
+            "session": "Cookie-sealed launch, context, patient identifiers and EHR token",
+            "member": "Cookie-sealed identity and selected membership",
+            "user": "Clear user claims and selected identity",
+            "oidc-pending": "Clear sign-in state, redirect and verifier",
+            "jti": "Empty object for a one-use assertion digest",
+            "cds-jti": "Empty object for a CDS replay digest"
+          }
+        }
+      }
+    },
+    "store_datasets": {
+      "stores": ["engine"],
+      "purpose": "Hold uploaded cases or reviewed corrections and validation results",
+      "source": "Dataset upload or exported corrections",
+      "writers": ["core/agent_store.py", "evals/corrections.py", "core/audit/_rotation.py"],
+      "owner": "Recorded organization, version and source decisions for corrections",
+      "readers": "Scoped dataset reader and evaluation worker",
+      "lifetime": "dataset",
+      "copies": [
+        "audit_events.payload",
+        "store_jobs.dataset",
+        "store_proposals.case_id",
+        "@worker",
+        "@provider",
+        "@export",
+        "@api"
+      ],
+      "unknowns": "Uploaded lookalikes, sealed survivors, missing lineage and prior outputs remain open",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "63 ASCII bytes on admission",
+          "variants": {"value": "Local dataset name repeated in checks and run references"}
+        },
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "sha256": {"sql": "TEXT", "check": "scalar"},
+        "cases": {"sql": "INTEGER", "check": "number"},
+        "data": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["improvement"],
+          "encoding": "UTF-8 JSON Lines or AES-GCM envelope",
+          "key": "Dataset seal bound to dataset id when encrypted. Otherwise clear",
+          "max_bytes": "core.db._dataset_bytes applies to admitted and stored bodies, four times the configured request limit",
+          "variants": {
+            "upload/plain": "Cases, inputs, labels and attributes outside encrypt",
+            "upload/sealed": "Uploaded cases sealed as one body",
+            "improvement/plain": "Off-mode corrections including decision ids, reviewed inputs and provenance",
+            "improvement/sealed": "Encrypted corrections in one body, not individually erasable"
+          },
+          "copies": ["@worker", "@provider", "@export"]
+        },
+        "sealed": {"sql": "INTEGER", "check": "number"},
+        "report": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Dataset and training overlap checks, counts, field paths, labels, problems and SHA-256"
+          }
+        },
+        "size": {"sql": "INTEGER", "check": "number"},
+        "kind": {"sql": "TEXT", "check": "scalar"},
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "state": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "store_files": {
+      "stores": ["engine"],
+      "purpose": "Store deduplicated bytes by content digest",
+      "source": "Agent files staged before admission",
+      "writers": ["core/agent_store.py"],
+      "owner": "All references in store_versions.files, possibly multiple owners or an orphan",
+      "readers": "Scoped version loader and whole-store purge operator",
+      "lifetime": "file",
+      "copies": ["store_versions.files", "@scratch", "@export", "@registry"],
+      "unknowns": "Only one unreferenced file observed here. Older or shared versions, cross-owner cleanup and caches remain open",
+      "columns": {
+        "sha256": {"sql": "TEXT", "check": "scalar"},
+        "size": {"sql": "INTEGER", "check": "number"},
+        "data": {
+          "sql": "BLOB",
+          "check": "content",
+          "encoding": "File bytes",
+          "key": "Content-addressed SHA-256, no cell seal",
+          "max_bytes": "52428800 per admitted file, staging scope unverified",
+          "variants": {
+            "manifest": "Agent definitions, names and settings",
+            "data": "Synthetic examples, fixtures, tests and datasets",
+            "other": "Cards, documentation and other admitted file types"
+          },
+          "proofs": ["staging"]
+        }
+      }
+    },
+    "store_jobs": {
+      "stores": ["engine"],
+      "purpose": "Run a version against a named or stored dataset",
+      "source": "Job creation, case slices and finalization",
+      "writers": ["evals/store_jobs.py"],
+      "owner": "Recorded organization checked against version, dataset and report",
+      "readers": "Job creator, scoped operators and evaluation worker",
+      "lifetime": "job",
+      "copies": [
+        "audit_events.payload",
+        "eval_reports.report",
+        "eval_reports.ledger",
+        "@api",
+        "@worker",
+        "@provider"
+      ],
+      "unknowns": "Intermediate fields, paid in-flight results and earlier exports",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "target": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "agent": "Served agent identifier",
+            "digest": "Stored version reference, optionally alongside agent id"
+          }
+        },
+        "dataset": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "id": "Stored dataset reference",
+            "name": "Named dataset reference",
+            "legacy": "Additional historical display keys need separate review"
+          }
+        },
+        "dataset_sha256": {"sql": "TEXT", "check": "scalar"},
+        "dataset_cases": {"sql": "INTEGER", "check": "number"},
+        "config": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Slot to variant overrides and configuration"}
+        },
+        "state": {"sql": "TEXT", "check": "scalar"},
+        "done": {"sql": "INTEGER", "check": "number"},
+        "total": {"sql": "INTEGER", "check": "number"},
+        "lines": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Ordered array of case results including truth, predictions, subgroups, model names and usage"
+          }
+        },
+        "latencies": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Ordered milliseconds per completed case"}
+        },
+        "header": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Initial slice ledger header, version, models, providers, policy, dataset and run metadata"
+          }
+        },
+        "claim": {
+          "sql": "TEXT",
+          "check": "identity",
+          "key": "Opaque worker claim, also records reviewed or payment pause state. No body seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "encoding": "Nullable claim string"
+        },
+        "claimed_until": {"sql": "TEXT", "check": "scalar"},
+        "report_id": {"sql": "TEXT", "check": "scalar"},
+        "error": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Terminal explanation, failure reason or recovery code"}
+        },
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "finished_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "store_keys": {
+      "stores": ["engine"],
+      "purpose": "Attribute stored versions to author keys",
+      "source": "Author public key addition and revocation",
+      "writers": ["core/agent_store.py"],
+      "owner": "Recorded organization",
+      "readers": "Store authors and signature verifiers",
+      "lifetime": "credential",
+      "copies": ["audit_events.payload", "@api", "@export"],
+      "unknowns": "Retired public keys and earlier signatures",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "key_id": {"sql": "TEXT", "check": "scalar"},
+        "public_pem": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "PEM text",
+          "key": "Public key, no private signing material expected",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Author verification key"}
+        },
+        "added_by": {"sql": "TEXT", "check": "identity"},
+        "added_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "store_pins": {
+      "stores": ["engine"],
+      "purpose": "Remember trust material for a registry",
+      "source": "Local pinning and update after a pull",
+      "writers": ["core/agent_store.py"],
+      "owner": "Organization, registry and pin name",
+      "readers": "Local authors and pull verifier",
+      "lifetime": "configuration",
+      "copies": ["settings.value", "@registry", "@api"],
+      "unknowns": "Local pin replacement does not revoke external copies",
+      "columns": {
+        "org": {"sql": "TEXT", "check": "identity"},
+        "registry": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Registry name or address"}
+        },
+        "name": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Namespace, registry key name or log pin discriminator"}
+        },
+        "value": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Public trust data. Log pin hash also in settings",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "namespace": "Publisher key ids",
+            "registry": "Registry key id",
+            "log": "Log binding, head and key history"
+          }
+        },
+        "pinned_by": {"sql": "TEXT", "check": "identity"},
+        "pinned_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "store_promotions": {
+      "stores": ["engine"],
+      "purpose": "Record service approval, evidence and retirement",
+      "source": "Independent approver and promotion transitions",
+      "writers": ["core/agent_store.py"],
+      "owner": "Recorded organization",
+      "readers": "Approvers, serving resolver and audit readers",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "decisions.record", "@api"],
+      "unknowns": "Notes, references, named authors and superseded approvals",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "version_id": {"sql": "TEXT", "check": "scalar"},
+        "authors": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "List of attributed author identifiers"}
+        },
+        "approver": {"sql": "TEXT", "check": "identity"},
+        "reports": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "List of supporting evaluation report ids"}
+        },
+        "reference": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Sign-off or governance reference"}
+        },
+        "note": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Optional approval prose"}
+        },
+        "automate": {"sql": "INTEGER", "check": "number"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "retired_at": {"sql": "TEXT", "check": "scalar"},
+        "retired_by": {"sql": "TEXT", "check": "identity"}
+      }
+    },
+    "store_proposals": {
+      "stores": ["engine"],
+      "purpose": "Keep verdicts about reviewed correction cases",
+      "source": "Author accepts or dismisses a test proposal",
+      "writers": ["core/agent_store.py"],
+      "owner": "Recorded organization through version and dataset case",
+      "readers": "Authorized review reader and author",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "@api", "@worker"],
+      "unknowns": "Historical decisions and case identifiers may outlive source access",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "dataset_id": {"sql": "TEXT", "check": "scalar"},
+        "case_id": {"sql": "TEXT", "check": "identity"},
+        "state": {"sql": "TEXT", "check": "scalar"},
+        "decided_by": {"sql": "TEXT", "check": "identity"},
+        "decided_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "store_upload_parts": {
+      "stores": ["engine"],
+      "purpose": "Hold indexed bytes until assembly",
+      "source": "Upload part writes and replacements",
+      "writers": ["core/agent_store.py"],
+      "owner": "Through store_uploads.id = upload_id",
+      "readers": "Uploader and completion worker",
+      "lifetime": "upload",
+      "copies": ["store_files.data", "store_datasets.data", "@worker", "@scratch"],
+      "unknowns": "Only one complete two-part synthetic archive observed. Abandonment, rejection and lease interruption remain open",
+      "columns": {
+        "upload_id": {"sql": "TEXT", "check": "scalar"},
+        "n": {"sql": "INTEGER", "check": "number"},
+        "data": {
+          "sql": "BLOB",
+          "check": "content",
+          "encoding": "Raw part bytes",
+          "key": "No cell seal. Verify complete upload digest separately",
+          "max_bytes": "Bounded by declared upload size and deployment archive limit",
+          "variants": {
+            "archive": "May split compressed archive entries across parts",
+            "dataset": "May split JSON Lines and encoded characters across parts"
+          },
+          "proofs": ["staging"]
+        }
+      }
+    },
+    "store_uploads": {
+      "stores": ["engine"],
+      "purpose": "Reserve declared size and digest for staged upload",
+      "source": "Author begins a multipart upload",
+      "writers": ["core/agent_store.py", "core/upload_lease.py"],
+      "owner": "Recorded organization",
+      "readers": "Uploader and completion worker",
+      "lifetime": "upload",
+      "copies": ["store_upload_parts.upload_id", "idempotency_keys.ids", "@api", "@worker"],
+      "unknowns": "Consumption cleanup and old staged uploads after interrupted requests",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "size": {"sql": "INTEGER", "check": "number"},
+        "sha256": {"sql": "TEXT", "check": "scalar"},
+        "created_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "store_usage": {
+      "stores": ["engine"],
+      "purpose": "Count author uploads, bytes, jobs and datasets",
+      "source": "Agent store quota accounting",
+      "writers": ["core/agent_store.py", "evals/store_jobs.py"],
+      "owner": "Recorded organization",
+      "readers": "Store quota manager",
+      "lifetime": "usage",
+      "copies": ["@api"],
+      "unknowns": "Unused or superseded counts and old days",
+      "columns": {
+        "org": {"sql": "TEXT", "check": "identity"},
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "uploads": {"sql": "INTEGER", "check": "number"},
+        "bytes": {"sql": "INTEGER", "check": "number"},
+        "jobs": {"sql": "INTEGER", "check": "number"},
+        "datasets": {"sql": "INTEGER", "check": "number"}
+      }
+    },
+    "store_versions": {
+      "stores": ["engine"],
+      "purpose": "Bind version identity to files, origin and validation",
+      "source": "Upload, edit, copy or pull and state transitions",
+      "writers": ["core/agent_store.py"],
+      "owner": "Recorded organization",
+      "readers": "Authors, reviewers and serving resolver",
+      "lifetime": "history",
+      "copies": [
+        "audit_events.payload",
+        "store_jobs.target",
+        "store_promotions.version_id",
+        "@scratch",
+        "@export",
+        "@api",
+        "@registry"
+      ],
+      "unknowns": "Paths, card content, validation details and old pull metadata",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "digest": {"sql": "TEXT", "check": "scalar"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "version": {"sql": "TEXT", "check": "scalar"},
+        "files": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Ordered file path, size and digest list. Inspect referenced bytes separately"}
+        },
+        "parent_digest": {"sql": "TEXT", "check": "scalar"},
+        "source": {"sql": "TEXT", "check": "scalar"},
+        "copied_from": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Original agent id, digest and version for copied drafts"}
+        },
+        "validation": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Validation findings including strings, problem descriptions and paths"}
+        },
+        "checks": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Per-dataset statistics, labels, detector results and problems"}
+        },
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "state": {"sql": "TEXT", "check": "scalar"},
+        "state_at": {"sql": "TEXT", "check": "scalar"},
+        "pulled": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {
+            "value": "Pull record including registry, namespace, version digest, signature and withdrawal references"
+          }
+        }
+      }
+    },
+    "system_runs": {
+      "stores": ["engine"],
+      "purpose": "Publish the last maintenance outcome for each job",
+      "source": "Operator check completion",
+      "writers": ["core/audit/_operations.py"],
+      "owner": "Deployment",
+      "readers": "System health and scheduler operators",
+      "lifetime": "latest",
+      "copies": ["@api"],
+      "unknowns": "Code meanings, stale last detail and prior monitoring output",
+      "columns": {
+        "job": {"sql": "TEXT", "check": "scalar"},
+        "ran_at": {"sql": "TEXT", "check": "scalar"},
+        "outcome": {"sql": "TEXT", "check": "scalar"},
+        "detail": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 text",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "64 ASCII bytes in record_run",
+          "variants": {"value": "Bounded operational result code"}
+        }
+      }
+    },
+    "usage_ledger": {
+      "stores": ["engine"],
+      "purpose": "Account for calls, prices and tokens",
+      "source": "Decision and evaluation usage writes",
+      "writers": ["core/audit/_usage.py"],
+      "owner": "Recorded organization",
+      "readers": "Organization usage readers and accounting operators",
+      "lifetime": "usage",
+      "copies": ["@api", "@export"],
+      "unknowns": "Retention of historical provider and purpose breakdowns",
+      "columns": {
+        "day": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "provider_type": {"sql": "TEXT", "check": "scalar"},
+        "purpose": {"sql": "TEXT", "check": "scalar"},
+        "calls": {"sql": "INTEGER", "check": "number"},
+        "priced_calls": {"sql": "INTEGER", "check": "number"},
+        "input_tokens": {"sql": "BIGINT", "check": "number"},
+        "output_tokens": {"sql": "BIGINT", "check": "number"},
+        "cost_usd": {"sql": "REAL", "check": "number"}
+      }
+    },
+    "users": {
+      "stores": ["engine"],
+      "purpose": "Resolve an external identity to a local person",
+      "source": "Sign-in identity claims",
+      "writers": ["core/audit/_accounts.py"],
+      "owner": "Person identified by issuer and subject across memberships",
+      "readers": "Identity resolver and scoped membership views",
+      "lifetime": "identity",
+      "copies": ["audit_events.payload", "memberships.user_id", "smart_sessions.data", "@auth", "@api"],
+      "unknowns": "Name and email changes, prior identity disclosures",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "identity"},
+        "issuer": {"sql": "TEXT", "check": "identity"},
+        "subject": {"sql": "TEXT", "check": "identity"},
+        "email": {"sql": "TEXT", "check": "identity"},
+        "name": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "last_sign_in_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "written_assignments": {
+      "stores": ["engine"],
+      "purpose": "Track grader, membership, blind assignment and grades",
+      "source": "Round allocation and grader",
+      "writers": ["core/written.py"],
+      "owner": "Organization, round, item and grader membership",
+      "readers": "Assigned grader and grading coordinator",
+      "lifetime": "history",
+      "copies": ["audit_events.payload", "written_rounds.report", "@api", "@export"],
+      "unknowns": "Ending assignments leaves grades and their commitments",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "round_id": {"sql": "TEXT", "check": "scalar"},
+        "item_id": {"sql": "TEXT", "check": "scalar"},
+        "user_id": {"sql": "TEXT", "check": "identity"},
+        "membership_id": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "ended_at": {"sql": "TEXT", "check": "scalar"},
+        "grades": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Salted grade commitment in history, no cell seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Salt and criterion-to-level map"}
+        },
+        "graded_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "written_items": {
+      "stores": ["engine"],
+      "purpose": "Keep a sampled answer and grading context together",
+      "source": "Selected text and context from a written run",
+      "writers": ["core/written.py", "core/audit/_retention.py", "core/audit/_rotation.py"],
+      "owner": "Recorded organization and parent round",
+      "readers": "Assigned grader and authorized maintenance",
+      "lifetime": "history",
+      "copies": ["written_assignments.item_id", "audit_events.payload", "@api", "@export"],
+      "unknowns": "Unmeasured assignments in flight, independent input lineage and interrupted closure",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "round_id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "item": {"sql": "TEXT", "check": "scalar"},
+        "body": {
+          "sql": "TEXT",
+          "check": "content",
+          "proofs": ["grading"],
+          "encoding": "JSON or AES-GCM envelope",
+          "key": "Written seal bound to item row id under encrypt. Otherwise clear",
+          "max_bytes": "65536 context bytes, 16777216 for the whole round including ledger and header",
+          "variants": {
+            "off": "Plain written and context fields",
+            "encrypt": "Written and context in a single seal",
+            "erased": "SQL NULL after close or purge"
+          },
+          "copies": ["@api", "@export"],
+          "lifetime": "grading"
+        },
+        "sealed": {"sql": "INTEGER", "check": "number"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "erased_at": {"sql": "TEXT", "check": "scalar"}
+      }
+    },
+    "written_rounds": {
+      "stores": ["engine"],
+      "purpose": "Bind rubric, grading state, evaluation ledger and final result",
+      "source": "Written run selected for grading and its close",
+      "writers": ["core/written.py"],
+      "owner": "Recorded organization",
+      "readers": "Round operators, scoped graders and result readers",
+      "lifetime": "history",
+      "copies": [
+        "written_items.round_id",
+        "written_assignments.round_id",
+        "audit_events.payload",
+        "@api",
+        "@export"
+      ],
+      "unknowns": "Close removes item bodies, not definitions, evidence, grades or the result",
+      "columns": {
+        "id": {"sql": "TEXT", "check": "scalar"},
+        "org": {"sql": "TEXT", "check": "identity"},
+        "agent_id": {"sql": "TEXT", "check": "scalar"},
+        "agent_digest": {"sql": "TEXT", "check": "scalar"},
+        "rubric": {"sql": "TEXT", "check": "scalar"},
+        "rubric_sha256": {"sql": "TEXT", "check": "scalar"},
+        "header": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "No cell seal. Inspect plaintext before storage and disclosure",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Rubric wording, criteria, context fields, levels, seed and output name"}
+        },
+        "ledger": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "UTF-8 JSON Lines",
+          "key": "Committed by the creation event. No cell seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Written ledger header and cases, judge evidence and case hashes"}
+        },
+        "state": {"sql": "TEXT", "check": "scalar"},
+        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_at": {"sql": "TEXT", "check": "scalar"},
+        "closed_at": {"sql": "TEXT", "check": "scalar"},
+        "report": {
+          "sql": "TEXT",
+          "check": "content",
+          "encoding": "JSON",
+          "key": "Report commitment in closure event. No cell seal",
+          "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
+          "variants": {"value": "Closed result, measurements, grader identities, floors and providers"}
+        }
+      }
+    }
+  }
+}
