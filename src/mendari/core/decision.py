@@ -570,18 +570,27 @@ class Decision:
 
     def _origin_holds(self) -> list[str]:
         """Why an agent from a registry may not automate now: not approved by this organization
-        for its digest, or recalled when it was pulled (its verified marker records the recall
-        the registry served then)."""
+        for its digest, recalled when it was pulled, or withdrawn in a signed list the
+        client has since verified for that registry."""
         if not self.origin_cap or self.agent.origin != "hub":
             return []
         held = []
         if self.origin_approval is None or not self.origin_approval(self.agent):
             held.append(UNAPPROVED)
-        recall = self.agent.pulled.get("yank")
+        from mendari.hub.client import withdrawn
+
+        origin = self.agent.pulled
+        recall = origin.get("yank")
         if isinstance(recall, Mapping):
             severity = recall.get("severity")
             known = severity if severity in ("low", "medium", "high", "critical") else "unknown"
             held.append(f"recalled by its registry ({known})")
+        else:
+            try:
+                if withdrawn(self.agent, origin):
+                    held.append("recalled by its registry (unknown)")
+            except HubError:
+                held.append("its registry's withdrawal state could not be verified")
         if self.recall_source is not None:
             now = self.recall_source(self.agent)
             if now:

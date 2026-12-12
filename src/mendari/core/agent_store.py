@@ -920,7 +920,12 @@ class AgentStore:
                 if agent.digest != digest:
                     raise StoreError(f"version {digest}'s files hash to {agent.digest}", 500)
                 if pulled is not None:
-                    agent = replace(agent, origin_record=dict(pulled))
+                    agent = replace(
+                        agent,
+                        origin_record=dict(pulled),
+                        cache_pins=None,
+                        registry_withdrawn=_OrgWithdrawals(self.store, org),
+                    )
             except BaseException:
                 shutil.rmtree(root, ignore_errors=True)
                 with self._lock:
@@ -1735,6 +1740,44 @@ class AgentStore:
                 "approvals": sorted(approvals, key=lambda a: (a["kind"], a["id"])),
             },
         }
+
+
+@dataclass
+class _OrgWithdrawals:
+    """One indexed read for the loaded agent's own organization and registry.
+    Keep just the last pin's hash and verdict. Consecutive writes can have the
+    same timestamp, so only identical contents can reuse the signature check."""
+
+    store: AuditStore
+    org: str
+    _last: tuple[tuple[str, str, bytes], bool] | None = None
+
+    def __call__(self, registry: str, subject: str) -> bool:
+        from mendari.hub.pull_log import PIN, unique_members, withdrawn
+
+        with self.store._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT value FROM store_pins WHERE org = ? AND registry = ? AND name = ?",
+                (self.org, registry, PIN),
+            )
+        if row is None:
+            return False  # a legacy registry with no log
+        try:
+            data = row["value"]
+            if not isinstance(data, str):
+                raise ValueError
+            key = registry, subject, hashlib.sha256(data.encode()).digest()
+            last = self._last
+            if last is not None and last[0] == key:
+                return last[1]
+            pin = json.loads(data, object_pairs_hook=unique_members)
+            if not isinstance(pin, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise HubError("this organization's registry log pin cannot be read") from None
+        result = withdrawn(pin, subject, None)
+        self._last = key, result
+        return result
 
 
 class OrgPins:
