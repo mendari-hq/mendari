@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections import Counter
 from typing import Any
 
 import pytest
 
 from mendari.core.audit import AuditStore
+from mendari.hub.publications import row_sha
 from mendari.hub.registry import RegistryStore
 from tests.support import data_inventory as inventory
 
@@ -67,3 +69,32 @@ def test_inventory_rejects_each_way_a_field_could_go_unchecked(change: str) -> N
         del data["registry"]["hub_events"]
     with pytest.raises(ValueError):
         inventory.checked(data)
+
+
+def test_namespace_evidence_needs_the_original_projection_on_expansion(db_target: str) -> None:
+    """A future owner column must leave the old namespace commitment verifiable."""
+    with RegistryStore(db_target) as registry:
+        registry.claim("fixture-name", org="alpha", by="author")
+        assert registry.verify()["ok"]
+        with registry._db.session(exclusive=False) as db:
+            event = db.one("SELECT payload FROM hub_events WHERE event = 'namespace.created'")
+            digest = json.loads(event["payload"])["row"]["sha256"]
+            original = db.one("SELECT * FROM hub_namespaces")
+        assert set(original) == {"name", "publisher_type", "display_name", "created_at"}
+        assert row_sha(original) == digest
+        # Only the disposable test database is expanded. The /4 verifier still uses every
+        # physical column. Keep this fixture across the bridge to check both writer eras.
+        with registry._db.session(exclusive=True) as db:
+            db.all("ALTER TABLE hub_namespaces ADD COLUMN owner_org TEXT")
+        with registry._db.session(exclusive=False) as db:
+            expanded = db.one("SELECT * FROM hub_namespaces")
+            projection = db.one(
+                "SELECT name, publisher_type, display_name, created_at FROM hub_namespaces"
+            )
+        assert expanded == {**original, "owner_org": None}
+        assert row_sha(expanded) != digest
+        assert (
+            registry.verify()["problem"] == "1 of the namespaces changed since their chained event"
+        )
+        assert projection == original and row_sha(projection) == digest
+        assert row_sha({**projection, "display_name": "different"}) != digest
