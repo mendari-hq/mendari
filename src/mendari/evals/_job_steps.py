@@ -490,7 +490,6 @@ class Step:
     witness: Callable[[KeyRow], bool] | None = None
     pending: tuple[Session, KeyRow] | None = None
     verify_finish: bool = False
-    dispatched: bool = False
 
     @property
     def key(self) -> KeyRow:

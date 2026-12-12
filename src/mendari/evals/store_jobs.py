@@ -14,7 +14,9 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   claim does nothing, and its call is answered how long that claim still runs (`held_s`:
   `_left_to`), so that its caller waits before it asks again (re-check 6, R6-1: answered the
   job alone, a console advanced it again at once, 2,000 times, and then started another); a
-  claim that outlived its function expires and the next call repeats it.
+  claim that outlived its function expires. A new claim protects the case
+  before dispatch. After an unconfirmed exit the next caller must decide
+  whether to repeat possible paid work.
 - **The claim covers the slice, always** (re-check 7, R7-1: a slice whose last case ran past a
   claim of two minutes was taken over by a second caller and its cases paid for twice). A slice
   is one request, and has `SLICE_REQUEST_S` of its own from its call's first look at the job,
@@ -295,14 +297,7 @@ class _Attempts:
     results: list[DecisionResult] = field(default_factory=list, repr=False)
     reads: list[str] = field(default_factory=list, repr=False)
     current: Meter | None = None
-    before_remote: Callable[[], None] | None = field(default=None, repr=False)
     remote: bool = False
-
-    def protect(self) -> None:
-        if self.before_remote is not None:
-            self.before_remote()
-            self.before_remote = None
-        self.remote = True
 
     def usage(self) -> dict[str, Metered]:
         # A returned result already includes its meter. Only an interrupted
@@ -643,6 +638,7 @@ class JobStore:
         claim, now, claimed = uuid.uuid4().hex, engine_clock.utc_now(), engine_clock.monotonic()
         ends = self.clock() + SLICE_REQUEST_S
         observed: dict[str, Any] | None = None
+        claim_confirmed = True
         with _job_steps.settling(step), self.store._db.unchained([_locked(org, job_id)]) as db:
             row = _found(db)
             done, total = int(row["done"]), int(row["total"])
@@ -661,11 +657,11 @@ class JobStore:
                 step.witness = self._step_witness
                 step.check_member(db, reviewed or _job_steps.needs_reader(step.key))
                 step.begin(row, reviewed, pay_again)
-                claim = _job_steps.ACTIVE + claim
-            elif pay_again and row["claim"]:
-                # If a confirming client disappears during an unkeyed
-                # request, expiry must not erase the need for consent.
-                claim = _job_steps.ACTIVE + claim
+            # A custom provider may disclose its first charge only in a
+            # returned result. Protect every new claim in the claim write
+            # itself. Neither a second marker write nor a final pause is
+            # required to protect an interrupted send through lease expiry.
+            claim = _job_steps.ACTIVE + claim
             if reviewed:
                 claim = _REVIEWED + claim
 
@@ -711,7 +707,8 @@ class JobStore:
                     ):
                         end = _job_steps.End("unknown", paid=True)
                         paused = _refusal(end, row, done)
-                    elif until is None:
+                    else:
+                        # A spent lease cannot clear a stored pause.
                         paused = _paused(row["claim"])
                         if paused is not None and step is not None:
                             end = _pause_end(row, paused)
@@ -729,7 +726,8 @@ class JobStore:
                         compared=("claim", "claimed_until"),
                     )
                     if step is None:
-                        db.commit_with([take], "")
+                        _commit_progress(db, [take])
+                        claim_confirmed = db.counts == [1]
                     else:
                         running = {**row, "state": RUNNING, "claim": claim, "claimed_until": expiry}
                         step.write(db, _job_steps.effects(step.resume(running, "working"), [take]))
@@ -750,15 +748,6 @@ class JobStore:
         if done >= total:
             return self._report(org, job_id, total, step=step)
         attempts = _Attempts()
-        if step is None and not claim.startswith((_REVIEWED, _job_steps.ACTIVE)):
-            # The resolved providers are known only after loading the agent,
-            # outside the claim transaction. Protect a remote slice before
-            # its first send. A purely local job retains its normal recovery.
-            def mark_remote() -> None:
-                nonlocal claim
-                claim = self._protect_dispatch(org, job_id, claim)
-
-            attempts.before_remote = mark_remote
         # An unkeyed confirmation can encounter a short slice or a first-call
         # rate limit as well. Preserve its pause unless progress actually commits.
         prior = (
@@ -768,45 +757,38 @@ class JobStore:
             and str(row["claim"]).startswith((_PAUSED, _REVIEWED, _job_steps.ACTIVE))
             else None
         )
-        part = None
+        if not claim_confirmed:
+            # No dispatch yet. The release reads the exact marker under the
+            # job lock, restores any prior consent requirement and never
+            # overwrites a successor that won while the reply was missing.
+            self._release(org, job_id, claim, prior=prior)
+            raise _busy_step(StoreBusy("connection"), done, total)
         try:
             part = self._slice(
                 org, row, done, total, ends, reviewed=reviewed, step=step, attempts=attempts
             )
-            if attempts.before_remote is not None and (
-                part.paid or any(meter.calls for meter in part.usage.values())
-            ):
-                # Library-supplied slices can report a charge independently
-                # of the provider configuration. Protect their save as well.
-                attempts.protect()
         except Unavailable as refused:
-            # A cut returned as a _Slice has known usage. An exception after
-            # dispatch does not prove that no call was sent or paid for.
-            known = part.usage if part is not None else attempts.usage()
-            if attempts.before_remote is not None and any(m.calls for m in known.values()):
-                # A custom decision may first reveal remote charges in the
-                # result. If the marker was refused, preserve that evidence
-                # and pause the original claim only. A successor keeps its row.
-                with last_step(), tenancy.acting_for(org):
-                    unkept = counted(self.store, known)
-                failed = _job_steps.End("unsaved", len(attempts.results), paid=True, unkept=unkept)
-                lost_payment = _refusal(failed, row, done)
-                self._release(org, job_id, claim, pause=_pause(lost_payment, failed))
-                raise lost_payment from None
-            if (step is not None and step.dispatched) or (
-                (reviewed or prior is not None or attempts.remote)
-                and (attempts.results or attempts.current)
-            ):
+            # A local decision can be interrupted before making any call.
+            # A meter with no sends is conclusive only for local work.
+            known = attempts.usage()
+            billed = any(m.calls for m in known.values())
+            uncertain = attempts.remote and attempts.current is not None
+            if attempts.reads:
+                assert reader is not None
+                with last_step(), tenancy.acting_for(org), suppress(Unavailable):
+                    self.store.chain_input_reads(org, attempts.reads, reader=reader)
+            if billed or uncertain:
                 if step is not None:
                     step.claim.unconfirmed = True
-                # No slice save was attempted. Keep independently known sends
-                # and reads without releasing the uncertain job or its key.
                 with last_step(), tenancy.acting_for(org):
                     unkept = counted(self.store, known)
-                    if attempts.reads:
-                        assert reader is not None
-                        with suppress(Unavailable):
-                            self.store.chain_input_reads(org, attempts.reads, reader=reader)
+                if step is None and billed:
+                    failed = _job_steps.End(
+                        "unsaved", len(attempts.results), paid=True, unkept=unkept
+                    )
+                    lost_payment = _refusal(failed, row, done)
+                    self._release(org, job_id, claim, pause=_pause(lost_payment, failed))
+                    raise lost_payment from None
                 if unkept:
                     raise EvaluationUnrecorded(
                         "connection",
@@ -1033,39 +1015,6 @@ class JobStore:
         if kept >= total:
             return self._report(org, job_id, total, step=step)
         return progress
-
-    def _protect_dispatch(self, org: str, job_id: str, claim: str) -> str:
-        """Make unkeyed claim expiry require consent before any remote case.
-
-        The active marker never extends the lease. A concurrent successor
-        retains its exact claim, and a missing count cannot authorize a send.
-        """
-        read = Read(
-            "SELECT claim, claimed_until FROM store_jobs WHERE id=? AND org=?",
-            (job_id, org),
-            lock=True,
-        )
-        protected = _job_steps.ACTIVE + claim
-        with self.store._db.unchained([read]) as db:
-            row = _found(db)
-            if (
-                row["claim"] != claim
-                or not row["claimed_until"]
-                or datetime.fromisoformat(row["claimed_until"]) <= engine_clock.utc_now()
-            ):
-                raise StoreBusy("row")
-            mark = Update(
-                "store_jobs",
-                ("id",),
-                ("claim",),
-                ((job_id, protected, claim),),
-                compared=("claim",),
-                guard=True,
-            )
-            _commit_progress(db, [mark])
-            if db.counts != [1]:
-                raise StoreBusy("row")
-        return protected
 
     def _give_back(self, part: _Slice) -> None:
         """Give back the count of the call a slice's model account turned away and the slice
@@ -1484,8 +1433,6 @@ class JobStore:
                 if results and not fits_a_case():
                     break
                 try:
-                    if decision.is_remote and not attempts.remote:
-                        attempts.protect()
                     if step is not None and (
                         not results or source is not None or decision.is_remote
                     ):
@@ -1506,8 +1453,7 @@ class JobStore:
                 # Its upstream keys are the case's, the same when a later slice decides it
                 # again (ADR-0037, section 3): a service that deduplicates does it once.
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
-                    if step is not None:
-                        step.dispatched = True
+                    attempts.remote = decision.is_remote
                     attempts.current = run.measured = Meter()
                     result = decision.decide(record["input"])
                     attempts.current = run.measured = None
@@ -1515,8 +1461,6 @@ class JobStore:
                     under_way = result  # cut as it was decided: not among its cases
                     break
                 results.append(result)
-                if not attempts.remote and any(m.calls for m in result.usage.values()):
-                    attempts.protect()
         ended = stopped or run.cut_short()
         usage = usage_of([*results, *([] if under_way is None else [under_way])])
         whole = None
