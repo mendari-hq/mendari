@@ -29,7 +29,7 @@ from mendari.core import clock
 from mendari.core.audit import LAG_COUNTED, LOG_ORIGIN, LOG_ROOT, lag_of
 from mendari.core.db import Session, db_now, within
 from mendari.core.log import REGISTRY
-from mendari.core.log.heads import Trusted, verifier_key
+from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
 from mendari.core.log.integrator import ROOT_NOTE, Integrator
 from mendari.core.log.receipts import (
     MOST_STREAM_PAGE,
@@ -50,11 +50,6 @@ logger = logging.getLogger("mendari.registry.log")
 _NO_LOG = "this registry has no signed log"
 _PENDING = "the registry's signed log is catching up"
 _NO_ENTRY = "no such entry in the public log"
-_HEAD = (
-    "SELECT size, time, root, note, (SELECT e.created_at FROM hub_log_leaves l "
-    "JOIN hub_events e ON e.seq = l.seq WHERE l.leaf > 0 AND l.leaf < h.size "
-    "AND l.seq IS NOT NULL ORDER BY l.leaf DESC LIMIT 1) AS event_time FROM hub_log_heads h"
-)
 _LATEST = " ORDER BY size DESC, time DESC LIMIT 1"
 _LAST_SEQ = (
     "SELECT seq FROM hub_log_leaves WHERE leaf < ? AND seq IS NOT NULL ORDER BY leaf DESC LIMIT 1"
@@ -102,7 +97,7 @@ def check_history(db: Session) -> None:
         raise fmt.LogRefused(fmt.BRIDGE, 0)
     size = last["leaf"] + 1
     origin = meta[LOG_ORIGIN]
-    heads = db.all(_HEAD + " ORDER BY size, time")
+    heads = db.all(REGISTRY_HEAD + " ORDER BY size, time")
     if bool(heads) != (LOG_ROOT in meta):
         raise fmt.LogRefused(fmt.KEYS)
     begun = size > 1 or bool(heads) or db.one("SELECT 1 AS held FROM hub_log_tiles LIMIT 1")
@@ -392,7 +387,13 @@ class RegistryLog:
         return lag_of(row)
 
     def scheduled(self, budget_s: float) -> tuple[dict[str, Any], str | None]:
-        return run_scheduled(self, self.config, integrator=self.integrator(), budget_s=budget_s)
+        return run_scheduled(
+            self,
+            self.config,
+            integrator=self.integrator(),
+            budget_s=budget_s,
+            heartbeat_on_turn=True,
+        )
 
     def after_write(self) -> None:
         """Take one bounded turn after a hosted write. A missed turn is the schedule's."""
@@ -425,7 +426,7 @@ class RegistryLog:
             }
             if meta.get(LOG_ORIGIN) != self.config.origin:
                 raise fmt.LogRefused(fmt.ORIGIN)
-            newest = db.one(_HEAD + _LATEST)
+            newest = db.one(REGISTRY_HEAD + _LATEST)
             if not newest or LOG_ROOT not in meta:
                 raise HubError(_PENDING, 503)
             # Never present a head as current while a committed withdrawal remains unsigned.
@@ -441,7 +442,7 @@ class RegistryLog:
             if size is not None:
                 exact = " AND time = ?" if time is not None else ""
                 row = db.one(
-                    _HEAD + " WHERE size = ?" + exact + _LATEST,
+                    REGISTRY_HEAD + " WHERE size = ?" + exact + _LATEST,
                     (size, time) if time is not None else (size,),
                 )
                 if row is None:
@@ -459,8 +460,7 @@ class RegistryLog:
             head = trusted.head(row["note"])
             if (head.size, head.time, head.root) != (row["size"], row["time"], row["root"]):
                 raise fmt.LogRefused(fmt.FORK, head.size)
-            if row["event_time"] is not None and head.time < fmt.ms(row["event_time"]):
-                raise fmt.LogRefused(fmt.TIME, head.size)
+            check_registry_time(head, row)
             tree = tiles_at(db, head.size, layout=REGISTRY)
             if tree.root() != head.root:
                 raise fmt.LogRefused(fmt.TILES, head.size)

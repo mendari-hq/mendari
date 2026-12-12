@@ -966,9 +966,9 @@ def _publish(staged: Path, target: Path) -> Agent:
     Keep the old copy until the last load succeeds. On failure the staging directory's
     cleanup removes the rejected build instead, after the lock is released."""
     previous = staged.with_name("previous")
-    if target.exists():
-        target.rename(previous)
     try:
+        if target.exists():
+            target.rename(previous)
         staged.rename(target)
         return load_agent(target, origin="hub")
     except BaseException:
@@ -1111,8 +1111,8 @@ def _write_origin(
     Written whole, then moved in."""
     record = origin_record(client, namespace, meta, accepted)
     if log_root is not None:
-        # A cache may be moved apart from its pin file. A store keeps both in
-        # the same database and retains the existing store_versions.pulled shape.
+        # A cache may be moved apart from its pin file. OrgPins binds the
+        # organization's versions to their pin through a separate setting.
         record["log_root"] = log_root
     _write_private(root / MARKER, record)
     return record
