@@ -321,6 +321,9 @@ def test_no_inherited_selection_database_or_candidate_environment(
     assert env["UV_OFFLINE"] == "1" and env["HOME"] == str(tmp_path / "home")
     assert env["PATH"].split(":")[0] == str(tmp_path / ".venv/bin")
     assert "private-sentinel" not in json.dumps(env)
+    # The tag's quickstart test requires a first-run shell without Python
+    # configuration. Isolation and bytecode suppression are interpreter flags.
+    assert not any(key.startswith("PYTHON") for key in env)
 
 
 def test_no_candidate_or_missing_checkout_can_start_a_suite(tmp_path: Path) -> None:
