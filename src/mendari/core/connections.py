@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from mendari.core import accounts
-from mendari.core.audit import _now
+from mendari.core.audit import _now, _sha
 from mendari.core.db import GUARD, Insert, Read, Session, Update
 from mendari.core.idempotency import Claim, KeyRow, Replay
 from mendari.core.spec import is_agent_id
@@ -291,7 +291,15 @@ def _time_value(value: str) -> bool:
     return stamp.isoformat(timespec="milliseconds") == value and value.endswith("+00:00")
 
 
-def _references(row: Mapping[str, Any], prior: str, revision: str) -> tuple[str, ...]:
+def _binding(key: Claim | KeyRow, reference: tuple[str, ...]) -> str:
+    """Bind all historical fields to this authenticated request and this writer."""
+    owner = key.owner if isinstance(key, Claim) else key.claim
+    return _sha(["connection-set/1", key.key_hash, key.fingerprint, owner, *reference])
+
+
+def _references(
+    key: Claim | KeyRow, row: Mapping[str, Any], prior: str, revision: str
+) -> tuple[str, ...]:
     """Only event coordinates, UTC instants and two flags. No endpoint or token."""
     times = (row["changed_at"], row["token_set_at"] or "-", row["allowed_at"] or "-")
     if any(value != "-" and not _time_value(value) for value in times):
@@ -299,7 +307,8 @@ def _references(row: Mapping[str, Any], prior: str, revision: str) -> tuple[str,
     flags = "".join(
         "1" if row[field] == row["changed_by"] else "0" for field in ("token_set_by", "allowed_by")
     )
-    return (f"agent_connection:{row['id']}", prior, revision, *times, flags)
+    reference = (f"agent_connection:{row['id']}", prior, revision, *times, flags)
+    return (*reference, _binding(key, reference))
 
 
 class ConnectionStore:
@@ -323,7 +332,11 @@ class ConnectionStore:
     def replay_set(self, key: KeyRow, agent_id: str, endpoint: str) -> Replay | None:
         """Recover a historical set. Consult the current revision only for fields
         that the event did not retain. Never substitute later values for them."""
-        if len(key.ids) != 7 or not key.ids[0].startswith("agent_connection:"):
+        if (
+            len(key.ids) != 8
+            or not key.ids[0].startswith("agent_connection:")
+            or key.ids[-1] != _binding(key, key.ids[:-1])
+        ):
             return None
         event = self.store.replay_event(
             key.ids[:3], "agent_connection.set", key.org, administrative=True
@@ -331,7 +344,7 @@ class ConnectionStore:
         if event is None:
             return None
         payload = event["payload"]
-        set_at, token_at, allowed_at, flags = key.ids[3:]
+        set_at, token_at, allowed_at, flags = key.ids[3:-1]
         if (
             payload.get("agent_id") != agent_id
             or payload.get("origin") != origin_of(endpoint.strip())
@@ -352,7 +365,7 @@ class ConnectionStore:
             )
         if current and current["revision"] == key.ids[2]:
             try:
-                reference = _references(current, current["prior"], current["revision"])
+                reference = _references(key, current, current["prior"], current["revision"])
             except ConnectionRefused:
                 return None
             if (
@@ -405,14 +418,21 @@ class ConnectionStore:
         The token stays sealed unless the reserved decision actually calls this
         connection. No process-wide cache can substitute another version.
         """
-        row = self._connection(_org(org), agent_id)
+        # Distinct writes by the same actor can have identical millisecond
+        # timestamps. Select the event hash and the sealed row together.
+        with self.store._db.snapshot() as db:
+            row = db.one(f"SELECT c.*, {_LATEST} " + _REVISION, (_org(org), agent_id))
 
         def selected(organization: str, agent: str) -> Connection | None:
             if (organization, agent) != (org, agent_id):
                 raise MendariError("the connection was selected for another decision")
             return self._resolved(row, org, agent_id)
 
-        revision = None if row is None or row["endpoint"] is None else _shown(row)
+        revision = None
+        if row is not None and row["endpoint"] is not None:
+            if row["operation"] != "agent_connection.set" or not row["revision"]:
+                raise ConnectionRefused("the current revision cannot be verified", 409)
+            revision = {**_shown(row), "event_hash": row["revision"]}
         return revision, selected
 
     def listed(self, org: str) -> list[dict[str, Any]]:
@@ -535,7 +555,7 @@ class ConnectionStore:
                 if claim is not None:
                     if row["operation"] != "agent_connection.set":
                         raise ConnectionRefused("the current revision cannot be verified", 409)
-                    reference = _references(row, row["prior"], row["revision"])
+                    reference = _references(claim, row, row["prior"], row["revision"])
                     db.commit_with(self.store.key_written(db, claim, reference), "")
                     self.store.key_settled(db, claim, reference)
                 return _shown(row)
@@ -585,7 +605,7 @@ class ConnectionStore:
         if claim is None:
             db.commit_with([change], "")
             return
-        reference = _references(made, event["prev_hash"], event["hash"])
+        reference = _references(claim, made, event["prev_hash"], event["hash"])
         db.commit_with(
             [*self.store.key_written(db, claim, reference), replace(change, when=GUARD)], ""
         )

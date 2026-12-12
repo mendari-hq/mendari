@@ -727,14 +727,22 @@ def test_a_lost_binding_or_a_busy_key_read_cannot_start_work(
         counted(store, 8)
 
 
+@pytest.mark.parametrize("same_timestamp", [False, True])
 def test_all_workers_use_the_bound_connection_and_a_changed_revision_cannot_resume(
-    db_target: str, monkeypatch: pytest.MonkeyPatch, calls: list[httpx.Request]
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[httpx.Request],
+    same_timestamp: bool,
 ) -> None:
     from mendari.core.connections import ConnectionStore
     from mendari.core.idempotency import IdempotencyKeys
     from tests.conftest import encrypt_mode
 
     encrypt_mode(monkeypatch)
+    if same_timestamp:
+        monkeypatch.setattr(
+            "mendari.core.connections._now", lambda: "2026-10-18T16:00:00.456+00:00"
+        )
     monkeypatch.setenv("MENDARI_PROVIDER_ALLOWED_ORIGINS", "https://agent.test")
     with remote(db_target) as app, encrypted_store(db_target) as store:
         connections = ConnectionStore(store)
@@ -745,7 +753,9 @@ def test_all_workers_use_the_bound_connection_and_a_changed_revision_cannot_resu
                 "default",
                 AGENT,
                 by="synthetic",
-                endpoint=f"https://agent.test/{which}",
+                endpoint="https://agent.test/reserved"
+                if same_timestamp
+                else f"https://agent.test/{which}",
                 token=f"synthetic-{which}",
             )
 

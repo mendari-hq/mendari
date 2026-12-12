@@ -429,6 +429,43 @@ def test_a_changed_ehr_record_on_takeover_never_reuses_the_upstream_key(
         assert decided(store) == 1 and store.verify()["ok"]
 
 
+def test_same_millisecond_connection_replacement_on_smart_takeover(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.connections import ConnectionStore
+    from tests.conftest import CALM_URL, calm_agent, encrypt_mode
+
+    providers = calm_agent(monkeypatch)
+    encrypt_mode(monkeypatch)
+    monkeypatch.setenv("MENDARI_PROVIDER_ALLOWED_ORIGINS", "https://agent.test")
+    monkeypatch.setattr("mendari.core.connections._now", lambda: "2026-10-18T16:00:00.456+00:00")
+    ehr = FakeEhr()
+    ehr.resources.append(communication(TEXT, rid="synthetic-focus", patient=PATIENT))
+    sent: list[str] = []
+    original = httpx.Client.send
+
+    def tracked(self: httpx.Client, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if str(request.url) == CALM_URL:
+            sent.append(request.headers["idempotency-key"])
+        return original(self, request, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "send", tracked)
+    with (
+        smart_app(db_target, ehr, monkeypatch, default_providers={TRIAGE: providers}) as app,
+        encrypted_store(db_target) as store,
+    ):
+        service = ConnectionStore(store)
+        opened(app, ehr)
+        first = service.set("default", TRIAGE, endpoint=CALM_URL, token="synthetic-a", by="test")
+        interrupted(app, MESSAGE)
+        before = sent.copy()
+        assert before and decided(store) == 0
+        other = service.set("default", TRIAGE, endpoint=CALM_URL, token="synthetic-b", by="test")
+        assert first == other
+        refused(app.post(PATH, headers=KEY, json=MESSAGE), 409)
+        assert sent == before and decided(store) == 0 and store.verify()["ok"]
+
+
 def test_an_ehr_401_ends_the_launch_and_cannot_become_a_replay(
     launched: tuple[TestClient, FakeEhr, str], db_target: str
 ) -> None:

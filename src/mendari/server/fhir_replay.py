@@ -31,7 +31,7 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore, StoreError
 from mendari.core.audit import AuditStore, DecisionReplay
 from mendari.core.canonical import canonical
-from mendari.core.connections import ConnectionStore
+from mendari.core.connections import ConnectionRefused, ConnectionStore
 from mendari.core.decision import Decision, DecisionResult, kept_as_json
 from mendari.core.idempotency import Claim, ClaimFenced, KeyRefused, KeyRow, Replay
 from mendari.core.log.receipts import Receipts
@@ -246,7 +246,10 @@ class FhirRequest:
         connections = self.routes.connections
         connection = None
         if connections is not None and decision.agent_providers():
-            connection, claim.connection_for = connections.for_decision(row.org, agent.id)
+            try:
+                connection, claim.connection_for = connections.for_decision(row.org, agent.id)
+            except ConnectionRefused:
+                raise HTTPException(409, _CHANGED) from None
         kind = f"fhir/1/{standards}/{schema}"
         extra: tuple[str, ...] = ()
         if self.smart is not None:

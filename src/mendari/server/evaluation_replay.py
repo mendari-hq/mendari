@@ -22,7 +22,7 @@ from mendari import __version__
 from mendari.core import idempotency
 from mendari.core.audit import AuditStore
 from mendari.core.canonical import canonical
-from mendari.core.connections import ConnectionStore
+from mendari.core.connections import ConnectionRefused, ConnectionStore
 from mendari.core.db import CLIENT_MARGIN_S, READ_BACK_S
 from mendari.core.decision import RECORD_FIRST_S, Decision
 from mendari.core.idempotency import Claim, ClaimFenced, KeyRow
@@ -111,7 +111,10 @@ def bind(
     connection = None
     services = decision.agent_providers()
     if services and connections is not None:
-        connection, selected = connections.for_decision(claim.scope.org, agent.id)
+        try:
+            connection, selected = connections.for_decision(claim.scope.org, agent.id)
+        except ConnectionRefused:
+            raise HTTPException(409, _CHANGED) from None
         for service in services:
             service.use_connection(partial(selected, claim.scope.org))
     leaves = [leaf for provider in decision.providers.values() for leaf in provider.leaves()]

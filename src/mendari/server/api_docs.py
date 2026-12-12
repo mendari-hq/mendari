@@ -326,6 +326,12 @@ def document(
                 operation.setdefault("responses", {})["429"] = TOO_MANY
             if route is not None and route.result_kind == "evaluation":
                 _evaluation_responses(operation)
+            if route is not None and route.result_kind in (
+                "set_connection",
+                "clear_connection",
+                "card_feedback",
+            ):
+                _recorded_responses(operation, route.result_kind)
             if method == "post" and path in (
                 "/api/agents/{namespace}/{name}/fhir/decide",
                 "/fhir/$decide",
@@ -432,6 +438,76 @@ def _retry_fields(operation: dict[str, Any], status: int) -> None:
     response.setdefault("headers", {})["Idempotent-Replayed"] = {
         "description": "True for a replay of an earlier commit.",
         "schema": {"type": "string", "enum": ["true"]},
+    }
+
+
+def _recorded_responses(operation: dict[str, Any], kind: str) -> None:
+    """Document the original and historical answers and their refusal statuses."""
+    responses = operation["responses"]
+    if kind == "card_feedback":
+        responses["200"]["content"]["application/json"]["schema"] = {
+            "type": "object",
+            "required": ["recorded"],
+            "properties": {"recorded": {"type": "integer", "minimum": 1, "maximum": 50}},
+            "additionalProperties": False,
+        }
+    if kind == "set_connection":
+        fields: dict[str, dict[str, Any]] = {
+            name: {"type": ["string", "null"]}
+            for name in ("origin_allowed_at", "origin_allowed_by", "token_set_at", "token_set_by")
+        }
+        fields.update(
+            {name: {"type": "string"} for name in ("set_at", "set_by", "origin", "endpoint")}
+        )
+        fields["token"] = {"type": "string", "enum": ["set", "none"]}
+        responses["200"]["content"]["application/json"]["schema"] = {
+            "type": "object",
+            "required": ["agent_id", "connection"],
+            "properties": {
+                "agent_id": {"type": "string"},
+                "connection": {
+                    "type": "object",
+                    "required": [
+                        "set_by",
+                        "set_at",
+                        "token",
+                        "token_set_at",
+                        "origin",
+                        "origin_allowed_at",
+                    ],
+                    "properties": fields,
+                    "description": (
+                        "The recorded revision. A later change can make its exact path "
+                        "and prior actors unavailable."
+                    ),
+                    "additionalProperties": False,
+                },
+                "replay": {
+                    "type": "object",
+                    "required": ["complete", "unavailable"],
+                    "properties": {
+                        "complete": {"type": "boolean"},
+                        "unavailable": {
+                            "type": "object",
+                            "additionalProperties": {"const": "not_kept"},
+                        },
+                    },
+                },
+            },
+            "additionalProperties": False,
+        }
+    for code, description in {
+        "400": "Invalid request key.",
+        "404": "The requested resource is unavailable to the caller.",
+        "409": "Conflicting feedback codes or a connection change that cannot be applied.",
+        "410": "The original result cannot be verified. No new change was made.",
+        "422": "Invalid request or a different request with this key.",
+        "503": "Temporarily unavailable. Retry the same request only with Retry-After.",
+    }.items():
+        responses.setdefault(code, {"description": description})
+    responses["503"].setdefault("headers", {})["Retry-After"] = {
+        "description": "Seconds until another attempt.",
+        "schema": {"type": "integer", "minimum": 1},
     }
 
 

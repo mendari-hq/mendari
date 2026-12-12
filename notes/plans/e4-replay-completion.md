@@ -1251,6 +1251,17 @@ new shapes are the key alone and the key with its connection and events.
 The 19 Chromium checks included lost replies, truncated JSON and busy
 resends. The connection check remains a fresh probe.
 
+The follow-up review reproduced a stale cache after recovering a committed
+PUT or DELETE. Recovery now invalidates the cache when the confirmed owner
+is the current writer. An ordinary retry leaves the cache alone. The
+request-specific digest of the set evidence added 65 parameter bytes,
+bringing the observed maximum to 1,866 bytes at the same 41 parameters.
+The decision and evaluation work digests include the change event hash
+selected with the connection. Two replacements by the same person in the
+same millisecond are distinct revisions even when their public fields match.
+An admission refusal during a concurrent PUT checks for the winner before
+returning a terminal response.
+
 ### Signed-in store administration and SMART integration, 2026-12-12
 
 Author key registration and revocation, promotion, retirement and draft

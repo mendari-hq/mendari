@@ -371,7 +371,9 @@ def test_one_winning_set_survives_late_admission_refusal(
 
 
 def test_the_connection_contract_describes_historical_fields(site: Store) -> None:
-    operation = site.client.app.openapi()["paths"][PATH]["put"]
+    operation = site.client.get("/openapi.json", headers=site.as_(ORG_A, "admin")).json()["paths"][
+        PATH
+    ]["put"]
     responses = operation["responses"]
     assert {"400", "409", "410", "422", "503"} <= responses.keys()
     schema = responses["200"]["content"]["application/json"]["schema"]

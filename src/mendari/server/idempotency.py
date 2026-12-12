@@ -688,7 +688,10 @@ class Idempotency:
                 administrative
                 and not (claim.committed or claim.raced)
                 and held
-                and held[0].get("status") in (404, 409, 429, 503)
+                and (
+                    held[0].get("status") in (404, 409, 429, 503)
+                    or (route.result_kind == "set_connection" and held[0].get("status") == 422)
+                )
             ):
                 try:
                     winner = await run_in_threadpool(keyed.settle, None, True)
@@ -1024,6 +1027,10 @@ class _Keyed:
                 KeyGone("the request's content was erased, and its answer will not be rebuilt"),
             )
         self._said("replayed")
+        if self.route.result_kind in ("set_connection", "clear_connection"):
+            change = self.state.pop("connection_change", None)
+            if change is not None and change[0] == row.claim:
+                change[1]()
         status = row.status or self.route.status
         headers = {REPLAYED_HEADER: "true"}
         if status == 204:

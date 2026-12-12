@@ -59,7 +59,7 @@ from mendari.core.connections import (
     ConnectionRefused,
     ConnectionStore,
 )
-from mendari.core.idempotency import KeyRow, Replay
+from mendari.core.idempotency import KeyRow, Replay, claimed
 from mendari.core.spec import is_agent_id
 from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals.behaviour_tests import load_cases
@@ -330,6 +330,12 @@ def add_connection_routes(
 
     app.state.connection_replay = replay
 
+    def remember_writer(request: Request) -> None:
+        # Only the worker that made the change should refresh this instance
+        # when a lost acknowledgement interrupts the handler.
+        if (claim := claimed()) is not None:
+            request.state.connection_change = (claim.owner, changed)
+
     @app.put(
         "/api/connections/{namespace}/{name}",
         tags=[TAG],
@@ -361,6 +367,7 @@ def add_connection_routes(
         principal, org, agent_id = permitted(request, namespace, name, body)
         token: Any = body.token if "token" in body.model_fields_set else KEEP
         before = connections.get(org, agent_id)
+        remember_writer(request)
         try:
             made = connections.set(
                 org,
@@ -409,6 +416,7 @@ def add_connection_routes(
         principal, org, agent_id = agent_of(request, namespace, name)
         if principal.kind not in ("user", "open"):
             raise HTTPException(403, "only a person who signed in may do this")
+        remember_writer(request)
         try:
             connections.clear(org, agent_id, by=principal.actor)
         except ConnectionRefused as error:
