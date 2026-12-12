@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -349,3 +350,52 @@ def test_a_nonmatching_focus_filter_never_manufactures_a_task_target(
             "task" not in again.json()
             and again.json()["replay"]["unavailable"]["task"] == "not_kept"
         )
+
+
+def test_a_crashed_instance_leaves_the_same_launch_and_id_for_recovery_after_restart(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The actual reservation survives a crash. Never rely on a cleanup callback."""
+    from mendari.core import failpoints
+    from tests.conftest import TRIAGE_DIR
+
+    ehr = FakeEhr()
+    with AuditStore(db_target) as store:
+        # The simulated process death also cancels a lifespan portal. Give the
+        # first instance a separate portal per call, as in test_retry_contract.
+        with closing(smart_app(db_target, ehr, monkeypatch)) as first:
+            pin = opened(first, ehr)
+            cookies = dict(first.cookies)
+            headers = {**KEY, PIN: pin}
+            with (
+                failpoints.install({"decision.record.before": failpoints.crash()}),
+                pytest.raises(failpoints.Crash),
+            ):
+                first.post(PATH, json=DECIDE_BODY, headers=headers)
+        [old] = rows(store)
+        assert old["state"] == "reserved" and decided(store) == 0
+        ehr.requests.clear()
+        with smart_app(db_target, ehr, monkeypatch) as second:
+            second.cookies.update(cookies)
+            held = second.post(PATH, json=DECIDE_BODY, headers=headers)
+            assert held.status_code == 409 and held.headers["retry-after"] and not ehr.requests
+            set_row(store, "lease_until = 0")
+            won = second.post(PATH, json=DECIDE_BODY, headers=headers)
+            assert won.status_code == 200 and REPLAYED not in won.headers
+            ident = won.json()["decision"]["id"]
+            assert ident == old["ids"].split()[0] and ehr.requests
+        [new] = rows(store)
+        assert new["state"] == "committed" and new["generation"] == 1
+        assert new["ids"] == old["ids"] and new["claim"] != old["claim"]
+        ehr.requests.clear()
+        # A later instance has no copy of the original agent. The recorded
+        # decision remains recoverable, but today's agent cannot word its Task.
+        with smart_app(db_target, ehr, monkeypatch, agents_paths=[TRIAGE_DIR]) as third:
+            third.cookies.update(cookies)
+            answer = third.post(PATH, json=DECIDE_BODY, headers=headers)
+            assert answer.headers[REPLAYED] == "true" and answer.json()["decision"]["id"] == ident
+            assert (
+                "task" not in answer.json()
+                and answer.json()["replay"]["unavailable"]["task"] == "not_kept"
+            )
+            assert not ehr.requests and decided(store) == 1 and store.verify()["ok"]
