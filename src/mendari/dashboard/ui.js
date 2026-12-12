@@ -170,6 +170,17 @@ export const orgPin = () => (state.accounts === "memberships" && state.me?.org ?
 // for it too (`download`): a plain link cannot send a header.
 export const OWN_REQUEST = { "x-mendari-request": "1" };
 
+// A new press is a new decision. Keep this key across all attempts for that
+// press. getRandomValues also works outside a secure context.
+export function decisionKey() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const text = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
+  return text.replace(/^(.{8})(.{4})(.{4})(.{4})(.*)$/, "$1-$2-$3-$4-$5");
+}
+
 // A server that cannot take a request now (ADR-0029: its database busy, as much work as it may
 // run at once, a decision it made and could not record) answers 503 with a Retry-After, having
 // kept nothing of it: asked again after those seconds, three tries in all, while less than
@@ -324,11 +335,12 @@ export async function advanceJob(id, { waiting = () => {}, before = null, wanted
 
 // Throws what a refused answer means here (an ended session, launch or access; another
 // organization chosen since; else its own detail).
-function refusal(path, response, body) {
+export function refusal(path, response, body) {
   if (response.status === 403 && body?.error === "NoOrganization" && state.accounts === "memberships") throw accessEnded();
   if (response.status === 409 && body?.error === "OrganizationChanged") throw organizationChanged();
   if (response.status === 401 && path.startsWith("/api/smart/")) throw launchEnded();
-  if (response.status === 409 && path.startsWith("/api/smart/")) throw launchReplaced();
+  if (response.status === 409 && path.startsWith("/api/smart/")
+    && (path !== "/api/smart/decide" || body?.error === "SmartError")) throw launchReplaced();
   if (response.status === 401 && signedIn()) throw sessionEnded();
   // Anything else: its words, with its status and error code for a view that tells refusals apart,
   // and what else the answer held (a refusal that names keys, or where a problem was found).
@@ -438,7 +450,7 @@ function launchEnded() {
   return Object.assign(new Error(LAUNCH_ENDED), { launchEnded: true });
 }
 
-// A 409 from the launch's own routes: the window's launch (the `X-Mendari-Launch` it sends) is no
+// A SMART launch conflict: the window's launch (the `X-Mendari-Launch` it sends) is no
 // longer the browser's, a later launch replaced it. The patient view says so in place.
 function launchReplaced() {
   return Object.assign(new Error("This window's launch was replaced."), { launchReplaced: true });

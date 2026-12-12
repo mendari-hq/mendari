@@ -56,6 +56,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
+    ("POST", "/api/smart/decide"): "smart_decide",
     ("POST", "/api/agents/{namespace}/{name}/actions"): "ask_action",
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
@@ -176,7 +177,7 @@ class Answer:
 
     def _subject(self, route: str) -> str | None:
         body = self.body
-        if route == log_format.ROUTES[1] and isinstance(body, dict):
+        if route in log_format.ROUTES[1:] and isinstance(body, dict):
             body = body.get("decision")
         subject = body.get("id") if isinstance(body, dict) else None
         return subject if isinstance(subject, str) else None
@@ -233,6 +234,17 @@ def _fhir_omissions(body: Any) -> dict[str, str]:
                 if why in ("not_kept", "sealed"):
                     missing[field_name] = why
     return missing
+
+
+def _receipt_headers(salt: str | None, wait: int | None) -> dict[str, str]:
+    headers = {"accept": "application/json"}
+    if salt is not None:
+        headers["Mendari-Answer-Salt"] = salt
+    if wait is not None:
+        if type(wait) is not int or not 1 <= wait <= 5:
+            raise ValueError("wait must be between 1 and 5 seconds")
+        headers["Prefer"] = f"wait={wait}"
+    return headers
 
 
 def _links(after: Sequence[str], shadow: bool) -> list[tuple[str, str]]:
@@ -449,13 +461,7 @@ class Client(RegistryClient):
         Reuse the same random base64url salt and key on retries. An incomplete replay
         names withheld fields in Answer.unavailable and may have no safe Task.
         """
-        headers = {"content-type": "application/fhir+json", "accept": "application/json"}
-        if salt is not None:
-            headers["Mendari-Answer-Salt"] = salt
-        if wait is not None:
-            if type(wait) is not int or not 1 <= wait <= 5:
-                raise ValueError("wait must be between 1 and 5 seconds")
-            headers["Prefer"] = f"wait={wait}"
+        headers = {"content-type": "application/fhir+json", **_receipt_headers(salt, wait)}
         path = f"/api/agents/{self._agent(agent_id)}/fhir/decide"
         reply = self._send(
             "POST",
@@ -468,6 +474,56 @@ class Client(RegistryClient):
         )
         answer = self._ok("decide_fhir", reply)
         return self._kept_pending(replace(answer, log_route=log_format.ROUTES[1]))
+
+    def smart_decide(
+        self,
+        agent_id: str,
+        focus: str,
+        *,
+        launch_cookie: str,
+        launch_id: str,
+        salt: str | None = None,
+        wait: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Decide for one existing SMART launch, pinned across all transport retries.
+
+        Give the engine's single launch cookie as name=value and the launch_id from
+        /api/smart/session. Use a client without a bearer or sign-in cookie. Only this
+        request carries the launch credential, never a log read or a call to the EHR.
+        """
+        address = self._http.base_url
+        local = address.host in ("localhost", "127.0.0.1", "::1")
+        name = "mendari_smart" if local else "__Host-mendari_smart"
+        if (
+            "authorization" in self._http.headers
+            or "cookie" in self._http.headers
+            or address.scheme not in (("https", "http") if local else ("https",))
+            or not address.host
+            or address.userinfo
+            or address.query
+            or address.fragment
+            or not re.fullmatch(name + r"=[A-Za-z0-9_-]{16,256}", launch_cookie)
+            or not re.fullmatch(r"[0-9a-f]{16}", launch_id)
+        ):
+            raise ValueError("use one local or HTTPS SMART launch with its launch id")
+        headers = {
+            **_receipt_headers(salt, wait),
+            "content-type": "application/json",
+            "cookie": launch_cookie,
+            "x-mendari-request": "1",
+            "x-mendari-launch": launch_id,
+        }
+        reply = self._send(
+            "POST",
+            "/api/smart/decide",
+            json={"agent_id": self._agent(agent_id), "focus": focus},
+            keyed=True,
+            key=key,
+            fhir_headers=headers,
+        )
+        answer = self._ok("smart_decide", reply)
+        return self._kept_pending(replace(answer, log_route=log_format.ROUTES[2]))
 
     def fhir_decide(
         self,
