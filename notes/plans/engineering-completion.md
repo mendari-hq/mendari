@@ -10,7 +10,7 @@ lists the acceptance checks. A release proves only the work its checks cover.
 - 0.4.0 (#444, `1edf103e`) brought the counter pool, the first E3 write batches,
   the four hold-race fixes, retry support for the first keyed routes, signed
   action releases, effect receipts and the Python client. The E4 pooler trial
-  is recorded in [the retry plan](e4-retry-contract.md).
+  and the first three hosted nightly order checks are recorded in [the retry plan](e4-retry-contract.md).
 - 0.4.1 and 0.4.2 completed the planned E3 batches. The chain-lock statement
   limit is one. [The load results](e3-completion.md) still show cross-tenant
   latency, and the SQL hashing and group-commit changes keep their measured trigger.
@@ -30,9 +30,8 @@ lists the acceptance checks. A release proves only the work its checks cover.
   in a separate account with six-year compliance retention. Neon remains the
   application database. Keep live infrastructure evidence distinct from local tests.
 - [ ] E3 and E4 follow-up. Close the tenant latency gap, measure the outstanding
-  workload shapes, implement the remaining `pending` replay routes, and establish
-  the first successful hosted order check. Verify reproducibility of the build
-  backend's transitive dependencies.
+  workload shapes and implement the remaining `pending` replay routes. The build
+  dependency pins and reproducibility check are in PR #476.
 - [ ] E6. Persist replay inputs and release corpora, check versioned contracts,
   drill upgrades and rollback, retain the recovery journal off the database and
   measure actual recovery time and data loss.
