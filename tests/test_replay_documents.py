@@ -149,3 +149,86 @@ print(json.dumps(checked.public()))
 def test_schema_matches_the_closed_reader() -> None:
     schema = ROOT / "docs" / "spec" / "policy-replay.schema.json"
     assert json.loads(schema.read_bytes()) == grammar.schema()
+
+
+@pytest.mark.parametrize("fault", ["depth", "values", "string", "size"])
+def test_single_file_checks_member_limits_before_loading_any_tree(
+    fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = {
+        "depth": b"[" * 16 + b"0" + b"]" * 16,
+        "values": b"[" + b"0," * 99_999 + b"0]",
+        "string": b'"' + b"x" * 257 + b'"',
+        "size": b'"' + b"x" * grammar.MAX_BYTES + b'"',
+    }[fault]
+    raw = b'{"facts":' + data + b',"format":"mendari.policy-replay/1"}'
+    envelope = b'{"policy_replay":' + raw + b',"record_format":"mendari.decision-record/2"}'
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("constructed a member exceeding its limits")
+
+    monkeypatch.setattr(json, "loads", unexpected)
+    for item in (raw, envelope):
+        assert replay.document(item).status == "invalid"
+
+
+def test_file_read_failures_are_content_free_and_incomplete(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from mendari.cli import main
+
+    for option in ("--record", "--records"):
+        missing = str(tmp_path / "private-input-marker")
+        assert main(["audit", "replay", option, missing]) == 2
+        result = capsys.readouterr()
+        assert "private-input-marker" not in result.out + result.err
+        assert json.loads(result.out)["status"] == "invalid"
+
+
+@pytest.mark.parametrize("field", ["actions", "reason type", "outcome type", "extra"])
+def test_a_candidate_cannot_drop_fields_or_coerce_types(
+    field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def incomplete(facts: grammar.Facts, profile: str) -> dict[str, Any]:
+        result = replay.evaluate(facts, profile)
+        if field == "actions":
+            del result["actions"]
+        elif field == "reason type":
+            result["reasons"][0]["at"] = False
+        elif field == "outcome type":
+            result["fallback"] = 0
+        else:
+            result["untrusted-label"] = "private-input-marker"
+        return result
+
+    monkeypatch.setattr(replay, "_CANDIDATE", incomplete)
+    result = replay.verify(wire(member()), candidate=True)
+    assert result.status == "same" and result.candidate == "changed"
+    assert result.exit_code == 1 and not result.runtime_differences
+    assert "untrusted-label" not in repr(result) and "private-input-marker" not in repr(result)
+
+
+@pytest.mark.parametrize(
+    "malformation", ["one-label", "action", "workflow", "auto", "kind", "order", "duplicates"]
+)
+def test_replay_rejects_shapes_the_live_manifest_or_decision_cannot_emit(malformation: str) -> None:
+    value = member()
+    f = value["facts"]
+    p = f["evaluation"]
+    if malformation == "one-label":
+        p["questions"] = [1]
+        p["answers"][0]["probabilities"].pop()
+    elif malformation == "action":
+        p["proposals"][0]["action"] = 16
+    elif malformation == "workflow":
+        f["upstream"] = [{"position": 0, "state": "blocked", "version": "same"}]
+    elif malformation == "auto":
+        p["risk"] = 2
+    elif malformation == "kind":
+        p["caps"] = [{"kind": "version", "group": 0}]
+    elif malformation == "order":
+        p["caps"] = [{"kind": "check", "group": 0}, {"kind": "calibration", "group": 1}]
+    else:
+        p["caps"] = [{"kind": "check", "group": 0}] * 2
+    assert replay.verify(wire(value)).status == "invalid"

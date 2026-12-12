@@ -26,7 +26,7 @@ def test_the_template_reaches_a_private_database_with_its_actual_catalog(
     next_layout.seed(template, target, kind, before)
     assert next_layout.census(target, kind) == before
     with closing(sqlite3.connect(target)) as db:
-        db.execute("CREATE TABLE isolated (n INTEGER)")
+        db.execute("CREATE TABLE sqlitex_addition (n INTEGER)")
     assert next_layout.census(target, kind)["catalog_sha256"] != before["catalog_sha256"]
     assert next_layout.census(template, kind) == before
     with pytest.raises(FileExistsError):
