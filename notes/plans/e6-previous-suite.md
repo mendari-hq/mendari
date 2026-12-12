@@ -1,0 +1,118 @@
+# E6 previous-suite evidence on ordinary fixtures
+
+This is a test-only collector for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md)
+and the [previous-suite plan](e6-replay-upgrades-recovery.md#the-previous-releases-own-suite).
+It records what the predecessor's own default tests did twice. **Expanded-layout
+compatibility and engineering statement 8 remain open.** No full-suite result is
+included here.
+
+| Source | Engine | Registry | Layout evidence |
+| --- | --- | --- | --- |
+| Published `v0.5.0`, commit `99732607858e146aa3134bd4bef9c67493974b1b` | `/5` | `/3` | No `tests/support/next_layout.py` in the tag. Ordinary predecessor fixtures only. |
+| Local bridge dependency `4e61ad1d` | `/5` | `/4` | The bridge's layout reader and separate two-node SQLite trial do not change the tag's fixtures. |
+
+The bridge checkout reports development version 0.5.1. Production stays at 0.5.0.
+The collector supplies no registry at `/4` to the predecessor. The
+[existing trial](../../tests/contracts/README.md#comparison-and-layout-boundaries)
+checks a baseline template and a deliberately broken insert separately. This
+command accepts no template, manifest, test paths, marker override or fixture list.
+
+## Parent run
+
+Use only synthetic data and an offline host with the project's dependencies cached.
+Start at the bridge root. Set `PREVIOUS` to a dedicated, clean, full-history Git
+checkout already at `v0.5.0` with the annotated tag and a merge base with
+`origin/main` or `main`. The installation step prepares the tag's own editable
+project and development dependencies. Omit that step if already prepared. Use
+a fresh output directory for every invocation. No fetch or installation occurs
+inside the collector.
+
+```sh
+set -eu
+: "${PREVIOUS:?set PREVIOUS to the local v0.5.0 checkout}"
+PREVIOUS=$(cd "$PREVIOUS" && pwd -P)
+evidence=$(mktemp -d)
+printf 'Evidence directory %s\n' "$evidence"
+unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV PYTHONPATH PYTHONHOME PYTEST_ADDOPTS PYTEST_PLUGINS
+(cd "$PREVIOUS" && uv sync --offline --frozen --python 3.12)
+uv run --offline --frozen python scripts/previous_suite.py \
+  --checkout "$PREVIOUS" --workers 6 --out "$evidence/sqlite"
+cat "$evidence/sqlite/summary.json"
+```
+
+The default strips database settings. To repeat with SQLite and Postgres together,
+first verify ownership and the pinned image of a disposable Mendari test server.
+Set `MENDARI_TEST_DATABASE_URL` for that server only. The optional flag allows
+a direct `postgresql` URL to loopback by IP, an explicit port and database
+`mendari_test`, without connection options. The tag checks the server and
+creates and drops its own worker databases and temporary schemas. The URL is
+never written to the evidence. No pooler setting is forwarded.
+
+```sh
+: "${MENDARI_TEST_DATABASE_URL:?set only for the isolated project test server}"
+uv run --offline --frozen python scripts/previous_suite.py \
+  --checkout "$PREVIOUS" --workers 6 --postgres --out "$evidence/paired"
+cat "$evidence/paired/summary.json"
+```
+
+Use `--workers 0` for serial execution. One invocation runs a serial
+`--collect-only` inventory and two fresh full sessions with the requested worker
+count. Each gets a temporary home, temp directory and pytest cache, and a four-hour
+timeout. Only the observer is copied to scratch. The tag supplies pytest, its
+plugins and configuration, the application, conftest, tests and fixtures. The
+environment disables dependency downloads and strips inherited selectors,
+credentials and pin-writing controls. The operator provides network isolation.
+
+## Reading the evidence
+
+- `collection.json` records the controller's imports, module inventory, default
+  node IDs in order, excluded IDs with their markers and pytest warnings. Every
+  tagged test module must contribute a node. The pinned tree lists 436 test
+  modules by filename, including 36 browser modules. This is a static inventory.
+  The observer checks the tag's
+  `writer_pin.whole_run` and accepts exactly the tag's browser, slow and older
+  exclusions. A skipped or failed collection is an error.
+- `run-1.json` and `run-2.json` record all phases by worker and node. Each local
+  xdist worker confirms its imports, full collection digest, own results digest
+  and final status. The controller checks the union against the inventory.
+  A missing worker, duplicate node, missing phase, failure, unexpected xfail,
+  no passes or nonzero exit prevents a summary. An interrupted run may leave
+  diagnostic files. Never reuse their directory.
+- `summary.json` is written only after both runs agree on source, collection,
+  every node's phases, skip reasons and pytest warnings including multiplicity.
+  Work can move between workers. A skip counts separately from a pass. Skip
+  reasons and warning text are SHA-256 digests of JSON strings. Raw test output,
+  tracebacks and environment values are omitted. Python warnings filtered or
+  caught inside tests and terminal-only notices are outside this observation.
+- A summary means repeatability on those fixtures. Review the skipped IDs even
+  when stable. The driver rechecks the Git tree and tracked bytes between sessions,
+  the tag, lock and changelog against the pinned history. The controller and workers
+  check the local interpreter, loaded application and test module paths, version,
+  writer marks and locked runner versions. A digest of installed names and versions
+  detects changes across sessions. It cannot attest dependency bytes or prove the
+  origin of copied reports. Arbitrary test-launched subprocess imports, release
+  signatures, wheel and image provenance are unverified.
+- No per-open catalog, trigger, chain, no-DB or exception census is made here.
+  In-memory, file-backed and Postgres stores use whatever each predecessor test
+  normally creates. The real expansion, its negative control, rollback and
+  separate older-release, browser, slow and site runs still need their own evidence.
+
+## Focused checks
+
+The dependency merge is `67a9e537`. Test-first commit `c3276b09` failed collection
+on the missing driver. The collector landed in `ac0fd50d`. The synthetic controls
+include an in-process pytest session, pytest report serialization with simulated
+workers and a small Git history with a hidden tracked edit. Python 3.12.12 passed
+56 targeted tests locally with `-n0`. Ruff lint, formatting and mypy passed on the
+three files. The local run used an existing bridge development interpreter with
+this checkout first on the import path. Equivalent commands from a synced bridge
+are below. No real predecessor interpreter, xdist worker, Postgres, container or
+full suite was run for these checks.
+
+```sh
+set -- scripts/previous_suite.py tests/support/previous_suite.py tests/test_previous_suite.py
+uv run --offline --frozen pytest -n0 -p no:cacheprovider tests/test_previous_suite.py
+uv run --offline --frozen ruff check "$@"
+uv run --offline --frozen ruff format --check "$@"
+uv run --offline --frozen mypy --explicit-package-bases "$@"
+```
