@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import re
+from asyncio import CancelledError
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -31,7 +32,7 @@ from mendari.core import (
 from mendari.core import ids as engine_ids
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
-from mendari.core.audit import Answering, Counted, Stops, StopsMoved
+from mendari.core.audit import Answering, Counted, RecordAttempt, Stops, StopsMoved
 from mendari.core.canonical import canonical
 from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.nesting import TOO_DEEP, too_deep
@@ -88,6 +89,8 @@ from mendari.providers.agent import AgentProvider, ConnectionSource
 from mendari.providers.base import (
     METER,
     OVER_QUOTA,
+    RUN,
+    DecisionUsage,
     Meter,
     Metered,
     count_ran_out,
@@ -478,6 +481,14 @@ class ApprovedOverride:
 # lock are already rare; a third move is answered as a busy store would be: the decision's
 # usage is kept and `DecisionUnrecorded` (a 503) asks the caller to send it again.
 MAX_REBUILDS = 2
+
+
+def _keep_usage(store: AuditStore, usage: Mapping[str, Metered], until: float | None) -> None:
+    """The only separate write for a decision known to be unrecorded (ADR-0029).
+    A cut write has its own transaction lookup. Never submit the upsert again."""
+    least = clock.monotonic() + RECORD_FIRST_S
+    with within(None if until is None else max(within_stop(until), least)):
+        store.add_usage("decision", usage)
 
 
 class Decision:
@@ -1114,7 +1125,11 @@ class Decision:
         checked: list[Checked] = []  # each held against the manifest, once the providers answered
         vouched = True
         signals = Signals()  # what its providers found that can only lower automation
-        meter = Meter()  # its remote calls, as they are made
+        # A measured run's ledger and result hash include the amounts on the outputs it
+        # consumed. Keep those bytes until a separate compatibility decision (ADR-0032).
+        live = RUN.get() is None and (self.budget is None or not self.budget.evaluation)
+        amounts = DecisionUsage(self.providers.values()) if live else None
+        meter = Meter(amounts)  # its remote calls, as they are made
 
         # The risk approval's override, and the stored approval's id where it names one, which
         # its write reads again under the lock (ADR-0037).
@@ -1135,253 +1150,285 @@ class Decision:
         # a store) share one time budget in this decision (`core/patterns.py`): past
         # it its schema check or its rules stop, and the decision abstains, for a person.
         bounded = self.agent.bounded
-        with time_budget() if bounded else nullcontext():
-            reader = bounded_reader(self.agent.origin)
-            shape = shape_problem(inputs, reader) if bounded else None
-            too_long = (
-                long_text(inputs, count_keys=self._count_keys)
-                if bounded and shape is None
-                else None
-            )
-            if shape is not None:
-                schema_problems = [f"(root): {shape}"]  # before the schema runs on every value
-            elif too_long is not None:
-                # Before the schema's patterns run too: its patterns run on texts this long, no
-                # longer (`core/origin.py`; its caps are measured on it).
-                schema_problems = [
-                    f"{too_long}: longer than {MAX_BOUNDED_TEXT_CHARS:,} characters, the most "
-                    f"{reader} reads"
-                ]
-            else:
-                try:
-                    schema_problems = self.validate(inputs)
-                except OutOfTime as error:
-                    # The agent's schema used the budget: not the input's fault, so no refusal.
-                    # Every slot fails as a provider that cannot answer does, for a person.
-                    schema_problems = []
-                    stopped = ProviderError("time_budget", f"its schema check stopped: {error}")
-            problems = [*rejected, *schema_problems]
-            if claim is not None and claim.before_decision is not None:
-                # Preserve the two ranges of refusal findings without parsing policy prose
-                # later. The binding itself spends none of a bounded agent's pattern budget.
-                with outside_the_budget():
-                    claim.before_decision(claim, self, inputs, len(rejected), len(schema_problems))
-            if problems:
-                # A refusal is final, so no person decides; a list read without a source the EHR
-                # does not offer is still said to be incomplete.
-                policy = lowered(
-                    PolicyResult(
-                        outcome=Outcome.BLOCK,
-                        recommendation=None,
-                        priority=manifest.policy.default_priority,
-                        reasons=(
-                            *(f"{REJECTED}{problem}" for problem in problems),
-                            *unread_reasons,
-                            *dict.fromkeys(not_offered),
-                        ),
-                    ),
-                    run_caps,
+        attempt = RecordAttempt()
+        try:
+            with time_budget() if bounded else nullcontext():
+                reader = bounded_reader(self.agent.origin)
+                shape = shape_problem(inputs, reader) if bounded else None
+                too_long = (
+                    long_text(inputs, count_keys=self._count_keys)
+                    if bounded and shape is None
+                    else None
                 )
-                held_from = policy.outcome if shadow else None
-            elif unread:
-                # Part of the record could not be read: a person decides, and no provider is
-                # asked about a record known to be incomplete (policy only lowers automation).
-                policy = lowered(
-                    PolicyResult(
-                        outcome=Outcome.ABSTAIN,
-                        recommendation=None,
-                        priority=manifest.policy.default_priority,
-                        reasons=(
-                            *unread_reasons,
-                            *(f"{limit}: a person decides" for limit in dict.fromkeys(not_offered)),
+                if shape is not None:
+                    schema_problems = [f"(root): {shape}"]  # before the schema runs on every value
+                elif too_long is not None:
+                    # Before the schema's patterns run too: its patterns run on texts this long, no
+                    # longer (`core/origin.py`; its caps are measured on it).
+                    schema_problems = [
+                        f"{too_long}: longer than {MAX_BOUNDED_TEXT_CHARS:,} characters, the most "
+                        f"{reader} reads"
+                    ]
+                else:
+                    try:
+                        schema_problems = self.validate(inputs)
+                    except OutOfTime as error:
+                        # The agent's schema used the budget: not the input's fault, so no refusal.
+                        # Every slot fails as a provider that cannot answer does, for a person.
+                        schema_problems = []
+                        stopped = ProviderError("time_budget", f"its schema check stopped: {error}")
+                problems = [*rejected, *schema_problems]
+                if claim is not None and claim.before_decision is not None:
+                    # Preserve the two ranges of refusal findings without parsing policy prose
+                    # later. The binding itself spends none of a bounded agent's pattern budget.
+                    with outside_the_budget():
+                        claim.before_decision(
+                            claim, self, inputs, len(rejected), len(schema_problems)
+                        )
+                if problems:
+                    # A refusal is final, so no person decides; a list read without a source the EHR
+                    # does not offer is still said to be incomplete.
+                    policy = lowered(
+                        PolicyResult(
+                            outcome=Outcome.BLOCK,
+                            recommendation=None,
+                            priority=manifest.policy.default_priority,
+                            reasons=(
+                                *(f"{REJECTED}{problem}" for problem in problems),
+                                *unread_reasons,
+                                *dict.fromkeys(not_offered),
+                            ),
                         ),
-                    ),
-                    run_caps,
-                )
-                held_from = policy.outcome if shadow else None
-            else:
-                over = OVER_QUOTA.set(over_quota)  # remote calls fail with it; local ones run
-                metering = METER.set(meter)
-                try:
-                    # The deadline's clock starts here, for this decision's remote calls, or
-                    # before its linked reads (`decide_fhir`), which then share it: past it they
-                    # fail with `timeout`, and local providers still answer.
-                    if due_at is None:
-                        due_at = record_until = due(self.deadline_s)
-                    if claim is not None:
-                        claim.upstream = True  # its row is given back, never forgotten
-                    with (
-                        deadline_until(due_at),
-                        batching(self.providers.values()),
-                        upstream.scoped(decision_id, inner=True),  # an eval case's, if any
-                    ):
-                        for slot, provider in self.providers.items():
-                            try:
-                                with provider_call(self.agent.id, slot, provider.info.variant):
-                                    if stopped is not None:
-                                        raise stopped
-                                    # A run the deployment cut short (an evaluation's) asks
-                                    # nothing more: not its store, nor a provider.
-                                    refuse_if_cut()
-                                    provider.preflight()
-                                    output = provider.answer(inputs)
-                            except ProviderError as error:
-                                failed = dict.fromkeys(manifest.providers[slot].answers, error.code)
-                                failures.update(failed)
-                                continue
-                            answers.update(output.answers)
-                            failures.update(output.failures)
-                            canned = canned or output.canned
-                            proposed.extend(output.actions)
-                            written.update(output.outputs)
-                            signals = signals.merge(output.signals)
-                            tokens_in += output.input_tokens
-                            tokens_out += output.output_tokens
-                            if cost is not None:
-                                cost = None if output.cost_usd is None else cost + output.cost_usd
-                finally:
-                    METER.reset(metering)
-                    OVER_QUOTA.reset(over)
-                if any(m.calls > m.priced for m in meter.totals().values()):
-                    # A call sent that no answer priced (it failed, or its answer was refused)
-                    # may still be billed: the cost is unknown, never zero (as in the ledger).
-                    cost = None
-                expected_scores(manifest, answers)
-                variants = {slot: info.variant for slot, info in self.provider_info.items()}
-                try:
-                    hold_read = (
-                        self.hold_source(self.agent) if self.hold_source is not None else None
+                        run_caps,
                     )
-                except StoreBusy:
-                    hold_read = HOLD_UNREAD
-                if failpoints.ENABLED:
-                    failpoints.hit("decision.hold.after_read")
-                try:
-                    origin_holds = self._origin_holds()
-                except StoreBusy:
-                    origin_holds = [APPROVAL_UNREAD]
-                # Each proposal against what the manifest declares (`core/actions.py`): one
-                # that could not be released with AUTO lowers the decision, no more.
-                checked = [
-                    actions.check(manifest, self._action_checkers, proposal)
-                    for proposal in actions.distinct(proposed)
-                ]
-                policed = partial(
-                    _policed,
-                    manifest,
-                    PolicyInputs(
-                        answers,
-                        failures,
-                        None,
-                        variants,
-                        site_code=tuple(translated),
-                        not_offered=tuple(not_offered),
-                        canned=canned if self.canned_cap else None,
-                        caps=signals.reasons(),
-                        workflow_run=run_caps,
-                    ),
-                    checked,
-                    shadow=shadow,
-                    over_quota=over_quota is not None,
+                    held_from = policy.outcome if shadow else None
+                elif unread:
+                    # Part of the record could not be read: a person decides, and no provider is
+                    # asked about a record known to be incomplete (policy only lowers automation).
+                    policy = lowered(
+                        PolicyResult(
+                            outcome=Outcome.ABSTAIN,
+                            recommendation=None,
+                            priority=manifest.policy.default_priority,
+                            reasons=(
+                                *unread_reasons,
+                                *(
+                                    f"{limit}: a person decides"
+                                    for limit in dict.fromkeys(not_offered)
+                                ),
+                            ),
+                        ),
+                        run_caps,
+                    )
+                    held_from = policy.outcome if shadow else None
+                else:
+                    over = OVER_QUOTA.set(over_quota)  # remote calls fail with it; local ones run
+                    metering = METER.set(meter)
+                    try:
+                        # The deadline's clock starts here, for this decision's remote calls, or
+                        # before its linked reads (`decide_fhir`), which then share it: past it they
+                        # fail with `timeout`, and local providers still answer.
+                        if due_at is None:
+                            due_at = record_until = due(self.deadline_s)
+                        if claim is not None:
+                            claim.upstream = True  # its row is given back, never forgotten
+                        with (
+                            deadline_until(due_at),
+                            batching(self.providers.values()),
+                            upstream.scoped(decision_id, inner=True),  # an eval case's, if any
+                        ):
+                            for slot, provider in self.providers.items():
+                                try:
+                                    with provider_call(self.agent.id, slot, provider.info.variant):
+                                        if stopped is not None:
+                                            raise stopped
+                                        # A run the deployment cut short (an evaluation's) asks
+                                        # nothing more: not its store, nor a provider.
+                                        refuse_if_cut()
+                                        provider.preflight()
+                                        output = provider.answer(inputs)
+                                except ProviderError as error:
+                                    failed = dict.fromkeys(
+                                        manifest.providers[slot].answers, error.code
+                                    )
+                                    failures.update(failed)
+                                    continue
+                                answers.update(output.answers)
+                                failures.update(output.failures)
+                                canned = canned or output.canned
+                                proposed.extend(output.actions)
+                                written.update(output.outputs)
+                                signals = signals.merge(output.signals)
+                                if amounts is not None:
+                                    amounts.local(provider, output)
+                                else:
+                                    tokens_in += output.input_tokens
+                                    tokens_out += output.output_tokens
+                                    if cost is not None:
+                                        cost = (
+                                            None
+                                            if output.cost_usd is None
+                                            else cost + output.cost_usd
+                                        )
+                    finally:
+                        METER.reset(metering)
+                        OVER_QUOTA.reset(over)
+                    if amounts is not None:
+                        tokens_in, tokens_out = amounts.input_tokens, amounts.output_tokens
+                        cost = amounts.cost()
+                    if any(m.calls > m.priced for m in meter.totals().values()):
+                        # A call sent that no answer priced (it failed, or its answer was refused)
+                        # may still be billed: the cost is unknown, never zero (as in the ledger).
+                        cost = None
+                    expected_scores(manifest, answers)
+                    variants = {slot: info.variant for slot, info in self.provider_info.items()}
+                    try:
+                        hold_read = (
+                            self.hold_source(self.agent) if self.hold_source is not None else None
+                        )
+                    except StoreBusy:
+                        hold_read = HOLD_UNREAD
+                    if failpoints.ENABLED:
+                        failpoints.hit("decision.hold.after_read")
+                    try:
+                        origin_holds = self._origin_holds()
+                    except StoreBusy:
+                        origin_holds = [APPROVAL_UNREAD]
+                    # Each proposal against what the manifest declares (`core/actions.py`): one
+                    # that could not be released with AUTO lowers the decision, no more.
+                    checked = [
+                        actions.check(manifest, self._action_checkers, proposal)
+                        for proposal in actions.distinct(proposed)
+                    ]
+                    policed = partial(
+                        _policed,
+                        manifest,
+                        PolicyInputs(
+                            answers,
+                            failures,
+                            None,
+                            variants,
+                            site_code=tuple(translated),
+                            not_offered=tuple(not_offered),
+                            canned=canned if self.canned_cap else None,
+                            caps=signals.reasons(),
+                            workflow_run=run_caps,
+                        ),
+                        checked,
+                        shadow=shadow,
+                        over_quota=over_quota is not None,
+                    )
+                    vouched = not origin_holds
+                    policy, policy_inputs, held_from = policed(hold_read, origin_holds, governance)
+
+            # Keep a refused NaN or infinity as JSON holds it. The hash, the record and the
+            # sealed copy agree, and any JSON reader reads them.
+            inputs = kept_as_json(inputs)
+            # Keyed under the deployment's input hash key when it has one (`core/phi.py`).
+            hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
+            created_at = clock.utc_iso()
+            latency_ms = max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000
+
+            def made(
+                policy: PolicyResult,
+                policy_inputs: PolicyInputs | None,
+                held_from: Outcome | None,
+                governance: GovernanceOverride | None,
+                vouched: bool,
+                action_ids: Sequence[str] | None = None,
+            ) -> DecisionResult:
+                """The result of the policy's final word: what may be done with each proposed
+                action (None for an agent that declares none and proposed none), and the decision.
+                Its id, its time, its latency and its answers are the request's, rebuilt or not."""
+                acted: tuple[ActionResult, ...] | None = None
+                if manifest.actions or checked:
+                    acted = self._acted(checked, policy, vouched, action_ids)
+                return DecisionResult(
+                    id=decision_id,
+                    created_at=created_at,
+                    agent_id=self.agent.id,
+                    agent_version=self.agent.version,
+                    agent_digest=self.agent.digest,
+                    primary=manifest.policy.primary,
+                    outcome=policy.outcome,
+                    recommendation=policy.recommendation,
+                    priority=policy.priority,
+                    answers=answers,
+                    reasons=policy.reasons,
+                    fallback=manifest.policy.fallback if policy.outcome in _FALLBACK else None,
+                    errors=failures,
+                    rule=policy.rule,
+                    latency_ms=latency_ms,
+                    cost_usd=cost,
+                    input_tokens=tokens_in,
+                    output_tokens=tokens_out,
+                    input_hash=hashed,
+                    governance=governance.to_dict() if governance else None,
+                    input_issues=tuple(dict(issue) for issue in input_issues),
+                    data_coverage=None if data_coverage is None else dict(data_coverage),
+                    site_codes=None if site_codes is None else dict(site_codes),
+                    ehr_declaration=None if ehr_declaration is None else dict(ehr_declaration),
+                    rejected=bool(problems),
+                    schema_problems=tuple(schema_problems),
+                    labels=dict(labels or {}),
+                    usage=meter.totals(),
+                    unreadable=unread,
+                    limitations=tuple(dict.fromkeys(not_offered)),
+                    promotion=self.promotion,
+                    workflow_run=found,
+                    held_from=held_from,
+                    policy_inputs=policy_inputs,
+                    actions=acted,
+                    signals=signals,
+                    outputs=written,
                 )
-                vouched = not origin_holds
-                policy, policy_inputs, held_from = policed(hold_read, origin_holds, governance)
 
-        # An input refused for NaN or an infinity (`validate`) is kept as JSON holds it from here:
-        # its hash, its record and its sealed copy agree, and any JSON reader reads them.
-        inputs = kept_as_json(inputs)
-        # Keyed under the deployment's input hash key when it has one (`core/phi.py`).
-        hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
-        created_at = clock.utc_iso()
-        latency_ms = max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000
+            result = made(policy, policy_inputs, held_from, governance, vouched)
+            if self.store is None:
+                return result
+            store = self.store
+            # What it was decided under, kept to rebuild it from (ADR-0037).
+            basis = Basis(hold_read, origin_holds, governance, approval_id)
 
-        def made(
-            policy: PolicyResult,
-            policy_inputs: PolicyInputs | None,
-            held_from: Outcome | None,
-            governance: GovernanceOverride | None,
-            vouched: bool,
-            action_ids: Sequence[str] | None = None,
-        ) -> DecisionResult:
-            """The result of the policy's final word: what may be done with each proposed
-            action (None for an agent that declares none and proposed none), and the decision.
-            Its id, its time, its latency and its answers are the request's, rebuilt or not."""
-            acted: tuple[ActionResult, ...] | None = None
-            if manifest.actions or checked:
-                acted = self._acted(checked, policy, vouched, action_ids)
-            return DecisionResult(
-                id=decision_id,
-                created_at=created_at,
-                agent_id=self.agent.id,
-                agent_version=self.agent.version,
-                agent_digest=self.agent.digest,
-                primary=manifest.policy.primary,
-                outcome=policy.outcome,
-                recommendation=policy.recommendation,
-                priority=policy.priority,
-                answers=answers,
-                reasons=policy.reasons,
-                fallback=manifest.policy.fallback if policy.outcome in _FALLBACK else None,
-                errors=failures,
-                rule=policy.rule,
-                latency_ms=latency_ms,
-                cost_usd=cost,
-                input_tokens=tokens_in,
-                output_tokens=tokens_out,
-                input_hash=hashed,
-                governance=governance.to_dict() if governance else None,
-                input_issues=tuple(dict(issue) for issue in input_issues),
-                data_coverage=None if data_coverage is None else dict(data_coverage),
-                site_codes=None if site_codes is None else dict(site_codes),
-                ehr_declaration=None if ehr_declaration is None else dict(ehr_declaration),
-                rejected=bool(problems),
-                schema_problems=tuple(schema_problems),
-                labels=dict(labels or {}),
-                usage=meter.totals(),
-                unreadable=unread,
-                limitations=tuple(dict.fromkeys(not_offered)),
-                promotion=self.promotion,
-                workflow_run=found,
-                held_from=held_from,
-                policy_inputs=policy_inputs,
-                actions=acted,
-                signals=signals,
-                outputs=written,
+            def rebuild(
+                before: DecisionResult, moved: StopsMoved
+            ) -> tuple[DecisionResult, Stops | None]:
+                """The decision made under the stops its write found moved, from the start: each by
+                what it changes (a hold: the hold; a registry approval no longer in force: nobody
+                vouches for the agent; a risk approval no longer the one in force: the override of
+                the one that is, or none), with the same id, time, answers and actions' ids."""
+                assert policed is not None
+                basis.moved(moved, store)
+                policy, inputs_now, held = policed(basis.hold, basis.origin_holds, basis.governance)
+                ids = None if before.actions is None else [a.id for a in before.actions]
+                vouched_now = not basis.origin_holds
+                again = made(policy, inputs_now, held, basis.governance, vouched_now, ids)
+                return again, self._decided_stops(again, vouched_now, basis.approval_id)
+
+            if failpoints.ENABLED:
+                failpoints.hit("decision.record.before")
+            result = self._record(
+                result,
+                inputs,
+                store_input=manifest.audit.store_input,
+                answering=answering,
+                until=record_until,
+                attempt=attempt,
+                stops=None
+                if policed is None
+                else self._decided_stops(result, vouched, approval_id),
+                rebuild=None if policed is None else rebuild,
             )
-
-        result = made(policy, policy_inputs, held_from, governance, vouched)
-        if self.store is None:
-            return result
-        store = self.store
-        # What it was decided under, kept to rebuild it from (ADR-0037).
-        basis = Basis(hold_read, origin_holds, governance, approval_id)
-
-        def rebuild(
-            before: DecisionResult, moved: StopsMoved
-        ) -> tuple[DecisionResult, Stops | None]:
-            """The decision made under the stops its write found moved, from the start: each by
-            what it changes (a hold: the hold; a registry approval no longer in force: nobody
-            vouches for the agent; a risk approval no longer the one in force: the override of
-            the one that is, or none), with the same id, time, answers and actions' ids."""
-            assert policed is not None
-            basis.moved(moved, store)
-            policy, inputs_now, held = policed(basis.hold, basis.origin_holds, basis.governance)
-            ids = None if before.actions is None else [a.id for a in before.actions]
-            vouched_now = not basis.origin_holds
-            again = made(policy, inputs_now, held, basis.governance, vouched_now, ids)
-            return again, self._decided_stops(again, vouched_now, basis.approval_id)
-
-        if failpoints.ENABLED:
-            failpoints.hit("decision.record.before")
-        result = self._record(
-            result,
-            inputs,
-            store_input=manifest.audit.store_input,
-            answering=answering,
-            until=record_until,
-            stops=None if policed is None else self._decided_stops(result, vouched, approval_id),
-            rebuild=None if policed is None else rebuild,
-        )
+        except (Exception, CancelledError) as error:
+            # Ordinary provider failures have already been reduced. An unexpected exception
+            # can leave sent calls without a result, including during a rebuild. A record
+            # that could have committed (including its unfenced usage) owns those calls.
+            if live and self.store is not None and attempt.pending and meter.calls():
+                try:
+                    _keep_usage(self.store, meter.totals(), record_until)
+                except Exception as failed:
+                    raise error from failed  # preserve the original failure and the ledger's
+            raise
         if failpoints.ENABLED:
             failpoints.hit("decision.record.after")
         # The risk approval it was recorded under, for its release tokens (in memory only).
@@ -1417,6 +1464,7 @@ class Decision:
         store_input: Literal["full", "hash"],
         until: float | None,
         answering: Answering | None = None,
+        attempt: RecordAttempt | None = None,
         stops: Stops | None = None,
         rebuild: Callable[[DecisionResult, StopsMoved], tuple[DecisionResult, Stops | None]]
         | None = None,
@@ -1441,32 +1489,54 @@ class Decision:
         if answering is None:  # drawn once, before the first try: every try and rebuild has it
             answering = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         instant = None if until is None else partial(within_stop, until)
+        progress = attempt or RecordAttempt()
+
+        def write() -> str | DecisionUnrecorded:
+            # An opaque failure from record cannot prove rollback. The store knows when it
+            # is still preparing. StoreBusy, by contract, means this try committed nothing.
+            progress.pending = False
+            try:
+                return store.record(
+                    result,
+                    inputs,
+                    store_input=store_input,
+                    stops=stops,
+                    answer=answering,
+                    attempt=progress if result.usage else None,
+                )
+            except DecisionUnrecorded as settled:
+                # Its usage already has a disposition. Carry it past retried(), which
+                # would otherwise try this StoreBusy subclass like a rolled-back attempt.
+                return settled
+            except StoreBusy:
+                if progress.confirmed is not None:
+                    return progress.confirmed
+                progress.pending = True  # also while waiting between attempts
+                raise
+
         for rebuilt in range(MAX_REBUILDS + 1):
             try:
-                committed = retried(
-                    partial(
-                        store.record,
-                        result,
-                        inputs,
-                        store_input=store_input,
-                        stops=stops,
-                        answer=answering,
-                    ),
-                    until=instant,
-                    first_s=RECORD_FIRST_S,
-                )
-                return replace(result, answer_salt=answering.salt, event_hash=committed)
+                committed = retried(write, until=instant, first_s=RECORD_FIRST_S)
+                if isinstance(committed, DecisionUnrecorded):
+                    raise committed
             except StopsMoved as moved:
                 if rebuild is None or rebuilt == MAX_REBUILDS:
                     # Stops kept moving under it (a risk approval replaced again and again):
                     # nothing is recorded, what it used is kept, and the caller asks again.
-                    self._unrecorded(store, result, "lock", instant)
+                    progress.pending = False
+                    self._unrecorded(store, result, "lock", until)
+                progress.pending = True  # rebuilding a definitely refused record
                 telemetry.count_rebuilt(store._db.kind)
                 result, stops = rebuild(result, moved)
             except DecisionUnrecorded:
+                progress.pending = False
                 raise
             except StoreBusy as busy:
-                self._unrecorded(store, result, busy.wait, instant)
+                progress.pending = False
+                self._unrecorded(store, result, busy.wait, until)
+            else:
+                progress.pending = False
+                return replace(result, answer_salt=answering.salt, event_hash=committed)
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _unrecorded(
@@ -1474,16 +1544,14 @@ class Decision:
         store: AuditStore,
         result: DecisionResult,
         wait: StoreWait,
-        instant: Callable[[], float] | None,
+        until: float | None,
     ) -> NoReturn:
         """A decision whose record stayed refused (`wait`: what it waited for): what it used is
         written to the usage ledger in a session of its own, and `DecisionUnrecorded` is
         raised."""
         unkept = 0
         try:
-            least = clock.monotonic() + RECORD_FIRST_S
-            with within(None if instant is None else max(instant(), least)):
-                store.add_usage("decision", result.usage)
+            _keep_usage(store, result.usage, until)
         except StoreBusy:
             unkept = sum(metered.calls for metered in result.usage.values())
         raise DecisionUnrecorded(result.id, wait, calls_unkept=unkept) from None

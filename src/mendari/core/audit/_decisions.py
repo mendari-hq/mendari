@@ -32,6 +32,7 @@ from mendari.core.audit._usage import usage_rows
 from mendari.core.audit._write import (
     Answering,
     Prepared,
+    RecordAttempt,
     Stops,
     StopsMoved,
     Written,
@@ -55,7 +56,7 @@ from mendari.core.db import Session as _Session
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused, Unavailable
+from mendari.errors import InputRefused, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -100,6 +101,7 @@ class _Decisions(_Replays):
         store_input: Literal["full", "hash"] = "full",
         stops: Stops | None = None,
         answer: Answering | None = None,
+        attempt: RecordAttempt | None = None,
     ) -> str:
         """Keep a decision and chain its digest, and return the hash its `decision.created` was
         chained with: the event that committed, where this try met an earlier try's commit (read
@@ -138,6 +140,8 @@ class _Decisions(_Replays):
         carries outputs. The `decision.created` payload holds `answer_sha256`, made from the
         result's view (`answer_commitment`) before the lock. None: a salt is drawn here, served
         to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3)."""
+        if attempt is not None:
+            attempt.pending = True  # still preparing: no write can have left yet
         if answer is None:
             answer = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         prepared = self._prepared(result, inputs, store_input=store_input, answer=answer)
@@ -146,8 +150,12 @@ class _Decisions(_Replays):
         reads = self._opening_read([prepared], epoch, stops)
         try:
             with self._db.session(exclusive=True, reads=reads) as db:
-                written = self._write(db, [prepared], epoch=epoch, marking=marking, stops=stops)
+                written = self._write(
+                    db, [prepared], epoch=epoch, marking=marking, stops=stops, attempt=attempt
+                )
         except StopsMoved:
+            if attempt is not None:
+                attempt.pending = False  # the next read may find an earlier commit
             committed = self._recorded_already(prepared)
             if not committed:
                 raise
@@ -324,6 +332,7 @@ class _Decisions(_Replays):
         epoch: str | None,
         marking: tuple[str, str] | None,
         stops: Stops | None = None,
+        attempt: RecordAttempt | None = None,
     ) -> Written:
         """Write `prepared` as the session's last step (ADR-0033), from what its opening read
         found (`_opening_read`), with no other round trip: a fact that refuses the write raises
@@ -375,7 +384,17 @@ class _Decisions(_Replays):
                 for write in written
             )
             written = (*claim.guard(), *guarded)
-        db.commit_with(written, "")
+        if attempt is not None:
+            attempt.pending = False  # the store now owns usage, including on ClaimFenced
+        try:
+            db.commit_with(written, "")
+        except Exception as error:
+            if attempt is not None and db.failed_before_commit(error):
+                attempt.pending = True
+            # A busy error *after* a confirmed commit cannot give its usage back to the
+            # caller, even on its last try. Finish the same guard and hash handling below.
+            if attempt is None or not db.committed or not isinstance(error, StoreBusy):
+                raise
         if claim is not None and not claim.in_write:
             if db.fenced:
                 claim.fenced = True
@@ -385,6 +404,8 @@ class _Decisions(_Replays):
         created = next(
             (row[5] for row in chained if row[0] == prepared[0].id and row[1] == CREATED), None
         )
+        if attempt is not None:
+            attempt.confirmed = created
         return Written(inserts=written, epoch=epoch, created=created)
 
     def _recorded_already(self, prepared: Prepared) -> str | None:
