@@ -425,6 +425,15 @@ section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
   empty 204 response. A retry never clears a new connection or revokes
   a later membership, invitation or credential. It needs the original
   caller's current permission in the same organization.
+- Use `client.set_connection(agent_id, endpoint, key=request_id)` to save a
+  service address. Omitting `token` keeps the existing credential only on an
+  unchanged address. Passing `token=None` removes it. Use a new key when the
+  address, credential or origin permission changes. A retry needs the same
+  authority as the original request. It returns the original change time and
+  token status. If the revision has since changed, the response omits the old
+  address and lists `connection.endpoint` in `replay.unavailable`. The
+  caller can read the current settings separately. Replaying a save cannot
+  transfer a token or renew a previous origin permission.
 - `handle_access_request` replays a refusal or the membership originally
   granted, even after a role change or removal. `set_membership_roles` returns
   the roles assigned by that request. If a pending member has since signed in,

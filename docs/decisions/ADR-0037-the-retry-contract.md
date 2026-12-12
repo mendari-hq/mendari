@@ -878,7 +878,8 @@ chain's lock after its release, which is why "every effect online" is rejected (
 | `POST /cds-services/{id}/feedback` | natural, for each item: one body carries 1 to 50 items, so each is deduplicated by its card's id, outcome and `outcomeTimestamp` inside `record_card_feedback`. A header, if sent, is honoured too | As recorded |
 | `POST /api/holds`, `DELETE /api/holds/{id}` | keyed, reserved in the one write; id drawn once per request | The hold as set; the lift as done (today a second lift is `404`) |
 | `POST`/`DELETE /api/governance…`, `/api/registry-approvals…`, `POST /api/notice/acknowledge` | keyed, in the one write | As recorded |
-| `PUT`/`DELETE /api/connections/{ns}/{name}`; `POST …/check` | keyed | The connection as set. A check's result is answered again only if the build finds it recorded; else the check is excluded as a probe |
+| `PUT`/`DELETE /api/connections/{ns}/{name}` | keyed | The original connection revision or the original empty deletion acknowledgement |
+| `POST /api/connections/{ns}/{name}/check` | excluded | Each probe intentionally contacts the service again. Its response is transient. |
 | `POST /api/agents/{ns}/{name}/evals` | keyed; the run id drawn at reservation; lease is the evaluation's bound | The report's id and summary |
 | `POST /api/store/…` (agents' improvement, copies, datasets, jobs, a job's `advance`, keys, promotions, a promotion's `retire`, uploads, an upload's `complete`, versions, a version's `edits`, `tests`, proposed tests, pulls); `DELETE /api/store/keys/{id}`, `…/versions/{digest}` | keyed (`advance` today runs a second slice when sent twice) | The object as recorded |
 | `PUT /api/store/uploads/{id}/parts/{n}` | keyed; natural: the same bytes for the same part are answered as the first | As recorded |
@@ -901,6 +902,22 @@ point of `hookInstance`; the changelog says so. Such a replay is still charged b
 which reads no body, and can be shed like new work; the route's per-order charge is skipped
 (section 2, point 6). The CDS feedback route's per-item natural key
 records a resent item once instead of twice, and the changelog says that too.
+
+**Connection revisions.** The connection id is stable even through a clear.
+The result names the exact `agent_connection.set` event by subject,
+predecessor and hash. The remaining fields are three UTC times (or a dash
+when absent) and two flags saying whether the setter is also the token setter
+or the origin grantor. The key row retains no endpoint, credential or actor
+text. When an omitted token leaves the connection unchanged, commit only
+the key and locate the preceding set under the same lock.
+
+The caller must still be allowed to administer the agent. A request to allow
+an origin still needs the current operator role. A replay never calls the
+service or resolves its host. Return the original endpoint only while its
+exact revision is current and the submitted address agrees. After replacement
+or clearing, report the old endpoint and any unprovable actor as `not_kept`.
+Never show the replacement address in the old reply. A new token, removing
+the token and omitting it are distinct requests.
 
 ### 7. One Python client
 

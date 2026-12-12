@@ -66,7 +66,7 @@
     "mendari.core.audit._rotation:_Rotation._rotate_written": {"WRITE written_items,audit_events": 1, "WRITE written_items,settings,audit_events": 1},
     "mendari.core.audit._sessions:_Sessions.end_sessions": {"WRITE smart_sessions,audit_events": 1},
     "mendari.core.connections:ConnectionStore.clear": {"WRITE agent_connections,audit_events": 1, "WRITE idempotency_keys,agent_connections,audit_events": 1},
-    "mendari.core.connections:ConnectionStore.set": {"WRITE agent_connections,audit_events": 1},
+    "mendari.core.connections:ConnectionStore.set": {"WRITE agent_connections,audit_events": 1, "WRITE idempotency_keys": 1, "WRITE idempotency_keys,agent_connections,audit_events": 1},
     "mendari.core.written:WrittenStore._assign_part": {"WRITE written_assignments,audit_events": 1},
     "mendari.core.written:WrittenStore.close": {"WRITE written_assignments,written_rounds": 1, "WRITE written_items,written_rounds,audit_events": 1, "WRITE written_rounds": 1, "WRITE written_rounds,audit_events": 1},
     "mendari.core.written:WrittenStore.create_round": {"WRITE written_rounds,written_items,audit_events": 1, "WRITE written_rounds,written_items,usage_ledger,audit_events": 1},

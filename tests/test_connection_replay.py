@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 from typing import Any
 
@@ -13,7 +15,18 @@ from mendari.client import Client
 from mendari.core import connections
 from mendari.core.connections import ConnectionStore
 from mendari.core.phi import PhiPolicy
-from tests.test_agent_connections import AT, DEMO, ELSEWHERE, ORG_A, ORG_B, TOKEN, Store, put, read
+from tests.test_agent_connections import (
+    AT,
+    DEMO,
+    ELSEWHERE,
+    ORG_A,
+    ORG_B,
+    TOKEN,
+    Store,
+    put,
+    read,
+    serving_the_agent,
+)
 from tests.test_agent_connections import looked_up as looked_up
 from tests.test_agent_connections import outside as outside
 from tests.test_agent_connections import site as site
@@ -24,6 +37,13 @@ PATH = "/api/connections/{namespace}/{name}"
 ENDPOINT = "https://agents.example.org/synthetic-private-path"
 KEY = "original-set-1"
 BODY = {"endpoint": ENDPOINT, "token": TOKEN}
+
+
+@pytest.fixture
+def operated(db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    monkeypatch.setenv("MENDARI_OPERATOR_ORG", ORG_A)
+    monkeypatch.setenv("MENDARI_PROVIDER_ALLOWED_ORIGINS", "https://listed.example.org")
+    yield from serving_the_agent(db_target, tmp_path, monkeypatch)
 
 
 def send(site: Store, key: str = KEY, **body: Any) -> Any:
@@ -38,7 +58,8 @@ def saved(site: Store) -> tuple[list[Any], list[Any]]:
     with site.db._db.snapshot() as db:
         events = db.all(
             "SELECT event, payload FROM audit_events "
-            "WHERE event LIKE 'agent_connection.%' ORDER BY seq"
+            "WHERE event IN ('agent_connection.set', 'agent_connection.cleared', "
+            "'agent_connection.origin_allowed') ORDER BY seq"
         )
         keys = db.all("SELECT * FROM idempotency_keys WHERE org = ?", (ORG_A,))
     assert all(s not in str(keys) for s in (TOKEN, "synthetic-private-path", "example.org", KEY))
@@ -137,6 +158,86 @@ def test_a_later_set_at_the_same_path_is_another_revision(site: Store) -> None:
     assert "endpoint" not in again.json()["connection"]
     assert again.json()["connection"]["set_at"] == first.json()["connection"]["set_at"]
     assert len(saved(site)[0]) == 2
+
+
+def test_a_replay_checks_operator_authority_and_never_grants_an_origin_again(
+    operated: Store,
+    db_target: str,
+    looked_up: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from mendari.server.app import create_app
+    from tests.test_store_uploads import DASHBOARD
+
+    original = send(operated, **BODY, allow_origin=True)
+    assert original.status_code == 200
+    chosen = original.json()["connection"]
+    assert chosen["origin_allowed_at"] and chosen["token_set_by"] == chosen["set_by"]
+    assert operated.client.delete(AT, headers=operated.as_(ORG_A, "admin")).status_code == 204
+    looked_up["agents.example.org"] = []
+    again = send(operated, **BODY, allow_origin=True)
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    with monkeypatch.context() as patch:
+        patch.setenv("MENDARI_OPERATOR_ORG", ORG_B)
+        with TestClient(
+            create_app(db_path=db_target), base_url=HTTPS, headers=DASHBOARD
+        ) as restarted:
+            refused = restarted.put(
+                AT,
+                headers={**operated.as_(ORG_A, "admin"), "Idempotency-Key": KEY},
+                json={**BODY, "allow_origin": True},
+            )
+            assert refused.status_code == 403 and "connection" not in refused.json()
+    assert again.json()["connection"] == {k: v for k, v in chosen.items() if k != "endpoint"}
+    assert read(operated)["connection"] is None
+    assert [row["event"] for row in saved(operated)[0]] == [
+        "agent_connection.origin_allowed",
+        "agent_connection.set",
+        "agent_connection.cleared",
+    ]
+
+
+def test_a_kept_origin_granted_by_someone_else_is_never_credited_to_the_later_actor(
+    operated: Store,
+) -> None:
+    connections_ = ConnectionStore(operated.db)
+    connections_.set(ORG_A, DEMO, endpoint=ELSEWHERE, by="first-operator", allow_origin=True)
+    original = send(operated)
+    assert original.json()["connection"]["origin_allowed_by"] == "first-operator"
+    assert send(operated).json()["replay"]["complete"]
+    connections_.clear(ORG_A, DEMO, by="another-operator")
+    reply = send(operated).json()
+    assert reply["replay"]["unavailable"] == {
+        "connection.endpoint": "not_kept",
+        "connection.origin_allowed_by": "not_kept",
+    }
+    assert "origin_allowed_by" not in reply["connection"]
+    assert (
+        reply["connection"]["origin_allowed_at"]
+        == original.json()["connection"]["origin_allowed_at"]
+    )
+
+
+@pytest.mark.parametrize("field", ["revision", "timestamp", "flags", "origin", "token"])
+def test_an_inconsistent_revision_never_returns_an_endpoint(site: Store, field: str) -> None:
+    assert send(site).status_code == 200
+    with site.db._db.session(exclusive=False) as db:
+        if field == "token":
+            db.all("UPDATE agent_connections SET token = NULL WHERE org = ?", (ORG_A,))
+        elif field == "origin":
+            db.all("UPDATE agent_connections SET endpoint = ? WHERE org = ?", (ELSEWHERE, ORG_A))
+        else:
+            saved_key = db.one("SELECT ids FROM idempotency_keys WHERE org = ?", (ORG_A,))
+            assert saved_key
+            values = saved_key["ids"].split(" ")
+            at = {"revision": 2, "timestamp": 3, "flags": 6}[field]
+            values[at] = "absent"
+            db.all("UPDATE idempotency_keys SET ids = ? WHERE org = ?", (" ".join(values), ORG_A))
+    reply = send(site)
+    assert reply.status_code == 410
+    assert TOKEN not in reply.text and ENDPOINT not in reply.text and ELSEWHERE not in reply.text
 
 
 def test_one_set_wins_when_two_requests_reach_the_same_opening(

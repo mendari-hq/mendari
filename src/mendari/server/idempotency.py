@@ -198,7 +198,9 @@ ROUTES: dict[tuple[str, str], Route] = {
         "in_write", "one acknowledgement per person and version, including a no-op", "notice"
     ),
     # Connections and evaluations.
-    ("PUT", "/api/connections/{namespace}/{name}"): Route("pending", _PENDING),
+    ("PUT", "/api/connections/{namespace}/{name}"): Route(
+        "in_write", "the original connection revision, without a replaced path", "set_connection"
+    ),
     ("DELETE", "/api/connections/{namespace}/{name}"): Route(
         "in_write", "the connection as cleared", "clear_connection", status=204
     ),
@@ -492,10 +494,11 @@ class Idempotency:
                 scope, receive, send
             )
             return
+        contextual = route.registry or route.result_kind in ("set_connection", "clear_connection")
         try:
             if len(headers.getlist(HEADER)) != 1:
                 raise KeyRefused("send a single Idempotency-Key header")
-            if route.registry and len(headers.getlist("x-mendari-org")) > 1:
+            if contextual and len(headers.getlist("x-mendari-org")) > 1:
                 raise KeyRefused("send a single organization pin")
             key = idempotency.parse_key(raw)
         except KeyRefused as refused:
@@ -518,7 +521,7 @@ class Idempotency:
             await capped(scope, receive, send)
             return
         request = Request(scope)
-        if route.registry and body and route.status != 204:
+        if contextual and body and route.status != 204:
             media = headers.get("content-type", "").partition(";")[0].strip().lower()
             if len(headers.getlist("content-type")) > 1 or not (
                 media == "application/json"
@@ -532,7 +535,7 @@ class Idempotency:
         # A browser's session cookie can change in another window while a reply
         # is in flight. A resend must not become a fresh write for another user.
         if (
-            route.registry
+            contextual
             and "x-mendari-principal" in headers
             and headers.getlist("x-mendari-principal") != [principal.id]
         ):
@@ -584,8 +587,10 @@ class Idempotency:
         )
         if route.registry:
             keyed.keys = route.key_store(request, self.keys)
-            keyed.registry_replay = partial(
-                request.app.state.registry_replay, request, params, body
+            keyed.request_replay = partial(request.app.state.registry_replay, request, params, body)
+        elif route.result_kind == "set_connection":
+            keyed.request_replay = partial(
+                request.app.state.connection_replay, request, params, body
             )
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
@@ -623,7 +628,7 @@ class Idempotency:
             # A refusal before the opening (e.g. a namespace was refused or the
             # registry signer retired) may have raced a commit after the guard read.
             if (
-                route.registry
+                contextual
                 and not (claim.committed or claim.raced)
                 and held
                 and held[0].get("status") in (404, 409, 429, 503)
@@ -737,7 +742,7 @@ class _Keyed:
         self.joining = joining
         self.fhir = fhir
         self.keys = owner.keys
-        self.registry_replay: Replayer | None = None
+        self.request_replay: Replayer | None = None
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -807,8 +812,8 @@ class _Keyed:
                     response = self.fhir.replay(row)
                     self._said("erased" if response.status_code == 410 else "replayed")
                     return response
-                if self.route.registry:
-                    return self._registry_result(row)
+                if self.request_replay is not None:
+                    return self._request_result(row)
                 return self._replay(row)
             if row.live:
                 self._said("conflict")
@@ -818,9 +823,9 @@ class _Keyed:
                     KeyConflict("another request with this key is under way"),
                     **{"Retry-After": str(row.remaining_s)},
                 )
-            if self.route.registry:
-                # Registry administration has no reservation or takeover phase.
-                raise StoreBusy("row", "the registry key has no settled result")
+            if self.request_replay is not None:
+                # These administrative changes reserve only in the committing write.
+                raise StoreBusy("row", "the request key has no settled result")
             if again:
                 return self._claim(row)
             taken = keys.take_over(
@@ -857,11 +862,11 @@ class _Keyed:
             )
         return self._reply(row, replay)
 
-    def _registry_result(self, row: KeyRow) -> Response:
+    def _request_result(self, row: KeyRow) -> Response:
         """Dispatch only by this request's matched route and authenticated context."""
         replay = None
         if (
-            self.registry_replay is not None
+            self.request_replay is not None
             and row.route == self.name
             and row.result_kind == self.route.result_kind
             and row.status == self.route.status
@@ -871,14 +876,15 @@ class _Keyed:
             and row.key_hash == self.hashed
         ):
             try:
-                replay = self.registry_replay(row)
+                replay = self.request_replay(row)
             except StarletteHTTPException as error:
                 return JSONResponse(
                     identified({"detail": error.detail}), error.status_code, error.headers
                 )
         if replay is None:
-            self._said("conflict")  # insufficient registry evidence, no confirmed erasure
-            return _answer(self.path, 410, KeyGone("the registry result cannot be verified"))
+            self._said("conflict")  # insufficient evidence, no confirmed erasure
+            what = "registry" if self.route.registry else "connection"
+            return _answer(self.path, 410, KeyGone(f"the {what} result cannot be verified"))
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:

@@ -1224,3 +1224,21 @@ New-user and lost-response tests on Postgres measured 877 bytes and 34
 parameters for a join request (formerly 674 and 25), and 1,654 bytes and 53
 parameters for acceptance (formerly 1,169 and 38). Acceptance adds one opening
 row for the key. Neither adds a statement between the chain lock and commit.
+
+### Connection revision evidence, 2026-12-12
+
+The PUT now commits its result reference with the exact set event. An
+unchanged KEEP uses the preceding event and writes only the request key.
+An indexed read of the last set or clear is joined to the key lookup in
+the transaction opening. The old path and token never enter a replay row.
+A later revision at the same address is still a replacement.
+
+The 198 focused tests on SQLite and Postgres covered two callers arriving
+together, retries before and after commit, missing or inconsistent records,
+operator grants and loss of authority on restart. The largest measured
+opening and write used nine returned rows, 41 parameters and 1,801
+parameter bytes with an origin grant. The former maxima were eight, 26
+and 1,058. Each form keeps the single statement under the lock. The two
+new shapes are the key alone and the key with its connection and events.
+The 19 Chromium checks included lost replies, truncated JSON and busy
+resends. The connection check remains a fresh probe.

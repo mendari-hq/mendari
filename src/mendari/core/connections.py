@@ -44,12 +44,15 @@ import os
 import re
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from mendari.core import accounts
 from mendari.core.audit import _now
-from mendari.core.db import Insert, Read, Update
+from mendari.core.db import GUARD, Insert, Read, Session, Update
+from mendari.core.idempotency import Claim, KeyRow, Replay
 from mendari.core.spec import is_agent_id
 from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.providers import reach
@@ -262,6 +265,43 @@ def _allowed(row: Mapping[str, Any]) -> bool:
     return row["endpoint"] is not None and row["allowed_origin"] == origin_of(str(row["endpoint"]))
 
 
+# A connection retains its id across replacement and clear. Only the most
+# recent event for that id can vouch for its current endpoint. The lookup
+# uses audit_events_decision (decision_id, seq) and never opens a credential.
+_REVISION = """
+    FROM agent_connections c LEFT JOIN audit_events e ON e.seq = (
+        SELECT seq FROM audit_events WHERE decision_id = 'agent_connection:' || c.id
+        AND event IN ('agent_connection.set', 'agent_connection.cleared')
+        ORDER BY seq DESC LIMIT 1
+    ) WHERE c.org = ? AND c.agent_id = ?
+"""
+_LATEST = "e.prev_hash AS prior, e.hash AS revision, e.event AS operation"
+# The key read supplies its own org column. Select only non-overlapping
+# connection fields so both drivers return the same row on a missing key.
+_CONNECTION_FIELDS = ", ".join(f"c.{name}" for name in _COLUMNS if name != "org")
+
+
+def _time_value(value: str) -> bool:
+    if not isinstance(value, str) or len(value) != 29:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return stamp.isoformat(timespec="milliseconds") == value and value.endswith("+00:00")
+
+
+def _references(row: Mapping[str, Any], prior: str, revision: str) -> tuple[str, ...]:
+    """Only event coordinates, UTC instants and two flags. No endpoint or token."""
+    times = (row["changed_at"], row["token_set_at"] or "-", row["allowed_at"] or "-")
+    if any(value != "-" and not _time_value(value) for value in times):
+        raise ConnectionRefused("the connection's change time cannot be verified", 409)
+    flags = "".join(
+        "1" if row[field] == row["changed_by"] else "0" for field in ("token_set_by", "allowed_by")
+    )
+    return (f"agent_connection:{row['id']}", prior, revision, *times, flags)
+
+
 class ConnectionStore:
     """Every organization's agent connections, over an `AuditStore` (its database, its PHI
     policy and its chain)."""
@@ -279,6 +319,75 @@ class ConnectionStore:
         or cleared). Never another organization's."""
         row = self._connection(_org(org), agent_id)
         return None if row is None or row["endpoint"] is None else _shown(row)
+
+    def replay_set(self, key: KeyRow, agent_id: str, endpoint: str) -> Replay | None:
+        """Recover a historical set. Consult the current revision only for fields
+        that the event did not retain. Never substitute later values for them."""
+        if len(key.ids) != 7 or not key.ids[0].startswith("agent_connection:"):
+            return None
+        event = self.store.replay_event(
+            key.ids[:3], "agent_connection.set", key.org, administrative=True
+        )
+        if event is None:
+            return None
+        payload = event["payload"]
+        set_at, token_at, allowed_at, flags = key.ids[3:]
+        if (
+            payload.get("agent_id") != agent_id
+            or payload.get("origin") != origin_of(endpoint.strip())
+            or not isinstance(payload.get("changed_by"), str)
+            or payload.get("token") is not (token_at != "-")
+            or not _time_value(set_at)
+            or any(value != "-" and not _time_value(value) for value in (token_at, allowed_at))
+            or flags not in {"00", "01", "10", "11"}
+        ):
+            return None
+        with self.store._db.snapshot() as db:
+            current = db.one(
+                f"SELECT {_LATEST}, c.id, c.agent_id, c.endpoint, c.changed_by, c.changed_at, "
+                "CASE WHEN c.token IS NOT NULL THEN 1 END AS token, "
+                "c.token_set_at, c.token_set_by, "
+                "c.allowed_origin, c.allowed_at, c.allowed_by " + _REVISION,
+                (key.org, agent_id),
+            )
+        if current and current["revision"] == key.ids[2]:
+            try:
+                reference = _references(current, current["prior"], current["revision"])
+            except ConnectionRefused:
+                return None
+            if (
+                current["endpoint"] != endpoint.strip()
+                or current["changed_by"] != payload["changed_by"]
+                or current["operation"] != "agent_connection.set"
+                or (current["token"] is not None) != payload["token"]
+                or _allowed(current) != (allowed_at != "-")
+                or reference != key.ids
+            ):
+                return None
+            shown = _shown(current)
+            del shown["agent_id"]
+            return Replay({"agent_id": agent_id, "connection": shown})
+        connection = {
+            "set_at": set_at,
+            "set_by": payload["changed_by"],
+            "origin": payload["origin"],
+            "token": "set" if payload["token"] else "none",
+        }
+        reply = Replay(
+            {"agent_id": agent_id, "connection": connection}, {"connection.endpoint": "not_kept"}
+        )
+        for prefix, stamp, same in (
+            ("token_set", token_at, flags[0]),
+            ("origin_allowed", allowed_at, flags[1]),
+        ):
+            connection[prefix + "_at"] = None if stamp == "-" else stamp
+            if stamp == "-":
+                connection[prefix + "_by"] = None
+            elif same == "1":
+                connection[prefix + "_by"] = payload["changed_by"]
+            else:
+                reply.unavailable["connection." + prefix + "_by"] = "not_kept"
+        return reply
 
     def _connection(self, org: str, agent_id: str) -> dict[str, Any] | None:
         with self.store._db.session(exclusive=False) as db:
@@ -365,17 +474,22 @@ class ConnectionStore:
                     "with MENDARI_PHI_KEY (docs/deploying-with-phi.md)",
                     409,
                 )
-        reads = [
-            Read("SELECT * FROM agent_connections WHERE org = ? AND agent_id = ?", (org, agent_id))
-        ]
+        claim = self.store.keyed("set_connection")
         sealing = token is not KEEP and token is not None
-        if sealing:  # whether a rotation retired the key it would be sealed under
-            reads.extend(self.store._note_reads())
+        reads = list(self.store._note_reads()) if sealing else []
+        select = (
+            "SELECT * FROM agent_connections WHERE org = ? AND agent_id = ?"
+            if claim is None
+            else f"SELECT {_CONNECTION_FIELDS}, {_LATEST} " + _REVISION
+        )
+        reads.append(self.store.key_lookup(claim, Read(select, (org, agent_id))))
         # The connection, and what may seal a token, keyed, in the opening; the connection's
         # row and its events in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
-            rows = db.found[0]
-            row = rows[0] if rows else None
+            rows = db.found[-1]
+            if claim is not None:
+                claim.check_opening(rows[0])
+            row = rows[0] if rows and rows[0]["id"] is not None else None
             connection_id = str(uuid.uuid4()) if row is None else str(row["id"])
             before = None if row is None else row["endpoint"]
             sealed = None if row is None else row["token"]
@@ -389,7 +503,7 @@ class ConnectionStore:
                 sealed = set_by = set_at = None
             else:
                 try:
-                    self.store._sealing_refused(db.found[1:])  # a retired key seals nothing more
+                    self.store._sealing_refused(db.found[:-1])
                 except Unavailable:
                     raise
                 except MendariError as error:
@@ -418,6 +532,12 @@ class ConnectionStore:
             )
             if unchanged:
                 assert row is not None
+                if claim is not None:
+                    if row["operation"] != "agent_connection.set":
+                        raise ConnectionRefused("the current revision cannot be verified", 409)
+                    reference = _references(row, row["prior"], row["revision"])
+                    db.commit_with(self.store.key_written(db, claim, reference), "")
+                    self.store.key_settled(db, claim, reference)
                 return _shown(row)
             made = dict(
                 zip(
@@ -442,26 +562,34 @@ class ConnectionStore:
                 "changed_by": by,
             }
             chained = self.store._bound(payload, org)
-            self.store._append(
-                db, f"agent_connection:{connection_id}", "agent_connection.set", chained
+            (event,) = self.store._append_many(
+                db, "agent_connection.set", [(f"agent_connection:{connection_id}", chained)]
             )
-            db.commit_with(
-                [
-                    Insert(
-                        "agent_connections",
-                        _COLUMNS,
-                        (tuple(made.values()),),
-                        "ON CONFLICT (org, agent_id) DO UPDATE SET endpoint = excluded.endpoint, "
-                        "token = excluded.token, token_set_by = excluded.token_set_by, "
-                        "token_set_at = excluded.token_set_at, changed_by = excluded.changed_by, "
-                        "changed_at = excluded.changed_at, "
-                        "allowed_origin = excluded.allowed_origin, "
-                        "allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at",
-                    )
-                ],
-                "",
-            )
+            self._save(db, claim, made, event)
         return _shown(made)
+
+    def _save(
+        self, db: Session, claim: Claim | None, made: dict[str, Any], event: Mapping[str, Any]
+    ) -> None:
+        change = Insert(
+            "agent_connections",
+            _COLUMNS,
+            (tuple(made.values()),),
+            "ON CONFLICT (org, agent_id) DO UPDATE SET endpoint = excluded.endpoint, "
+            "token = excluded.token, token_set_by = excluded.token_set_by, "
+            "token_set_at = excluded.token_set_at, changed_by = excluded.changed_by, "
+            "changed_at = excluded.changed_at, "
+            "allowed_origin = excluded.allowed_origin, "
+            "allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at",
+        )
+        if claim is None:
+            db.commit_with([change], "")
+            return
+        reference = _references(made, event["prev_hash"], event["hash"])
+        db.commit_with(
+            [*self.store.key_written(db, claim, reference), replace(change, when=GUARD)], ""
+        )
+        self.store.key_settled(db, claim, reference)
 
     def clear(self, org: str, agent_id: str, *, by: str) -> None:
         """Clear `org`'s connection for an agent: its endpoint and its token are gone from the

@@ -223,6 +223,30 @@ export async function api(path, options = {}, asked = false) {
   return body;
 }
 
+// Keep one key, person and organization for this click, including ui.js's busy
+// retries. A lost response or a cut JSON body gets one bounded recovery attempt.
+// A refusal (including a server that does not take keys) never loses its key.
+export async function keyedWrite(path, options, { empty = false, lost } = {}) {
+  const until = Date.now() + 15000;
+  const headers = {
+    "content-type": "application/json", ...orgPin(),
+    "idempotency-key": crypto.randomUUID(),
+    ...(state.me?.id ? { "x-mendari-principal": state.me.id } : {}),
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const answer = await api(path, { ...options, headers });
+      if (answer !== null || empty) return answer;
+    } catch (error) {
+      if (!(error instanceof TypeError) || error.status) throw error;
+    }
+    if (attempt || Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
+    if (Date.now() >= until) break;
+  }
+  throw new Error(lost ?? "The reply was lost. Refresh before trying again.");
+}
+
 // An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this
 // deployment's model account's rate limit the server says the seconds the provider asks for
 // (`retry_after`): nothing was paid for the case turned away and the job keeps what it decided.

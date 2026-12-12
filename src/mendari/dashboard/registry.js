@@ -17,32 +17,15 @@
 import { adminKit, extendAdmin } from "./admin.js";
 import { views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, api, emptyState, esc, figureHtml, focusHeading, may, orgPin, signedIn, state, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, api, emptyState, esc, figureHtml, focusHeading, keyedWrite, may, signedIn, state, time, toast, toastError, whileBusy } from "./ui.js";
 
 const { lists, reload, showOnce, actionButton, ofOrg } = adminKit;
 
-// Keep one key, person and organization for this click, including ui.js's busy
-// retries. A lost response or a cut JSON body gets one bounded recovery attempt.
-// A refusal (including a server that does not take keys) never loses its key.
-async function registryWrite(path, options) {
-  const until = Date.now() + 15000;
-  const empty = options.method === "DELETE" && path.startsWith("/api/registry/tokens/");
-  const headers = {
-    "content-type": "application/json", ...orgPin(),
-    "idempotency-key": crypto.randomUUID(), "x-mendari-principal": state.me.id,
-  };
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const answer = await api(path, { ...options, headers });
-      if (answer !== null || empty) return answer;
-    } catch (error) {
-      if (!(error instanceof TypeError) || error.status) throw error;
-    }
-    if (attempt || Date.now() >= until) break;
-    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
-    if (Date.now() >= until) break;
-  }
-  throw new Error("The registry reply was lost. Refresh this list before trying again.");
+function registryWrite(path, options) {
+  return keyedWrite(path, options, {
+    empty: options.method === "DELETE" && path.startsWith("/api/registry/tokens/"),
+    lost: "The registry reply was lost. Refresh this list before trying again.",
+  });
 }
 
 // The registry's limits (hub/registry.py, server/registry_routes.py), so the forms say them.

@@ -59,6 +59,7 @@ from mendari.core.connections import (
     ConnectionRefused,
     ConnectionStore,
 )
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.spec import is_agent_id
 from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals.behaviour_tests import load_cases
@@ -295,6 +296,40 @@ def add_connection_routes(
             raise HTTPException(404, "no such agent here")
         return {**deployment(principal), **found}
 
+    def permitted(
+        request: Request, namespace: str, name: str, body: ConnectionRequest
+    ) -> tuple[Principal, str, str]:
+        if not enabled:
+            raise HTTPException(409, OFF)
+        principal, org, agent_id = writable(request, namespace, name)
+        if body.allow_origin and not may_allow(principal):
+            unnamed = auth.operator_org is None and auth.enabled
+            security_log.event(
+                "admin.connection.refused",
+                outcome="refused",
+                reason="no_operator_named" if unnamed else "not_operator",
+                actor=principal.id,
+                org=org,
+                ids=[agent_id],
+            )
+            raise HTTPException(403, NO_OPERATOR_NAMED if unnamed else NOT_AN_OPERATOR)
+        return principal, org, agent_id
+
+    def replay(
+        request: Request, params: Mapping[str, str], raw: bytes, key: KeyRow
+    ) -> Replay | None:
+        """The request has already matched the original body, route and authenticated owner."""
+        try:
+            body = ConnectionRequest.model_validate_json(raw)
+        except ValueError:
+            return None
+        principal, org, agent_id = permitted(request, params["namespace"], params["name"], body)
+        if org != key.org or not may_set(principal):
+            raise HTTPException(403, "this connection cannot be changed by the current caller")
+        return connections.replay_set(key, agent_id, body.endpoint)
+
+    app.state.connection_replay = replay
+
     @app.put(
         "/api/connections/{namespace}/{name}",
         tags=[TAG],
@@ -318,21 +353,12 @@ def add_connection_routes(
         again; a deployment with no key to seal it under refuses one (`409`). Changing the
         endpoint drops the token unless a new one is sent with it, and what was allowed holds
         for its origin alone. Chained `agent_connection.set`: who, when, the agent and the
-        endpoint's origin."""
-        if not enabled:
-            raise HTTPException(409, OFF)
-        principal, org, agent_id = writable(request, namespace, name)
-        if body.allow_origin and not may_allow(principal):
-            unnamed = auth.operator_org is None and auth.enabled
-            security_log.event(
-                "admin.connection.refused",
-                outcome="refused",
-                reason="no_operator_named" if unnamed else "not_operator",
-                actor=principal.id,
-                org=org,
-                ids=[agent_id],
-            )
-            raise HTTPException(403, NO_OPERATOR_NAMED if unnamed else NOT_AN_OPERATOR)
+        endpoint's origin.
+
+        Repeat an interrupted save with the same `Idempotency-Key` and body.
+        A replay describes the original revision. Its endpoint is omitted if
+        the agent's connection has since been replaced or cleared."""
+        principal, org, agent_id = permitted(request, namespace, name, body)
         token: Any = body.token if "token" in body.model_fields_set else KEEP
         before = connections.get(org, agent_id)
         try:

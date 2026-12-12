@@ -74,6 +74,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("PUT", "/api/auth/members/{membership_id}/roles"): "set_membership_roles",
     ("POST", "/api/auth/clients"): "register_client",
     ("POST", "/api/auth/clients/{client_id}/keys"): "replace_client_keys",
+    ("PUT", "/api/connections/{namespace}/{name}"): "set_connection",
     ("DELETE", "/api/connections/{namespace}/{name}"): "clear_connection",
     ("DELETE", "/api/auth/keys/{key_id}"): "revoke_api_key",
     ("DELETE", "/api/auth/invitations/{invitation_id}"): "revoke_invitation",
@@ -242,6 +243,13 @@ def _links(after: Sequence[str], shadow: bool) -> list[tuple[str, str]]:
     if shadow:
         links.append(("shadow", "true"))
     return links
+
+
+class _Omitted:
+    """Omitting a connection token keeps it on the same endpoint. None clears it."""
+
+
+_OMITTED = _Omitted()
 
 
 class Client(RegistryClient):
@@ -609,6 +617,24 @@ class Client(RegistryClient):
             "approve_automation",
             self._send("POST", "/api/governance", json=body, key=key, keyed=True),
         )
+
+    def set_connection(
+        self,
+        agent_id: str,
+        endpoint: str,
+        *,
+        token: str | _Omitted | None = _OMITTED,
+        allow_origin: bool = False,
+        key: str | None = None,
+    ) -> Answer:
+        """Set a service endpoint. Omit token to keep it on an unchanged endpoint."""
+        path = f"/api/connections/{self._agent(agent_id)}"
+        body: dict[str, Any] = {"endpoint": endpoint}
+        if token is not _OMITTED:
+            body["token"] = token
+        if allow_origin:
+            body["allow_origin"] = True
+        return self._ok("set_connection", self._send("PUT", path, json=body, key=key, keyed=True))
 
     def clear_connection(self, agent_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/connections/{self._agent(agent_id)}"
