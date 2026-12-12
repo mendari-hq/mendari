@@ -2045,6 +2045,7 @@ if ARGS[0] == "compose":
                 c.executescript('''
                     CREATE TABLE pg_database(datname, oid);
                     CREATE TABLE settings(name, value);
+                    CREATE TABLE hub_meta(key, value);
                     CREATE TABLE audit_events(seq, event, payload, hash);
                     CREATE TABLE hub_events(seq, hash);
                     CREATE TABLE log_leaves(leaf, seq);
@@ -2055,6 +2056,10 @@ if ARGS[0] == "compose":
                     CREATE TABLE audit_checkpoints(seq, hash);
                     INSERT INTO log_leaves VALUES(0, 7);
                 ''')
+                if int(db.marks.split(".")[1]) >= 4:
+                    source = "copy_registry_origin" if name or "kept_name" in state else "live_registry_origin"
+                    c.execute("INSERT INTO hub_meta VALUES('log.origin',?)",
+                              (state.get(source, "registry.example/auto"),))
                 for label in ["restored", "kept"]:
                     if label + "_name" in state:
                         identity = state["kept_id" if label == "kept" else "staged_id"]

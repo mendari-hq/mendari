@@ -293,6 +293,7 @@ def test_the_dry_run_commits_to_both_signing_identities_without_echoing_them(
             assert not report["ready"]
             inventory = run(capsys, db_target)
             assert not inventory["ready"] and len(inventory["stores"]) == 2
+            assert not any(s["ready"] for s in inventory["stores"])
     assert all(
         base64.b64encode(k).decode() not in json.dumps(checked) for k in (engine, signer, accept)
     )

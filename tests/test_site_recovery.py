@@ -197,11 +197,42 @@ def test_a_rollback_resume_can_only_use_its_original_image_pair_and_staged_copy(
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     assert site.settings()["MENDARI_IMAGE"] == site.note()["from"]
     assert site.settings()["MENDARI_IMAGE_PREVIOUS"] == CURRENT
+    # Until we know which database owns the live name, the probe must
+    # be able to inspect the registry mark the newer image introduced.
+    first = next(call for call in site.called() if "restore.py inspect" in call["line"])
+    assert first["image"] == CURRENT
     assert f"MENDARI_IMAGE={CURRENT} docker compose" in resumed.stdout
     assert not any("restore-into" in line or "install image" in line for line in site.lines())
     assert sum("jobs swap" in line for line in site.lines()) == int(
         where == "mendari.install image"
     )
+
+
+@pytest.mark.parametrize("changed", ["before", "staged", "after", "none"])
+def test_unnamed_registry_preserves_its_original_name_through_restore(
+    tmp_path: Path, changed: str
+) -> None:
+    site = Site(tmp_path, image=CURRENT, marks="5.4", writers=WRITERS)
+    (site.backups / KEPT).write_bytes(b"synthetic site backup")
+    if changed == "before":
+        site_state(site, copy_registry_origin="another.example/registry")
+        refused = site.run("restore", KEPT, "--yes")
+        assert refused.returncode != 0
+        assert not (site.backups / ".restore-pending").exists()
+        assert not any("jobs swap" in line for line in site.lines())
+        return
+    site_state(site, rules=[{"when": "jobs swap", "status": 1, "committed": changed == "after"}])
+    stopped = site.run("restore", KEPT, "--yes")
+    assert stopped.returncode != 0 and "restore --resume" in stopped.stderr
+    if changed != "none":
+        site_state(site, copy_registry_origin="another.example/registry")
+    site_state(site, rules=[], calls=[])
+    resumed = site.run("restore", "--resume")
+    if changed == "none":
+        assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    else:
+        assert resumed.returncode != 0 and not site.running()
+        assert not any("jobs swap" in line or "log reopen" in line for line in site.lines())
 
 
 @pytest.mark.parametrize(

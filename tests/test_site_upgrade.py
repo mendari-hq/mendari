@@ -569,6 +569,49 @@ def test_an_unsigned_staged_registry_must_match_the_site_before_swap(
         probe("mendari_restore_1")
 
 
+@pytest.mark.parametrize("source", ["engine", "registry"])
+def test_site_probe_supplies_missing_opening_checks_by_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    from mendari.core import migration
+    from mendari.core.audit import _schema
+    from mendari.core.db import schema_snapshot
+    from mendari.errors import MendariError
+    from mendari.hub import publications
+    from tests.test_layout_bridge import _make
+
+    target = str(tmp_path / "predecessor.db")
+    _make(target, "engine", 4)
+    _make(target, "registry", 3)
+    initial = migration.migrate_database(target, check=True)
+    probe = runpy.run_path(str(SITE / "upgrade.py"))["probe"]
+
+    @contextmanager
+    def staged(name: str) -> Iterator[Any]:
+        with schema_snapshot(target) as db:
+            yield db, "123-44", target, False
+
+    monkeypatch.setitem(probe.__globals__, "snapshot", staged)
+    # Same release number, but an earlier implementation of --check
+    # examines only the catalogs and configured log identities.
+    monkeypatch.setattr(migration, "PREFLIGHT_LOG_SOURCES", False, raising=False)
+    monkeypatch.setattr(migration, "migrate_database", lambda *a, **kw: initial)
+    probe("mendari_restore_1")
+
+    def refuse(db: Any) -> None:
+        raise MendariError("synthetic source cannot enter the log")
+
+    if source == "engine":
+        monkeypatch.setattr(_schema, "_refuse_unleafable", refuse)
+    else:
+        monkeypatch.setattr(publications, "at_opening", refuse)
+    with pytest.raises(probe.__globals__["Refused"], match="source cannot enter"):
+        probe("mendari_restore_1")
+
+
 def test_readback_syncs_the_selected_image_and_directory_before_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
