@@ -411,10 +411,14 @@ class _Review(_Decisions):
         claim = self.keyed("receipt")
         scope, scoped = _scope()
         reads = [
+            # The event lookup already needs this join for tenant scope. Keep
+            # the owner from it too, without a second row under the lock.
             Read(
-                f"SELECT d.org FROM decisions d WHERE d.id = ? AND {scope}", (decision_id, *scoped)
+                "SELECT d.org, e.decision_id, e.event, e.created_at, e.payload "
+                "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+                f"WHERE e.decision_id = ? AND e.event IN (?, ?) AND {scope} ORDER BY e.seq",
+                (decision_id, actions.STARTED, actions.EFFECTED, *scoped),
             ),
-            _events_read([decision_id], kinds=(actions.STARTED, actions.EFFECTED)),
             *self.key_reads(claim),
         ]
         # The decision's organization and its starts and receipts in the opening; the receipt's
@@ -425,7 +429,7 @@ class _Review(_Decisions):
             if not db.found[0]:
                 raise AgentNotFoundError("no such start")
             row = db.found[0][0]
-            events = _events_found(db.found[1], [decision_id])[decision_id]
+            events = _events_found(db.found[0], [decision_id])[decision_id]
             start = next(
                 (
                     e
