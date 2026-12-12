@@ -20,13 +20,13 @@ from mendari import Agent, AuditStore, CallBudget, Decision
 from mendari.core import failpoints, idempotency, tenancy
 from mendari.core.audit import StopsMoved
 from mendari.core.db import PostgresBackend
-from mendari.core.decision import Basis
+from mendari.core.decision import APPROVAL_UNREAD, Basis, DecisionResult
 from mendari.errors import DecisionUnrecorded, ProviderError, StoreBusy
 from mendari.providers.base import METER, OVER_QUOTA, Metered, measuring
 from tests.conftest import postgres_target
 from tests.support.confidence_agents import REFILL, serve
 from tests.test_idempotency import SCOPE, claim_of, hashed
-from tests.test_provider_accounting import reply
+from tests.test_provider_accounting import SCREEN, agent_reply, reply
 from tests.test_record_write import cut
 from tests.test_usage_counted_once import once
 from tests.test_usage_ledger import gateway
@@ -271,6 +271,58 @@ def test_no_second_attempt_on_a_final_busy_record_and_a_busy_ledger(
         subject(REFILL)
     assert caught.value.calls_unkept == 1 and attempts == ["busy", "busy"]
     assert not ledger(store) and not store.query()
+
+
+def test_a_terminal_unrecorded_result_is_never_retried_as_a_busy_attempt(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DecisionUnrecorded is a StoreBusy subclass, but already owns the separate write."""
+    gateway(monkeypatch, reply)
+    subject = Decision(triage_agent, providers={"router": "llm"}, store=store)
+    attempts = standalone(store, monkeypatch)
+
+    def finished(result: DecisionResult, *args: Any, **kwargs: Any) -> None:
+        assert not attempts, "retried a decision whose usage is already settled"
+        store.add_usage("decision", result.usage)
+        raise DecisionUnrecorded(result.id, "lock")
+
+    monkeypatch.setattr(store, "record", finished)
+    with pytest.raises(DecisionUnrecorded):
+        subject(REFILL)
+    assert attempts == [{"llm": PRICED}] and ledger(store) == attempts[0]
+    assert not store.query()
+
+
+@pytest.mark.parametrize("stop", ["hold", "approval"])
+def test_a_paid_call_is_recorded_once_under_the_final_stops(
+    store: AuditStore, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """A real hold during recording rebuilds the answer. A busy approval read lowers it."""
+    calls = serve(monkeypatch, [agent_reply(SCREEN, 0.125)])
+    subject = Decision(
+        triage_agent, providers={"screen": "agent"}, store=store, hold_source=lambda _: None
+    )
+    attempts = standalone(store, monkeypatch)
+
+    def hold(name: str, context: Mapping[str, Any]) -> None:
+        store.hold_automation(
+            org=None, agent_id=None, agent_digest=None, reason="synthetic hold", set_by="t"
+        )
+
+    def busy() -> None:
+        raise StoreBusy("connection")
+
+    if stop == "approval":
+        monkeypatch.setattr(subject, "_origin_holds", busy)
+    points = {"decision.record.before": hold} if stop == "hold" else {}
+    with failpoints.install(points):
+        result = subject(REFILL)
+    assert result.outcome.value == "HUMAN_REVIEW"
+    expected = APPROVAL_UNREAD if stop == "approval" else "hold "
+    assert any(expected in reason for reason in result.reasons)
+    assert len(calls) == 1 and not attempts
+    assert ledger(store) == result.usage == {"agent": Metered(1, 1, 7, 3, 0.125)}
+    assert len(store.query()) == 1 and store.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("lost", [False, True])
