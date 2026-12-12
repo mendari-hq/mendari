@@ -233,10 +233,14 @@ class ShortReads(io.BytesIO):
     def __init__(self, data: bytes, width: int) -> None:
         super().__init__(data)
         self.width = width
+        self.eof = False
 
     def read(self, size: int | None = -1) -> bytes:
-        assert size is not None and size >= 0
-        return super().read(min(size, self.width))
+        assert size is not None and size > 0
+        assert not self.eof
+        chunk = super().read(min(size, self.width))
+        self.eof = not chunk
+        return chunk
 
 
 @pytest.mark.parametrize(
@@ -281,7 +285,13 @@ def test_short_reads_of_bundle_lengths_and_entries_stop_at_their_boundaries(widt
     hashes = [w.leaf_hash(entry) for entry in entries]
     bundle = lf.entries_bundle(entries)
     assert list(lf._bundle(ShortReads(bundle, width), 256, hashes)) == entries
-    for data, index in ((b"", 256), (bundle[:3], 257), (bundle[:-1], 258), (bundle + b"x", 256)):
+    for data, index in (
+        (b"", 256),
+        (b"\x01", 256),
+        (bundle[:3], 257),
+        (bundle[:-1], 258),
+        (bundle + b"x", 256),
+    ):
         with pytest.raises(lf.LogRefused) as refused:
             list(lf._bundle(ShortReads(data, width), 256, hashes))
         assert (refused.value.code, refused.value.at) == ("tiles", index)
