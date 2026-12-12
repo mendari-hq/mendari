@@ -149,7 +149,9 @@ def test_a_key_is_a_token_or_a_structured_string(header: str, key: str) -> None:
     assert parse_key(header) == key
 
 
-@pytest.mark.parametrize("header", ["", '""', "x" * 256, "café", "a\tb", '"open', '"a"b"'])
+@pytest.mark.parametrize(
+    "header", ["", '""', "x" * 256, "café", "a\tb", '"open', '"a"b"', r'"a\qb"', '"a\\"']
+)
 def test_any_other_key_is_refused_without_repeating_it(header: str) -> None:
     with pytest.raises(KeyRefused) as refused:
         parse_key(header)
