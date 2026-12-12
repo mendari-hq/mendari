@@ -693,6 +693,17 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
   on distinct streams and withdrawals. Both verifiers accepted the 245-head export.
   ADR-0039 records the conditions, sizes and separate stream-count trial.
 
+The 10,000-event synthetic trials found a checkpoint walk that seeded only
+the first page's organizations. A stream last seen at leaf 63 next appeared
+at leaf 8,647, beyond the first 4,096 entries of the suffix. The full walk
+passed but the suffix failed. The reader now looks up each new page's
+unseen streams together at the fixed checkpoint boundary. It checks the
+stored stream and predecessor against the event as before. On both SQLite
+and direct Postgres, seeds 41 and 4101 verified all 5,629 events after
+the 4,371-event checkpoint. Both export verifiers accepted all 10,002 leaves.
+The three small-page regressions in `tests/test_log_verify.py` also check
+that changing a returning stream's predecessor is still refused.
+
 ## Phase 6: the hosted store
 
 The owner selected AWS S3 Object Lock with Neon for the app. See the

@@ -27,6 +27,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   and checks for substitutions on reread. Median peak memory dropped from 532 MB to
   59 MB over one million synthetic events in one stream. Median time rose from
   7.52 to 8.30 seconds. Both verifiers accepted the same 245-head export.
+- **Verification from a checkpoint.** An organization that next appears
+  several pages after a checkpoint is now checked against its last earlier
+  event. Previously a valid log could fail that check even when a full walk
+  passed. An incorrect predecessor still fails.
 - **Reproducible builds.** The source distribution pins the build backend and its
   dependencies. Both CI and release builds check that the pins resolve across platforms.
 
