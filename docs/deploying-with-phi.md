@@ -920,6 +920,7 @@ The security log says which: `store.busy` (with the wait that ran out: `lock`, `
 | `MENDARI_DB_UNCHAINED` | 2 | | The connections a process keeps, for each store, for writes that chain nothing and must commit together (an upload's parts, a job's slice and its usage), opened only while in use, so none of them holds a connection a read, a counter or the chain needs ([ADR-0038](decisions/ADR-0038-one-statement-under-the-chains-lock.md)) |
 | `MENDARI_DB_CONNECT_WAIT_S` | 30 s | 0 | A wait for one of those connections; a counter's waits the lock's bound at most, as long as it would wait for its row |
 | `MENDARI_THREADS` | 40 | | The server's thread pool, which runs every route and the checks before it |
+| `MENDARI_PROVIDER_DRAW_WIDTH` | 1 | | Maximum simultaneous calls within an eligible repeat on a served decision. Use 1 for serial calls. The experimental setting 2 allows one pair at a time. |
 | `MENDARI_MAX_DECISIONS` | 32, never more than the threads less 8 | 0 | The work that calls a model in a process at once: a decision at every entry point, an evaluation and a job's slice, a draft's tests, a connection's check. Four of them are kept for CDS Hooks. One more is refused at once, before it is counted against its rate limit or its daily cap: sent with an API key this process has seen sign in (keyed or not), before the key is looked up, and so is one more of an organization that holds its share, as its key names it; with any other credential, after sign-in, and a credential that signs in as nobody holds no slot while it is looked up |
 | `MENDARI_MAX_DECISIONS_PER_ORG` | half of them; none where the work at once is off, unless set | 0 | Where more than one organization asks for work, the most one holds at once. Never more than the work at once (or, with that off, than it may be): such a share could never be reached, and stops the server at startup |
 | `MENDARI_DRAIN_S` | 30 s | 0 | A stop: from the signal the server takes no new connection, and each decision in flight ends by then, recorded. At least the longest call an agent served here may make (held to the decision's deadline) and the longest wait on the database: `mendari serve` refuses a shorter one you set, and says when the default is shorter. Give the container this plus ten seconds |
@@ -978,12 +979,28 @@ How to choose them:
   one whose own service hangs from holding every slot for a deadline's length: lower it where
   many organizations each send a little, and set it 0 only where one organization may take every
   slot. The connections to the services Mendari calls follow these: each pool holds one for
-  every call the work at once may make (an evaluation asks eight cases at once, a hook one: 228
-  with the defaults), so no call waits for one, and a call's own timeout begins once it has its
+  every call the work at once may make. The default is 228 connections per pool
+  (28 shared slots times eight evaluation workers, plus four reserved hook slots).
+  At width two allow 232 per pool, including two calls per reserved hook slot.
+  With slot limits disabled and 40 threads the bound is 320 at either width.
+  A call's own timeout begins once it has its
   connection. Count them among the process's open files (`ulimit -n`): a host that refuses one
   fails the call as this deployment's own, never the agent's. A name's lookup is held to its
   call's time, and one this server's resolver does not answer in time is the name's: a resolver
   outage shows as `timeout` on every agent at once, where one agent's service would show alone.
+- **Repeated calls**. Keep `MENDARI_PROVIDER_DRAW_WIDTH=1` for ordinary service.
+  In an isolated trial, setting it to `2` allows pairs within an eligible
+  repeated agent service or LLM. At most one helper runs per decision,
+  up to 32 per process at the defaults. A busy helper pool leaves the pair
+  serial. The checker waits for the primary member. Local, canned-capable and
+  shared-batch slots remain serial, as do evaluations, shadow decisions,
+  connection checks and the configured status organization. The existing
+  deadline, per-call charges and quotas still apply. Timing can affect which
+  answers arrive before a deadline, including whether a decision automates.
+  Check downstream capacity, costs and outcomes before widening. To return
+  to serial operation, set the width to `1` and restart the workers.
+  [ADR-0032](decisions/ADR-0032-provider-concurrency-and-availability.md)
+  describes the experiment and its limits.
 - **The drain** (`MENDARI_DRAIN_S`). At least the longest call an agent served here may make
   (an agent's service 15 s, an LLM 30 s unless a manifest says more; with the agent store on,
   30 s, what an agent an organization adds may take; each at most the decision's deadline,
@@ -1476,6 +1493,7 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_DB_LOCK_WAIT_S`, `MENDARI_DB_STATEMENT_S`, `MENDARI_DB_IDLE_S` | 5, 30 and 15 s (0: off) | How long a transaction may wait for a lock, run one statement and sit idle; past one, a `503` with `Retry-After` ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)) | 4 |
 | `MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`, `MENDARI_DB_COUNTERS`, `MENDARI_DB_UNCHAINED`, `MENDARI_DB_CONNECT_WAIT_S` | 4, 2, 2, 2 and 30 s (0: off) | The connections a process keeps for each store, for reads, for writes to the chain, for counters and for unchained writes kept together, and how long it waits for one (a counter: the lock's bound at most) | 4 |
 | `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS`, `MENDARI_MAX_DECISIONS_PER_ORG` | 40, 32 (at most the threads less 8; 0: off) and half of it (0: off; with the work at once off, none unless set) | The thread pool, the work that calls a model at once (four slots kept for CDS Hooks), and one organization's share where there are several; one more is refused at once with a `503` | 4 |
+| `MENDARI_PROVIDER_DRAW_WIDTH` | 1 | Serial by default. Width 2 allows pairs within eligible repeated calls and keeps primary and checker in separate phases. | 4 |
 | `MENDARI_DRAIN_S` | 30 s (0: as long as it takes) | A stop: the server takes no new connection and each decision in flight ends by then; at least the longest call an agent here may make and the longest wait on the database, which `mendari serve` checks; give the container ten seconds more | 4 |
 | `MENDARI_NOTICE_ACKNOWLEDGEMENT` | `required` | `required`: a signed-in person who may decide or review acknowledges the notice (research preview, synthetic data only) once per version when the dashboard opens, chained as `notice.acknowledged`; until then deciding, reviewing, feedback and minting an API key or client are refused (`403`, header `Mendari-Notice-Required`); `off`: a site whose own agreements replace it. Keys, clients, EHR launches and open mode are never asked | 4 |
 | `MENDARI_ORG_DAILY_LIMITS` | unset: none | Per-organization daily quotas: `decisions=…,llm=…`, and its evaluations' calls `eval_llm=…` | 4 |

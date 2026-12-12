@@ -2,8 +2,11 @@
 """Smoke-test the same measured decision and committed replay as the local experiment."""
 
 import json
+import math
+import statistics
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -51,3 +54,33 @@ def test_repeat_trial_cli_writes_only_one_aggregate_per_shape() -> None:
     report = json.loads(result.stdout)
     assert report["shape"] == "3" and len(report["arms"]) == 2
     assert not result.stderr and "request_id" not in result.stdout
+
+
+def test_recorded_trial_preserves_every_control_and_paired_sample() -> None:
+    from tests.support.provider_repeat_trial import SHAPES, WARM
+
+    root = Path(__file__).resolve().parents[1]
+    report = json.loads((root / "notes/plans/provider-trials/repeat-rest.json").read_bytes())
+    assert report["qualifying"] is False
+    assert len(report["observations"]) == 2
+    for observation, delay in zip(report["observations"], (0, 20), strict=True):
+        rows = observation["runs"]
+        assert tuple(row["shape"] for row in rows) == SHAPES
+        for row in rows:
+            assert row["external"] is False and row["delay_ms"] == delay
+            assert row["warmups"] == WARM
+            draws = sum(map(int, row["shape"].split("+")))
+            for arm, width in zip(row["arms"], (1, 2), strict=True):
+                assert arm["width"] == width and 0 < arm["peak"] <= width
+                assert arm["verified"] and arm["outcomes"] == {"AUTO": 31 + WARM}
+                assert arm["decisions"] == arm["replays"] == 31 + WARM
+                assert arm["replay_sends"] == 0
+                calls = draws * (31 + WARM)
+                assert calls == arm["sends"] == arm["charges"] == arm["distinct_keys"]
+                assert arm["tokens_in"] == 10 * calls and arm["tokens_out"] == 5 * calls
+                assert math.isclose(arm["cost_usd"], 0.001 * calls)
+                samples = arm["samples_ms"]
+                assert len(samples) == len(arm["replays_ms"]) == 31
+                assert all(t > 0 and math.isfinite(t) for t in samples + arm["replays_ms"])
+                assert statistics.median(samples) == arm["median_ms"]
+                assert sorted(samples)[29] == arm["p95_ms"]

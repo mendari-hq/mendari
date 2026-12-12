@@ -2,11 +2,61 @@
 
 Build plan for [proposed ADR-0032](../../docs/decisions/ADR-0032-provider-concurrency-and-availability.md),
 2026-12-12. The baseline is `49da95b1`. Section 1 records the offline measurements.
-The implementation, independent reviews and live trial are outstanding. This leaves
+The [repeat-only implementation and REST measurements](#repeat-only-rest-trial)
+cover the local experiment. Live trials, speculation and breaker activation
+remain open. This leaves
 Mendari in research preview. See [the program](../engineering.md), [the remaining work](engineering-completion.md)
 and [the engineering standard](../../docs/engineering-standard.md).
 
 ## 1. What was measured
+
+### Repeat-only REST trial
+
+At `25723f26` the [paired driver](../../tests/support/provider_repeat_trial.py)
+sent original and replayed decisions through two fresh SQLite applications
+using a synthetic HTTP transport. The [aggregate observations](provider-trials/repeat-rest.json)
+retain the paired samples and host load. Both widths got two warm-ups and
+31 recorded pairs at each delay. The first width alternated each round.
+The request timed here includes admission, the model work and the record.
+Replays were timed separately. There was one caller, no external model,
+no real spend and no service deployment.
+
+| Draws | Serial median / p95, ms | Width two median / p95, ms | Median paired saving, ms | Saving at zero delay, ms |
+|---|---:|---:|---:|---:|
+| 1 | 31.42 / 41.96 | 30.59 / 37.15 | 0.27 | −0.58 |
+| 3 | 78.06 / 84.89 | 55.75 / 63.66 | 21.17 | −0.21 |
+| 5 | 129.34 / 160.03 | 82.86 / 94.23 | 46.38 | −0.74 |
+| 1 + 1 | 56.99 / 67.51 | 56.72 / 67.18 | 0.19 | −0.76 |
+| 2 + 3 | 126.55 / 134.50 | 82.73 / 94.09 | 43.50 | −0.52 |
+| 3 + 3 | 160.45 / 216.91 | 109.88 / 288.33 | 44.43 | −0.88 |
+| 5 + 5 | 244.59 / 260.80 | 156.91 / 184.57 | 88.03 | −1.38 |
+
+The first three timing columns use a requested 20 ms delay per simulated
+call. Savings are the median of the 31 serial-minus-paired differences.
+Nearest-rank p95 is the 30th ordered value. The control shapes 1 and
+1 + 1 had no overlapping sends at either width. Each eligible delayed
+shape reached two simultaneous sends at width two. The provider returned
+the same answer every time. The 924 original decisions, warm-ups included,
+all selected AUTO. Every pair matched in policy fields, answers, usage and
+cost. All 924 committed retries recovered the original decision without
+another send. The two trials together counted 4,224 sends and 4,224
+charges, 42,240 input tokens and 21,120 output tokens. Every recorded
+history verified. The first preliminary run mixed request logs with the
+reports and was discarded. The CLI now isolates its aggregate output.
+
+The shared host was also running tests. The 3 + 3 tail was worse with
+pairs. With immediate replies, all seven median paired differences were
+negative, including the serial controls. Keep the serial default. These
+measurements support a waiting-time benefit for repeats. They cannot
+establish a live service benefit, a change in accuracy or the effect of
+quota contention. Repeat on a quiet host before choosing a live trial.
+
+```sh
+uv run --offline --frozen python -m tests.support.provider_repeat_trial --rounds 31 --delay-ms 0
+uv run --offline --frozen python -m tests.support.provider_repeat_trial --rounds 31 --delay-ms 20
+```
+
+### Preliminary serial characterization
 
 **Waiting dominates the synthetic case.** These are milliseconds, median / nearest-rank
 p95, on one shared machine. The first two columns time the unchanged `Decision.decide`.
