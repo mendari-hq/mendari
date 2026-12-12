@@ -63,6 +63,7 @@ client the package builds to it.
 
 from __future__ import annotations
 
+import json
 import random
 import ssl
 import time
@@ -91,8 +92,8 @@ _KEYED_STATUSES = frozenset({409, 429, 503})
 # A request's own bound on reading its answer, in seconds (`read_within`), where the client's
 # would end a longer one too soon (a registry's archive, a Bulk file).
 READ_WITHIN = "mendari.read_within_s"
-# Opt in to receiving a complete, bounded success inside a keyed try. Streaming
-# callers keep the original transport contract unless they supply this limit.
+# Opt in to receiving a complete, bounded JSON object (or HTTP 204) inside
+# a keyed try. Streaming callers without this limit keep the normal contract.
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
 # A synchronous evaluation can need time for a lease to lapse and a full second run.
 KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
@@ -258,6 +259,16 @@ def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.
         and (declared.strip().lstrip("0") or "0") != str(len(data))
     ):
         raise httpx.RemoteProtocolError("the answer ended at a different length")
+    # A streamed reply can end cleanly before the last JSON token without
+    # providing a declared length. A transport success alone proves nothing
+    # about the body. Keep this check inside the same keyed deadline.
+    if response.status_code != 204:
+        try:
+            complete = isinstance(json.loads(data), dict)
+        except (ValueError, RecursionError):
+            complete = False
+        if not complete:
+            raise httpx.RemoteProtocolError("the answer was not a complete JSON object")
     for name in ("content-encoding", "content-length", "transfer-encoding"):
         headers.pop(name, None)
     return httpx.Response(

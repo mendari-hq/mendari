@@ -148,6 +148,16 @@ def _wall_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _cookie_name(base: str, host: str) -> str:
+    """Match the server's local names without extending the cleartext transport policy."""
+    host = host.lower().rstrip(".")
+    return (
+        base
+        if "." not in host or host.endswith(".localhost") or host == "127.0.0.1"
+        else "__Host-" + base
+    )
+
+
 def _parsed(content: bytes) -> Any:
     """An answer's body as JSON, or None where it is not JSON."""
     try:
@@ -313,7 +323,7 @@ class Client(RegistryClient):
         if session_cookie is not None or organization is not None or joining_only:
             address = httpx.URL(url)
             local = address.host in ("localhost", "127.0.0.1", "::1")
-            name = "mendari_session" if local else "__Host-mendari_session"
+            name = _cookie_name("mendari_session", address.host)
             if (
                 token is not None
                 or address.scheme not in (("https", "http") if local else ("https",))
@@ -557,7 +567,7 @@ class Client(RegistryClient):
         """
         address = self._http.base_url
         local = address.host in ("localhost", "127.0.0.1", "::1")
-        name = "mendari_smart" if local else "__Host-mendari_smart"
+        name = _cookie_name("mendari_smart", address.host)
         if (
             "authorization" in self._http.headers
             or "cookie" in self._http.headers

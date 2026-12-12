@@ -203,25 +203,30 @@ function busySeconds(response, keyedStore) {
 // The answer to a request, asked again while the server says it is too busy now.
 // `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
 // `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
-async function answered(path, init, retryBody = null, storeUntil = null) {
-  const until = storeUntil ?? Date.now() + BUSY_PATIENCE_MS;
+async function answered(path, init, retryBody = null, storeUntil = null, pendingUntil = null) {
+  const until = pendingUntil ?? storeUntil ?? Date.now() + BUSY_PATIENCE_MS;
   for (let tried = 1; ; tried += 1) {
+    if (pendingUntil !== null && Date.now() >= until) throw new DOMException("Deadline reached", "AbortError");
     const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
     const response = await fetch(path, current);
-    const wait = busySeconds(response, storeUntil !== null);
-    const late = wait !== null && Date.now() + wait * 1000 > until;
-    if (wait === null || tried >= BUSY_TRIES || late) return response;
+    // A committed result can arrive after several in-progress replies.
+    // Only a positive, bounded Retry-After extends the usual three tries.
+    const pending = pendingUntil !== null && response.status === 409;
+    const wait = busySeconds(response, pending || storeUntil !== null);
+    const late = wait !== null && Date.now() + wait * 1000 >= until;
+    if (wait === null || late || (tried >= BUSY_TRIES && !(pending && wait > 0))) return response;
+    await response.body?.cancel().catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));
   }
 }
 
 export async function api(path, options = {}, asked = false) {
-  const { retryBody = null, storeUntil = null, ...rest } = options;
+  const { retryBody = null, storeUntil = null, pendingUntil = null, ...rest } = options;
   const pin = orgPin();
   const headers = rest.headers
     ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await answered(path, { ...rest, headers }, retryBody, storeUntil);
+  const response = await answered(path, { ...rest, headers }, retryBody, storeUntil, pendingUntil);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
@@ -229,7 +234,7 @@ export async function api(path, options = {}, asked = false) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
     const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
-    return api(path, { ...next, storeUntil }, true);
+    return api(path, { ...next, storeUntil, pendingUntil }, true);
   }
   refusal(path, response, body);
   return body;

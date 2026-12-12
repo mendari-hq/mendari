@@ -60,3 +60,38 @@ def test_recover_one_run_then_show_a_paid_refusal_without_retry(
         assert len(sent) == 6 and sent[5] != sent[0] and UUID(sent[5]).version == 4
         with AuditStore(target) as store:
             assert len(store.reports()) == 1
+
+
+def test_the_evaluation_deadline_aborts_an_unanswered_fetch(
+    tmp_path: Path, browser: Browser
+) -> None:
+    app = create_app(db_path=tmp_path / "slow.db", agents_paths=[TRIAGE_DIR])
+    with serving(app) as port, browser.new_context(base_url=f"http://127.0.0.1:{port}") as context:
+        page = context.new_page()
+        page.clock.install()
+        page.goto("/#evals/run")
+        button = page.get_by_role("button", name="Run evaluation")
+        expect(button).to_be_enabled()
+        page.evaluate(
+            """path => {
+                const actual = window.fetch;
+                window.attempts = 0;
+                window.fetch = (url, options) => {
+                    if (url !== path) return actual(url, options);
+                    window.attempts++;
+                    return new Promise((resolve, reject) => {
+                        options.signal?.addEventListener("abort", () => {
+                            window.aborted = true;
+                            reject(new DOMException("aborted", "AbortError"));
+                        });
+                    });
+                };
+            }""",
+            EVALS,
+        )
+        button.click()
+        page.wait_for_function("window.attempts === 1")
+        page.clock.fast_forward(300_001)
+        expect(page.locator("#run-report")).to_contain_text("Check History")
+        expect(button).to_be_enabled()
+        assert page.evaluate("[window.attempts, window.aborted]") == [1, True]

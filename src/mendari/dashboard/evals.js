@@ -135,7 +135,8 @@ async function showRunTab(body, empty) {
 }
 
 // A click starts a new measurement. Recover a lost reply or a cut JSON body once,
-// with the same key, person, organization and dataset, never after a refusal.
+// with the same key, person, organization and dataset. A live reservation
+// can outlast several Retry-After intervals within the same deadline.
 async function evaluate(dataset) {
   const path = `${agentPath()}/evals`;
   const key = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -143,18 +144,26 @@ async function evaluate(dataset) {
     "content-type": "application/json", ...orgPin(),
     "idempotency-key": key, "x-mendari-principal": state.me?.id ?? "open",
   };
-  const request = { method: "POST", headers, body: JSON.stringify({ dataset }) };
-  const until = Date.now() + 300000;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const report = await api(path, request);
-      if (report?.run?.id) return report;
-    } catch (error) {
-      if (!(error instanceof TypeError) || error.status) throw error;
+  const controller = new AbortController();
+  const patience = 300_000;
+  const pendingUntil = Date.now() + patience;
+  const timer = setTimeout(() => controller.abort(), patience);
+  const request = { method: "POST", headers, body: JSON.stringify({ dataset }), signal: controller.signal, pendingUntil };
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const report = await api(path, request);
+        if (report?.run?.id) return report;
+      } catch (error) {
+        if (controller.signal.aborted || error.name === "AbortError") break;
+        if (!(error instanceof TypeError) || error.status) throw error;
+      }
+      const delay = 250 + Math.random() * 250;
+      if (attempt || Date.now() + delay >= pendingUntil) break;
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
-    if (attempt || Date.now() >= until) break;
-    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
-    if (Date.now() >= until) break;
+  } finally {
+    clearTimeout(timer);
   }
   throw new Error("The evaluation reply was lost. Check History before starting a new run.");
 }
