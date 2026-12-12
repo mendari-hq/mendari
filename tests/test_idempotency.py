@@ -118,6 +118,7 @@ def claim_of(keys: IdempotencyKeys, row: KeyRow) -> Claim:
         generation=row.generation,
         owner=row.claim,
         ids=row.ids,
+        parts=row.uncommitted_parts(),
     )
 
 
@@ -1268,6 +1269,35 @@ def test_a_takeover_losing_its_observed_owner_cannot_claim_a_reinserted_request(
     current, _ = reserved(keys, "previous", lease_s=-1)
     assert keys.take_over(SCOPE, old.key_hash, lease_s=60, observed=old) is None
     assert keys.take_over(SCOPE, current.key_hash, lease_s=60, observed=current) is not None
+
+
+def test_a_premature_last_part_a_repeated_part_or_a_changed_id_is_fenced(
+    keys: IdempotencyKeys,
+) -> None:
+    row, _ = keys.reserve(
+        SCOPE,
+        hashed("orders"),
+        fingerprint="a" * 64,
+        route="POST /cds-services/{service_id}",
+        result_kind="decisions",
+        ids=("a", "b", "c"),
+        part_ids=("a", "b", "c"),
+        lease_s=60,
+    )
+    claim = claim_of(keys, row)
+
+    def write(ordinal: int, last: bool) -> bool:
+        with keys._db.session(exclusive=True, reads=[]) as db:
+            db.commit_with(claim.guard(part=ordinal, last=last), "")
+            return not db.fenced
+
+    assert not write(2, True)
+    assert not write(0, True)
+    assert write(0, False) and not write(0, False)
+    claim.parts[1] = "wrong"
+    assert not write(1, False)
+    still = keys.look_up(SCOPE, row.key_hash)
+    assert still and still.live and still.uncommitted_parts() == {1: "b", 2: "c"}
 
 
 def test_a_committed_part_is_preserved_during_takeover_and_cannot_be_written_twice(
