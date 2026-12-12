@@ -90,3 +90,201 @@ def test_probe_distinguishes_an_unsigned_bridge_from_signed_or_incomplete_histor
             db.all("DELETE FROM hub_meta WHERE key IN ('log.root','log.root-introduction')")
             db.all("DELETE FROM hub_log_leaves")
             assert history(db, 4) == "unknown"
+
+
+def ordinary_restore(folder: Path) -> Site:
+    from tests.test_site_upgrade import configured
+
+    site = Site(folder, image=CURRENT, marks="5.0", writers=WRITERS)
+    configured(site, **{k: v for k, v in SIGNERS.items() if k.startswith("MENDARI_LOG_")})
+    (site.backups / KEPT).write_bytes(b"synthetic site backup")
+    return site
+
+
+def closed(site: Site) -> None:
+    pending = site.backups / ".restore-pending"
+    assert pending.is_file()
+    original = pending.read_bytes()
+    before = (site.site / ".env").read_bytes()
+    assert "restore --resume" in site.run("status").stdout
+    for command in (
+        ("start",),
+        ("install", "--no-start"),
+        ("rollback",),
+        ("upgrade", "--image", CURRENT),
+        ("upgrade", "--resume"),
+        ("restore", KEPT, "--yes"),
+        ("restore", "--resume", KEPT),
+        ("lift", "1"),
+        ("forget", "mendari_before_1"),
+    ):
+        refused = site.run(*command)
+        assert refused.returncode == 1, (command, refused.stdout)
+        assert pending.read_bytes() == original
+        assert (site.site / ".env").read_bytes() == before
+    assert site.running() == ["postgres"]
+    assert not any(line.startswith("up ") for line in site.lines())
+
+
+@pytest.mark.parametrize(
+    ("where", "committed"),
+    [
+        ("jobs swap", False),
+        ("jobs swap", True),
+        ("log reopen --new-log", False),
+        ("log reopen --new-log", True),
+        ("mendari.install log-origin", False),
+        ("mendari.install log-origin", True),
+        ("automation hold", False),
+        ("automation hold", True),
+        ("access end-sessions", False),
+        ("access end-sessions", True),
+        ("audit checkpoint", True),
+        ('audit verify --db "$DATABASE_URL"', False),
+        ("restore.py finish", False),
+    ],
+)
+def test_restore_reconciles_each_cut_before_a_normal_start(
+    tmp_path: Path, where: str, committed: bool
+) -> None:
+    import json
+    import stat
+
+    site = ordinary_restore(tmp_path)
+    site_state(site, rules=[{"when": where, "status": 1, "committed": committed}])
+    cut = site.run("restore", KEPT, "--yes")
+    assert cut.returncode != 0, cut.stdout
+    assert "restore --resume" in cut.stderr and "./mendari-site start" not in cut.stderr
+    pending = site.backups / ".restore-pending"
+    assert stat.S_IMODE(pending.stat().st_mode) == 0o600
+    assert json.loads(site.state.read_text())["intent_at_swap"] == pending.read_text()
+    assert not any(SIGNERS[k] in pending.read_text() for k in SIGNERS if k.endswith("KEY"))
+    closed(site)
+    site_state(site, rules=[], calls=[])
+    resumed = site.run("restore", "--resume")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert not pending.exists() and site.running() == sorted(LONG_RUNNING)
+    assert not any("jobs restore-into" in line for line in site.lines())
+    repeated = [line for line in site.lines() if where in line]
+    if committed:
+        assert not repeated, repeated
+    else:
+        assert repeated
+    (path,) = site.backups.glob(".restore-*.json")
+    receipt = json.loads(path.read_text())
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and receipt["status"] == "verified"
+    assert receipt["plan"]["name"] == KEPT
+    assert receipt["plan"]["origin"] == site.settings()["MENDARI_LOG_ORIGIN"]
+    assert receipt["plan"]["origin"] != SIGNERS["MENDARI_LOG_ORIGIN"]
+    assert receipt["progress"][-1]["next"] == "ready"
+    assert receipt["progress"][-1]["hold"] != "-"
+    assert not any(SIGNERS[k] in path.read_text() for k in SIGNERS if k.endswith("KEY"))
+    assert site.run("restore", "--resume").returncode == 1
+
+
+@pytest.mark.parametrize("where", ["mendari.install image", "jobs swap", "access end-sessions"])
+def test_a_rollback_resume_can_only_use_its_original_image_pair_and_staged_copy(
+    tmp_path: Path, where: str
+) -> None:
+    site = site_at(tmp_path)
+    assert site.run("upgrade", "--image", CURRENT).returncode == 0
+    site_state(site, calls=[], rules=[{"when": where, "status": 1, "committed": True}])
+    result = site.run("rollback", "--restore", site.note()["backup"], "--yes")
+    assert result.returncode == 1 and "restore --resume" in result.stderr
+    closed(site)
+    site_state(site, rules=[], calls=[])
+    resumed = site.run("restore", "--resume")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert site.settings()["MENDARI_IMAGE"] == site.note()["from"]
+    assert site.settings()["MENDARI_IMAGE_PREVIOUS"] == CURRENT
+    assert f"MENDARI_IMAGE={CURRENT} docker compose" in resumed.stdout
+    assert not any("restore-into" in line or "install image" in line for line in site.lines())
+    assert sum("jobs swap" in line for line in site.lines()) == int(
+        where == "mendari.install image"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "backup",
+        "image",
+        "origin",
+        "registry",
+        "oid",
+        "kept",
+        "marks",
+        "evidence",
+        "pending",
+        "still-running",
+        "lost-hold",
+        "session-returned",
+        "no-result",
+    ],
+)
+def test_no_uncertain_or_unrelated_restore_can_be_completed(tmp_path: Path, fault: str) -> None:
+    from tests.test_site_upgrade import configured
+
+    site = ordinary_restore(tmp_path)
+    site_state(site, rules=[{"when": "audit checkpoint", "status": 1}])
+    cut = site.run("restore", KEPT, "--yes")
+    assert cut.returncode != 0 and "restore --resume" in cut.stderr
+    site_state(site, rules=[], calls=[])
+    if fault == "backup":
+        (site.backups / KEPT).write_bytes(b"substituted")
+    elif fault == "image":
+        site_state(site, ids={CURRENT: "sha256:" + "9" * 64})
+    elif fault == "origin":
+        configured(site, MENDARI_LOG_ORIGIN="other.example/log")
+    elif fault == "registry":
+        site_state(site, history="signed")
+    elif fault == "oid":
+        site_state(site, database_id="123-44")
+    elif fault == "kept":
+        site_state(site, kept_id="123-45")
+    elif fault == "marks":
+        site_state(site, marks="5.3")
+    elif fault == "evidence":
+        (receipt,) = site.backups.glob(".restore-*.json")
+        receipt.write_bytes(b"{}")
+    elif fault == "pending":
+        (site.backups / ".restore-pending").write_bytes(b"{}")
+    elif fault == "still-running":
+        site_state(site, running=["postgres", "migrate"])
+    elif fault == "lost-hold":
+        site_state(site, held=False)
+    elif fault == "session-returned":
+        site_state(site, sessions=True)
+    else:
+        site_state(site, rules=[{"when": "restore.py inspect"}])
+    refused = site.run("restore", "--resume")
+    assert refused.returncode != 0 and (site.backups / ".restore-pending").exists()
+    assert site.run("start").returncode != 0
+    assert not any(
+        "log reopen" in line
+        or "jobs swap" in line
+        or "audit checkpoint" in line
+        or line.startswith("up ")
+        for line in site.lines()
+    )
+
+
+def test_no_swap_without_a_durable_restore_intent(tmp_path: Path) -> None:
+    site = ordinary_restore(tmp_path)
+    site_state(site, rules=[{"when": "restore.py prepare", "status": 1}])
+    failed = site.run("restore", KEPT, "--yes")
+    assert failed.returncode != 0
+    assert not any("jobs swap" in line or "install image" in line for line in site.lines())
+
+
+@pytest.mark.parametrize("where", ["jobs swap", "log reopen", "automation hold", "end-sessions"])
+def test_a_success_reply_without_a_committed_result_never_opens_the_start_gate(
+    tmp_path: Path, where: str
+) -> None:
+    site = ordinary_restore(tmp_path)
+    site_state(site, rules=[{"when": where}])
+    result = site.run("restore", KEPT, "--yes")
+    assert result.returncode != 0 and "restore --resume" in result.stderr
+    assert site.run("start").returncode != 0
+    assert sum(where in line for line in site.lines()) == 1
+    assert site.running() == ["postgres"]
