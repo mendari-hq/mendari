@@ -4,14 +4,47 @@ Design for the owner, 2026-12-12, from `01d9b739`.
 [Engineering standard, row 5](../../docs/engineering-standard.md) remains open.
 No default changes or new load runs accompany this plan.
 
-**Try an immediate admission check in `ModelWork`.** Keep one shared slot available
+**Original proposal for comparison.** Keep one shared slot available
 for a second organization. While both are active, refuse extra overlapping requests
 from a frequent caller. A sparse caller can still overlap its own slow requests up to
 the existing share. Drop the burst restriction after 500 ms without a peer start.
 
 The owner decides how much of the busy organization's traffic (A) to give up to
 protect the sparse one (B). Require zero refusals for B and a p99 at most 20% above
-B alone. I propose keeping at least 95% of today's single-organization throughput.
+B alone. The initial 95% solo and 50% mixed throughput proposals below remain
+unapproved. Neither is sufficient to recommend a change on its own.
+
+## Changes required by the independent review
+
+Keep the shipping rule as control. Test the spare alone, the original burst
+rule alone and the combination, with a same-throughput fixed cap as a second
+control. The original burst rule is unsuitable for deployment. A recent start
+by a peer does not establish competition. A revised burst trial must first
+show sustained concurrent pressure and stop suppressing calls once it ends.
+Retain immediate refusal. No extra waiting room is proposed.
+
+Keep the three review counterexamples as deterministic controls.
+
+- Four calls at 0, 5, 10 and 15 ms every 204 ms, taking 40 ms each, with
+  a second organization offset by 102 ms. No calls from the two overlap.
+  Neither organization can be refused.
+- Two organizations arrive every 51 ms, 1 ms apart. Work takes 700 ms.
+  A third arrives at 665 ms and then every 1,020 ms. Report its longest
+  run of refusals. The spare alone can be consumed by the second organization.
+- With the measured offers, 150 ms of work for A and 40 ms for B, compare
+  the busy organization's individual success count with B's absolute delay.
+  Fewer successes with no gain for B fails the trial.
+
+Vary phase and role, include two busy peers, balanced and segregated workers
+and slow calls. Score first arrivals as well as p99. Count offered, timely
+and admitted work for each phase and key class. Record distinct successes,
+amplification from retries, pre-admission, pool and chain waits, rejection
+causes and A's progress within the actual stopped interval. Reject empty,
+late or under-driven samples. A passing load process with isolation recorded
+under `not_yet_held` still fails this experiment. Check total capacity one,
+two and twelve, unbounded work and disabled shares separately. Track each
+grant with an independent identity until confirmed and released or canceled.
+No process-local rule here demonstrates fairness across workers.
 
 ## What the trials distinguish
 
@@ -19,9 +52,15 @@ B alone. I propose keeping at least 95% of today's single-organization throughpu
 also showed why reserving before sign-in matters. A refusal behind a thread and a
 reader could itself cost 90 ms at the median. Keep that early refusal.
 
-These are saved 60 s reports from the verification checkout's `var/e3-trials`. The
-trial labels identify the settings. The JSON records the tree and load but omits
-`--setting` overrides. The install offered A 223.5/s and B 19.6/s throughout their
+The [13 reports](e3-trials/results/admission-2026-12-12.jsonl) are local
+60-second synthetic runs from `tests.support.load_job` on an Apple M2 Pro.
+Each line keeps the original commit and load. It omits the checkout path and
+adds the trial name and its command-line overrides. A scored infinite latency
+is encoded as JSON null. The associated refusal count and failure remain.
+All 13 chains verified with no missing records. Use `--part orgs` for the
+install, `--part overload --shape two-5ms` for the two processes, `--pooler`
+for PgBouncer, `--seconds 60` throughout and `--setting NAME=VALUE` for each
+override. The install offered A 223.5/s and B 19.6/s throughout their
 shared phases. A's rate served below is its 200 count in `beside` divided by 15 s.
 
 | Direct install | Host load | B p99 alone → beside A (ms) | B refusals | A served/s |
