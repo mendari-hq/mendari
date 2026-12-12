@@ -1275,3 +1275,112 @@ def test_interleaved_organizations_get_one_tail_per_head_not_per_reader_page(
     assert len(paths) == len(parties)
     assert all(path.endswith("/000.p/16") for path in paths)
     assert fmt.verify_log(archive.reconstruct(), root).streams == len(parties)
+
+
+@pytest.mark.parametrize("limit", ["PAGE", "TOUCHED"])
+@pytest.mark.parametrize("budget", [None, 1])
+@pytest.mark.parametrize("published", [True, False])
+def test_a_narrow_retry_never_strands_a_missing_receipt_suffix(
+    store: AuditStore,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    budget: int | None,
+    published: bool,
+) -> None:
+    class Interrupted(Bucket):
+        def create(self, path: str, data: bytes) -> Version:
+            item = super().create(path, data)
+            if path.startswith("private/complete/") and not published:
+                raise Cut
+            return item
+
+    # The internal leaf and three organizations fill two original pages.
+    # The first, internal bundle alone still exists. A narrower retry can
+    # reconstruct that much but cannot finish in the one remaining page.
+    chained(store, 3, orgs=("a", "b", "c"))
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Interrupted()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    monkeypatch.setattr(archive_stage, limit, 2)
+    if published:
+        assert writer.publish(store).heads == 1
+    else:
+        with pytest.raises(Cut):
+            writer.publish(store)
+    receipts = {
+        name: bucket.read(name) for name in bucket.objects if name.startswith("private/progress/")
+    }
+    assert len(receipts) == 2
+    for name in receipts:
+        del bucket.objects[name]
+    before = list(bucket.writes)
+    with monkeypatch.context() as narrow:
+        narrow.setattr(archive_stage, limit, 1)
+        with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
+            _archive(bucket, root).publish(store, max_pages=budget)
+        assert bucket.writes == before
+    for _ in range(4):
+        complete = _archive(bucket, root).publish(store, max_pages=budget)
+        if not complete.more:
+            break
+    assert not complete.more and complete.size == 4
+    assert {name: bucket.read(name) for name in receipts} == receipts
+    assert fmt.verify_log(writer.reconstruct(), root).heads == 1
+
+
+@pytest.mark.parametrize("outstanding", [False, True])
+def test_early_expiry_keeps_the_time_confirmed_by_the_scheduler_probe(
+    store: AuditStore,
+    db_target: str,
+    outstanding: bool,
+) -> None:
+    chained(store, 7)
+    signer = Integrator(store, KEY)
+    assert signer.turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    original = writer.publish(store)
+    assert original.time is not None
+    if outstanding:
+        chained(store, 2)
+        assert signer.turn().signed
+    now = [1.0]
+    utc = clock.utc_now()
+    with clock.override(utc=lambda: utc, monotonic=lambda: now[0]):
+        overdue = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, until=2)
+        overdue.bootstrap()
+        assert overdue.awaiting_publication(store) is outstanding
+        now[0] = 2.0
+        assert overdue.publish(store) == hosted.Published(0, True, 8, original.time)
+
+
+@pytest.mark.parametrize("late", [1, 2])
+def test_trial_accounts_for_a_committed_head_after_a_late_reply(
+    store: AuditStore,
+    db_target: str,
+    late: int,
+) -> None:
+    from tests.support.archive_trial import Metered, catch_up
+
+    class Delayed(Metered):
+        def _put(self, path: str, data: bytes, etag: str | None) -> Version:
+            item = super()._put(path, data, etag)
+            if path == "checkpoint" and len(self.objects[path]) == late:
+                raise hosted.ArchiveError("archive_deadline")
+            return item
+
+    signer = Integrator(store, KEY)
+    for _ in range(2):
+        chained(store, 2)
+        assert signer.turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Delayed()
+    result, turns = catch_up(store, bucket, root, 30)
+    assert len(turns) == 2 and sum(t["heads"] for t in turns) == 1
+    assert result.heads == len(bucket.list_heads()) == 2
+    assert fmt.verify_log(_archive(bucket, root).reconstruct(), root).heads == result.heads

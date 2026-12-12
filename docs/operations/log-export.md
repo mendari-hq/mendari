@@ -155,6 +155,20 @@ A restart verifies the checksums, versions and tenant mappings of completed
 pages before advancing. Partial pages, same-size heartbeats and a rotated key
 can all occur in one recovery.
 
+The scheduled job reserves five of its 240 seconds to record status. It
+publishes existing signatures first. A deadline can end the run before
+the local organization binding cache is refreshed. The next job reads
+the confirmed checkpoint again. If the cache remains behind, compare
+the signed and archived positions and the job history. Repeated timeouts
+can prevent even a single checkpoint from completing because each
+invocation must verify its historical data.
+
+If the archive is missing several final page receipts, the writer checks
+that all remaining pages can be reconstructed under the current limits
+before saving a replacement. An incompatible page division stops recovery.
+Keep the original files and use the page and stream limits that produced
+the archive.
+
 The **Signed log** check reports both signing and independent coverage. A
 partial run is unfinished. A missed hour or failed archive requires investigation.
 On a storage failure preserve the root, every version, the signed notes and
