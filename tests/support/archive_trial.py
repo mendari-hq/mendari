@@ -19,8 +19,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from mendari.core import clock
 from mendari.core.audit import AuditStore
-from mendari.core.log.hosted import Archive
+from mendari.core.log.hosted import Archive, Published
 from mendari.core.log.integrator import MAX_EVENTS, Integrator
 from mendari.core.log.s3 import Object
 from tests.support.log_tables import trusted
@@ -66,7 +67,41 @@ class Metered(Bucket):
         return {key: count - before[key] for key, count in self.counts().items()}
 
 
-def trial(events: int, organizations: int) -> dict[str, Any]:
+def catch_up(
+    db: AuditStore,
+    bucket: Metered,
+    root: Any,
+    seconds: float | None,
+) -> tuple[Published, list[dict[str, Any]]]:
+    """A fresh publisher per invocation. Require observable progress on every restart."""
+    turns: list[dict[str, Any]] = []
+    heads = 0
+    while True:
+        started = clock.monotonic()
+        before = bucket.counts()
+        writer = Archive(
+            bucket, root, mapping_key=MAPPING_KEY, until=started + seconds if seconds else None
+        )
+        writer.bootstrap()
+        current = writer.publish(db)
+        counts = bucket.since(before)
+        turns.append(
+            {
+                **counts,
+                "heads": current.heads,
+                "size": current.size,
+                "more": current.more,
+                "seconds": round(clock.monotonic() - started, 3),
+            }
+        )
+        heads += current.heads
+        if not current.more:
+            return Published(heads, False, current.size, current.time), turns
+        if not counts["puts"] or len(turns) > 1000:
+            raise RuntimeError("publication cannot make progress within the invocation budget")
+
+
+def trial(events: int, organizations: int, *, invocation_s: float | None = None) -> dict[str, Any]:
     """Interleave tenants, rotate in the second batch and finish with a heartbeat."""
     if NODE is None or not CLI.exists():
         raise ValueError("build the independent TypeScript verifier first")
@@ -93,9 +128,7 @@ def trial(events: int, organizations: int) -> dict[str, Any]:
                 if not result.signed or result.alert:
                     raise RuntimeError("incomplete signing trial")
             integrated = time.monotonic()
-            writer = Archive(bucket, root, mapping_key=MAPPING_KEY)
-            writer.bootstrap()
-            pub = writer.publish(db)
+            pub, turns = catch_up(db, bucket, root, invocation_s)
             if pub.more or pub.size != events + 2:
                 raise RuntimeError("incomplete archive")
             grown = time.monotonic()
@@ -143,6 +176,8 @@ def trial(events: int, organizations: int) -> dict[str, Any]:
         restore = bucket.since(before_restore)
         return {
             "events": events,
+            "invocation_s": invocation_s,
+            "growth": turns,
             "organizations": organizations,
             "heads": recovered.heads,
             "objects": len(bucket.objects),
@@ -167,5 +202,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=int, default=10000)
     parser.add_argument("--organizations", type=int, default=4)
+    parser.add_argument("--invocation-seconds", type=float)
     args = parser.parse_args()
-    print(json.dumps(trial(args.events, args.organizations), sort_keys=True))
+    if args.invocation_seconds is not None and not 0 < args.invocation_seconds <= 240:
+        parser.error("invocation seconds must be positive and at most 240")
+    print(
+        json.dumps(
+            trial(args.events, args.organizations, invocation_s=args.invocation_seconds),
+            sort_keys=True,
+        )
+    )

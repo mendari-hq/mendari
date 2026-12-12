@@ -27,26 +27,35 @@ def run(
     """Called only after the scheduled route has checked its bearer credential."""
     config = log.archive
     assert config is not None
-    until = started + runner.LOG_RUN_S
+    # Leave time to persist the confirmed position and the job outcome.
+    until = started + runner.LOG_RUN_S - min(5.0, runner.LOG_RUN_S / 10)
     integrated: dict[str, Any] = {"signed": False, "leaves": 0, "more": True, "alert": None}
+    why: str | None = None
     try:
         tokens = request.headers.getlist("x-vercel-oidc-token")
         if len(tokens) != 1 or clock.monotonic() >= until:
             raise MendariError("missing runtime identity or no time left")
         with archive_session.session(config, tokens[0], until) as archive, within(until):
             archive.bootstrap()
-            integrator = Integrator(
-                store, log.key, log.next_key, origin=log.origin, anchor=archive.anchor
-            )
-            # Keep at least half of the engine's remaining budget for publication.
+            prior = archive.publish(store) if archive.awaiting_publication(store) else None
             remaining = max(0.0, until - clock.monotonic())
-            integrated, why = runner.run_scheduled(
-                store, log, integrator=integrator, budget_s=remaining / 2
-            )
-            if integrated["alert"]:
-                scheduled_run(store, "archive", ok=False, detail="signer")
-                return integrated, why
-            published = archive.publish(store)
+            if prior is not None and (prior.more or not remaining):
+                # Starting more signatures would add work to an export still behind.
+                published = prior
+                heads = prior.heads
+            else:
+                integrator = Integrator(
+                    store, log.key, log.next_key, origin=log.origin, anchor=archive.anchor
+                )
+                # Keep at least half of the remaining budget for new publication.
+                integrated, why = runner.run_scheduled(
+                    store, log, integrator=integrator, budget_s=remaining / 2
+                )
+                if integrated["alert"]:
+                    scheduled_run(store, "archive", ok=False, detail="signer")
+                    return integrated, why
+                published = archive.publish(store)
+                heads = published.heads + (prior.heads if prior else 0)
             if clock.monotonic() < until:
                 archive_session.project(store, config, archive.committed)
         with store._db.snapshot() as db:
@@ -54,7 +63,7 @@ def run(
         behind = max(0, int((row or {}).get("signed") or 0) - published.size)
         more = published.more or bool(behind)
         integrated["archive"] = {
-            "heads": published.heads,
+            "heads": heads,
             "size": published.size,
             "behind": behind,
             "more": more,

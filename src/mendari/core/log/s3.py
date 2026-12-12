@@ -317,7 +317,8 @@ class S3Archive:
                 _require(0 <= int(fields["content-length"]) <= cap)
             body = bytearray()
             for part in response.iter_raw():
-                _remaining(self._until)
+                if clock.monotonic() >= self._until:
+                    raise ArchiveError("archive_deadline")
                 if len(body) + len(part) > cap:
                     raise ArchiveError("archive_limit")
                 body.extend(part)
