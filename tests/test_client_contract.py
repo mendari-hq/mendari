@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.routing import compile_path
 
 from mendari import retrying
 from mendari.client import (
@@ -71,7 +72,7 @@ class Dropping(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         self.sent.append((request.method, request.url.path, request.headers.get("idempotency-key")))
-        planned = self.plan.get((request.method, _template(request.url.path)))
+        planned = self.plan.get(_operation(request.method, request.url.path))
         drop = planned.pop(0) if planned else None
         if drop == "before":
             raise httpx.ConnectError("the connection was cut", request=request)
@@ -83,15 +84,20 @@ class Dropping(httpx.BaseTransport):
         return httpx.Response(served.status_code, headers=served.headers, content=served.content)
 
 
-def _template(path: str) -> str:
-    parts = path.split("/")
-    if path.startswith("/api/agents/"):
-        return "/".join([*parts[:3], "{namespace}", "{name}", *parts[5:]])
-    if path.startswith("/api/actions/"):
-        return "/".join([*parts[:3], "{action_id}", *parts[4:]])
-    if path.startswith("/api/holds/"):
-        return "/api/holds/{hold_id}"
-    return path
+_PATHS = {route: compile_path(route[1])[0] for route in OPERATIONS}
+
+
+def _operation(method: str, path: str) -> tuple[str, str]:
+    """A cut attaches to the actual method and template, including overlapping paths."""
+    matches = [
+        route for route, pattern in _PATHS.items() if method == route[0] and pattern.fullmatch(path)
+    ]
+    if not matches:
+        return (method, path)
+    if (method, path) in matches:
+        return (method, path)
+    assert len(matches) == 1, matches
+    return matches[0]
 
 
 @pytest.fixture(autouse=True)
@@ -155,14 +161,38 @@ def through(app: TestClient, **plan: list[str]) -> tuple[Client, Dropping]:
 # -- every keyed operation -------------------------------------------------------------------------
 
 
-def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(tmp_path: Path) -> None:
+def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_registry_mount import served as registry_served
+    from tests.test_registry_mount import sign_in_on
+    from tests.test_registry_review import REVIEW_ORG, review_org
+    from tests.test_written_routes import memberships
+
     keyed = {route for route, rule in ROUTES.items() if rule.policy in ("keyed", "in_write")}
     assert set(OPERATIONS) == keyed
     assert all(callable(getattr(Client, name)) for name in OPERATIONS.values())
     with TestClient(create_app(db_path=tmp_path / "a.db", agents_paths=agents(tmp_path))) as app:
         documented = app.get("/openapi.json").json()["paths"]
+    # Blind grading is mounted only for an encrypted membership deployment.
+    memberships(monkeypatch)
+    monkeypatch.setenv("MENDARI_BACKEND_SERVICES", "on")
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
+    with TestClient(create_app(db_path=tmp_path / "members.db")) as members:
+        member_app: Any = members.app
+        documented.update(member_app.openapi()["paths"])
+    with monkeypatch.context() as registry_env:
+        sign_in_on(registry_env)
+        registry_env.setenv("MENDARI_REGISTRY", "on")
+        registry_env.setenv("MENDARI_REGISTRY_REVIEW_ORG", REVIEW_ORG)
+        db = str(tmp_path / "registry.db")
+        review_org(db)
+        with registry_served(db, tmp_path) as registry:
+            documented.update(registry.app.openapi()["paths"])
     for method, template in keyed:
         assert method.lower() in documented[template], (method, template)
+        op = documented[template][method.lower()]
+        assert any(p["name"] == "Idempotency-Key" for p in op.get("parameters", [])), template
 
 
 DROPS = ["before", "after", "before,after,after"]
@@ -825,3 +855,101 @@ def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
     ):
         client.lift("h-1")
     assert len(sent) == 13
+
+
+@pytest.mark.parametrize("lost", DROPS)
+def test_outcome_retry_reconstructs_the_event_and_preserves_a_later_correction(
+    served: tuple[TestClient, AuditStore], lost: str
+) -> None:
+    app, store = served
+    client, transport = through(app, outcome=lost.split(","))
+    with client:
+        decision = client.decide(AGENT, message(REFILL)).body["id"]
+        first = client.outcome(decision, "refill", source="ehr", key="first-outcome")
+        assert first.status == 200 and first.body["final_label"] == "refill"
+        later = client.outcome(decision, "appointment", source="ehr", key="correction")
+        assert later.status == 200
+        again = client.outcome(decision, "refill", source="ehr", key="first-outcome")
+        assert again.replayed and again.body["final_label"] == "refill"
+        assert again.body["id"] == decision and again.body["recorded_by"] == "open mode"
+        assert again.body["replay"] == {"complete": True, "unavailable": {}}
+    assert events_of(store, "outcome.recorded") == 2
+    last = store.get(decision)
+    assert last and last["observed_label"] == "appointment" and store.verify()["ok"]
+    assert sum(key == "first-outcome" for _, _, key in transport.sent) == len(lost.split(",")) + 2
+
+
+def test_keyed_outcome_binds_the_right_request_and_scoped_event(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    app, store = served
+    first = app.post(f"/api/agents/{AGENT}/decide", json=message(REFILL)).json()
+    second = app.post(f"/api/agents/{AGENT}/decide", json=message(REFILL)).json()
+    path = f"/api/audit/{first['id']}/outcome"
+    one = {"final_label": "refill", "source": "ehr"}
+    headers = {"Idempotency-Key": "one-outcome"}
+    assert app.post(path, json=one, headers=headers).status_code == 200
+    assert app.post(path, json={**one, "source": "other"}, headers=headers).status_code == 422
+    assert (
+        app.post(f"/api/audit/{second['id']}/outcome", json=one, headers=headers).status_code == 422
+    )
+    assert app.post(path, json=one, headers=headers).headers["Idempotent-Replayed"] == "true"
+    assert events_of(store, "outcome.recorded") == 1
+    with store._db.session(exclusive=False) as db:
+        row = db.one("SELECT ids FROM idempotency_keys WHERE result_kind = 'outcome'")
+        assert row and len(row["ids"].split()) == 3 and "refill" not in row["ids"]
+        db.all(
+            "UPDATE idempotency_keys SET ids = ? WHERE result_kind = 'outcome'",
+            (row["ids"][:-64] + "0" * 64,),
+        )
+    assert app.post(path, json=one, headers=headers).status_code == 410
+    assert events_of(store, "outcome.recorded") == 1
+
+
+@pytest.mark.parametrize("lost", DROPS)
+def test_retries_an_erasure_with_one_original_verdict(
+    served: tuple[TestClient, AuditStore], lost: str
+) -> None:
+    app, store = served
+    client, transport = through(app, erase=lost.split(","))
+    with client:
+        decision = client.decide(AGENT, message(VISIT)).body["id"]
+        client.feedback(decision, "down", reporter="staff", note="first note")
+        first = client.erase(decision, reason="request", key="first-erasure")
+        assert first.replayed == ("after" in lost)
+        assert first.body["notes"] and first.body["still_in_chain"]
+        client.feedback(decision, "up", reporter="staff", note="second note")
+        again = client.erase(decision, reason="request", key="first-erasure")
+        assert again.replayed and again.body["notes"] == first.body["notes"]
+        assert again.body["erased_at"] == first.body["erased_at"]
+    assert sum(key == "first-erasure" for _, _, key in transport.sent) == len(lost.split(",")) + 2
+    assert kinds(store, decision).count("note.erased") == len(first.body["notes"])
+    assert store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("lost", DROPS)
+def test_feedback_and_review_retry_lost_responses_with_one_verdict(
+    served: tuple[TestClient, AuditStore], lost: str
+) -> None:
+    app, store = served
+    client, transport = through(app, review=lost.split(","), feedback=lost.split(","))
+    with client:
+        result = client.decide(AGENT, message(VISIT)).body
+        decision = result["id"]
+        assert result["outcome"] == "HUMAN_REVIEW"
+        prior = client.feedback(decision, "up", reporter="staff", key="rating-before")
+        assert prior.body["rating"] == "up"
+        rating = client.feedback(
+            decision, "down", reporter="staff", key="rating-after", note="changed my mind"
+        )
+        assert rating.body["replaces"] == prior.body["id"]
+        reviewed = client.review(decision, "appointment", reviewer="staff", key="verdict")
+        assert reviewed.replayed == ("after" in lost)
+        assert len(reviewed.body["actions"]) >= 1
+        again = client.review(decision, "appointment", reviewer="staff", key="verdict")
+        assert again.replayed and again.body["actions"] == reviewed.body["actions"]
+        assert all("release" not in item for item in again.body["actions"])
+        assert sum(k == "verdict" for _, _, k in transport.sent) == len(lost.split(",")) + 2
+    assert kinds(store, decision).count("feedback.recorded") == 2
+    assert kinds(store, decision).count("review.resolved") == 1
+    assert store.verify()["ok"]

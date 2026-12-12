@@ -95,6 +95,7 @@ CASES = {
     "store_files": "test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock",
     "hub_archives": "test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock",
     "idempotency_keys": "test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for",
+    "hub_idempotency": "test_a_stopped_registry_sweep_holds_no_key_a_writer_waits_for",
     "smart_sessions": "test_a_held_session_row_refuses_the_break_glass_at_once",
     "oauth_tokens": "test_a_held_token_refuses_its_client_s_revocation_at_once",
     "users": "test_a_stopped_sign_in_holds_no_person_a_write_under_the_lock_waits_for",
@@ -337,6 +338,43 @@ def test_a_forgetting_of_nonces_stopped_after_its_opening_holds_no_row_a_delete_
             rows = connection.execute("SELECT created_at FROM hub_site_nonces").fetchall()
         assert rows == []
         assert registry.verify()["ok"] is True
+
+
+def test_a_stopped_registry_sweep_holds_no_key_a_writer_waits_for(pg_url: str) -> None:
+    """The registry sweep's delete and COMMIT left together. A keyed site writer
+    can reuse the expired key even if the sweeping process never reads its answer."""
+    scope = KeyScope(ORG_A, "principal-a")
+    with RegistryStore(pg_url) as registry:
+        key = Claim(
+            keys=registry.idempotency,
+            scope=scope,
+            key_hash="a" * 64,
+            fingerprint="b" * 64,
+            route="POST /api/registry/sites",
+            result_kind="registry.register_site",
+            in_write=True,
+            status=201,
+        )
+        with claiming(key):
+            registry.register_site(org=ORG_A, name="Before", by=scope.principal, most=5)
+        with psycopg.connect(pg_url, autocommit=True) as connection:
+            connection.execute("UPDATE hub_idempotency SET expires_at = 0")
+        with stopped_writer(pg_url, "hub_idempotency") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+            again = replace(key, committed=False, answered_ids=None)
+            with claiming(again):
+                took = timed(
+                    lambda: registry.register_site(
+                        org=ORG_A, name="After", by=scope.principal, most=5
+                    )
+                )
+            assert took < STATEMENT_S and again.committed, took
+            assert (
+                timed(lambda: registry.register_site(org=ORG_B, name="Other", by="test"))
+                < STATEMENT_S
+            )
+        assert len(registry.sites(org=ORG_A)) == 2
+        assert registry.verify()["ok"]
 
 
 def test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for(pg_url: str) -> None:

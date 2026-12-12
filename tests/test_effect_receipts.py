@@ -702,3 +702,60 @@ def test_each_store_replay_is_scoped_even_with_known_result_ids(
             assert replayed() == [None] * 6
         with tenancy.acting_for_nobody("unbound"), pytest.raises(tenancy.NoOrganization):
             store.replay_decision(decision_id)
+
+
+@pytest.mark.parametrize("signing", [False, True])
+def test_a_keyed_ask_keeps_its_own_judgment_after_a_hold_and_its_lift(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signing: bool
+) -> None:
+    if signing:
+        from tests.test_release_tokens import seed
+
+        monkeypatch.setenv("MENDARI_RELEASE_KEY", seed())
+    with TestClient(create_app(db_path=db_target, agents_paths=agents(tmp_path))) as client:
+        made = decide(client, REFILL)
+        proposal = named(made, "send_template")
+        assert proposal["disposition"] == "released"
+        payload = {
+            "decision_id": made["id"],
+            "name": proposal["name"],
+            "arguments": proposal["arguments"],
+        }
+        hold = client.post("/api/holds", json={"agent_id": AGENT, "reason": "synthetic"}).json()
+
+        def ask(key: str) -> Any:
+            return client.post(f"{BASE}/actions", json=payload, headers={"Idempotency-Key": key})
+
+        once = ask("asked-before-lift")
+        assert once.status_code == 200
+        assert once.json()["disposition"] == "blocked" and once.json()["reason"] == "not_automated"
+        assert client.delete(f"/api/holds/{hold['id']}").status_code == 204
+        replay = ask("asked-before-lift")
+        assert replay.headers["Idempotent-Replayed"] == "true"
+        for name in ("id", "name", "effect", "check", "disposition", "reason", "arguments_hash"):
+            assert replay.json()[name] == once.json()[name]
+        assert not replay.json().get("release") and replay.json()["replay"]["complete"]
+        assert ask("new-ask-after-lift").json()["disposition"] == "released"
+        assert kinds(client, made["id"]).count("action.proposed") == len(made["actions"])
+
+
+def test_keyed_equal_receipt_commits_the_reference_before_a_later_terminal_outcome(
+    client: TestClient,
+) -> None:
+    result = decide(client, REFILL)
+    contact = named(result, "send_template")
+    decision_id, action_id = result["id"], contact["id"]
+    begun = start(client, decision_id, action_id).json()["start_id"]
+    earlier = receipt(client, decision_id, action_id, begun, "unknown")
+    headers = {"Idempotency-Key": "known-receipt"}
+    saved = receipt(client, decision_id, action_id, begun, "unknown", headers=headers)
+    assert saved.json()["repeated"] and saved.json()["receipt_id"] == earlier.json()["receipt_id"]
+    assert receipt(client, decision_id, action_id, begun, "done").status_code == 200
+    replay = receipt(client, decision_id, action_id, begun, "unknown", headers=headers)
+    assert replay.status_code == 200 and replay.headers["Idempotent-Replayed"] == "true"
+    assert replay.json()["receipt_id"] == earlier.json()["receipt_id"]
+    assert replay.json()["outcome"] == "unknown"
+    assert (
+        receipt(client, decision_id, action_id, begun, "done", headers=headers).status_code == 422
+    )
+    assert kinds(client, decision_id).count("action.effected") == 2

@@ -36,6 +36,8 @@ from mendari.server.asgi import Handled
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, read_body
 from mendari.server.backend_services import DISCOVERY_PATH, BackendSettings
 from mendari.server.errors import fhir_route, operation_outcome
+from mendari.server.fhir_contract import FhirCollection
+from mendari.server.fhir_replay import original_work
 from mendari.server.shared import (
     AfterQuery,
     JsonBody,
@@ -240,6 +242,7 @@ def add_fhir_routes(
         "/fhir/$decide",
         tags=["FHIR and CDS Hooks"],
         summary="$decide: a decision as FHIR",
+        responses={200: {"model": FhirCollection}},
     )
     def fhir_decide(
         http: Request,
@@ -258,6 +261,11 @@ def add_fhir_routes(
         (`GET /fhir/Provenance?target=Task/{id}`). The definition:
         `/fhir/OperationDefinition/decide`. Errors are OperationOutcomes.
 
+        Reuse the same `Idempotency-Key` and Parameters to recover the original decision for
+        one day. A replay carries creation Provenance and reports unavailable fields as
+        informational issues. If the original proposal cannot be targeted safely, a terminal
+        `409` OperationOutcome identifies the decision without proposing another Task.
+
         Pass `?after=<id>` or header `X-Mendari-After` (at most 16) to link into an existing
         workflow run (`422` malformed/empty/full, `404` unknown/other org/other agent, `409` two
         runs or shadow/live mix), and `?shadow=true` or `X-Mendari-Shadow: 1` for shadow mode;
@@ -265,18 +273,24 @@ def add_fhir_routes(
         after_ids = links(http)
         is_shadow = shadow_mode(http)
         request = decide_op.parse(payload)
-        agent = agent_or_404(request.agent)
-        if request.version is not None and request.version != agent.version:
-            # The caller's version is not repeated (ADR-0031 §3: no error repeats a value of
-            # the body), only the one served.
-            raise AgentNotFoundError(
-                f"{agent.id} is served here at version {agent.version}, not the version asked for"
+        with original_work() as keyed:
+            agent = agent_or_404(request.agent)
+            if request.version is not None and request.version != agent.version:
+                # The caller's version is not repeated (ADR-0031 §3: no error repeats a value of
+                # the body), only the one served.
+                raise AgentNotFoundError(
+                    f"{agent.id} is served here at version {agent.version}, "
+                    "not the version asked for"
+                )
+            decision = decision_for(agent.id)
+            if keyed and agent.digest != decision.agent.digest:
+                # A promotion raced the version check. Do not decide under one
+                # digest and render another digest's displays and labels.
+                raise HTTPException(409, "The served agent changed during version selection.")
+            focus = decide_op.focus_in(request.data, request.focus)
+            result, task = decision.decide_fhir(
+                request.data, focus=focus, shadow=is_shadow, after=after_ids
             )
-        decision = decision_for(agent.id)
-        focus = decide_op.focus_in(request.data, request.focus)
-        result, task = decision.decide_fhir(
-            request.data, focus=focus, shadow=is_shadow, after=after_ids
-        )
         try:
             record = read_back(lambda: store.get(result.id))  # recorded: answered from it
         except Unavailable:
