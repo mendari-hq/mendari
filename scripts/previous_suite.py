@@ -165,14 +165,19 @@ def _check_session(session: Document) -> None:
     ):
         raise ValueError("failed or unfinished predecessor session")
     returns = session.get("worker_returncodes")
+    processes = session.get("worker_process_returncodes")
     workers = session.get("workers")
     if (
         not isinstance(returns, dict)
+        or not isinstance(processes, dict)
         or not isinstance(workers, dict)
         or returns.keys() != workers.keys()
+        or processes.keys() != workers.keys()
         or any(
             type(code) is not int
             or code != 0
+            or type(processes[name]) is not int
+            or processes[name] != 0
             or not isinstance(workers[name], dict)
             or type(workers[name].get("exitstatus")) is not int
             or workers[name]["exitstatus"] != code
@@ -282,6 +287,7 @@ def compare(reference: Document, runs: list[Document], *, workers: int) -> Docum
         "repetitions": len(runs),
         "controller_returncodes": [run["controller_returncode"] for run in runs],
         "worker_returncodes": [run["worker_returncodes"] for run in runs],
+        "worker_process_returncodes": [run["worker_process_returncodes"] for run in runs],
         "selected": len(first),
         "deselected": len(inventory["deselected"]),
         "passed": passed,
