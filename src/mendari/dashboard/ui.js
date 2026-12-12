@@ -186,15 +186,16 @@ export function decisionKey() {
 // kept nothing of it: asked again after those seconds, three tries in all, while less than
 // BUSY_PATIENCE_MS have passed since the first (a hold the server tried a minute is not tried
 // again here). A 503 without one is not about load, and a refusal of any other kind is the
-// view's to say, as is the last 503. Never asked again: a request whose answer never came.
+// view's to say, as is the last 503. Only a keyed caller can recover a lost response.
 const BUSY_TRIES = 3;
 const BUSY_PATIENCE_MS = 15_000;
 
-// The seconds a 503 asks to be waited before the request is sent again (its Retry-After, whole
-// seconds, 30 at most), or null.
-function busySeconds(response) {
+// A keyed store write can also wait out a rate limit or a busy key.
+// A business conflict without Retry-After always goes back to the person.
+function busySeconds(response, keyedStore) {
   const raw = (response.headers.get("retry-after") ?? "").trim();
-  if (response.status !== 503 || !/^[0-9]+$/.test(raw)) return null;
+  const busy = response.status === 503 || (keyedStore && [409, 429].includes(response.status));
+  if (!busy || !/^[0-9]+$/.test(raw)) return null;
   const seconds = Number(raw);
   return seconds <= 30 ? seconds : null;
 }
@@ -202,25 +203,25 @@ function busySeconds(response) {
 // The answer to a request, asked again while the server says it is too busy now.
 // `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
 // `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
-async function answered(path, init, retryBody = null) {
-  const started = Date.now();
+async function answered(path, init, retryBody = null, storeUntil = null) {
+  const until = storeUntil ?? Date.now() + BUSY_PATIENCE_MS;
   for (let tried = 1; ; tried += 1) {
     const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
     const response = await fetch(path, current);
-    const wait = busySeconds(response);
-    const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
+    const wait = busySeconds(response, storeUntil !== null);
+    const late = wait !== null && Date.now() + wait * 1000 > until;
     if (wait === null || tried >= BUSY_TRIES || late) return response;
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));
   }
 }
 
 export async function api(path, options = {}, asked = false) {
-  const { retryBody = null, ...rest } = options;
+  const { retryBody = null, storeUntil = null, ...rest } = options;
   const pin = orgPin();
   const headers = rest.headers
     ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await answered(path, { ...rest, headers }, retryBody);
+  const response = await answered(path, { ...rest, headers }, retryBody, storeUntil);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
@@ -228,7 +229,7 @@ export async function api(path, options = {}, asked = false) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
     const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
-    return api(path, next, true);
+    return api(path, { ...next, storeUntil }, true);
   }
   refusal(path, response, body);
   return body;
@@ -237,8 +238,8 @@ export async function api(path, options = {}, asked = false) {
 // Keep one key, person and organization for this click, including ui.js's busy
 // retries. A lost response or a cut JSON body gets one bounded recovery attempt.
 // A refusal (including a server that does not take keys) never loses its key.
-export async function keyedWrite(path, options, { empty = false, lost } = {}) {
-  const until = Date.now() + 15000;
+export async function keyedWrite(path, options, { empty = false, lost, store = false } = {}) {
+  const until = Date.now() + BUSY_PATIENCE_MS;
   const headers = {
     "content-type": "application/json", ...orgPin(),
     "idempotency-key": crypto.randomUUID(),
@@ -246,7 +247,7 @@ export async function keyedWrite(path, options, { empty = false, lost } = {}) {
   };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const answer = await api(path, { ...options, headers });
+      const answer = await api(path, { ...options, headers, storeUntil: store ? until : null });
       if (answer !== null || empty) return answer;
     } catch (error) {
       if (!(error instanceof TypeError) || error.status) throw error;
@@ -256,6 +257,14 @@ export async function keyedWrite(path, options, { empty = false, lost } = {}) {
     if (Date.now() >= until) break;
   }
   throw new Error(lost ?? "The reply was lost. Refresh before trying again.");
+}
+
+// Only the store administration operations also wait out a busy key or rate limit.
+export function storeWrite(method, path, body) {
+  return keyedWrite(path, { method, body: JSON.stringify(body) }, {
+    store: true,
+    lost: "The agent store reply was lost. Refresh the list before trying again.",
+  });
 }
 
 // An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this

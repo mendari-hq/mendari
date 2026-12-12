@@ -186,6 +186,7 @@ OWN: tuple[str, ...] = (
     "hub/evaluation_page.py",
     "hub/admin_approval.py",  # candidate rows from the registry's own opening
     "hub/admin_keys.py",  # the middleware's typed claim and the database clock
+    "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
     "core/audit/__init__.py",
     "core/audit/_fhir_replay.py",  # scoped immutable rows and previously validated events
     "core/audit/_accounts.py",
@@ -322,6 +323,7 @@ NO_INPUT: tuple[str, ...] = (
     "server/api_docs.py",
     "server/fhir_contract.py",  # OpenAPI response schemas
     "server/registry_contract.py",  # OpenAPI response schemas
+    "server/store_contract.py",  # store OpenAPI response schemas
     "server/asgi.py",
     "server/capacity.py",
     "server/headers.py",

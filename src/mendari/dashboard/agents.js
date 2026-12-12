@@ -17,7 +17,7 @@
 import { connectionDialog, connectionWords } from "./connection.js";
 import { holdsFor, originBadge, agentOptions } from "./manifest.js";
 import { views, wire } from "./router.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, time, toast, toastError } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, storeWrite, time, toast, toastError } from "./ui.js";
 
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const short = (digest) => esc(String(digest ?? "").replace("sha256:", "").slice(0, 12));
@@ -394,10 +394,10 @@ function startServing(v) {
       const reference = form.reference.value.trim();
       if (!reports.length) throw new Error("Choose at least one evaluation to rely on.");
       if (reference.length < 3) throw new Error("Type where this decision is recorded.");
-      return post("/api/store/promotions", { version: v.digest, reports, reference, automate: !form.recommend.checked });
+      return storeWrite("POST", "/api/store/promotions", { version: v.digest, reports, reference, automate: !form.recommend.checked });
     },
   }).then((made) => {
-    if (made) toast("Now serving: it shows under In use");
+    if (made) toast(made.replay ? "Promotion recorded. Check In use for the current version." : "Now serving: it shows under In use");
     return made;
   });
 }
@@ -408,7 +408,7 @@ function stopServing(promotionId, name) {
     body: `<p>${esc(orgName())} is then served no version of this agent until another is started. Its decisions and its audit trail stay.</p>`,
     action: "Stop serving",
     danger: true,
-    run: () => post(`/api/store/promotions/${encodeURIComponent(promotionId)}/retire`, {}),
+    run: () => storeWrite("POST", `/api/store/promotions/${encodeURIComponent(promotionId)}/retire`, {}),
   });
 }
 
@@ -418,7 +418,7 @@ function withdraw(digest, name) {
     body: "<p>It is taken out of the list and can no longer be evaluated or served. Its record stays in the audit trail; its files are freed after 30 days.</p>",
     action: "Withdraw",
     danger: true,
-    run: () => api(`/api/store/versions/${encodeURIComponent(digest)}`, { method: "DELETE" }),
+    run: () => storeWrite("DELETE", `/api/store/versions/${encodeURIComponent(digest)}`),
   });
 }
 

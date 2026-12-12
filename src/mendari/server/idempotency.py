@@ -116,6 +116,12 @@ class Route:
     never_shed: bool = False
     fhir: bool = False
     registry: bool = False
+    store_admin: bool = False
+
+    @property
+    def admin_write(self) -> bool:
+        """People-only administrative operations with a scoped result reader."""
+        return self.registry or self.store_admin
 
     def key_store(self, request: Request, engine: IdempotencyKeys) -> IdempotencyKeys:
         """Both admission and commit resolve the same store after the optional mount."""
@@ -226,10 +232,22 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/keys"): Route("pending", _STORE_PENDING),
-    ("DELETE", "/api/store/keys/{key_id}"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/promotions"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/promotions/{promotion_id}/retire"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/keys"): Route(
+        "in_write", "the original author key registration", "store_key.added", 201, store_admin=True
+    ),
+    ("DELETE", "/api/store/keys/{key_id}"): Route(
+        "in_write", "the original key id and revocation time", "store_key.revoked", store_admin=True
+    ),
+    ("POST", "/api/store/promotions"): Route(
+        "in_write",
+        "the original promotion before retirement",
+        "store_version.promoted",
+        201,
+        store_admin=True,
+    ),
+    ("POST", "/api/store/promotions/{promotion_id}/retire"): Route(
+        "in_write", "the promotion as retired", "store_version.retired", store_admin=True
+    ),
     ("POST", "/api/store/pulls"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/uploads"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/uploads/{upload_id}/complete"): Route("pending", _STORE_PENDING),
@@ -237,7 +255,12 @@ ROUTES: dict[tuple[str, str], Route] = {
         "natural", "natural: the same bytes for the same part are answered as the first"
     ),
     ("POST", "/api/store/versions"): Route("pending", _STORE_PENDING),
-    ("DELETE", "/api/store/versions/{digest}"): Route("pending", _STORE_PENDING),
+    ("DELETE", "/api/store/versions/{digest}"): Route(
+        "in_write",
+        "the withdrawn draft and its original withdrawal time",
+        "store_version.withdrawn",
+        store_admin=True,
+    ),
     ("POST", "/api/store/versions/{digest}/edits"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/versions/{digest}/tests"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"): Route(
@@ -506,7 +529,10 @@ class Idempotency:
                 scope, receive, send
             )
             return
-        contextual = route.registry or route.result_kind in ("set_connection", "clear_connection")
+        contextual = route.admin_write or route.result_kind in (
+            "set_connection",
+            "clear_connection",
+        )
         try:
             if len(headers.getlist(HEADER)) != 1:
                 raise KeyRefused("send a single Idempotency-Key header")
@@ -610,6 +636,8 @@ class Idempotency:
             keyed.request_replay = partial(
                 request.app.state.connection_replay, request, params, body
             )
+        elif route.store_admin:
+            keyed.request_replay = partial(request.app.state.store_admin_replay, request)
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -643,8 +671,8 @@ class Idempotency:
                 if claim.result_kind != "decision":
                     await run_in_threadpool(keyed.given_back, claim)
                 raise
-            # A refusal before the opening (e.g. a namespace was refused or the
-            # registry signer retired) may have raced a commit after the guard read.
+            # A refusal before the opening (e.g. a namespace was refused or a
+            # version was promoted) may have raced a commit after the guard read.
             if (
                 contextual
                 and not (claim.committed or claim.raced)
@@ -906,7 +934,13 @@ class _Keyed:
                 )
         if replay is None:
             self._said("conflict")  # insufficient evidence, no confirmed erasure
-            what = "registry" if self.route.registry else "connection"
+            what = (
+                "registry"
+                if self.route.registry
+                else "agent store"
+                if self.route.store_admin
+                else "connection"
+            )
             return _answer(self.path, 410, KeyGone(f"the {what} result cannot be verified"))
         return self._reply(row, replay)
 
@@ -1004,7 +1038,7 @@ def look_up_first(
     try:
         row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
-        if route.registry or found[0] == SMART_DECIDE:
+        if route.admin_write or found[0] == SMART_DECIDE:
             raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row

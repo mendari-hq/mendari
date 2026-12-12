@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
+from mendari.core import idempotency
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
@@ -538,7 +539,7 @@ def add_store_routes(
         """Withdraw a draft of your organization's store: its row and events stay, its files are
         freed 30 days later."""
         by, org = person(request)
-        owned(org, digest, states=(DRAFT,))
+        # The scoped draft check shares the locked opening with the retry key.
         try:
             moved = store.withdraw(org, digest, by=by)
         except StoreError as error:
@@ -975,6 +976,23 @@ def add_store_routes(
 
     # -- promotion (LP-20h) -------------------------------------------------------------------
 
+    def promotion_actor(request: Request) -> tuple[str, str]:
+        claim = idempotency.claimed()
+        if claim is not None:
+            request.state.promotion_owner = claim.owner
+        return person(request)
+
+    def replay_admin(request: Request, key: idempotency.KeyRow) -> idempotency.Replay | None:
+        person(request)
+        answer = store.replay_admin(key)
+        # A lost COMMIT reply can skip the handler's cache invalidation. Refresh
+        # only for our own verified commit, never for a resend or a losing guard.
+        if answer is not None and getattr(request.state, "promotion_owner", None) == key.claim:
+            on_promotion()
+        return answer
+
+    app.state.store_admin_replay = replay_admin
+
     @app.get("/api/store/promotions", tags=[TAG], summary="Promotions, and what may be promoted")
     def store_promotions(request: Request) -> dict[str, Any]:
         """For `governance` and administrators: the organization's promotions (in force and
@@ -1004,7 +1022,7 @@ def add_store_routes(
         Refused when you made it or any version it was made from. The promoted version of the
         same agent before it is retired. At risk levels 2 and 3 it still automates only with the
         automation approval of its digest. Chained `store_version.promoted`."""
-        by, org = person(request)
+        by, org = promotion_actor(request)
         try:
             made = store.promote(
                 org,
@@ -1030,7 +1048,7 @@ def add_store_routes(
     def retire_promotion(request: Request, promotion_id: str) -> dict[str, Any]:
         """Stop serving a promoted version: the organization is served no version of that agent
         until another is promoted. A store agent's recall. Chained `store_version.retired`."""
-        by, org = person(request)
+        by, org = promotion_actor(request)
         try:
             retired = store.retire(org, promotion_id, by=by)
         except StoreError as error:
