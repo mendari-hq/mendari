@@ -36,7 +36,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.db import repeatable, within
 from mendari.core.log import export as log_export
 from mendari.core.log import runner as log_runner
-from mendari.errors import MendariError, Unavailable
+from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
 from mendari.evals.monitoring import organizations as monitored_organizations
 from mendari.server import security_log
@@ -218,10 +218,19 @@ def add_scheduled_routes(
         if not hmac.compare_digest(given.encode(), f"Bearer {cron_secret}".encode()):
             security_log.event(f"{job}.refused", outcome="refused", reason="secret")
             raise HTTPException(401, "this route is for a scheduled job")
-        refused = store.writes_refused
+        registry = getattr(app.state, "registry_store", None)
+        refused = store.writes_refused or (
+            registry.writes_refused if registry is not None else None
+        )
         if refused is not None:
             raise refused
+        end = clock.monotonic() + MARK_READ_S
         store.ping(MARK_READ_S)  # raises the refusal it finds: answered 503 (server/errors.py)
+        if registry is not None:
+            left = end - clock.monotonic()
+            if left <= 0:
+                raise StoreBusy("statement")
+            registry.ping(left)
 
     @app.get("/api/internal/checkpoint", include_in_schema=False)
     def scheduled_checkpoint(request: Request) -> dict[str, Any]:

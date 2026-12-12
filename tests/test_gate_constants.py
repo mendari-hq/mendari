@@ -64,12 +64,12 @@ from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
 from mendari import log_format
-from mendari.core import policy, spec, workflow_runs
+from mendari.core import policy, policy_view, replay_arithmetic, spec, workflow_runs
 from mendari.core.policy import Gate
 from mendari.core.spec import Effect, Priority, RiskLevel
 from tests.conftest import ROOT
 
-MODULES = (spec, policy, workflow_runs, log_format)
+MODULES = (spec, policy, policy_view, replay_arithmetic, workflow_runs, log_format)
 REQUIRED = "required"
 BOUND_KEYS = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
 
@@ -128,6 +128,7 @@ FIELDS: dict[str, dict[str, Any]] = {
 }
 # Each field's default, by model: REQUIRED for a field a manifest must give.
 DEFAULTS: dict[str, dict[str, Any]] = {
+    "OrderedCondition": {"traversal": REQUIRED, "arithmetic": REQUIRED},
     "Publisher": {"name": REQUIRED, "type": "community", "url": None},
     "Risk": {"level": REQUIRED, "category": REQUIRED, "rationale": REQUIRED},
     "Evidence": {"title": REQUIRED, "url": None, "note": None},
@@ -276,6 +277,10 @@ STRICT = {"extra": "forbid", "frozen": True, "populate_by_name": True, "allow_in
 VARIANT = {"extra": "allow", "frozen": True}
 # Each name assigned at module level, as the module gives it.
 CONSTANTS: dict[str, Any] = {
+    "mendari.core.replay_arithmetic.LEFT": "left64/1",
+    "mendari.core.replay_arithmetic.COMPENSATED": "compensated64/1",
+    "mendari.core.replay_arithmetic.NATIVE": "native",
+    "mendari.core.replay_arithmetic._BITS": re.compile("[0-9a-f]{16}"),
     "mendari.core.spec.SPEC_VERSION": "0.4",
     "mendari.core.spec.MAX_VERSION_CHARS": 64,
     "mendari.core.spec.MAX_ACTIONS": 16,
@@ -607,6 +612,22 @@ ENUMS: dict[str, dict[str, Any]] = {
 # Each dataclass: whether it is frozen, and each field, in order, with its default (REQUIRED for
 # one each instance is given).
 DATACLASSES: dict[str, dict[str, Any]] = {
+    "mendari.core.policy_view.PolicyView": {
+        "frozen": True,
+        "fields": {"policy": "required", "risk": "required", "passes": [], "causes": {}},
+    },
+    "mendari.core.policy_view.Proposal": {
+        "frozen": True,
+        "fields": {"name": "required", "disputed": "required"},
+    },
+    "mendari.core.policy_view.Declared": {
+        "frozen": True,
+        "fields": {"effect": "required", "allow_auto": "required", "free_text": "required"},
+    },
+    "mendari.core.policy_view.CheckedView": {
+        "frozen": True,
+        "fields": {"proposed": "required", "spec": "required", "refusal": "required"},
+    },
     "mendari.core.policy.GovernanceOverride": {
         "frozen": True,
         "fields": {"approved_by": REQUIRED, "reference": REQUIRED, "allow_auto": True},
@@ -902,7 +923,9 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
         "vouched": "True",
         "free_text": "False",
     },
-    "mendari.core.policy.action_stops": {"vouched": "True"},
+    "mendari.core.policy.action_stops": {"vouched": "True", "trace": "None"},
+    "mendari.core.workflow_runs.caps": {"trace": "None"},
+    "mendari.core.policy_view.observed": {"ref": "None"},
     "mendari.core.policy.disposition": {"automating": "True", "refused_before": "False"},
     "mendari.core.policy._cap": {
         "hold": "None",
@@ -932,6 +955,10 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
 }
 # Each decorator, as written: which field a validator holds, and when it runs.
 DECORATORS: dict[str, list[str]] = {
+    "mendari.core.policy_view.PolicyView": ["dataclass(frozen=True)"],
+    "mendari.core.policy_view.Proposal": ["dataclass(frozen=True)"],
+    "mendari.core.policy_view.Declared": ["dataclass(frozen=True)"],
+    "mendari.core.policy_view.CheckedView": ["dataclass(frozen=True)"],
     "mendari.core.spec.Question._implied_criteria": [
         "model_validator(mode='before')",
         "classmethod",
@@ -1007,6 +1034,33 @@ DECORATORS: dict[str, list[str]] = {
 # re-check's finding 1). A method's decorators and its parameters' defaults are `DECORATORS`'
 # and `PARAMETER_DEFAULTS`'; its body is mutmut's.
 CLASS_BODIES: dict[str, list[str]] = {
+    "mendari.core.policy_view.OrderedCondition": [
+        "class OrderedCondition(Condition)",
+        "traversal: tuple[str, ...]",
+        "arithmetic: str",
+    ],
+    "mendari.core.policy_view.PolicyView": [
+        "class PolicyView",
+        "policy: Policy",
+        "risk: Risk",
+        "passes: list[list[tuple[str, str | int | None]]] = "
+        "field(default_factory=list, repr=False, compare=False)",
+        "causes: dict[tuple[str, str], tuple[str, int]] = "
+        "field(default_factory=dict, repr=False, compare=False)",
+    ],
+    "mendari.core.policy_view.Proposal": ["class Proposal", "name: str", "disputed: bool"],
+    "mendari.core.policy_view.Declared": [
+        "class Declared",
+        "effect: Effect",
+        "allow_auto: bool",
+        "free_text: bool",
+    ],
+    "mendari.core.policy_view.CheckedView": [
+        "class CheckedView",
+        "proposed: Proposal",
+        "spec: Declared | None",
+        "refusal: actions.Reason | None",
+    ],
     "mendari.core.spec.Outcome": [
         "class Outcome(StrEnum)",
         "AUTO = 'AUTO'",
@@ -1469,13 +1523,14 @@ CLASS_BODIES: dict[str, list[str]] = {
 
 
 def models() -> list[type[BaseModel]]:
-    """The models `core/spec.py` defines (not its private base)."""
+    """Public manifest models and the policy's checked-order replay condition."""
     return [
         value
-        for name, value in vars(spec).items()
+        for module in (spec, policy_view)
+        for name, value in vars(module).items()
         if isinstance(value, type)
         and issubclass(value, BaseModel)
-        and value.__module__ == spec.__name__
+        and value.__module__ == module.__name__
         and not name.startswith("_")
     ]
 

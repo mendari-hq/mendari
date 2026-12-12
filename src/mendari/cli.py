@@ -1444,6 +1444,20 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     earlier one migrated); `--check` says what it would do and writes nothing."""
     from mendari.core.migration import migrate_database, refuse_empty
 
+    if args.json or args.expect_stores or args.check_direct or args.expected_plan is not None:
+        if not (args.check and args.json):
+            raise MendariError("the preflight options require migrate --check --json")
+        from mendari.core.preflight import command
+
+        report = command(
+            args.db,
+            expected=args.expect_stores,
+            direct=args.check_direct,
+            expected_plan=args.expected_plan,
+        )
+        _print_json(report)
+        return 0 if report["ok"] else 1
+
     states = migrate_database(
         args.db, check=args.check, each=lambda state: print(state.said(check=args.check))
     )
@@ -1451,6 +1465,64 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     if args.check and any(state.due for state in states):
         print("nothing was written: run it without --check to migrate")
     return 0
+
+
+def cmd_audit_replay(args: argparse.Namespace) -> int:
+    """Re-evaluate local policy facts without opening the database or invoking providers."""
+    from mendari.core.replay import Report
+
+    try:
+        return _audit_replay_file(args)
+    except OSError:
+        # Paths and exception messages can contain private identifiers.
+        print(json.dumps(Report("invalid").public()))
+        return 2
+
+
+def _audit_replay_file(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from mendari.core import replay, replay_wire
+
+    name = args.record if args.record is not None else args.records
+    with contextlib.ExitStack() as opened:
+        stream = sys.stdin.buffer if name == "-" else opened.enter_context(Path(name).open("rb"))
+        if args.record is not None:
+            # Keep one delimiter outside the record's size limit.
+            raw = stream.read(replay_wire.MAX_RECORD + 2)
+            checked = replay.document(raw.removesuffix(b"\n"), candidate=args.candidate)
+            print(json.dumps(checked.public()))
+            return checked.exit_code
+        status = n = 0
+        counts: Counter[str] = Counter()
+        candidates: Counter[str] = Counter()
+        policy_changes = runtime_changes = 0
+        cap = replay_wire.MAX_BYTES + 2
+        while line := stream.readline(cap):
+            n += 1
+            if len(line) == cap:
+                # Discard the rest of only this row. A malformed row cannot hide the next.
+                while line and not line.endswith(b"\n"):
+                    line = stream.readline(cap)
+                checked = replay.Report("invalid")
+            else:
+                checked = replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
+            print(json.dumps({"row": n, **checked.public()}))
+            counts[checked.status] += 1
+            if args.candidate:
+                candidates[checked.candidate or "not_run"] += 1
+                policy_changes += bool(checked.candidate_differences)
+                runtime_changes += bool(checked.runtime_differences)
+            status = max(status, checked.exit_code)
+        summary: dict[str, Any] = {"rows": n, "counts": dict(counts)}
+        if args.candidate:
+            summary.update(
+                candidates=dict(candidates),
+                policy_changes=policy_changes,
+                runtime_changes=runtime_changes,
+            )
+        print(json.dumps(summary))
+        return status if n else 2
 
 
 def cmd_audit_verify(args: argparse.Namespace) -> int:
@@ -4840,11 +4912,35 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument(
         "--check", action="store_true", help="say what it would do, and write nothing"
     )
+    migrate.add_argument(
+        "--json", action="store_true", help="print a read-only catalog report with --check"
+    )
+    migrate.add_argument(
+        "--expect-stores",
+        choices=("engine", "registry", "both"),
+        help="require exactly the declared stores in the JSON check",
+    )
+    migrate.add_argument(
+        "--check-direct",
+        action="store_true",
+        help="verify DATABASE_URL_UNPOOLED against --db in the JSON check",
+    )
+    migrate.add_argument("--expected-plan", help="reject drift from a previous JSON check digest")
     migrate.set_defaults(handler=cmd_migrate)
 
     audit = sub.add_parser("audit", help="audit trail tools").add_subparsers(
         dest="audit_command", required=True
     )
+    replay = audit.add_parser(
+        "replay", help="check offline policy facts without running a provider"
+    )
+    choice = replay.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--record", help="canonical stored record or replay member, or - for stdin")
+    choice.add_argument("--records", help="one replay member per line, or - for stdin")
+    replay.add_argument(
+        "--candidate", action="store_true", help="also compare the installed policy and runtime"
+    )
+    replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     checked = verify.add_mutually_exclusive_group()

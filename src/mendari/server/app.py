@@ -379,6 +379,10 @@ def create_app(
     if registry_on:
         # Check the whole configured key set before startup can migrate either store.
         settings.registry_log_settings()
+        if migrating:
+            from mendari.core.migration import check_mounted_start
+
+            check_mounted_start(str(db_path), migrate_url=migrate_url)
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )
@@ -1037,6 +1041,7 @@ def create_app(
         # tokens; it holds no shared secret (LP-19g).
         registry_store = RegistryStore(db_path, migrate_url=migrate_url, migrate=migrating)
         watch_store(registry_store)
+        serving.readiness.mount_registry(registry_store.ping, lambda: registry_store.writes_refused)
         registry_app = create_registry_app(store=registry_store)
         app.state.registry_log = registry_app.state.registry_log
         # The engine's body limit, innermost in the registry too (as above, and for the same

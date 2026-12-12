@@ -1,0 +1,4162 @@
+{
+  "auth_rules": "7f1d6d9458889650cb74d7b28bc9d095f8f89d43a43933af4790f72235da7e42",
+  "operations": {
+    "DELETE /api/auth/clients/{client_id}": {
+      "smart": "d00b33946ccd105df2fe4ede47ec15fa216179ae876ffc27094b65697bd94f6f"
+    },
+    "DELETE /api/auth/invitations/{invitation_id}": {
+      "hub": "2c85ce54a189edbdf8a8d37dfb7f2004316190dba0fd44762c6a7bcb8076805a",
+      "memberships": "2c85ce54a189edbdf8a8d37dfb7f2004316190dba0fd44762c6a7bcb8076805a",
+      "registry": "2c85ce54a189edbdf8a8d37dfb7f2004316190dba0fd44762c6a7bcb8076805a"
+    },
+    "DELETE /api/auth/keys/{key_id}": {
+      "claims": "b32986958423dc17792ddf35b568da6fbbe5f8e8c78325b46ea7e04735429fe2",
+      "hub": "b32986958423dc17792ddf35b568da6fbbe5f8e8c78325b46ea7e04735429fe2",
+      "memberships": "b32986958423dc17792ddf35b568da6fbbe5f8e8c78325b46ea7e04735429fe2",
+      "open": "1ddb6c0c4b75db81c571240de402398670d54927dc8702bc7943e1247da9a012",
+      "registry": "b32986958423dc17792ddf35b568da6fbbe5f8e8c78325b46ea7e04735429fe2",
+      "smart": "b32986958423dc17792ddf35b568da6fbbe5f8e8c78325b46ea7e04735429fe2"
+    },
+    "DELETE /api/auth/members/{membership_id}": {
+      "hub": "4c4f320f522ce74f6e10c6250d32a297bf48925ca59027a4f3c3a85a83297d04",
+      "memberships": "4c4f320f522ce74f6e10c6250d32a297bf48925ca59027a4f3c3a85a83297d04",
+      "registry": "4c4f320f522ce74f6e10c6250d32a297bf48925ca59027a4f3c3a85a83297d04"
+    },
+    "DELETE /api/connections/{namespace}/{name}": {
+      "claims": "92e1720beac6261783d072a618d128a980aa133fedc4b9afbcc4e753c247cec3",
+      "hub": "92e1720beac6261783d072a618d128a980aa133fedc4b9afbcc4e753c247cec3",
+      "memberships": "92e1720beac6261783d072a618d128a980aa133fedc4b9afbcc4e753c247cec3",
+      "open": "b7167d225d35c59b3318671958db555c70156942b8c9f4c117b7e9e41e607d6c",
+      "registry": "92e1720beac6261783d072a618d128a980aa133fedc4b9afbcc4e753c247cec3",
+      "smart": "92e1720beac6261783d072a618d128a980aa133fedc4b9afbcc4e753c247cec3"
+    },
+    "DELETE /api/governance/{approval_id}": {
+      "claims": "e1510e73e7d0fb86f2878971e75eef05f97e46109c494826802faafd0f6beb8d",
+      "hub": "e1510e73e7d0fb86f2878971e75eef05f97e46109c494826802faafd0f6beb8d",
+      "memberships": "e1510e73e7d0fb86f2878971e75eef05f97e46109c494826802faafd0f6beb8d",
+      "open": "6d538ac36117701f090941ea635cca6725d2c86a675ae66aa0db90b5a67ec01a",
+      "registry": "e1510e73e7d0fb86f2878971e75eef05f97e46109c494826802faafd0f6beb8d",
+      "smart": "4fff15095962dcaf096c01f1847933ebc000bd75c53fbab7ce756e4ead9f2477"
+    },
+    "DELETE /api/holds/{hold_id}": {
+      "claims": "8e2127f0510f1b0d7a926b69d33e3f95b423e79186e7a9d1cba1f33fba898f5a",
+      "hub": "8e2127f0510f1b0d7a926b69d33e3f95b423e79186e7a9d1cba1f33fba898f5a",
+      "memberships": "8e2127f0510f1b0d7a926b69d33e3f95b423e79186e7a9d1cba1f33fba898f5a",
+      "open": "bd45c438d5e3694a82d3375dadf873a493899465430be5a4e781496002551e79",
+      "registry": "8e2127f0510f1b0d7a926b69d33e3f95b423e79186e7a9d1cba1f33fba898f5a",
+      "smart": "fb4e4245df541782275c7d0b849a56e11a07f08a36bbc71414c64fcdfe7f35cc"
+    },
+    "DELETE /api/registry-approvals/{approval_id}": {
+      "claims": "b76e6d6238dff0cc5322f0171f2d1a28b943d511b114c1cc5f153cabda77eaca",
+      "hub": "b76e6d6238dff0cc5322f0171f2d1a28b943d511b114c1cc5f153cabda77eaca",
+      "memberships": "b76e6d6238dff0cc5322f0171f2d1a28b943d511b114c1cc5f153cabda77eaca",
+      "open": "cc782932beb1839517a2e5606e2c28753f0702e6bb8649be97e8a84951b16070",
+      "registry": "b76e6d6238dff0cc5322f0171f2d1a28b943d511b114c1cc5f153cabda77eaca",
+      "smart": "728549d5579ac6a871083fa91ac628d2cc0ef26ab5a595de0f804d66e451f3ab"
+    },
+    "DELETE /api/registry/sites/{site_id}/keys/{key_id}": {
+      "registry": "2da5b510381129fd2ce19a3be6279514a856af182b603aebaca8af923ad8fa29"
+    },
+    "DELETE /api/registry/tokens/{token_id}": {
+      "registry": "85d2e7e6ae78463a162d224597c2d7b92293c9507bd35f2ece08156236d75ff4"
+    },
+    "DELETE /api/store/keys/{key_id}": {
+      "hub": "56d073a4c69174b1d04a1156289d1f804dfe17978ba667d9cc19affacb16947a",
+      "registry": "56d073a4c69174b1d04a1156289d1f804dfe17978ba667d9cc19affacb16947a"
+    },
+    "DELETE /api/store/versions/{digest}": {
+      "hub": "02a772be84ac50d680e4159489997e4f33360ac8c59a631053ca77ecc03b48c1",
+      "registry": "02a772be84ac50d680e4159489997e4f33360ac8c59a631053ca77ecc03b48c1"
+    },
+    "GET /": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /.well-known/mendari-release-keys": {
+      "claims": "6ff87034d3e88ae1683212c23025783a9cb73c09203b3dd104533c86df369a74",
+      "hub": "6ff87034d3e88ae1683212c23025783a9cb73c09203b3dd104533c86df369a74",
+      "memberships": "6ff87034d3e88ae1683212c23025783a9cb73c09203b3dd104533c86df369a74",
+      "open": "486758fd2baa80dc325c08bdb26abb22b28769372c50e078949c9450d619b66a",
+      "registry": "6ff87034d3e88ae1683212c23025783a9cb73c09203b3dd104533c86df369a74",
+      "smart": "6ff87034d3e88ae1683212c23025783a9cb73c09203b3dd104533c86df369a74"
+    },
+    "GET /api/agents": {
+      "claims": "8f4857f72669fb42f0e229bc78086395a2b9cd4155629d0ae8517fd668f56726",
+      "hub": "8f4857f72669fb42f0e229bc78086395a2b9cd4155629d0ae8517fd668f56726",
+      "memberships": "8f4857f72669fb42f0e229bc78086395a2b9cd4155629d0ae8517fd668f56726",
+      "open": "d5c69661071bdc9b2acc72d86c0e5db4de9bb9780106435fdc3148d41191ee5b",
+      "registry": "8f4857f72669fb42f0e229bc78086395a2b9cd4155629d0ae8517fd668f56726",
+      "smart": "d2bea19515fb7dc6c1191f9afbcecd6888748d949974936f0973adb7268cc2a0"
+    },
+    "GET /api/agents/{namespace}/{name}": {
+      "claims": "1b31bc332bb24b4e39b99db7d5eb41fb09937457845f6a222af64b593687a48b",
+      "hub": "1b31bc332bb24b4e39b99db7d5eb41fb09937457845f6a222af64b593687a48b",
+      "memberships": "1b31bc332bb24b4e39b99db7d5eb41fb09937457845f6a222af64b593687a48b",
+      "open": "597c15d2450b3047452f8148cd671edab13ae1198e012357530e449e99d92dd9",
+      "registry": "1b31bc332bb24b4e39b99db7d5eb41fb09937457845f6a222af64b593687a48b",
+      "smart": "1ca0e57ca51ea59292a4120a2ed8648bc6f21bdc6d723b55144dabd0eea5130b"
+    },
+    "GET /api/agents/{namespace}/{name}/committee-packet": {
+      "claims": "3da65f665c6e00d5216c9082aa256781159ea9aff07b4e2742c48dd1e6f90ba3",
+      "hub": "3da65f665c6e00d5216c9082aa256781159ea9aff07b4e2742c48dd1e6f90ba3",
+      "memberships": "3da65f665c6e00d5216c9082aa256781159ea9aff07b4e2742c48dd1e6f90ba3",
+      "open": "a25491697b3cc245c962c6f87f34bea9b04f865e9af0d300d1f75b722e9e7e5a",
+      "registry": "3da65f665c6e00d5216c9082aa256781159ea9aff07b4e2742c48dd1e6f90ba3",
+      "smart": "bb27af4bf96d08464367f54de8a81db325e23e7225d8ba0a883597dd7afa2ea3"
+    },
+    "GET /api/agents/{namespace}/{name}/datasets": {
+      "claims": "875d507ee19c57b6a847c05e5d6e70ef6fa208d71f4a07ae4ec978d065dbaf0b",
+      "hub": "875d507ee19c57b6a847c05e5d6e70ef6fa208d71f4a07ae4ec978d065dbaf0b",
+      "memberships": "875d507ee19c57b6a847c05e5d6e70ef6fa208d71f4a07ae4ec978d065dbaf0b",
+      "open": "df0016564d4a73324f1535da16beaa4096b4c3ae246e9ad6fb5779fc94faa5d0",
+      "registry": "875d507ee19c57b6a847c05e5d6e70ef6fa208d71f4a07ae4ec978d065dbaf0b",
+      "smart": "91ae354d5f26a66139e0bbed50251cbef1b41b0f35e398afc61d828a2a082760"
+    },
+    "GET /api/agents/{namespace}/{name}/examples": {
+      "claims": "4c31db00f4f445f69269c0ced5d8c59aca8a067cb8e57239ecfe793290581818",
+      "hub": "4c31db00f4f445f69269c0ced5d8c59aca8a067cb8e57239ecfe793290581818",
+      "memberships": "4c31db00f4f445f69269c0ced5d8c59aca8a067cb8e57239ecfe793290581818",
+      "open": "b97bd653e849b65057ba31cccee3f9ec206e5a65d9817a1c811568034c047d5b",
+      "registry": "4c31db00f4f445f69269c0ced5d8c59aca8a067cb8e57239ecfe793290581818",
+      "smart": "bed628a434a22456e69984f18da81bab87480784af9afa325eeb114641c3ba48"
+    },
+    "GET /api/agents/{namespace}/{name}/feedback/export": {
+      "claims": "6cbe119a38924baa3bb16510a914c93ee05c1afaedc9d39ff1bab9c1a27e785c",
+      "hub": "6cbe119a38924baa3bb16510a914c93ee05c1afaedc9d39ff1bab9c1a27e785c",
+      "memberships": "6cbe119a38924baa3bb16510a914c93ee05c1afaedc9d39ff1bab9c1a27e785c",
+      "open": "a2b1391b74daff601d77db8dbcd8b3b26b8162a1ac7bf45d4d2101146ebac886",
+      "registry": "6cbe119a38924baa3bb16510a914c93ee05c1afaedc9d39ff1bab9c1a27e785c",
+      "smart": "978468c2d4f81bf204cfda49efd04092de8f3c5cd643cf5bbff29fda6d1ff2fe"
+    },
+    "GET /api/agents/{namespace}/{name}/validation-brief": {
+      "claims": "460f3394818ade24a24ad1f12b178ec4418e5f31d30892b0e537336c61ca8f3e",
+      "hub": "460f3394818ade24a24ad1f12b178ec4418e5f31d30892b0e537336c61ca8f3e",
+      "memberships": "460f3394818ade24a24ad1f12b178ec4418e5f31d30892b0e537336c61ca8f3e",
+      "open": "3695d7b4f5d41ad6b6a41e0596fe7776fa2b11add7f47abd2f689faa013fcd0d",
+      "registry": "460f3394818ade24a24ad1f12b178ec4418e5f31d30892b0e537336c61ca8f3e",
+      "smart": "82dd24b4e7ee25a7793750cc3a83e69a71b00cac57f9eb6f698a4badac7f46a6"
+    },
+    "GET /api/audit": {
+      "claims": "56539075cd92641a2bf863d89cb30533ea0b080ea40e04893932e9cf6eac940f",
+      "hub": "56539075cd92641a2bf863d89cb30533ea0b080ea40e04893932e9cf6eac940f",
+      "memberships": "56539075cd92641a2bf863d89cb30533ea0b080ea40e04893932e9cf6eac940f",
+      "open": "ecd8abf817bb2924146fd363e64e1897edc27b3dbd779eae8a95a397214a5872",
+      "registry": "56539075cd92641a2bf863d89cb30533ea0b080ea40e04893932e9cf6eac940f",
+      "smart": "5c585e2328fa76831c8339da0dbb318e31d4709a9956c2972c0eef16b1a4675e"
+    },
+    "GET /api/audit/administrative": {
+      "claims": "d3a677fc5aa05a51328da319364e2409af5adf034d54627af8f0ee86eeb98873",
+      "hub": "d3a677fc5aa05a51328da319364e2409af5adf034d54627af8f0ee86eeb98873",
+      "memberships": "d3a677fc5aa05a51328da319364e2409af5adf034d54627af8f0ee86eeb98873",
+      "open": "245e45c8e29a15e6954ab5038b474d7828db2283bfde917367fabfa2140b99a6",
+      "registry": "d3a677fc5aa05a51328da319364e2409af5adf034d54627af8f0ee86eeb98873",
+      "smart": "6ca8993dda6d27f4f1a95b5cdb74fc07e63a04c54b6a31fc4e7e4936ac8f62be"
+    },
+    "GET /api/audit/administrative/export/fhir": {
+      "claims": "0f3ac23c91613cf09607fa3e3d67f1bde212ddc1820ef913e5546905579557fa",
+      "hub": "0f3ac23c91613cf09607fa3e3d67f1bde212ddc1820ef913e5546905579557fa",
+      "memberships": "0f3ac23c91613cf09607fa3e3d67f1bde212ddc1820ef913e5546905579557fa",
+      "open": "ee2f726f288b7bfb8a4bb1220527d53998752fc917dd3551626a5166d4ab7b9b",
+      "registry": "0f3ac23c91613cf09607fa3e3d67f1bde212ddc1820ef913e5546905579557fa",
+      "smart": "c52f92c77e749b7ea93993715d577c4f3de3eb6f3ca0709624b4dd22ea3ffbda"
+    },
+    "GET /api/audit/checkpoint": {
+      "claims": "86b9b20b6962d9cfce6807af8df7490571a65e93c16878ef550eadf1c0101c61",
+      "hub": "86b9b20b6962d9cfce6807af8df7490571a65e93c16878ef550eadf1c0101c61",
+      "memberships": "86b9b20b6962d9cfce6807af8df7490571a65e93c16878ef550eadf1c0101c61",
+      "open": "2d15cefd4130cac274e5015d45f69fc40dd212bf86bb8d628a669d98f6ed931b",
+      "registry": "86b9b20b6962d9cfce6807af8df7490571a65e93c16878ef550eadf1c0101c61",
+      "smart": "86b9b20b6962d9cfce6807af8df7490571a65e93c16878ef550eadf1c0101c61"
+    },
+    "GET /api/audit/export/fhir": {
+      "claims": "7da27d3529b56cec03eda29fce62f7228f3c58e9256b01fb40b8ffa68934aa03",
+      "hub": "7da27d3529b56cec03eda29fce62f7228f3c58e9256b01fb40b8ffa68934aa03",
+      "memberships": "7da27d3529b56cec03eda29fce62f7228f3c58e9256b01fb40b8ffa68934aa03",
+      "open": "5aa72d3f009b371bc4a6789ea496448460afd2945d9c3fe60de94c0bf5bffa7a",
+      "registry": "7da27d3529b56cec03eda29fce62f7228f3c58e9256b01fb40b8ffa68934aa03",
+      "smart": "063ae621ad43de4d20575255c7767b648d0f9196a7ea517b7aed6993a999c2d3"
+    },
+    "GET /api/audit/verify": {
+      "claims": "08a5a00345ab489ae5491c173c30f19e50e39505ee5fb6782d4c3d1c33b68bb9",
+      "hub": "08a5a00345ab489ae5491c173c30f19e50e39505ee5fb6782d4c3d1c33b68bb9",
+      "memberships": "08a5a00345ab489ae5491c173c30f19e50e39505ee5fb6782d4c3d1c33b68bb9",
+      "open": "66d3cdf845f02c81f760452abcf36f27bc31c9dd6832094b9a4393a9284081ca",
+      "registry": "08a5a00345ab489ae5491c173c30f19e50e39505ee5fb6782d4c3d1c33b68bb9",
+      "smart": "0108830fa2a166e6ba7cf9e459e565d399d2b5094055987937405be4a1772f61"
+    },
+    "GET /api/audit/{decision_id}": {
+      "claims": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+      "hub": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+      "memberships": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+      "open": "e76d3cff12d4c36b494d00199526f4c1c212fcbc52d8d5deccef0c4ffb9c169f",
+      "registry": "91743c33b344502e61ee8bae50c077a86f9c4be9a294edf7f05665c6f661358e",
+      "smart": "d5f02ca35d501d05e21c6171254e8e0dee9879ef432ca62d0c9d9c7f9f5561b8"
+    },
+    "GET /api/audit/{decision_id}/fhir": {
+      "claims": "39e3cc485f79e59e22ac19d27128f8d3675ceafa4661be0774e4d1fae3d7b1ae",
+      "hub": "39e3cc485f79e59e22ac19d27128f8d3675ceafa4661be0774e4d1fae3d7b1ae",
+      "memberships": "39e3cc485f79e59e22ac19d27128f8d3675ceafa4661be0774e4d1fae3d7b1ae",
+      "open": "7d0e42f7e60e4fc6d4b8f37309a43cb2484508d6e8d04a0e01e7e61f12ff266d",
+      "registry": "39e3cc485f79e59e22ac19d27128f8d3675ceafa4661be0774e4d1fae3d7b1ae",
+      "smart": "6196309e2f567a085a8c26c22b19c41c917e8f6e8cdc75a53036c81ada509e78"
+    },
+    "GET /api/auth/access-requests": {
+      "hub": "10bfc5685ab5c9a6eff0582cd970a960f0a4b5ac7eeed18c226442d57e313d21",
+      "memberships": "10bfc5685ab5c9a6eff0582cd970a960f0a4b5ac7eeed18c226442d57e313d21",
+      "registry": "10bfc5685ab5c9a6eff0582cd970a960f0a4b5ac7eeed18c226442d57e313d21"
+    },
+    "GET /api/auth/clients": {
+      "smart": "2d3d9a9dd65b39e10c3f2f82c34a7c3b0be30c4357254da312c4b831a1dc707c"
+    },
+    "GET /api/auth/clients/{client_id}/history": {
+      "smart": "892b5d783b6896100fa9fea89e85921a4a1c48538badfb89dd23dbd1cc418b33"
+    },
+    "GET /api/auth/invitations": {
+      "hub": "568382efedcd3ee3a2d34f2beec2c69f3f12c9adb815f5062da8d53fff618070",
+      "memberships": "568382efedcd3ee3a2d34f2beec2c69f3f12c9adb815f5062da8d53fff618070",
+      "registry": "568382efedcd3ee3a2d34f2beec2c69f3f12c9adb815f5062da8d53fff618070"
+    },
+    "GET /api/auth/keys": {
+      "claims": "e7c48204257fe6483644405a09c31b93ab39a85b9cb6d2c690ac977d8dad2197",
+      "hub": "e7c48204257fe6483644405a09c31b93ab39a85b9cb6d2c690ac977d8dad2197",
+      "memberships": "e7c48204257fe6483644405a09c31b93ab39a85b9cb6d2c690ac977d8dad2197",
+      "open": "4fb47c6df6c2931c40e4a6453d09ceed7da2558f7aa26360a6cc0edebd52f5ce",
+      "registry": "e7c48204257fe6483644405a09c31b93ab39a85b9cb6d2c690ac977d8dad2197",
+      "smart": "e7c48204257fe6483644405a09c31b93ab39a85b9cb6d2c690ac977d8dad2197"
+    },
+    "GET /api/auth/keys/presets": {
+      "claims": "bc26f9d2ec8ec6d847e45234bee2c86afc9b0f8a750e7da9bdfb2eea0190c227",
+      "hub": "bc26f9d2ec8ec6d847e45234bee2c86afc9b0f8a750e7da9bdfb2eea0190c227",
+      "memberships": "bc26f9d2ec8ec6d847e45234bee2c86afc9b0f8a750e7da9bdfb2eea0190c227",
+      "open": "f929dbf7beb075ca22de9db0c0779d35514bbce1b20120f0cd57cd84715a7f1b",
+      "registry": "bc26f9d2ec8ec6d847e45234bee2c86afc9b0f8a750e7da9bdfb2eea0190c227",
+      "smart": "bc26f9d2ec8ec6d847e45234bee2c86afc9b0f8a750e7da9bdfb2eea0190c227"
+    },
+    "GET /api/auth/keys/{key_id}/history": {
+      "claims": "5c1a86a99dfed10d806a7e205d0fecd989823764c6fdd77bc19704c27859a01d",
+      "hub": "5c1a86a99dfed10d806a7e205d0fecd989823764c6fdd77bc19704c27859a01d",
+      "memberships": "5c1a86a99dfed10d806a7e205d0fecd989823764c6fdd77bc19704c27859a01d",
+      "open": "9af4ce1265d133e618cdc6fa211d2f127badaab764afb17e3b8a46622def73bc",
+      "registry": "5c1a86a99dfed10d806a7e205d0fecd989823764c6fdd77bc19704c27859a01d",
+      "smart": "5c1a86a99dfed10d806a7e205d0fecd989823764c6fdd77bc19704c27859a01d"
+    },
+    "GET /api/auth/me": {
+      "claims": "8e5b23ee6e38c5283bc99fa0dc6178ae1d4fb7457703ee58ec34aef4ec9d3fe7",
+      "hub": "8e5b23ee6e38c5283bc99fa0dc6178ae1d4fb7457703ee58ec34aef4ec9d3fe7",
+      "memberships": "8e5b23ee6e38c5283bc99fa0dc6178ae1d4fb7457703ee58ec34aef4ec9d3fe7",
+      "open": "f6834ec7b1b78d590351cf7407cc8012bb868d037e39516df5741d49d1c54dc6",
+      "registry": "8e5b23ee6e38c5283bc99fa0dc6178ae1d4fb7457703ee58ec34aef4ec9d3fe7",
+      "smart": "8e5b23ee6e38c5283bc99fa0dc6178ae1d4fb7457703ee58ec34aef4ec9d3fe7"
+    },
+    "GET /api/auth/members": {
+      "hub": "196bbee3659feca6a836c0ddfd7511dd1a333ad53d8369d22e415017140f80c5",
+      "memberships": "196bbee3659feca6a836c0ddfd7511dd1a333ad53d8369d22e415017140f80c5",
+      "registry": "196bbee3659feca6a836c0ddfd7511dd1a333ad53d8369d22e415017140f80c5"
+    },
+    "GET /api/connections": {
+      "claims": "29f9953e4af129f7f6af017c001d3d42337af320292852e4ab91959c60527406",
+      "hub": "29f9953e4af129f7f6af017c001d3d42337af320292852e4ab91959c60527406",
+      "memberships": "29f9953e4af129f7f6af017c001d3d42337af320292852e4ab91959c60527406",
+      "open": "8972a44c712489206536706cc763be575cb0b77cd04d603f92ff892bc02a3a0f",
+      "registry": "29f9953e4af129f7f6af017c001d3d42337af320292852e4ab91959c60527406",
+      "smart": "3d1a90afacb8954c7a2fce4bdbd9b690811357648f8117af8cc8b7f3db5f1605"
+    },
+    "GET /api/connections/{namespace}/{name}": {
+      "claims": "0c1875df213beb9fd222ed357116f82941fba7f7a7f3051ad4849501d27ebaae",
+      "hub": "0c1875df213beb9fd222ed357116f82941fba7f7a7f3051ad4849501d27ebaae",
+      "memberships": "0c1875df213beb9fd222ed357116f82941fba7f7a7f3051ad4849501d27ebaae",
+      "open": "5d235622f62d3cf1f146a6715ab36891d4fc7683ca1ba85d3095fb5a0bbe3158",
+      "registry": "0c1875df213beb9fd222ed357116f82941fba7f7a7f3051ad4849501d27ebaae",
+      "smart": "94582ce33909e2b1924e5e9b48f3d265b99bd0a782978a195ae719a91e33152c"
+    },
+    "GET /api/deployments": {
+      "claims": "abf6b785fbd928140ef0cf66817ac75263f3d6f366370c0c96973a565938c8d7",
+      "hub": "abf6b785fbd928140ef0cf66817ac75263f3d6f366370c0c96973a565938c8d7",
+      "memberships": "abf6b785fbd928140ef0cf66817ac75263f3d6f366370c0c96973a565938c8d7",
+      "open": "91fe0a2c45aa7ede6d69d953697b850b19a68afea1f3e165ec55d04ecfef2dee",
+      "registry": "abf6b785fbd928140ef0cf66817ac75263f3d6f366370c0c96973a565938c8d7",
+      "smart": "9f9c31c1f6fd3c8ca58f6a0d6f0e126215aaf21c623450d56e4316fca50d3a4b"
+    },
+    "GET /api/evals": {
+      "claims": "9b341eeb61dd8d0628ac3132c9c0804fb8bfac4dc6d68036bc35d2f933726074",
+      "hub": "9b341eeb61dd8d0628ac3132c9c0804fb8bfac4dc6d68036bc35d2f933726074",
+      "memberships": "9b341eeb61dd8d0628ac3132c9c0804fb8bfac4dc6d68036bc35d2f933726074",
+      "open": "aa5923b318cec0ac70e9b98eb9d598d81b8fcd383cb1cc22817ad1cc2382c008",
+      "registry": "9b341eeb61dd8d0628ac3132c9c0804fb8bfac4dc6d68036bc35d2f933726074",
+      "smart": "421ff68add9457d61ee964ac34d8c99eede7fb1fbf204ceea3da2cdce86e47d5"
+    },
+    "GET /api/feedback": {
+      "claims": "13328f08971df2719aacdb6152368c92e5af84d0627e538a695e77577bc6d9c1",
+      "hub": "13328f08971df2719aacdb6152368c92e5af84d0627e538a695e77577bc6d9c1",
+      "memberships": "13328f08971df2719aacdb6152368c92e5af84d0627e538a695e77577bc6d9c1",
+      "open": "35918a1c6cae086042ca21a5aa03aaf274e9ffca1907561a68de889fc27b67ed",
+      "registry": "13328f08971df2719aacdb6152368c92e5af84d0627e538a695e77577bc6d9c1",
+      "smart": "94a25d69f39300fa7778278faf76a826beabe60323a84bc8d0b1bd59177d973d"
+    },
+    "GET /api/governance": {
+      "claims": "d56ba839cadbbbb66d7981c6e82be30068745262c8c9130995ca43582cd7e87a",
+      "hub": "d56ba839cadbbbb66d7981c6e82be30068745262c8c9130995ca43582cd7e87a",
+      "memberships": "d56ba839cadbbbb66d7981c6e82be30068745262c8c9130995ca43582cd7e87a",
+      "open": "ad13a30c8cb356fbbdd4d85ea78377bf58c9493ca410fb4f53eba808a550de99",
+      "registry": "d56ba839cadbbbb66d7981c6e82be30068745262c8c9130995ca43582cd7e87a",
+      "smart": "71466739aed4963c5e395f06f875d1d17e70ab21d83ab5f1254abead65a6c34f"
+    },
+    "GET /api/health": {
+      "claims": "92fe13f9f1316a51c566c466594811ba15fa25a736d84715ea2ccbaf229a8a1b",
+      "hub": "92fe13f9f1316a51c566c466594811ba15fa25a736d84715ea2ccbaf229a8a1b",
+      "memberships": "92fe13f9f1316a51c566c466594811ba15fa25a736d84715ea2ccbaf229a8a1b",
+      "open": "e37ff8b124fa5334c1c25b99bac6e620f47b38eda37f585a894d457afbddb31c",
+      "registry": "92fe13f9f1316a51c566c466594811ba15fa25a736d84715ea2ccbaf229a8a1b",
+      "smart": "92fe13f9f1316a51c566c466594811ba15fa25a736d84715ea2ccbaf229a8a1b"
+    },
+    "GET /api/health/live": {
+      "claims": "98270427566ed92cdd1b20927b9692608f39830885fd75d23c57841026b3f93f",
+      "hub": "98270427566ed92cdd1b20927b9692608f39830885fd75d23c57841026b3f93f",
+      "memberships": "98270427566ed92cdd1b20927b9692608f39830885fd75d23c57841026b3f93f",
+      "open": "6715fb6273c71b9dc5d82544941ead6b29e8b281c51c3c0ee7b5cc91162c3afe",
+      "registry": "98270427566ed92cdd1b20927b9692608f39830885fd75d23c57841026b3f93f",
+      "smart": "98270427566ed92cdd1b20927b9692608f39830885fd75d23c57841026b3f93f"
+    },
+    "GET /api/health/ready": {
+      "claims": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+      "hub": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+      "memberships": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+      "open": "00bb1002b7a3d74262b117f45ad36465a7286262f93c3011d8e24dae8a0d5c13",
+      "registry": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+      "smart": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0"
+    },
+    "GET /api/holds": {
+      "claims": "b32e0f04462417eb6d194b22e2378b9bfcad81c083c8c13a3f4e7e4bf950a470",
+      "hub": "b32e0f04462417eb6d194b22e2378b9bfcad81c083c8c13a3f4e7e4bf950a470",
+      "memberships": "b32e0f04462417eb6d194b22e2378b9bfcad81c083c8c13a3f4e7e4bf950a470",
+      "open": "4c7035478da007a361018a70ec94a8efe5646bce691ed578c6b3841d54021406",
+      "registry": "b32e0f04462417eb6d194b22e2378b9bfcad81c083c8c13a3f4e7e4bf950a470",
+      "smart": "7ed1de1677cf4008335840cfe01c2e55bc41c646da4d806f02a284410957e116"
+    },
+    "GET /api/hub": {
+      "claims": "1656e8360ddd634d722d7c7562dd457fe553dd789b40b842b4e97af31e632596",
+      "hub": "1656e8360ddd634d722d7c7562dd457fe553dd789b40b842b4e97af31e632596",
+      "memberships": "1656e8360ddd634d722d7c7562dd457fe553dd789b40b842b4e97af31e632596",
+      "open": "07543d53ff04260278f68a8901abb225687fc50f0cd2757395c002173844f6b6",
+      "registry": "1656e8360ddd634d722d7c7562dd457fe553dd789b40b842b4e97af31e632596",
+      "smart": "a259511e08d61d386b78fda4116120e1cca4c88f7fc9ab1fda0feb9d97dab8a2"
+    },
+    "GET /api/hub/agents/{namespace}/{name}": {
+      "hub": "e6e329eca674d0c5d41fcfe11f2099d6f7e6fb4583f876534d7132edf3bf8a19"
+    },
+    "GET /api/hub/search": {
+      "hub": "a4ac3f75ab29caf31dc877aaeeff0a01852ac535bcd67cdd8109b34471fc1a85"
+    },
+    "GET /api/internal/checkpoint": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /api/internal/log": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /api/internal/monitor": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /api/internal/retention": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /api/log/head": {
+      "claims": "ebf09e48631a59b9ec33a2eeddf4a52b27b42d36aa30516329642e311cc6bc45",
+      "hub": "ebf09e48631a59b9ec33a2eeddf4a52b27b42d36aa30516329642e311cc6bc45",
+      "memberships": "ebf09e48631a59b9ec33a2eeddf4a52b27b42d36aa30516329642e311cc6bc45",
+      "open": "bb3123c430ddc9e4cba8597b8d8b3b482dc922962b050b6ce2f0ea07f72a4bcf",
+      "registry": "ebf09e48631a59b9ec33a2eeddf4a52b27b42d36aa30516329642e311cc6bc45",
+      "smart": "291b0d097ace7e9363af5d968ffad21139dd6f43fb8f6848a0d21c51c305b8bb"
+    },
+    "GET /api/log/keys": {
+      "claims": "0107a610bc0c9a65190024a4086c032dd07cee69ba31008fa5f0057a6474f854",
+      "hub": "0107a610bc0c9a65190024a4086c032dd07cee69ba31008fa5f0057a6474f854",
+      "memberships": "0107a610bc0c9a65190024a4086c032dd07cee69ba31008fa5f0057a6474f854",
+      "open": "e63af4b4efb0ff517818f9ee3cb5a64b99fa54573b8ce739e17ed1536552729b",
+      "registry": "0107a610bc0c9a65190024a4086c032dd07cee69ba31008fa5f0057a6474f854",
+      "smart": "b37eb4ed617d220595594b92571739ac887d18c5625fdd51ae0a19512d6fb403"
+    },
+    "GET /api/log/proof/consistency": {
+      "claims": "04b1f23bb30ee6483e142d0e7ece575f7faa3b2672d7a0ff6cde51948359f0f0",
+      "hub": "04b1f23bb30ee6483e142d0e7ece575f7faa3b2672d7a0ff6cde51948359f0f0",
+      "memberships": "04b1f23bb30ee6483e142d0e7ece575f7faa3b2672d7a0ff6cde51948359f0f0",
+      "open": "071c16d91fbcc6e3efe0365735042f1ff89cf20a1db2967300e309a5adfafa8a",
+      "registry": "04b1f23bb30ee6483e142d0e7ece575f7faa3b2672d7a0ff6cde51948359f0f0",
+      "smart": "a8eaf01f7cc56135b41296cc83849aac47d1a59c9f25137a59fc97aab53d810d"
+    },
+    "GET /api/log/receipts/{decision_id}": {
+      "claims": "0e97a19fc3cb1c14cf07dc8bda5624a1929426c089d91bd4879309569b0cc353",
+      "hub": "0e97a19fc3cb1c14cf07dc8bda5624a1929426c089d91bd4879309569b0cc353",
+      "memberships": "0e97a19fc3cb1c14cf07dc8bda5624a1929426c089d91bd4879309569b0cc353",
+      "open": "c9bfa8d7bd8f91ce6ed84fe555ef95c88d6792d8e7190edb7f732cc16fdf95a1",
+      "registry": "0e97a19fc3cb1c14cf07dc8bda5624a1929426c089d91bd4879309569b0cc353",
+      "smart": "c3899fb3e176784e22857a6d226b9842fc19d65766361f3d0e9c660182c9466c"
+    },
+    "GET /api/log/stream": {
+      "claims": "d686798e8e3fcd2fd9db3afd4775103411e3e436af5331dc8ccb927f9891e30f",
+      "hub": "d686798e8e3fcd2fd9db3afd4775103411e3e436af5331dc8ccb927f9891e30f",
+      "memberships": "d686798e8e3fcd2fd9db3afd4775103411e3e436af5331dc8ccb927f9891e30f",
+      "open": "bad264c86d40ad6e0bb0c6372746767d239ad4247f0895a7b777dccdd766c39f",
+      "registry": "d686798e8e3fcd2fd9db3afd4775103411e3e436af5331dc8ccb927f9891e30f",
+      "smart": "12397b1672004a7be603ccbc29c910db0c78527c3a176c4038108dac85078003"
+    },
+    "GET /api/log/tile/{path:path}": {
+      "claims": "1339190d87093ba38feb2016899596450aaf8d22f3accffcd132f1646aff249f",
+      "hub": "1339190d87093ba38feb2016899596450aaf8d22f3accffcd132f1646aff249f",
+      "memberships": "1339190d87093ba38feb2016899596450aaf8d22f3accffcd132f1646aff249f",
+      "open": "5d56cc914f374a6aeb52d1769257eaa246ad75463324e05d68ab81f7f0a7b1b3",
+      "registry": "1339190d87093ba38feb2016899596450aaf8d22f3accffcd132f1646aff249f",
+      "smart": "eb9981246a6678049a90184fa88cdfcce0392eac3aa44d9dbc06addf55a5f252"
+    },
+    "GET /api/monitoring": {
+      "claims": "b9580ae5c44f51f62a86ae35e0fc8bf1cbed8748af85e02a2847b826f9f696c3",
+      "hub": "b9580ae5c44f51f62a86ae35e0fc8bf1cbed8748af85e02a2847b826f9f696c3",
+      "memberships": "b9580ae5c44f51f62a86ae35e0fc8bf1cbed8748af85e02a2847b826f9f696c3",
+      "open": "469700f7d9c90e3fe8fb62e57049508f06c542d9b539e205ec39f58d44d6cbff",
+      "registry": "b9580ae5c44f51f62a86ae35e0fc8bf1cbed8748af85e02a2847b826f9f696c3",
+      "smart": "7bc38439e6a0074f7adfc144c03fd4eafe676ad937660e19ec9dca70e1329d2d"
+    },
+    "GET /api/notice": {
+      "claims": "fcbbbe13d6de485af6f837174f3ae3aca923a09159daccfc9b47e1c8d88cc825",
+      "hub": "fcbbbe13d6de485af6f837174f3ae3aca923a09159daccfc9b47e1c8d88cc825",
+      "memberships": "fcbbbe13d6de485af6f837174f3ae3aca923a09159daccfc9b47e1c8d88cc825",
+      "open": "3ff95131a369ce6bfc0daa87b14eb708b04c527fdcb7d64afd6ad7ca79cda569",
+      "registry": "fcbbbe13d6de485af6f837174f3ae3aca923a09159daccfc9b47e1c8d88cc825",
+      "smart": "30c9e19c1fd5405e31b7ec5d38083dd012eb4adec07bf567f98154a396f9757e"
+    },
+    "GET /api/registry-approvals": {
+      "claims": "66be78a62bed0d9d43f0762159d6a54904848067fcfd8b3195b3ff50eb040860",
+      "hub": "66be78a62bed0d9d43f0762159d6a54904848067fcfd8b3195b3ff50eb040860",
+      "memberships": "66be78a62bed0d9d43f0762159d6a54904848067fcfd8b3195b3ff50eb040860",
+      "open": "20d7a5adba747c33bf48f986db14d105009fde32e632208748ebb8b0d3990d35",
+      "registry": "66be78a62bed0d9d43f0762159d6a54904848067fcfd8b3195b3ff50eb040860",
+      "smart": "17ea6d6e20d7b1371c32fb0544b4663733d17f8a7b680bf60eb1f1bb7b8f07d5"
+    },
+    "GET /api/registry/namespaces": {
+      "registry": "9a155d3a7bd0f97b3127899b1adc365d571e1887614832fd6f75da93c74ea630"
+    },
+    "GET /api/registry/review": {
+      "registry": "8c8bb11af8d7fa9b7e5e84a71d90f5a1cc026977a9f8fab8676813913434c630"
+    },
+    "GET /api/registry/review/agents/{namespace}/{name}/{version}": {
+      "registry": "5806fbc51ea8abac715e77da690a1d638db91bf6c65b468cbedc26d10fc76659"
+    },
+    "GET /api/registry/review/sites": {
+      "registry": "6c240bb12c26e38b151cb50764defb3a552b88faad1d29591d52b7d2a98a96da"
+    },
+    "GET /api/registry/sites": {
+      "registry": "cee8b6d19bdf5e57e868b9ee5d7953ae9374636197e3a1f3f8093c0e940c2131"
+    },
+    "GET /api/registry/tokens": {
+      "registry": "6593b270ec7a46260866624ffa08fa64b401a54a01fdddafb39c21afeeae7f81"
+    },
+    "GET /api/review": {
+      "claims": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+      "hub": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+      "memberships": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+      "open": "7f949fa4a464f8ec6394b929d90fe163f8ff29aa2125c272048517261af53ef2",
+      "registry": "15fa6aa5317869812e30b2a66acdfc699e9e5228a2772648da169cc9bf36da6a",
+      "smart": "26c79c4e1a47d3ae07e3ec87ac2532502a437265eefd41ca9ebb64a122ad4af5"
+    },
+    "GET /api/review/summary": {
+      "claims": "adc5c5972c84cf8291c2d158677b03eb721f55ac2ca680d136a39be247a5b10d",
+      "hub": "adc5c5972c84cf8291c2d158677b03eb721f55ac2ca680d136a39be247a5b10d",
+      "memberships": "adc5c5972c84cf8291c2d158677b03eb721f55ac2ca680d136a39be247a5b10d",
+      "open": "171c083c87f9ae94fdec9b9a76b25ba62e04660acf3df13eb021b8f468ea7665",
+      "registry": "adc5c5972c84cf8291c2d158677b03eb721f55ac2ca680d136a39be247a5b10d",
+      "smart": "d09208317504270be4956cfa5858724fe96a1f378027406316bbdf269c2a339c"
+    },
+    "GET /api/smart/focus": {
+      "claims": "830f41a542c2ca943fa685e6e38bf60419b3017f2a33d45505c61fcd5f261502",
+      "hub": "830f41a542c2ca943fa685e6e38bf60419b3017f2a33d45505c61fcd5f261502",
+      "memberships": "830f41a542c2ca943fa685e6e38bf60419b3017f2a33d45505c61fcd5f261502",
+      "open": "3a65e4b33cc325ccf93af6ddc0f25b9a4fbb026062f1fb65d161569df9725138",
+      "registry": "830f41a542c2ca943fa685e6e38bf60419b3017f2a33d45505c61fcd5f261502",
+      "smart": "830f41a542c2ca943fa685e6e38bf60419b3017f2a33d45505c61fcd5f261502"
+    },
+    "GET /api/smart/patient": {
+      "claims": "17e887f68804c98e87a9bbbd9a0b7a4c0899d6107c1ca6c4ac469e89ec781047",
+      "hub": "17e887f68804c98e87a9bbbd9a0b7a4c0899d6107c1ca6c4ac469e89ec781047",
+      "memberships": "17e887f68804c98e87a9bbbd9a0b7a4c0899d6107c1ca6c4ac469e89ec781047",
+      "open": "24898361b24ca5dbb58aa2bae87fe330018aac0213528deea546382748cc4daa",
+      "registry": "17e887f68804c98e87a9bbbd9a0b7a4c0899d6107c1ca6c4ac469e89ec781047",
+      "smart": "17e887f68804c98e87a9bbbd9a0b7a4c0899d6107c1ca6c4ac469e89ec781047"
+    },
+    "GET /api/smart/session": {
+      "claims": "794b7a87757a2c29c2ac5d9ba91a08bf7be0a46d6f5e419ff429a39cb3fb5d65",
+      "hub": "794b7a87757a2c29c2ac5d9ba91a08bf7be0a46d6f5e419ff429a39cb3fb5d65",
+      "memberships": "794b7a87757a2c29c2ac5d9ba91a08bf7be0a46d6f5e419ff429a39cb3fb5d65",
+      "open": "3a280fd00093d1111f84ae550bac465858dd040611bb386d7036d4cd13344db9",
+      "registry": "794b7a87757a2c29c2ac5d9ba91a08bf7be0a46d6f5e419ff429a39cb3fb5d65",
+      "smart": "794b7a87757a2c29c2ac5d9ba91a08bf7be0a46d6f5e419ff429a39cb3fb5d65"
+    },
+    "GET /api/stats": {
+      "claims": "8bad7f560358ef96d7a9b63820bbd30e450e0e6f4228edd792bf352f8534e7e2",
+      "hub": "8bad7f560358ef96d7a9b63820bbd30e450e0e6f4228edd792bf352f8534e7e2",
+      "memberships": "8bad7f560358ef96d7a9b63820bbd30e450e0e6f4228edd792bf352f8534e7e2",
+      "open": "e0ae13c7e9e98d4ec6c43aa8913e15977a4869f46a1dc4808eb806faab510c8d",
+      "registry": "8bad7f560358ef96d7a9b63820bbd30e450e0e6f4228edd792bf352f8534e7e2",
+      "smart": "9db21be978589bc7c54ecf8bcbaae739aaddc9865e644f44b78964ec7ef42b26"
+    },
+    "GET /api/store/agents": {
+      "hub": "2cb29a5b4ba18d6c158ba7a26a92138ac25719a6000a1dae526ce6d244ffe924",
+      "registry": "2cb29a5b4ba18d6c158ba7a26a92138ac25719a6000a1dae526ce6d244ffe924"
+    },
+    "GET /api/store/agents/{namespace}/{name}": {
+      "hub": "52cbcca8d04eef5467408115372eba3a86523da32abdecea56462ebe3f462b19",
+      "registry": "52cbcca8d04eef5467408115372eba3a86523da32abdecea56462ebe3f462b19"
+    },
+    "GET /api/store/comparisons": {
+      "hub": "99de127384b9c5821a60a39b45dc336ada650684d9a93fc05c636813bccdb349",
+      "registry": "99de127384b9c5821a60a39b45dc336ada650684d9a93fc05c636813bccdb349"
+    },
+    "GET /api/store/datasets": {
+      "hub": "e9d3d33a2f78ce57f396ef2cedea4909903bcc6142061503d34f2d80f29436b5",
+      "registry": "e9d3d33a2f78ce57f396ef2cedea4909903bcc6142061503d34f2d80f29436b5"
+    },
+    "GET /api/store/datasets/{dataset_id}": {
+      "hub": "b3503ce68d9971557d07da1cfdfb9453a00d1ac9a8d814228a13eaa2298392d5",
+      "registry": "b3503ce68d9971557d07da1cfdfb9453a00d1ac9a8d814228a13eaa2298392d5"
+    },
+    "GET /api/store/jobs": {
+      "hub": "6e6ceb2fb03209ab9183b5c7aa287ad1ef6363ac41102dcc733ee20361b93d72",
+      "registry": "6e6ceb2fb03209ab9183b5c7aa287ad1ef6363ac41102dcc733ee20361b93d72"
+    },
+    "GET /api/store/jobs/{job_id}": {
+      "hub": "4d0333a28f15841178877370a6f3136b26d837c00a969d23dc356cafbc8c593e",
+      "registry": "4d0333a28f15841178877370a6f3136b26d837c00a969d23dc356cafbc8c593e"
+    },
+    "GET /api/store/keys": {
+      "hub": "7c44622c12a2ca2dc9e91761a28adbdf108faa0da558f8abcefc790269c5ba49",
+      "registry": "7c44622c12a2ca2dc9e91761a28adbdf108faa0da558f8abcefc790269c5ba49"
+    },
+    "GET /api/store/promotions": {
+      "hub": "93696b919f75b71e8c8e9f047961428f904905406beb5233fbe6531bf8a7f8a0",
+      "registry": "93696b919f75b71e8c8e9f047961428f904905406beb5233fbe6531bf8a7f8a0"
+    },
+    "GET /api/store/versions/{digest}": {
+      "hub": "5bba2698ff7729753a9933428be2d4ec6ded3d79c31f28ced4569f8f8fc0f861",
+      "registry": "5bba2698ff7729753a9933428be2d4ec6ded3d79c31f28ced4569f8f8fc0f861"
+    },
+    "GET /api/store/versions/{digest}/file": {
+      "hub": "77ba809fa3478cd4fb9800514a809d6ad6a0c60c4f282d2fe22df4cc74e74be4",
+      "registry": "77ba809fa3478cd4fb9800514a809d6ad6a0c60c4f282d2fe22df4cc74e74be4"
+    },
+    "GET /api/store/versions/{digest}/proposed-tests": {
+      "hub": "72a8046d6e844ad784d351398f775aa9d7f610b2b4991229c01c9f9e5771605c",
+      "registry": "72a8046d6e844ad784d351398f775aa9d7f610b2b4991229c01c9f9e5771605c"
+    },
+    "GET /api/system/checks": {
+      "claims": "7903d881752fc3811ee86a0137baca3236ca08e132ed6e9250a547bfddfc0f74",
+      "hub": "7903d881752fc3811ee86a0137baca3236ca08e132ed6e9250a547bfddfc0f74",
+      "memberships": "7903d881752fc3811ee86a0137baca3236ca08e132ed6e9250a547bfddfc0f74",
+      "open": "00506de5cf7cf6ed7caae65c9530c4b9bc05e2fda59e98a9c7382d5c2e5e42ac",
+      "registry": "7903d881752fc3811ee86a0137baca3236ca08e132ed6e9250a547bfddfc0f74",
+      "smart": "7903d881752fc3811ee86a0137baca3236ca08e132ed6e9250a547bfddfc0f74"
+    },
+    "GET /api/system/slo": {
+      "claims": "1db3f4b6d7df92e591e72ec23a12622aaf43f9dc228cdda9cbb0fb5d34a1d00d",
+      "hub": "1db3f4b6d7df92e591e72ec23a12622aaf43f9dc228cdda9cbb0fb5d34a1d00d",
+      "memberships": "1db3f4b6d7df92e591e72ec23a12622aaf43f9dc228cdda9cbb0fb5d34a1d00d",
+      "open": "2106e1589c6c0ca87e9debfa7eca3bf1c6d1bc5937312b7e30b255c004beadc4",
+      "registry": "1db3f4b6d7df92e591e72ec23a12622aaf43f9dc228cdda9cbb0fb5d34a1d00d",
+      "smart": "1db3f4b6d7df92e591e72ec23a12622aaf43f9dc228cdda9cbb0fb5d34a1d00d"
+    },
+    "GET /api/usage": {
+      "claims": "d9dcca0e823623b68be2294dd26022f3b40e73fd79990e4e308cb6df5644d546",
+      "hub": "d9dcca0e823623b68be2294dd26022f3b40e73fd79990e4e308cb6df5644d546",
+      "memberships": "d9dcca0e823623b68be2294dd26022f3b40e73fd79990e4e308cb6df5644d546",
+      "open": "687c337b256e2b1f3198449dec662ca3ed451107933a4d97ccf4373bfc4452bc",
+      "registry": "d9dcca0e823623b68be2294dd26022f3b40e73fd79990e4e308cb6df5644d546",
+      "smart": "931450f923230b9d2ce5cb9cfe023d6cd7894c7d97f96bc0086fc77c8d212847"
+    },
+    "GET /api/workflow-runs/{decision_id}": {
+      "claims": "52528037add4b97cb2f7ad631326f60ba9d7b4f193da84a15a4a8a5bd1b3c30d",
+      "hub": "52528037add4b97cb2f7ad631326f60ba9d7b4f193da84a15a4a8a5bd1b3c30d",
+      "memberships": "52528037add4b97cb2f7ad631326f60ba9d7b4f193da84a15a4a8a5bd1b3c30d",
+      "open": "71edfd71038191deeeae65b070efabef0e46db7085059b56198f7d2bbc29ee0e",
+      "registry": "52528037add4b97cb2f7ad631326f60ba9d7b4f193da84a15a4a8a5bd1b3c30d",
+      "smart": "e0e05896e0c59433648d1730a21d79ab89780f1a2fcc8b18af4bf7cfeca4b1d8"
+    },
+    "GET /api/written/labelling": {
+      "hub": "fbd326c9db6809e2b13fbae435c92ba62be67fa5792696540a7d8dd1133ec967",
+      "memberships": "fbd326c9db6809e2b13fbae435c92ba62be67fa5792696540a7d8dd1133ec967",
+      "registry": "fbd326c9db6809e2b13fbae435c92ba62be67fa5792696540a7d8dd1133ec967"
+    },
+    "GET /api/written/labelling/next": {
+      "hub": "f2a9979e218fe8e95363b9bb7c805b6e0f5b5bf7243eb2e547bb78fcda06f358",
+      "memberships": "f2a9979e218fe8e95363b9bb7c805b6e0f5b5bf7243eb2e547bb78fcda06f358",
+      "registry": "f2a9979e218fe8e95363b9bb7c805b6e0f5b5bf7243eb2e547bb78fcda06f358"
+    },
+    "GET /api/written/rounds": {
+      "hub": "ae353c3ed278ecb6f4f13cb9dc0fe2ad66e411061fc9475b06f32c173731ab59",
+      "memberships": "ae353c3ed278ecb6f4f13cb9dc0fe2ad66e411061fc9475b06f32c173731ab59",
+      "registry": "ae353c3ed278ecb6f4f13cb9dc0fe2ad66e411061fc9475b06f32c173731ab59"
+    },
+    "GET /auth/callback": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /auth/login": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /cds-services": {
+      "claims": "64ba80429117dcb7be0f3ccc5b26b1280edd294448a5e7897e1035406a47c5c7",
+      "hub": "64ba80429117dcb7be0f3ccc5b26b1280edd294448a5e7897e1035406a47c5c7",
+      "memberships": "64ba80429117dcb7be0f3ccc5b26b1280edd294448a5e7897e1035406a47c5c7",
+      "open": "60ee8a8a9f5a262c939d16723f9cfc71a4f5eac4713cbdf1d4443d918c4d17db",
+      "registry": "64ba80429117dcb7be0f3ccc5b26b1280edd294448a5e7897e1035406a47c5c7",
+      "smart": "3029d83403f910f2fab3f0dcb1fa686ee3cbb45d96335c30698594c2594c93ab"
+    },
+    "GET /docs": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden",
+      "standalone": "hidden"
+    },
+    "GET /docs/oauth2-redirect": {
+      "standalone": "hidden"
+    },
+    "GET /docs/reference": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /favicon.ico": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /fhir/.well-known/smart-configuration": {
+      "smart": "64193ab12f43d4bd4d04317910b241fae54d7c578cf14a9736a886f95e9f144e"
+    },
+    "GET /fhir/AuditEvent": {
+      "claims": "98f257a7167358bf97adc6eb3ae3e8f118ca6be616f214ca76695003256ba367",
+      "hub": "98f257a7167358bf97adc6eb3ae3e8f118ca6be616f214ca76695003256ba367",
+      "memberships": "98f257a7167358bf97adc6eb3ae3e8f118ca6be616f214ca76695003256ba367",
+      "open": "b05704a04698a04517f908d226fc76e63c17e23ddc09b64a22a438ff36a5323f",
+      "registry": "98f257a7167358bf97adc6eb3ae3e8f118ca6be616f214ca76695003256ba367",
+      "smart": "fb94722994f5cb8b290a3afedd7e241b889635e652c12d51d51667bfdd192663"
+    },
+    "GET /fhir/AuditEvent/{resource_id}": {
+      "claims": "158292bf2bfbee4e42de416c07500504c93da27fe94f5c8267e83bde81aed887",
+      "hub": "158292bf2bfbee4e42de416c07500504c93da27fe94f5c8267e83bde81aed887",
+      "memberships": "158292bf2bfbee4e42de416c07500504c93da27fe94f5c8267e83bde81aed887",
+      "open": "f89a127e1613fa87a9893c39593941c4cbf93e0d3cd7017ba96c9f8bb5fbbe10",
+      "registry": "158292bf2bfbee4e42de416c07500504c93da27fe94f5c8267e83bde81aed887",
+      "smart": "9eaa533b9b5d1f4cafa0dad2e83252a5a71d520ca6689c3ce95e3301ab35efc3"
+    },
+    "GET /fhir/CodeSystem": {
+      "claims": "bcb7181fff58515c4e134e0426cfbe0ca3c5609691740d8bb9091a0d0d8534d7",
+      "hub": "bcb7181fff58515c4e134e0426cfbe0ca3c5609691740d8bb9091a0d0d8534d7",
+      "memberships": "bcb7181fff58515c4e134e0426cfbe0ca3c5609691740d8bb9091a0d0d8534d7",
+      "open": "03858c78fb412e9680541c00e4c7608a9b940627887339873ee2c868ab845d81",
+      "registry": "bcb7181fff58515c4e134e0426cfbe0ca3c5609691740d8bb9091a0d0d8534d7",
+      "smart": "cf2d6806a8c71c5fdf4d0f5a6ba42ad2de26b468bcebfb333916d0bb06944555"
+    },
+    "GET /fhir/CodeSystem/{resource_id}": {
+      "claims": "431fe1f322ef1086aa217d3909108721ccbb0da6b15ec81922271ea98aa564f2",
+      "hub": "431fe1f322ef1086aa217d3909108721ccbb0da6b15ec81922271ea98aa564f2",
+      "memberships": "431fe1f322ef1086aa217d3909108721ccbb0da6b15ec81922271ea98aa564f2",
+      "open": "127f13b84e6a30346d5d42d4139f7bdff1a2b6e604e90649c8aefe0c39aca61d",
+      "registry": "431fe1f322ef1086aa217d3909108721ccbb0da6b15ec81922271ea98aa564f2",
+      "smart": "40c063ca4ab95a15229b141a30aea1456948e23239f1c91bd9ed4200a8bb5a80"
+    },
+    "GET /fhir/NamingSystem/{resource_id}": {
+      "claims": "146baba478ed403258ab39a7c795ee183fa549f82bfd21dfb739565c084858fb",
+      "hub": "146baba478ed403258ab39a7c795ee183fa549f82bfd21dfb739565c084858fb",
+      "memberships": "146baba478ed403258ab39a7c795ee183fa549f82bfd21dfb739565c084858fb",
+      "open": "777a7429086242b84d9b416e6bd1e1285b3c70a00c52c13c49ccb331a96f683d",
+      "registry": "146baba478ed403258ab39a7c795ee183fa549f82bfd21dfb739565c084858fb",
+      "smart": "f8e3ba538aff19a498789e72bd47ce95baba4dda8facae0bb92017b5c3f04995"
+    },
+    "GET /fhir/OperationDefinition/{resource_id}": {
+      "claims": "e309ca59e338ce3ccdd04e387721fce96265792b770595f60a6c0973955cc618",
+      "hub": "e309ca59e338ce3ccdd04e387721fce96265792b770595f60a6c0973955cc618",
+      "memberships": "e309ca59e338ce3ccdd04e387721fce96265792b770595f60a6c0973955cc618",
+      "open": "ee289d3570f67a767b47eb38704689228f32a7dba301d30fd313170c7a19230a",
+      "registry": "e309ca59e338ce3ccdd04e387721fce96265792b770595f60a6c0973955cc618",
+      "smart": "e309ca59e338ce3ccdd04e387721fce96265792b770595f60a6c0973955cc618"
+    },
+    "GET /fhir/Provenance": {
+      "claims": "7b607629e701988b6a9f8a0a03daeea46f285033208b1f853151402a1fbf0543",
+      "hub": "7b607629e701988b6a9f8a0a03daeea46f285033208b1f853151402a1fbf0543",
+      "memberships": "7b607629e701988b6a9f8a0a03daeea46f285033208b1f853151402a1fbf0543",
+      "open": "cc2d1bb8bff65d6f4692334804253e64cfdf7e8c4370cafb2dae0a72772ecee4",
+      "registry": "7b607629e701988b6a9f8a0a03daeea46f285033208b1f853151402a1fbf0543",
+      "smart": "ad42b62dc7408c8b904a0540a524c0650740b7f6f9e616d63e205cacdb25c5fc"
+    },
+    "GET /fhir/Provenance/{resource_id}": {
+      "claims": "5860210d66475a160144562423f596c1cbedee7e6bec419692d065fb0f5fb290",
+      "hub": "5860210d66475a160144562423f596c1cbedee7e6bec419692d065fb0f5fb290",
+      "memberships": "5860210d66475a160144562423f596c1cbedee7e6bec419692d065fb0f5fb290",
+      "open": "dd76c765a52ea8bba3917a1af84d5ec5a29ebc2b823671d637f989f81664a884",
+      "registry": "5860210d66475a160144562423f596c1cbedee7e6bec419692d065fb0f5fb290",
+      "smart": "6ee333acaa4d12a1e8309b3d55e50184ad1ffe45e0d73d9bf1835a981b8d99a8"
+    },
+    "GET /fhir/Task": {
+      "claims": "49bb3469a11dd3877db2b0b45e7046852814ca1734ed20548294837c411ced26",
+      "hub": "49bb3469a11dd3877db2b0b45e7046852814ca1734ed20548294837c411ced26",
+      "memberships": "49bb3469a11dd3877db2b0b45e7046852814ca1734ed20548294837c411ced26",
+      "open": "d2867130138815bb29b50f370a60db2ec43d26a88c850ed6dc6262580edeb73a",
+      "registry": "49bb3469a11dd3877db2b0b45e7046852814ca1734ed20548294837c411ced26",
+      "smart": "1877315d71d72034b21a4a63592b2d36c9eb13b19484a9e1253401583e5f093b"
+    },
+    "GET /fhir/Task/{resource_id}": {
+      "claims": "c48d329530230f52437b270840934ee1cc67dc85162310f136f6174568ce7eee",
+      "hub": "c48d329530230f52437b270840934ee1cc67dc85162310f136f6174568ce7eee",
+      "memberships": "c48d329530230f52437b270840934ee1cc67dc85162310f136f6174568ce7eee",
+      "open": "40262f300f865371d07dedb4fade61e531ed32e466ec32fe0d6a192375119d53",
+      "registry": "c48d329530230f52437b270840934ee1cc67dc85162310f136f6174568ce7eee",
+      "smart": "2c2b6382faacbd23d72da777ae9b87fbcd4e94a0ee0016717d544f87e5e5d3df"
+    },
+    "GET /fhir/Task/{resource_id}/_history/{version_id}": {
+      "claims": "b76282a2aec8f705feda24364949788c4575fe561d43121f1f400225b34c5bfe",
+      "hub": "b76282a2aec8f705feda24364949788c4575fe561d43121f1f400225b34c5bfe",
+      "memberships": "b76282a2aec8f705feda24364949788c4575fe561d43121f1f400225b34c5bfe",
+      "open": "08eee73f707fb59b147aadabddb49a525b6e0d8572a3acc65b6f0a746b2fa7d4",
+      "registry": "b76282a2aec8f705feda24364949788c4575fe561d43121f1f400225b34c5bfe",
+      "smart": "48211e4482107bba282e1f84ae1f2013f7058d7355157033da5bf8d310934de8"
+    },
+    "GET /fhir/metadata": {
+      "claims": "4469982702769a2c68580cccc815bb69bece59aec804f7b5d9f0eb6e321b6cf8",
+      "hub": "4469982702769a2c68580cccc815bb69bece59aec804f7b5d9f0eb6e321b6cf8",
+      "memberships": "4469982702769a2c68580cccc815bb69bece59aec804f7b5d9f0eb6e321b6cf8",
+      "open": "00530f15df7fafd0c0766fd8a4957c2f535141ea1cba811b2d6dc7221c19996b",
+      "registry": "4469982702769a2c68580cccc815bb69bece59aec804f7b5d9f0eb6e321b6cf8",
+      "smart": "4469982702769a2c68580cccc815bb69bece59aec804f7b5d9f0eb6e321b6cf8"
+    },
+    "GET /invite": {
+      "hub": "hidden",
+      "memberships": "hidden",
+      "registry": "hidden"
+    },
+    "GET /openapi.json": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden",
+      "standalone": "hidden"
+    },
+    "GET /redoc": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden",
+      "standalone": "hidden"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}": {
+      "registry": "76e11e334e1a9442984a164ee3c1d0ffd08c43508491be41fcdbd82171753e62"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/badge.svg": {
+      "registry": "4eb41d73827c2fad45f78c8a5995ebe7000e8ca3167791d80eb78149a41ab977"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/evaluation": {
+      "registry": "6b778ee80b20fcdaa1cca4993a4550d282fda7180798fcc7ee12a4f158125dfc"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/reports": {
+      "registry": "82c48af1e07d4cc4c9a62eaefbe42f0fa4afdd0145363f6c9c52134d63e085c5"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/reports/{report_id}": {
+      "registry": "0a8e6b0601b82a91c1580fef1c1340d9caa61f551f932ed1f2312f9b990f828d"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/site-evidence": {
+      "registry": "f3b2a4cacb8959104dcbbc0aaae6851b27414c24c9a41aa91861cbbb78489377"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/tickets": {
+      "registry": "f32a9371a2875b23f0f97facf2b14bda10d53de3971824def2bb577408c785e6"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}": {
+      "registry": "bc5fa5699372fb9247c39a123ab2b755758975408d921341f390cf8075666321"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}/archive": {
+      "registry": "8977dc7335b3884d277ef411ba840a659d77316ddf2775363b8acd7f9c631505"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "registry": "76421c530bba77dc06aa64539d7f210cb00930abe818e21ef65a090463351432"
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}/evaluations/{evaluation_id}": {
+      "registry": "57226cee637b135ca6c2b59bc60bdac00ce1022743e10fcc7cbabb38ece1a8d9"
+    },
+    "GET /registry/v1/chain/head": {
+      "registry": "cd80f8d488edff7fea9b3a250f843d1fc537de6732714b4be48950d21507a5c3"
+    },
+    "GET /registry/v1/health": {
+      "registry": "c88814c503121c580d1c9b5195acd5ece41688e65a853fe7ea4a79a7ad63fcc7"
+    },
+    "GET /registry/v1/namespaces/{namespace}": {
+      "registry": "2eff015a5e7866a2534131fc1514510ba064246bda746500d5f55f3668497d29"
+    },
+    "GET /registry/v1/registry-key": {
+      "registry": "dad2bbfb779fc923f867adf55dee6efbb5dbda22420e821d16e7c627be76d03e"
+    },
+    "GET /registry/v1/search": {
+      "registry": "867d4304931a73c5492612959ab600204ff085119d434e41bbfb97a545e47ac2"
+    },
+    "GET /registry/v1/sites/{site_id}": {
+      "registry": "9bc89fa65fe89a1550d61ba239c46bfaca7e65d1274c65826ab9e8856418f0cd"
+    },
+    "GET /registry/v1/yanks": {
+      "registry": "3f3bf674da3f75d0beb8f13dcba305cbacba896ec036fadff39e307fd6826416"
+    },
+    "GET /smart/callback": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /smart/launch": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /status": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "GET /v1/agents/{namespace}/{name}": {
+      "standalone": "bf179db32b538aaad15b08ca3500018ab140345e6f528606ebf9dc9bb4c9ebd7"
+    },
+    "GET /v1/agents/{namespace}/{name}/badge.svg": {
+      "standalone": "35eb346509d956d269ab8758a10ff4b032e2b66f836980792d25f11c4fc16b60"
+    },
+    "GET /v1/agents/{namespace}/{name}/evaluation": {
+      "standalone": "e41b4f59f3e927c140ca8cb666dccd015354136bcc365c564ce90242ac882014"
+    },
+    "GET /v1/agents/{namespace}/{name}/reports": {
+      "standalone": "9d2a30c27741347da68ee39b96821b4c7a62ada4a1d7032e6d7f263a507e9aa7"
+    },
+    "GET /v1/agents/{namespace}/{name}/reports/{report_id}": {
+      "standalone": "f266820c4cc2e75a94ec21a66b8866e9efcb02611a22abf48dfdb2e44206bf5b"
+    },
+    "GET /v1/agents/{namespace}/{name}/site-evidence": {
+      "standalone": "965109f22b24468c48f7c069369eaf9cbbf8e18ff88021cb6d6e49e2f92bb9ab"
+    },
+    "GET /v1/agents/{namespace}/{name}/tickets": {
+      "standalone": "db0832474e66fb2dae4d3f18956809f2322fcae4722caaa58fb611b7c3f2c9fe"
+    },
+    "GET /v1/agents/{namespace}/{name}/{version}": {
+      "standalone": "cbc6fb285f825996c19bbb9701dc157f39ddfc7e6bf4d9eb178baee3328a7f15"
+    },
+    "GET /v1/agents/{namespace}/{name}/{version}/archive": {
+      "standalone": "10dd0f7b8729b49f5c2696e3da5cc68dcc9a80181c39bea5396a242adf882fe0"
+    },
+    "GET /v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "standalone": "fc41c6358b69110a50ba72e2cf3c9bba8c1b201d28910245e5737839530b62c2"
+    },
+    "GET /v1/agents/{namespace}/{name}/{version}/evaluations/{evaluation_id}": {
+      "standalone": "1701cb58447e93c1520718a807df626bcf1f052c4cc4e9778baa618d82e79cbb"
+    },
+    "GET /v1/chain/head": {
+      "standalone": "febfb322f3dd987eaa7a66eff375522e29f5e2dc670aaea8792897e6f03444cc"
+    },
+    "GET /v1/health": {
+      "standalone": "4d52df3436ac3f1c543d7ff854f9d164e224d8dd4efacc6f12e502b2b0b84185"
+    },
+    "GET /v1/namespaces/{namespace}": {
+      "standalone": "820c38006af0058be949c02128928cca8fdef673d1b4fce683a053da0892f98a"
+    },
+    "GET /v1/registry-key": {
+      "standalone": "755444cb678c43935ff5e30f85738d372677a48a030ab0ea1e031b74f900e307"
+    },
+    "GET /v1/search": {
+      "standalone": "bdad4bff214efef2311e59c0e1ea39a038bf2dfba12ce9bcc70e7085dd6fa066"
+    },
+    "GET /v1/sites/{site_id}": {
+      "standalone": "9ce05858c57a88a2dc141084c4cef137f1f3b2ac624abf515dd841ecb1e1e43c"
+    },
+    "GET /v1/yanks": {
+      "standalone": "e66597f6e7ea31b0dedb6d3ea41c19f4edef04aa014928f87c524fc03cfc0dde"
+    },
+    "HEAD /api/health/live": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "HEAD /api/health/ready": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "HEAD /docs": {
+      "standalone": "hidden"
+    },
+    "HEAD /docs/oauth2-redirect": {
+      "standalone": "hidden"
+    },
+    "HEAD /openapi.json": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden",
+      "standalone": "hidden"
+    },
+    "HEAD /redoc": {
+      "standalone": "hidden"
+    },
+    "POST /api/actions/{action_id}/receipt": {
+      "claims": "8b44184291d0a5241ef448c2dbda89292ab0732245e90d130a84a6b35693c198",
+      "hub": "8b44184291d0a5241ef448c2dbda89292ab0732245e90d130a84a6b35693c198",
+      "memberships": "8b44184291d0a5241ef448c2dbda89292ab0732245e90d130a84a6b35693c198",
+      "open": "e8acc78099738ae902b04cd4c786116405fe68b3f8c1c939aafdd4e7f65afd32",
+      "registry": "8b44184291d0a5241ef448c2dbda89292ab0732245e90d130a84a6b35693c198",
+      "smart": "764b96c5b1a5daa289f463e004630aa722c465e3677e59a8ce50c08dff5660b0"
+    },
+    "POST /api/actions/{action_id}/start": {
+      "claims": "51546e7beb8304f9927f2509ee1e5136a35d1086a684864ad7ab6eb6b43cce01",
+      "hub": "51546e7beb8304f9927f2509ee1e5136a35d1086a684864ad7ab6eb6b43cce01",
+      "memberships": "51546e7beb8304f9927f2509ee1e5136a35d1086a684864ad7ab6eb6b43cce01",
+      "open": "001a5ed97f218331458e6ef3505f65ac44c9690b528c418376504e819771650f",
+      "registry": "51546e7beb8304f9927f2509ee1e5136a35d1086a684864ad7ab6eb6b43cce01",
+      "smart": "6f6bc96925375db34775d668e9c6f935208c4cef3b6cd902006557065da7d28b"
+    },
+    "POST /api/agents/{namespace}/{name}/actions": {
+      "claims": "e56f157e79145a4606e67d5092e7b0608572f01224c85e49ec705241ebff628b",
+      "hub": "e56f157e79145a4606e67d5092e7b0608572f01224c85e49ec705241ebff628b",
+      "memberships": "e56f157e79145a4606e67d5092e7b0608572f01224c85e49ec705241ebff628b",
+      "open": "d5d915454586791e646b4346545912302cf57faf3a37c3460fc39cc998a4c770",
+      "registry": "e56f157e79145a4606e67d5092e7b0608572f01224c85e49ec705241ebff628b",
+      "smart": "8547be8afd39e3ce5e0e9d577ac763ae6a88016b703c68f9f50b0b61bdabb748"
+    },
+    "POST /api/agents/{namespace}/{name}/decide": {
+      "claims": "4a240722ff4067c7d923b3beb3c551b347b1ff6bc8d586c91f827387165abc71",
+      "hub": "4a240722ff4067c7d923b3beb3c551b347b1ff6bc8d586c91f827387165abc71",
+      "memberships": "4a240722ff4067c7d923b3beb3c551b347b1ff6bc8d586c91f827387165abc71",
+      "open": "8ab6053b175ce15ba220adcb4d409a9db255ddfbaccd4c139119e2fdba2f9948",
+      "registry": "4a240722ff4067c7d923b3beb3c551b347b1ff6bc8d586c91f827387165abc71",
+      "smart": "6a2d1d7b5767de98367c26318714ee5fd41dfb78204eb757edc94e9fd5a34f76"
+    },
+    "POST /api/agents/{namespace}/{name}/evals": {
+      "claims": "712b4c0acd04ef86592161c908899f3546a7a3f069942b9b049046715cc944f2",
+      "hub": "712b4c0acd04ef86592161c908899f3546a7a3f069942b9b049046715cc944f2",
+      "memberships": "712b4c0acd04ef86592161c908899f3546a7a3f069942b9b049046715cc944f2",
+      "open": "b805ee08701e4ca94e5e16f1d8b3555b69d2e515d16fc7a320ea0aeb1f5d1c1a",
+      "registry": "712b4c0acd04ef86592161c908899f3546a7a3f069942b9b049046715cc944f2",
+      "smart": "992ae20209ac8f5899dc07444d505e344b49726fb8b1eb51e504a16eecd79b4c"
+    },
+    "POST /api/agents/{namespace}/{name}/fhir/decide": {
+      "claims": "a343351b617c021d81bcc445015b401d9462c55ede4ad7e7fdbc116e4ee382a3",
+      "hub": "a343351b617c021d81bcc445015b401d9462c55ede4ad7e7fdbc116e4ee382a3",
+      "memberships": "a343351b617c021d81bcc445015b401d9462c55ede4ad7e7fdbc116e4ee382a3",
+      "open": "fa53e4f5515258a6ebec039d7d2591ee558c5659ed368b079a59db1ce8846c36",
+      "registry": "a343351b617c021d81bcc445015b401d9462c55ede4ad7e7fdbc116e4ee382a3",
+      "smart": "1d2d27356d6a8f6e32398817e6c03e88f35eaa844a6665994a20543d0fb66f1e"
+    },
+    "POST /api/audit/{decision_id}/erase": {
+      "claims": "0b1f7f8951b193128b9bde3e2b5c3a88ac56f2284abf0c3221cfe21a39aa51ff",
+      "hub": "0b1f7f8951b193128b9bde3e2b5c3a88ac56f2284abf0c3221cfe21a39aa51ff",
+      "memberships": "0b1f7f8951b193128b9bde3e2b5c3a88ac56f2284abf0c3221cfe21a39aa51ff",
+      "open": "1c48fce74f05f1b29b4acf49e9664d24a93a70d5648aa9b0936dd1367af23dba",
+      "registry": "0b1f7f8951b193128b9bde3e2b5c3a88ac56f2284abf0c3221cfe21a39aa51ff",
+      "smart": "9cf22089a3d6e45844ccb105fa0c931419b31b1c8df03340725f3de114c48321"
+    },
+    "POST /api/audit/{decision_id}/feedback": {
+      "claims": "0bed7bd76c8169544b086a3770979fdcaacab913b214bf452529162813e45433",
+      "hub": "0bed7bd76c8169544b086a3770979fdcaacab913b214bf452529162813e45433",
+      "memberships": "0bed7bd76c8169544b086a3770979fdcaacab913b214bf452529162813e45433",
+      "open": "aa66d0676c60b4808b5f986c2c8ba5da61453c6bddad821f13772a12b4e4f00b",
+      "registry": "0bed7bd76c8169544b086a3770979fdcaacab913b214bf452529162813e45433",
+      "smart": "06b1a306d053b58dc57b54d641ce7cc43818bff5e96887086feee38e4da02dc6"
+    },
+    "POST /api/audit/{decision_id}/outcome": {
+      "claims": "17aaf269ccf9e05a7d1b33122ac50d06ea5f5698e032cc4ffe5cd5057d560c79",
+      "hub": "17aaf269ccf9e05a7d1b33122ac50d06ea5f5698e032cc4ffe5cd5057d560c79",
+      "memberships": "17aaf269ccf9e05a7d1b33122ac50d06ea5f5698e032cc4ffe5cd5057d560c79",
+      "open": "a73568ee329c8c61d9064bc6ddd0096c53a4c3d89c7f2e8ff6fbdf9c9e9e37e3",
+      "registry": "17aaf269ccf9e05a7d1b33122ac50d06ea5f5698e032cc4ffe5cd5057d560c79",
+      "smart": "11a04618bef24511160f331ca1d1657e42f6f1a9bebdc2445038b5332a3011d9"
+    },
+    "POST /api/auth/access-requests": {
+      "hub": "c39cd66703d324966a52333a2a07a1c6a64509420f31395f47237f794e82cc93",
+      "memberships": "c39cd66703d324966a52333a2a07a1c6a64509420f31395f47237f794e82cc93",
+      "registry": "c39cd66703d324966a52333a2a07a1c6a64509420f31395f47237f794e82cc93"
+    },
+    "POST /api/auth/access-requests/{request_id}": {
+      "hub": "8489a6be191ef9d5965017f32c75ac7bdd767f9eea897e2842c3ca71ed98882e",
+      "memberships": "8489a6be191ef9d5965017f32c75ac7bdd767f9eea897e2842c3ca71ed98882e",
+      "registry": "8489a6be191ef9d5965017f32c75ac7bdd767f9eea897e2842c3ca71ed98882e"
+    },
+    "POST /api/auth/clients": {
+      "smart": "8a9dead55f00c1eacfa9ca5986638beacd151a6f17c317f59589a6ccacc86275"
+    },
+    "POST /api/auth/clients/{client_id}/keys": {
+      "smart": "1f6191029bd0f685a23d127fb78d978076c0bd63b713d599194b1006ad1dfd43"
+    },
+    "POST /api/auth/invitations": {
+      "hub": "010501c03a68180d4db3bc5153987c9857782691cb91f355c645698ed63c2699",
+      "memberships": "010501c03a68180d4db3bc5153987c9857782691cb91f355c645698ed63c2699",
+      "registry": "010501c03a68180d4db3bc5153987c9857782691cb91f355c645698ed63c2699"
+    },
+    "POST /api/auth/invitations/accept": {
+      "hub": "b6f0fbddf28552be16d2a2372d99eddffd3be2c1518f71ce6ae322acf0daa523",
+      "memberships": "b6f0fbddf28552be16d2a2372d99eddffd3be2c1518f71ce6ae322acf0daa523",
+      "registry": "b6f0fbddf28552be16d2a2372d99eddffd3be2c1518f71ce6ae322acf0daa523"
+    },
+    "POST /api/auth/keys": {
+      "claims": "d005f9c5a3973d7e16ad70b24747b08ca14342c2b28974919a79a6f3d9ae3521",
+      "hub": "3accde442ab7323a11fd3a97943a76a6c1d75c3f945b7fe8ba1f21aa179ade93",
+      "memberships": "d005f9c5a3973d7e16ad70b24747b08ca14342c2b28974919a79a6f3d9ae3521",
+      "open": "31fe0a1b3626111d210f8b6c3c3938cdd9c4504a300cc195d02aee81db4aaf26",
+      "registry": "3accde442ab7323a11fd3a97943a76a6c1d75c3f945b7fe8ba1f21aa179ade93",
+      "smart": "d005f9c5a3973d7e16ad70b24747b08ca14342c2b28974919a79a6f3d9ae3521"
+    },
+    "POST /api/auth/keys/{key_id}/rotate": {
+      "claims": "b294561b543d66233fa770480be30623cbfa0d343ce8449b20dae093a5019d12",
+      "hub": "b294561b543d66233fa770480be30623cbfa0d343ce8449b20dae093a5019d12",
+      "memberships": "b294561b543d66233fa770480be30623cbfa0d343ce8449b20dae093a5019d12",
+      "open": "6d5f08c60cef0a284c0478a3c5adbb8d5ef9254626710ac36015a30c688f31b8",
+      "registry": "b294561b543d66233fa770480be30623cbfa0d343ce8449b20dae093a5019d12",
+      "smart": "b294561b543d66233fa770480be30623cbfa0d343ce8449b20dae093a5019d12"
+    },
+    "POST /api/auth/organization": {
+      "hub": "6baf75009ab4f89c8b4ebfbf3f23c4affa8e4ccae1f62617fdcdf8367a8fc5ac",
+      "memberships": "6baf75009ab4f89c8b4ebfbf3f23c4affa8e4ccae1f62617fdcdf8367a8fc5ac",
+      "registry": "6baf75009ab4f89c8b4ebfbf3f23c4affa8e4ccae1f62617fdcdf8367a8fc5ac"
+    },
+    "POST /api/connections/{namespace}/{name}/check": {
+      "claims": "3a7d2255c12b09d4336f6fec3abc6bf277bb1d0e8f0895622c0c3527e5f358ce",
+      "hub": "3a7d2255c12b09d4336f6fec3abc6bf277bb1d0e8f0895622c0c3527e5f358ce",
+      "memberships": "3a7d2255c12b09d4336f6fec3abc6bf277bb1d0e8f0895622c0c3527e5f358ce",
+      "open": "5ceb5430ebe63ca9b68833623b46e432a5cfcdab202dfb6a279612714a9f6a94",
+      "registry": "3a7d2255c12b09d4336f6fec3abc6bf277bb1d0e8f0895622c0c3527e5f358ce",
+      "smart": "3a7d2255c12b09d4336f6fec3abc6bf277bb1d0e8f0895622c0c3527e5f358ce"
+    },
+    "POST /api/governance": {
+      "claims": "e42afe5dbc6302a077d661e8658336b9031a5f5741f1b7e95714f2c2ff756e14",
+      "hub": "e42afe5dbc6302a077d661e8658336b9031a5f5741f1b7e95714f2c2ff756e14",
+      "memberships": "e42afe5dbc6302a077d661e8658336b9031a5f5741f1b7e95714f2c2ff756e14",
+      "open": "164057701ea6b6d1655e5f6e881df2b3672469fbfddd6261a7910a300cfced33",
+      "registry": "e42afe5dbc6302a077d661e8658336b9031a5f5741f1b7e95714f2c2ff756e14",
+      "smart": "24c546441df92c7cfeb7a7fc4822799291f04e3933926ebac0c4fbd1603cf58b"
+    },
+    "POST /api/holds": {
+      "claims": "534901eac989a1f5adf9e65dc42c30248e68cdcd863b50b0cfb5654efb95c79e",
+      "hub": "534901eac989a1f5adf9e65dc42c30248e68cdcd863b50b0cfb5654efb95c79e",
+      "memberships": "534901eac989a1f5adf9e65dc42c30248e68cdcd863b50b0cfb5654efb95c79e",
+      "open": "b8b00dfef877e32f080e2ea3194f4ea904e1245f579f4570728062ea88c50446",
+      "registry": "534901eac989a1f5adf9e65dc42c30248e68cdcd863b50b0cfb5654efb95c79e",
+      "smart": "d7dfe751151e862261988a4453f0d5d96a552e15785cdf07dc74ad75c0240322"
+    },
+    "POST /api/internal/backup": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "POST /api/internal/log/export": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "POST /api/notice/acknowledge": {
+      "claims": "198855a49d5ccaa30b9c65b66d6eebfac0cfcfcc3f436742b38e25e2ad5b8d54",
+      "hub": "198855a49d5ccaa30b9c65b66d6eebfac0cfcfcc3f436742b38e25e2ad5b8d54",
+      "memberships": "198855a49d5ccaa30b9c65b66d6eebfac0cfcfcc3f436742b38e25e2ad5b8d54",
+      "open": "3ae0b9b20763388926fad1088258fd14aeb09f29c582a4b42372234537063d8b",
+      "registry": "198855a49d5ccaa30b9c65b66d6eebfac0cfcfcc3f436742b38e25e2ad5b8d54",
+      "smart": "568419bcd64d79a4b9febdf80f7391425d5ed0fd4aed1a6a5a064c85d7f9ea53"
+    },
+    "POST /api/registry-approvals": {
+      "claims": "630d20620885a37c554c9c2caccbd572062693ee72823377e24fcfb6030cf22a",
+      "hub": "630d20620885a37c554c9c2caccbd572062693ee72823377e24fcfb6030cf22a",
+      "memberships": "630d20620885a37c554c9c2caccbd572062693ee72823377e24fcfb6030cf22a",
+      "open": "4f0c73df1ac7dc8cc6ce2023a61f1569b1f90e1b126d5c3a029b399121e18185",
+      "registry": "630d20620885a37c554c9c2caccbd572062693ee72823377e24fcfb6030cf22a",
+      "smart": "eb6dcd387889910cfb1f27c25ff9277f0a78aed06c414bdd1c7af121b16d37f6"
+    },
+    "POST /api/registry/namespaces": {
+      "registry": "5c7606f9733b973e6351772e431f35a98a021fce87c5a81275541be22eeb0e87"
+    },
+    "POST /api/registry/namespaces/{namespace}/keys": {
+      "registry": "7c69d01b889b279a85c9f08d375a568f2af8dcbdbab1d9e8d08673d56ed66196"
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}": {
+      "registry": "20768e4314b2abb42b8a3bd3ab66b1239442add6ddc8a720a695e4772d6dd30a"
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}/delete": {
+      "registry": "e4ac006cb66c8b9c99782847851365e828e1304a6fe8f508879e1e8bce31db1e"
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}/recall": {
+      "registry": "22be309769d6dd12d44a6240e11df508bdd100c9d1a0ba97ff1fbc29eea96baa"
+    },
+    "POST /api/registry/review/namespaces/{namespace}": {
+      "registry": "f6437e229d0ccb0b45b643a2c64cc5c9884ad94348bb898a5fee1e64fe9980aa"
+    },
+    "POST /api/registry/review/namespaces/{namespace}/publisher-type": {
+      "registry": "887df6e6b42f0e0d7efd620e8492f2ee38323058e6df6dad314318b3fe51d90a"
+    },
+    "POST /api/registry/review/sites/{site_id}": {
+      "registry": "f22e59140617d1fff265441f1c28ab11b420b22f3388731469aef5ed5e0283bb"
+    },
+    "POST /api/registry/sites": {
+      "registry": "1c734565a2329277af3a0c0f7d6924c0c92b6c462e3fe6aff4ba48eb2c20876a"
+    },
+    "POST /api/registry/sites/{site_id}/keys": {
+      "registry": "bb5d069e9b63ef438f4a1a626311e437fdb837d579930050bca3378019cea05d"
+    },
+    "POST /api/registry/tokens": {
+      "registry": "e12a9272c0eb8a5bfbd6ad976da5fb8c3ed29801331b63fc57294b219fa3d01c"
+    },
+    "POST /api/review/{decision_id}": {
+      "claims": "0c5caac0c1596c9c5f07913c42a3eeed2d16d7e683467cc3d2aabad5a1b59c3d",
+      "hub": "0c5caac0c1596c9c5f07913c42a3eeed2d16d7e683467cc3d2aabad5a1b59c3d",
+      "memberships": "0c5caac0c1596c9c5f07913c42a3eeed2d16d7e683467cc3d2aabad5a1b59c3d",
+      "open": "fd3f3b5bfb1d445f0a67f795a157060b8e7bc5d9e84bb892df508cecf0a8f4f5",
+      "registry": "548d6a42736db932b5921215f4c385d15bb2b394009f44b1f57a1fa0c2d5c140",
+      "smart": "8ed398b44cdee01dfa21d6babfbb553e70cfde9bd474361e35897f36fcbdfdf4"
+    },
+    "POST /api/smart/decide": {
+      "claims": "12e5170b225a717bad695089e242411f5a1e32aea4c5889e8a40655bd740acd3",
+      "hub": "12e5170b225a717bad695089e242411f5a1e32aea4c5889e8a40655bd740acd3",
+      "memberships": "12e5170b225a717bad695089e242411f5a1e32aea4c5889e8a40655bd740acd3",
+      "open": "256b147782888b638dc742abb296818c755f355ccf3e43d9973a6ffb0fe3947d",
+      "registry": "12e5170b225a717bad695089e242411f5a1e32aea4c5889e8a40655bd740acd3",
+      "smart": "12e5170b225a717bad695089e242411f5a1e32aea4c5889e8a40655bd740acd3"
+    },
+    "POST /api/smart/logout": {
+      "claims": "f8457bed9858346e41cda2ee0fed68195b2d4b0777b645cca8863a3cdfef9bde",
+      "hub": "f8457bed9858346e41cda2ee0fed68195b2d4b0777b645cca8863a3cdfef9bde",
+      "memberships": "f8457bed9858346e41cda2ee0fed68195b2d4b0777b645cca8863a3cdfef9bde",
+      "open": "acad5c8eebbe19048e851b70418504315a2aa429b3e5e73dc4bdfe80e634bb47",
+      "registry": "f8457bed9858346e41cda2ee0fed68195b2d4b0777b645cca8863a3cdfef9bde",
+      "smart": "f8457bed9858346e41cda2ee0fed68195b2d4b0777b645cca8863a3cdfef9bde"
+    },
+    "POST /api/store/agents/{namespace}/{name}/improvement": {
+      "hub": "f8da5590929c5183e041b8e651a868ddfa730449486efd19a600d5e6a4c11e30",
+      "registry": "f8da5590929c5183e041b8e651a868ddfa730449486efd19a600d5e6a4c11e30"
+    },
+    "POST /api/store/copies": {
+      "hub": "6cdeb2b330fcaefcc0354880127ee09bce37c3a4897b5b51869fe8189cbe1ca7",
+      "registry": "6cdeb2b330fcaefcc0354880127ee09bce37c3a4897b5b51869fe8189cbe1ca7"
+    },
+    "POST /api/store/datasets": {
+      "hub": "d708c5643b2af5b66a72f616f772a138a1349eedf800c9e88a4d089465376b0a",
+      "registry": "d708c5643b2af5b66a72f616f772a138a1349eedf800c9e88a4d089465376b0a"
+    },
+    "POST /api/store/jobs": {
+      "hub": "fe30b3dd5ce25a7916a825b5865373a0cf4a62cd422be8287db597814cb8fa5f",
+      "registry": "fe30b3dd5ce25a7916a825b5865373a0cf4a62cd422be8287db597814cb8fa5f"
+    },
+    "POST /api/store/jobs/{job_id}/advance": {
+      "hub": "ba7d7e4df44afd2aebe3fa25b801d40a8c61fca5be2aa6b641c448ed1421b4c1",
+      "registry": "ba7d7e4df44afd2aebe3fa25b801d40a8c61fca5be2aa6b641c448ed1421b4c1"
+    },
+    "POST /api/store/keys": {
+      "hub": "223ea48b6aca9e385c0b3c681f368ace560257b42f752504e30275191d05024e",
+      "registry": "223ea48b6aca9e385c0b3c681f368ace560257b42f752504e30275191d05024e"
+    },
+    "POST /api/store/promotions": {
+      "hub": "9c56173bdf4def690d038303cf0b3c5a8fe59ea24eaa17284fb7ab3ec87fcd40",
+      "registry": "9c56173bdf4def690d038303cf0b3c5a8fe59ea24eaa17284fb7ab3ec87fcd40"
+    },
+    "POST /api/store/promotions/{promotion_id}/retire": {
+      "hub": "f62a6cbd03a0b0a77c0d00c875d792de541b285cb8ec7278a8313a14931d1f7b",
+      "registry": "f62a6cbd03a0b0a77c0d00c875d792de541b285cb8ec7278a8313a14931d1f7b"
+    },
+    "POST /api/store/pulls": {
+      "hub": "e35744ef37710ef424e174668472d31d1dd35beb02983fc3fbc41cd9711d3ee1"
+    },
+    "POST /api/store/uploads": {
+      "hub": "d7fa56e95083f6e3150ef3b21e80bd8c18a738a1ced677f3a01d058b4d636a54",
+      "registry": "d7fa56e95083f6e3150ef3b21e80bd8c18a738a1ced677f3a01d058b4d636a54"
+    },
+    "POST /api/store/uploads/{upload_id}/complete": {
+      "hub": "001f835f917df0c7f017a3316862b76f0313a732e1e1e4879f3e9b7f41ada627",
+      "registry": "001f835f917df0c7f017a3316862b76f0313a732e1e1e4879f3e9b7f41ada627"
+    },
+    "POST /api/store/versions": {
+      "hub": "66a8fa912fd73afa48b29ee95e5ecf4a4cce0e4b88f9f38da59bba93c2d39083",
+      "registry": "66a8fa912fd73afa48b29ee95e5ecf4a4cce0e4b88f9f38da59bba93c2d39083"
+    },
+    "POST /api/store/versions/{digest}/edits": {
+      "hub": "ab737d85c018a64e04b27ba907a0085903ebe22fdda6e5dd41bcb02c3c35ed4f",
+      "registry": "ab737d85c018a64e04b27ba907a0085903ebe22fdda6e5dd41bcb02c3c35ed4f"
+    },
+    "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}": {
+      "hub": "6285817f6b7bf9171ddbaa0e1af1bd4703078b9f98f72555b9631e8a4bbfb8c6",
+      "registry": "6285817f6b7bf9171ddbaa0e1af1bd4703078b9f98f72555b9631e8a4bbfb8c6"
+    },
+    "POST /api/store/versions/{digest}/tests": {
+      "hub": "3418de3ef51b0a295d98cdff76dce0de686a750f1dab61a299a4a13e231b0cff",
+      "registry": "3418de3ef51b0a295d98cdff76dce0de686a750f1dab61a299a4a13e231b0cff"
+    },
+    "POST /api/system/alerts/test": {
+      "claims": "214c20072277561e9c682e518ffb9b02b76be69c5654f503003a503c251058ab",
+      "hub": "214c20072277561e9c682e518ffb9b02b76be69c5654f503003a503c251058ab",
+      "memberships": "214c20072277561e9c682e518ffb9b02b76be69c5654f503003a503c251058ab",
+      "open": "8ce8265b8827856c811ccbccb354144655a02f0ba81c37df08e23e81a6dcc8af",
+      "registry": "214c20072277561e9c682e518ffb9b02b76be69c5654f503003a503c251058ab",
+      "smart": "214c20072277561e9c682e518ffb9b02b76be69c5654f503003a503c251058ab"
+    },
+    "POST /api/system/audit/verify": {
+      "claims": "c244bdcd6ed2cc03a9c1874e00ca25c7f0199597252c88aa6e875e637de6698e",
+      "hub": "c244bdcd6ed2cc03a9c1874e00ca25c7f0199597252c88aa6e875e637de6698e",
+      "memberships": "c244bdcd6ed2cc03a9c1874e00ca25c7f0199597252c88aa6e875e637de6698e",
+      "open": "36612d201625ef2bbcaad968cb266f6110524b96324bf931a28bd4b739c7239e",
+      "registry": "c244bdcd6ed2cc03a9c1874e00ca25c7f0199597252c88aa6e875e637de6698e",
+      "smart": "c244bdcd6ed2cc03a9c1874e00ca25c7f0199597252c88aa6e875e637de6698e"
+    },
+    "POST /api/system/ehr-check": {
+      "claims": "2e74b4cf6c516151a6666b2ce026d7feb847d16e64d9508cb9a998b1a114251a",
+      "hub": "2e74b4cf6c516151a6666b2ce026d7feb847d16e64d9508cb9a998b1a114251a",
+      "memberships": "2e74b4cf6c516151a6666b2ce026d7feb847d16e64d9508cb9a998b1a114251a",
+      "open": "4dfb8080f3a23c32e4ac6556b6eeff4c3f5bab876c3710cce27aa73cb0dbc809",
+      "registry": "2e74b4cf6c516151a6666b2ce026d7feb847d16e64d9508cb9a998b1a114251a",
+      "smart": "2e74b4cf6c516151a6666b2ce026d7feb847d16e64d9508cb9a998b1a114251a"
+    },
+    "POST /api/written/labelling/{assignment_id}": {
+      "hub": "055a6e92ddbeb5316a28720738751b052178475643d38668204e85812f6be8c0",
+      "memberships": "055a6e92ddbeb5316a28720738751b052178475643d38668204e85812f6be8c0",
+      "registry": "055a6e92ddbeb5316a28720738751b052178475643d38668204e85812f6be8c0"
+    },
+    "POST /auth/logout": {
+      "claims": "hidden",
+      "hub": "hidden",
+      "memberships": "hidden",
+      "open": "hidden",
+      "registry": "hidden",
+      "smart": "hidden"
+    },
+    "POST /auth/token": {
+      "smart": "3ca9f80b9a63d7492bd454e0cfaa15b0025b6c5c62a75e914ad7aff9d6d2b6b5"
+    },
+    "POST /cds-services/{service_id}": {
+      "claims": "971cd2569a80c9e04bcdfad648989f7c821e2ff5f47e4a2f32797c4fb0420adc",
+      "hub": "971cd2569a80c9e04bcdfad648989f7c821e2ff5f47e4a2f32797c4fb0420adc",
+      "memberships": "971cd2569a80c9e04bcdfad648989f7c821e2ff5f47e4a2f32797c4fb0420adc",
+      "open": "7d055eba7e93d78faa7d65a50cf968cf6ecc8746c39d2e92a6382372cb909e64",
+      "registry": "971cd2569a80c9e04bcdfad648989f7c821e2ff5f47e4a2f32797c4fb0420adc",
+      "smart": "f9f62173ff13a8a5330f81e5f143941440e631eddbd89d2c7a5fd4a33b680aa1"
+    },
+    "POST /cds-services/{service_id}/feedback": {
+      "claims": "18c7eda07f88d6e7ad9ce70fff3cb5a46ef446587f99c73fa02276db00f5fb3a",
+      "hub": "18c7eda07f88d6e7ad9ce70fff3cb5a46ef446587f99c73fa02276db00f5fb3a",
+      "memberships": "18c7eda07f88d6e7ad9ce70fff3cb5a46ef446587f99c73fa02276db00f5fb3a",
+      "open": "36011a819a4e040519949be659db4f9ddc4b79a96dbba587070a33124c23e6d8",
+      "registry": "18c7eda07f88d6e7ad9ce70fff3cb5a46ef446587f99c73fa02276db00f5fb3a",
+      "smart": "99efe854869d00c733f02b75016dc546da56a69c1bea2c384c3a32210093fdd1"
+    },
+    "POST /fhir/$decide": {
+      "claims": "b2834bc92fa11254678cc4e08ba25f42fc8c89a1bf5eae815e0eea48415b3b6b",
+      "hub": "b2834bc92fa11254678cc4e08ba25f42fc8c89a1bf5eae815e0eea48415b3b6b",
+      "memberships": "b2834bc92fa11254678cc4e08ba25f42fc8c89a1bf5eae815e0eea48415b3b6b",
+      "open": "3a8fd33ca2e52c62a372b50264a6abf8e598c889b5fb392fd89b04ebde5bfa22",
+      "registry": "b2834bc92fa11254678cc4e08ba25f42fc8c89a1bf5eae815e0eea48415b3b6b",
+      "smart": "dd36c95c18bbefe4a570aae914c4499d32c172575bfa35dc90df7a434c98b6a0"
+    },
+    "POST /fhir/AuditEvent/_search": {
+      "claims": "bef59674ab317f1ff9dc2f9e3cf62f273239a7fe6b2bb6cc9692f75c12c0c54a",
+      "hub": "bef59674ab317f1ff9dc2f9e3cf62f273239a7fe6b2bb6cc9692f75c12c0c54a",
+      "memberships": "bef59674ab317f1ff9dc2f9e3cf62f273239a7fe6b2bb6cc9692f75c12c0c54a",
+      "open": "ef136f2537006e26b87e58a56e561fc279b4f9d00dcbce52fc14adc8146189f8",
+      "registry": "bef59674ab317f1ff9dc2f9e3cf62f273239a7fe6b2bb6cc9692f75c12c0c54a",
+      "smart": "d15bb18dc8f171521797bf819a6d2293702787f62ac5b10ed2fab455e6b5d723"
+    },
+    "POST /fhir/CodeSystem/_search": {
+      "claims": "7b9483e2bc7aa36f8341a434e4f1dce4eff1acf328c75b48a0bc9ab648ab70c2",
+      "hub": "7b9483e2bc7aa36f8341a434e4f1dce4eff1acf328c75b48a0bc9ab648ab70c2",
+      "memberships": "7b9483e2bc7aa36f8341a434e4f1dce4eff1acf328c75b48a0bc9ab648ab70c2",
+      "open": "c75e58006b3a264a7f57a33ab1fe3ff13034ba0d7d79f5638757ddce3a27e959",
+      "registry": "7b9483e2bc7aa36f8341a434e4f1dce4eff1acf328c75b48a0bc9ab648ab70c2",
+      "smart": "c5c46f81232f4b3e9fb7dd298bb5b3a09fbf35d3a7e588cc291bda03b31335e8"
+    },
+    "POST /fhir/Provenance/_search": {
+      "claims": "f4e3a7d3ea3d04e29804945d542b905360f55cad9e5c56bca6681df0104b5356",
+      "hub": "f4e3a7d3ea3d04e29804945d542b905360f55cad9e5c56bca6681df0104b5356",
+      "memberships": "f4e3a7d3ea3d04e29804945d542b905360f55cad9e5c56bca6681df0104b5356",
+      "open": "a72b500a9548711a12c6fe0720d6171accabe83d49b2dd478791ceafb3f2f0d2",
+      "registry": "f4e3a7d3ea3d04e29804945d542b905360f55cad9e5c56bca6681df0104b5356",
+      "smart": "f30f14cf3ca842e709267e65a8ba30a169dff9e8662669d490750a4302a912ad"
+    },
+    "POST /fhir/Task/_search": {
+      "claims": "1de718765846fbe624482c40357a607ae5997d4e974058f8b1fe46bea56d3f9b",
+      "hub": "1de718765846fbe624482c40357a607ae5997d4e974058f8b1fe46bea56d3f9b",
+      "memberships": "1de718765846fbe624482c40357a607ae5997d4e974058f8b1fe46bea56d3f9b",
+      "open": "8e527d21df26b721d75497efc851cd6b35dd369083fedf98e2e83de1148eef3b",
+      "registry": "1de718765846fbe624482c40357a607ae5997d4e974058f8b1fe46bea56d3f9b",
+      "smart": "999d2b20faff18086b62017807851fda777b1b996fd280bdea6a3785bb9d5c67"
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "registry": "2687d3e7233a28f2e99eaef21355cac7778226876d8b880983fda557677a9891"
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/reports": {
+      "registry": "27136c79b616c1a7a9d03829c8c7544c8734b90d2c6c9642638ab3176b0f3fb2"
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/yank": {
+      "registry": "0bb491b240b64338774c2679571d175a59e9fbbeac770b5962f5d101001d915f"
+    },
+    "POST /registry/v1/namespaces/{namespace}/keys": {
+      "registry": "1576903e2d2aae5363001da7692d24b27463950f108f5e5b2b1ad48843c71a90"
+    },
+    "POST /registry/v1/tickets": {
+      "registry": "82e0b9a173fc2c02c65858a170bc3e9ac1c65e9283e2e6f8aa01e2cd5ecb7749"
+    },
+    "POST /registry/v1/tickets/{ticket_id}/withdraw": {
+      "registry": "d48feb96a5eb7459eba6462d2c3be6711677c0eb6f17541a90e813a929f20ef6"
+    },
+    "POST /v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "standalone": "4d5a6f087ca4e8f8a2460c8963fd2ab43e3797c44a7a2d4bec34e1780bb2de8f"
+    },
+    "POST /v1/agents/{namespace}/{name}/{version}/reports": {
+      "standalone": "fa92e2f65071f5efc65688712056bac0b68ae641391d07469887cd3c6e9102bd"
+    },
+    "POST /v1/agents/{namespace}/{name}/{version}/yank": {
+      "standalone": "740498b91f6111e0e0ce92cd609c6191a3a6c31947d2206b436759afeeef8d37"
+    },
+    "POST /v1/namespaces/{namespace}/keys": {
+      "standalone": "f0639717d358ad4236a3a64e1ef91bad7ce4c3f4fdbe7203d43ad8897359841b"
+    },
+    "POST /v1/tickets": {
+      "standalone": "5d33b57bcbf512853e5e424e74fff9148faeea1e8bd344a3b48a888c182ab4a9"
+    },
+    "POST /v1/tickets/{ticket_id}/withdraw": {
+      "standalone": "3ac52e22faa1a308ed6b3f731d705775244190112a11c10492d7a725c30034fa"
+    },
+    "PUT /api/auth/members/{membership_id}/roles": {
+      "hub": "1858d6688bf3ed0af854ec02c1069b4a3a4a4270f77e05290f41b9739806acfa",
+      "memberships": "1858d6688bf3ed0af854ec02c1069b4a3a4a4270f77e05290f41b9739806acfa",
+      "registry": "1858d6688bf3ed0af854ec02c1069b4a3a4a4270f77e05290f41b9739806acfa"
+    },
+    "PUT /api/connections/{namespace}/{name}": {
+      "claims": "97eab16857124e57bbc8c38d1a511ac005fa8127f38c4a91b12bb99f7cdc6c7b",
+      "hub": "97eab16857124e57bbc8c38d1a511ac005fa8127f38c4a91b12bb99f7cdc6c7b",
+      "memberships": "97eab16857124e57bbc8c38d1a511ac005fa8127f38c4a91b12bb99f7cdc6c7b",
+      "open": "2d6816217f8fc53edae923bd3ef58cd75d8806a791d8c7a911b48298fa1793d7",
+      "registry": "97eab16857124e57bbc8c38d1a511ac005fa8127f38c4a91b12bb99f7cdc6c7b",
+      "smart": "97eab16857124e57bbc8c38d1a511ac005fa8127f38c4a91b12bb99f7cdc6c7b"
+    },
+    "PUT /api/store/uploads/{upload_id}/parts/{n}": {
+      "hub": "a00b1d1c23c0ee06fe8ee196e79d03295bb1c00aef061fda485ef29ccc85eed4",
+      "registry": "a00b1d1c23c0ee06fe8ee196e79d03295bb1c00aef061fda485ef29ccc85eed4"
+    },
+    "PUT /registry/v1/agents/{namespace}/{name}/{version}": {
+      "registry": "769076b45cc937dbbf642cee9a3e32e06e5f528bcfd31efb933e6acc588e90ad"
+    },
+    "PUT /v1/agents/{namespace}/{name}/{version}": {
+      "standalone": "288a1cd1d6a54190fabf1df5be6552d78281e334cb7e7e1c8a10b43e3af744ab"
+    }
+  },
+  "permissions": {
+    "DELETE /api/auth/clients/{client_id}": {
+      "keys": [
+        "smart"
+      ]
+    },
+    "DELETE /api/auth/invitations/{invitation_id}": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "DELETE /api/auth/keys/{key_id}": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "DELETE /api/auth/members/{membership_id}": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "DELETE /api/connections/{namespace}/{name}": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "DELETE /api/governance/{approval_id}": {
+      "approve": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "DELETE /api/holds/{hold_id}": {
+      "approve": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "DELETE /api/registry-approvals/{approval_id}": {
+      "approve": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "DELETE /api/registry/sites/{site_id}/keys/{key_id}": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "DELETE /api/registry/tokens/{token_id}": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "DELETE /api/store/keys/{key_id}": {
+      "keys": [
+        "registry",
+        "hub"
+      ]
+    },
+    "DELETE /api/store/versions/{digest}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /": {
+      "page": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /.well-known/mendari-release-keys": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents": {
+      "discover": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents/{namespace}/{name}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents/{namespace}/{name}/committee-packet": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents/{namespace}/{name}/datasets": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents/{namespace}/{name}/examples": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents/{namespace}/{name}/feedback/export": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/agents/{namespace}/{name}/validation-brief": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/administrative": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/administrative/export/fhir": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/checkpoint": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/export/fhir": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/verify": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/{decision_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/audit/{decision_id}/fhir": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/auth/access-requests": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/auth/clients": {
+      "keys": [
+        "smart"
+      ]
+    },
+    "GET /api/auth/clients/{client_id}/history": {
+      "keys": [
+        "smart"
+      ]
+    },
+    "GET /api/auth/invitations": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/auth/keys": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/auth/keys/presets": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/auth/keys/{key_id}/history": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/auth/me": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/auth/members": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/connections": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/connections/{namespace}/{name}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/deployments": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/evals": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/feedback": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/governance": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/health": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/health/live": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/health/ready": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/holds": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/hub": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/hub/agents/{namespace}/{name}": {
+      "read": [
+        "hub"
+      ]
+    },
+    "GET /api/hub/search": {
+      "read": [
+        "hub"
+      ]
+    },
+    "GET /api/internal/checkpoint": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/internal/log": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/internal/monitor": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/internal/retention": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/log/head": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/log/keys": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/log/proof/consistency": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/log/receipts/{decision_id}": {
+      "receipt": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/log/stream": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/log/tile/{path:path}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/monitoring": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/notice": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/registry-approvals": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/registry/namespaces": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "GET /api/registry/review": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "GET /api/registry/review/agents/{namespace}/{name}/{version}": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "GET /api/registry/review/sites": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "GET /api/registry/sites": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "GET /api/registry/tokens": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "GET /api/review": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/review/summary": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/smart/focus": {
+      "launch": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/smart/patient": {
+      "launch": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/smart/session": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/stats": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/store/agents": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/agents/{namespace}/{name}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/comparisons": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/datasets": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/datasets/{dataset_id}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/jobs": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/jobs/{job_id}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/keys": {
+      "keys": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/promotions": {
+      "promote": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/versions/{digest}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/versions/{digest}/file": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/store/versions/{digest}/proposed-tests": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/system/checks": {
+      "operate": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/system/slo": {
+      "operate": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/usage": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/workflow-runs/{decision_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /api/written/labelling": {
+      "label": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/written/labelling/next": {
+      "label": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /api/written/rounds": {
+      "read": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /auth/callback": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /auth/login": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /cds-services": {
+      "discover": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /docs": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /docs/reference": {
+      "page": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /favicon.ico": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/.well-known/smart-configuration": {
+      "public": [
+        "smart"
+      ]
+    },
+    "GET /fhir/AuditEvent": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/AuditEvent/{resource_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/CodeSystem": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/CodeSystem/{resource_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/NamingSystem/{resource_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/OperationDefinition/{resource_id}": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/Provenance": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/Provenance/{resource_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/Task": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/Task/{resource_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/Task/{resource_id}/_history/{version_id}": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /fhir/metadata": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /invite": {
+      "public": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "GET /openapi.json": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /redoc": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/badge.svg": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/evaluation": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/reports": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/reports/{report_id}": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/site-evidence": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/tickets": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}/archive": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/agents/{namespace}/{name}/{version}/evaluations/{evaluation_id}": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/chain/head": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/health": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/namespaces/{namespace}": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/registry-key": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/search": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/sites/{site_id}": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /registry/v1/yanks": {
+      "public": [
+        "registry"
+      ]
+    },
+    "GET /smart/callback": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /smart/launch": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "GET /status": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "HEAD /api/health/live": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "HEAD /api/health/ready": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "HEAD /openapi.json": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/actions/{action_id}/receipt": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/actions/{action_id}/start": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/agents/{namespace}/{name}/actions": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/agents/{namespace}/{name}/decide": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/agents/{namespace}/{name}/evals": {
+      "evaluate": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/agents/{namespace}/{name}/fhir/decide": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/audit/{decision_id}/erase": {
+      "admin": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/audit/{decision_id}/feedback": {
+      "review": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/audit/{decision_id}/outcome": {
+      "outcome": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/auth/access-requests": {
+      "person": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/auth/access-requests/{request_id}": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/auth/clients": {
+      "keys": [
+        "smart"
+      ]
+    },
+    "POST /api/auth/clients/{client_id}/keys": {
+      "keys": [
+        "smart"
+      ]
+    },
+    "POST /api/auth/invitations": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/auth/invitations/accept": {
+      "person": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/auth/keys": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/auth/keys/{key_id}/rotate": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/auth/organization": {
+      "person": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/connections/{namespace}/{name}/check": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/governance": {
+      "approve": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/holds": {
+      "approve": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/internal/backup": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/internal/log/export": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/notice/acknowledge": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/registry-approvals": {
+      "approve": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/registry/namespaces": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/namespaces/{namespace}/keys": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}/delete": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}/recall": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/review/namespaces/{namespace}": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/review/namespaces/{namespace}/publisher-type": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/review/sites/{site_id}": {
+      "registry_review": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/sites": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/sites/{site_id}/keys": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "POST /api/registry/tokens": {
+      "keys": [
+        "registry"
+      ]
+    },
+    "POST /api/review/{decision_id}": {
+      "review": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/smart/decide": {
+      "launch_decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/smart/logout": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/store/agents/{namespace}/{name}/improvement": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/copies": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/datasets": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/jobs": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/jobs/{job_id}/advance": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/keys": {
+      "keys": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/promotions": {
+      "promote": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/promotions/{promotion_id}/retire": {
+      "promote": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/pulls": {
+      "author": [
+        "hub"
+      ]
+    },
+    "POST /api/store/uploads": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/uploads/{upload_id}/complete": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/versions": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/versions/{digest}/edits": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/store/versions/{digest}/tests": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /api/system/alerts/test": {
+      "operate": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/system/audit/verify": {
+      "operate": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/system/ehr-check": {
+      "operate": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /api/written/labelling/{assignment_id}": {
+      "label": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "POST /auth/logout": {
+      "public": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /auth/token": {
+      "public": [
+        "smart"
+      ]
+    },
+    "POST /cds-services/{service_id}": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /cds-services/{service_id}/feedback": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /fhir/$decide": {
+      "decide": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /fhir/AuditEvent/_search": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /fhir/CodeSystem/_search": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /fhir/Provenance/_search": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /fhir/Task/_search": {
+      "read": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "public": [
+        "registry"
+      ]
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/reports": {
+      "public": [
+        "registry"
+      ]
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/yank": {
+      "public": [
+        "registry"
+      ]
+    },
+    "POST /registry/v1/namespaces/{namespace}/keys": {
+      "public": [
+        "registry"
+      ]
+    },
+    "POST /registry/v1/tickets": {
+      "public": [
+        "registry"
+      ]
+    },
+    "POST /registry/v1/tickets/{ticket_id}/withdraw": {
+      "public": [
+        "registry"
+      ]
+    },
+    "PUT /api/auth/members/{membership_id}/roles": {
+      "keys": [
+        "memberships",
+        "registry",
+        "hub"
+      ]
+    },
+    "PUT /api/connections/{namespace}/{name}": {
+      "keys": [
+        "open",
+        "claims",
+        "memberships",
+        "registry",
+        "smart",
+        "hub"
+      ]
+    },
+    "PUT /api/store/uploads/{upload_id}/parts/{n}": {
+      "author": [
+        "registry",
+        "hub"
+      ]
+    },
+    "PUT /registry/v1/agents/{namespace}/{name}/{version}": {
+      "public": [
+        "registry"
+      ]
+    }
+  },
+  "probes": {
+    "cds": {
+      "services": [
+        [
+          "acme.inbox",
+          "mendari-message-received",
+          [
+            "description",
+            "hook",
+            "id",
+            "prefetch",
+            "title",
+            "usageRequirements"
+          ]
+        ],
+        [
+          "mendari-test.chart-summary",
+          "patient-view",
+          [
+            "description",
+            "hook",
+            "id",
+            "prefetch",
+            "title",
+            "usageRequirements"
+          ]
+        ],
+        [
+          "mendari-test.small",
+          "mendari-message-received",
+          [
+            "description",
+            "hook",
+            "id",
+            "prefetch",
+            "title",
+            "usageRequirements"
+          ]
+        ],
+        [
+          "mendari-test.triage",
+          "mendari-message-received",
+          [
+            "description",
+            "hook",
+            "id",
+            "prefetch",
+            "title",
+            "usageRequirements"
+          ]
+        ],
+        [
+          "mendari.portal-message-agent",
+          "mendari-message-received",
+          [
+            "description",
+            "hook",
+            "id",
+            "prefetch",
+            "title",
+            "usageRequirements"
+          ]
+        ]
+      ],
+      "status": 200
+    },
+    "fhir": {
+      "formats": [
+        "json"
+      ],
+      "media": "application/fhir+json",
+      "resourceType": "CapabilityStatement",
+      "resources": [
+        "AuditEvent",
+        "CodeSystem",
+        "NamingSystem",
+        "OperationDefinition",
+        "Provenance",
+        "Task"
+      ],
+      "status": 200,
+      "version": "4.0.1"
+    },
+    "replay": {
+      "error": "KeyMismatch",
+      "error_fields": [
+        "detail",
+        "error",
+        "request_id"
+      ],
+      "first_fields": [
+        "actions",
+        "agent",
+        "answers",
+        "confidence",
+        "cost_usd",
+        "created_at",
+        "data_coverage",
+        "ehr_declaration",
+        "errors",
+        "fallback",
+        "governance",
+        "id",
+        "input_hash",
+        "input_issues",
+        "latency_ms",
+        "notice",
+        "outcome",
+        "primary",
+        "priority",
+        "reasons",
+        "receipt",
+        "recommendation",
+        "rule",
+        "site_codes",
+        "usage",
+        "written"
+      ],
+      "mismatch": 422,
+      "outcome": "AUTO",
+      "repeat_fields": [
+        "actions",
+        "agent",
+        "answers",
+        "confidence",
+        "cost_usd",
+        "created_at",
+        "data_coverage",
+        "ehr_declaration",
+        "errors",
+        "fallback",
+        "governance",
+        "id",
+        "input_hash",
+        "input_issues",
+        "latency_ms",
+        "notice",
+        "outcome",
+        "primary",
+        "priority",
+        "reasons",
+        "receipt",
+        "recommendation",
+        "replay",
+        "rule",
+        "site_codes",
+        "usage",
+        "written"
+      ],
+      "replayed": "true",
+      "same_decision": true,
+      "status": 200
+    },
+    "smart": {
+      "challenge": "Bearer realm=\"mendari\"",
+      "discovery": "d8c7376d2f357b7aba6646940e9d6636d9dbc4009a6d5fcf9ac3e73879916bcd",
+      "error": "AuthError",
+      "refusal": 401,
+      "scopes": [
+        "system/Task.rs",
+        "system/AuditEvent.rs",
+        "system/Provenance.rs",
+        "system/CodeSystem.rs",
+        "system/NamingSystem.r",
+        "system/*.rs",
+        "https://mendari.co/fhir/scope/decide",
+        "https://mendari.co/fhir/scope/outcome"
+      ],
+      "status": 200
+    },
+    "standalone": {
+      "fields": [
+        "agents",
+        "status",
+        "storage",
+        "version"
+      ],
+      "status": 200
+    }
+  },
+  "retry": {
+    "DELETE /api/auth/clients/{client_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/auth/invitations/{invitation_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/auth/keys/{key_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/auth/members/{membership_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/connections/{namespace}/{name}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/governance/{approval_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/holds/{hold_id}": {
+      "never_shed": false,
+      "policy": "in_write",
+      "reason": "the lift as done (a second lift is no longer `404`)",
+      "result_kind": "lift",
+      "status": 204
+    },
+    "DELETE /api/registry-approvals/{approval_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/registry/sites/{site_id}/keys/{key_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/registry/tokens/{token_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/store/keys/{key_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "DELETE /api/store/versions/{digest}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/agents/{namespace}/{name}": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: an agent's first sight chains its deployment once, by its digest",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/agents/{namespace}/{name}/feedback/export": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read: its `input.read` is a true record of a second read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/audit/{decision_id}": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read: its `input.read` is a true record of a second read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/feedback": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read: its `input.read` is a true record of a second read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/internal/checkpoint": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: one checkpoint a date",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/internal/log": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a turn integrates what the last did not, each event once",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/internal/monitor": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: the monitor's day claims",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/internal/retention": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: retention again purges nothing more",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/review": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read: its `input.read` is a true record of a second read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/store/comparisons": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read: its `input.read` is a true record of a second read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /api/store/versions/{digest}/proposed-tests": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read: its `input.read` is a true record of a second read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /auth/callback": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a browser's redirect: single-use state",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /auth/login": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a browser's redirect: single-use state",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /fhir/metadata": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: the capability statement's version is kept once a version",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /smart/callback": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a browser's redirect: single-use state",
+      "result_kind": "record",
+      "status": 200
+    },
+    "GET /smart/launch": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a browser's redirect: single-use state",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/actions/{action_id}/receipt": {
+      "never_shed": false,
+      "policy": "in_write",
+      "reason": "the receipt as first recorded, from its `action.effected`",
+      "result_kind": "receipt",
+      "status": 200
+    },
+    "POST /api/actions/{action_id}/start": {
+      "never_shed": false,
+      "policy": "in_write",
+      "reason": "the start as first recorded, from its `action.started`",
+      "result_kind": "start",
+      "status": 200
+    },
+    "POST /api/agents/{namespace}/{name}/actions": {
+      "never_shed": false,
+      "policy": "in_write",
+      "reason": "the first answer's action id, disposition and reason, from its `action.proposed`",
+      "result_kind": "action",
+      "status": 200
+    },
+    "POST /api/agents/{namespace}/{name}/decide": {
+      "never_shed": false,
+      "policy": "keyed",
+      "reason": "a decision, rebuilt from its record (ADR-0037, section 2, point 7)",
+      "result_kind": "decision",
+      "status": 200
+    },
+    "POST /api/agents/{namespace}/{name}/evals": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/agents/{namespace}/{name}/fhir/decide": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/audit/{decision_id}/erase": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/audit/{decision_id}/feedback": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/audit/{decision_id}/outcome": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/access-requests": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/access-requests/{request_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/clients": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/clients/{client_id}/keys": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/invitations": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/invitations/accept": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/keys": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/keys/{key_id}/rotate": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/auth/organization": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "it sets the caller's own session's organization: again sets the same",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/connections/{namespace}/{name}/check": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a probe of the service: again is a second check, its purpose",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/governance": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/holds": {
+      "never_shed": true,
+      "policy": "in_write",
+      "reason": "the hold as set",
+      "result_kind": "hold",
+      "status": 201
+    },
+    "POST /api/internal/backup": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a backup of the day; again writes the same day's",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/internal/log/export": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: it reads; asked again with the same last head, the same answer",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/notice/acknowledge": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: one acknowledgement a person and notice version, again answers false",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry-approvals": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/namespaces": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/namespaces/{namespace}/keys": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}/delete": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/review/agents/{namespace}/{name}/{version}/recall": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/review/namespaces/{namespace}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/review/namespaces/{namespace}/publisher-type": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/review/sites/{site_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/sites": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/sites/{site_id}/keys": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/registry/tokens": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (registry, `hub_idempotency`; a token `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/review/{decision_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/smart/decide": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/smart/logout": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "it ends the caller's own EHR session",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/agents/{namespace}/{name}/improvement": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/copies": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/datasets": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/jobs": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/jobs/{job_id}/advance": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/keys": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/promotions": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/promotions/{promotion_id}/retire": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/pulls": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/uploads": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/uploads/{upload_id}/complete": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/versions": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/versions/{digest}/edits": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/store/versions/{digest}/tests": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/system/alerts/test": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a test post that records nothing: again is a second test, its purpose",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/system/audit/verify": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read of the chain",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/system/ehr-check": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "it reads the EHR and records nothing",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /api/written/labelling/{assignment_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /auth/logout": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "it ends the caller's own session",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /auth/token": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "OAuth's token endpoint (RFC 6749): asking again is the protocol's retry",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /cds-services/{service_id}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /cds-services/{service_id}/feedback": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural, for each item: its card, outcome and time, as recorded",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /fhir/$decide": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /fhir/AuditEvent/_search": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /fhir/CodeSystem/_search": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /fhir/Provenance/_search": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /fhir/Task/_search": {
+      "never_shed": false,
+      "policy": "excluded",
+      "reason": "a read",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/evaluations": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/reports": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /registry/v1/agents/{namespace}/{name}/{version}/yank": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /registry/v1/namespaces/{namespace}/keys": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /registry/v1/tickets": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+      "result_kind": "record",
+      "status": 200
+    },
+    "POST /registry/v1/tickets/{ticket_id}/withdraw": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+      "result_kind": "record",
+      "status": 200
+    },
+    "PUT /api/auth/members/{membership_id}/roles": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (accounts; a secret's replay is `shown_once`)",
+      "result_kind": "record",
+      "status": 200
+    },
+    "PUT /api/connections/{namespace}/{name}": {
+      "never_shed": false,
+      "policy": "pending",
+      "reason": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused",
+      "result_kind": "record",
+      "status": 200
+    },
+    "PUT /api/store/uploads/{upload_id}/parts/{n}": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: the same bytes for the same part are answered as the first",
+      "result_kind": "record",
+      "status": 200
+    },
+    "PUT /registry/v1/agents/{namespace}/{name}/{version}": {
+      "never_shed": false,
+      "policy": "natural",
+      "reason": "natural: the same archive (its digest) is answered as the first, another is `409`",
+      "result_kind": "record",
+      "status": 200
+    }
+  },
+  "roles": {
+    "admin": [
+      "admin",
+      "approve",
+      "decide",
+      "discover",
+      "evaluate",
+      "keys",
+      "operate",
+      "outcome",
+      "promote",
+      "read",
+      "read_input",
+      "receipt",
+      "review"
+    ],
+    "agent_author": [
+      "author"
+    ],
+    "governance": [
+      "approve",
+      "discover",
+      "promote",
+      "read",
+      "receipt"
+    ],
+    "labeller": [
+      "label"
+    ],
+    "registry_reviewer": [
+      "registry_review"
+    ],
+    "reviewer": [
+      "decide",
+      "discover",
+      "outcome",
+      "read",
+      "read_input",
+      "receipt",
+      "review"
+    ],
+    "service": [
+      "decide",
+      "discover",
+      "outcome",
+      "read",
+      "receipt"
+    ],
+    "viewer": [
+      "discover",
+      "read",
+      "receipt"
+    ]
+  },
+  "worlds": {
+    "claims": {
+      "openapi": "3.1.0",
+      "schemes": "cfbb2d2e79c87185f50cb02e623dc1397799eef9629f6e321f0ea1a90b8ead64",
+      "security": null
+    },
+    "hub": {
+      "openapi": "3.1.0",
+      "schemes": "cfbb2d2e79c87185f50cb02e623dc1397799eef9629f6e321f0ea1a90b8ead64",
+      "security": null
+    },
+    "memberships": {
+      "openapi": "3.1.0",
+      "schemes": "cfbb2d2e79c87185f50cb02e623dc1397799eef9629f6e321f0ea1a90b8ead64",
+      "security": null
+    },
+    "open": {
+      "openapi": "3.1.0",
+      "schemes": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "security": null
+    },
+    "registry": {
+      "openapi": "3.1.0",
+      "schemes": "9879c601de78c509cf55a31f9293b8778c49a2e2f8790ce3d3fd3532bf5a2b39",
+      "security": null
+    },
+    "smart": {
+      "openapi": "3.1.0",
+      "schemes": "d4d848abdcbaea4ddf65ba108944b80e25e867e1074601fc5e5a3285348fdb53",
+      "security": null
+    },
+    "standalone": {
+      "openapi": "3.1.0",
+      "schemes": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "security": null
+    }
+  }
+}
