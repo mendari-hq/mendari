@@ -99,6 +99,33 @@ def _made(target: str, store: AuditStore) -> fmt.TrustEntry:
     return trusted(target, KEY)
 
 
+def test_a_publication_reuses_one_bounded_worker_pool_and_drains_it(
+    store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    root = _made(db_target, store)
+    bucket = Bucket()
+    writer = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY, workers=2)
+    writer.bootstrap()
+    monkeypatch.setattr(archive_stage, "PAGE", 64)
+    workers: set[threading.Thread] = set()
+    main = threading.current_thread()
+    confirm = writer._confirm
+    lock = Lock()
+
+    def observed(item: tuple[str, str, str]) -> None:
+        with lock:
+            if threading.current_thread() is not main:
+                workers.add(threading.current_thread())
+        confirm(item)
+
+    monkeypatch.setattr(writer, "_confirm", observed)
+    assert writer.publish(store).heads == 3
+    assert 1 <= len(workers) <= 2
+    assert all(not worker.is_alive() for worker in workers)
+
+
 def test_the_hosted_archive_is_a_complete_independently_verifiable_export(
     store: AuditStore, db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

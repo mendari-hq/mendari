@@ -18,7 +18,9 @@ from mendari.cli import main
 from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.log import archive_session, s3
+from mendari.core.log import hosted as archive_writer
 from mendari.core.log.heads import verifier_key
+from mendari.core.log.integrator import Integrator
 from mendari.errors import MendariError, StoreBusy
 from mendari.server.app import create_app
 from tests.conftest import hosted, signed_in
@@ -100,6 +102,38 @@ def test_archive_settings_reject_confused_identities_and_paths(
     with pytest.raises(MendariError) as refused:
         settings.log_settings()
     assert value not in str(refused.value)
+
+
+def test_an_unpublished_head_gets_the_budget_before_more_work_is_signed(
+    db_target: str,
+    tmp_path: Path,
+    configured: tuple[Bucket, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bucket, _ = configured
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=minis(tmp_path))) as client,
+        AuditStore(db_target) as store,
+    ):
+        chained(store, 4)
+        assert Integrator(store, KEY, origin=ORIGIN).turn().signed
+        chained(store, 1)
+
+        def exhausted(self: archive_writer.Archive, store: AuditStore) -> archive_writer.Published:
+            return archive_writer.Published(0, True, 0, None)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(archive_writer.Archive, "publish", exhausted)
+            first = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert not first["signed"] and first["more"] and first["alert"] is None
+        assert first["archive"] == {"heads": 0, "more": True, "size": 0, "behind": 5}
+        assert not bucket.list_heads()
+        with store._db.snapshot() as db:
+            assert len(db.all("SELECT size FROM log_heads")) == 1
+        next_run = client.get(JOB, headers={**SECRET, **OIDC}).json()
+        assert next_run["signed"] and not next_run["more"]
+        assert next_run["archive"] == {"heads": 2, "more": False, "size": 6, "behind": 0}
+        assert len(bucket.list_heads()) == 2 and store.verify()["ok"]
 
 
 def test_no_archive_credentials_or_network_before_authentication(
