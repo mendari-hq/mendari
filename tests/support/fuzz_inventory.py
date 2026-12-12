@@ -47,6 +47,8 @@ FUZZED: dict[str, str] = {
     # What a verifier of a log is given: heads, receipts, keys, tiles, an answer (ADR-0039).
     "log_format.py": LOG,
     "hub/pull_log.py": LOG,
+    "core/log/s3.py": LOG,
+    "core/log/archive_store.py": LOG,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,
@@ -138,6 +140,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/action_routes.py",
     "server/agent_routes.py",
     "server/app.py",
+    "server/archive_job.py",  # scheduler authentication before a request-scoped identity
     "server/connection_routes.py",
     "server/decide_routes.py",
     "server/errors.py",
@@ -212,6 +215,9 @@ OWN: tuple[str, ...] = (
     # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
     # introductions `log_format.py` reads
     "core/log/__init__.py",
+    "core/log/archive_stage.py",  # checked database rows under an exact signed head
+    "core/log/archive_session.py",  # encrypted local projection read only after authentication
+    "core/log/hosted.py",  # private progress authenticated by archive_store before decoding
     "core/log/export.py",  # the folder's last head and keys, which `log_format.py` reads
     "core/log/heads.py",
     "core/log/integrator.py",
