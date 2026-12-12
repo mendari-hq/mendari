@@ -328,9 +328,10 @@ Do not send again:
   `429` too, `EvaluationCut`, whose `detail` says what to raise), and a `4xx` will be refused
   the same way. An evaluation waits this deployment's model provider's rate limit out by
   itself. Where it could not (about two minutes of waiting in all on the evaluation route, or a
-  limit counted by the hour or the day), the `429` carries the provider's own time, and sent
-  again the evaluation starts over and pays again for the calls the account answers: its
-  `detail` says how many it answered, so ask for fewer cases (`limit`), or run it as a job. An
+  limit counted by the hour or the day), the `429` normally carries the provider's own time.
+  A [keyed evaluation](#retrying-an-evaluation) can instead warn of repeat charges.
+  Sending it again restarts the evaluation and can repeat charges. Its `detail` says how
+  many calls the account answered. Ask for fewer cases (`limit`) or run it as a job. An
   evaluation job's `advance` says when to advance it again where the provider turned away a
   case's first call: nothing was paid for that case, the job keeps what it decided, and
   `retry_after` in the body is the seconds to wait (`detail` says it in words). Where the slice
@@ -389,6 +390,38 @@ instance that may not write its database, a `503` with no `Retry-After`; `proces
 request that changed something before it stopped, `PartlyDone`), OAuth's
 `temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
 may read the `Retry-After`.
+
+## Retrying an evaluation
+
+For `POST /api/agents/{namespace}/{name}/evals`, use one random UUID in
+`Idempotency-Key` per measurement. In Python, use
+`client.evaluate(agent_id, "test", limit=20, key=run_key)`. The client generates
+a UUID if you omit `key`. Keep your own UUID if you need to retry across processes.
+Without the HTTP header each submission starts a new evaluation.
+
+After a lost answer, send the same request and key as the same caller in the same
+organization. With sign-in enabled, use the administrator's existing session
+cookie and active organization. The caller still needs `evaluate` permission. A committed run
+returns `200`, `Idempotent-Replayed: true`, the original report and comparison,
+its figures and `"replay": {"complete": true, "unavailable": {}}`. It uses no
+model calls, even after a new deployment. A different request under that key
+gets `422`. An unverifiable saved report gets `410`. Keys expire after one day.
+Changing the deployment's input hash key also forgets them.
+
+A keyed run has four minutes for lookup, request body, cases and waits. Its reservation
+lasts up to 287 seconds including saving and recovery. A live reservation
+returns `409` with `Retry-After`. The Python client's default retry deadline
+for this operation is ten minutes. A `409` without `Retry-After` means the
+original work could not be resumed. Check History and reconcile the earlier
+calls before starting another measurement.
+
+**An interrupted run restarts from the first case.** The server saves no partial
+report. It reuses the upstream keys for the same cases and draws. Only a service
+that deduplicates them can avoid repeated execution. Direct model calls can be
+billed again. A `409`, `429` or `503` with `"paid_again": true` has no `Retry-After`.
+The client raises `CallFailed` and the console shows the warning. Review the cost
+before explicitly starting over. A crash or a lost refusal can prevent that
+warning from reaching you.
 
 ## Running actions from Python: `mendari.client`
 

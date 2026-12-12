@@ -316,6 +316,8 @@ def document(
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)
             if limit_for is not None and limit_for(method.upper(), path) is not None:
                 operation.setdefault("responses", {})["429"] = TOO_MANY
+            if route is not None and route.result_kind == "evaluation":
+                _evaluation_responses(operation)
             if method == "post" and path in (
                 "/api/agents/{namespace}/{name}/fhir/decide",
                 "/fhir/$decide",
@@ -421,6 +423,69 @@ def _retry_fields(operation: dict[str, Any], status: int) -> None:
         "description": "True for a replay of an earlier commit.",
         "schema": {"type": "string", "enum": ["true"]},
     }
+
+
+def _evaluation_responses(operation: dict[str, Any]) -> None:
+    """The original report has no replay member. A successful resend is complete."""
+    responses = operation["responses"]
+    success = responses["200"]["content"]["application/json"]["schema"]
+    success.update(
+        required=["run", "agent", "dataset", "ledger", "result_sha256", "figures"],
+        properties={
+            "run": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {"id": {"type": "string", "format": "uuid"}},
+            },
+            "comparison": {"type": "object", "description": "As saved with this run."},
+            "replay": {
+                "type": "object",
+                "required": ["complete", "unavailable"],
+                "properties": {
+                    "complete": {"const": True},
+                    "unavailable": {"type": "object", "maxProperties": 0},
+                },
+                "additionalProperties": False,
+            },
+        },
+    )
+    errors = {
+        "400": "Malformed or duplicate key, or invalid evaluation.",
+        "404": "Unknown agent or dataset.",
+        "409": "In progress with Retry-After. Otherwise reconcile changed inputs or caller.",
+        "410": "The original evaluation cannot be verified. No new run was started.",
+        "413": "The request exceeds the deployment body limit.",
+        "422": "Invalid request or the key belongs to a different request.",
+        "429": "Rate, budget or quota reached.",
+        "503": "Evaluation unavailable, cut short, or save not confirmed.",
+    }
+    if operation.get("security"):
+        errors["401"] = "Sign in before asking for an evaluation."
+        errors["403"] = "The caller lacks permission to run or replay this evaluation."
+    for status, description in errors.items():
+        fields: dict[str, Any] = {
+            "error": {"type": "string"},
+            "detail": {"type": ["string", "array"]},
+            "request_id": {"type": "string"},
+        }
+        response: dict[str, Any] = {"description": description}
+        if status in ("409", "429", "503"):
+            fields["paid_again"] = {
+                "const": True,
+                "description": "Another run may charge again. Never retry automatically.",
+            }
+            response["headers"] = {
+                "Retry-After": {
+                    "description": "Seconds to wait. Retry automatically only when present.",
+                    "schema": {"type": "integer", "minimum": 1},
+                }
+            }
+        response["content"] = {
+            "application/json": {
+                "schema": {"type": "object", "required": ["detail"], "properties": fields}
+            }
+        }
+        responses[status] = response
 
 
 def mounted(schema: dict[str, Any], registry: Mapping[str, Any], *, prefix: str) -> None:
@@ -573,6 +638,11 @@ def _secure(
             "deployment (`operate`: the one `MENDARI_OPERATOR_ORG` names; in claims mode without "
             "it, any administrator; never a key, a token or another organization's administrator)"
         )
+        operation["description"] = f"{operation.get('description', '')}\n\n**Needs** {needed}."
+        return
+    if permission == "evaluate":  # neither of the two machine roles can evaluate
+        operation["security"] = [{"session": []}]
+        needed = "an administrator with the `evaluate` permission, including on retries"
         operation["description"] = f"{operation.get('description', '')}\n\n**Needs** {needed}."
         return
     if permission == "keys":  # people only (server/auth.py PEOPLE_ONLY)

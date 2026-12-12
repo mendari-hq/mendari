@@ -144,7 +144,11 @@ in the security log. Count the lines by event and `reason` for the window:
   `statement`, `idle`, `connection`, `row`) is a busy store, which stopped one of
   its remote calls (its budget could not be counted, its agent's connection could not be read)
   or kept its report from being saved before its deadline: run it again once the database
-  answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
+  answers, and like `decide.unrecorded` it is to be 0. `evaluation_deadline` means a keyed
+  synchronous run reached its four-minute work limit. Request fewer cases with `limit`.
+  For `evaluation_changed`, reconcile calls made before the provider configuration changed.
+  If `paid_again` is true, review costs before restarting. No partial report was saved.
+  `stop` is an instance told to stop while
   it ran: it is run again elsewhere. `budget_exhausted` and `quota_exhausted` are a daily count
   that ran out part-way (the deployment's budget, an organization's `eval_llm` quota): raise it,
   or run it again tomorrow. `connections` is every connection to the services the instance

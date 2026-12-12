@@ -94,6 +94,8 @@ READ_WITHIN = "mendari.read_within_s"
 # Opt in to receiving a complete, bounded success inside a keyed try. Streaming
 # callers keep the original transport contract unless they supply this limit.
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
+# A synchronous evaluation can need time for a lease to lapse and a full second run.
+KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
 # Bound a decision reply (including any held text), for the client and sandbox.
 MAX_ANSWER_BYTES = 16 * 2**20
 
@@ -197,7 +199,7 @@ class Retrying(httpx.BaseTransport):
 
     def _keyed(self, request: httpx.Request) -> httpx.Response:
         """A request with a key, asked again until its deadline."""
-        until = _now() + self._deadline_s
+        until = _now() + request.extensions.get(KEYED_DEADLINE_S, self._deadline_s)
         attempt = 0
         limit = request.extensions.get(READ_KEYED_BYTES)
         while True:
