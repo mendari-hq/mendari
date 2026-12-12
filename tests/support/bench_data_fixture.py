@@ -271,8 +271,17 @@ def _late_stream(store: Store) -> JSON:
         }
 
 
-def _checked(store: Store, scenario: Scenario, fixture: JSON, *, tail: bool = False) -> JSON:
-    expected, head = cut(store)
+def _checked(
+    store: Store,
+    scenario: Scenario,
+    fixture: JSON,
+    *,
+    tail: bool = False,
+    starting: tuple[int, str] | None = None,
+) -> JSON:
+    # A read-only verifier already counted its private cut on entry. A writer must
+    # count the changed chain independently, outside the interval timed below.
+    expected, head = cut(store) if starting is None else starting
     statement = fixture["checkpoint"]
     start = time.perf_counter_ns()
     if isinstance(store, AuditStore):
@@ -484,7 +493,7 @@ def exercise(
         events, head = cut(store)
         require((events, head) == (fixture["events"], fixture["head"]), "wrong starting cut")
         if job in ("verify", "tail"):
-            result = _checked(store, scenario, fixture, tail=job == "tail")
+            result = _checked(store, scenario, fixture, tail=job == "tail", starting=(events, head))
         elif job in ("purge", "resume"):
             from tests.support import bench_data_engine, bench_data_registry
 

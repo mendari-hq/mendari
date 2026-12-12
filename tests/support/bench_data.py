@@ -40,6 +40,8 @@ MAX_BYTES = 64 * 1024
 WORKER = "from tests.support.bench_data import _worker; _worker()"
 PROFILES = ("engine", "registry")
 BACKENDS = ("sqlite", "postgres")
+COMMON_JOBS = ("seed", "rebuild", "verify", "purge")
+ENGINE_JOBS = (*COMMON_JOBS, "tail", "export", "queue", "benchmark", "resume")
 SETTINGS = (
     "MENDARI_",
     "PG",
@@ -76,10 +78,7 @@ class Recipe:
 
     @property
     def jobs(self) -> tuple[str, ...]:
-        both = ("seed", "rebuild", "verify", "purge")
-        return both + (
-            ("tail", "export", "queue", "benchmark", "resume") if self.profile == "engine" else ()
-        )
+        return ENGINE_JOBS if self.profile == "engine" else COMMON_JOBS
 
 
 class ScaleRecipe(Recipe):
@@ -184,7 +183,7 @@ class _Targets:
         self.owned: set[str] = set()
 
     def __call__(self, job: str) -> str:
-        if job not in Recipe("engine", 200, 0).jobs:
+        if job not in ENGINE_JOBS:
             raise ValueError("unknown job")
         target = self.create(job)
         self.owned.add(job)
@@ -422,6 +421,8 @@ def _child(
         raise RuntimeError("worker failed")
     result = json.loads(output)
     if guard:
+        if wall > guard.limits.worker_seconds * 1000:
+            raise Stopped("worker-timeout")
         guard.check_rss(result["peak_rss_bytes"])
         if "typescript" in result:
             guard.check_rss(result["typescript"]["peak_rss_bytes"])
@@ -526,6 +527,12 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
             job["audited_reads"] > 0
             and job["verified_events"] == events + job["audited_reads"]
             and set(job["cells"]) == labels
+            and all(
+                c["returned"] == 0
+                if label.startswith("empty/") or label.endswith("/missing")
+                else 0 < c["returned"] <= 50
+                for label, c in job["cells"].items()
+            )
             and job["audited_reads"]
             == sum(
                 c["returned"] * c["samples"]
@@ -560,8 +567,28 @@ def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript:
 
 def _check_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: bool) -> None:
     """Stop at the first incomplete job. Use this same check on a report read back."""
-    if not (job["peak_rss_bytes"] > 0 and job["wall_ms"] >= job["elapsed_ms"] > 0):
+    durations = ["elapsed_ms"]
+    if name in ("seed", "rebuild"):
+        durations.extend(("open_ms", "write_ms", "validation_ms"))
+    if name == "export":
+        durations.append("write_ms")
+    if name in ("purge", "resume"):
+        durations.append("empty_ms")
+    if name not in ("verify", "tail", "export"):
+        durations.append("verify_ms")
+        if recipe.profile == "engine" or name != "purge":
+            durations.append("integrate_ms")
+            if job["turns"] < 1 or job["leaves"] != job["verified_events"] + 2:
+                raise ValueError("incomplete signed cut")
+    if not (
+        job["peak_rss_bytes"] > 0
+        and job["prepare_database_ms"] >= 0
+        and len(job["load_1m"]) == 2
+        and all(job["wall_ms"] >= job[key] > 0 for key in durations)
+    ):
         raise ValueError("missing measurement")
+    if name != "tail" and job.get("ok", True) is not True:
+        raise ValueError("worker refused")
     if name in ("seed", "rebuild"):
         if not (
             job["storage"]["database_bytes"] > 0
@@ -621,6 +648,15 @@ def validate_report(report: JSON) -> None:
                 )
             ):
                 raise ValueError("incomplete engineering observation")
+        if "typescript" in report:
+            build = report["typescript"]
+            if not (
+                recipe.profile == "engine"
+                and re.fullmatch(r"v24\.\d+\.\d+", build["node"])
+                and re.fullmatch(r"[0-9a-f]{64}", build["lock_sha256"])
+                and build["build_ms"] > 0
+            ):
+                raise ValueError("incomplete second verifier build")
         for name, job in results.items():
             _check_job(recipe, name, fixture, job, "typescript" in report)
     except (KeyError, TypeError) as error:
@@ -641,8 +677,10 @@ def build_typescript(folder: Path, guard: Guard | None = None) -> JSON:
     (folder / "node").symlink_to(node)
     env = {
         "HOME": str(folder),
+        "TMPDIR": str(folder),
         "PATH": str(Path(node).parent) + os.pathsep + os.defpath,
         "npm_config_cache": str(Path.home() / ".npm"),
+        "npm_config_logs_dir": str(folder / "npm-logs"),
         "npm_config_update_notifier": "false",
     }
 
@@ -741,7 +779,8 @@ def _counts(job: JSON) -> JSON:
 
 
 def _progress(stage: str, state: str, **counts: Any) -> None:
-    print(encoded({"stage": stage, "state": state, **counts}).decode(), file=sys.stderr, flush=True)
+    event = {"scope": "engineering", "qualifying": False, "stage": stage, "state": state, **counts}
+    print(encoded(event).decode(), file=sys.stderr, flush=True)
 
 
 def _failure(stage: str, report: JSON, guard: Guard | None, error: BaseException) -> JSON:
@@ -771,10 +810,12 @@ def run(
 ) -> JSON:
     if backend not in BACKENDS or any(k.startswith(SETTINGS) for k in os.environ):
         raise ValueError("inherited settings or invalid backend")
-    if recipe.engineering != (limits is not None) or (
-        (typescript or recipe.engineering) and typescript != (recipe.profile == "engine")
-    ):
-        raise ValueError("wrong budget or verifier for recipe")
+    if recipe.engineering != (limits is not None):
+        raise ValueError("limits required only for engineering")
+    if typescript and recipe.profile != "engine":
+        raise ValueError("only the engine exports a directory")
+    if recipe.engineering and recipe.profile == "engine" and not typescript:
+        raise ValueError("missing engineering verifier")
     scope = "engineering" if recipe.engineering else "development"
     report: JSON = {
         "format": SCALE_FORMAT if recipe.engineering else FORMAT,
