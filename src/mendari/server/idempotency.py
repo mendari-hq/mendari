@@ -10,7 +10,7 @@ each `GET` that writes, by its method and template, with its policy and why:
 - `in_write`: a route whose only work is its one chained write reserves the key inside that
   write, as `committed`, one statement more under the lock;
 - `derived`: the CDS hook, whose key, when no header comes, is derived from its `hookInstance`
-  (`standards/cds_hooks.py`), over the call's stable parts only;
+  (`server/cds_replay.py`), over the call's stable parts only;
 - `natural`: the route keys itself on what the request carries (a signed record's nonce, an
   archive's digest, one feedback item's card and time, a scheduled job's day);
 - `excluded`: a read, a test post, a session's own setting or ending, OAuth's token endpoint,
@@ -141,7 +141,9 @@ ROUTES: dict[tuple[str, str], Route] = {
         "keyed", "the original collection Bundle and creation Provenance", "decision", fhir=True
     ),
     ("POST", "/api/smart/decide"): Route("pending", _PENDING),
-    ("POST", "/cds-services/{service_id}"): Route("pending", _PENDING),
+    ("POST", "/cds-services/{service_id}"): Route(
+        "derived", "one reserved decision per selected order, or a stable hookInstance", "decisions"
+    ),
     ("POST", "/api/agents/{namespace}/{name}/actions"): Route(
         "in_write",
         "the proposal and the judgment committed for this particular ask",
@@ -500,6 +502,11 @@ class Idempotency:
             key = idempotency.parse_key(raw)
         except KeyRefused as refused:
             await _answer(path, 400, refused)(scope, receive, send)
+            return
+        if route.policy == "derived":
+            # The hook must check the authenticated service, FHIR base and local
+            # request fields before replay. The handler owns both forms of its key.
+            await self.app(scope, receive, send)
             return
         template, params = found
         try:
@@ -957,7 +964,7 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
         return None
     found = _route_of(request.app.router.routes, request.scope)
     route = None if found is None else ROUTES.get((request.method, found[0]))
-    if route is None or route.policy not in ("keyed", "in_write"):
+    if route is None or route.policy not in ("keyed", "in_write", "derived"):
         return None
     try:
         key = idempotency.parse_key(key_headers[0])
@@ -970,7 +977,7 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
     try:
         row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
-        if route.registry:
+        if route.registry or route.policy == "derived":
             raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row

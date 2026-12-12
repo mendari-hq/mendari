@@ -103,6 +103,46 @@ class _Replays(_Notes):
         event = self.replay_event(ids, kind, org, administrative=True)
         return Replay({}) if event is not None else None
 
+    def replay_hook(self, ids: Sequence[str], org: str) -> list[DecisionReplay] | None:
+        """The complete ordered prefix, or none if any decision is gone.
+
+        Read all subjects, original creation events and erasures in one snapshot.
+        Cards need neither receipts, notes, review state nor any retained evidence.
+        """
+        if not ids:
+            return []
+        marks = ", ".join("?" for _ in ids)
+        with self._db.snapshot() as db:
+            rows = db.all(
+                "SELECT d.id, d.org, d.record, d.refused, d.confidence, d.agent_id, "
+                "d.agent_version, d.agent_digest, e.event, e.payload, e.hash, e.prev_hash, "
+                "e.created_at FROM decisions d JOIN audit_events e ON e.decision_id = d.id "
+                f"WHERE d.org = ? AND d.id IN ({marks}) AND e.event = ? "
+                "AND NOT EXISTS (SELECT 1 FROM audit_events x WHERE x.decision_id = d.id "
+                "AND x.event IN ('input.erased', 'input.purged'))",
+                (org, *ids, DECISION_CREATED),
+            )
+        by_id = {row["id"]: row for row in rows}
+        if len(rows) != len(ids) or set(by_id) != set(ids):
+            return None
+        histories = []
+        for subject in ids:
+            row = by_id[subject]
+            record = _record(row["record"])
+            event = {k: row[k] for k in ("event", "hash", "prev_hash", "created_at")}
+            event["payload"] = json.loads(row["payload"])
+            if not isinstance(event["payload"], dict):
+                return None
+            history = original(row, record, [event])
+            if history is None:
+                return None
+            record.pop("input", None)
+            for answer in record["answers"].values():
+                answer["evidence"] = []
+            history.body = record
+            histories.append(history)
+        return histories
+
     def replay_decision(
         self,
         decision_id: str,

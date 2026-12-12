@@ -98,6 +98,12 @@ def test_ordered_decisions_share_one_commit_with_each_part_and_the_last_with_the
     assert len(set(seen)) == count == decided(store)
     [row] = rows(store)
     assert row["parts"] == count and row["state"] == "committed" and row["status"] == 200
+    # Ordered ids, the base, plan and their proof, then one immutable binding
+    # per decision. Even identical chart values belong to different asks.
+    refs = row["ids"].split()
+    assert len(refs) == count + 3 + 3 * count
+    assert len(set(refs[count + 3 :: 3])) == count
+    assert all(len(value) == 64 and int(value, 16) >= 0 for value in refs[count:])
     for i, card in enumerate(cards):
         [suggestion] = card["suggestions"]
         assert suggestion["uuid"] == cds_hooks.suggestion_id(seen[i])
@@ -170,7 +176,7 @@ def test_explicit_key_wins_and_binds_the_whole_request(
     assert decided(store) == len(rows(store)) == 3
 
 
-@pytest.mark.parametrize("instance", [None, "", "not-a-uuid", 42, " "])
+@pytest.mark.parametrize("instance", [None, "", "not-a-uuid", 42, " ", str(uuid.UUID(int=0))])
 def test_no_usable_instance_preserves_the_unkeyed_path(
     served: tuple[TestClient, AuditStore],
     instance: Any,
@@ -590,3 +596,397 @@ def test_client_retries_a_lost_reply_with_a_new_assertion_for_the_same_operation
         assert len(seen) == len({item[0] for item in seen}) == 5
         assert {item[1] for item in seen} == {reply.key}
         assert len({item[2] for item in seen}) == 1 and decided(store) == 1
+
+
+def test_a_silent_order_counts_and_a_later_hold_applies_only_to_remaining_work(
+    tmp_path: Path,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from mendari.providers.agent import AgentProvider
+
+    def show(manifest: dict[str, Any]) -> None:
+        manifest["cds_hooks"]["card"]["show"] = ["routine"]
+
+    before = AgentProvider.answer
+    labels = iter(["routine", "none", "routine"])
+
+    def canned(self: AgentProvider, inputs: Any) -> Any:
+        result = before(self, inputs)
+        primary = result.answers["follow_up"]
+        label = next(labels)
+        values = {name: float(name == label) for name in ("routine", "none", "soon")}
+        return replace(
+            result,
+            answers={
+                **result.answers,
+                "follow_up": replace(primary, label=label, confidence=1.0, probabilities=values),
+            },
+        )
+
+    original = Decision.decide_fhir
+
+    def busy(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        if kwargs["focus"]["id"] == "draft-2":
+            raise StoreBusy("lock")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentProvider, "answer", canned)
+    app = create_app(db_path=db_target, agents_paths=[order_sign(tmp_path, manifest=show)])
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        body = orders(3)
+        with monkeypatch.context() as paused:
+            paused.setattr(Decision, "decide_fhir", busy)
+            first = client.post(ORDERS_SERVICE, json=body)
+        previous, warning = first.json()["cards"]
+        assert "decided 2 of 3" in warning["detail"]
+        assert previous["suggestions"][0]["actions"][0]["resource"]["status"] == "ready"
+        [row] = rows(store)
+        assert row["state"] == "partial" and decided(store) == 2
+        names = row["ids"].split()[:3]
+        store.hold_automation(
+            org="default", agent_id=None, agent_digest=None, reason="synthetic hold", set_by="test"
+        )
+        resumed = client.post(ORDERS_SERVICE, json=body)
+        kept, new = resumed.json()["cards"]
+        assert kept == previous and [kept["uuid"], new["uuid"]] == [names[0], names[2]]
+        assert new["suggestions"][0]["actions"][0]["resource"]["status"] == "requested"
+        replay = client.post(ORDERS_SERVICE, json=body)
+        assert replay.json() == resumed.json() and replay.headers[REPLAYED] == "true"
+        assert decided(store) == 3 and store.verify()["ok"]
+
+
+def test_a_missing_mapping_or_unprovable_reference_allows_no_suggestion(
+    tmp_path: Path,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from tests.conftest import TRIAGE_DIR
+
+    agent = tmp_path / "agent"
+    shutil.copytree(TRIAGE_DIR, agent)
+    with TestClient(create_app(db_path=db_target, agents_paths=[agent])) as client:
+        body = message_hook()
+        del body["context"]["communicationId"]
+        first = client.post(HOOK, json=body)
+        [card] = first.json()["cards"]
+        assert card["suggestions"]
+        monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+        for missing in ("reference", "mapping"):
+            if missing == "reference":
+                body["prefetch"] = message_hook(2)["prefetch"]
+            else:
+                body["prefetch"] = message_hook()["prefetch"]
+                (agent / "fhir" / "mapping.yaml").unlink()
+            replay = client.post(HOOK, json=body)
+            [warning] = replay.json()["cards"]
+            assert replay.headers[REPLAYED] == "true" and warning["uuid"] == card["uuid"]
+            assert warning["indicator"] == "warning" and "suggestions" not in warning
+            assert "triage-message" not in replay.text
+
+
+def test_an_unidentified_order_or_another_patients_reference_is_never_actionable(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    order = draft(SHOWCASE)
+    order.pop("id")
+    other = {**order, "id": "draft-1", "subject": {"reference": "Patient/another-subject"}}
+    body = order_hook(SHOWCASE, order, other)
+    first = client.post(ORDERS_SERVICE, json=body)
+    assert first.status_code == 200 and decided(store) == 2
+    again = client.post(ORDERS_SERVICE, json=body)
+    assert again.headers[REPLAYED] == "true" and again.json() == first.json()
+    for card in first.json()["cards"]:
+        assert card["indicator"] == "warning" and "suggestions" not in card
+    assert "another-subject" not in first.text
+
+
+def test_an_invalid_refreshed_token_or_a_workflow_link_cannot_be_hidden_by_a_hit(
+    served: tuple[TestClient, AuditStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, store = served
+    request, ehr = message_ehr()
+    ehr.install(monkeypatch)
+    first = client.post(HOOK, json=request)
+    assert first.status_code == 200 and len(ehr.requests) == 2, first.text
+    monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+    for headers in ({"X-Mendari-After": str(uuid.uuid4())}, {"X-Mendari-Shadow": "1"}):
+        refused = client.post(HOOK, json=request, headers=headers)
+        assert refused.status_code == 422 and REPLAYED not in refused.headers
+    request["fhirAuthorization"]["access_token"] = "invalid token marker"
+    refused = client.post(HOOK, json=request)
+    assert refused.status_code == 422 and "marker" not in refused.text
+    assert len(ehr.requests) == 2 and decided(store) == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "encrypt", "hash"])
+def test_hook_replay_never_carries_text_evidence_salts_or_tokens(
+    tmp_path: Path,
+    db_target: str,
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tests.test_no_text_in_fhir_answers import MARK, MESSAGES, SERVICE, marked_agents
+    from tests.test_replay_matrix import phi_env
+
+    phi_env(monkeypatch, mode)
+    app = create_app(db_path=db_target, agents_paths=[marked_agents(tmp_path / "agents")])
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        body = message_hook(1, MESSAGES["HUMAN_REVIEW"])
+        body["fhirAuthorization"] = {"access_token": "synthetic-token-canary"}
+        first = client.post(SERVICE, headers=KEY, json=body)
+        assert first.status_code == 200 and first.json()["cards"]
+        decision = first.json()["cards"][0]["uuid"]
+        store.resolve_review(
+            decision,
+            final_label="other",
+            reviewer="synthetic",
+            texts={"acknowledgement": "withhold"},
+        )
+        replay = client.post(SERVICE, headers=KEY, json=body)
+        assert replay.headers[REPLAYED] == "true" and replay.json() == first.json()
+        [row] = rows(store)
+        kept = json.dumps(row)
+        logs = capsys.readouterr().out
+        for marker in (
+            MARK,
+            MESSAGES["HUMAN_REVIEW"],
+            "synthetic-token-canary",
+            body["hookInstance"],
+            *KEY.values(),
+        ):
+            assert marker not in first.text + replay.text + kept + logs
+        for value in (row["key_hash"], row["fingerprint"], row["claim"]):
+            assert value not in logs
+        for word in ('"outputs"', '"release"', '"receipt"', '"evidence"', '"replay"'):
+            assert word not in replay.text
+        assert "input.read" not in {event["event"] for event in store.events()}
+        assert store.verify()["ok"]
+
+
+def test_site_code_selection_is_pinned_while_partial_and_does_not_drift_on_replay(
+    tmp_path: Path,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.support.fixture_records import site_code_map
+
+    twin = order_sign(tmp_path)
+    monkeypatch.setenv("MENDARI_SITE_CODES", json.dumps(site_code_map(orders=True)))
+    local = draft(SHOWCASE, site="only")
+    body = order_hook(SHOWCASE, local, {**local, "id": "second-local"})
+    real = Decision.decide_fhir
+
+    def busy(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        if kwargs["focus"]["id"] == "second-local":
+            raise StoreBusy("connection")
+        return real(self, *args, **kwargs)
+
+    with TestClient(create_app(db_path=db_target, agents_paths=[twin])) as first:
+        with monkeypatch.context() as patch:
+            patch.setattr(Decision, "decide_fhir", busy)
+            partial = first.post(ORDERS_SERVICE, json=body, headers=KEY)
+        assert partial.json()["cards"][-1]["summary"] == cds_hooks.NOT_DECIDED_SUMMARY
+        complete = first.post(ORDERS_SERVICE, json=body)
+        assert len(complete.json()["cards"]) == 2
+    monkeypatch.delenv("MENDARI_SITE_CODES")
+    monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+    with TestClient(create_app(db_path=db_target, agents_paths=[twin])) as restarted:
+        changed = restarted.post(ORDERS_SERVICE, json=body, headers=KEY)
+        assert changed.status_code == 409 and "retry-after" not in changed.headers
+        replay = restarted.post(ORDERS_SERVICE, json=body)
+        assert replay.headers[REPLAYED] == "true"
+        assert [c["uuid"] for c in replay.json()["cards"]] == [
+            c["uuid"] for c in complete.json()["cards"]
+        ]
+        assert all("suggestions" not in c for c in replay.json()["cards"])
+
+
+def test_a_corrupt_derived_fingerprint_is_not_a_genuine_mismatch(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    body = message_hook()
+    first = client.post(HOOK, json=body)
+    assert first.status_code == 200
+    set_row(store, "fingerprint = ?", ("a" * 64,))
+    damaged = client.post(HOOK, json=body)
+    assert damaged.status_code == 410 and decided(store) == 1
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 409, 410, 412, 422, 503])
+def test_caller_never_drops_a_key_or_retries_a_terminal_answer(status: int) -> None:
+    import httpx
+
+    from mendari.client import CallFailed, Client
+
+    sent = []
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["idempotency-key"])
+        return httpx.Response(status, json={"detail": "refused"})
+
+    with Client("https://engine.example", transport=httpx.MockTransport(refused)) as client:
+        with pytest.raises(CallFailed) as error:
+            client.cds_invoke("mendari-test.triage", message_hook(), key="one-operation")
+        assert error.value.answer.status == status and sent == ["one-operation"]
+        with pytest.raises(ValueError):
+            client.cds_invoke("mendari-test.triage/feedback", message_hook())
+        with pytest.raises(ValueError):
+            client.cds_invoke("mendari-test.triage", message_hook(), key="")
+        with pytest.raises(ValueError):
+            client.cds_invoke("mendari-test.triage", message_hook(), assertion=lambda: "")
+        assert len(sent) == 1
+
+
+def test_zero_selected_orders_validate_refreshed_input_without_fetch_or_charge(
+    served: tuple[TestClient, AuditStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.server.limits import DailyCap
+
+    client, store = served
+    monkeypatch.setattr(DailyCap, "check", forbidden)
+    monkeypatch.setattr(cds_hooks, "fetch", forbidden)
+    request = orders(0)
+    del request["prefetch"]
+    initial = client.post(ORDERS_SERVICE, json=request)
+    assert initial.status_code == 200 and initial.json() == {"cards": []}
+    assert client.post(ORDERS_SERVICE, json=request).headers[REPLAYED] == "true"
+    request["prefetch"] = {"patient": {"resourceType": "Patient", "id": "synthetic-wrong"}}
+    refused = client.post(ORDERS_SERVICE, json=request)
+    assert refused.status_code == 422 and "synthetic-wrong" not in refused.text
+    assert decided(store) == 0 and len(rows(store)) == 1
+
+
+def test_no_fetch_or_prior_work_at_the_daily_cap_for_a_new_key(
+    tmp_path: Path,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_limits import capped
+
+    capped(monkeypatch, 0)
+    app = create_app(db_path=db_target, agents_paths=[CHART_DIR.parent, order_sign(tmp_path)])
+    with TestClient(app) as client, AuditStore(db_target) as store:
+        request, ehr = message_ehr()
+        ehr.install(monkeypatch)
+        headers = {**service_key(db_target), **KEY}
+        denied = client.post(HOOK, json=request, headers=headers)
+        assert denied.status_code == 429 and "retry-after" in denied.headers
+        assert not ehr.requests and not rows(store) and not decided(store)
+        empty = client.post(ORDERS_SERVICE, json=orders(0), headers=headers)
+        assert empty.status_code == 200 and empty.json() == {"cards": []}
+        assert not decided(store) and rows(store)[0]["parts"] == 0
+
+
+def test_an_explicit_key_does_not_need_a_hook_instance(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    body = message_hook()
+    del body["hookInstance"]
+    first = client.post(HOOK, json=body, headers=KEY)
+    second = client.post(HOOK, json=body, headers=KEY)
+    assert first.status_code == second.status_code == 200 and second.json() == first.json()
+    assert second.headers[REPLAYED] == "true" and decided(store) == 1
+
+
+def test_a_missing_binding_a_substituted_digest_and_a_stray_single_child_are_gone(
+    served: tuple[TestClient, AuditStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, store = served
+    body = message_hook()
+    first = client.post(HOOK, json=body)
+    assert first.status_code == 200
+    [original] = rows(store)
+    refs = original["ids"].split()
+    monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+    for changed in (refs[:-3], refs[:-1], [*refs[:-2], "0" * 64, refs[-1]]):
+        set_row(store, "ids = ?", (" ".join(changed),))
+        refused = client.post(HOOK, json=body)
+        assert refused.status_code == 410 and REPLAYED not in refused.headers
+    set_row(store, "ids = ?", (original["ids"],))
+    with store._db.session(exclusive=False, counter=True) as db:
+        db.all(
+            "INSERT INTO idempotency_parts (org, principal, key_hash, part, id, state) "
+            "VALUES (?, ?, ?, 0, ?, 'committed')",
+            (original["org"], original["principal"], original["key_hash"], refs[0]),
+        )
+    assert client.post(HOOK, json=body).status_code == 410 and decided(store) == 1
+
+
+def test_a_malformed_body_or_duplicate_protocol_header_has_no_effect(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    client, store = served
+    duplicate = [*KEY.items(), ("Content-Type", "application/json"), ("Content-Type", "text/plain")]
+    assert client.post(HOOK, json=message_hook(), headers=duplicate).status_code == 400
+    malformed = client.post(
+        HOOK, content=b'{"hook":"\\ud800"}', headers={**KEY, "Content-Type": "application/json"}
+    )
+    assert malformed.status_code == 400 and not rows(store) and decided(store) == 0
+
+
+def test_replay_preserves_the_ehr_declaration_but_checks_launch_links_again(
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.support.chart_ehr import ChartEhr
+    from tests.support.chart_fixture import SERVICE, hook
+    from tests.support.fixture_records import BASE, ehr_declaration
+
+    ehr = ChartEhr.of(SHOWCASE)
+    ehr.install(monkeypatch)
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
+    monkeypatch.setenv("MENDARI_SMART_EHRS", f"{BASE}=default:decide")
+    monkeypatch.setenv("MENDARI_SMART_CLIENT_ID", "synthetic-app")
+    monkeypatch.setenv("MENDARI_EHR_DECLARATIONS", json.dumps(ehr_declaration()))
+    body = hook(SHOWCASE, fhir_server=BASE, prefetched=False)
+    with TestClient(create_app(db_path=db_target)) as first:
+        original = first.post(SERVICE, json=body)
+        assert original.status_code == 200, original.text
+        [card] = original.json()["cards"]
+        assert "medications may be incomplete" in card["detail"]
+        assert any(link["type"] == "smart" for link in card["links"])
+        assert ehr.requests and not any(s.startswith("MedicationStatement") for s in ehr.searches())
+        ehr.requests.clear()
+    monkeypatch.delenv("MENDARI_SMART_CLIENT_ID")
+    monkeypatch.delenv("MENDARI_EHR_DECLARATIONS")
+    monkeypatch.setattr(Decision, "decide_fhir", forbidden)
+    with TestClient(create_app(db_path=db_target)) as retry:
+        replay = retry.post(SERVICE, json=body)
+        assert replay.headers[REPLAYED] == "true" and not ehr.requests
+        card["links"] = [link for link in card["links"] if link["type"] != "smart"]
+        assert replay.json() == {"cards": [card]}
+
+
+def test_a_refused_record_and_a_rule_outside_show_use_their_own_card_words(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    from dataclasses import replace
+
+    from tests.support.chart_fixture import SERVICE, hook
+
+    client, store = served
+    refused = hook(replace(SHOWCASE, id="younger-example", age=12))
+    urgent = message_hook(4, "I have chest pain since this morning.")
+    for route, body in ((HOOK, urgent), (SERVICE, refused)):
+        first = client.post(route, json=body)
+        again = client.post(route, json=body)
+        assert first.status_code == 200 and len(first.json()["cards"]) == 1
+        assert again.headers[REPLAYED] == "true" and again.json() == first.json()
+        [card] = first.json()["cards"]
+        if route == SERVICE:
+            assert cds_hooks.REFUSED_DETAIL in card["detail"]
+        else:
+            assert card["indicator"] == "critical" and "emergency" in card["summary"].lower()
+    assert decided(store) == 2 and store.verify()["ok"]

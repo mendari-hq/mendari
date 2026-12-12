@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -70,7 +71,7 @@ def hook_request() -> dict[str, Any]:
     refill = {**COMMUNICATION, "payload": [{"contentString": "a refill of my lisinopril"}]}
     return {
         "hook": "mendari-message-received",
-        "hookInstance": "d1577c69-dfbe-44ad-ba6d-3e05e953b2ea",
+        "hookInstance": str(uuid.uuid4()),  # independent work for each slot
         "context": {"communicationId": "msg-1", "patientId": "pat-1"},
         "prefetch": {"communication": refill, "patient": PATIENT},
     }

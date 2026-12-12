@@ -1713,6 +1713,22 @@ class Decision:
                 without = [kind for kind in spec.resources or {} if kind in types]
                 if without:
                     limited.append(limitation(name, without, declaration.attested_by))
+        claim = idempotency.claimed("decision") if self.store is not None else None
+        if claim is not None and claim.before_fhir is not None:
+            # Bind the effective chart (including linked reads) and the exact
+            # proposal target before spending an upstream key. Neither the
+            # original input nor its references belong in the reservation.
+            claim.before_fhir(
+                {
+                    "input": kept_as_json(mapped.value),
+                    "coverage": coverage,
+                    "translated": mapped.translated,
+                    "rejected": rejected,
+                    "unread": sorted(unread),
+                    "limited": limited,
+                },
+                adapter.task_references(indexed),
+            )
         result = self.decide(
             mapped.value,
             input_issues=[issue.to_dict() for issue in issues],
