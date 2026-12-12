@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+"""E6 phase 0. The predecessor cannot be replaced by the tree comparing itself."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from scripts import check_contracts as check
+from scripts import contract_snapshot as snapshot
+
+from tests.support.older import RELEASES
+
+HERE = Path(__file__).parent / "contracts"
+RELEASE = HERE / "releases" / "0.5.0"
+
+
+def test_stable_is_chosen_in_version_order_even_on_an_unbumped_development_tree() -> None:
+    assert snapshot.stable(["0.5.0", "0.11.0rc1", "0.10.0", "0.9.1"]) == "0.10.0"
+    assert snapshot.stable(RELEASES) == "0.5.0"
+    with pytest.raises(ValueError):
+        snapshot.stable(["1.0.0a1"])
+
+
+def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(tmp_path: Path) -> None:
+    release = RELEASES["0.5.0"]
+    with pytest.raises(ValueError, match="tag"):
+        snapshot.identity(tmp_path)
+    for changed in (
+        replace(release, sha256="0" * 64),
+        replace(release, uploaded="2026-12-12T05:00:00Z"),
+        replace(release, mark="mendari-engine/4"),
+        replace(release, url="https://example.invalid/other.whl"),
+    ):
+        with pytest.raises(ValueError, match="release"):
+            snapshot.check_pin(changed)
+    wheel = tmp_path / release.wheel
+    wheel.write_bytes(b"imports as the right version")
+    with pytest.raises(ValueError, match="wheel"):
+        snapshot.verify_wheel(wheel, release)
+
+
+def test_the_release_contains_observations_with_an_immutable_identity() -> None:
+    saved = check.release(RELEASE)
+    index = json.loads((RELEASE / "index.json").read_bytes())
+    meta = index["release"]
+    assert meta["version"] == "0.5.0"
+    assert meta["commit"] == "99732607858e146aa3134bd4bef9c67493974b1b"
+    assert meta["tree"] == "377e501b12f14915d9fe756be8c6a5ddec6ab91e"
+    assert meta["sha256"] == RELEASES["0.5.0"].sha256
+    assert meta["uploaded"] == RELEASES["0.5.0"].uploaded
+    assert not meta["layout_hook"]
+    assert meta["image_verification"] == "not checked"
+    assert set(saved) == {"agent", "decisions", "events", "http"}
+    for surface in saved:
+        entry = index["contracts"][surface]
+        assert entry["evidence"] == "observations"
+        assert all(entry[field] for field in ("producer", "consumer", "direction"))
+        assert (
+            entry["sha256"]
+            == hashlib.sha256((RELEASE / f"{surface}.json").read_bytes()).hexdigest()
+        )
+
+
+@pytest.mark.parametrize("change", ["byte", "digest", "substitute", "extra", "missing", "symlink"])
+def test_a_rewritten_or_incomplete_release_is_not_a_baseline(tmp_path: Path, change: str) -> None:
+    folder = tmp_path / "release"
+    shutil.copytree(RELEASE, folder)
+    path = folder / "agent.json"
+    if change == "byte":
+        path.write_bytes(path.read_bytes() + b" ")
+    elif change == "digest":
+        path.write_bytes(b"{}\n")
+        index = json.loads((folder / "index.json").read_bytes())
+        index["contracts"]["agent"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (folder / "index.json").write_bytes(snapshot.encode(index))
+    elif change == "substitute":
+        shutil.copyfile(HERE / "registry-4.json", folder / "events.json")
+    elif change == "extra":
+        (folder / "surprise.json").write_bytes(b"{}")
+    else:
+        path.unlink()
+        if change == "symlink":
+            path.symlink_to(RELEASE / path.name)
+    with pytest.raises(ValueError):
+        check.release(folder)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"x":1,"x":2}',
+        b'{"x":NaN}',
+        b'{"x":1e999}',
+        b"[" * 2000 + b"]" * 2000,
+        b'{"invented":"private-sentinel"}' + b" " * (2 << 20),
+    ],
+)
+def test_bad_evidence_is_bounded_and_never_printed(tmp_path: Path, body: bytes) -> None:
+    path = tmp_path / "input"
+    path.write_bytes(body)
+    with pytest.raises(ValueError) as exc:
+        check.read(path)
+    assert "private-sentinel" not in str(exc.value)
+
+
+def test_capture_never_overwrites_an_existing_release(tmp_path: Path) -> None:
+    protected = tmp_path / "index.json"
+    protected.write_bytes(b"keep")
+    with pytest.raises(FileExistsError):
+        snapshot.write(tmp_path, {"index": {"old": False}})
+    assert protected.read_bytes() == b"keep"
+
+
+def test_an_unreviewed_delta_or_a_stale_exception_never_passes() -> None:
+    saved = check.release(RELEASE)
+    with pytest.raises(ValueError, match=r"stale|transition"):
+        check.compare(saved, saved)
+
+
+def test_the_local_candidate_is_a_separate_producer() -> None:
+    candidate: dict[str, Any] = snapshot.candidate()
+    saved = check.release(RELEASE)
+    assert saved["events"]["registry"]["mark"] == "mendari-registry/3"
+    assert candidate["events"]["registry"]["mark"] == "mendari-registry/4"
+    assert saved["events"]["engine"]["mark"] == "mendari-engine/5"
+    assert saved["events"]["engine"] == candidate["events"]["engine"]
+    assert len(candidate["events"]["registry"]["kinds"]) == 29
+    assert len(saved["events"]["registry"]["kinds"]) == 27
+    assert len(saved["events"]["engine"]["kinds"]) == 65
+    check.compare(saved, candidate)
