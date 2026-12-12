@@ -34,6 +34,10 @@
   registry signs its head for a day (`hub/checkpoint.py`, `RegistryStore.checkpoint`, `mendari
   registry checkpoint`): kept outside the database, the statement shows a chain rewritten from
   before it (`verify(head=…)`). Nothing of it is stored here.
+- **Public statements** (log spec §10.6). `agent.submitted`, `agent.recalled` and `agent.deleted`
+  keep the private record. A listed version also gets a minimal `agent.published` statement and,
+  on recall or deletion, one `agent.yanked` statement. Opening the log and approving a namespace
+  check the original records before issuing any statements (`hub/publications.py`).
 - **Reviews.** A registry reviewer records the risk level a version's review found (under the
   engine, at `/api/registry/review/...`; otherwise the operator's `mendari registry review`);
   until then the version's risk level is shown as declared by the publisher.
@@ -107,11 +111,12 @@ from pydantic_core import from_json, to_json
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 
-from mendari import __version__
+from mendari import __version__, settings
 from mendari.core import clock, idempotency
 from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
 from mendari.core.db import (
+    AfterDDL,
     Backend,
     Baseline,
     Delete,
@@ -146,6 +151,7 @@ from mendari.hub import (
     acceptance,
     archive,
     evaluation_page,
+    publications,
     regression,
     site_evidence,
     site_signing,
@@ -157,6 +163,9 @@ from mendari.hub import evaluations as publisher_evaluations
 from mendari.hub import site_reports as site_report_store
 from mendari.hub import sites as site_store
 from mendari.hub.opening import Found, Opening, found_in, laid
+from mendari.hub.publications import NAME as _NAME
+from mendari.hub.publications import VERSION as _VERSION
+from mendari.hub.publications import row_sha as _row_sha
 from mendari.server.app import HSTS, SECURITY_HEADERS
 from mendari.server.auth import path_is_whole
 from mendari.server.errors import answered, log_busy, retry_headers
@@ -165,8 +174,6 @@ from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse
 
 logger = logging.getLogger("mendari.registry")
 PublisherType = Literal["community", "verified", "institutional"]
-_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")  # `$` would take a final newline
-_VERSION = re.compile(r"^(?=.{1,64}\Z)[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?\Z")
 # What the registry stores of each version it publishes (`describe`): with the card it rendered
 # itself from the files the digest covers, never the uploaded card, benchmark or leaderboard
 # (ADR-0012).
@@ -177,7 +184,7 @@ MAX_CARD_BYTES = 1_000_000
 PURGE_BATCH = 1_000  # archives `purge_archives` removes in one session under the lock, at most
 _LOCK = 0x0E4_4B0B  # the registry's Postgres advisory lock (the audit store has its own)
 
-# The registry's schema at its mark, `mendari-registry/3` in `hub_meta` (`core/db.py`): the
+# The registry's schema at its mark, `mendari-registry/4` in `hub_meta` (`core/db.py`): the
 # first release's, the baseline, with its migrations (`_migrate`). Refused at open when made by
 # a pre-release Mendari. It may share its database with the engine's: each checks only its own
 # anchor and mark. One chain runs through `hub_events` (`record_event` reads its head over every
@@ -186,16 +193,18 @@ _LOCK = 0x0E4_4B0B  # the registry's Postgres advisory lock (the audit store has
 # second event chained after the same head (a fork), whatever a future writer gets wrong. Its
 # `writer` is the version of the mark the release that chained the row writes, which the
 # database's fence holds to this mark's (ADR-0028): NULL on older rows, never hashed. As
-# `audit_events` (core/audit/).
+# `audit_events` (core/audit/). A second public withdrawal would poison the log for good
+# (spec §10.6): the partial unique index covers public statements only. A writer before /4
+# used those names for the original, private records, which stay behind the bridge.
 REGISTRY_SCHEMA = Baseline(
     name="mendari-registry",
-    version=3,
+    version=4,
     anchor="hub_events",
     table="hub_meta",
     key="key",
     missing="not a Mendari registry (no registry chain in it): give the registry's --db",
 )
-SCHEMA = (
+_TABLES = (
     """
 CREATE TABLE IF NOT EXISTS hub_namespaces (
     name            TEXT PRIMARY KEY,
@@ -233,6 +242,39 @@ CREATE TABLE IF NOT EXISTS hub_events (
     writer      INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hub_events_prev_hash ON hub_events (prev_hash);
+CREATE INDEX IF NOT EXISTS hub_events_event_seq ON hub_events (event, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS hub_events_statement ON hub_events (subject, event)
+    WHERE writer >= 4 AND event IN ('agent.published', 'agent.yanked');
+CREATE TABLE IF NOT EXISTS hub_log_leaves (
+    leaf          BIGINT PRIMARY KEY,
+    seq           BIGINT UNIQUE,
+    org           TEXT,
+    org_prev      BIGINT,
+    org_n         BIGINT,
+    nonce         {blob},
+    introduction  TEXT
+);
+CREATE INDEX IF NOT EXISTS hub_log_leaves_org ON hub_log_leaves (org, leaf);
+CREATE INDEX IF NOT EXISTS hub_log_leaves_org_n ON hub_log_leaves (org, org_n);
+CREATE TABLE IF NOT EXISTS hub_log_tiles (
+    level   INTEGER NOT NULL,
+    idx     BIGINT NOT NULL,
+    width   INTEGER NOT NULL,
+    hashes  {blob} NOT NULL,
+    PRIMARY KEY (level, idx)
+);
+CREATE TABLE IF NOT EXISTS hub_log_heads (
+    size  BIGINT NOT NULL,
+    time  BIGINT NOT NULL,
+    root  {blob} NOT NULL,
+    note  TEXT NOT NULL,
+    PRIMARY KEY (size, time)
+);
+CREATE TABLE IF NOT EXISTS hub_log_walked (
+    one   INTEGER PRIMARY KEY CHECK (one = 1),
+    walk  {blob} NOT NULL,
+    mac   {blob} NOT NULL
+);
 CREATE TABLE IF NOT EXISTS hub_reviews (
     id          TEXT PRIMARY KEY,
     namespace   TEXT NOT NULL,
@@ -308,6 +350,13 @@ CREATE TABLE IF NOT EXISTS hub_acceptances (
     + ";"
     + idempotency.schema(*idempotency.REGISTRY_TABLES)
 )
+# A receipt looks up a subject by equality. Approval also reads a namespace prefix.
+# Postgres needs text_pattern_ops for that LIKE in a locale such as en_US.utf8.
+_SUBJECT_INDEX = (
+    ";\nCREATE INDEX IF NOT EXISTS hub_events_subject ON hub_events (subject{}, event, seq);"
+)
+SCHEMA = _TABLES + _SUBJECT_INDEX.format("")
+_POSTGRES_SCHEMA = _TABLES + _SUBJECT_INDEX.format(" text_pattern_ops")
 
 
 def _now() -> str:
@@ -369,6 +418,21 @@ def _archive_read(opening: Opening, sha256: str) -> Opening:
     (`archive`)."""
     return opening.read(
         "archive", "SELECT archive_sha256 FROM hub_archives WHERE archive_sha256 = ?", (sha256,)
+    )
+
+
+def _withdrawal_read(opening: Opening, namespace: str, name: str, version: str) -> Opening:
+    """One row under the same lock that lists a namespace, recalls and deletes. Neither
+    a prior read of the version nor its submission's `listed` flag tells us its state now."""
+    key = (namespace, name, version)
+    where = "namespace = ? AND name = ? AND version = ?"
+    return opening.read(
+        "withdrawal",
+        f"SELECT EXISTS (SELECT 1 FROM hub_yanks WHERE {where}) AS recalled, "
+        f"EXISTS (SELECT 1 FROM hub_deletions WHERE {where}) AS deleted, "
+        "NOT EXISTS (SELECT 1 FROM hub_claims WHERE namespace = ? "
+        "AND status <> 'approved') AS listed",
+        (*key, *key, namespace),
     )
 
 
@@ -561,11 +625,6 @@ ROWS: dict[str, tuple[str, Callable[[Mapping[str, Any]], str]]] = {
 }
 
 
-def _row_sha(row: Mapping[str, Any]) -> str:
-    """A row as the chain holds it: the SHA-256 of its columns, canonical JSON."""
-    return hashlib.sha256(_canonical(dict(row)).encode()).hexdigest()
-
-
 _TABLE_START = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+) \(")
 
 
@@ -616,7 +675,7 @@ REGISTRY_EVENTS = frozenset(
         *("namespace.approved", "namespace.refused"),
         *("key.added", "key.revoked", "token.issued", "token.revoked"),
         *("agent.published", "agent.reviewed", "agent.accepted", "agent.yanked"),
-        "agent.deleted",
+        *("agent.submitted", "agent.recalled", "agent.deleted"),
         *("evaluation.published", "evaluation.superseded", "report.shared"),
         *("site.registered", "site.verified", "site.refused", "site.closed"),
         *("site.key_added", "site.key_revoked", "site.ticket_issued", "site.ticket_reported"),
@@ -626,6 +685,10 @@ REGISTRY_EVENTS = frozenset(
 
 
 _HUB_EVENT_COLUMNS = ("subject", "event", "payload", "created_at", "prev_hash", "hash", "writer")
+_INSERT_EVENT = (
+    "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, writer) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?)"
+)
 
 
 def record_event(
@@ -654,11 +717,13 @@ def record_event(
         # by the projection the write lays out.
         raise RuntimeError("a converted session names the row it writes by its projection")
     payload = dict(payload)
+    projected: Mapping[str, Any] | None = None
     if row is not None:
         kind, where, params = row
         table, name = ROWS[kind]
         written = db.one(f"SELECT * FROM {table} WHERE {where}", params)
         assert written is not None, (kind, where)
+        projected = written
         payload["row"] = {"kind": kind, "key": name(written), "sha256": _row_sha(written)}
     if stored is not None:
         kind, projected = stored
@@ -667,20 +732,30 @@ def record_event(
             raise ValueError(problem)
         name = ROWS[kind][1]
         payload["row"] = {"kind": kind, "key": name(projected), "sha256": _row_sha(projected)}
-    head, created_at = read_chain_head(db, "hub_events")
-    prev = head or GENESIS
-    body, created = _canonical(payload), created_at
-    digest = _chain_hash(prev, subject, event, body, created)
-    values = (subject, event, body, created, prev, digest, REGISTRY_SCHEMA.version)
+    publications.check_event(event, subject, payload, projected)
+    head, created = read_chain_head(db, "hub_events")
+    values = _event_values(head or GENESIS, created, subject, event, payload)
     if db.converted:  # laid out, and written last by the session's write (ADR-0038)
         db.stage("hub_events", _HUB_EVENT_COLUMNS, [values], [{"seq": None}])
     else:
-        db.all(
-            "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, "
-            "writer) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            values,
-        )
-    keep_head(db, "hub_events", digest, created)  # read once a transaction (ADR-0033)
+        db.all(_INSERT_EVENT, values)
+    keep_head(db, "hub_events", values[5], created)  # read once a transaction (ADR-0033)
+
+
+def _event_values(
+    prev: str, created: str, subject: str, event: str, payload: Mapping[str, Any]
+) -> tuple[str, str, str, str, str, str, int]:
+    body = _canonical(payload)
+    digest = _chain_hash(prev, subject, event, body, created)
+    return subject, event, body, created, prev, digest, REGISTRY_SCHEMA.version
+
+
+def _issue(db: Session, statement: publications.Statement) -> None:
+    """A public statement is an event in its own right, with no new row evidence."""
+    if statement.kind == "agent.published":
+        record_event(db, "agent.published", statement.subject, statement.payload)
+    else:
+        record_event(db, "agent.yanked", statement.subject, statement.payload)
 
 
 def _now_ms() -> str:
@@ -850,10 +925,12 @@ class RegistryStore(
         """`migrate` brings a store an older release made up to this one's schema (ADR-0028);
         without it such a store is opened to read only, and every write raises `NotMigrated`
         (`writes_refused`). As the engine's store (`core/audit/`)."""
+        postgres = str(target).startswith(("postgres://", "postgresql://"))
         self._db: Backend = connect(
             str(target),
-            schema=SCHEMA,
+            schema=_POSTGRES_SCHEMA if postgres else SCHEMA,
             migration=_migrate,
+            first_rows=_first_rows,
             lock_key=_LOCK,
             baseline=REGISTRY_SCHEMA,
             migrate_url=migrate_url,
@@ -1075,13 +1152,7 @@ class RegistryStore(
         own = _signing_key() if approve else None
         opening = Opening().read("claim", "SELECT * FROM hub_claims WHERE namespace = ?", (name,))
         if approve:
-            opening.read(
-                "published",
-                "SELECT v.version FROM hub_versions v LEFT JOIN hub_deletions d ON "
-                "d.namespace = v.namespace AND d.name = v.name AND d.version = v.version "
-                "WHERE v.namespace = ? AND d.version IS NULL LIMIT 1",
-                (name,),
-            )
+            publications.approval_reads(opening, name, self.backend)
         if own is not None:  # what was published while it was pending, and its keys
             opening.read("waiting", f"{_WAITING} AND v.namespace = ?", (name,))
             opening.read(
@@ -1096,7 +1167,8 @@ class RegistryStore(
                 raise HubError(f"no claim on namespace {name!r}", 404)
             if claim["status"] != "pending":
                 raise HubError(f"the claim on {name!r} is already {claim['status']}", 409)
-            if approve and not found.rows("published"):
+            public = publications.at_approval(found) if approve else []
+            if approve and not any(s.kind == "agent.published" for s in public):
                 raise HubError(
                     f"namespace {name!r} has no published version to review: a claim is "
                     "approved with its first publish",
@@ -1109,6 +1181,8 @@ class RegistryStore(
             # Each name written out: the route inventory reads them (tests/test_shipped.py).
             if approve:
                 record_event(db, "namespace.approved", f"namespace:{name}", decided, stored=row)
+                for statement in public:
+                    _issue(db, statement)
             else:
                 record_event(db, "namespace.refused", f"namespace:{name}", decided, stored=row)
             writes: list[Write] = [
@@ -1444,6 +1518,7 @@ class RegistryStore(
         `revoke_token` and `revoke_key` write under: one revoked (or a token expired) meanwhile
         publishes nothing, answered as at the start, and a stored version always precedes its
         key's revocation."""
+        publications.require_version(namespace, name, version)
         revoked = self.revoked_keys(namespace)
         keys = {
             k["key_id"]: archive.load_public_key(k["public_pem"].encode())
@@ -1508,6 +1583,9 @@ class RegistryStore(
             "archive_sha256": verified.sha256,
             "metadata": stored,
         }
+        # The statement can hash the whole row before taking the registry's lock. Whether
+        # it is public is decided only under that lock, from the claim as it stands then.
+        statement = publications.publication(published, metadata["digest"])
         # Every check that can refuse it, on a reader, before the archive's bytes are written
         # (ADR-0038, point 6): the token, the key's revocation, and the version's row, by its
         # key (published, or deleted and kept as a tombstone: either way immutable). It is the
@@ -1540,9 +1618,10 @@ class RegistryStore(
                     if not found.rows("archive"):
                         raise _ArchiveGone
                     claim = found.row("claim")
+                    listed = claim is None or claim["status"] == "approved"
                     record_event(
                         db,
-                        "agent.published",
+                        "agent.submitted",
                         _version_subject(namespace, name, version),
                         {
                             "agent": f"{namespace}/{name}",
@@ -1554,12 +1633,13 @@ class RegistryStore(
                             # The organization the namespace's claim links it to (None: no
                             # claim), and whether the version was listed when it was published.
                             "org": None if claim is None else claim["org"],
-                            "listed": claim is None or claim["status"] == "approved",
+                            "listed": listed,
                         },
                         stored=("versions", published),
                     )
                     writes: list[Write] = [Insert("hub_versions", *laid(published))]
-                    listed = claim is None or claim["status"] == "approved"
+                    if listed:
+                        _issue(db, statement)
                     if own is not None and listed:
                         # Listed as it is published: counter-signed with it. A pending namespace's
                         # versions are signed at approval, a refused one's never.
@@ -1845,6 +1925,7 @@ class RegistryStore(
         """A registry reviewer's review of one version: the risk level the review found (which
         may differ from the one the publisher declared) and a short note. The newest review of a
         version is the one shown; each is chained."""
+        publications.require_version(namespace, name, version)
         found = self.version(namespace, name, version, REVIEWER)
         review_id = secrets.token_hex(8)
         reviewed: dict[str, Any] = {
@@ -1916,6 +1997,7 @@ class RegistryStore(
         version (agent, version, digest, archive), its time is now (within `MAX_SKEW_S`), and its
         signature holds with a key of the namespace's (`signer: publisher`) or the registry's
         own (`signer: registry`). A version is recalled once (409)."""
+        publications.require_version(namespace, name, version)
         found = self.version(namespace, name, version, REVIEWER)
         problem = yank.shape_problem(record)
         if problem:
@@ -1950,13 +2032,16 @@ class RegistryStore(
         if problem:
             raise HubError(f"the yank does not verify: {problem}")
         stored = {field: record[field] for field in (*yank.FIELDS, "signature")}
-        where = ("namespace = ? AND name = ? AND version = ?", (namespace, name, version))
         opening = _token_read(Opening(), token)  # the publisher's token that sent it, if any
-        opening.read("yank", f"SELECT version FROM hub_yanks WHERE {where[0]}", where[1])
+        _withdrawal_read(opening, namespace, name, version)
         with self._db.session(exclusive=True, reads=opening.reads) as db:
             held = found_in(db, opening)
             _still_owned(held, token, namespace)
-            if held.rows("yank"):
+            state = held.row("withdrawal")
+            assert state is not None
+            if state["deleted"]:
+                raise HubError(f"{namespace}/{name}@{version} is already deleted", 409)
+            if state["recalled"]:
                 raise HubError(f"{namespace}/{name}@{version} is already recalled", 409)
             yanked = {
                 "namespace": namespace,
@@ -1967,7 +2052,7 @@ class RegistryStore(
             }
             record_event(
                 db,
-                "agent.yanked",
+                "agent.recalled",
                 _version_subject(namespace, name, version),
                 {
                     **expected,
@@ -1979,6 +2064,8 @@ class RegistryStore(
                 },
                 stored=("yanks", yanked),
             )
+            if state["listed"]:
+                _issue(db, publications.withdrawal(yanked, "yank"))
             db.commit_with([Insert("hub_yanks", *laid(yanked))], "")
         # Answered from what its transaction wrote: the version as read before, recalled.
         return {**found, "yank": json.loads(json.dumps(stored, sort_keys=True))}
@@ -1989,6 +2076,7 @@ class RegistryStore(
         """Recall a version with a record the registry signs with its own key
         (`MENDARI_REGISTRY_SIGNING_KEY`; none: 409, and it says so): a reviewer's recall, the
         operator's. `by` is who asked."""
+        publications.require_version(namespace, name, version)
         own = _signing_key("recall")  # one that is set and is not a key: 503, the operator's
         if own is None:
             raise HubError(f"this registry has no signing key ({yank.KEY_ENV})", 409)
@@ -2013,13 +2101,11 @@ class RegistryStore(
         carried), keeping its row and a tombstone; it is never served, and its version never
         published again. The archive's bytes go when no version that is not deleted needs
         them."""
+        publications.require_version(namespace, name, version)
         found = self.version(namespace, name, version, REVIEWER)
-        where = ("namespace = ? AND name = ? AND version = ?", (namespace, name, version))
         deleted_at = _now_ms()
         sha = found["archive_sha256"]
-        opening = Opening().read(
-            "deleted", f"SELECT version FROM hub_deletions WHERE {where[0]}", where[1]
-        )
+        opening = _withdrawal_read(Opening(), namespace, name, version)
         # The version that can need its archive, by its key (no scan of `hub_versions` under
         # the lock): this one. An archive names its agent and version in its manifest, which a
         # publish checks against the version it keeps it for (`purge_archives` keys an archive
@@ -2038,7 +2124,9 @@ class RegistryStore(
         # tombstone, the archive's removal and its event in one write sent with its COMMIT.
         with self._db.session(exclusive=True, reads=opening.reads) as db:
             held = found_in(db, opening)
-            if held.rows("deleted"):
+            state = held.row("withdrawal")
+            assert state is not None
+            if state["deleted"]:
                 raise HubError(f"{namespace}/{name}@{version} is already deleted", 409)
             tombstone = {
                 "namespace": namespace,
@@ -2067,6 +2155,8 @@ class RegistryStore(
                 },
                 stored=("deletions", tombstone),
             )
+            if state["listed"] and not state["recalled"]:
+                _issue(db, publications.withdrawal(tombstone, "delete"))
             db.commit_with(writes, "")
         # Answered from what its transaction wrote: the version as read before, deleted.
         return {**found, "deleted": {"reason": reason, "at": deleted_at}}
@@ -2153,6 +2243,12 @@ class RegistryStore(
         log_problem = None
         with self._db.snapshot(long=True) as db:
             events = db.all("SELECT * FROM hub_events ORDER BY seq")
+            # A read-only verifier also opens stores from before the log existed.
+            bridge = None
+            if db.relations(("hub_log_leaves",)):
+                bridge = db.one("SELECT seq FROM hub_log_leaves WHERE leaf = 0")
+                if bridge is None or not isinstance(bridge["seq"], int) or bridge["seq"] < 0:
+                    return _broken(None, "the registry log has no bridge", events, GENESIS)
             rows = {kind: db.all(f"SELECT * FROM {table}") for kind, (table, _) in ROWS.items()}
             held = {
                 str(r["archive_sha256"]): bytes(r["data"])
@@ -2163,7 +2259,7 @@ class RegistryStore(
             except LogRefused as refused:
                 log_problem = f"the registry log does not verify ({refused.code})"
         archives = {sha: hashlib.sha256(data).hexdigest() for sha, data in held.items()}
-        checked = self._verified(events, rows, archives, head)
+        checked = self._verified(events, rows, archives, head, bridge["seq"] if bridge else None)
         if checked["ok"] and log_problem:
             checked = _broken(None, log_problem, events, checked["head"])
         if not nul_bytes:
@@ -2176,11 +2272,13 @@ class RegistryStore(
         rows: dict[str, list[dict[str, Any]]],
         archives: dict[str, str],
         head: str | None,
+        bridge: int | None,
     ) -> dict[str, Any]:
         """`verify`'s check of the chain and its rows, on what it read (`archives`: each held
         archive's name and the SHA-256 of its bytes)."""
         prev = GENESIS
         chained: dict[tuple[str, str], str] = {}
+        evidence = publications.Evidence(bridge)
         for event in events:
             seq = int(event["seq"])
             if event["prev_hash"] != prev:
@@ -2191,7 +2289,10 @@ class RegistryStore(
             if digest != event["hash"]:
                 return _broken(seq, "an event was changed", events, prev)
             prev = digest
-            payload = json.loads(event["payload"])
+            try:
+                payload = evidence.payload(event)
+            except HubError:
+                return _broken(seq, "a registry statement or its source is invalid", events, prev)
             if isinstance(payload.get("row"), dict):
                 written = payload["row"]
                 chained[(written["kind"], written["key"])] = written["sha256"]
@@ -2295,7 +2396,7 @@ class RegistryStore(
         ]
 
 
-def _migrate(db: Session, found: int) -> None:
+def _migrate(db: Session, found: int) -> AfterDDL | None:
     """Bring the schema of an earlier release (marked `found`) up to this one's, in the schema
     lock, in the transaction that read the mark (`core/db.py`): the tables it alters, before
     the schema's new tables and indexes are made and the fence and the mark are set. Only an
@@ -2303,9 +2404,51 @@ def _migrate(db: Session, found: int) -> None:
 
     1 to 2: the chain's `writer` (the fence's column).
     2 to 3: idempotency keys (ADR-0037): `hub_idempotency` and `hub_idempotency_parts` are new,
-    and the schema makes them; nothing is altered. The raise fences every release before it."""
-    if found < 2:
-        db.all("ALTER TABLE hub_events ADD COLUMN writer INTEGER")
+    and the schema makes them; nothing is altered.
+    3 to 4: open the log on the old head, then attest the listed versions and withdrawals
+    under the new writer fence, before the transaction that raises the mark commits."""
+    if found >= 4:
+        return None
+    additions = ("ALTER TABLE hub_events ADD COLUMN writer INTEGER",) if found < 2 else ()
+    return AfterDDL(_attest, additions)
+
+
+def _first_rows(found: int | None) -> list[str]:
+    """Open the registry's own log once. Its first signature will set `log.root`."""
+    if found is not None and found >= 4:
+        return []
+    origin = settings.registry_log_origin().replace("'", "''")
+    return [
+        f" INSERT INTO hub_meta (key, value) VALUES ('log.origin', '{origin}');",
+        " INSERT INTO hub_log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM hub_events;",
+    ]
+
+
+def _attest(db: Session) -> None:
+    """Chained in order after the bridge. On Postgres the entire insert is one trip,
+    with one array per column so even a large registry stays below the parameter limit."""
+    statements = publications.at_opening(db)
+    if not statements:
+        return
+    head, created = read_chain_head(db, "hub_events")
+    assert head is not None  # a statement always has an older event
+    rows = []
+    for statement in statements:
+        row = _event_values(head, created, statement.subject, statement.kind, statement.payload)
+        rows.append(row)
+        head = row[5]
+    if db.kind == "postgres":
+        columns = ", ".join(_HUB_EVENT_COLUMNS)
+        db.all(
+            f"INSERT INTO hub_events ({columns}) SELECT {columns} FROM unnest("
+            "?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::integer[]) "
+            f"WITH ORDINALITY AS e({columns}, pos) ORDER BY pos",
+            [list(values) for values in zip(*rows, strict=True)],
+        )
+    else:
+        for row in rows:
+            db.all(_INSERT_EVENT, row)
+    keep_head(db, "hub_events", head, created)
 
 
 def _broken(
@@ -3144,9 +3287,10 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
     )
     async def recall(request: Request, namespace: str, name: str, version: str) -> dict[str, Any]:
         """Recall a version: the namespace's publisher sends a `mendari.yank/1` record it signed
-        with one of the namespace's keys (`mendari yank`). Chained `agent.yanked`; a version is
-        recalled once. The registry's own recall, signed with its key, is a reviewer's (under
-        the engine) or the operator's (`mendari registry recall`)."""
+        with one of the namespace's keys (`mendari yank`). The private record is chained as
+        `agent.recalled`. A listed version also gets a public `agent.yanked` statement, once.
+        The registry's own recall, signed with its key, is a reviewer's (under the engine)
+        or the operator's (`mendari registry recall`)."""
         await run_in_threadpool(require_publisher, request, namespace)
         body = await small_body(request, YankRequest)
         if body.record is None:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """ADR-0028, points 2 and 3, ADR-0030, ADR-0037 and ADR-0039: the marks are
-`mendari-engine/5` and `mendari-registry/3`, and only a named step migrates.
+`mendari-engine/5` and `mendari-registry/4`, and only a named step migrates.
 
 The stores an earlier release made (0.1.2 and 0.2.0 wrote the same `/1` schema) are made here
 in their released shape (`tests/support/released.py`): empty, from their DDL, or with events
@@ -110,6 +110,7 @@ def without_writer(rows: dict[str, list[str]]) -> dict[str, list[str]]:
             *ENGINE_TABLES,
             *REGISTRY_TABLES,
             *LOG_TABLES["engine"],
+            *LOG_TABLES["registry"],
         ):
             continue
         listed = [row for row in listed if not row.startswith(("('schema', ", "('log.origin', "))]
@@ -130,8 +131,8 @@ def without_writer(rows: dict[str, list[str]]) -> dict[str, list[str]]:
 # -- the marks -----------------------------------------------------------------------------------
 
 
-def test_the_marks_are_each_store_s_second() -> None:
-    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/5", "mendari-registry/3")
+def test_the_marks_for_this_release() -> None:
+    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/5", "mendari-registry/4")
 
 
 def test_a_store_taken_back_to_mark_2_has_the_catalog_the_mark_2_pin_holds(
@@ -204,7 +205,9 @@ def test_migrate_check_says_2_would_be_migrated_to_this_mark(
     assert catalog(db_target) == schema and contents(db_target) == rows
 
 
-@pytest.mark.parametrize(("kind", "mark"), [("engine", 4), ("engine", 3), ("registry", 2)])
+@pytest.mark.parametrize(
+    ("kind", "mark"), [("engine", 4), ("engine", 3), ("registry", 3), ("registry", 2)]
+)
 def test_a_store_taken_back_to_a_mark_before_has_the_catalog_its_pin_holds(
     kind: str, mark: int, tmp_path: Path
 ) -> None:
@@ -396,10 +399,10 @@ def test_mendari_migrate_migrates_every_store_and_says_what_it_did(
     said = capsys.readouterr().out.splitlines()
     assert said == [
         "mendari-engine: migrated from /1 to /5",
-        "mendari-registry: migrated from /1 to /3",
+        "mendari-registry: migrated from /1 to /4",
     ]
     assert mark_of(db_target, "engine") == "mendari-engine/5"
-    assert mark_of(db_target, "registry") == "mendari-registry/3"
+    assert mark_of(db_target, "registry") == "mendari-registry/4"
     after = contents(db_target)
     assert without_writer(after) == before  # every row as it was
     assert all(row.endswith(", None)") for row in after["audit_events"])  # they name no writer
@@ -413,7 +416,7 @@ def test_mendari_migrate_migrates_every_store_and_says_what_it_did(
     assert main(["migrate", "--db", db_target]) == 0  # a second time: nothing to do
     assert capsys.readouterr().out.splitlines() == [
         "mendari-engine: /5, up to date",
-        "mendari-registry: /3, up to date",
+        "mendari-registry: /4, up to date",
     ]
 
 
@@ -425,7 +428,7 @@ def test_mendari_migrate_check_says_what_it_would_do_and_writes_nothing(
     assert main(["migrate", "--db", db_target, "--check"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "mendari-engine: /1, would be migrated to /5",
-        "mendari-registry: /1, would be migrated to /3",
+        "mendari-registry: /1, would be migrated to /4",
         "nothing was written: run it without --check to migrate",
     ]
     assert catalog(db_target) == schema and contents(db_target) == rows
@@ -511,10 +514,10 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
         "mendari-engine: migrated from /1 to /5"
         if kind == "engine"
         else "mendari-engine: /5, up to date",
-        "mendari-registry: migrated from /1 to /3",
+        "mendari-registry: migrated from /1 to /4",
     ]
     assert mark_of(db_target, "engine") == "mendari-engine/5"
-    assert mark_of(db_target, "registry") == "mendari-registry/3"
+    assert mark_of(db_target, "registry") == "mendari-registry/4"
 
 
 def test_an_open_that_migrates_nothing_and_waits_too_long_is_not_said_to_be_the_migration(
@@ -611,7 +614,9 @@ def test_a_migration_only_adds_columns(backend: str) -> None:
     for kind, (migration, baseline) in migrations.items():
         for found in range(1, baseline.version):
             recorded = Recorded()
-            migration(recorded, found)  # type: ignore[arg-type]
+            after = migration(recorded, found)  # type: ignore[arg-type]
+            if after is not None:
+                recorded.ran.extend(after.add_columns)
             assert recorded.ran or found > 1, (kind, found)
             for sql in recorded.ran:
                 assert ADDS_COLUMNS.fullmatch(sql) or READS.fullmatch(sql), (kind, found, sql)
@@ -683,7 +688,7 @@ def test_the_site_s_migrate_migrates_database_url(
     assert install_main(["migrate"]) == 0
     out = capsys.readouterr().out
     assert "mendari-engine: migrated from /1 to /5" in out
-    assert "mendari-registry: migrated from /1 to /3" in out
+    assert "mendari-registry: migrated from /1 to /4" in out
     assert mark_of(db_target, "engine") == "mendari-engine/5"
     monkeypatch.setenv("DATABASE_URL", db_target)
     assert install_main(["migrate", "--check"]) == 0
@@ -751,7 +756,7 @@ def test_a_server_told_to_migrate_migrates_at_start(
     assert client.get("/api/health/ready").json()["checks"]["database"] == "ok"
     assert client.post(AGENT_ROUTE, json=message("refill please")).status_code == 200
     assert mark_of(db_target, "engine") == "mendari-engine/5"
-    assert mark_of(db_target, "registry") == "mendari-registry/3"
+    assert mark_of(db_target, "registry") == "mendari-registry/4"
     migrated = [
         line
         for line in security_lines(capsys.readouterr().out)
@@ -759,7 +764,7 @@ def test_a_server_told_to_migrate_migrates_at_start(
     ]
     assert sorted(line["reason"] for line in migrated) == [
         "mendari-engine/1 to /5",
-        "mendari-registry/1 to /3",
+        "mendari-registry/1 to /4",
     ]
     client.app.state.registry_store.close()  # type: ignore[attr-defined]
 

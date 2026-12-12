@@ -298,13 +298,15 @@ def test_a_pending_version_is_signed_at_approval_and_a_refused_one_never(
     with RegistryStore(db_target) as store:  # the backfill signs listed versions only
         assert store.countersign(by="operator") == NOTHING_SIGNED
         store.decide_claim("acme", approve=True, by="user:77aa")
-    events = _events(db_target)[-3:]
+    events = _events(db_target)[-5:]
     assert [(e["event"], e["subject"]) for e in events] == [
         ("namespace.approved", "namespace:acme"),
+        ("agent.published", f"acme/inbox@{SHIPPED}"),
+        ("agent.published", "acme/inbox@9.9.9"),
         ("agent.accepted", f"acme/inbox@{SHIPPED}"),
         ("agent.accepted", "acme/inbox@9.9.9"),
     ]
-    assert json.loads(events[1]["payload"])["by"] == "user:77aa"
+    assert json.loads(events[3]["payload"])["by"] == "user:77aa"
     key_id = yank.registry_public(_key())["key_id"]
     for version in (SHIPPED, "9.9.9"):
         record = _record(registry, f"/v1/agents/acme/inbox/{version}")
@@ -629,17 +631,17 @@ def test_approval_never_signs_a_version_planted_while_the_claim_was_pending(
     acme = Claimed(registry, db_target, tmp_path)
     acme.publish()
     _plant(db_target, "acme")
+    before = _events(db_target)
     with RegistryStore(db_target) as store:
-        store.decide_claim("acme", approve=True, by="user:77aa")
-    assert [e["subject"] for e in _events(db_target) if e["event"] == "agent.accepted"] == [
-        f"acme/inbox@{SHIPPED}"
-    ]
-    assert _record(registry, f"/v1/agents/acme/inbox/{SHIPPED}") is not None
-    assert _record(registry, "/v1/agents/acme/inbox/9.9.9") is None
-    with _client(registry) as client:
-        with pytest.raises(HubError, match="is not counter-signed"):
-            pull("acme/inbox", client)  # the planted one is the newest: refused, not skipped
-        assert pulled_record(pull(f"acme/inbox@{SHIPPED}", client).root)["accepted"] is True
+        with pytest.raises(HubError, match="original chained records") as error:
+            store.decide_claim("acme", approve=True, by="user:77aa")
+        assert error.value.status == 409
+        assert store.claims()[0]["status"] == "pending"
+        for number in (SHIPPED, "9.9.9"):
+            assert store.version("acme", "inbox", number, REVIEWER)["checked"]["accepted"] is None
+    assert _events(db_target) == before  # no approval, statement or counter-signature
+    with _client(registry) as client, pytest.raises(HubError, match="no agent"):
+        pull("acme/inbox", client)
 
 
 def test_a_signing_key_that_is_not_one_is_a_clear_error_and_never_shown(
