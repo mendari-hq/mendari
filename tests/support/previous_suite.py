@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import tomllib
 import warnings
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -206,6 +207,24 @@ class Observer:
 
 
 OBSERVER = Observer()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> Generator[None, Any, Any]:
+    """Record the command result after pytest has unwound session-finish wrappers.
+
+    Xdist can send its workeroutput before a wrapper changes the exit status.
+    Each local worker therefore leaves its own result alongside this private
+    copy of the observer. A worker that never returns cannot produce one.
+    """
+    result = yield
+    if hasattr(config, "workerinput"):
+        worker = config.workerinput["workerid"]
+        if not re.fullmatch(r"gw[0-9]+", worker) or type(result) not in (int, pytest.ExitCode):
+            raise ValueError("unexpected predecessor worker return")
+        with Path(__file__).with_name(f"return-{worker}.json").open("x") as stream:
+            json.dump(int(result), stream)
+    return result
 
 
 def pytest_configure(config: pytest.Config) -> None:
