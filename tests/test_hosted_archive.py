@@ -604,10 +604,10 @@ def test_a_new_checkpoint_requires_the_whole_predecessor(
     cold = _archive(bucket, root)
     with pytest.raises(hosted.ArchiveRefused):
         cold.publish(store)
+    bucket.objects[key] = original
     assert bucket.read("checkpoint") == checkpoint and bucket.list_heads() == heads
     assert cold.committed == writer.committed
 
-    bucket.objects[key] = original
     resumed = _archive(bucket, root)
     result = resumed.publish(store)
     assert result.heads == 1 and not result.more and result.size == before.size + int(not heartbeat)

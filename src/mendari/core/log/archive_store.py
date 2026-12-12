@@ -100,7 +100,9 @@ class Records:
 
     def get(self, path: str, limit: int) -> Object | None:
         self._check_time()
-        return self.bucket.get(path, limit=limit)
+        found = self.bucket.get(path, limit=limit)
+        self._check_time()
+        return found
 
     def required(self, path: str, limit: int) -> Object:
         item = self.get(path, limit)
@@ -116,9 +118,11 @@ class Records:
         """The winner of a create, including a race or a prior lost response."""
         self._check_time()
         try:
-            return self.bucket.create(path, data)
+            created = self.bucket.create(path, data)
         except Conflict:
             return self.required(path, MAX_PRIVATE)
+        self._check_time()
+        return created
 
     def keep(self, path: str, data: bytes) -> Object:
         item = self.first(path, data)
@@ -134,12 +138,14 @@ class Records:
             return previous
         self._check_time()
         try:
-            return self.bucket.replace(path, data, etag=previous.etag)
+            updated = self.bucket.replace(path, data, etag=previous.etag)
         except Conflict:
             latest = self.required(path, MAX_PRIVATE)
             if latest.data != data:
                 raise ArchiveError("archive_conflict") from None
             return latest
+        self._check_time()
+        return updated
 
     def mapping(self, tag: str, expected: str = "") -> str:
         """Reserve a random ID before linking it to a stream. A losing ID stays reserved."""

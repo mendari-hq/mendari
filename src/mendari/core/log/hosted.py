@@ -111,6 +111,39 @@ def _cursor(value: dict[str, Any]) -> Cursor:
     )
 
 
+def _covered(start: int, end: int, total: int) -> Iterator[tuple[int, int]]:
+    """Objects of the requested width whose last record fell on this page.
+
+    A full tile is always needed. Only the page reaching the exact right edge
+    of this level or stream supplies a partial (log specification §8.2).
+    """
+    number, width = divmod(end, _WIDTH)
+    for index in range(start // _WIDTH, number):
+        yield index, _WIDTH
+    if width and start < end == total:
+        yield number, width
+
+
+def _needed(before: Cursor, after: Cursor, size: int, live: Cursor | None) -> Iterator[str]:
+    """Derive coverage from the cursor interval, independently of the receipt's object list."""
+    level = 0
+    start, end = before.through, after.through
+    while start < end:
+        for number, width in _covered(start, end, size):
+            yield fmt.tile_path(level, number, width)
+        level += 1
+        start, end, size = start // _WIDTH, end // _WIDTH, size // _WIDTH
+    for tag, stream in after.streams.items():
+        old = before.streams.get(tag, Stream())
+        if old == stream:
+            continue
+        final = stream if live is None else live.streams[tag]
+        if not old.count < stream.count <= final.count or stream.bundle != final.bundle:
+            raise ArchiveRefused(fmt.ORG_WALK)
+        for number, width in _covered(old.count, stream.count, final.count):
+            yield bundle_path(stream.bundle, number, width)
+
+
 @contextmanager
 def _checked() -> Iterator[None]:
     try:
@@ -174,11 +207,14 @@ class Archive:
         if not self._verified:
             self._time()
             self._bucket.check()
+            self._time()
             self._verified = True
 
     def _list(self, after: str | None, limit: int = 100) -> list[str]:
         self._time()
-        return self._bucket.list_heads(after=after, limit=limit)
+        paths = self._bucket.list_heads(after=after, limit=limit)
+        self._time()
+        return paths
 
     def _identity(self, *, bootstrap: bool = False) -> None:
         self._check()
@@ -296,14 +332,15 @@ class Archive:
         if item.version != version or digest(item.data) != checksum:
             raise ArchiveRefused("changed_object")
 
-    def _resume(self, held: Position) -> tuple[int, Cursor]:
+    def _resume(
+        self, target: Target | None, cursor: Cursor, *, live: Cursor | None = None
+    ) -> tuple[int, Cursor]:
         """A receipt identifies what to check. It cannot stand in for the objects.
 
-        Re-read every completed page of the pending head, including earlier
-        pages. The transport checks the retained version and its protection.
-        No completed history preceding this checkpoint has to be replayed.
+        Check every pending page in full. For committed history, read just the
+        objects the live checkpoint requires, including streams that stopped
+        growing many heads ago. Keep one receipt at a time.
         """
-        target, cursor = held.pending, held.cursor
         number = 0
         if target is None:
             return number, cursor
@@ -317,16 +354,34 @@ class Archive:
                 or not cursor.through < after.through <= target.head.size
             ):
                 raise ArchiveRefused(fmt.FORK)
-            self._map(self._confirm, saved["objects"])
+            size = target.head.size if live is None else live.through
+            named = {
+                path: (path, checksum, version) for path, checksum, version in saved["objects"]
+            }
+            needed = [named[path] for path in _needed(cursor, after, size, live)]
+            self._map(self._confirm, needed)
             changed = [
                 (code, stream.bundle)
                 for code, stream in after.streams.items()
                 if stream != cursor.streams.get(code)
+                and (live is None or stream == live.streams[code])
             ]
             self._map(lambda item: self._records.mapping(*item), changed)
             cursor = after
             number += 1
         return number, cursor
+
+    def _predecessor(self, held: Position) -> None:
+        """Check the entire recoverable prefix, even before a same-size heartbeat."""
+        if held.previous is None:
+            return
+        cursor = Cursor()
+        for target in self._targets(held.previous):
+            _, cursor = self._resume(target, cursor, live=held.cursor)
+            if cursor.through != target.head.size:
+                raise ArchiveRefused("missing_receipt")
+        if cursor != held.cursor:
+            raise ArchiveRefused(fmt.FORK)
 
     def _bundle(self, code: str, before: Cursor, page: Page) -> tuple[Stream, dict[str, bytes]]:
         old = before.streams.get(code, Stream())
@@ -378,6 +433,14 @@ class Archive:
 
     def _finish(self, held: Position, target: Target, cursor: Cursor, pages: int) -> None:
         records = self._records
+        # Read back the predecessor and all newly staged evidence before making
+        # the head public. Together they cover the new export and the old one
+        # that must remain usable if any of the following writes is interrupted.
+        self._predecessor(held)
+        if records.private(_prepared(held.previous)) != _intent(target):
+            raise ArchiveRefused("missing_preparation")
+        if self._resume(target, held.cursor) != (pages, cursor):
+            raise ArchiveRefused("missing_receipt")
         path = _complete(target)
         receipt = {"target": _intent(target), "cursor": asdict(cursor), "pages": pages}
         records.keep(path, records.seal(path, receipt))
@@ -396,7 +459,7 @@ class Archive:
                     self.committed = held.cursor
                     if held.previous is not None:
                         size, time = held.previous.head.size, held.previous.head.time
-                    number, cursor = self._resume(held)
+                    number, cursor = self._resume(held.pending, held.cursor)
                     pending = held.pending
                     while True:
                         if max_pages is not None and pages >= max_pages:
@@ -405,7 +468,11 @@ class Archive:
                         page = stage(
                             store, self.root, held.previous, pending, cursor, self._records.tag
                         )
+                        self._time()
                         if page is None:
+                            if not heads:
+                                self._predecessor(held)
+                            self._time()
                             return Published(heads, False, size, time)
                         if pending is None:
                             pending = page.target
@@ -428,7 +495,7 @@ class Archive:
                     raise
                 return Published(heads, True, size, time)
 
-    def _history(self, latest: Target) -> Iterator[bytes]:
+    def _targets(self, latest: Target) -> Iterator[Target]:
         """Recover the immutable notes in order. Detect missing intermediate heads."""
         previous: Target | None = None
         after = None
@@ -448,12 +515,16 @@ class Archive:
                     or self._records.required(path, fmt.MAX_NOTE_BYTES).data != target.note.encode()
                 ):
                     raise ArchiveRefused(fmt.FORK)
-                yield canonical({"note": target.note}).encode() + b"\n"
+                yield target
                 if path == latest.path:
                     if target != latest:
                         raise ArchiveRefused(fmt.FORK)
                     return
                 previous, after = target, path
+
+    def _history(self, latest: Target) -> Iterator[bytes]:
+        for target in self._targets(latest):
+            yield canonical({"note": target.note}).encode() + b"\n"
 
     def _stream(self, tag: str, stream: Stream) -> Iterator[tuple[int, bytes]]:
         bundle = self._records.mapping(tag, stream.bundle)
