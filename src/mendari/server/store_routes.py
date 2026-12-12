@@ -35,8 +35,16 @@ from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
-from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
+from mendari.errors import (
+    EvaluationUnrecorded,
+    HubError,
+    MendariError,
+    Unavailable,
+    job_held,
+    job_short,
+    job_waits,
+)
+from mendari.evals.harness import REQUEST_PATIENCE_S, counted, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
@@ -887,10 +895,17 @@ def add_store_routes(
                     )
         finally:
             # Every attempted case is an authorized read, even if no figure can be shown.
-            with repeatable():
-                store.store.chain_input_reads(org, attempted, reader=reader)
+            try:
+                with repeatable():
+                    store.store.chain_input_reads(org, attempted, reader=reader)
+            finally:
+                # Proposals have no report write to carry usage. Settle each
+                # attempted run once, including an interrupted or denied one.
+                unkept = counted(store.store, usage_of(made))
         store.refresh_dataset(org, dataset_id, checked)
-        not_cut_short(run, None, usage_of(made), work="tests")
+        not_cut_short(run, None, {}, work="tests", more_calls=unkept)
+        if unkept:
+            raise EvaluationUnrecorded("statement", calls_unkept=unkept, work="tests")
         return results
 
     @app.post(
@@ -923,11 +938,11 @@ def add_store_routes(
         try:
             sources = store.improvement_agent_ids(org, body.version)
             store.refuse_over_dataset_quota(org)
+            records, skipped = corrections_dataset(
+                store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
+            )
         except StoreError as error:
             raise _refused(error) from None
-        records, skipped = corrections_dataset(
-            store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
-        )
         if not records:
             raise HTTPException(422, f"no reviewer's correction to build from ({skipped} skipped)")
         try:

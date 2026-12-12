@@ -78,10 +78,14 @@ def corrections_dataset(
     # (including a principal with no organization) with the explicit argument.
     if not org or tenancy.current() not in (None, org):
         raise NoOrganization()
+    from mendari.core import _improvement
+    from mendari.core.agent_store import _dataset_evidence
+
     records: list[dict[str, Any]] = []
     skipped = 0
+    eligible = list(dict.fromkeys(agent_ids))
     with tenancy.acting_for(org):
-        for agent_id in dict.fromkeys(agent_ids):
+        for agent_id in eligible:
             for item in store.labelled(agent_id=agent_id, limit=limit, reader=reader):
                 if item.get("final_label") is None:
                     continue  # an outcome alone is not a reviewer's correction
@@ -91,7 +95,16 @@ def corrections_dataset(
                     continue
                 records.append(projected)
                 if len(records) >= limit:
-                    return records, skipped
+                    break
+            if len(records) >= limit:
+                break
+        # A surviving ciphertext alone cannot establish eligibility. Verify
+        # all selected decisions together, after the audited input reads.
+        if records:
+            with _dataset_evidence(), store._db.snapshot() as db, db.text_as_found():
+                _improvement.reviewed(
+                    db, store.phi, org, eligible, records, sealed=store.phi.mode == "encrypt"
+                )
     return records, skipped
 
 

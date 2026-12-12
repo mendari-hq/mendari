@@ -90,7 +90,6 @@ request an author (or the command line) makes, and nothing runs when nobody asks
 
 from __future__ import annotations
 
-import hashlib
 import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -100,20 +99,30 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 
+from mendari.core import _improvement, tenancy
 from mendari.core import clock as engine_clock
-from mendari.core import tenancy
 from mendari.core.agent import Agent
-from mendari.core.agent_store import WITHDRAWN, AgentStore, CheckedDataset, DatasetMoved, StoreError
+from mendari.core.agent_store import (
+    WITHDRAWN,
+    AgentStore,
+    CheckedDataset,
+    DatasetMoved,
+    StoreError,
+    _dataset_evidence,
+    _dataset_org,
+)
 from mendari.core.audit import AuditStore, Counted, _canonical, _now, usage_insert
 from mendari.core.db import (
     CHECK_FLOOR_S,
     FIRST_TRY_S,
+    LOCK_WRITE_BYTES,
     WAIT_ROOM_S,
     Insert,
     Read,
     Session,
     Update,
     Write,
+    Writes,
     last_step,
     read_back,
     retried,
@@ -156,6 +165,7 @@ QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 # (32-char lowercase UUID4 hex), requires no schema change (`mendari-engine/2`), and is never
 # exposed by `_shown()`.
 _PAUSED = "paused:"
+_REVIEWED = "reviewed:"
 SLICE_SECONDS = 20.0  # a slice starts a case only while it has run less than this
 # A slice's own time, from its call's first look at the job until its cases are kept: one
 # request's, what the platform lets a request take (`REQUEST_LIMIT_S`: Vercel ends a function at
@@ -306,6 +316,7 @@ class _Slice:
     gave_up: Literal["refusal", "patience", "time"] = "refusal"
     short_s: float | None = None
     denied: StoreError | None = None
+    attempted: tuple[str, ...] = ()
 
     @property
     def turned(self) -> TurnedAway | None:
@@ -376,6 +387,35 @@ class JobStore:
         data = load_dataset(f"{name}.jsonl", name=name, raw=source.raw, label=name)
         return data, source if source.head is not None else None
 
+    def _job_dataset(
+        self, org: str, job: Mapping[str, Any], target: Agent, header: Mapping[str, Any] | None
+    ) -> tuple[Dataset, CheckedDataset | None]:
+        """A name and a stored id both have to resolve to the verified job input.
+
+        Verify the original creation commitment independently of the mutable
+        reference. Once a slice has results, its header also binds the version
+        and dataset that produced them.
+        """
+        with _dataset_evidence():
+            with self.store._db.snapshot() as db, db.text_as_found():
+                _improvement.job_commitment(db, org, job)
+            data, source = self._dataset(org, target, job["dataset"])
+            if (
+                target.digest != job["digest"]
+                or data.sha256 != job["dataset_sha256"]
+                or (
+                    header is not None
+                    and (
+                        header["dataset"]["sha256"] != data.sha256
+                        or header["dataset"]["name"] != data.name
+                        or header["agent"]["id"] != target.id
+                        or header["agent"]["digest"] != target.digest
+                    )
+                )
+            ):
+                raise StoreError("the job's dataset changed since it was created", 409)
+        return data, source
+
     # -- writes ------------------------------------------------------------------------------
 
     def create(
@@ -394,6 +434,7 @@ class JobStore:
         evaluation quota for its provider type (`eval_llm`) to be set, and runs on
         `REMOTE_LIMIT` cases at most. Chained `store_job.created`. The job names its dataset by
         one key, and keeps the reference as it is given and answers with it."""
+        org = _dataset_org(org)
         if set(dataset) not in ({"name"}, {"id"}):
             raise StoreError(
                 'a job names its dataset by one key: {"name": ...} for one the agent declares, '
@@ -523,7 +564,13 @@ class JobStore:
         again at once, it is answered the same. A call whose own slice lost the job to another
         call adds how many cases it decided and did not keep (`lost`); one whose slice had not
         the time for one case adds how long a case may take (`short_s`)."""
+        org = _dataset_org(org)
         claim, now, claimed = uuid.uuid4().hex, engine_clock.utc_now(), engine_clock.monotonic()
+        if reader is not None:
+            # An authorized correction reader may lose the process after a
+            # paid dispatch, before either progress or a pause can be saved.
+            # The claim itself keeps this uncertainty across process loss.
+            claim = _REVIEWED + claim
         ends = self.clock() + SLICE_REQUEST_S  # the slice's own time, on the job's clock
         with self.store._db.unchained([_locked(org, job_id)]) as db:
             row = _found(db)
@@ -534,6 +581,13 @@ class JobStore:
                 return self._left_to(row, now)  # another call holds this slice
             done, total = int(row["done"]), int(row["total"])
             if done < total:
+                if not pay_again and until is not None and str(row["claim"]).startswith(_REVIEWED):
+                    raise JobPaused(
+                        "The previous improvement step ended without confirmation. "
+                        "Advancing may repeat paid calls. Confirm before trying again.",
+                        status=503,
+                        error="EvaluationUnrecorded",
+                    )
                 if until is None and not pay_again:
                     paused = _paused(row["claim"])
                     if paused is not None:
@@ -640,26 +694,29 @@ class JobStore:
         whole, unkept = part.whole, 0
         shown: dict[str, Any] | None = None  # the job as this slice's save left it
         refused_paid: Unavailable | None = None
-        if whole is not None:
-            kept_now = len(whole.lines)
+        if whole is not None or (reader is not None and part.attempted):
+            kept_now = len(whole.lines) if whole is not None else 0
             kept = done + kept_now
             if part.paid:
                 refused_paid = end_refusal(kept=kept, kept_now=kept_now, unkept=0)
             pause = None if refused_paid is None else _pause(refused_paid)
             try:
-                if reader is not None:
+                if reader is not None and part.attempted:
                     retried(
-                        lambda: self.store.chain_input_reads(org, whole.cases, reader=reader),
+                        lambda: self.store.chain_input_reads(org, part.attempted, reader=reader),
                         until=instant,
                         first_s=RECORD_FIRST_S,
                     )
                 if part.denied is not None:
                     raise part.denied
-                saved, shown = retried(
-                    lambda: self._keep(org, job_id, claim, done, whole, part.usage, pause=pause),
-                    until=instant,
-                    first_s=RECORD_FIRST_S,
-                )
+                if whole is not None:
+                    saved, shown = retried(
+                        lambda: self._keep(
+                            org, job_id, claim, done, whole, part.usage, pause=pause
+                        ),
+                        until=instant,
+                        first_s=RECORD_FIRST_S,
+                    )
             except StoreBusy as busy:
                 # A save that cannot complete keeps none of the slice's cases. What its calls
                 # used is counted first so the exact refusal words are known before releasing the
@@ -673,7 +730,7 @@ class JobStore:
                     calls_unkept=unkept,
                     work="slice",
                     said=slice_unkept(
-                        decided=len(whole.lines),
+                        decided=kept_now,
                         paid=paid,
                         done=done,
                         total=total,
@@ -684,23 +741,29 @@ class JobStore:
                 self._release(org, job_id, claim, pause=_pause(unrecorded) if paid else None)
                 raise unrecorded from None
             except StoreError as invalid:
-                # No slice write ran. Preserve actual call costs, but never
-                # retain a partial result once any of its sources was denied.
-                with tenancy.acting_for(org):
-                    unkept = counted(self.store, part.usage, instant)
-                terminal = self._fail(org, job_id, claim, str(invalid))
-                if unkept:
-                    raise EvaluationUnrecorded(
-                        "statement",
+                # Settle the terminal state and its usage together. An old
+                # owner can only count its own work, never fail a successor.
+                try:
+                    return self._fail(org, job_id, claim, str(invalid), usage=part.usage)
+                except StoreBusy as busy:
+                    with tenancy.acting_for(org):
+                        unkept = counted(self.store, part.usage, instant)
+                    paid = any(m.calls for m in part.usage.values())
+                    unrecorded = EvaluationUnrecorded(
+                        busy.wait,
                         calls_unkept=unkept,
                         work="slice",
-                        said="The source is unavailable and no result was saved.",
-                        paid_again=False,
-                    ) from None
-                return terminal
-            if not saved:  # this slice outlived its claim: the next call has it
+                        said=slice_unkept(
+                            decided=kept_now, paid=paid, done=done, total=total, calls_unkept=unkept
+                        ),
+                        paid_again=paid,
+                    )
+                    self._release(org, job_id, claim, pause=_pause(unrecorded) if paid else None)
+                    raise unrecorded from None
+            if whole is not None and not saved:  # this slice outlived its claim
+                assert shown is not None
                 return shown
-        else:
+        if whole is None:
             # It decided no case whole: none to keep. What the case under way's calls used is
             # counted first so the exact refusal words are known before releasing the claim (or
             # replacing it atomically with a pause marker where that case had calls paid for).
@@ -780,10 +843,19 @@ class JobStore:
         # it (`add_usage`, a report's).
         if whole.prepared is not None:
             source = whole.prepared.source
+            charges = usage_insert(org, "evaluation", usage)
+            update = _save_cases(
+                job_id, done + len(whole.lines), whole.prepared.progress, pause, claim
+            )
+            proposed = Writes((update,) if charges is None else (charges, update))
+            if proposed.bytes > LOCK_WRITE_BYTES:
+                raise StoreError("the improvement job's progress exceeds the storage limit", 409)
             fresh = self.agents.refresh_dataset(org, source.dataset_id, source)
             with self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db:
                 self._source_current(db, fresh)
-                return self._write_slice(db, org, job_id, claim, done, whole, usage, pause)
+                return self._write_slice(
+                    db, org, job_id, claim, done, whole, usage, pause, protected=proposed
+                )
         after = sum(1 for metered in usage.values() if metered.calls)  # `usage_rows`' rows
         with self.store._db.unchained([_locked(org, job_id)], after=after) as db:
             return self._write_slice(db, org, job_id, claim, done, whole, usage, pause)
@@ -806,34 +878,33 @@ class JobStore:
         whole: _Whole,
         usage: Mapping[str, Metered],
         pause: str | None,
+        *,
+        protected: Writes | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         row = _found(db)
-        used = usage_insert(org, "evaluation", usage)
-        # What its calls used, and its cases, sent with its COMMIT in its last round trip.
-        writes: list[Write] = [] if used is None else [used]
+        if protected is not None:
+            # The final update is the only claim-dependent change. Every
+            # earlier row in this exact bounded statement counts actual calls.
+            writes = list(protected.writes[:-1])
+        else:
+            used = usage_insert(org, "evaluation", usage)
+            writes = [] if used is None else [used]
         if row["claim"] != claim:
-            db.commit_with(writes, "")
+            _commit_progress(db, writes)
             return False, self._left_to(row, lost=len(whole.lines))
         if whole.prepared is None:
             progress = _progress(row, whole.lines, whole.latencies, whole.header)
+            writes.append(_save_cases(job_id, done + len(whole.lines), progress, pause, claim))
+            _commit_progress(db, writes)
         else:
+            assert protected is not None
             if (
                 row["state"] != RUNNING
                 or row["done"] != done
                 or _job_inputs(row) != whole.prepared.inputs
             ):
                 raise StoreError("the job changed before its cases could be saved", 409)
-            progress = whole.prepared.progress
-        writes.append(
-            Update(
-                "store_jobs",
-                ("id",),
-                ("done", "lines", "latencies", "header", "claim", "claimed_until"),
-                ((job_id, done + len(whole.lines), *progress, pause, None, claim),),
-                compared=("claim",),
-            )
-        )  # fmt: skip
-        db.commit_with(writes, "")
+            _commit_progress(db, protected)
         return True, {**self._shown(row), "done": done + len(whole.lines)}
 
     def _release(self, org: str, job_id: str, claim: str, *, pause: str | None = None) -> None:
@@ -912,13 +983,14 @@ class JobStore:
         # What it reads first: whether a case then still fits is asked after (`fits_a_case`).
         with within(lambda: engine_clock.monotonic() + room()):
             target = self._agent(org, row)
-            data, source = self._dataset(org, target, json.loads(row["dataset"]))
-            if data.sha256 != row["dataset_sha256"]:
-                raise StoreError("the job's dataset changed since it was created")
+            data, source = self._job_dataset(
+                org, self._shown(row), target, json.loads(row["header"]) if row["header"] else None
+            )
             decision = self.decision_for(target, json.loads(row["config"])["variants"])
         case_s = decision.deadline_s or 0.0
         started = self.clock()
         results: list[DecisionResult] = []
+        attempted: list[str] = []
         under_way: DecisionResult | None = None  # the case it ended at, which is not kept
         held_s = 0.0  # the waits it made part-way through a case past its first 20 s
         gave_up: Literal["refusal", "patience", "time"] = "refusal"
@@ -975,6 +1047,7 @@ class JobStore:
                         break
                 # Its upstream keys are the case's, the same when a later slice decides it
                 # again (ADR-0037, section 3): a service that deduplicates does it once.
+                attempted.append(str(record.get("id")))
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
                     result = decision.decide(record["input"])
                 if run.cut is not None or _drained():
@@ -1006,6 +1079,7 @@ class JobStore:
             paid=paid,
             gave_up=gave_up,
             denied=denied,
+            attempted=tuple(attempted),
         )
 
     def _agent(self, org: str, row: Mapping[str, Any]) -> Agent:
@@ -1065,15 +1139,10 @@ class JobStore:
         whose job is done). `order` is the manifest's question order."""
         from mendari.evals import metrics
 
-        ref = json.loads(row["dataset"])
         inputs = _job_inputs(row)
-        source = None
-        if "name" not in ref:
-            source = self.agents.checked_dataset(org, str(ref.get("id")))
-            if hashlib.sha256(source.raw).hexdigest() != row["dataset_sha256"]:
-                raise StoreError("the dataset changed since this job started", 409)
         job_id = str(row["id"])
         header, total = json.loads(row["header"]), int(row["total"])
+        _data, source = self._job_dataset(org, self._shown(row), self._agent(org, row), header)
         n = int(row["dataset_cases"])
         joined = _joined(header, json.loads(row["lines"]), n, None if total == n else total, order)
         found = result_from_ledger(joined)
@@ -1108,7 +1177,15 @@ class JobStore:
             db.commit_with([*writes, ended], "")
         return self._shown(done)
 
-    def _fail(self, org: str, job_id: str, claim: str | None, why: str) -> dict[str, Any]:
+    def _fail(
+        self,
+        org: str,
+        job_id: str,
+        claim: str | None,
+        why: str,
+        *,
+        usage: Mapping[str, Metered] | None = None,
+    ) -> dict[str, Any]:
         """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
         since it was made), unless another call holds its slice now or ended the job meanwhile,
         and answer from that transaction: the row as its write left it (`RETURNING`), which is
@@ -1118,9 +1195,13 @@ class JobStore:
         another call's work. A last step (`db.last_step`), as a claim given back is: a slice
         that fails as a stop's drain ends still writes it, where it was given a millisecond and
         the claim held the slice for its whole time."""
+        used = usage_insert(org, "evaluation", usage) if usage else None
+        writes: list[Write] = [] if used is None else [used]
         with (
             last_step(),
-            self.store._db.unchained([_locked(org, job_id)]) as db,
+            self.store._db.unchained(
+                [_locked(org, job_id)], after=len(used.rows) if used else 0
+            ) as db,
         ):
             row = _found(db)
             if claim is None:
@@ -1128,6 +1209,8 @@ class JobStore:
             else:
                 its_step = row["claim"] == claim
             if not its_step or row["state"] != RUNNING:
+                if writes:
+                    _commit_progress(db, writes)
                 # A slice that took the job's step and decided no case: never "did nothing",
                 # said only from a first look (re-check 7, n1). The report's step took no slice.
                 return self._left_to(row, lost=None if claim is None else 0)
@@ -1140,17 +1223,18 @@ class JobStore:
                 "claimed_until": None,
             }
             changed = ("state", "error", "finished_at", "claim", "claimed_until")
-            db.commit_with(
+            _commit_progress(
+                db,
                 [
+                    *writes,
                     Update(
                         "store_jobs",
                         ("id",),
                         changed,
                         ((job_id, *(failed[name] for name in changed), row["claim"]),),
                         compared=("claim",),
-                    )
+                    ),
                 ],
-                "",
             )
         # The row as its write left it: what every later read of the job answers.
         return self._shown(failed)
@@ -1208,15 +1292,39 @@ class JobStore:
 
     def job(self, org: str, job_id: str) -> dict[str, Any]:
         """One of `org`'s jobs: its state and progress as counts; never a case."""
+        org = _dataset_org(org)
         with self.store._db.session(exclusive=False) as db:
             return self._shown(self._row(db, org, job_id))
 
     def jobs(self, org: str) -> list[dict[str, Any]]:
+        org = _dataset_org(org)
         with self.store._db.session(exclusive=False) as db:
             rows = db.all(
                 "SELECT * FROM store_jobs WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
         return [self._shown(row) for row in rows]
+
+
+def _commit_progress(db: Session, writes: list[Write] | Writes) -> None:
+    """A confirmed commit is final even if the caller's deadline just elapsed.
+    Retrying the usage rows after that point would charge the calls twice."""
+    try:
+        db.commit_with(writes, "")
+    except StoreBusy:
+        if not db.committed:
+            raise
+
+
+def _save_cases(
+    job: str, done: int, progress: tuple[str, str, str], pause: str | None, claim: str
+) -> Update:
+    return Update(
+        "store_jobs",
+        ("id",),
+        ("done", "lines", "latencies", "header", "claim", "claimed_until"),
+        ((job, done, *progress, pause, None, claim),),
+        compared=("claim",),
+    )
 
 
 def _locked(org: str, job_id: str) -> Read:
@@ -1350,22 +1458,22 @@ def compare_jobs(jobs: JobStore, org: str, draft: str, current: str) -> dict[str
                 json.loads(row["report"]),
                 ledgers.Ledger.loads(row["ledger"].encode()),
             )
+    validated = {}
+    for side, job in (("draft", a), ("current", b)):
+        target, _ = jobs._target(org, *_named(job))
+        report, ledger = reports[side]
+        if report["run"].get("job") != job["id"]:
+            raise StoreError("the job's report has changed", 409)
+        validated[side] = jobs._job_dataset(org, job, target, ledger.header)
+    data, source = validated["draft"]
+    if source is not None:
+        jobs.agents.refresh_dataset(org, source.dataset_id, source)
     compared = paired.compare(
         reports["draft"][1],
         reports["current"][1],
         dataset_sha256=a["dataset_sha256"],
         lineage=True,
     )
-    target, _ = jobs._target(org, *_named({k: a[k] for k in ("digest", "agent") if k in a}))
-    data, source = jobs._dataset(org, target, a["dataset"])
-    if data.sha256 != a["dataset_sha256"]:
-        raise StoreError("the comparison dataset has changed", 409)
-    if b["dataset"] != a["dataset"] and "name" not in b["dataset"]:
-        right = jobs.agents.checked_dataset(org, str(b["dataset"].get("id")))
-        if hashlib.sha256(right.raw).hexdigest() != b["dataset_sha256"]:
-            raise StoreError("the comparison dataset has changed", 409)
-        if source is not None:
-            jobs.agents.refresh_dataset(org, source.dataset_id, source)
     ids = {
         ledgers.case_hash(data.case_key, record["id"]): str(record["id"]) for record in data.records
     }

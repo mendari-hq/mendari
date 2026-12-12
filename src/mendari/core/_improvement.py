@@ -16,7 +16,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from io import BytesIO
 from typing import Any
 
-from mendari.core import audit, tenancy
+from mendari.core import audit, site_cases, tenancy
 from mendari.core.db import Session, _dataset_bytes, _record_bytes
 from mendari.core.phi import PhiPolicy
 
@@ -65,6 +65,9 @@ def cases(raw: bytes, kind: str) -> Iterator[dict[str, Any]]:
             # Names are arbitrary and unrelated provenance is legitimate. Even one
             # recognizable correction in a mixed upload requires the guarded path.
             _require(record.get("format") != FORMAT)
+            attributes = record.get("attributes")
+            if isinstance(attributes, dict):
+                _require(attributes.get(site_cases.EXPORTED_BY) != site_cases.EXPORT)
             provenance = record.get("provenance")
             if isinstance(provenance, dict):
                 for label in provenance.values():
@@ -201,6 +204,22 @@ def committed(db: Session, row: Mapping[str, Any], raw: bytes) -> int:
     return int(event["seq"])
 
 
+def job_commitment(db: Session, org: str, job: Mapping[str, Any]) -> None:
+    """Match the mutable job projection against the exact creation event."""
+    subject, kind = f"store_job:{job['id']}", "store_job.created"
+    event = _events(db, org, [subject], (kind,))[subject, kind]
+    expected = {
+        "org": org,
+        "job": job["id"],
+        "digest": job["digest"],
+        "dataset_sha256": job["dataset_sha256"],
+        "by": job["created_by"],
+    }
+    if "agent" in job:
+        expected["agent"] = job["agent"]
+    _require(event["payload"] == audit._canonical(expected))
+
+
 def agent_ids(db: Session, org: str, digest: str, *, before: int | None = None) -> list[str]:
     """The draft's agent and the agent originally copied, across edits. The builder selects
     by agent id across versions. Each case must still match its own deciding digest."""
@@ -330,13 +349,27 @@ def sources(
 ) -> str:
     """Verify every correction against its committed source and return this snapshot's head.
     The builder and consumers remain responsible for recording their authorized input reads."""
+    eligible = agent_ids(db, org, digest, before=before)
+    _require(eligible[0] == agent_id)
+    return reviewed(db, policy, org, eligible, records, sealed=sealed, before=before)
+
+
+def reviewed(
+    db: Session,
+    policy: PhiPolicy,
+    org: str,
+    eligible: Sequence[str],
+    records: list[dict[str, Any]],
+    *,
+    sealed: bool,
+    before: int | None = None,
+) -> str:
+    """Authenticate the projection at the library boundary as well as for stored versions."""
     from mendari.evals.corrections import correction
 
     _require(policy.mode != "hash" and 0 < len(records) <= MAX_CASES)
     by_id = {case["id"]: case for case in records}
     _require(len(by_id) == len(records))
-    eligible = agent_ids(db, org, digest, before=before)
-    _require(eligible[0] == agent_id)
     for part in _parts(db, org, list(by_id)):
         rows = db.all(
             f"SELECT {_SOURCE} {_JOIN} AND d.id IN ({_marks(part)})",
@@ -364,7 +397,11 @@ def sources(
             override = None if recommendation is None else int(recommendation != row["final_label"])
             _require(row["human_override"] == override)
             version = record["agent"]["digest"]
-            _require(bool(_DIGEST.fullmatch(version)) and row["agent_digest"] == version)
+            # Pre-0.3.0 decisions lack the redundant row digest. The exact
+            # record and its authenticated creation digest were checked above.
+            if row["agent_digest"] is None:
+                _require(record.get("workflow_run") is None and record.get("shadow") is None)
+            _require(bool(_DIGEST.fullmatch(version)) and row["agent_digest"] in (None, version))
             value = _input(policy, row, record, sealed=sealed)
             item = {**row, "record": {**record, "input": value}}
             # Comparing canonical JSON distinguishes false from 0, and 1 from 1.0.
