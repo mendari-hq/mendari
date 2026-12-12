@@ -462,11 +462,14 @@ def walked(
     most: int,
     *,
     layout: Layout = ENGINE,
+    checkpoint_leaf: int | None = None,
 ) -> Checked:
     """The log's first `size` leaves checked, from where `checked` ended (None: from leaf 0, the
     bridge), `most` of them at most: each is the one its event makes, after the one before and no
     event passed over, and the stored tiles hold it (where they hold any: before its first turn the
-    log has none). A page at a time."""
+    log has none). A page at a time. A checkpoint suffix may encounter an
+    organization for the first time on any page. Resolve its predecessor just
+    once against the fixed start of the suffix, in the same snapshot."""
     if checked is None:
         bridge = db.one(layout.joined + "WHERE l.leaf = 0")
         if bridge is None:
@@ -485,6 +488,17 @@ def walked(
         if not rows:
             raise LogRefused(log_format.LEAF, at)
         walk = checked.walk.copy()
+        if checkpoint_leaf is not None:
+            unseen = {
+                row["org"]
+                for row in rows
+                if row["seq"] is not None
+                and isinstance(row["org"], str)
+                and row["org"] not in walk.streams
+            }
+            # A leaf's own organization and predecessor are still checked
+            # against its event and the computed walk in kept() below.
+            walk.streams.update(streams_before(db, unseen, checkpoint_leaf))
         hashes = [walk.kept(at + n, origin, row) for n, row in enumerate(rows)]
         checked = _held(checked, hashes, walk, stored)
     return checked
@@ -503,8 +517,8 @@ def _held(checked: Checked, hashes: Sequence[bytes], walk: Walk, stored: Tiles) 
 
 def started_at(db: Session, origin: str, stored: Tiles, first: int) -> Checked:
     """A walk from the leaf `first`, for `audit verify` from a checkpoint: the last event leaf
-    before it, held to the stored tree by its inclusion proof, its streams as the rows before it
-    say (`streams_before`), and the tree up to it as the stored tiles have it."""
+    before it, held to the stored tree by its inclusion proof, and the tree up to it as the
+    stored tiles have it. The walk initializes each stream on the first page that needs it."""
     before = db.one(
         LEAVES + "WHERE l.seq = (SELECT MAX(seq) FROM log_leaves WHERE leaf < ?)", (first,)
     )
@@ -514,9 +528,6 @@ def started_at(db: Session, origin: str, stored: Tiles, first: int) -> Checked:
     proof = log_format.inclusion_proof(stored.levels, before["leaf"], stored.size)
     log_format.verify_inclusion(before["leaf"], stored.size, hashed, proof, stored.root())
     walk = Walk.after(before)
-    rows = db.all(LEAVES + "WHERE l.leaf >= ? ORDER BY l.leaf LIMIT ?", (first, PAGE))
-    orgs = {stream_of(row) for row in rows if row["hash"] is not None and row["seq"] is not None}
-    walk.streams = streams_before(db, orgs, first)
     return Checked(walk, edge_of(Tiles(first, stored.tile)))
 
 
@@ -549,7 +560,16 @@ def check_log(db: Session, origin: str | None, root: str | None, after: int | No
     else:
         found = db.one("SELECT MIN(leaf) AS leaf FROM log_leaves WHERE seq > ?", (after,))
         if found is not None and found["leaf"] is not None:
-            walked(db, origin, stored, size, started_at(db, origin, stored, found["leaf"]), size)
+            first = found["leaf"]
+            walked(
+                db,
+                origin,
+                stored,
+                size,
+                started_at(db, origin, stored, first),
+                size,
+                checkpoint_leaf=first,
+            )
         keys = _keys_held(db, origin, stored)
     if head is not None and root is not None:
         trusted = Trusted.read(
