@@ -18,9 +18,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from mendari import settings
-from mendari.core.audit import ENGINE_SCHEMA, AuditStore
-from mendari.core.db import Baseline, found_layouts
+from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore
+from mendari.core.db import Baseline, found_layouts, schema_snapshot
+from mendari.core.log import identity
 from mendari.errors import MendariError
 
 
@@ -81,15 +81,20 @@ def migrate_database(
     soon as it is done, so that the caller says what was done before the refusal. Nothing is
     said of a database that holds no store."""
     stores = _stores()
-    found = found_layouts(target, [baseline for baseline, _ in stores])
+    with schema_snapshot(target) as db:
+        found = found_layouts(db, [baseline for baseline, _ in stores])
+        # Validate both halves before starting either migration. Repeat each
+        # check under the opening lock before fixing its permanent identity.
+        for (baseline, _), manifest in zip(stores, found, strict=True):
+            if manifest is None:
+                continue
+            if baseline == ENGINE_SCHEMA and manifest.version < LOG_OPENED_AT:
+                identity.engine_opening(db)
+            if baseline.name == "mendari-registry" and manifest.version < 4:
+                from mendari.hub.registry import registry_opening
+
+                registry_opening(db)
     held = any(manifest is not None for manifest in found)
-    # Validate both halves before starting either migration. Opening a registry log
-    # permanently assigns its origin. A dry run must reject the same configuration.
-    if any(
-        baseline.name == "mendari-registry" and manifest is not None and manifest.version < 4
-        for (baseline, _), manifest in zip(stores, found, strict=True)
-    ):
-        settings.registry_log_settings()
     states = []
     for (baseline, opener), manifest in zip(stores, found, strict=True):
         version = manifest.version if manifest is not None else None

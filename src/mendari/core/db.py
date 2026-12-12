@@ -191,7 +191,8 @@ Migration = Callable[["Session", int], AfterDDL | None]
 # The rows a store's schema begins with: statements (each ended by its `;`) for the version an open
 # found (None: an empty database), run once its tables are there, with the fence, in the transaction
 # that makes or raises the mark (`connect`). One script on Postgres: no round trip of their own.
-FirstRows = Callable[[int | None], Sequence[str]]
+Initial = tuple[str | None, ...]
+FirstRows = Callable[["Session", int | None, Initial | None], Sequence[str]]
 
 # What an open says of a store a pre-release Mendari made: its anchor table without a mark.
 PRE_RELEASE = (
@@ -1017,6 +1018,11 @@ def _alone_keys(lock_key: int, name: str) -> tuple[int, int]:
     )
 
 
+# The two logs have separate locks. Only the choice of permanent identity,
+# first signature and key introductions need exclusion across both stores.
+LOG_IDENTITY_LOCK = _alone_keys(0, "mendari.log.identities")
+
+
 def _opening_statements(
     begin: str, head: str, reads: Sequence[Read]
 ) -> list[tuple[str, str, tuple[Any, ...]]]:
@@ -1122,7 +1128,20 @@ FROM pg_catalog.pg_class c WHERE c.relnamespace = quote_ident(current_schema()):
 """
 
 
-def _postgres_schema(objects: list[dict[str, Any]], rows: list[dict[str, Any]]) -> SchemaRead:
+def _public_value(found: str | None) -> str | None:
+    """Read one peer identity value. Missing tables or empty results yield None."""
+    if found is None:
+        return None
+    try:
+        value = ElementTree.fromstring(found).find("row/value")
+    except ElementTree.ParseError:
+        raise MendariError("the peer log metadata is malformed") from None
+    return None if value is None else value.text or ""
+
+
+def _postgres_schema(
+    objects: list[dict[str, Any]], rows: list[dict[str, Any]], initial: Initial | None = None
+) -> SchemaRead:
     metadata = {}
     for row in rows:
         if row["marked"] is not None:
@@ -1130,7 +1149,7 @@ def _postgres_schema(objects: list[dict[str, Any]], rows: list[dict[str, Any]]) 
                 item.findtext("k", ""): bytes.fromhex(item.findtext("v", "")).decode()
                 for item in ElementTree.fromstring(row["marked"]).findall("row")
             }
-    return SchemaRead(census("postgres", objects), metadata)
+    return SchemaRead(census("postgres", objects), metadata, initial)
 
 
 def _schema_opening(
@@ -1140,6 +1159,8 @@ def _schema_opening(
     waits: float,
     reads_s: float,
     stage: list[str],
+    *,
+    migrate: bool,
 ) -> SchemaRead:
     """An open's opening on Postgres: `opening`'s statements one by one (`Bounds.opening`:
     `BEGIN`, the schema's lock and the bounds), then the full catalog
@@ -1161,10 +1182,42 @@ def _schema_opening(
     Statements = list[tuple[str, tuple[Any, ...] | None]]
     parts: Statements = [(part, None) for part in opening.split("; ")]
     locked = max(n for n, (part, _) in enumerate(parts) if part.startswith("SELECT pg_advisory"))
-    reads: Statements = [
-        (POSTGRES_CATALOG, None),
-        (_pg_sql(_SCHEMA_MARK, True), ([baseline.table],)),
-    ]
+    mark_sql = _pg_sql(_SCHEMA_MARK, True)
+    mark_params: tuple[Any, ...] = ([baseline.table],)
+    if baseline.initial_reads:
+        # The peer's identity may be committed independently. Acquire the
+        # common lock before taking the mark statement's READ COMMITTED
+        # snapshot. A current or unmigrated store can open without the lock.
+        parts[locked] = (
+            parts[locked][0] + ", set_config('mendari.identity_lock', CASE WHEN "
+            "pg_try_advisory_xact_lock(%s::int, %s::int) THEN 'on' ELSE 'off' END, true)",
+            LOG_IDENTITY_LOCK,
+        )
+        # Read the peer only on creation or a requested migration. A store
+        # that does not exist has no row in prior. Keep both marks for the
+        # catalog check, even when initial evidence is absent. The queries
+        # and relation names come from the application's fixed baseline.
+        mark_sql = (
+            "WITH prior AS MATERIALIZED (" + mark_sql + "), own AS ("
+            "SELECT (SELECT (xpath('/table/row[k=\"schema\"]/v/text()', marked::xml))[1]::text "
+            "FROM prior WHERE relname = %s) AS writer), evidence AS MATERIALIZED ("
+            "SELECT current_setting('mendari.identity_lock') AS identity_held, "
+            "ARRAY(SELECT CASE WHEN to_regclass(relation) IS NOT NULL "
+            "THEN query_to_xml(statement, false, false, '')::text END "
+            "FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS extra(relation, statement, n) "
+            "WHERE writer IS NULL OR (%s::boolean AND writer <> %s) ORDER BY n) AS initial "
+            "FROM own) SELECT prior.relname, prior.marked, evidence.* "
+            "FROM evidence LEFT JOIN prior ON true"
+        )
+        tables, queries = zip(*baseline.initial_reads, strict=True)
+        mark_params += (
+            baseline.table,
+            list(tables),
+            list(queries),
+            migrate,
+            baseline.mark.encode().hex(),
+        )
+    reads: Statements = [(POSTGRES_CATALOG, None), (mark_sql, mark_params)]
     trips: list[tuple[Statements, float | None]] = (
         [(parts + reads, _client_s(waits + reads_s))]
         if waits and reads_s
@@ -1196,7 +1249,13 @@ def _schema_opening(
             # Answered as its bound ran out: the connection is gone, and its transaction with it.
             raise StoreBusy("statement")
         stage[0] = "schema"
-    return _postgres_schema(cursors[-2].fetchall(), cursors[-1].fetchall())
+    metadata = cursors[-1].fetchall()
+    initial = None
+    if metadata and metadata[0].get("initial"):
+        if metadata[0]["identity_held"] != "on":
+            raise StoreBusy("lock", "another process is establishing a log identity")
+        initial = tuple(_public_value(value) for value in metadata[0]["initial"])
+    return _postgres_schema(cursors[-2].fetchall(), metadata, initial)
 
 
 # What a write sent with `COMMIT` returns beside its own columns (`PostgresSession.commit_with`):
@@ -1298,6 +1357,10 @@ class Baseline:
     table: str
     key: str
     missing: str
+    # Optional bounded, single-value reads needed only on the first open or an
+    # upgrade. Each names its table and a fixed query supplied by that store.
+    # Postgres includes them in the opening round trip alongside the mark.
+    initial_reads: tuple[tuple[str, str], ...] = ()
 
     @property
     def mark(self) -> str:
@@ -1310,6 +1373,7 @@ class SchemaRead:
 
     objects: Mapping[str, str]
     metadata: Mapping[str, Mapping[str, str]]
+    initial: Initial | None = None
 
     @property
     def relations(self) -> frozenset[str]:
@@ -1500,7 +1564,7 @@ def _open_schema(
     migration: Migration,
     *,
     migrate: bool,
-    first_rows: FirstRows = lambda found: (),
+    first_rows: FirstRows = lambda db, found, initial: (),
     bound_waits: Callable[[], None] = lambda: None,
     read: SchemaRead | None = None,
 ) -> tuple[int | None, WritesRefused | None]:
@@ -1518,6 +1582,7 @@ def _open_schema(
     found = check_baseline(db, baseline, read)
     if found == baseline.version:
         return found, None
+    initial = read.initial
     after = None
     if found is not None:
         if not migrate:
@@ -1531,14 +1596,14 @@ def _open_schema(
                 *(sql + ";" for sql in after.add_columns),
                 *statements,
                 *_fence_statements(kind, baseline),
-                *first_rows(found),
+                *first_rows(db, found, initial),
             ]
         )
         after.finish(db)
     elif statements:
         run_ddl(statements)
     if after is None:
-        run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
+        run_ddl([*_fence_statements(kind, baseline), *first_rows(db, found, initial)])
     _mark(db, baseline, found)
     return found, None
 
@@ -3156,7 +3221,7 @@ class SqliteBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
-        first_rows: FirstRows = lambda found: (),
+        first_rows: FirstRows = lambda db, found, initial: (),
         bounds: Bounds | None = None,
     ):
         self.path = path
@@ -3750,7 +3815,7 @@ class PostgresBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
-        first_rows: FirstRows = lambda found: (),
+        first_rows: FirstRows = lambda db, found, initial: (),
         bounds: Bounds | None = None,
     ):
         self.lock_key = lock_key
@@ -3814,6 +3879,7 @@ class PostgresBackend(Backend):
                         waits,
                         reads_s,
                         stage,
+                        migrate=migrate,
                     )
                     client_s = _client_s(reads_s)
                     try:
@@ -4280,7 +4346,7 @@ def connect(
     migrate_url: str | None = None,
     read_only: bool = False,
     migrate: bool = False,
-    first_rows: FirstRows = lambda found: (),
+    first_rows: FirstRows = lambda db, found, initial: (),
     bounds: Bounds | None = None,
     times_lock: bool = False,
 ) -> Backend:
@@ -4368,28 +4434,28 @@ def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
 
 def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None) -> int | None:
     """Read and verify one store's writer and catalog in one read-only snapshot."""
-    with _schema_snapshot(target, bounds or _bounds()) as db:
+    with schema_snapshot(target, bounds) as db:
         return check_baseline(db, baseline)
 
 
-def found_layouts(target: str, baselines: Sequence[Baseline]) -> list[layout.Manifest | None]:
+def found_layouts(db: Session, baselines: Sequence[Baseline]) -> list[layout.Manifest | None]:
     """Preflight all stores against the same snapshot. Report damage before migrating any."""
-    with _schema_snapshot(target, _bounds()) as db:
-        read = _read_schema(db, baselines)
-        result, problems = [], []
-        for baseline in baselines:
-            try:
-                result.append(_checked_layout(db.kind, baseline, read))
-            except layout.LayoutError as error:
-                problems.append(str(error))
-        if problems:
-            raise layout.LayoutError(" ".join(problems))
-        return result
+    read = _read_schema(db, baselines)
+    result, problems = [], []
+    for baseline in baselines:
+        try:
+            result.append(_checked_layout(db.kind, baseline, read))
+        except layout.LayoutError as error:
+            problems.append(str(error))
+    if problems:
+        raise layout.LayoutError(" ".join(problems))
+    return result
 
 
 @contextmanager
-def _schema_snapshot(target: str, bounds: Bounds) -> Iterator[Session]:
-    """A schema and its metadata commit together. Open no missing file and write nothing."""
+def schema_snapshot(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
+    """Read store marks and permanent identities together, without creating files or tables."""
+    bounds = bounds or _bounds()
     if target.startswith(("postgres://", "postgresql://")):
         with reading(target, bounds) as db:
             yield db
