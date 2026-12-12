@@ -47,6 +47,7 @@ _REQUEST_S = 10.0
 _SESSION = "mendari-archive"
 _MUTABLE = {"checkpoint", "log-keys.json"}
 _HEAD = re.compile(r"heads/[0-9]{20}-[0-9]{20}")
+_PROGRESS = re.compile(r"private/progress/[0-9a-f]{64}/[0-9]{20}")
 _NUMBER = r"(?:x[0-9]{3}/){0,6}[0-9]{3}(?:\.p/(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))?"
 _TILE = re.compile(rf"(?:tile/[0-7]|org/[0-9a-f]{{32}})/{_NUMBER}")
 _SEGMENT = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*")
@@ -316,7 +317,8 @@ class S3Archive:
                 _require(0 <= int(fields["content-length"]) <= cap)
             body = bytearray()
             for part in response.iter_raw():
-                if clock.monotonic() >= self._until or len(body) + len(part) > cap:
+                _remaining(self._until)
+                if len(body) + len(part) > cap:
                     raise ArchiveError("archive_limit")
                 body.extend(part)
             _remaining(self._until)
@@ -464,11 +466,22 @@ class S3Archive:
     @_boundary
     def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:
         """One ordered page of relative heads/... names. Continue after the last until empty."""
+        return self._list("heads/", _HEAD, after, limit)
+
+    @_boundary
+    def later_progress(self, after: str) -> bool:
+        """Check one head's private receipt prefix for a later acknowledged page."""
+        _require(_PROGRESS.fullmatch(after))
+        return bool(self._list(after.rsplit("/", 1)[0] + "/", _PROGRESS, after, 1))
+
+    def _list(
+        self, folder: str, pattern: re.Pattern[str], after: str | None, limit: int
+    ) -> list[str]:
         _require(1 <= limit <= 1000)
-        prefix = self._prefix + "heads/"
+        prefix = self._prefix + folder
         params = {"list-type": "2", "prefix": prefix, "max-keys": str(limit)}
         if after is not None:
-            _require(_HEAD.fullmatch(after))
+            _require(pattern.fullmatch(after))
             params["start-after"] = self._prefix + after
         if not self._checked:
             self.check()
@@ -484,7 +497,7 @@ class S3Archive:
         for item in root.findall("Contents"):
             key = _value(item, "Key")
             name = key.removeprefix(self._prefix)
-            _require(key.startswith(prefix) and _HEAD.fullmatch(name) and name > (after or ""))
+            _require(key.startswith(prefix) and pattern.fullmatch(name) and name > (after or ""))
             names.append(name)
             after = name
         _require(_value(root, "KeyCount") == str(len(names)) and len(names) <= limit)

@@ -1175,10 +1175,14 @@ def test_application_archive_and_recovery_through_the_recorded_transport(
             query = request.url.params
             at = query.get("start-after", "").removeprefix(f"{PREFIX}/")
             limit = int(query["max-keys"])
+            folder = query["prefix"].removeprefix(f"{PREFIX}/")
             paths = sorted(
-                key for key in held if key.startswith("heads/") and key > at and held[key].versions
+                key for key in held if key.startswith(folder) and key > at and held[key].versions
             )
             listing = page(paths[:limit], after=at or None, more=len(paths) > limit)
+            listing = listing.replace(
+                f"<Prefix>{PREFIX}/heads/".encode(), f"<Prefix>{PREFIX}/{folder}".encode()
+            )
             return httpx.Response(
                 200, content=listing.replace(b"<MaxKeys>2", f"<MaxKeys>{limit}".encode())
             )

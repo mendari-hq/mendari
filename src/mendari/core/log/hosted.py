@@ -416,26 +416,29 @@ class Archive:
         """
         run.check_budget()
         known, through = live, None
-        trailing = 0
         if pending is not None and cursor.through < pending.head.size:
             following = self._records.private(_progress(pending, number + 1))
             if following is not None:
                 through = following["from"]
                 known = _cursor(following["cursor"])
             else:
+                # The next page is absent too. A surviving receipt anywhere
+                # beyond it means the old split is ambiguous. Never allow
+                # a wider retry page to absorb its acknowledged versions.
+                self._time()
+                if self._bucket.later_progress(_progress(pending, number + 1)):
+                    raise ArchiveRefused(fmt.FORK)
+                self._time()
                 done = self._records.private(_complete(pending))
                 if done is not None:
                     known = _cursor(done["cursor"])
-                    trailing = done["pages"] - number
-                    if not trailing:
-                        through = pending.head.size
+                    if done["pages"] != number:
+                        raise ArchiveRefused(fmt.FORK)
+                    through = pending.head.size
         self._time()
         page = stage(run.store, self.root, previous, pending, cursor, self._records.tag, through)
         self._time()
         if page is not None and page.cursor.through > cursor.through:
-            # Each subsequent acknowledged page needs at least one leaf.
-            if not 0 <= trailing <= page.target.head.size - page.cursor.through:
-                raise ArchiveRefused(fmt.FORK)
             run.use_page()
         return page, known
 

@@ -132,6 +132,17 @@ and [Vercel federation with AWS](https://vercel.com/docs/oidc/aws).
 
 ## Implementation and evidence on 2026-12-12
 
+When a page receipt and its immediate successor are absent, the writer
+now lists at most one later receipt under that head's private progress
+prefix. A later acknowledgement or an incompatible completion count
+means the old boundaries cannot be determined. Refuse before restaging.
+A 768-leaf and a 1,024-leaf interruption trial with a wider restart page
+cover two and three consecutive missing receipts. Neither a one-page
+budget nor unlimited work permits skipping the surviving receipt.
+The writer uses its existing bucket listing permission. This check adds
+no public listing. A stream crossing its time budget reports a deadline,
+so the scheduler can distinguish it from an oversized archive object.
+
 The implementation uses the separate owner-side inspector for versioning and
 bucket configuration. The writer uses a separate role and checks current and
 version-specific metadata. A user request never exchanges credentials. The
