@@ -134,6 +134,7 @@ nav:
       - "ADR-0037: The retry contract": decisions/ADR-0037-the-retry-contract.md
       - "ADR-0038: One statement under the chain's lock, everywhere": decisions/ADR-0038-one-statement-under-the-chains-lock.md
       - "ADR-0039: The log": decisions/ADR-0039-the-log.md
+      - "ADR-0041: Organization data and scale": decisions/ADR-0041-organization-data-and-scale.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md

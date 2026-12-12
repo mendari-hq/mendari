@@ -38,8 +38,16 @@ from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
-from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
+from mendari.errors import (
+    EvaluationUnrecorded,
+    HubError,
+    MendariError,
+    Unavailable,
+    job_held,
+    job_short,
+    job_waits,
+)
+from mendari.evals.harness import REQUEST_PATIENCE_S, counted, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
@@ -563,17 +571,31 @@ def add_store_routes(
             raise
         except MendariError as error:
             raise HTTPException(422, f"the tests cannot run: {error}") from None
-        accepted = (
-            []
-            if reader is None
-            else [
-                item
-                for dataset_id in {d for d, _ in store.proposals(org, digest)}
-                for item in proposed_results(
-                    org, digest, dataset_id, reader=reader, only_accepted=True, patience=patience
-                )
-            ]
-        )
+        accepted: list[dict[str, Any]] = []
+        if reader is not None:
+            try:
+                sources = {
+                    dataset
+                    for (dataset, _), state in store.proposals(org, digest).items()
+                    if state == "accepted"
+                }
+                for dataset_id in sorted(sources):
+                    accepted.extend(
+                        proposed_results(
+                            org,
+                            digest,
+                            dataset_id,
+                            reader=reader,
+                            only_accepted=True,
+                            patience=patience,
+                        )
+                    )
+                # A later dataset may have run while an earlier source was removed.
+                if len(sources) > 1:
+                    for dataset_id in sources:
+                        store.checked_dataset(org, dataset_id)
+            except StoreError as error:
+                raise _refused(error) from None
         return {
             "digest": digest,
             "passed": sum(outcome.passed for outcome in outcomes),
@@ -835,7 +857,10 @@ def add_store_routes(
 
         _, org = person(request)
         try:
-            if improvement(org, with_jobs().job(org, draft).get("dataset")):
+            if any(
+                improvement(org, with_jobs().job(org, job).get("dataset"))
+                for job in (draft, current)
+            ):
                 case_reader(request, "comparing jobs on the improvement dataset")
             return compare_jobs(with_jobs(), org, draft, current)
         except StoreError as error:
@@ -895,35 +920,51 @@ def add_store_routes(
         # about the version, and a call the deployment stopped would fail it, or pass it, by
         # nothing the version did. Cut short, nothing is answered of it; nobody waits on one of
         # its cases, so it waits its model account out as an evaluation's request does.
-        with measuring(waits=True, patience=patience or Patience(REQUEST_PATIENCE_S)) as run:
-            for record in store.dataset_records(org, dataset_id):
-                case = str(record.get("id"))
-                state = decided.get((dataset_id, case), "proposed")
-                if only_accepted and state != "accepted":
-                    continue
-                if run.cut_short() is not None:
-                    break
-                wanted = (record.get("labels") or {}).get(primary)
-                result = decision.decide(record["input"])
-                made.append(result)
-                got = result.recommendation
-                passed = got == wanted
-                failures = [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
-                results.append(
-                    {
-                        "case": case,
-                        "expect": {"recommendation": wanted},
-                        "passed": passed,
-                        "failures": failures,
-                        "state": state,
-                    }
-                )
-        # Each case it ran was read, whatever becomes of the run: recorded as the read it is,
-        # which a request sent again records again (`db.repeatable`), so a run cut short is
-        # still answered with what cut it.
-        with repeatable():
-            store.store.chain_input_reads(org, [str(r["case"]) for r in results], reader=reader)
-        not_cut_short(run, None, usage_of(made), work="tests")
+        checked = store.checked_dataset(org, dataset_id)
+        if checked.kind != "improvement":
+            raise StoreError("proposed tests require reviewer corrections", 409)
+        attempted: list[str] = []
+        try:
+            with measuring(waits=True, patience=patience or Patience(REQUEST_PATIENCE_S)) as run:
+                for record in checked.records:
+                    case = str(record.get("id"))
+                    state = decided.get((dataset_id, case), "proposed")
+                    if only_accepted and state != "accepted":
+                        continue
+                    if run.cut_short() is not None:
+                        break
+                    wanted = (record.get("labels") or {}).get(primary)
+                    checked = store.refresh_dataset(org, dataset_id, checked)
+                    attempted.append(case)
+                    result = decision.decide(record["input"])
+                    made.append(result)
+                    got = result.recommendation
+                    passed = got == wanted
+                    failures = (
+                        [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
+                    )
+                    results.append(
+                        {
+                            "case": case,
+                            "expect": {"recommendation": wanted},
+                            "passed": passed,
+                            "failures": failures,
+                            "state": state,
+                        }
+                    )
+        finally:
+            # Every attempted case is an authorized read, even if no figure can be shown.
+            try:
+                with repeatable():
+                    store.store.chain_input_reads(org, attempted, reader=reader)
+            finally:
+                # Proposals have no report write to carry usage. Settle each
+                # attempted run once, including an interrupted or denied one.
+                unkept = counted(store.store, usage_of(made))
+        store.refresh_dataset(org, dataset_id, checked)
+        not_cut_short(run, None, {}, work="tests", more_calls=unkept)
+        if unkept:
+            raise EvaluationUnrecorded("statement", calls_unkept=unkept, work="tests")
         return results
 
     @app.post(
@@ -953,21 +994,14 @@ def add_store_routes(
         row = owned(org, body.version)
         if row["agent_id"] != agent_id:
             raise HTTPException(422, "that version is not one of this agent's")
-        sources = [agent_id]
-        current: Mapping[str, Any] | None = row
-        while current is not None:  # the agent its lineage was copied from
-            if current["copied_from"]:
-                sources.append(str(current["copied_from"]["id"]))
-                break
-            parent = current["parent_digest"]
-            current = None if parent is None else store.version(org, parent)
-        try:  # the quota before any patient's input is read (each read is chained)
+        try:
+            sources = store.improvement_agent_ids(org, body.version)
             store.refuse_over_dataset_quota(org)
+            records, skipped = corrections_dataset(
+                store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
+            )
         except StoreError as error:
             raise _refused(error) from None
-        records, skipped = corrections_dataset(
-            store.store, org=org, agent_ids=sources, limit=body.limit, reader=principal.actor
-        )
         if not records:
             raise HTTPException(422, f"no reviewer's correction to build from ({skipped} skipped)")
         try:

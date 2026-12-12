@@ -1,0 +1,1294 @@
+{
+ "engine": {
+  "access_requests": {
+   "content": [],
+   "identity": [
+    "user_id",
+    "org",
+    "handled_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "created_at",
+    "handled_at",
+    "outcome"
+   ]
+  },
+  "agent_connections": {
+   "content": [
+    "endpoint",
+    "token",
+    "allowed_origin"
+   ],
+   "identity": [
+    "org",
+    "token_set_by",
+    "changed_by",
+    "allowed_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "agent_id",
+    "token_set_at",
+    "changed_at",
+    "allowed_at"
+   ]
+  },
+  "alert_deliveries": {
+   "content": [
+    "body",
+    "last_error"
+   ],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "attempts",
+    "last_status"
+   ],
+   "scalar": [
+    "id",
+    "created_at",
+    "updated_at",
+    "event",
+    "status",
+    "next_attempt_at"
+   ]
+  },
+  "api_keys": {
+   "content": [
+    "name",
+    "scopes"
+   ],
+   "identity": [
+    "id",
+    "key_sha256",
+    "org",
+    "created_by",
+    "revoked_by",
+    "replaced_by"
+   ],
+   "number": [],
+   "scalar": [
+    "role",
+    "created_at",
+    "revoked_at",
+    "expires_at",
+    "preset"
+   ]
+  },
+  "audit_checkpoints": {
+   "content": [],
+   "identity": [],
+   "number": [
+    "seq"
+   ],
+   "scalar": [
+    "hash",
+    "created_at"
+   ]
+  },
+  "audit_events": {
+   "content": [
+    "payload"
+   ],
+   "identity": [],
+   "number": [
+    "seq",
+    "writer"
+   ],
+   "scalar": [
+    "decision_id",
+    "event",
+    "created_at",
+    "prev_hash",
+    "hash"
+   ]
+  },
+  "automation_holds": {
+   "content": [
+    "reason"
+   ],
+   "identity": [
+    "org",
+    "set_by",
+    "lifted_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "agent_id",
+    "agent_digest",
+    "set_at",
+    "lifted_at"
+   ]
+  },
+  "capability_versions": {
+   "content": [],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "environment",
+    "version",
+    "since"
+   ]
+  },
+  "checkpoint_statements": {
+   "content": [
+    "statement"
+   ],
+   "identity": [],
+   "number": [
+    "seq"
+   ],
+   "scalar": [
+    "day"
+   ]
+  },
+  "decision_inputs": {
+   "content": [
+    "ciphertext",
+    "details"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "decision_id",
+    "created_at"
+   ]
+  },
+  "decisions": {
+   "content": [
+    "record",
+    "after_ids"
+   ],
+   "identity": [
+    "reviewer",
+    "org"
+   ],
+   "number": [
+    "confidence",
+    "latency_ms",
+    "cost_usd",
+    "human_override",
+    "refused",
+    "provider_errors"
+   ],
+   "scalar": [
+    "id",
+    "created_at",
+    "agent_id",
+    "agent_version",
+    "outcome",
+    "recommendation",
+    "priority",
+    "review_status",
+    "final_label",
+    "resolved_at",
+    "observed_label",
+    "workflow_run_id",
+    "agent_digest",
+    "held_from"
+   ]
+  },
+  "deployments": {
+   "content": [
+    "providers"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "id",
+    "environment",
+    "release",
+    "agent_id",
+    "agent_version",
+    "agent_digest",
+    "started_at"
+   ]
+  },
+  "eval_reports": {
+   "content": [
+    "dataset",
+    "report",
+    "ledger"
+   ],
+   "identity": [
+    "org"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "created_at",
+    "agent_id"
+   ]
+  },
+  "feedback": {
+   "content": [],
+   "identity": [
+    "reporter"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "decision_id",
+    "created_at",
+    "agent_id",
+    "rating",
+    "expected_question",
+    "expected_label",
+    "superseded_by"
+   ]
+  },
+  "governance_approvals": {
+   "content": [
+    "reference"
+   ],
+   "identity": [
+    "org",
+    "approver",
+    "revoked_by"
+   ],
+   "number": [
+    "risk_level"
+   ],
+   "scalar": [
+    "id",
+    "agent_id",
+    "agent_digest",
+    "created_at",
+    "expires_at",
+    "revoked_at"
+   ]
+  },
+  "idempotency_keys": {
+   "content": [
+    "ids"
+   ],
+   "identity": [
+    "org",
+    "principal",
+    "key_hash",
+    "fingerprint",
+    "claim"
+   ],
+   "number": [
+    "generation",
+    "lease_until",
+    "parts",
+    "status",
+    "created_at",
+    "expires_at"
+   ],
+   "scalar": [
+    "route",
+    "state",
+    "result_kind"
+   ]
+  },
+  "idempotency_parts": {
+   "content": [],
+   "identity": [
+    "org",
+    "principal",
+    "key_hash"
+   ],
+   "number": [
+    "part"
+   ],
+   "scalar": [
+    "id",
+    "state"
+   ]
+  },
+  "invitations": {
+   "content": [
+    "roles"
+   ],
+   "identity": [
+    "token_sha256",
+    "org",
+    "email",
+    "created_by",
+    "accepted_by",
+    "revoked_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "created_at",
+    "expires_at",
+    "accepted_at",
+    "revoked_at"
+   ]
+  },
+  "log_heads": {
+   "content": [
+    "note"
+   ],
+   "identity": [],
+   "number": [
+    "size",
+    "time"
+   ],
+   "scalar": [
+    "root"
+   ]
+  },
+  "log_leaves": {
+   "content": [
+    "introduction"
+   ],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "leaf",
+    "seq",
+    "org_prev",
+    "org_n"
+   ],
+   "scalar": [
+    "nonce"
+   ]
+  },
+  "log_tiles": {
+   "content": [],
+   "identity": [],
+   "number": [
+    "level",
+    "idx",
+    "width"
+   ],
+   "scalar": [
+    "hashes"
+   ]
+  },
+  "log_walked": {
+   "content": [
+    "walk"
+   ],
+   "identity": [],
+   "number": [
+    "one"
+   ],
+   "scalar": [
+    "mac"
+   ]
+  },
+  "memberships": {
+   "content": [
+    "roles"
+   ],
+   "identity": [
+    "id",
+    "org",
+    "user_id",
+    "pending_email",
+    "created_by",
+    "removed_by"
+   ],
+   "number": [],
+   "scalar": [
+    "created_at",
+    "removed_at"
+   ]
+  },
+  "monitor_days": {
+   "content": [],
+   "identity": [
+    "org",
+    "claimed_by"
+   ],
+   "number": [],
+   "scalar": [
+    "day",
+    "claimed_at",
+    "done_at"
+   ]
+  },
+  "notes": {
+   "content": [
+    "sealed"
+   ],
+   "identity": [
+    "org",
+    "erased_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "decision_id",
+    "event",
+    "created_at",
+    "erased_at"
+   ]
+  },
+  "oauth_clients": {
+   "content": [
+    "name",
+    "scopes",
+    "jwks"
+   ],
+   "identity": [
+    "client_id",
+    "org",
+    "created_by",
+    "revoked_by"
+   ],
+   "number": [
+    "keys_version"
+   ],
+   "scalar": [
+    "role",
+    "created_at",
+    "revoked_at",
+    "keys_replaced_at"
+   ]
+  },
+  "oauth_tokens": {
+   "content": [],
+   "identity": [
+    "token_sha256",
+    "client_id",
+    "scope"
+   ],
+   "number": [
+    "expires_at",
+    "keys_version"
+   ],
+   "scalar": []
+  },
+  "org_usage": {
+   "content": [],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "count"
+   ],
+   "scalar": [
+    "day",
+    "metric"
+   ]
+  },
+  "organizations": {
+   "content": [
+    "name"
+   ],
+   "identity": [
+    "id",
+    "created_by"
+   ],
+   "number": [],
+   "scalar": [
+    "created_at"
+   ]
+  },
+  "principal_usage": {
+   "content": [],
+   "identity": [
+    "principal"
+   ],
+   "number": [
+    "count"
+   ],
+   "scalar": [
+    "day"
+   ]
+  },
+  "provider_usage": {
+   "content": [],
+   "identity": [],
+   "number": [
+    "calls"
+   ],
+   "scalar": [
+    "day",
+    "provider"
+   ]
+  },
+  "rate_limits": {
+   "content": [],
+   "identity": [
+    "bucket"
+   ],
+   "number": [
+    "tat",
+    "expires_at"
+   ],
+   "scalar": []
+  },
+  "registry_approvals": {
+   "content": [
+    "registry",
+    "reference"
+   ],
+   "identity": [
+    "org",
+    "approver",
+    "revoked_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "agent_id",
+    "agent_digest",
+    "created_at",
+    "revoked_at"
+   ]
+  },
+  "settings": {
+   "content": [
+    "value"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "name"
+   ]
+  },
+  "smart_sessions": {
+   "content": [
+    "data"
+   ],
+   "identity": [
+    "key_sha256"
+   ],
+   "number": [
+    "expires_at"
+   ],
+   "scalar": [
+    "kind"
+   ]
+  },
+  "store_datasets": {
+   "content": [
+    "name",
+    "data",
+    "report"
+   ],
+   "identity": [
+    "org",
+    "created_by"
+   ],
+   "number": [
+    "cases",
+    "sealed",
+    "size"
+   ],
+   "scalar": [
+    "id",
+    "agent_id",
+    "digest",
+    "sha256",
+    "kind",
+    "created_at",
+    "state"
+   ]
+  },
+  "store_files": {
+   "content": [
+    "data"
+   ],
+   "identity": [],
+   "number": [
+    "size"
+   ],
+   "scalar": [
+    "sha256"
+   ]
+  },
+  "store_jobs": {
+   "content": [
+    "target",
+    "dataset",
+    "config",
+    "lines",
+    "latencies",
+    "header",
+    "error"
+   ],
+   "identity": [
+    "org",
+    "claim",
+    "created_by"
+   ],
+   "number": [
+    "dataset_cases",
+    "done",
+    "total"
+   ],
+   "scalar": [
+    "id",
+    "dataset_sha256",
+    "state",
+    "claimed_until",
+    "report_id",
+    "created_at",
+    "finished_at"
+   ]
+  },
+  "store_keys": {
+   "content": [
+    "public_pem"
+   ],
+   "identity": [
+    "org",
+    "added_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "key_id",
+    "added_at",
+    "revoked_at"
+   ]
+  },
+  "store_pins": {
+   "content": [
+    "registry",
+    "name",
+    "value"
+   ],
+   "identity": [
+    "org",
+    "pinned_by"
+   ],
+   "number": [],
+   "scalar": [
+    "pinned_at"
+   ]
+  },
+  "store_promotions": {
+   "content": [
+    "authors",
+    "reports",
+    "reference",
+    "note"
+   ],
+   "identity": [
+    "org",
+    "approver",
+    "retired_by"
+   ],
+   "number": [
+    "automate"
+   ],
+   "scalar": [
+    "id",
+    "agent_id",
+    "digest",
+    "version",
+    "version_id",
+    "created_at",
+    "retired_at"
+   ]
+  },
+  "store_proposals": {
+   "content": [],
+   "identity": [
+    "org",
+    "case_id",
+    "decided_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "digest",
+    "dataset_id",
+    "state",
+    "decided_at"
+   ]
+  },
+  "store_upload_parts": {
+   "content": [
+    "data"
+   ],
+   "identity": [],
+   "number": [
+    "n"
+   ],
+   "scalar": [
+    "upload_id"
+   ]
+  },
+  "store_uploads": {
+   "content": [],
+   "identity": [
+    "org",
+    "created_by"
+   ],
+   "number": [
+    "size"
+   ],
+   "scalar": [
+    "id",
+    "sha256",
+    "created_at"
+   ]
+  },
+  "store_usage": {
+   "content": [],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "uploads",
+    "bytes",
+    "jobs",
+    "datasets"
+   ],
+   "scalar": [
+    "day"
+   ]
+  },
+  "store_versions": {
+   "content": [
+    "files",
+    "copied_from",
+    "validation",
+    "checks",
+    "pulled"
+   ],
+   "identity": [
+    "org",
+    "created_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "digest",
+    "agent_id",
+    "version",
+    "parent_digest",
+    "source",
+    "created_at",
+    "state",
+    "state_at"
+   ]
+  },
+  "system_runs": {
+   "content": [
+    "detail"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "job",
+    "ran_at",
+    "outcome"
+   ]
+  },
+  "usage_ledger": {
+   "content": [],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "calls",
+    "priced_calls",
+    "input_tokens",
+    "output_tokens",
+    "cost_usd"
+   ],
+   "scalar": [
+    "day",
+    "provider_type",
+    "purpose"
+   ]
+  },
+  "users": {
+   "content": [],
+   "identity": [
+    "id",
+    "issuer",
+    "subject",
+    "email",
+    "name"
+   ],
+   "number": [],
+   "scalar": [
+    "created_at",
+    "last_sign_in_at"
+   ]
+  },
+  "written_assignments": {
+   "content": [
+    "grades"
+   ],
+   "identity": [
+    "org",
+    "user_id",
+    "membership_id"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "round_id",
+    "item_id",
+    "created_at",
+    "ended_at",
+    "graded_at"
+   ]
+  },
+  "written_items": {
+   "content": [
+    "body"
+   ],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "sealed"
+   ],
+   "scalar": [
+    "id",
+    "round_id",
+    "item",
+    "created_at",
+    "erased_at"
+   ]
+  },
+  "written_rounds": {
+   "content": [
+    "header",
+    "ledger",
+    "report"
+   ],
+   "identity": [
+    "org",
+    "created_by"
+   ],
+   "number": [],
+   "scalar": [
+    "id",
+    "agent_id",
+    "agent_digest",
+    "rubric",
+    "rubric_sha256",
+    "state",
+    "created_at",
+    "closed_at"
+   ]
+  }
+ },
+ "registry": {
+  "hub_acceptances": {
+   "content": [
+    "record"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "namespace",
+    "name",
+    "version",
+    "created_at"
+   ]
+  },
+  "hub_archives": {
+   "content": [
+    "data"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "archive_sha256"
+   ]
+  },
+  "hub_claims": {
+   "content": [
+    "note"
+   ],
+   "identity": [
+    "org",
+    "claimed_by",
+    "decided_by"
+   ],
+   "number": [],
+   "scalar": [
+    "namespace",
+    "created_at",
+    "status",
+    "decided_at"
+   ]
+  },
+  "hub_deletions": {
+   "content": [
+    "reason"
+   ],
+   "identity": [
+    "deleted_by"
+   ],
+   "number": [],
+   "scalar": [
+    "namespace",
+    "name",
+    "version",
+    "created_at"
+   ]
+  },
+  "hub_evaluations": {
+   "content": [
+    "configuration",
+    "dataset",
+    "body"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "id",
+    "namespace",
+    "name",
+    "version",
+    "status",
+    "rerun",
+    "key_id",
+    "created_at"
+   ]
+  },
+  "hub_events": {
+   "content": [
+    "payload"
+   ],
+   "identity": [],
+   "number": [
+    "seq",
+    "writer"
+   ],
+   "scalar": [
+    "subject",
+    "event",
+    "created_at",
+    "prev_hash",
+    "hash"
+   ]
+  },
+  "hub_idempotency": {
+   "content": [
+    "ids"
+   ],
+   "identity": [
+    "org",
+    "principal",
+    "key_hash",
+    "fingerprint",
+    "claim"
+   ],
+   "number": [
+    "generation",
+    "lease_until",
+    "parts",
+    "status",
+    "created_at",
+    "expires_at"
+   ],
+   "scalar": [
+    "route",
+    "state",
+    "result_kind"
+   ]
+  },
+  "hub_idempotency_parts": {
+   "content": [],
+   "identity": [
+    "org",
+    "principal",
+    "key_hash"
+   ],
+   "number": [
+    "part"
+   ],
+   "scalar": [
+    "id",
+    "state"
+   ]
+  },
+  "hub_key_revocations": {
+   "content": [
+    "reason"
+   ],
+   "identity": [
+    "revoked_by"
+   ],
+   "number": [],
+   "scalar": [
+    "key_id",
+    "namespace",
+    "created_at"
+   ]
+  },
+  "hub_keys": {
+   "content": [
+    "public_pem"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "key_id",
+    "namespace",
+    "created_at"
+   ]
+  },
+  "hub_log_heads": {
+   "content": [
+    "note"
+   ],
+   "identity": [],
+   "number": [
+    "size",
+    "time"
+   ],
+   "scalar": [
+    "root"
+   ]
+  },
+  "hub_log_leaves": {
+   "content": [
+    "introduction"
+   ],
+   "identity": [
+    "org"
+   ],
+   "number": [
+    "leaf",
+    "seq",
+    "org_prev",
+    "org_n"
+   ],
+   "scalar": [
+    "nonce"
+   ]
+  },
+  "hub_log_tiles": {
+   "content": [],
+   "identity": [],
+   "number": [
+    "level",
+    "idx",
+    "width"
+   ],
+   "scalar": [
+    "hashes"
+   ]
+  },
+  "hub_log_walked": {
+   "content": [
+    "walk"
+   ],
+   "identity": [],
+   "number": [
+    "one"
+   ],
+   "scalar": [
+    "mac"
+   ]
+  },
+  "hub_meta": {
+   "content": [
+    "value"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "key"
+   ]
+  },
+  "hub_namespaces": {
+   "content": [
+    "display_name"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "name",
+    "publisher_type",
+    "created_at"
+   ]
+  },
+  "hub_publisher_tokens": {
+   "content": [
+    "name"
+   ],
+   "identity": [
+    "id",
+    "token_sha256",
+    "org",
+    "owner",
+    "revoked_by"
+   ],
+   "number": [],
+   "scalar": [
+    "namespace",
+    "created_at",
+    "expires_at",
+    "revoked_at"
+   ]
+  },
+  "hub_reviews": {
+   "content": [
+    "note"
+   ],
+   "identity": [
+    "reviewer"
+   ],
+   "number": [
+    "risk_level",
+    "ordinal"
+   ],
+   "scalar": [
+    "id",
+    "namespace",
+    "name",
+    "version",
+    "digest",
+    "created_at"
+   ]
+  },
+  "hub_site_keys": {
+   "content": [
+    "public_pem"
+   ],
+   "identity": [
+    "added_by",
+    "revoked_by"
+   ],
+   "number": [
+    "compromised"
+   ],
+   "scalar": [
+    "key_id",
+    "site",
+    "created_at",
+    "revoked_at"
+   ]
+  },
+  "hub_site_nonces": {
+   "content": [],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "site",
+    "nonce",
+    "created_at"
+   ]
+  },
+  "hub_site_reports": {
+   "content": [
+    "configuration",
+    "body"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "id",
+    "site",
+    "key_id",
+    "ticket",
+    "namespace",
+    "name",
+    "version",
+    "digest",
+    "body_sha256",
+    "created_at",
+    "supersedes"
+   ]
+  },
+  "hub_sites": {
+   "content": [
+    "name",
+    "note"
+   ],
+   "identity": [
+    "id",
+    "org",
+    "created_by",
+    "decided_by",
+    "closed_by"
+   ],
+   "number": [],
+   "scalar": [
+    "status",
+    "created_at",
+    "decided_at",
+    "closed_at"
+   ]
+  },
+  "hub_ticket_corrections": {
+   "content": [],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "ticket",
+    "supersedes",
+    "created_at"
+   ]
+  },
+  "hub_tickets": {
+   "content": [
+    "configuration"
+   ],
+   "identity": [
+    "submit_sha256"
+   ],
+   "number": [
+    "remote_consent",
+    "n"
+   ],
+   "scalar": [
+    "id",
+    "site",
+    "key_id",
+    "namespace",
+    "name",
+    "version",
+    "digest",
+    "commitment",
+    "nonce",
+    "created_at",
+    "expires_at",
+    "status"
+   ]
+  },
+  "hub_token_use": {
+   "content": [],
+   "identity": [
+    "token_id"
+   ],
+   "number": [],
+   "scalar": [
+    "last_used_day"
+   ]
+  },
+  "hub_versions": {
+   "content": [
+    "metadata"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "namespace",
+    "name",
+    "version",
+    "created_at",
+    "archive_sha256"
+   ]
+  },
+  "hub_yanks": {
+   "content": [
+    "record"
+   ],
+   "identity": [],
+   "number": [],
+   "scalar": [
+    "namespace",
+    "name",
+    "version",
+    "created_at"
+   ]
+  }
+ }
+}
