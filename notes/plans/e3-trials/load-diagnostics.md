@@ -131,3 +131,40 @@ four, then compare a smaller per-organization share under the same offers.
 Keep total connection demand, A's successful throughput and every B
 refusal visible. Raising one pool's limit may simply move contention to
 another pool. Separately compare worker assignments at fixed settings.
+
+### Queue controls on 2026-12-12
+
+The [ten follow-up trials](results/queue-control-2026-12-12.jsonl) used
+`ad18ab25`, one service worker and the same four phases. Every row has
+diagnostics enabled. Direct and pooled controls used the installation
+defaults. The counters4 runs changed only `MENDARI_DB_COUNTERS` to four,
+adding two connections per writable store and worker. The share8 runs
+changed only `MENDARI_MAX_DECISIONS_PER_ORG` to eight. All ten verified
+their chains and counted zero unrecorded decisions.
+
+| Trial | Load | Alone p99 | Beside p99 | B refused | B first | A/s | Counters | Readers | Chain | Flags |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| control-direct-1 | 4.9 / 6.6 | 48.0 | 196.0 | 0 | 124.8 | 122.3 | 89.1 | 19.9 | 1.1 | 2 |
+| control-direct-2 | 7.1 / 5.4 | 46.3 | 231.7 | 0 | 91.4 | 118.9 | 67.7 | 41.9 | 1.0 | 8 |
+| control-pooled-1 | 8.3 / 6.8 | 49.8 | 228.5 | 0 | 17.5 | 118.7 | 117.7 | 10.7 | 0.7 | 1 |
+| control-pooled-2 | 6.8 / 6.8 | 47.9 | 221.5 | 0 | 34.1 | 118.6 | 79.0 | 36.6 | 0.6 | 1 |
+| direct-counters4-1 | 6.6 / 6.5 | 47.4 | 228.1 | 0 | 133.1 | 116.2 | 0.0 | 124.7 | 0.3 | 2 |
+| direct-counters4-2 | 7.3 / 7.1 | 51.0 | 248.8 | 0 | 123.6 | 113.5 | 0.0 | 118.1 | 0.6 | 2 |
+| direct-share8-1 | 5.4 / 5.5 | 40.7 | 105.8 | 0 | 59.1 | 121.8 | 9.6 | 4.3 | 1.7 | 2 |
+| pooled-counters4-1 | 6.5 / 8.3 | 51.7 | 210.2 | 0 | 31.8 | 114.2 | 0.0 | 113.0 | 1.8 | 1 |
+| pooled-counters4-2 | 6.8 / 7.3 | 68.6 | 213.0 | 0 | 22.2 | 116.3 | 0.0 | 110.3 | 1.2 | 1 |
+| pooled-share8-1 | 5.5 / 6.3 | 40.5 | 107.6 | 0 | 19.8 | 120.9 | 12.2 | 7.3 | 2.5 | 1 |
+
+Every shared interval missed the 1.20× threshold despite zero B refusals
+in that interval. In the second direct control, eight B refusals and late
+requests in the stopped-writer interval also invalidated its overall score.
+Changing the counter pool alone moved the measured wait to readers. With
+eight slots per organization, B's shared p99 fell to 105.8 and 107.6 ms
+while A completed at least 120 requests per second. Each result is still
+over 2.5 times B's solo p99. The first direct request also missed its target.
+
+Keep the defaults and the original acceptance threshold. A single pair
+with the smaller share cannot establish solo throughput, worker routing
+effects or performance under a different offered load. Next compare
+smaller shares and simultaneous reader and counter changes, then vary
+routing across two workers. Keep the stopped-writer failures visible.
