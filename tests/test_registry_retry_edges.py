@@ -661,3 +661,24 @@ def test_retries_do_not_add_public_statements_or_move_the_signed_head(
         assert before == app.registry.head()
         assert app.http.get(prefix + "/head").json()["note"] == note
         verified(app)
+
+
+def test_a_key_only_noop_checks_the_registry_writer_mark(world: World) -> None:
+    """A no-op appends no event, so the event trigger alone cannot fence it.
+    Simulate a newer writer taking over this test's disposable registry."""
+    from mendari.core.db import SCHEMA_ROW
+    from mendari.errors import WriterFenced
+
+    world.claim()
+    call = Call(TYPE, {"publisher_type": "community"}, reviewer(world))
+    before = world.events()
+    mark = registry.REGISTRY_SCHEMA
+    with world.registry._db.session(exclusive=True) as db:
+        db.all(
+            "UPDATE hub_meta SET value = ? WHERE key = ?",
+            (f"{mark.name}/{mark.version + 1}", SCHEMA_ROW),
+        )
+    response = call.send(world)
+    assert response.status_code == 503 and response.json()["error"] == "WriterFenced"
+    assert isinstance(world.registry.writes_refused, WriterFenced)
+    assert world.events() == before and not rows(world)
