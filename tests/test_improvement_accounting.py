@@ -148,3 +148,30 @@ def test_oversize_progress_is_rejected_before_taking_the_lock(
     assert before == db.BYTES_OVER
     with sample.world.db._db.snapshot() as conn:
         assert not conn.all("SELECT id FROM eval_reports")
+
+
+@pytest.mark.parametrize("denied", [True, False])
+def test_an_acknowledged_write_followed_by_busy_cannot_count_the_same_usage_again(
+    sample: Sample, denied: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = sample.create().json()["id"]
+    sent = meter(monkeypatch, after=lambda n: sample.erase() if denied and n == 1 else None)
+    with sample.world.db._db.snapshot() as opened:
+        kind = type(opened)
+    complete = kind.commit_with
+    cut = []
+
+    def late(self: Any, writes: Any, *args: Any, **kwargs: Any) -> Any:
+        answer = complete(self, writes, *args, **kwargs)
+        tables = {item.table for item in getattr(writes, "writes", writes)}
+        if "usage_ledger" in tables and "store_jobs" in tables and not cut:
+            assert self.committed
+            cut.append(True)
+            raise StoreBusy("connection")
+        return answer
+
+    monkeypatch.setattr(kind, "commit_with", late)
+    reply = sample.run(job)
+    assert cut and reply.status_code == 200
+    assert reply.json()["state"] == ("failed" if denied else "done")
+    assert len(sent) == charged(sample) == (1 if denied else len(sample.cases))
