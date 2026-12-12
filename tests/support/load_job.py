@@ -682,11 +682,13 @@ class _Stream:
             headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
             if keyed:
                 headers["idempotency-key"] = f"load-{secrets.token_urlsafe(24)}"
-            sent = time.perf_counter()
+            # Subtract integer timestamps before converting to seconds.
+            # At long uptimes a float timestamp can lose the last nanosecond.
+            sent_ns = time.perf_counter_ns()
             answer = Answer(
                 self.org,
                 due,
-                sent,
+                sent_ns / 1e9,
                 0.0,
                 0,
                 keyed=keyed,
@@ -698,7 +700,7 @@ class _Stream:
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
                 read = got.read()
-                answer.took = time.perf_counter() - sent
+                answer.took = (time.perf_counter_ns() - sent_ns) / 1e9
                 answer.status = got.status
                 answer.retry_after = got.getheader("retry-after")
                 if self.trial:
@@ -710,7 +712,7 @@ class _Stream:
                 if got.status == 200:
                     answer.decision = json.loads(read).get("id")
             except (OSError, http.client.HTTPException, ValueError) as error:
-                answer.took = time.perf_counter() - sent
+                answer.took = (time.perf_counter_ns() - sent_ns) / 1e9
                 answer.error = f"{type(error).__name__}: {error}"[:200]
                 connections.pop(worker).close()
             with self._guard:

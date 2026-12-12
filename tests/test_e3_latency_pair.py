@@ -24,6 +24,7 @@ def run(
         "scored_p99_ms": p99,
         "scored_p99_ns": round(p99 * 1_000_000),
         "sent": 315,
+        "statuses": {"200": 315},
         "timing": {
             "count": 315,
             "combined_wait_ms": {"p99": round(wait, 4)},
@@ -39,7 +40,13 @@ def run(
         "limits_by_worker": [limits, limits],
         "stop_confirmed": True,
         "priming": {"successes": 4, "recorded": 4, "limits_by_worker": [limits, limits]},
-        "phases": {"beside": {A: a, B: b}},
+        "phases": {
+            "beside": {A: a, B: b},
+            **{
+                phase: {B: {"sent": 315, "statuses": {"200": 315}}}
+                for phase in ("alone", "strangers", "stopped")
+            },
+        },
         "isolation": {
             "zero_refusals": True,
             "p99_held": False,
@@ -49,11 +56,12 @@ def run(
         },
         "schedule": {
             org: {
-                "planned": 1000,
-                "confirmed": 1000,
+                "planned": 1300,
+                "confirmed": 1300,
                 "duplicates": 0,
                 "unexpected": 0,
                 "outside_statuses": {"200": 40},
+                "outside": {"warm": {"sent": 20}, "gap": {"sent": 10}, "drain": {"sent": 10}},
                 "clients": {"0": {}},
             }
             for org in (A, B, "strangers")
@@ -136,6 +144,26 @@ def test_an_outside_refusal_disqualifies_a_pair_even_if_phase_summaries_pass() -
     assert compare(same, other)["both_lower"] is None
     del schedule["outside_statuses"]
     assert compare(same, other)["both_lower"] is None
+
+
+@pytest.mark.parametrize("where", ["omitted", "short", "zero", "moved", "missing-phase"])
+def test_the_entire_sparse_population_must_reconcile_before_attribution(where: str) -> None:
+    from tests.support.e3_latency_pair import compare
+
+    other = run("skewed", p99=90, wait=8)
+    detail = other["parts"]["orgs"]["diagnostics"]
+    schedule = detail["schedule"][B]
+    if where == "omitted":
+        schedule["outside_statuses"] = {}
+    elif where == "short":
+        schedule["outside_statuses"] = {"200": 39}
+    elif where == "zero":
+        schedule["outside"]["gap"]["sent"] = 0
+    elif where == "moved":
+        schedule["confirmed"] = schedule["planned"] = 1301
+    else:
+        del detail["phases"]["alone"]
+    assert compare(run("same-skew"), other)["both_lower"] is None
 
 
 @pytest.mark.parametrize(
