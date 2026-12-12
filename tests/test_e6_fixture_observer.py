@@ -312,6 +312,41 @@ def test_probe():
         )
 
 
+def test_hard_links_are_not_independent_sqlite_fixtures(tmp_path: Path) -> None:
+    AuditStore(tmp_path / "seed.db").close()
+    run = proof.capture(
+        tmp_path,
+        """
+import os
+from mendari import AuditStore
+def test_probe():
+    for path in ("one.db", "two.db"):
+        os.link("../seed.db", path)
+        AuditStore(path, read_only=True).close()
+""",
+    )
+    expected = tuple(
+        Open("engine", name, ("engine",), read_only=True) for name in ("one.db", "two.db")
+    )
+    with pytest.raises(ValueError):
+        proof.reconcile(run, {PROBE: expected}, no_db=(), exceptions=())
+
+
+def test_a_memory_like_file_name_remains_a_file(tmp_path: Path) -> None:
+    run = proof.capture(
+        tmp_path,
+        """
+from mendari import AuditStore
+def test_probe():
+    AuditStore(":memory:1").close()
+""",
+    )
+    assert (tmp_path / "trial" / ":memory:1").is_file()
+    expected = {PROBE: (Open("engine", ":memory:1"),)}
+    result = proof.reconcile(run, expected, no_db=(), exceptions=((PROBE, "absent"),))
+    assert result["opens"] == 1
+
+
 def test_a_raw_driver_open_is_outside_this_census(tmp_path: Path) -> None:
     run = proof.capture(
         tmp_path,
