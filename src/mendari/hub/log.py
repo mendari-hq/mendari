@@ -89,8 +89,8 @@ def check_history(db: Session) -> None:
     meta = {
         row["key"]: row["value"]
         for row in db.all(
-            "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?)",
-            (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED),
+            "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?, ?)",
+            (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED, identity.ACCEPTANCE),
         )
     }
     last = db.one("SELECT MAX(leaf) AS leaf FROM hub_log_leaves")
@@ -98,12 +98,7 @@ def check_history(db: Session) -> None:
         raise fmt.LogRefused(fmt.BRIDGE, 0)
     size = last["leaf"] + 1
     origin = meta[LOG_ORIGIN]
-    if identity.EXPECTED in meta:
-        initial, signer = identity.registered(meta[identity.EXPECTED])
-        if initial.name != origin or (LOG_ROOT in meta and fmt.key_text(initial) != meta[LOG_ROOT]):
-            raise fmt.LogRefused(fmt.KEYS)
-        if ROOT_NOTE in meta and fmt.root_entry(meta[ROOT_NOTE], signer).keys != (initial,):
-            raise fmt.LogRefused(fmt.KEYS)
+    identity.bound(meta)
     heads = db.all(REGISTRY_HEAD + " ORDER BY size, time")
     if bool(heads) != (LOG_ROOT in meta):
         raise fmt.LogRefused(fmt.KEYS)
@@ -367,9 +362,9 @@ class RegistryLog:
     def root(self, view: Snapshot) -> str:
         if self._acceptance is None:
             raise HubError(_NO_LOG, 404)
-        # A directly driven integrator may have signed its first head without a root note.
-        # Introduce only the key that is still locally configured, never a replacement row.
-        note = view.introduction or self._signed_root(view.trusted.root.keys[0], view.head.time)
+        note = view.introduction
+        if not note:
+            raise fmt.LogRefused(fmt.KEYS)
         public = self._acceptance.public_key().public_bytes_raw()
         if fmt.root_entry(note, public) != view.trusted.root:
             raise fmt.LogRefused(fmt.KEYS)
@@ -433,8 +428,8 @@ class RegistryLog:
             meta = {
                 row["key"]: row["value"]
                 for row in db.all(
-                    "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?)",
-                    (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED),
+                    "SELECT key, value FROM hub_meta WHERE key IN (?, ?, ?, ?, ?)",
+                    (LOG_ORIGIN, LOG_ROOT, ROOT_NOTE, identity.EXPECTED, identity.ACCEPTANCE),
                 )
             }
             if meta.get(LOG_ORIGIN) != self.config.origin:
@@ -468,8 +463,9 @@ class RegistryLog:
             if len(leaves) > fmt.MAX_INTRODUCTIONS:
                 raise fmt.LogRefused(fmt.TOO_LARGE)
             trusted = Trusted.read(meta[LOG_ORIGIN], meta[LOG_ROOT], leaves, kind=REGISTRY.kind)
-            if identity.EXPECTED in meta:
-                first, signer = identity.registered(meta[identity.EXPECTED])
+            pair = identity.bound(meta)
+            if pair is not None:
+                first, signer = pair
                 if (
                     trusted.root.keys != (first,)
                     or self._acceptance is None

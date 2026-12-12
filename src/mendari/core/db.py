@@ -1183,7 +1183,8 @@ def _schema_opening(
         # Take this before the metadata statement's READ COMMITTED snapshot.
         # Never wait for it. A current or unmigrated store can always open.
         parts[locked] = (
-            parts[locked][0] + ", pg_try_advisory_xact_lock(%s::int, %s::int) AS identity_held",
+            parts[locked][0] + ", set_config('mendari.identity_lock', CASE WHEN "
+            "pg_try_advisory_xact_lock(%s::int, %s::int) THEN 'on' ELSE 'off' END, true)",
             LOG_IDENTITY_LOCK,
         )
         # A current store needs none of its first-open evidence. When the
@@ -1192,7 +1193,8 @@ def _schema_opening(
         # SQL: both arrays come from the application's immutable baseline.
         mark_sql = (
             "WITH prior AS MATERIALIZED (" + _SCHEMA_MARK + ") "
-            "SELECT marked, ARRAY(SELECT CASE WHEN to_regclass(relation) IS NOT NULL "
+            "SELECT marked, current_setting('mendari.identity_lock') AS identity_held, "
+            "ARRAY(SELECT CASE WHEN to_regclass(relation) IS NOT NULL "
             "THEN query_to_xml(statement, false, false, '')::text END "
             "FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS extra(relation, statement, n) "
             "WHERE strpos(COALESCE(marked, ''), '<value>') = 0 OR "
@@ -1234,7 +1236,7 @@ def _schema_opening(
         stage[0] = "schema"
     found = cursors[-2].fetchall()
     metadata = cursors[-1].fetchone()
-    if metadata.get("initial") and not cursors[locked].fetchone()["identity_held"]:
+    if metadata.get("initial") and metadata["identity_held"] != "on":
         raise StoreBusy("lock", "another process is establishing a log identity")
     return SchemaRead(
         columned=frozenset(str(row["relname"]) for row in found if row["columned"]),

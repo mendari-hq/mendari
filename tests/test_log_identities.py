@@ -221,9 +221,128 @@ def test_racing_first_signatures_cannot_accept_the_same_key(
         RegistryStore(db_target) as store,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
-        writers = (Integrator(engine, seed), Integrator(store, seed))
+        _set(monkeypatch, "MENDARI_REGISTRY_LOG_KEY", seed)
+        _set(monkeypatch, yank.KEY_ENV, os.urandom(32))
+        writers = (Integrator(engine, seed), RegistryLog(store).integrator())
         turns = list(pool.map(sign, writers))
         assert sum(turn.signed for turn in turns) == 1
         loser = writers[next(i for i, turn in enumerate(turns) if not turn.signed)]
         assert loser.turn(heartbeat=True).alert == "log.untrusted"
         assert store.verify()["ok"] and engine.verify()["ok"]
+
+
+def test_enabling_signing_later_anchors_both_public_keys_on_the_first_turn(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", HUB)
+    first, acceptance = os.urandom(32), os.urandom(32)
+    with RegistryStore(db_target) as store:
+        store.create_namespace("before", "community", "Before")
+        assert not RegistryLog(store).integrator().turn().signed
+    _set(monkeypatch, yank.KEY_ENV, acceptance)
+    _set(monkeypatch, "MENDARI_REGISTRY_LOG_KEY", first)
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn(heartbeat=True).signed
+        with direct(db_target) as db:
+            rows = db.all("SELECT value FROM hub_meta WHERE key = 'log.expected'")
+            assert len(rows) == 1
+            for secret in (first, acceptance):
+                assert base64.b64encode(secret).decode() not in rows[0][0]
+        store.create_namespace("later", "community", "Later")
+        with monkeypatch.context() as changed:
+            _set(changed, yank.KEY_ENV, os.urandom(32))
+            assert RegistryLog(store).integrator().turn().alert == "log.untrusted"
+        assert RegistryLog(store).integrator().turn().signed
+    monkeypatch.delenv(yank.KEY_ENV)
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_KEY")
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ENGINE)
+    with AuditStore(db_target) as engine:
+        seed = os.urandom(32)
+        assert Integrator(engine, seed).turn().signed
+        assert Integrator(engine, seed, acceptance).turn(introduce=True).alert == "log.untrusted"
+        assert engine.verify()["ok"]
+
+
+@pytest.mark.parametrize("collision", ["MENDARI_LOG_KEY", "MENDARI_LOG_NEXT_KEY"])
+@pytest.mark.parametrize("logging", [True, False])
+def test_combined_upgrade_checks_the_registry_acceptance_before_either_store_changes(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, collision: str, logging: bool
+) -> None:
+    AuditStore(db_target).close()
+    with RegistryStore(db_target) as store:
+        as_released(store, db_target)
+    downgrade(db_target, "engine", to=4)
+    before = catalog(db_target), contents(db_target)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ENGINE)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", HUB)
+    _set(monkeypatch, "MENDARI_LOG_KEY", os.urandom(32))
+    if logging:
+        _set(monkeypatch, "MENDARI_REGISTRY_LOG_KEY", os.urandom(32))
+    acceptance = os.urandom(32)
+    _set(monkeypatch, yank.KEY_ENV, acceptance)
+    _set(monkeypatch, collision, acceptance)
+    for check in (True, False):
+        with pytest.raises(MendariError, match="different") as refused:
+            migrate_database(db_target, check=check)
+        assert base64.b64encode(acceptance).decode() not in str(refused.value)
+        assert (catalog(db_target), contents(db_target)) == before
+
+
+@pytest.mark.parametrize("damage", ["missing", "introduction", "signer", "both", "missing-note"])
+def test_a_missing_or_inconsistent_public_pair_is_never_silently_replaced(
+    db_target: str, signer: bytes, damage: str
+) -> None:
+    from mendari.core.log import identity
+    from mendari.core.log.heads import verifier_key
+
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+        store.create_namespace("other", "community", "Other")
+        with direct(db_target) as db:
+            if damage == "both":
+                db.all(
+                    "DELETE FROM hub_meta WHERE key IN ('log.expected', 'log.root-introduction')"
+                )
+            elif damage == "missing-note":
+                db.all("DELETE FROM hub_meta WHERE key = 'log.root-introduction'")
+            elif damage == "missing":
+                db.all("DELETE FROM hub_meta WHERE key = 'log.expected'")
+            elif damage == "introduction":
+                db.all("UPDATE hub_meta SET value = 'bad' WHERE key = 'log.root-introduction'")
+            else:
+                changed = identity.expected(verifier_key(HUB, signer), os.urandom(32))
+                db.all("UPDATE hub_meta SET value = ? WHERE key = 'log.expected'", (changed,))
+        before = contents(db_target)
+        log = RegistryLog(store)
+        assert log.integrator().turn().alert == "log.untrusted"
+        with pytest.raises(fmt.LogRefused), log.snapshot():
+            pytest.fail("served an inconsistent registry signing identity")
+        assert not store.verify()["ok"]
+        assert contents(db_target) == before
+
+
+def test_an_unsigned_registry_keeps_its_acceptance_identity_apart_from_the_engine(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = os.urandom(32)
+    _set(monkeypatch, yank.KEY_ENV, seed)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", HUB)
+    with RegistryStore(db_target) as store:
+        assert not RegistryLog(store).integrator().turn().signed
+        before = contents(db_target)
+        with monkeypatch.context() as changing:
+            _set(changing, yank.KEY_ENV, os.urandom(32))
+            _set(changing, "MENDARI_REGISTRY_LOG_KEY", os.urandom(32))
+            assert RegistryLog(store).integrator().turn().alert == "log.untrusted"
+        assert contents(db_target) == before
+    monkeypatch.delenv(yank.KEY_ENV)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ENGINE)
+    _set(monkeypatch, "MENDARI_LOG_KEY", seed)
+    with pytest.raises(MendariError, match="different key"):
+        AuditStore(db_target).close()
+    monkeypatch.delenv("MENDARI_LOG_KEY")
+    _set(monkeypatch, yank.KEY_ENV, seed)
+    _set(monkeypatch, "MENDARI_REGISTRY_LOG_KEY", os.urandom(32))
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+        assert store.verify()["ok"]
