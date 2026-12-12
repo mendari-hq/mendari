@@ -89,6 +89,7 @@ nav:
       - Agent manifest: spec/agent-manifest.md
       - Evaluation reports and ledgers: spec/evaluation-reports.md
       - The log: spec/log.md
+      - Offline policy replay: spec/replay.md
       - Architecture: architecture.md
   - Security:
       - Threat model: security/threat-model.md

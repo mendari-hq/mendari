@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -33,6 +34,8 @@ class Report:
     candidate: str | None = None
     candidate_differences: tuple[str, ...] = ()
     runtime_differences: tuple[str, ...] = ()
+    source_profile: str | None = None
+    target_profile: str | None = None
     authenticated: bool = False
 
     @property
@@ -211,26 +214,40 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
     }
 
 
+# This bridge has one reviewed policy. Freeze its kernel and constants here before
+# changing the installed candidate. A record cannot name code to import or execute.
+Evaluator = Callable[[wire.Facts, str], dict[str, Any]]
+_HISTORICAL: dict[str, Evaluator] = {wire.POLICY: evaluate}
+_CANDIDATE: Evaluator = evaluate
+
+
 def _compare(ours: dict[str, Any], theirs: dict[str, Any]) -> tuple[str, ...]:
     return tuple(name for name in ours if ours[name] != theirs[name])
 
 
 def verify(data: bytes, *, candidate: bool = False) -> Report:
     """Check one detached member. Only closed fields are returned on failure."""
+    return _verified(data, None, candidate)
+
+
+def _verified(data: bytes, stored: wire.Stored | None, candidate: bool) -> Report:
     try:
         original = wire.read(data)
-        historical = evaluate(original.facts, original.arithmetic)
+        if stored is not None and not stored.agrees(original):
+            return Report("invalid")
+        historical_policy = _HISTORICAL.get(original.policy)
+        if historical_policy is None:
+            return Report("unsupported")
+        historical = historical_policy(original.facts, original.arithmetic)
         differences = _compare(historical, original.observed.model_dump())
         if differences:
-            return Report("changed", differences)
+            return Report("changed", differences, source_profile=original.arithmetic)
         status = "same" if original.branch == "policy" else "no_policy"
         if not candidate:
-            return Report(status)
-        # This bridge has one reviewed policy revision. When a later revision is
-        # added, keep the historical evaluator and select a separate candidate.
-        installed = evaluate(original.facts, original.arithmetic)
+            return Report(status, source_profile=original.arithmetic)
+        installed = _CANDIDATE(original.facts, original.arithmetic)
         altered = _compare(installed, historical)
-        runtime = evaluate(original.facts, math64.NATIVE)
+        runtime = _CANDIDATE(original.facts, math64.NATIVE)
         drift = _compare(runtime, installed)
         if original.facts.evaluation is not None:
             drift += _runtime(original.facts.evaluation)
@@ -239,7 +256,11 @@ def verify(data: bytes, *, candidate: bool = False) -> Report:
             candidate="changed" if altered or drift else status,
             candidate_differences=altered,
             runtime_differences=drift,
+            source_profile=original.arithmetic,
+            target_profile=math64.native_profile(),
         )
+    except wire.Unavailable:
+        return Report("unavailable")
     except wire.Unsupported:
         return Report("unsupported")
     except (ValueError, UnicodeError, RecursionError, OverflowError):
@@ -270,56 +291,14 @@ def document(data: bytes, *, candidate: bool = False) -> Report:
             ):
                 return Report("invalid")
             return Report("legacy")
+        if not isinstance(record["record_format"], str):
+            return Report("invalid")
         if record["record_format"] != wire.RECORD:
             return Report("unsupported")
-        member = record["policy_replay"]
-        if not isinstance(member, dict):
-            return Report("invalid")
-        if member.get("format") == wire.FORMAT and member.get("branch") == "unavailable":
-            if set(member) == {"format", "branch", "code"} and member["code"] in (
-                "bounds",
-                "no_basis",
-            ):
-                return Report("unavailable")
-            return Report("invalid")
-        required = {
-            "record_format",
-            "policy_replay",
-            "id",
-            "created_at",
-            "agent",
-            "outcome",
-            "recommendation",
-            "priority",
-            "confidence",
-            "primary",
-            "answers",
-            "reasons",
-            "rule",
-            "fallback",
-            "errors",
-            "latency_ms",
-            "cost_usd",
-            "usage",
-            "input_hash",
-            "governance",
-            "input_issues",
-            "data_coverage",
-            "site_codes",
-            "ehr_declaration",
-        }
-        optional = {"promotion", "written", "workflow_run", "shadow", "input"}
-        if not required <= record.keys() <= required | optional:
-            return Report("invalid")
-        if (
-            not isinstance(record["agent"], dict)
-            or record["agent"]["digest"] != member["agent_digest"]
-            or any(record[name] != member["observed"][name] for name in ("outcome", "priority"))
-            or (record["rule"] is None) != (member["observed"]["rule"] is None)
-            or (record["recommendation"] is None) != (member["observed"]["recommendation"] is None)
-            or (record["fallback"] is not None) != member["observed"]["fallback"]
-        ):
-            return Report("invalid")
-        return verify(canonical(member).encode(), candidate=candidate)
+        stored = wire.Stored.model_validate(record)
+        for optional in ("shadow", "written", "promotion", "workflow_run"):
+            if optional in record and record[optional] is None:
+                return Report("invalid")
+        return _verified(canonical(stored.policy_replay).encode(), stored, candidate)
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return Report("invalid")

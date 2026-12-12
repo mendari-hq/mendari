@@ -10,12 +10,24 @@ from __future__ import annotations
 import math
 import re
 import struct
+import sys
 from collections.abc import Mapping, Sequence
 
 LEFT = "left64/1"
 COMPENSATED = "compensated64/1"
 NATIVE = "native"
 _BITS = re.compile(r"[0-9a-f]{16}")
+
+
+def native_profile() -> str:
+    """Name only a reducer covered by the release's cross-interpreter comparisons.
+    A different runtime still uses its actual sum in the candidate pass."""
+    if sys.implementation.name == "cpython":
+        if sys.version_info[:2] == (3, 11):
+            return LEFT
+        if sys.version_info[:2] in {(3, 12), (3, 13)}:
+            return COMPENSATED
+    return NATIVE
 
 
 def bits(value: float) -> str:

@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from mendari import __version__
 from mendari.core import replay_arithmetic as math64
 from mendari.core.actions import Disposition, Reason
 from mendari.core.canonical import canonical
@@ -21,6 +21,10 @@ MAX_BYTES = 1_048_576
 MAX_RECORD = 32 * MAX_BYTES
 MAX_VALUES = 100_000
 MAX_DEPTH = 16
+# Reviewed input revisions. Bumping the package version by itself neither drops
+# an old reader nor attests compatibility with a future writer.
+ENGINES = frozenset({"0.5.1"})
+_ATOM = re.compile(r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 Ordinal = Annotated[int, Field(ge=0, le=16_383)]
 Index = Annotated[int, Field(ge=0, le=255)]
@@ -36,8 +40,14 @@ class Unsupported(ValueError):
     """The installed evaluator has no revision for this document."""
 
 
+class Unavailable(ValueError):
+    """A valid omission explicitly reported by the original writer."""
+
+
 class Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", strict=True, frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class Condition(Record):
@@ -213,6 +223,86 @@ class Member(Record):
     observed: Observed
 
 
+class Omitted(Record):
+    format: Literal["mendari.policy-replay/1"]
+    branch: Literal["unavailable"]
+    code: Literal["bounds", "no_basis"]
+
+
+def schema() -> dict[str, Any]:
+    """Wire structure. Aggregate sizes, equality references and arithmetic need the reader."""
+    result = TypeAdapter(Member | Omitted).json_schema()
+    result["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    result["$defs"]["Member"]["properties"]["engine"]["enum"] = sorted(ENGINES)
+    return result
+
+
+class AgentRef(Record):
+    id: str
+    version: str
+    digest: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
+
+
+class Shadow(Record):
+    held_from: Outcome
+
+
+class Usage(Record):
+    input_tokens: Annotated[int, Field(ge=0)]
+    output_tokens: Annotated[int, Field(ge=0)]
+
+
+class Stored(Record):
+    """Outer envelope only. Its application values are never used to execute a policy."""
+
+    record_format: Literal["mendari.decision-record/2"]
+    policy_replay: dict[str, Any]
+    id: str
+    created_at: str
+    agent: AgentRef
+    outcome: Outcome
+    recommendation: str | None
+    priority: Priority
+    confidence: float | None
+    primary: str
+    answers: dict[str, dict[str, Any]]
+    reasons: list[str]
+    rule: str | None
+    fallback: str | None
+    errors: dict[str, str]
+    latency_ms: float
+    cost_usd: float | None
+    usage: Usage
+    input_hash: str
+    governance: dict[str, Any] | None
+    input_issues: list[dict[str, Any]]
+    data_coverage: dict[str, Any] | None
+    site_codes: dict[str, str] | None
+    ehr_declaration: dict[str, str] | None
+    input: dict[str, Any] | None
+    promotion: str | None = None
+    written: dict[str, dict[Literal["state"], Literal["held", "not_released"]]] | None = None
+    workflow_run: dict[str, Any] | None = None
+    shadow: Shadow | None = None
+
+    def agrees(self, member: Member) -> bool:
+        """Check common fields without inferring names absent from a detached projection."""
+        observed = member.observed
+        return (
+            self.agent.digest == member.agent_digest
+            and self.outcome == observed.outcome
+            and self.priority == observed.priority
+            and (self.rule is None) == (observed.rule is None)
+            and (self.recommendation is None) == (observed.recommendation is None)
+            and (self.fallback is not None) == observed.fallback
+            and (self.shadow is not None) == member.facts.shadow
+            and (self.shadow.held_from if self.shadow is not None else None) == observed.held_from
+            and len(self.written or {}) == len(observed.outputs)
+            and sorted(entry.get("state", "") for entry in (self.written or {}).values())
+            == sorted(item.state for item in observed.outputs)
+        )
+
+
 def _unique(values: list[Any]) -> None:
     if len(values) != len(set(values)):
         raise ValueError("duplicate")
@@ -335,13 +425,16 @@ def bounds(text: str, *, member: bool) -> None:
             continue
         if char == '"':
             word, offset = decoder.raw_decode(text, offset - 1)
-            if member and len(word.encode()) > 256:
+            # The encoder refuses lone surrogate escapes even outside a member.
+            if len(word.encode()) > 256 and member:
                 raise ValueError("string")
             if text[offset : offset + 1] == ":":
                 continue
         elif char not in "[{":
-            while offset < len(text) and text[offset] not in ",]}":
-                offset += 1
+            atom = _ATOM.match(text, offset - 1)
+            if atom is None or (atom.end() < len(text) and text[atom.end()] not in ",]}"):
+                raise ValueError("atom")
+            offset = atom.end()
         count += 1
         if count > (MAX_VALUES if member else 1_000_000):
             raise ValueError("values")
@@ -356,10 +449,18 @@ def read(data: bytes) -> Member:
     raw = json.loads(text)
     if not isinstance(raw, dict) or canonical(raw) != text:
         raise ValueError("canonical")
+    if not isinstance(raw.get("format"), str):
+        raise ValueError("format")
+    if raw["format"] != FORMAT:
+        raise Unsupported
+    if raw.get("branch") == "unavailable":
+        Omitted.model_validate(raw)
+        raise Unavailable
+    if any(not isinstance(raw.get(k), str) for k in ("policy", "engine", "arithmetic", "spec")):
+        raise ValueError("revision")
     if (
-        raw.get("format") != FORMAT
-        or raw.get("policy") != POLICY
-        or raw.get("engine") != __version__
+        raw.get("policy") != POLICY
+        or raw["engine"] not in ENGINES
         or raw.get("arithmetic") not in (math64.LEFT, math64.COMPENSATED)
         or raw.get("spec") != "0.4"
     ):
