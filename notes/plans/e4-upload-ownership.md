@@ -1,0 +1,76 @@
+# Multipart completion under engine /5
+
+Proposed implementation of the [upload section](e4-replay-completion.md)
+of ADR-0037. The two consumers are signed archive admission and dataset
+creation. Either can be retried with a caller key. Both must serialize use
+of the same upload, including when a caller omits the key.
+
+## Storage and lifetime
+
+Keep the existing schema. The scoped caller key reserves a typed work id
+and a digest of the upload id, declared size and SHA-256. For an inline
+dataset the request body already fixes the bytes. When a result commits,
+the key names the verified creation event and its original answer.
+
+Use one additional internal row in `idempotency_keys` per upload being
+joined. The principal has a reserved, typed prefix and the generated
+upload UUID. The row has a fixed domain-separated key hash, independent
+of the deployment's rotating input key. No authenticated principal can
+select this namespace. Only the owner, generation, server-clock expiry,
+state and digests are required. Never put a case, file, report, path or
+actor-supplied text in the row. The row lasts through expiry of the
+underlying upload. Refuse uploads past their one-day lifetime at use,
+even if housekeeping has yet to reach them.
+
+Every binary that can stage or consume an upload must use this protocol.
+Drain earlier writers first. An older binary can still ignore the internal
+row. No guarantee here survives an independent rollback of the database.
+
+## Order and evidence
+
+1. Recheck the current person and permissions. Resolve any earlier committed
+   answer before rejoining bytes or testing the current quota. Check the
+   day's quota before joining a new request. A retry of an admitted version
+   returns the original draft metadata, even after a later promotion.
+2. Acquire the upload under its existing unchained parent lock, then read
+   the internal row and database time. A live owner causes a retryable
+   refusal. A spent upload is unavailable. Reserve or take over an expired
+   attempt with a fresh owner and a bounded lease. A missing commit reply
+   requires confirmation of that exact owner before assembly. A blocked
+   caller holds no chain lock. A part write uses the same parent-first
+   order and rejects a live or consumed upload. An earlier keyed part
+   receipt may still replay. Stale cleanup must skip active uploads.
+3. Join after that short transaction. Require contiguous ordinals, exact
+   length and digest. Keep provider, detector, signature and archive work
+   and file storage outside the chain. Denied work cannot publish. A busy
+   refusal leaves the parts available and may release only its own lease.
+4. At the final locked opening take the exact upload and its owner without
+   waiting. Verify the pinned digest, generation, expiry and usable state.
+   The single conditional write guards both ownerships at commit. The
+   caller guard may read the internal row it conditions, as ADR-0038 allows.
+   Writes to these two rows are disjoint. Without a caller key the internal
+   update itself is the guard. A losing update must publish no business row,
+   usage, event or input. Keep the existing one statement with COMMIT.
+5. That transaction marks the upload consumed. In a later unchained
+   transaction delete its parts and parent by key. A lost deletion reply
+   cannot permit a new use. The ordinary expiration sweep can finish this
+   cleanup after an interruption. Replaying a caller key requires no file.
+6. For an ordinary terminal content rejection after joining, record a fixed
+   refusal code, status and proof together with consumption before cleanup.
+   The first authorized answer may show the normal detector report. A retry
+   may repeat only the recorded refusal, never reconstruct the report.
+   Missing uploads, absent evidence, transient errors and expired ownership
+   cannot prove successful consumption.
+
+## Acceptance
+
+Test both consumers, the unkeyed path, same and different caller keys,
+two consumers racing a part replacement, expired owner takeover, wrong
+organization, wrong declared hash or size, detector or signer refusal,
+quota and capacity failures, first and last parts, and stale cleanup.
+Interrupt before and after each durable transition, including a committed
+guard with no returned counts and a committed rejection followed by lost
+cleanup. Verify scoped counts, complete audit history and zero repeated
+publication. Measure the additional unchained trips and the exact write
+shape, rows and parameter bytes of a full upload on SQLite, PostgreSQL
+and transaction-mode PgBouncer. Keep the unchanged statement limit.
