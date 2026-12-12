@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -94,3 +95,32 @@ INERT = {
     "sqlite": "9f19e0a59d03772150c6207614c6a5e17449f09c011426d650afc3b2e5a5260d",
     "postgres": "5cc63a8c3fc7da9937bfa3ecbe34b0b809cc712f6cc6234c45b233b1fe610b36",
 }
+
+
+@pytest.mark.parametrize("fault", ["missing", "modified"])
+def test_an_incomplete_distribution_refuses_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from mendari.core import layout
+
+    target = str(tmp_path / "existing.db")
+    AuditStore(target).close()
+    before = contents(target)
+    if fault == "modified":
+        (tmp_path / "layouts.json").write_bytes(b"{}")
+    monkeypatch.setattr(layout, "files", lambda _: tmp_path)
+    layout.manifests.cache_clear()
+    with pytest.raises(MendariError, match="installed database layout"):
+        AuditStore(target).close()
+    assert contents(target) == before
+
+
+def test_catalog_limits_and_ambiguous_identifiers_fail_closed() -> None:
+    from mendari.core.layout_catalog import LIMIT, census
+
+    entry = {"kind": "table", "owner": "e6_canary", "name": "e6_canary", "definition": ""}
+    with pytest.raises(MendariError, match="too many objects"):
+        census("sqlite", [entry] * (LIMIT + 1))
+    with pytest.raises(MendariError, match="duplicate") as error:
+        census("sqlite", [entry, entry])
+    assert "e6_canary" not in str(error.value)

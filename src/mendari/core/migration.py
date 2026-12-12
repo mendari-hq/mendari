@@ -3,12 +3,11 @@
 this release's schema, and what was done said store by store.
 
 `mendari migrate --db` and the site's `python -m mendari.install migrate` run it. It reads each
-store's mark as a read-only open does (`core/db.py` `found_version`: nothing made, written or
-waited for), and opens told to migrate only a store whose mark is older than this release's: the
-engine's, and the registry's where its tables are. Each store migrates in one transaction under
-its own schema lock, so a second run at the same time finds it migrated, and a migration that
-fails leaves that store as it was. With `check`, nothing is opened to write: it says what it
-would do.
+store's mark and layout in one read-only snapshot (`core/db.py` `found_layouts`). Only a
+store with an older writer mark is opened for migration, after both layouts pass.
+Each store migrates in one transaction under its own schema lock. A concurrent run
+finds it migrated. A failure leaves that store unchanged. With `check`, nothing is
+opened to write.
 
 Before it runs, stop every engine of an older release that serves the database: the fence
 refuses their writes from then on (`core/db.py`), and they could not read the newer schema."""
@@ -20,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mendari.core.audit import ENGINE_SCHEMA, AuditStore
-from mendari.core.db import Baseline, found_version
+from mendari.core.db import Baseline, found_layouts
 from mendari.errors import MendariError
 
 
@@ -32,6 +31,7 @@ class StoreState:
     found: int | None  # the version the database held; None: no such store in it
     current: int  # this release's
     migrated: bool  # this run migrated it
+    layout: int | None = None  # the verified revision as found, None for an absent store
 
     def said(self, *, check: bool = False) -> str:
         if self.found is None:
@@ -80,19 +80,25 @@ def migrate_database(
     soon as it is done, so that the caller says what was done before the refusal. Nothing is
     said of a database that holds no store."""
     stores = _stores()
-    found = [(baseline, opener, found_version(target, baseline)) for baseline, opener in stores]
-    held = any(version is not None for _, _, version in found)
+    found = found_layouts(target, [baseline for baseline, _ in stores])
+    held = any(manifest is not None for manifest in found)
     states = []
-    for baseline, opener, version in found:
-        if version is None or version >= baseline.version or check:
-            state = StoreState(baseline.name, version, baseline.version, migrated=False)
-        else:
+    for (baseline, opener), manifest in zip(stores, found, strict=True):
+        version = manifest.version if manifest is not None else None
+        did = False
+        if version is not None and version < baseline.version and not check:
             store = opener(target, migrate_url)
             try:
                 did = store.migrated is not None
             finally:
                 store.close()
-            state = StoreState(baseline.name, version, baseline.version, migrated=did)
+        state = StoreState(
+            baseline.name,
+            version,
+            baseline.version,
+            migrated=did,
+            layout=manifest.revision if manifest is not None else None,
+        )
         states.append(state)
         if held:
             each(state)

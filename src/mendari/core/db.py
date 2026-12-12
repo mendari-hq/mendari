@@ -19,7 +19,8 @@ waits for a writer), which holds a schema and its mark together since they commi
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
 refused (`PRE_RELEASE`), never read or migrated. A mark naming a newer version is refused too. A
 store that shares its database with another (the engine and the registry, deployed) checks only
-its own anchor and mark.
+its own mark and layout. Each layout includes the shared rate table. A missing layout row
+means revision zero only if the entire catalog matches that writer's installed manifest.
 
 **Only a named step migrates** (ADR-0028). An empty database is made at the current mark by
 whoever opens it first. An older store is migrated only by an open told to (`migrate`: `mendari
@@ -104,8 +105,8 @@ Work that must end by an instant (`within`: a decision's record, its deadline; a
 hold, its minute) has every wait of its sessions end by then as well, and once the process is
 told to stop, every wait that begins ends with its drain: all but the pool's check of a
 connection it hands out, which is given half a second at least (`CHECK_FLOOR_S`), so that a
-wait begun just before its instant may end that much past it. An open whose schema is current makes
-only what its catalog says it lacks (`_missing`), so it waits for no table.
+wait begun just before its instant may end that much past it. An open whose schema is current
+verifies the catalog and runs no DDL. Missing objects are a layout error, never implicitly repaired.
 
 **What a request kept** (`keeping`, `kept`). Each backend records, for the request whose work
 runs in the context, that a transaction which wrote has committed: SQLite by the rows the
@@ -142,7 +143,8 @@ from types import MappingProxyType, ModuleType
 from typing import Any, Literal, ParamSpec, TypeVar
 from xml.etree import ElementTree
 
-from mendari.core import clock, failpoints, ids
+from mendari.core import clock, failpoints, ids, layout
+from mendari.core.layout_catalog import POSTGRES_CATALOG, SQLITE_CATALOG, census
 from mendari.core.telemetry import count_bytes_over, db_session, lock_held
 from mendari.errors import (
     ChainHeadUnreadable,
@@ -1096,57 +1098,52 @@ def _pipelined(
             _WATCHDOG.disarm(armed)
 
 
-# What an open's opening reads of the catalog, for the names it asks (`_schema_opening`): each
-# relation of the current schema by that name, whether it is a table or an index (as
-# `Session.relations` finds one) and whether it has columns (as `Session.columns` finds a table).
-_SCHEMA_CATALOG = (
-    "SELECT c.relname, c.relkind IN ('r', 'p', 'i', 'I') AS relation, "
-    "EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid "
-    "AND a.attnum > 0 AND NOT a.attisdropped) AS columned "
-    "FROM pg_catalog.pg_class c "
-    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE n.nspname = current_schema() AND c.relname = ANY(%s)"
-)
-# What it reads of the mark (`_schema_opening`), with the mark's table, its key's column and the
-# row's key: a read that cannot fail where the table is not there (an empty database, or one a
-# pre-release Mendari made), so that the opening is never rolled back and its lock never let go
-# before the open has judged what it read. The table is found as it runs (`to_regclass`, by the
-# search path, as the plain `SELECT value FROM` the read stands for would find it), and only
-# then read, by a query given as text (`query_to_xml`, which runs it): NULL where the table is
-# not there, else the rows as XML (`_mark_of`). Core Postgres, with no XML library needed:
-# `query_to_xml` and its cast to text only build and pass the text.
-_SCHEMA_MARK = (
-    "SELECT CASE WHEN to_regclass(%s::text) IS NOT NULL THEN query_to_xml("
-    "format('SELECT value FROM %%I WHERE %%I = %%L', %s::text, %s::text, %s::text), "
-    "false, false, '')::text END AS marked"
-)
+# A pipeline cannot select from a table which may not yet exist. Only read ordinary
+# metadata tables with the two text columns in the current schema. Return bounded hex
+# so even a value that XML cannot represent is refused like a direct read. When the
+# shared table is absent, check for a peer mark before allowing first creation.
+_SCHEMA_MARK = """
+SELECT c.relname, CASE WHEN c.relkind = 'r' AND NOT c.relrowsecurity AND
+    (SELECT count(*) FROM pg_catalog.pg_attribute a
+     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+       AND a.atttypid = 'text'::regtype AND a.attgenerated = ''
+       AND a.attname IN ('value', CASE WHEN c.relname = 'settings' THEN 'name' ELSE 'key' END)
+    ) = 2 THEN query_to_xml(
+        format('SELECT %1$I AS k, CASE WHEN octet_length(value) <= 64 THEN '
+               'encode(convert_to(value, ''UTF8''), ''hex'') ELSE '''' END AS v '
+               'FROM ONLY %2$I.%3$I WHERE %1$I IN (''schema'', ''layout'') LIMIT 3',
+               CASE WHEN c.relname = 'settings' THEN 'name' ELSE 'key' END,
+               current_schema(), c.relname), false, false, '')::text END AS marked
+FROM pg_catalog.pg_class c WHERE c.relnamespace = quote_ident(current_schema())::regnamespace
+    AND c.relname IN ('settings', 'hub_meta')
+    AND (c.relname = ANY(?::text[]) OR NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class s WHERE s.relnamespace = c.relnamespace
+        AND s.relname = 'rate_limits' AND s.relkind = 'r'))
+"""
 
 
-def _mark_of(found: str | None) -> str | None:
-    """The mark `_SCHEMA_MARK` read: None where its table or its row is not there. A value no
-    XML holds (a control character: `query_to_xml` passes it on) is no mark any Mendari writes,
-    and is returned as read, for `check_baseline` to refuse as it refuses any such mark."""
-    if found is None:
-        return None
-    try:
-        value = ElementTree.fromstring(found).find("row/value")
-    except ElementTree.ParseError:
-        return found
-    return None if value is None else value.text or ""
+def _postgres_schema(objects: list[dict[str, Any]], rows: list[dict[str, Any]]) -> SchemaRead:
+    metadata = {}
+    for row in rows:
+        if row["marked"] is not None:
+            metadata[row["relname"]] = {
+                item.findtext("k", ""): bytes.fromhex(item.findtext("v", "")).decode()
+                for item in ElementTree.fromstring(row["marked"]).findall("row")
+            }
+    return SchemaRead(census("postgres", objects), metadata)
 
 
 def _schema_opening(
     connection: Any,
     opening: str,
     baseline: Baseline,
-    names: Sequence[str],
     waits: float,
     reads_s: float,
     stage: list[str],
 ) -> SchemaRead:
     """An open's opening on Postgres: `opening`'s statements one by one (`Bounds.opening`:
-    `BEGIN`, the schema's lock and the bounds), then its reads, the catalog's (`_SCHEMA_CATALOG`,
-    for the mark's table, the chain and `names`) and the mark's (`_SCHEMA_MARK`), in one pipeline
+    `BEGIN`, the schema's lock and the bounds), then the full catalog
+    (`POSTGRES_CATALOG`) and metadata (`_SCHEMA_MARK`), in one pipeline
     with one Sync, one round trip. So the open of a current schema runs no statement under the
     lock: it reads, judges in Python (`check_baseline`) and commits (notes/plans/e3-completion.md,
     batch 7). No read can fail for a table that is not there, so an empty database's open, and
@@ -1164,14 +1161,9 @@ def _schema_opening(
     Statements = list[tuple[str, tuple[Any, ...] | None]]
     parts: Statements = [(part, None) for part in opening.split("; ")]
     locked = max(n for n, (part, _) in enumerate(parts) if part.startswith("SELECT pg_advisory"))
-    asked = [
-        baseline.table,
-        baseline.anchor,
-        *(name for name in names if name not in (baseline.table, baseline.anchor)),
-    ]
     reads: Statements = [
-        (_SCHEMA_CATALOG, (asked,)),
-        (_SCHEMA_MARK, (baseline.table, baseline.table, baseline.key, SCHEMA_ROW)),
+        (POSTGRES_CATALOG, None),
+        (_pg_sql(_SCHEMA_MARK, True), ([baseline.table],)),
     ]
     trips: list[tuple[Statements, float | None]] = (
         [(parts + reads, _client_s(waits + reads_s))]
@@ -1204,12 +1196,7 @@ def _schema_opening(
             # Answered as its bound ran out: the connection is gone, and its transaction with it.
             raise StoreBusy("statement")
         stage[0] = "schema"
-    found = cursors[-2].fetchall()
-    return SchemaRead(
-        columned=frozenset(str(row["relname"]) for row in found if row["columned"]),
-        relations=frozenset(str(row["relname"]) for row in found if row["relation"]),
-        marked=_mark_of(cursors[-1].fetchone()["marked"]),
-    )
+    return _postgres_schema(cursors[-2].fetchall(), cursors[-1].fetchall())
 
 
 # What a write sent with `COMMIT` returns beside its own columns (`PostgresSession.commit_with`):
@@ -1319,37 +1306,56 @@ class Baseline:
 
 @dataclass(frozen=True)
 class SchemaRead:
-    """What a writable open on Postgres read of its store's schema in its opening, the round
-    trip that takes the schema's lock (`_schema_opening`), so that an open of a current schema
-    runs no statement under the lock (notes/plans/e3-completion.md, batch 7): of the names it
-    asked, those the catalog holds with columns (as `Session.columns` finds a table) and those
-    it holds as a table or an index (as `Session.relations`), and the mark, None where its table
-    or its row is not there."""
+    """The actual catalog and the marks read with it, before any DDL."""
 
-    columned: frozenset[str]
-    relations: frozenset[str]
-    marked: str | None
+    objects: Mapping[str, str]
+    metadata: Mapping[str, Mapping[str, str]]
 
-
-def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = None) -> int | None:
-    """The version of the store's schema this database holds, None when it holds none yet.
-    Run before anything else is read, in the schema lock or one snapshot: a store a pre-release
-    Mendari made (its anchor, no mark) is refused (`PRE_RELEASE`), and so are a mark this
-    release does not write and one naming a newer schema. Reads the catalog and the mark only,
-    or, given what an open's opening read of them (`read`), nothing: the same judgement of it."""
-    if read is not None:
-        marked = read.marked if baseline.table in read.columned else None
-    elif db.columns(baseline.table):
-        row = db.one(f"SELECT value FROM {baseline.table} WHERE {baseline.key} = ?", (SCHEMA_ROW,))
-        marked = None if row is None else str(row["value"])
-    else:
-        marked = None
-    if marked is None:
-        anchored = (
-            baseline.anchor in read.columned if read is not None else db.columns(baseline.anchor)
+    @property
+    def relations(self) -> frozenset[str]:
+        return frozenset(
+            key.rsplit(".", 1)[-1].removeprefix("table ")
+            for key in self.objects
+            if key.startswith(("table ", "index "))
         )
-        if anchored:
+
+
+def _read_schema(db: Session, baselines: Sequence[Baseline]) -> SchemaRead:
+    tables = [baseline.table for baseline in baselines]
+    if db.kind == "postgres":
+        return _postgres_schema(db.all(POSTGRES_CATALOG), db.all(_SCHEMA_MARK, (tables,)))
+    objects = census(db.kind, db.all(SQLITE_CATALOG))
+    metadata: dict[str, dict[str, str]] = {}
+    for table, key in (("settings", "name"), ("hub_meta", "key")):
+        if table not in tables and "table rate_limits" in objects:
+            continue
+        if f"table {table}" not in objects or not {key, "value"} <= db.columns(table):
+            continue
+        with db.text_as_found():
+            rows = db.all(
+                f"SELECT {key} AS k, CASE WHEN length(CAST(value AS BLOB)) <= 64 "
+                f"THEN value ELSE '' END AS v FROM main.{table} "
+                f"WHERE {key} IN ('schema', 'layout') LIMIT 3"
+            )
+        metadata[table] = {row["k"]: str(row["v"]) for row in rows}
+    return SchemaRead(objects, metadata)
+
+
+def _checked_layout(backend: str, baseline: Baseline, read: SchemaRead) -> layout.Manifest | None:
+    """Verify the writer mark first, then only the corresponding physical layout."""
+    metadata = read.metadata.get(baseline.table, {})
+    marked = metadata.get(SCHEMA_ROW)
+    if marked is None:
+        if f"table {baseline.table}" in read.objects and baseline.table not in read.metadata:
+            raise layout.LayoutError(
+                f"{baseline.name} layout has a changed {baseline.table} table."
+            )
+        if f"table {baseline.anchor}" in read.objects:
             raise MendariError(PRE_RELEASE)
+        peer = any(
+            SCHEMA_ROW in rows for table, rows in read.metadata.items() if table != baseline.table
+        )
+        layout.check_absent(backend, baseline.mark, read.objects, peer_marked=peer)
         return None
     name, _, version = marked.partition("/")
     if name != baseline.name or not _VERSION.fullmatch(version):
@@ -1363,7 +1369,13 @@ def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = No
             f"This database was made by a newer Mendari (schema {marked}; this release reads "
             f"{baseline.mark}): run that release or a later one on it."
         )
-    return int(version)
+    return layout.recognize(backend, marked, metadata.get("layout"), read.objects)
+
+
+def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = None) -> int | None:
+    """The verified writer version, or None if this database holds no such store."""
+    manifest = _checked_layout(db.kind, baseline, read or _read_schema(db, [baseline]))
+    return manifest.version if manifest is not None else None
 
 
 def _mark(db: Session, baseline: Baseline, found: int | None) -> None:
@@ -1466,19 +1478,12 @@ _MADE = re.compile(
 )
 
 
-def _made(statements: Sequence[str]) -> list[str]:
-    """The tables and indexes a schema's statements make, by name (`_MADE`)."""
-    return [found.group(1) for found in map(_MADE.match, statements) if found is not None]
-
-
-def _missing(db: Session, statements: Sequence[str], read: SchemaRead | None = None) -> list[str]:
-    """The statements of a schema whose table or index the database does not hold, read from
-    its catalog alone (or as an open's opening read it, `read`): a statement that makes
-    anything else is kept. A read made before a migration holds after it: a migration only adds
-    columns to tables (`test_a_migration_only_adds_columns`, tests/test_migrate.py), so it
-    drops, renames or makes no table or index the schema's statements name."""
+def _missing(statements: Sequence[str], read: SchemaRead) -> list[str]:
+    """Only for a named migration from a verified earlier catalog. The opening read
+    still identifies the existing tables and indexes after the store's migration hook:
+    that hook may only add columns (tests/test_migrate.py)."""
     made = [_MADE.match(statement) for statement in statements]
-    held = read.relations if read is not None else db.relations(_made(statements))
+    held = read.relations
     return [
         statement
         for statement, found in zip(statements, made, strict=True)
@@ -1507,20 +1512,19 @@ def _open_schema(
     the mark and the catalog as the open's opening read them (Postgres, `_schema_opening`), so
     that a current schema, or an older one not told to migrate, runs no statement here.
 
-    A current schema runs only what its catalog says it lacks (`_missing`), most often nothing,
-    so an open of one takes no lock on any table: on Postgres, `CREATE INDEX IF NOT EXISTS`
-    takes a SHARE lock on its table before it finds the index there, so it waited for any
-    transaction writing a row of it (a rate bucket's, a session's: a frozen instance holds one
-    until the idle bound) and queued every later write of the table behind its own wait."""
+    A verified current schema never runs DDL. Only a named migration from an exact
+    historical catalog uses `_missing` to select the additions in the released upgrade."""
+    read = read or _read_schema(db, [baseline])
     found = check_baseline(db, baseline, read)
+    if found == baseline.version:
+        return found, None
     after = None
-    if found is not None and found < baseline.version:
+    if found is not None:
         if not migrate:
             return found, NotMigrated(baseline.name, found, baseline.version)
         bound_waits()
         after = migration(db, found)
-    if found is not None:
-        statements = _missing(db, statements, read)
+        statements = _missing(statements, read)
     if after is not None:
         run_ddl(
             [
@@ -1533,10 +1537,9 @@ def _open_schema(
         after.finish(db)
     elif statements:
         run_ddl(statements)
-    if found is None or found < baseline.version:
-        if after is None:
-            run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
-        _mark(db, baseline, found)
+    if after is None:
+        run_ddl([*_fence_statements(kind, baseline), *first_rows(found)])
+    _mark(db, baseline, found)
     return found, None
 
 
@@ -3200,7 +3203,7 @@ class SqliteBackend(Backend):
         lock_s = self.bounds.lock_s
         if failpoints.ENABLED:
             failpoints.hit("db.session.open", backend=self, lock=True)
-        opening = self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None)
+        opening = self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None, opening=True)
         with opening as (connection, timed):
             _sqlite(connection, "BEGIN IMMEDIATE", timed)
             try:
@@ -3234,7 +3237,7 @@ class SqliteBackend(Backend):
 
     @contextmanager
     def _connect(
-        self, busy_s: float | None = None
+        self, busy_s: float | None = None, *, opening: bool = False
     ) -> Iterator[tuple[sqlite3.Connection, frozenset[str]]]:
         """A connection whose waits for a lock are bounded: `busy_s`, else the lock's bound, or
         `within`'s instant where that comes first; and the waits of it that its work's own time
@@ -3278,6 +3281,18 @@ class SqliteBackend(Backend):
                 # the journal mode is left as it is (every Mendari database is WAL already).
                 connection.execute("PRAGMA query_only=1")
             elif made:
+                # WAL is persistent. Check a non-WAL file (for example a restored backup)
+                # before changing even its journal mode. The locked open checks again.
+                if (
+                    opening
+                    and kept[1] is not None
+                    and _sqlite(connection, "PRAGMA journal_mode", timed).fetchone()[0] != "wal"
+                ):
+                    _sqlite(connection, "BEGIN", timed)
+                    try:
+                        check_baseline(SqliteSession(connection, timed=timed), self.baseline)
+                    finally:
+                        connection.execute("ROLLBACK")
                 wal = _sqlite(connection, "PRAGMA journal_mode=WAL", timed).fetchone()[0] == "wal"
                 connection.execute(f"PRAGMA journal_size_limit = {SQLITE_WAL_KEPT_BYTES}")
             try:
@@ -3796,7 +3811,6 @@ class PostgresBackend(Backend):
                         connection,
                         bounds.opening(lock_key, left=left),
                         baseline,
-                        _made(statements),
                         waits,
                         reads_s,
                         stage,
@@ -4353,16 +4367,33 @@ def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
 
 
 def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None) -> int | None:
-    """The version of the store's schema the database at `target` holds, None when it holds no
-    such store: read as a read-only open reads it, in one snapshot that holds a schema and its
-    mark together or neither (they commit together), with nothing created, written or waited
-    for, and refused as it refuses (a pre-release store, a mark no Mendari writes, a newer
-    schema). A SQLite file that is not there is an error, never made; one that is is read as
-    `_read_file` reads it. Its waits are `bounds` (default: the deployment's)."""
-    bounds = bounds or _bounds()
+    """Read and verify one store's writer and catalog in one read-only snapshot."""
+    with _schema_snapshot(target, bounds or _bounds()) as db:
+        return check_baseline(db, baseline)
+
+
+def found_layouts(target: str, baselines: Sequence[Baseline]) -> list[layout.Manifest | None]:
+    """Preflight all stores against the same snapshot. Report damage before migrating any."""
+    with _schema_snapshot(target, _bounds()) as db:
+        read = _read_schema(db, baselines)
+        result, problems = [], []
+        for baseline in baselines:
+            try:
+                result.append(_checked_layout(db.kind, baseline, read))
+            except layout.LayoutError as error:
+                problems.append(str(error))
+        if problems:
+            raise layout.LayoutError(" ".join(problems))
+        return result
+
+
+@contextmanager
+def _schema_snapshot(target: str, bounds: Bounds) -> Iterator[Session]:
+    """A schema and its metadata commit together. Open no missing file and write nothing."""
     if target.startswith(("postgres://", "postgresql://")):
         with reading(target, bounds) as db:
-            return check_baseline(db, baseline)
+            yield db
+        return
     if "://" in target:
         raise MendariError(
             "the database is neither a SQLite path nor a postgres:// or postgresql:// URL "
@@ -4376,7 +4407,7 @@ def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None)
     with _read_file(target, bounds.sqlite_busy_s) as local:
         local.execute("BEGIN")  # one snapshot: the mark and the anchor together
         try:
-            return check_baseline(SqliteSession(local), baseline)
+            yield SqliteSession(local)
         finally:
             local.execute("ROLLBACK")
 

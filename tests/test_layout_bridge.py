@@ -276,3 +276,114 @@ def test_bad_metadata_cannot_be_read_as_a_store_or_as_an_empty_database(
     with pytest.raises(MendariError, match=r"layout.*settings"):
         migrate_database(db_target, check=True)
     assert (catalog(db_target), contents(db_target)) == before
+
+
+@pytest.mark.parametrize("mode", ["DELETE", "WAL"])
+def test_refused_sqlite_opens_do_not_change_journal_mode_or_leave_sidecars(
+    tmp_path: Path, mode: str
+) -> None:
+    path = tmp_path / "damaged.db"
+    target = str(path)
+    AuditStore(target).close()
+    execute(target, f"PRAGMA journal_mode={mode}", "DROP INDEX decisions_created")
+    before = path.read_bytes()
+    for check in (True, False):
+        with pytest.raises(MendariError, match="decisions_created"):
+            migrate_database(target, check=check)
+    for reading in (True, False):
+        with pytest.raises(MendariError, match="decisions_created"):
+            AuditStore(target, read_only=reading).close()
+        assert list(tmp_path.iterdir()) == [path]
+        assert path.read_bytes() == before
+
+
+def test_postgres_catalog_qualification_is_independent_of_the_schema_name() -> None:
+    from urllib.parse import quote
+
+    import psycopg
+    from psycopg import sql
+
+    from tests.conftest import POSTGRES_URL, postgres_target
+
+    # Use the fixture's own schema. Restore its name for normal fixture cleanup.
+    with postgres_target() as target, psycopg.connect(POSTGRES_URL, autocommit=True) as db:
+        original = target.rsplit("%3D", 1)[1]
+        name = "Layout-" + original
+        rename = sql.SQL("ALTER SCHEMA {} RENAME TO {}")
+        db.execute(rename.format(sql.Identifier(original), sql.Identifier(name)))
+        try:
+            target = target.removesuffix(original) + quote(f'"{name}"')
+            AuditStore(target).close()
+            RegistryStore(target).close()
+            assert [s.layout for s in migrate_database(target, check=True)] == [0, 0]
+            assert found_version(target, BASELINES["engine"]) == 5
+        finally:
+            db.execute(rename.format(sql.Identifier(name), sql.Identifier(original)))
+
+
+@pytest.mark.parametrize("kind", STORES)
+def test_explicit_zero_needs_the_same_catalog_as_an_absent_marker(
+    db_target: str, kind: str
+) -> None:
+    baseline = BASELINES[kind]
+    STORES[kind](db_target).close()
+    execute(
+        db_target, f"INSERT INTO {baseline.table} ({baseline.key}, value) VALUES ('layout', '0')"
+    )
+    assert found_version(db_target, baseline) == baseline.version
+    execute(db_target, f"DROP INDEX {baseline.anchor}_prev_hash")
+    with pytest.raises(MendariError, match="missing"):
+        found_version(db_target, baseline)
+
+
+@pytest.mark.parametrize(
+    ("kind", "ddl"),
+    [
+        ("engine", "CREATE VIEW settings AS SELECT 1 AS n"),
+        ("registry", "CREATE VIEW hub_events AS SELECT 1 AS seq"),
+        ("engine", "CREATE TABLE audit_events_prev_hash (n INTEGER)"),
+        ("registry", "CREATE TABLE hub_events_prev_hash (n INTEGER)"),
+    ],
+)
+def test_an_object_of_the_wrong_kind_cannot_look_like_a_new_store(
+    db_target: str, kind: str, ddl: str
+) -> None:
+    execute(db_target, ddl)
+    before = catalog(db_target), contents(db_target)
+    with pytest.raises(MendariError, match="layout"):
+        found_version(db_target, BASELINES[kind])
+    with pytest.raises(MendariError, match="layout"):
+        STORES[kind](db_target).close()
+    assert (catalog(db_target), contents(db_target)) == before
+
+
+def test_an_existing_shared_table_is_required_even_for_the_first_peer_open(db_target: str) -> None:
+    RegistryStore(db_target).close()
+    execute(db_target, "DROP TABLE rate_limits")
+    with pytest.raises(MendariError, match=r"missing.*rate_limits"):
+        AuditStore(db_target).close()
+    assert "rate_limits" not in catalog(db_target)["columns"]
+
+
+def test_a_complete_shared_table_alone_is_not_an_empty_database(db_target: str) -> None:
+    from mendari.core.rate_buckets import SCHEMA
+
+    execute(db_target, *SCHEMA.split(";"))
+    before = catalog(db_target), contents(db_target)
+    for opener in STORES.values():
+        with pytest.raises(MendariError, match="layout"):
+            opener(db_target).close()
+    assert (catalog(db_target), contents(db_target)) == before
+
+
+def test_an_older_label_does_not_make_an_older_catalog(db_target: str) -> None:
+    AuditStore(db_target).close()
+    execute(db_target, "UPDATE settings SET value='mendari-engine/2' WHERE name='schema'")
+    before = catalog(db_target), contents(db_target)
+    for migrate in (False, True):
+        with pytest.raises(MendariError, match=r"mendari-engine/2 layout.*decisions"):
+            AuditStore(db_target, migrate=migrate).close()
+    assert (catalog(db_target), contents(db_target)) == before
+    downgrade(db_target, "engine", to=2)
+    with AuditStore(db_target) as store, pytest.raises(NotMigrated):
+        store.rate_take("bucket", 1000, 1000, 1)
