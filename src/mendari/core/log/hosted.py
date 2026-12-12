@@ -382,6 +382,10 @@ class Archive:
                 path: (path, checksum, version) for path, checksum, version in saved["objects"]
             }
             needed = [named[path] for path in _needed(cursor, after, size, live)]
+            # Only historical receipts can include superseded partials. A
+            # duplicate must never let one version claim hide another.
+            if len(named) != len(saved["objects"]) or (live is None and len(named) != len(needed)):
+                raise ArchiveRefused(fmt.FORK)
             self._map(self._confirm, needed)
             changed = [
                 (code, stream.bundle)
@@ -412,21 +416,26 @@ class Archive:
         """
         run.check_budget()
         known, through = live, None
+        trailing = 0
         if pending is not None and cursor.through < pending.head.size:
             following = self._records.private(_progress(pending, number + 1))
             if following is not None:
                 through = following["from"]
                 known = _cursor(following["cursor"])
-            elif live is None:
+            else:
                 done = self._records.private(_complete(pending))
                 if done is not None:
                     known = _cursor(done["cursor"])
-                    if done["pages"] == number:
+                    trailing = done["pages"] - number
+                    if not trailing:
                         through = pending.head.size
         self._time()
         page = stage(run.store, self.root, previous, pending, cursor, self._records.tag, through)
         self._time()
         if page is not None and page.cursor.through > cursor.through:
+            # Each subsequent acknowledged page needs at least one leaf.
+            if not 0 <= trailing <= page.target.head.size - page.cursor.through:
+                raise ArchiveRefused(fmt.FORK)
             run.use_page()
         return page, known
 
