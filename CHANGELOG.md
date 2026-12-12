@@ -8,6 +8,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **CDS decision retries.** A hook accepts `Idempotency-Key`. Without that header,
+  reusing a valid `hookInstance` for the same caller, service and context now
+  replays completed decisions and resumes unfinished orders. Use a new instance
+  for each new call and a fresh signed assertion per attempt. See
+  [Retrying a CDS hook](docs/guides/api.md#retrying-a-cds-hook).
+
 - **FHIR decision retries.** Both `POST /api/agents/{namespace}/{name}/fhir/decide` and
   `POST /fhir/$decide` now accept `Idempotency-Key`. The Python client can recover a
   lost response, including a cut during the body. See [Retrying a FHIR decision](docs/guides/api.md#retrying-a-fhir-decision)

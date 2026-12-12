@@ -8,6 +8,8 @@
 # 127.0.0.1 and localhost need no flag. An EHR that signs its own tokens is registered instead
 # (docs/guides/connecting-an-ehr.md). Needs curl and jq. CI runs this file in open mode, with a
 # service key and with a key from the `cds-hooks` preset.
+# Repeating this example with the same hookInstance replays it for up to a day.
+# Use a fresh UUID for each new logical call.
 
 # step: discover — The CDS services this server offers
 curl -sS --fail-with-body "$MENDARI/cds-services" -H "Authorization: Bearer $MENDARI_KEY" \

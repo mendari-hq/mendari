@@ -194,6 +194,45 @@ or `null` without one ([Connecting an EHR](connecting-an-ehr.md#site-codes)).
 **SMART on FHIR.** When a deployment sets `MENDARI_SMART_CLIENT_ID`, an EHR launches Mendari at
 `/smart/launch`, and the dashboard opens on that patient's work.
 
+### Retrying a CDS hook
+
+Send one random UUID in `Idempotency-Key` for a logical call to
+`POST /cds-services/{id}`. Retry with the same service, query and whole JSON body,
+including prefetch and any FHIR access token. A different request under that key
+returns `422`. A registered CDS client signs **each attempt** with a fresh JWT
+and single-use `jti` for the same audience. These assertions travel in the
+Authorization header. The original key and body stay the same.
+
+Without a header, a valid `hookInstance` UUID identifies a call by the same caller
+to the same service. A retry can refresh `prefetch` and `fhirAuthorization`.
+The hook, instance, context and draft orders in order must match. Reusing an
+instance for a different context runs a new unkeyed call and leaves the first
+reservation intact. Missing or invalid instances give no retry protection.
+A different FHIR base cannot inherit an earlier answer.
+
+- A completed retry returns `200`, `Idempotent-Replayed: true` and the original
+  ordered `cards` list. The list can be empty. A decision can be recorded even
+  when the agent suppresses its card. Without the original renderer or a
+  verifiable target, the card warns and offers no Task. Check each card before
+  acting. Deduplicate Task creation in the EHR by decision identifier.
+- An interrupted order hook can return `200` with a warning naming the remaining
+  orders. Resend the same call to complete them. Only outstanding decisions are
+  charged on resume. Completed retries make no EHR reads or new decisions.
+  A retry based on the instance alone still needs an admission slot and request
+  rate unit. A crash can repeat an upstream attempt under the same upstream key.
+- Wait for `Retry-After` on an in-progress `409`. Without it, reconcile the
+  original decisions before starting another call. The selected service,
+  configuration or previously attempted input may have changed. A `410` means
+  the original result is erased or unverifiable. Never drop the key to bypass
+  a refusal, including a `400` from a server without hook retry support.
+
+Both keys last up to 24 hours from reservation within one organization and
+principal. Expiry, changing identity or rotating the input hash key can start
+fresh work. Open mode shares one identity, so keep both identifiers private.
+Use `client.cds_invoke(service_id, request, key=key)` with a service credential.
+For a registered CDS client, use a client without another credential and supply
+`assertion=sign_hook`, a callable that signs a fresh JWT for each attempt.
+
 ### Retrying a FHIR decision
 
 Use one random UUID in `Idempotency-Key` per decision. On a lost answer, send the same key,
@@ -377,7 +416,8 @@ Do not send again:
   it may have been done. Send it again with the same `Idempotency-Key` header (1 to 255
   printable ASCII characters, kept for a day). A completed keyed request returns
   its original result with `Idempotent-Replayed: true`. JSON uses a `replay` object
-  for omissions. The [FHIR operation](#retrying-a-fhir-decision) uses an
+  for omissions. [CDS Hooks](#retrying-a-cds-hook) keeps its cards envelope.
+  The [FHIR operation](#retrying-a-fhir-decision) uses an
   OperationOutcome. A request still under way returns `409` with
   `Retry-After`; the same key with another request is a `422`. Without a key, a decision sent
   again can be a second decision. A route that does not take a key yet refuses one with a
@@ -388,14 +428,14 @@ The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", 
 instance that may not write its database, a `503` with no `Retry-After`; `processing` for a
 request that changed something before it stopped, `PartlyDone`), OAuth's
 `temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
-may read the `Retry-After`.
+may read `Retry-After` and `Idempotent-Replayed`.
 
 ## Running actions from Python: `mendari.client`
 
 The code that runs an agent's actions can use `mendari.client`, which ships with Mendari and
 holds the retry contract for you ([ADR-0037](../decisions/ADR-0037-the-retry-contract.md),
 section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
-`fhir_decide`](#retrying-a-fhir-decision), `ask_action`, `start`, `receipt`, `outcome`, `hold`,
+`fhir_decide`](#retrying-a-fhir-decision), [`cds_invoke`](#retrying-a-cds-hook), `ask_action`, `start`, `receipt`, `outcome`, `hold`,
 `lift` and `run_action`.
 
 - A person already signed in can pass a single `session_cookie` and the current

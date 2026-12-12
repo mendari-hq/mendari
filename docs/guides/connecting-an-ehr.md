@@ -139,6 +139,11 @@ list the services, call them and send feedback on their cards, and nothing else:
 With an `Authorization` header there is no fallback to a session cookie: the token decides
 alone.
 
+For [a retried hook](api.md#retrying-a-cds-hook), keep the same operation key and
+sign a new assertion for every attempt, even after a lost response. Use a new
+`hookInstance` for every new logical invocation. When you rely on the instance
+alone, a completed retry can refresh prefetch and still recover the original cards.
+
 ## From a browser
 
 Some CDS clients run in the browser: a page on the EHR's own origin calls the services
@@ -147,9 +152,11 @@ directly. For that, list the page's origin in the client's `origins`. Then, on
 
 - The browser's preflight from that origin is answered before anything else, with `204`:
   `Access-Control-Allow-Origin` that origin, `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
-  `Access-Control-Allow-Headers: authorization, content-type`, `Access-Control-Max-Age: 600`.
+  `Access-Control-Allow-Headers: authorization, content-type, idempotency-key`,
+  `Access-Control-Max-Age: 600`.
 - Every answer to that origin names it in `Access-Control-Allow-Origin`, a refusal included, so
-  the page can read why. Every answer there carries `Vary: Origin`.
+  the page can read why. The page can read `Retry-After` and `Idempotent-Replayed`.
+  Every answer there carries `Vary: Origin`.
 - `Access-Control-Allow-Credentials` is never sent. The page sends the EHR's token, never a
   cookie, and a call that carries a Mendari cookie is refused as another site's.
 - A token from a page must come from one of its own client's `origins`, or from Mendari's own
