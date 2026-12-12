@@ -63,6 +63,13 @@ if TYPE_CHECKING:
 
 
 class _Decisions(_Replays):
+    @staticmethod
+    def input_read_batches(decision_ids: Sequence[str]) -> Iterator[list[str]]:
+        """The unit of commit, also the largest unit a caller may retry."""
+        ids = list(dict.fromkeys(str(decision_id) for decision_id in decision_ids))
+        for start in range(0, len(ids), _APPEND_BATCH):
+            yield ids[start : start + _APPEND_BATCH]
+
     def chain_input_reads(self, org: str, decision_ids: Sequence[str], *, reader: str) -> int:
         """One `input.read` by `reader` for each of `org`'s decisions whose input a run of a
         sealed copy opened: a version decided over the improvement dataset (LP-20i), whose cases
@@ -70,24 +77,27 @@ class _Decisions(_Replays):
         that the version's author chose, so the run is a read of every input, chained as one
         (I2) with the payload a read of the decision's own input has. A decision of another
         organization, or no longer kept, is skipped. Returns how many were chained."""
-        ids = list(dict.fromkeys(str(decision_id) for decision_id in decision_ids))
-        if not ids:
-            return 0
         chained = 0
         # A part at a time (`_APPEND_BATCH`): which are kept, in the opening; their reads in one
         # write sent with its COMMIT (ADR-0038).
-        for start in range(0, len(ids), _APPEND_BATCH):
-            part = ids[start : start + _APPEND_BATCH]
+        for part in self.input_read_batches(decision_ids):
             marks = ", ".join("?" for _ in part)
             read = Read(f"SELECT id FROM decisions WHERE org = ? AND id IN ({marks})", (org, *part))
-            with self._db.session(exclusive=True, reads=[read]) as db:
-                kept = {row["id"] for row in db.found[0]}
-                entries = [
-                    (decision_id, self._bound({"reader": reader}, org))
-                    for decision_id in part
-                    if decision_id in kept
-                ]
-                self._append_many(db, "input.read", entries)
+            db: _Session | None = None
+            try:
+                with self._db.session(exclusive=True, reads=[read]) as db:
+                    kept = {row["id"] for row in db.found[0]}
+                    entries = [
+                        (decision_id, self._bound({"reader": reader}, org))
+                        for decision_id in part
+                        if decision_id in kept
+                    ]
+                    self._append_many(db, "input.read", entries)
+            except StoreBusy:
+                # A late refusal after this batch's confirmed COMMIT cannot
+                # make it safe to append its evidence again.
+                if db is None or not db.committed:
+                    raise
             chained += len(entries)
         return chained
 

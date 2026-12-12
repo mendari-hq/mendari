@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import Context
 from dataclasses import replace
 from typing import Any
 
@@ -329,10 +330,14 @@ def test_an_attempted_read_is_chained_once_across_late_replies_and_batch_retries
 
 @pytest.mark.parametrize("erase_at", [1, 3])
 def test_proposal_denial_reports_the_exact_calls_the_usage_ledger_could_not_keep(
-    sample: Sample, monkeypatch: pytest.MonkeyPatch, erase_at: int
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, erase_at: int, caplog: pytest.LogCaptureFixture
 ) -> None:
     before = reads(sample)
-    sent = meter(monkeypatch, after=lambda n: sample.erase() if n == erase_at else None)
+    # Erasure is a different request. Its commit must not make the evaluation
+    # request look partly committed to the server's refusal handler.
+    sent = meter(
+        monkeypatch, after=lambda n: Context().run(sample.erase) if n == erase_at else None
+    )
     writes = []
 
     def busy(*args: Any, **kwargs: Any) -> None:
@@ -347,6 +352,8 @@ def test_proposal_denial_reports_the_exact_calls_the_usage_ledger_could_not_keep
     )
     assert reply.status_code == 503 and reply.json()["error"] == "EvaluationUnrecorded"
     assert f"({erase_at} call" in reply.json()["detail"] and "cases" not in reply.json()
+    errors = [r.__dict__["fields"] for r in caplog.records if r.message == "eval.unrecorded"]
+    assert [(error["reason"], error["count"]) for error in errors] == [("statement", erase_at)]
     assert writes == [1] and charged(sample) == 0
     assert len(sent) == len(attempts(sample, before)) == erase_at
     assert sample.world.db.verify(notes=True)["ok"]

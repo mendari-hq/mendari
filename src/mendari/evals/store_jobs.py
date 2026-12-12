@@ -560,9 +560,9 @@ class JobStore:
         that is a slice: claimed in one transaction, as many cases decided as fit
         `SLICE_SECONDS`, their ledger lines kept, and, on the last slice, the report written
         with its ledger (`save_report`, chained `eval.recorded`). Called twice at once, the
-        second does nothing; each case is decided once. With a `reader` (a job on the
-        improvement dataset, whose cases are decisions' inputs), each case decided is chained as
-        their read of that decision's input (`chain_input_reads`).
+        second does nothing; each case is decided once. On reviewed inputs, chain every
+        attempted case for the scoped requester. A library call without one supplies its
+        own `reader`. The creator of a job need not be the person running it.
 
         Once a slice drops a case with paid calls (or a save cannot complete after paid calls),
         the job records a pause marker in `claim` (with `claimed_until` NULL) atomically as it
@@ -590,11 +590,6 @@ class JobStore:
         the time for one case adds how long a case may take (`short_s`)."""
         org = _dataset_org(org)
         claim, now, claimed = uuid.uuid4().hex, engine_clock.utc_now(), engine_clock.monotonic()
-        if reader is not None:
-            # An authorized correction reader may lose the process after a
-            # paid dispatch, before either progress or a pause can be saved.
-            # The claim itself keeps this uncertainty across process loss.
-            claim = _REVIEWED + claim
         ends = self.clock() + SLICE_REQUEST_S  # the slice's own time, on the job's clock
         with self.store._db.unchained([_locked(org, job_id)]) as db:
             row = _found(db)
@@ -604,8 +599,18 @@ class JobStore:
             if until is not None and datetime.fromisoformat(str(until)) > now:
                 return self._left_to(row, now)  # another call holds this slice
             done, total = int(row["done"]), int(row["total"])
+            # The locked job's reference determines the protection. Only metadata is
+            # needed here. The full source check before dispatch must agree.
+            reviewed = _reviewed_source(db, org, row)
+            if reviewed:
+                reader = _input_reader(reader)
+                claim = _REVIEWED + claim
             if done < total:
-                if not pay_again and until is not None and str(row["claim"]).startswith(_REVIEWED):
+                if (
+                    not pay_again
+                    and until is not None
+                    and (reviewed or str(row["claim"]).startswith(_REVIEWED))
+                ):
                     raise JobPaused(
                         "The previous improvement step ended without confirmation. "
                         "Advancing may repeat paid calls. Confirm before trying again.",
@@ -633,7 +638,7 @@ class JobStore:
         if done >= total:
             return self._report(org, job_id, total)
         try:
-            part = self._slice(org, row, done, total, ends)
+            part = self._slice(org, row, done, total, ends, reviewed=reviewed)
         except Unavailable as refused:
             # Nothing of the slice was kept: the next call takes it again at once, rather than
             # when its claim expires (when the store can say so now). A busy store met as the
@@ -718,7 +723,7 @@ class JobStore:
         whole, unkept = part.whole, 0
         shown: dict[str, Any] | None = None  # the job as this slice's save left it
         refused_paid: Unavailable | None = None
-        if whole is not None or (reader is not None and part.attempted):
+        if whole is not None or part.attempted:
             kept_now = len(whole.lines) if whole is not None else 0
             kept = done + kept_now
             if part.paid:
@@ -726,14 +731,18 @@ class JobStore:
             pause = None if refused_paid is None else _pause(refused_paid)
             try:
                 try:
-                    if reader is not None and part.attempted:
-                        retried(
-                            lambda: self.store.chain_input_reads(
-                                org, part.attempted, reader=reader
-                            ),
-                            until=instant,
-                            first_s=RECORD_FIRST_S,
-                        )
+                    if part.attempted:
+                        assert reader is not None
+                        # Each batch commits separately. A refusal of a later batch
+                        # may retry only that batch, within the one save deadline.
+                        for i, batch in enumerate(self.store.input_read_batches(part.attempted)):
+                            chained = retried(
+                                partial(self.store.chain_input_reads, org, batch, reader=reader),
+                                until=instant,
+                                first_s=0.0 if i else RECORD_FIRST_S,
+                            )
+                            if chained != len(batch):
+                                raise StoreError("the job's input reads could not be verified", 409)
                     if part.denied is not None:
                         raise part.denied
                     if whole is not None:
@@ -747,7 +756,9 @@ class JobStore:
                 except StoreError as invalid:
                     # The terminal state and usage are one write. A superseded
                     # owner can count its calls but cannot fail a successor.
-                    return self._fail(org, job_id, claim, str(invalid), usage=part.usage)
+                    return self._fail(
+                        org, job_id, claim, str(invalid), usage=part.usage, lost=kept_now
+                    )
             except StoreBusy as busy:
                 # A save that cannot complete keeps none of the slice's cases. What its calls
                 # used is counted first so the exact refusal words are known before releasing the
@@ -948,7 +959,14 @@ class JobStore:
                 )
 
     def _slice(
-        self, org: str, row: Mapping[str, Any], done: int, total: int, ends: float
+        self,
+        org: str,
+        row: Mapping[str, Any],
+        done: int,
+        total: int,
+        ends: float,
+        *,
+        reviewed: bool,
     ) -> _Slice:
         """Decide the next cases within `SLICE_SECONDS`, inside the slice's own time, which ends at
         `ends` (the job's clock) and which its claim covers whole (the module's docstring).
@@ -995,6 +1013,8 @@ class JobStore:
         with within(lambda: engine_clock.monotonic() + room()):
             target = self._agent(org, row)
             data, source = self._job_dataset(org, row, target)
+            if reviewed != (source is not None):
+                raise StoreError("the job's dataset changed before its slice", 409)
             decision = self.decision_for(target, json.loads(row["config"])["variants"])
         case_s = decision.deadline_s or 0.0
         started = self.clock()
@@ -1054,9 +1074,9 @@ class JobStore:
                             raise
                         denied = unavailable_source
                         break
+                    attempted.append(str(record["id"]))
                 # Its upstream keys are the case's, the same when a later slice decides it
                 # again (ADR-0037, section 3): a service that deduplicates does it once.
-                attempted.append(str(record.get("id")))
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
                     result = decision.decide(record["input"])
                 if run.cut is not None or _drained():
@@ -1199,6 +1219,7 @@ class JobStore:
         why: str,
         *,
         usage: Mapping[str, Metered] | None = None,
+        lost: int = 0,
     ) -> dict[str, Any]:
         """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
         since it was made), unless another call holds its slice now or ended the job meanwhile,
@@ -1225,9 +1246,9 @@ class JobStore:
             if not its_step or row["state"] != RUNNING:
                 if writes:
                     _commit_progress(db, writes)
-                # A slice that took the job's step and decided no case: never "did nothing",
-                # said only from a first look (re-check 7, n1). The report's step took no slice.
-                return self._left_to(row, lost=None if claim is None else 0)
+                # A denial can follow whole cases. Count those even if a successor
+                # owns the job now. A report-only step took no slice.
+                return self._left_to(row, lost=None if claim is None else lost)
             failed = {
                 **row,
                 "state": FAILED,
@@ -1274,8 +1295,8 @@ class JobStore:
         with what this call did (re-check 7, n1). Its first look found the slice held: it took
         no step (`lost` None). Or it took the slice and lost it to another call: its slice ran
         past its claim and decided `lost` cases it could not keep, their calls paid for and
-        counted (`_keep`), or it decided none and would have ended a job its slice no longer
-        held (`_fail`, `lost` 0). Every other answer that leaves such a job as it was says why in
+        counted (`_keep` or a denial in `_fail`), or it decided none (`lost` 0).
+        Every other answer that leaves such a job as it was says why in
         words of its own: a slice that had not the time for a case (`short_s`), a refusal."""
         shown = self._shown(row)
         if lost is not None:
@@ -1317,6 +1338,33 @@ class JobStore:
                 "SELECT * FROM store_jobs WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
         return [self._shown(row) for row in rows]
+
+
+def _reviewed_source(db: Session, org: str, row: Mapping[str, Any]) -> bool:
+    """Read just the kind of this job's source, while the unchained claim holds its row."""
+    with _dataset_evidence():
+        ref = json.loads(row["dataset"], object_pairs_hook=_improvement._once)
+        if "name" in ref or "id" not in ref:
+            return False
+        source = db.one(
+            "SELECT kind FROM store_datasets WHERE id = ? AND org = ?", (ref["id"], org)
+        )
+    return source is not None and source["kind"] == "improvement"
+
+
+def _input_reader(reader: str | None) -> str:
+    """Never attribute a run to its creator or let a caller replace a scoped requester."""
+    requester = tenancy.requester()
+    actor = requester if reader is None else reader
+    if (
+        not isinstance(actor, str)
+        or not actor.strip()
+        or len(actor) > 200
+        or not actor.isprintable()
+        or (requester is not None and actor != requester)
+    ):
+        raise StoreError("running a job on reviewed inputs requires a named input reader", 403)
+    return actor
 
 
 def _commit_progress(db: Session, writes: list[Write] | Writes) -> None:
