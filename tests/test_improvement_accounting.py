@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from contextvars import Context
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from mendari import Decision
+from mendari import Agent, Decision
 from mendari.core import tenancy
 from mendari.core.agent_store import AgentStore, CheckedDataset, StoreError
 from mendari.core.decision import DecisionResult
@@ -190,7 +192,7 @@ def library(sample: Sample) -> JobStore:
 def attempts(sample: Sample, before: int) -> list[tuple[str, str]]:
     with sample.world.db._db.snapshot() as db:
         rows = db.all(
-            "SELECT decision_id, payload FROM audit_events WHERE event='input.read' ORDER BY seq"
+            "SELECT decision_id,payload FROM audit_events WHERE event='input.read' ORDER BY seq"
         )
     return [(row["decision_id"], json.loads(row["payload"])["reader"]) for row in rows[before:]]
 
@@ -400,3 +402,112 @@ def test_an_expired_old_reviewed_claim_needs_consent_even_without_a_prefix(
     assert not sent
     assert library(sample).advance(ORG_A, job, reader="reviewer", pay_again=True)["state"] == "done"
     assert len(sent) == charged(sample) == len(sample.cases)
+
+
+@pytest.mark.parametrize("change", ["route", "claim"])
+def test_a_misclassified_reference_cannot_dispatch_a_reviewed_case(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    job = sample.create().json()["id"]
+    sent = meter(monkeypatch)
+    before = reads(sample)
+    if change == "route":
+        # A stale route lookup is not permission to use the signed-in person's name.
+        metadata = AgentStore.dataset
+
+        def ordinary(self: AgentStore, org: str, ident: str) -> dict[str, Any]:
+            return {**metadata(self, org, ident), "kind": "upload"}
+
+        monkeypatch.setattr(AgentStore, "dataset", ordinary)
+        reply = sample.world.client.post(
+            f"/api/store/jobs/{job}/advance", headers=sample.world.as_(ORG_A, "agent_author")
+        )
+        assert reply.status_code == 403 and library(sample).job(ORG_A, job)["state"] == "queued"
+    else:
+        # The locked lookup sees "upload", while the source snapshot sees the real kind.
+        with sample.world.db._db.session(exclusive=False) as db:
+            db.all("UPDATE store_datasets SET kind='upload' WHERE id=?", (sample.dataset,))
+        decide = JobStore._slice
+
+        def restore(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+            with self.store._db.session(exclusive=False) as db:
+                db.all("UPDATE store_datasets SET kind='improvement' WHERE id=?", (sample.dataset,))
+            return decide(self, *args, **kwargs)
+
+        monkeypatch.setattr(JobStore, "_slice", restore)
+        assert library(sample).advance(ORG_A, job)["state"] == "failed"
+    assert not sent and not attempts(sample, before) and not charged(sample)
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+def test_a_permanently_refused_second_batch_leaves_only_the_first_and_pauses_the_job(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.audit import _decisions
+    from mendari.evals import store_jobs
+
+    job = sample.create().json()["id"]
+    sent = meter(monkeypatch)
+    before = reads(sample)
+    monkeypatch.setattr(_decisions, "_APPEND_BATCH", 2)
+    monkeypatch.setattr(store_jobs, "within_stop", lambda end: 0.0)
+    with sample.world.db._db.snapshot() as opened:
+        kind = type(opened)
+    complete = kind.commit_with
+
+    def refuse(self: Any, *args: Any, **kw: Any) -> Any:
+        staged = self.staged.get("audit_events")
+        if staged and staged[2][0]["event"] == "input.read" and len(staged[2]) == 1:
+            raise StoreBusy("lock")
+        return complete(self, *args, **kw)
+
+    monkeypatch.setattr(kind, "commit_with", refuse)
+    for _ in range(2):
+        answer = sample.run(job)
+        assert answer.status_code == 503 and answer.json()["paid_again"]
+        assert "retry-after" not in answer.headers
+    assert [key for key, _ in attempts(sample, before)] == sample.cases[::-1][:2]
+    assert len(sent) == charged(sample) == len(sample.cases)
+    assert library(sample).job(ORG_A, job)["done"] == 0
+    assert sample.world.db.verify(notes=True)["ok"]
+
+
+def test_postgres_losing_the_first_read_reply_after_commit_keeps_each_batch_once(
+    triage_agent: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cut only the temporary test connection once Postgres confirms the first batch."""
+    from mendari.core import failpoints
+    from mendari.core.audit import _decisions
+    from tests.conftest import encrypted_store, postgres_target
+    from tests.test_improvement_sources import reviewed
+    from tests.test_record_write import cut
+
+    with postgres_target() as url, encrypted_store(url) as store:
+        data = reviewed(store, tmp_path, triage_agent)
+        source = data.add()
+        jobs = JobStore(data.agents, served=dict, decision_for=lambda a, p: Decision(a))
+        job = jobs.create(ORG_A, by="author", digest=data.digest, dataset={"id": source["id"]})
+        monkeypatch.setattr(_decisions, "_APPEND_BATCH", 1)
+        sent = meter(monkeypatch)
+        interrupted: list[int] = []
+
+        def disconnect(name: str, context: Mapping[str, Any]) -> None:
+            staged = context["session"].staged.get("audit_events")
+            if staged and staged[2][0]["event"] == "input.read" and not interrupted:
+                cut(completed=True, url=url, pids=interrupted)(name, context)
+
+        with failpoints.install({"db.commit.sent": disconnect}):
+            assert jobs.advance(ORG_A, job["id"], reader="second-reader")["state"] == "done"
+        assert len(interrupted) == 1 and len(sent) == len(data.records)
+        with store._db.snapshot() as db:
+            events = db.all(
+                "SELECT decision_id,payload FROM audit_events WHERE event='input.read' ORDER BY seq"
+            )
+            charges = db.all("SELECT calls FROM usage_ledger WHERE purpose='evaluation'")
+        observed = [
+            row["decision_id"]
+            for row in events
+            if json.loads(row["payload"])["reader"] == "second-reader"
+        ]
+        assert observed == [item["id"] for item in data.records]
+        assert sum(row["calls"] for row in charges) == len(sent) and store.verify(notes=True)["ok"]

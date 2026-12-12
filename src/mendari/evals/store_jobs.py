@@ -423,9 +423,12 @@ class JobStore:
             data, source = self._dataset(org, target, job["dataset"], before=created)
             if (
                 target.digest != job["digest"]
+                or job.get("agent", target.id) != target.id
                 or data.sha256 != job["dataset_sha256"]
                 or type(row["dataset_cases"]) is not int
                 or row["dataset_cases"] != len(data.records)
+                or type(row["done"]) is not int
+                or type(row["total"]) is not int
                 or not 0 <= row["done"] <= row["total"] <= len(data.records)
                 or row["total"] == 0
             ):
@@ -433,7 +436,7 @@ class JobStore:
             if row["done"] or row["header"] is not None:
                 # This header belongs to the FIRST slice. A later slice can have a
                 # different size and a limited run can cover only part of the file.
-                header = json.loads(row["header"], object_pairs_hook=_improvement._once)
+                header = _improvement.evidence_object(row["header"])
                 first = header["cases"]["n"]
                 if type(first) is not int or not 0 < first <= row["done"]:
                     raise StoreError("the job's case count changed", 409)
@@ -1116,7 +1119,7 @@ class JobStore:
         decides with it, and the report reads its manifest's question order. One that is gone
         (a draft withdrawn, an agent no longer served here) or changed since is a `StoreError`,
         the job's own reason to fail (`_fail`)."""
-        named = json.loads(row["target"])
+        named = _job_target(row)
         target, _ = self._target(org, *_named(named))
         if target.digest != named["digest"]:
             raise StoreError("the agent this job runs is no longer the one it was created for")
@@ -1311,8 +1314,8 @@ class JobStore:
     def _shown(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "id": row["id"],
-            **json.loads(row["target"]),
-            "dataset": json.loads(row["dataset"]),
+            **_job_target(row),
+            "dataset": _reference(row),
             "dataset_sha256": row["dataset_sha256"],
             "config": json.loads(row["config"]),
             "state": row["state"],
@@ -1340,15 +1343,29 @@ class JobStore:
         return [self._shown(row) for row in rows]
 
 
+def _job_target(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The target cannot substitute projection fields such as the job's own id."""
+    with _dataset_evidence():
+        target = _improvement.evidence_object(row["target"])
+        if set(target) not in ({"digest"}, {"agent", "digest"}):
+            raise StoreError("the job's target is ambiguous", 409)
+        return target
+
+
+def _reference(row: Mapping[str, Any]) -> dict[str, Any]:
+    with _dataset_evidence():
+        ref = _improvement.evidence_object(row["dataset"])
+        if any(not isinstance(ref[key], str) for key in ("name", "id") if key in ref):
+            raise StoreError("the job's dataset reference is invalid", 409)
+        return ref
+
+
 def _reviewed_source(db: Session, org: str, row: Mapping[str, Any]) -> bool:
     """Read just the kind of this job's source, while the unchained claim holds its row."""
-    with _dataset_evidence():
-        ref = json.loads(row["dataset"], object_pairs_hook=_improvement._once)
-        if "name" in ref or "id" not in ref:
-            return False
-        source = db.one(
-            "SELECT kind FROM store_datasets WHERE id = ? AND org = ?", (ref["id"], org)
-        )
+    ref = _reference(row)
+    if "name" in ref or "id" not in ref:
+        return False
+    source = db.one("SELECT kind FROM store_datasets WHERE id = ? AND org = ?", (ref["id"], org))
     return source is not None and source["kind"] == "improvement"
 
 
@@ -1534,7 +1551,9 @@ def _saved_report(
     The result digest omits the run, so check the run's links to its job and report
     separately. Do not recompute an older writer's figures with today's algorithms.
     """
-    report = json.loads(saved["report"], object_pairs_hook=_improvement._once)
+    report = _improvement.evidence_object(saved["report"])
+    if not isinstance(saved["ledger"], str):
+        raise StoreError("the job's ledger is unreadable", 409)
     raw = saved["ledger"].encode("ascii")
     ledger = ledgers.Ledger.loads(raw)
     if (

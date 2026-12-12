@@ -73,7 +73,7 @@ def test_version_admission_edits_and_job_creation_refuse_a_marked_case_among_ord
     if marker == "format":
         marked = jsonl([{**ordinary, "format": FORMAT}])
     if marker == "duplicate":
-        marked = marked.rstrip()[:-1] + b', "provenance": {}}\n'
+        marked = marked.split(b"\n", 1)[0][:-1] + b', "provenance": {}}\n'
     raw = jsonl([ordinary]) + marked
     agent = _version(tmp_path, raw)
     files = files_of(agent.root)
@@ -148,25 +148,34 @@ def test_the_same_name_bytes_and_count_cannot_replace_a_reviewed_reference(
         _wait_for_report(jobs, job, monkeypatch)
     elif step == "comparison":
         assert jobs.advance(ORG_A, job, reader="reader")["state"] == "done"
-    sample.erase()
+        control = sample.run(sample.create().json()["id"]).json()["id"]
+        assert compare_jobs(jobs, ORG_A, job, control)["dataset"]["paired"] == len(sample.cases)
+    if step != "comparison":
+        sample.erase()
     reports = _reports(sample)
     sent = meter(monkeypatch)
     with sample.world.db._db.session(exclusive=False) as db:
         db.all("UPDATE store_jobs SET dataset=? WHERE id=?", ('{"name":"improvement"}', job))
     if step == "comparison":
-        # Both references are substituted, so a refusal cannot come from a surviving id.
-        with pytest.raises(StoreError) as refused:
+        # One genuine, live id on the opposite side must not conceal the substitution.
+        for first, second in ((job, control), (control, job), (job, job)):
+            with pytest.raises(StoreError) as refused:
+                compare_jobs(jobs, ORG_A, first, second)
+            assert refused.value.status == 409
+        sample.erase()
+        with pytest.raises(StoreError):
             compare_jobs(jobs, ORG_A, job, job)
-        assert refused.value.status == 409
     else:
         assert jobs.advance(ORG_A, job)["state"] == "failed"
     assert not sent and _reports(sample) == reports
     assert sample.world.db.verify(notes=True)["ok"]
 
 
+@pytest.mark.parametrize("total", [2, 3])
 def test_legitimate_named_evaluation_and_an_old_extra_key_still_work(
-    sample: Sample, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sample: Sample, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, total: int
 ) -> None:
+    monkeypatch.setattr(store_jobs, "MAX_CASES", total)
     records = [
         {
             "id": str(i),
@@ -185,13 +194,16 @@ def test_legitimate_named_evaluation_and_an_old_extra_key_still_work(
             ('{"name":"improvement","label":"nightly"}', job["id"]),
         )
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
-    for n in range(1, 4):
+    for n in range(1, total + 1):
         assert jobs.advance(ORG_A, job["id"])["done"] == n
-    assert compare_jobs(jobs, ORG_A, job["id"], job["id"])["dataset"]["paired"] == 3
+    report = json.loads(_reports(sample)[0]["report"])
+    assert report["dataset"]["n"] == 3
+    assert report["dataset"]["limit"] == (2 if total == 2 else None)
+    assert compare_jobs(jobs, ORG_A, job["id"], job["id"])["dataset"]["paired"] == total
     assert sample.world.db.verify(notes=True)["ok"]
 
 
-@pytest.mark.parametrize("change", ["too-many", "too-few", "later-copy"])
+@pytest.mark.parametrize("change", ["too-many", "too-few", "later-copy", "order", "check"])
 def test_report_retry_needs_the_original_count_and_a_source_older_than_the_job(
     sample: Sample, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -211,6 +223,14 @@ def test_report_retry_needs_the_original_count_and_a_source_older_than_the_job(
             db.all(
                 "UPDATE store_jobs SET dataset=? WHERE id=?", (json.dumps({"id": newer["id"]}), job)
             )
+    elif change == "order":
+        with sample.world.db._db.session(exclusive=False) as db:
+            saved = db.one("SELECT lines FROM store_jobs WHERE id=?", (job,))
+            assert saved
+            lines = json.loads(saved["lines"])
+            db.all("UPDATE store_jobs SET lines=? WHERE id=?", (audit._canonical(lines[::-1]), job))
+    elif change == "check":
+        _damage_check(sample)
     else:
         n = len(sample.cases) + (1 if change == "too-many" else -1)
         with sample.world.db._db.session(exclusive=False) as db:
@@ -219,11 +239,24 @@ def test_report_retry_needs_the_original_count_and_a_source_older_than_the_job(
     assert not _reports(sample)
 
 
+def _damage_check(sample: Sample) -> None:
+    report = sample.agents.dataset(ORG_A, sample.dataset)["report"]
+    report["cases"] += 1
+    with sample.world.db._db.session(exclusive=False) as db:
+        db.all(
+            "UPDATE store_datasets SET report=? WHERE id=?",
+            (audit._canonical(report), sample.dataset),
+        )
+
+
 @pytest.mark.parametrize(
     "change",
     [
         "job-count",
         "job-header",
+        "job-author",
+        "check",
+        "duplicate",
         "result",
         "result-digest",
         "ledger-digest",
@@ -250,6 +283,13 @@ def test_each_compared_side_must_agree_with_its_own_recorded_evidence(
         report = json.loads(row["report"])
         if change == "job-count":
             db.all("UPDATE store_jobs SET dataset_cases=dataset_cases+1 WHERE id=?", (first["id"],))
+        elif change == "job-author":
+            db.all("UPDATE store_jobs SET created_by='different' WHERE id=?", (first["id"],))
+        elif change == "check":
+            _damage_check(sample)
+        elif change == "duplicate":
+            duplicate = '{"id":"wrong","id":' + json.dumps(sample.dataset) + "}"
+            db.all("UPDATE store_jobs SET dataset=? WHERE id=?", (duplicate, first["id"]))
         elif change == "job-header":
             db.all("UPDATE store_jobs SET header='{}' WHERE id=?", (first["id"],))
         elif change == "result":

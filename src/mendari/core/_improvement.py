@@ -40,6 +40,14 @@ def _once(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def evidence_object(text: str) -> dict[str, Any]:
+    """No last-value-wins interpretation of a stored reference, header or report."""
+    value = json.loads(text, object_pairs_hook=_once)
+    if not isinstance(value, dict):
+        raise ValueError("unavailable dataset evidence")
+    return value
+
+
 def _ordinary(record: Mapping[str, Any]) -> None:
     """A name, an id or unrelated provenance says nothing about the source of a case."""
     from mendari.evals.corrections import FORMAT
@@ -191,16 +199,18 @@ def _events(
 
 
 def stored(db: Session, org: str, dataset_id: str) -> dict[str, Any] | None:
-    """Do not load a report or an oversized body. Check the actual length, not a size column."""
+    """Bound the check report and dataset independently using the actual byte lengths."""
     from mendari import settings
 
     metadata = ("id", "org", "name", "state", "kind", "digest", "agent_id", "created_by", "sha256")
     return db.one(
         f"SELECT {', '.join(metadata)}, cases, sealed, "
+        f"CASE WHEN {_bytes(db, 'report')} <= ? THEN report END AS report, "
         f"CASE WHEN {_bytes(db, 'data')} <= CASE WHEN kind = 'upload' THEN ? ELSE ? END "
         "THEN data END AS data FROM store_datasets WHERE org = ? AND id = ? "
         f"AND {_bytes(db, *metadata)} <= ?",
         (
+            _dataset_bytes(),
             max(settings.store_org_bytes(), settings.DEFAULT_STORE_ORG_BYTES),
             _dataset_bytes(),
             org,
@@ -214,6 +224,13 @@ def committed(db: Session, row: Mapping[str, Any], raw: bytes) -> int:
     """Check the bytes and every field the creation event committed before parsing any case."""
     _require(row["sha256"] == hashlib.sha256(raw).hexdigest())
     _require(type(row["cases"]) is int and row["cases"] > 0)
+    check = evidence_object(row["report"])
+    _require(
+        check["dataset"] == row["name"]
+        and check["sha256"] == row["sha256"]
+        and type(check["cases"]) is int
+        and check["cases"] == row["cases"]
+    )
     subject, kind = f"store_dataset:{row['id']}", "store_dataset.created"
     event = _events(db, row["org"], [subject], (kind,))[subject, kind]
     expected = {
