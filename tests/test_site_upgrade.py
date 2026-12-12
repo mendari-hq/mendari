@@ -539,6 +539,57 @@ def test_resume_reads_the_store_writers_actual_evidence_in_order(
             observed(plan.final_log)
 
 
+def test_an_unsigned_staged_registry_must_match_the_site_before_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    from mendari import AuditStore
+    from mendari.core.db import schema_snapshot
+    from mendari.hub.registry import RegistryStore
+
+    target = str(tmp_path / "stage.db")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "registry.example/staged")
+    AuditStore(target).close()
+    RegistryStore(target).close()
+    helper = runpy.run_path(str(SITE / "upgrade.py"))
+
+    @contextmanager
+    def staged(name: str) -> Iterator[Any]:
+        assert name == "mendari_restore_1"
+        with schema_snapshot(target) as db:
+            yield db, "123-44", target, False
+
+    probe = helper["probe"]
+    monkeypatch.setitem(probe.__globals__, "snapshot", staged)
+    probe("mendari_restore_1")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "registry.example/live")
+    with pytest.raises(helper["Refused"], match="ORIGIN"):
+        probe("mendari_restore_1")
+
+
+def test_readback_syncs_the_selected_image_and_directory_before_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    for name in ("restore.py", "upgrade.py"):
+        shutil.copyfile(SITE / name, tmp_path / name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "upgrade", raising=False)
+    helper = runpy.run_path(str(tmp_path / "restore.py"))
+    monkeypatch.delitem(sys.modules, "upgrade")
+    site = helper["site"]
+    called = []
+    plan = SimpleNamespace(check_files=lambda **kw: called.append("checked"), line="plan")
+    main = helper["main"]
+    monkeypatch.setitem(main.__globals__, "load", lambda: (plan, {}))
+    monkeypatch.setattr(site, "sync", called.append)
+    main("load")
+    assert called == ["checked", tmp_path / ".env", tmp_path, site.BACKUPS]
+
+
 @pytest.mark.parametrize("setting", SIGNERS)
 def test_resume_binds_both_log_names_and_public_keys_after_both_marks_commit(
     tmp_path: Path, setting: str

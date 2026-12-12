@@ -275,6 +275,24 @@ def test_the_dry_run_commits_to_both_signing_identities_without_echoing_them(
         assert RegistryLog(hub).integrator().turn().signed
     checked = run(capsys, db_target, "--expect-stores", "both")
     assert checked["plan_sha256"] != committed["plan_sha256"]
+    for table in ("log_heads", "hub_log_heads"):
+        execute(db_target, f"UPDATE {table} SET time = time + 1")
+        bad = run(capsys, db_target, "--expect-stores", "both", code=1)
+        assert not bad["ready"] and bad["plan_sha256"] != checked["plan_sha256"]
+        execute(db_target, f"UPDATE {table} SET time = time - 1")
+        assert run(capsys, db_target, "--expect-stores", "both") == checked
+    for missing in (
+        ("MENDARI_LOG_KEY",),
+        ("MENDARI_REGISTRY_LOG_KEY",),
+        ("MENDARI_REGISTRY_SIGNING_KEY", "MENDARI_REGISTRY_LOG_KEY"),
+    ):
+        with monkeypatch.context() as patch:
+            for name in missing:
+                patch.delenv(name)
+            report = run(capsys, db_target, "--expect-stores", "both", code=1)
+            assert not report["ready"]
+            inventory = run(capsys, db_target)
+            assert not inventory["ready"] and len(inventory["stores"]) == 2
     assert all(
         base64.b64encode(k).decode() not in json.dumps(checked) for k in (engine, signer, accept)
     )

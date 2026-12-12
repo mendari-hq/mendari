@@ -113,4 +113,13 @@ def test_a_spent_budget_does_not_start_the_peer_read(monkeypatch: pytest.MonkeyP
     checks.mount_registry(lambda left: called.append(left), lambda: None)
     reply = checks.answer()
     assert not called and reply.status_code == 503
-    assert reply.body["checks"]["registry"] == "unreachable"
+    assert reply.body["checks"]["registry"] == "unchecked"
+
+
+def test_a_refusal_detected_during_the_second_probe_is_never_published_as_ready() -> None:
+    known: list[WriterFenced] = []
+    ready = Readiness(lambda left: None, "ok", lambda: known[0] if known else None)
+    ready.mount_registry(lambda left: known.append(WriterFenced("mendari-engine")), lambda: None)
+    for _ in range(2):
+        answer = ready.answer()
+        assert answer.status_code == 503 and answer.body["checks"]["database"] == "fenced"
