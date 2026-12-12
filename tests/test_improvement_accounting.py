@@ -159,7 +159,7 @@ def test_an_acknowledged_write_followed_by_busy_cannot_count_the_same_usage_agai
     with sample.world.db._db.snapshot() as opened:
         kind = type(opened)
     complete = kind.commit_with
-    cut = []
+    cut: list[bool] = []
 
     def late(self: Any, writes: Any, *args: Any, **kwargs: Any) -> Any:
         answer = complete(self, writes, *args, **kwargs)
