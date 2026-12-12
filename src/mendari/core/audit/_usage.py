@@ -13,7 +13,7 @@ from mendari.core.audit._base import _Base
 from mendari.core.audit._schema import USAGE_PURPOSES
 from mendari.core.db import Insert, repeatable
 from mendari.core.db import Session as _Session
-from mendari.errors import ProviderError
+from mendari.errors import ProviderError, StoreBusy
 
 if TYPE_CHECKING:
     from mendari.providers.base import Metered
@@ -186,7 +186,13 @@ class _Usage(_Base):
         org = tenancy.current() or tenancy.DEFAULT_ORG
         with repeatable(), self._db.session(exclusive=False, counter=True, reads=()) as db:
             insert = usage_insert(org, purpose, usage)
-            db.commit_with([] if insert is None else [insert], "")
+            try:
+                db.commit_with([] if insert is None else [insert], "")
+            except StoreBusy:
+                # This upsert is unconditional. The database's confirmation
+                # stands even if the caller ran out of time after COMMIT.
+                if not db.committed:
+                    raise
 
     def usage_ledger(
         self, org: str | None = None, *, since: str | None = None, until: str | None = None

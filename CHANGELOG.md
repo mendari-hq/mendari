@@ -6,6 +6,13 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **FHIR decision retries.** Both `POST /api/agents/{namespace}/{name}/fhir/decide` and
+  `POST /fhir/$decide` now accept `Idempotency-Key`. The Python client can recover a
+  lost response, including a cut during the body. See [Retrying a FHIR decision](docs/guides/api.md#retrying-a-fhir-decision)
+  for missing work items, privacy omissions and reconciliation.
+
 ## 0.5.1
 
 - **Scoped retries.** The store checks the current organization when rebuilding

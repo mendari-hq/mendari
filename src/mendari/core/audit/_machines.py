@@ -14,7 +14,7 @@ from typing import Any
 
 from mendari.core import clock
 from mendari.core.audit._base import _canonical, _key, _later, _now, break_glass_reason
-from mendari.core.audit._chain import _Chain
+from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import (
     HISTORY_LIMIT,
     KEY_DAYS,
@@ -26,10 +26,11 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.db import Delete, Insert, Read, Update, Write
 from mendari.core.db import Session as _Session
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.errors import AuthError
 
 
-class _Machines(_Chain):
+class _Machines(_Replays):
     # -- API keys (server/auth.py) --------------------------------------------------------------
     # Stored as SHA-256 (the secret is in the creation's answer and nowhere else), with a role
     # (viewer or service), optional scopes (server/scopes.py), an expiry and, once revoked, who
@@ -51,8 +52,11 @@ class _Machines(_Chain):
         caller has checked them, server/scopes.py) narrow the role; None keeps the role's.
         `preset` labels the integration path it was made for (server/presets.py, checked by the
         caller); a label only: never read when the key is used."""
-        with self._db.session(exclusive=True, reads=[]) as db:
-            key, made = self._insert_key(
+        claim = self.keyed("create_api_key")
+        with self._db.session(exclusive=True, reads=self.key_reads(claim)) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            key, made, event = self._insert_key(
                 db,
                 name=name,
                 role=role,
@@ -62,7 +66,7 @@ class _Machines(_Chain):
                 days=days,
                 preset=preset,
             )
-            db.commit_with([made], "")
+            self.commit_event(db, claim, event, [made])
         return key
 
     def _insert_key(
@@ -77,7 +81,7 @@ class _Machines(_Chain):
         days: int,
         replaces: str | None = None,
         preset: str | None = None,
-    ) -> tuple[dict[str, Any], Insert]:
+    ) -> tuple[dict[str, Any], Insert, dict[str, Any]]:
         """A new key (hashed) and its `key.created`, chained in `db`, a converted session (with
         `replaces` for a rotation's, `preset` for one made from a preset): the key with its
         secret, which is nowhere else, and its row's write, for the session's list."""
@@ -110,8 +114,8 @@ class _Machines(_Chain):
             key["expires_at"],
             preset,
         )
-        self._append(db, f"key:{key['id']}", "key.created", key)
-        return {**key, "key": secret}, Insert("api_keys", KEY_COLUMNS, (row,))
+        (event,) = self._append_many(db, "key.created", [(f"key:{key['id']}", key)])
+        return {**key, "key": secret}, Insert("api_keys", KEY_COLUMNS, (row,)), event
 
     def rotate_api_key(
         self,
@@ -141,19 +145,23 @@ class _Machines(_Chain):
             raise ValueError("the overlap is longer than the new key lives")
         now = _now()
         # The key, and whether its replacement (if any) was revoked, in the opening.
+        claim = self.keyed("rotate_api_key")
         found = Read(
-            "SELECT k.id, k.name, k.role, k.org, k.scopes, k.expires_at, k.revoked_at, "
+            "SELECT k.id, k.name, k.role, k.org AS owner_org, k.scopes, "
+            "k.expires_at AS key_expiry, k.revoked_at, "
             "k.replaced_by, k.preset, r.id AS replacement, r.revoked_at AS replacement_revoked "
             "FROM api_keys k LEFT JOIN api_keys r ON r.id = k.replaced_by WHERE k.id = ?",
             (key_id,),
         )
-        with self._db.session(exclusive=True, reads=[found]) as db:
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, found)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
             row = db.found[0][0] if db.found[0] else None
-            if row is None or (org is not None and row["org"] != org):
+            if row is None or row["id"] is None or (org is not None and row["owner_org"] != org):
                 raise AuthError("no such key", 404)
             if row["revoked_at"] is not None:
                 raise AuthError("this key is revoked: create a new one", 409)
-            if not row["expires_at"] or row["expires_at"] <= now:
+            if not row["key_expiry"] or row["key_expiry"] <= now:
                 raise AuthError("this key has expired: create a new one", 409)
             if row["role"] not in MACHINE_ROLES:
                 raise AuthError(
@@ -165,18 +173,18 @@ class _Machines(_Chain):
             ):
                 raise AuthError(f"this key was already replaced by {row['replaced_by']}", 409)
             scope = check_scope(row["scopes"], row["role"])
-            new, made = self._insert_key(
+            new, made, created = self._insert_key(
                 db,
                 name=row["name"],
                 role=row["role"],
-                org=row["org"],
+                org=row["owner_org"],
                 created_by=rotated_by,
                 scopes=scope,
                 days=days,
                 replaces=key_id,
                 preset=row["preset"],  # its label, and its stored scope: never the table's now
             )
-            until = min(str(row["expires_at"]), _later(timedelta(hours=overlap_hours)))
+            until = min(str(row["key_expiry"]), _later(timedelta(hours=overlap_hours)))
             replaced = Update(
                 "api_keys", ("id",), ("expires_at", "replaced_by"), ((key_id, until, new["id"]),)
             )
@@ -185,13 +193,41 @@ class _Machines(_Chain):
                 "replaced_by": new["id"],
                 "rotated_by": rotated_by,
                 "expires_at": until,
-                "expires_at_before": row["expires_at"],
+                "expires_at_before": row["key_expiry"],
                 "overlap_hours": overlap_hours,
             }
-            chained = self._bound(rotated, row["org"])
-            self._append(db, f"key:{key_id}", "key.rotated", chained)
-            db.commit_with([made, replaced], "")
+            chained = self._bound(rotated, row["owner_org"])
+            (event,) = self._append_many(db, "key.rotated", [(f"key:{key_id}", chained)])
+            self.commit_event(db, claim, created, [made, replaced], digests=(event["hash"],))
         return {**new, "replaces": {"id": key_id, "expires_at": until}}
+
+    def replay_api_key(self, row: KeyRow) -> Replay | None:
+        """Use the creation and, for a rotation, its immediately following event.
+        Neither the credential nor the stored credential hash is read on a retry."""
+        rotated = row.result_kind == "rotate_api_key"
+        if len(row.ids) != (4 if rotated else 3):
+            return None
+        event = self.replay_event(row.ids[:3], "key.created", row.org, administrative=True)
+        if event is None:
+            return None
+        key = dict(event["payload"])
+        if row.ids[0] != f"key:{key.get('id')}" or ("replaces" in key) != rotated:
+            return None
+        if rotated:
+            old = key["replaces"]
+            rotation = self.replay_event(
+                (f"key:{old}", row.ids[2], row.ids[3]),
+                "key.rotated",
+                row.org,
+                administrative=True,
+            )
+            if rotation is None:
+                return None
+            detail = rotation["payload"]
+            if detail["id"] != old or detail["replaced_by"] != key["id"]:
+                return None
+            key["replaces"] = {"id": old, "expires_at": detail["expires_at"]}
+        return Replay(key, unavailable={"key": "shown_once"})
 
     def api_keys(self, org: str | None = None) -> list[dict[str, Any]]:
         """Every key (of `org`, if given), oldest first, with its `status` now (`_key_status`);
@@ -224,18 +260,29 @@ class _Machines(_Chain):
         """Revoke a key of `org` (any, if None); False for an unknown or already revoked one.
         The break-glass (`mendari access revoke`) chains why too (`reason`)."""
         why = None if reason is None else break_glass_reason(reason)
-        live = Read("SELECT org FROM api_keys WHERE id = ? AND revoked_at IS NULL", (key_id,))
-        with self._db.session(exclusive=True, reads=[live]) as db:
+        claim = self.keyed("revoke_api_key")
+        live = Read(
+            "SELECT org AS owner_org FROM api_keys WHERE id = ? AND revoked_at IS NULL", (key_id,)
+        )
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
             row = db.found[0][0] if db.found[0] else None
-            if row is None or (org is not None and row["org"] != org):
+            if (
+                row is None
+                or row["owner_org"] is None
+                or (org is not None and row["owner_org"] != org)
+            ):
                 return False
             revoked = {"id": key_id, "revoked_by": revoked_by, "revoked_at": _now()}
             if why is not None:
                 revoked["reason"] = why
-            chained = self._bound(revoked, row["org"])
-            self._append(db, f"key:{key_id}", "key.revoked", chained)
+            chained = self._bound(revoked, row["owner_org"])
+            (event,) = self._append_many(db, "key.revoked", [(f"key:{key_id}", chained)])
             ended = ((key_id, revoked["revoked_at"], revoked_by),)
-            db.commit_with([Update("api_keys", ("id",), ("revoked_at", "revoked_by"), ended)], "")
+            self.commit_event(
+                db, claim, event, [Update("api_keys", ("id",), ("revoked_at", "revoked_by"), ended)]
+            )
         return True
 
     # -- SMART Backend Services: clients and access tokens (ADR-0004) -------------------------
@@ -257,6 +304,7 @@ class _Machines(_Chain):
         created_by: str,
         scopes: str,
         jwks: Sequence[Mapping[str, Any]],
+        token_endpoint: str | None = None,
     ) -> dict[str, Any]:
         """A new client; `scopes` and `jwks` were checked by the caller. Its id is Mendari's."""
         if role not in MACHINE_ROLES:
@@ -284,9 +332,20 @@ class _Machines(_Chain):
             client["created_at"],
         )
         columns = ("client_id", "name", "org", "role", "scopes", "jwks", "created_by")
-        with self._db.session(exclusive=True, reads=[]) as db:
-            self._append(db, f"client:{client['client_id']}", "client.registered", client)
-            db.commit_with([Insert("oauth_clients", (*columns, "created_at"), (row,))], "")
+        claim = self.keyed("register_client")
+        with self._db.session(exclusive=True, reads=self.key_reads(claim)) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            (event,) = self._append_many(
+                db, "client.registered", [(f"client:{client['client_id']}", client)]
+            )
+            self.commit_event(
+                db,
+                claim,
+                event,
+                [Insert("oauth_clients", (*columns, "created_at"), (row,))],
+                digests=(_key(token_endpoint),) if token_endpoint is not None else (),
+            )
         return client
 
     def clients(self, org: str | None = None) -> list[dict[str, Any]]:
@@ -331,22 +390,32 @@ class _Machines(_Chain):
         already revoked one. Its tokens stop working at once either way (`access_token`). The
         break-glass (`mendari access revoke`) chains why too (`reason`)."""
         why = None if reason is None else break_glass_reason(reason)
+        claim = self.keyed("revoke_client")
         live = Read(
-            "SELECT org FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL", (client_id,)
+            "SELECT org AS owner_org FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL",
+            (client_id,),
         )
-        with self._db.session(exclusive=True, reads=[live, _tokens_of(client_id)]) as db:
-            row = db.found[0][0] if db.found[0] else None
-            if row is None or (org is not None and row["org"] != org):
+        reads = [_tokens_of(client_id), self.key_lookup(claim, live)]
+        with self._db.session(exclusive=True, reads=reads) as db:
+            tokens, found = db.found
+            if claim is not None:
+                claim.check_opening(found[0])
+            row = found[0] if found else None
+            if (
+                row is None
+                or row["owner_org"] is None
+                or (org is not None and row["owner_org"] != org)
+            ):
                 return False
             revoked = {"client_id": client_id, "revoked_by": revoked_by, "revoked_at": _now()}
             if why is not None:
                 revoked["reason"] = why
-            chained = self._bound(revoked, row["org"])
-            self._append(db, f"client:{client_id}", "client.revoked", chained)
+            chained = self._bound(revoked, row["owner_org"])
+            (event,) = self._append_many(db, "client.revoked", [(f"client:{client_id}", chained)])
             ended = ((client_id, revoked["revoked_at"], revoked_by),)
             columns = ("revoked_at", "revoked_by")
             writes: list[Write] = [Update("oauth_clients", ("client_id",), columns, ended)]
-            db.commit_with([*writes, *_tokens_dropped(db.found[1])], "")
+            self.commit_event(db, claim, event, [*writes, *_tokens_dropped(tokens)])
         return True
 
     def replace_client_keys(
@@ -368,17 +437,26 @@ class _Machines(_Chain):
         if not jwks:
             raise ValueError("a client keeps at least one key")
         now = _now()
+        claim = self.keyed("replace_client_keys")
         found = Read(
-            "SELECT org, revoked_at, jwks, keys_version FROM oauth_clients WHERE client_id = ?",
+            "SELECT org AS owner_org, revoked_at, jwks, keys_version "
+            "FROM oauth_clients WHERE client_id = ?",
             (client_id,),
         )
-        with self._db.session(exclusive=True, reads=[found, _tokens_of(client_id)]) as db:
-            row = db.found[0][0] if db.found[0] else None
-            if row is None or (org is not None and row["org"] != org):
+        reads = [_tokens_of(client_id), self.key_lookup(claim, found)]
+        with self._db.session(exclusive=True, reads=reads) as db:
+            dropped, latest = db.found
+            if claim is not None:
+                claim.check_opening(latest[0])
+            row = latest[0] if latest else None
+            if (
+                row is None
+                or row["owner_org"] is None
+                or (org is not None and row["owner_org"] != org)
+            ):
                 raise AuthError("no such client", 404)
             if row["revoked_at"] is not None:
                 raise AuthError("this client is revoked: register a new one", 409)
-            dropped = db.found[1]
             version = row["keys_version"]
             keys = (
                 client_id,
@@ -395,16 +473,37 @@ class _Machines(_Chain):
             ]
             replaced = {
                 "client_id": client_id,
-                "org": row["org"],  # always, in both modes (conflict 3)
+                "org": row["owner_org"],  # always, in both modes (conflict 3)
                 "keys_before": _key_summary(_jwks(row)),
                 "keys": _key_summary(jwks),
                 "replaced_by": replaced_by,
                 "replaced_at": now,
                 "tokens_dropped": len(dropped),
             }
-            self._append(db, f"client:{client_id}", "client.keys_replaced", replaced)
-            db.commit_with([*writes, *_tokens_dropped(dropped)], "")
+            (event,) = self._append_many(
+                db, "client.keys_replaced", [(f"client:{client_id}", replaced)]
+            )
+            self.commit_event(db, claim, event, [*writes, *_tokens_dropped(dropped)])
         return replaced
+
+    def replay_client(self, row: KeyRow, endpoint: str | None) -> Replay | None:
+        """Public registration summaries. A moved token endpoint is never substituted."""
+        registration = row.result_kind == "register_client"
+        if len(row.ids) != (4 if registration else 3):
+            return None
+        kind = "client.registered" if registration else "client.keys_replaced"
+        event = self.replay_event(row.ids[:3], kind, row.org, administrative=True)
+        if event is None:
+            return None
+        answer = Replay(dict(event["payload"]))
+        if row.ids[0] != f"client:{answer.body.get('client_id')}":
+            return None
+        if registration:
+            if endpoint is not None and _key(endpoint) == row.ids[3]:
+                answer.body["token_endpoint"] = endpoint
+            else:
+                answer.unavailable["token_endpoint"] = "not_kept"
+        return answer
 
     def issue_token(
         self, client_id: str, scope: str, seconds: int, keys_version: int = 0

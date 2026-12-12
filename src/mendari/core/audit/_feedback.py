@@ -110,24 +110,29 @@ class _Feedback(_Decisions):
         feedback_id = str(ids.uuid4())
         created_at = _now()
         scope, scoped = _scope()
+        claim = self.keyed("feedback")
+        decision = Read(
+            f"SELECT agent_id, record, org AS decision_org FROM decisions d "
+            f"WHERE id = ? AND {scope}",
+            (decision_id, *scoped),
+        )
         reads = [
-            Read(
-                f"SELECT agent_id, record, org FROM decisions d WHERE id = ? AND {scope}",
-                (decision_id, *scoped),
-            ),
             Read(
                 "SELECT id FROM feedback WHERE decision_id = ? AND COALESCE(reporter, '') = ? "
                 "AND superseded_by IS NULL",
                 (decision_id, reporter or ""),
             ),
             *self._note_reads(),
+            self.key_lookup(claim, decision),
         ]
         # The decision, the rating it replaces and the facts a note needs, in the opening; the
         # rating, the replaced one's supersession, the note and the event in one write sent with
         # its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, earlier, *noted = db.found
-            if not found:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            earlier, *noted, found = db.found
+            if not found or found[0]["decision_org"] is None:
                 raise ReviewError(f"unknown decision {decision_id}")
             row = found[0]
             answer = None if expected is None else _right_answer(_record(row["record"]), expected)
@@ -158,9 +163,10 @@ class _Feedback(_Decisions):
                 "expected": answer,
                 "replaces": previous["id"] if previous else None,
             }
-            chained = self._bound(payload, row["org"])
-            self._append(db, decision_id, "feedback.recorded", chained)
-            db.commit_with([*writes, *kept], "")
+            chained = self._bound(payload, row["decision_org"])
+            (event,) = self._append_many(db, "feedback.recorded", [(decision_id, chained)])
+            writes.extend(kept)
+            self.commit_event(db, claim, event, writes)
         return {
             "id": feedback_id,
             "decision_id": decision_id,

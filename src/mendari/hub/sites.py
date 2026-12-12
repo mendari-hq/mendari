@@ -45,7 +45,7 @@ from mendari.core.db import Delete, Insert, Read, Update, Write, read_back, repe
 from mendari.core.origin import COMPOSITE_PROVIDER_TYPES, LOCAL_PROVIDER_TYPES
 from mendari.errors import HubError, MendariError
 from mendari.evals.share import MIN_DATASET, Name, SharedAgent
-from mendari.hub import archive, site_signing
+from mendari.hub import admin_history, admin_keys, archive, site_signing
 from mendari.hub.opening import Found, Opening, found_in, laid
 
 if TYPE_CHECKING:
@@ -407,8 +407,9 @@ class SiteStore:
             opening.read("count", "SELECT COUNT(*) AS n FROM hub_sites WHERE org = ?", (org,))
         # The organization's sites in the opening, for its cap; the site and its event in one
         # write sent with its COMMIT (ADR-0038).
+        retry = admin_keys.prepare(opening, "register_site", by, org, join="count")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            held = found_in(db, opening).row("count")
+            held = admin_keys.opened(db, opening, retry).row("count")
             if most is not None and held is not None and int(held["n"]) >= most:
                 raise HubError(f"an organization has {most} sites at most", 409)
             made = {
@@ -424,15 +425,15 @@ class SiteStore:
                 "closed_at": None,
                 "closed_by": None,
             }
-            record_event(
+            reference = record_event(
                 db,
                 "site.registered",
                 f"site:{site_id}",
                 {"site": site_id, **payload},
                 stored=("sites", made),
             )
-            db.commit_with([Insert("hub_sites", *laid(made))], "")
-        return read_back(lambda: self.site_record(site_id))
+            admin_keys.commit(db, retry, reference, [Insert("hub_sites", *laid(made))])
+        return {**made, "keys": []}
 
     def decide_site(
         self, site_id: str, *, verify: bool, by: str, note: str, by_org: str | None
@@ -446,8 +447,11 @@ class SiteStore:
         by = _label(by, "who decides", 200)
         note = _label(note, "the note", 300)
         opening = _site_read(Opening(), site_id)
+        retry = admin_keys.prepare(opening, "decide_site", by, by_org, join="site")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            site = self._site_or_404(found_in(db, opening), None)
+            site = self._site_or_404(admin_keys.opened(db, opening, retry), None)
+            if by_org is not None and site["created_by"] == by:
+                raise HubError("another reviewer decides a site you registered", 403)
             if by_org is not None and site["org"] == by_org:
                 raise HubError("a reviewer does not decide their own organization's site", 403)
             if site["status"] != "pending":
@@ -458,10 +462,14 @@ class SiteStore:
             row = ("sites", {**site, **changed})
             # Each name written out: the route inventory reads them (tests/test_shipped.py).
             if verify:
-                record_event(db, "site.verified", f"site:{site_id}", decided, stored=row)
+                reference = record_event(
+                    db, "site.verified", f"site:{site_id}", decided, stored=row
+                )
             else:
-                record_event(db, "site.refused", f"site:{site_id}", decided, stored=row)
-            db.commit_with([_site_update(site_id, changed)], "")
+                reference = record_event(db, "site.refused", f"site:{site_id}", decided, stored=row)
+            admin_keys.commit(db, retry, reference, [_site_update(site_id, changed)])
+        if by_org is not None:
+            return {**site, **changed}
         return read_back(lambda: self.site_record(site_id))
 
     def close_site(self, site_id: str, *, org: str | None, by: str, reason: str) -> dict[str, Any]:
@@ -487,7 +495,14 @@ class SiteStore:
         return read_back(lambda: self.site_record(site_id))
 
     def add_site_key(
-        self, site_id: str, public_pem: str, proof: str, *, org: str | None, by: str
+        self,
+        site_id: str,
+        public_pem: str,
+        proof: str,
+        *,
+        org: str | None,
+        by: str,
+        with_site: bool = False,
     ) -> dict[str, Any]:
         """Add an Ed25519 public key to a site (its organization's, or the operator's with
         `org` None), with the key's proof of possession (`key_proof_holds`, made by
@@ -523,8 +538,9 @@ class SiteStore:
         )
         # The site, the key's other roles and the site's live keys in the opening; the key and
         # its event in one write sent with its COMMIT (ADR-0038).
+        retry = admin_keys.prepare(opening, "add_site_key", by, org, join="live")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            found = found_in(db, opening)
+            found = admin_keys.opened(db, opening, retry)
             site = self._site_or_404(found, org)
             if site["status"] in ("closed", "refused"):
                 raise HubError(f"the site is {site['status']}", 409)
@@ -549,18 +565,42 @@ class SiteStore:
                 "revoked_by": None,
                 "compromised": 0,
             }
-            record_event(
+            reference = record_event(
                 db,
                 "site.key_added",
                 f"site:{site_id}",
                 {"site": site_id, "org": site["org"], "key_id": key_id, "by": by},
                 stored=("site_keys", added),
             )
-            db.commit_with([Insert("hub_site_keys", *laid(added))], "")
-        return {"site": site_id, "key_id": key_id}
+            admin_keys.commit(db, retry, reference, [Insert("hub_site_keys", *laid(added))])
+        answer: dict[str, Any] = {"site": site_id, "key_id": key_id}
+        if with_site:
+            answer["site_record"] = self._site_at_key_event(
+                site_id, site["org"], by, reference, "site.key_added"
+            )
+        return answer
+
+    def _site_at_key_event(
+        self, site_id: str, org: str, by: str, reference: tuple[str, str], kind: str
+    ) -> dict[str, Any]:
+        """A first answer has the same event boundary as a subsequent replay."""
+
+        def read() -> dict[str, Any]:
+            with self._db.snapshot() as db:
+                at = admin_history.event(db, reference, by, kind)
+                return admin_history.site(db, at, site_id, org)
+
+        return read_back(read)
 
     def revoke_site_key(
-        self, key_id: str, *, org: str | None, by: str, reason: str, compromised: bool
+        self,
+        key_id: str,
+        *,
+        org: str | None,
+        by: str,
+        reason: str,
+        compromised: bool,
+        site_id: str | None = None,
     ) -> dict[str, Any]:
         """Revoke a site key, at once (its organization's, or the operator's with `org` None),
         saying whether it is thought compromised (owner decision 9: then every report it signed
@@ -569,13 +609,16 @@ class SiteStore:
 
         by, reason = _label(by, "who revokes", 200), _label(reason, "the reason", 200)
         opening = Opening().read("key", _KEY_WITH_SITE, (key_id,))
+        retry = admin_keys.prepare(opening, "revoke_site_key", by, org, join="key")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            held = found_in(db, opening).row("key")
+            held = admin_keys.opened(db, opening, retry).row("key")
             row = None if held is None else _key_row(held)
             if held is None or row is None or not _SITE_ID.match(str(held["site"])):
                 raise HubError("no such site key", 404)
             site = {"org": held["site_org"]}
-            if org is not None and site["org"] != org:
+            if (org is not None and site["org"] != org) or (
+                site_id is not None and site_id != row["site"]
+            ):
                 raise HubError("no such site key", 404)  # another organization's: the same
             if row["revoked_at"] is not None:
                 raise HubError("that key is already revoked", 409)
@@ -584,7 +627,7 @@ class SiteStore:
                 "revoked_by": by,
                 "compromised": 1 if compromised else 0,
             }
-            record_event(
+            reference = record_event(
                 db,
                 "site.key_revoked",
                 f"site:{row['site']}",
@@ -601,7 +644,9 @@ class SiteStore:
             revoked = Update(
                 "hub_site_keys", ("key_id",), tuple(changed), ((key_id, *changed.values()),)
             )
-            db.commit_with([revoked], "")
+            admin_keys.commit(db, retry, reference, [revoked])
+        if site_id is not None:
+            return self._site_at_key_event(site_id, site["org"], by, reference, "site.key_revoked")
         return read_back(lambda: self.site_record(row["site"]))
 
     def site_record(self, site_id: str, *, org: str | None = None) -> dict[str, Any]:

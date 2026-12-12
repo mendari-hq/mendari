@@ -23,8 +23,9 @@ Where a live call goes is decided in one place, `providers/agent.py` (`AgentProv
   bound by the list.
 - **The token** is write-only. It is sealed under the deployment's PHI key (`core/phi.py`, the
   kind `connection`), bound to its row, its organization and its agent, and is opened only to
-  call that endpoint. No method here returns it but `resolve`, which the provider calls; a
-  deployment without a PHI key (`MENDARI_PHI_MODE` other than `encrypt`) refuses one. A token
+  call that endpoint. Only a provider resolves it, either directly or from the connection
+  selected for one reserved decision. A deployment without a PHI key (`MENDARI_PHI_MODE`
+  other than `encrypt`) refuses one. A token
   stays with the endpoint it was set for: changing the endpoint drops it unless a new one is
   given, so nobody can have the server send a token they cannot read to an address of theirs.
 - **Each change is chained** (`agent_connection.set`, `agent_connection.cleared`): who, when,
@@ -42,7 +43,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -276,12 +277,34 @@ class ConnectionStore:
     def get(self, org: str, agent_id: str) -> dict[str, Any] | None:
         """`org`'s connection for an agent, as it is shown; None when it has none (never set,
         or cleared). Never another organization's."""
-        org = _org(org)
+        row = self._connection(_org(org), agent_id)
+        return None if row is None or row["endpoint"] is None else _shown(row)
+
+    def _connection(self, org: str, agent_id: str) -> dict[str, Any] | None:
         with self.store._db.session(exclusive=False) as db:
-            row = db.one(
+            return db.one(
                 "SELECT * FROM agent_connections WHERE org = ? AND agent_id = ?", (org, agent_id)
             )
-        return None if row is None or row["endpoint"] is None else _shown(row)
+
+    def for_decision(
+        self,
+        org: str,
+        agent_id: str,
+    ) -> tuple[dict[str, Any] | None, Callable[[str, str], Connection | None]]:
+        """The public revision and a provider lookup from the same snapshot.
+
+        The token stays sealed unless the reserved decision actually calls this
+        connection. No process-wide cache can substitute another version.
+        """
+        row = self._connection(_org(org), agent_id)
+
+        def selected(organization: str, agent: str) -> Connection | None:
+            if (organization, agent) != (org, agent_id):
+                raise MendariError("the connection was selected for another decision")
+            return self._resolved(row, org, agent_id)
+
+        revision = None if row is None or row["endpoint"] is None else _shown(row)
+        return revision, selected
 
     def listed(self, org: str) -> list[dict[str, Any]]:
         """`org`'s connections, by agent."""
@@ -446,21 +469,26 @@ class ConnectionStore:
         agent answers as it did before one was set. Chained `agent_connection.cleared`. A
         `ConnectionRefused` (404) when there is none."""
         org, agent_id, by = _org(org), _agent(agent_id), _actor(by)
+        claim = self.store.keyed("clear_connection")
         held = Read(
             "SELECT id, endpoint FROM agent_connections WHERE org = ? AND agent_id = ?",
             (org, agent_id),
         )
         # The connection in the opening; its row cleared and its event in one write sent with
         # its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[held]) as db:
+        with self.store._db.session(
+            exclusive=True, reads=[self.store.key_lookup(claim, held)]
+        ) as db:
             (rows,) = db.found
+            if claim is not None:
+                claim.check_opening(rows[0])
             if not rows or rows[0]["endpoint"] is None:
                 raise ConnectionRefused("this agent has no connection set here", 404)
             row = rows[0]
             now = _now()
             chained = self.store._bound({"agent_id": agent_id, "changed_by": by}, org)
-            self.store._append(
-                db, f"agent_connection:{row['id']}", "agent_connection.cleared", chained
+            (event,) = self.store._append_many(
+                db, "agent_connection.cleared", [(f"agent_connection:{row['id']}", chained)]
             )
             cleared = Update(
                 "agent_connections",
@@ -469,7 +497,7 @@ class ConnectionStore:
                  "allowed_by", "allowed_at", "changed_by", "changed_at"),
                 ((row["id"], None, None, None, None, None, None, None, by, now),),
             )  # fmt: skip
-            db.commit_with([cleared], "")
+            self.store.commit_event(db, claim, event, [cleared])
 
     def resolve(self, org: str, agent_id: str) -> Connection | None:
         """What a live call of `org`'s for an agent uses: its endpoint and its token, opened;
@@ -482,6 +510,11 @@ class ConnectionStore:
                 "WHERE org = ? AND agent_id = ?",
                 (org, agent_id),
             )
+        return self._resolved(row, org, agent_id)
+
+    def _resolved(
+        self, row: Mapping[str, Any] | None, org: str, agent_id: str
+    ) -> Connection | None:
         if row is None or row["endpoint"] is None:
             return None
         token = None
