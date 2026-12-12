@@ -60,6 +60,7 @@ from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
 from mendari.core.db import (
     LOG_IDENTITY_LOCK,
     SCHEMA_ROW,
+    TRY_LOG_IDENTITY,
     Backend,
     Insert,
     PostgresBackend,
@@ -393,10 +394,7 @@ class Integrator:
     def _separate(self, db: Session, origin: str) -> None:
         """Serialize the two stores' first signatures and rotations, never ordinary turns."""
         if isinstance(self._db, PostgresBackend):
-            held = db.one(
-                "SELECT pg_try_advisory_xact_lock(?::int, ?::int) AS held",
-                LOG_IDENTITY_LOCK,
-            )
+            held = db.one(f"SELECT {TRY_LOG_IDENTITY} AS held", LOG_IDENTITY_LOCK)
             if not held or not held["held"]:
                 raise _Lost
         try:
@@ -450,14 +448,14 @@ class Integrator:
             raise LogRefused(log_format.TILES, size)
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
         signing = self._signing(state, heartbeat, introduce)
-        if signing.time is not None:
-            pair = None
-            if self._layout is REGISTRY:
-                if self._introduce_root is None or self._acceptance_key is None:
-                    raise LogRefused(log_format.KEYS)
-                pair = identity.bound(said)
-                if identity.acceptance_key(said) not in (None, self._acceptance_key):
-                    raise LogRefused(log_format.KEYS)
+        # A retry may affirm that a rotation is complete without writing a
+        # new head. It requires exactly the evidence a new signature needs.
+        if self._layout is REGISTRY and self._key is not None:
+            if self._introduce_root is None or self._acceptance_key is None:
+                raise LogRefused(log_format.KEYS)
+            pair = identity.bound(said)
+            if identity.acceptance_key(said) not in (None, self._acceptance_key):
+                raise LogRefused(log_format.KEYS)
             if pair is not None:
                 first, signer = pair
                 if (
@@ -466,8 +464,8 @@ class Integrator:
                     or self._acceptance_key != signer
                 ):
                     raise LogRefused(log_format.KEYS)
-            if not state.rooted or signing.introduce:
-                self._separate(db, state.origin)
+        if signing.time is not None and (not state.rooted or signing.introduce):
+            self._separate(db, state.origin)
         if self._layout is REGISTRY and signing.time is not None:
             from mendari.hub.publications import withdrawals_match
 
