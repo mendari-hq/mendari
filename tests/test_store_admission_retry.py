@@ -762,3 +762,35 @@ def test_authoring_keeps_raw_keys_edits_and_detector_matches_out_of_diagnostics(
     for row in keys:
         for field in ("claim", "key_hash", "fingerprint", "ids"):
             assert row[field] not in observed
+
+
+def test_a_lost_signer_revocation_reply_does_not_reopen_uploads_or_hide_a_saved_draft(
+    world: Store, db_target: str
+) -> None:
+    call = admission(world, "upload_archive")
+    saved = call.send(world.client)
+    assert saved.status_code == 201
+    revoke = "/api/store/keys/" + archive.key_id(world.key.public_key())
+    who = {**call.headers, HEADER: "revoke-signer"}
+
+    def lose_admin_reply(name: str, info: Mapping[str, Any]) -> None:
+        if claimed("store_key.revoked") is not None:
+            raise RuntimeError("synthetic lost revocation reply")
+
+    with (
+        TestClient(
+            create_app(db_path=db_target),
+            base_url=HTTPS,
+            headers=DASHBOARD,
+            raise_server_exceptions=False,
+        ) as other,
+        failpoints.install({"db.commit.after": lose_admin_reply}),
+    ):
+        assert other.delete(revoke, headers=who).status_code == 500
+    assert not agents(world).trusted(ORG_A)
+    previous = world.client.delete(revoke, headers=who)
+    assert previous.status_code == 200 and previous.headers[REPLAY] == "true"
+    same(saved, call.send(world.client), 201)
+    fresh = call.send(world.client, "new-archive")
+    assert fresh.status_code == 422 and "author key" in fresh.text
+    assert usage(world)["uploads"] == 1 and world.db.verify()["ok"]
