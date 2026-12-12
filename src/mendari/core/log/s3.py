@@ -305,6 +305,18 @@ class S3Archive:
     def _exchange(
         self, method: str, url: str, headers: dict[str, str], data: bytes, limit: int
     ) -> _Reply:
+        try:
+            return self._transfer(method, url, headers, data, limit)
+        except (httpx.TimeoutException, TimeoutError):
+            # The socket may have been clamped by either the operation timeout
+            # or the whole invocation. Drop request details before raising.
+            pass
+        _remaining(self._until)
+        raise ArchiveError("archive_unavailable")
+
+    def _transfer(
+        self, method: str, url: str, headers: dict[str, str], data: bytes, limit: int
+    ) -> _Reply:
         left = _remaining(self._until)
         with self._client.stream(
             method, url, headers=headers, content=data, timeout=left, extensions={READ_WITHIN: left}

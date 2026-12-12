@@ -5,7 +5,7 @@ Build verifiers/log first, then run e.g.
     uv run python -m tests.support.archive_trial --events 100000 --organizations 64
 The SQLite store and recovered files are temporary. The bucket holds every version
 in memory. Measure publication through a cold heartbeat, then a separate idle
-retry and restore. No scheduled cutoff applies to these local computations.
+retry and restore. An optional time limit applies to each growth invocation.
 """
 
 from __future__ import annotations
@@ -75,7 +75,6 @@ def catch_up(
 ) -> tuple[Published, list[dict[str, Any]]]:
     """A fresh publisher per invocation. Require observable progress on every restart."""
     turns: list[dict[str, Any]] = []
-    heads = 0
     while True:
         started = clock.monotonic()
         before = bucket.counts()
@@ -94,9 +93,14 @@ def catch_up(
                 "seconds": round(clock.monotonic() - started, 3),
             }
         )
-        heads += current.heads
         if not current.more:
-            return Published(heads, False, current.size, current.time), turns
+            # An expired write acknowledgement may leave a real checkpoint
+            # out of the per-invocation counters. Compare recovery with the
+            # fixed signed history rather than the count of timely replies.
+            with db._db.snapshot() as session:
+                count = session.one("SELECT COUNT(*) AS heads FROM log_heads")
+            assert count is not None
+            return Published(int(count["heads"]), False, current.size, current.time), turns
         if not counts["puts"] or len(turns) > 1000:
             raise RuntimeError("publication cannot make progress within the invocation budget")
 

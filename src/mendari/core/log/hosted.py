@@ -82,6 +82,7 @@ class _Run:
     store: AuditStore
     remaining: int | None
     executor: ThreadPoolExecutor
+    checked_suffix: Target | None = None
 
     def check_budget(self) -> None:
         if self.remaining is not None and self.remaining <= 0:
@@ -195,6 +196,7 @@ class Archive:
         self._until = until
         self._verified = False
         self.committed = Cursor()
+        self._committed_time: int | None = None
         self.root = root
         self._bucket = bucket
         self._records = Records(bucket, root.origin, mapping_key, self._time)
@@ -340,6 +342,7 @@ class Archive:
         with _checked():
             held = self._position()
             self.committed = held.cursor
+            self._committed_time = held.previous.head.time if held.previous is not None else None
             if held.pending is not None:
                 return True
             self._time()
@@ -452,6 +455,8 @@ class Archive:
                 self._time()
                 done = self._records.private(_complete(pending))
                 if done is not None:
+                    if done["target"] != _intent(pending) or type(done["pages"]) is not int:
+                        raise ArchiveRefused(fmt.FORK)
                     known = _cursor(done["cursor"])
                     trailing = done["pages"] - number
                     if not trailing:
@@ -464,8 +469,50 @@ class Archive:
             # suffix. Keep enough leaves to reconstruct its exact page count.
             if not 0 <= trailing <= page.target.head.size - page.cursor.through:
                 raise ArchiveRefused(fmt.FORK)
+            if trailing and run.checked_suffix != page.target:
+                assert known is not None
+                self._check_suffix(run, previous, page, cursor, known, trailing)
+                run.checked_suffix = page.target
             run.use_page()
         return page, known
+
+    def _check_suffix(
+        self,
+        run: _Run,
+        previous: Target | None,
+        page: Page,
+        before: Cursor,
+        expected: Cursor,
+        trailing: int,
+    ) -> None:
+        """Prove the entire missing suffix fits before creating its first immutable receipt.
+
+        A smaller page or stream limit may leave more work than the completion's
+        remaining pages can cover. Rehearse with one snapshot at a time, without
+        creating any object. The page budget charges only actual repairs.
+        """
+        target = page.target
+        cursor, _ = self._objects(run, page, before, expected)
+        for left in range(trailing, 0, -1):
+            self._time()
+            later = stage(
+                run.store,
+                self.root,
+                previous,
+                target,
+                cursor,
+                self._records.tag,
+                target.head.size if left == 1 else None,
+            )
+            self._time()
+            if (
+                later is None
+                or not cursor.through < later.cursor.through <= target.head.size - left + 1
+            ):
+                raise ArchiveRefused(fmt.FORK)
+            cursor, _ = self._objects(run, later, cursor, expected)
+        if cursor != expected:
+            raise ArchiveRefused(fmt.FORK)
 
     def _predecessor(self, run: _Run, held: Position) -> None:
         """Check the entire recoverable prefix, even before a same-size heartbeat."""
@@ -493,6 +540,8 @@ class Archive:
     ) -> tuple[Stream, dict[str, bytes]]:
         old = before.streams.get(code, Stream())
         expected = old.bundle if known is None else known.streams[code].bundle
+        if known is not None and not expected:
+            raise ArchiveRefused("missing_binding")
         bundle = self._records.mapping(code, expected)
         number, width = divmod(old.count, _WIDTH)
         entries: list[tuple[int, bytes]] = []
@@ -512,9 +561,9 @@ class Archive:
                 tail = digest(part)
         return replace(page.cursor.streams[code], bundle=bundle, tail=tail), parts
 
-    def _page(
-        self, run: _Run, page: Page, before: Cursor, number: int, known: Cursor | None
-    ) -> Cursor:
+    def _objects(
+        self, run: _Run, page: Page, before: Cursor, known: Cursor | None
+    ) -> tuple[Cursor, list[tuple[str, str, str]]]:
         def verified(pair: tuple[str, bytes]) -> tuple[str, str, str]:
             path, data = pair
             if known is None:
@@ -541,6 +590,12 @@ class Archive:
             versions.extend(self._map(verified, sorted(objects.items()), run))
         cursor = replace(page.cursor, streams=streams)
         versions.sort()
+        return cursor, versions
+
+    def _page(
+        self, run: _Run, page: Page, before: Cursor, number: int, known: Cursor | None
+    ) -> Cursor:
+        cursor, versions = self._objects(run, page, before, known)
         path = _progress(page.target, number)
         receipt = {"from": before.through, "cursor": asdict(cursor), "objects": versions}
         self._records.keep(path, self._records.seal(path, receipt))
@@ -581,15 +636,16 @@ class Archive:
     def publish(self, store: AuditStore, *, max_pages: int | None = None) -> Published:
         """Finish earlier work first. Release each database snapshot before sending its page."""
         heads = 0
-        size, time = self.committed.through, None
+        size, time = self.committed.through, self._committed_time
         with _checked(), ThreadPoolExecutor(max_workers=self._workers) as executor:
             run = _Run(store, max_pages, executor)
             try:
                 while True:
                     held = self._position()
                     self.committed = held.cursor
-                    if held.previous is not None:
-                        size, time = held.previous.head.size, held.previous.head.time
+                    size = held.cursor.through
+                    time = held.previous.head.time if held.previous is not None else None
+                    self._committed_time = time
                     number, cursor = self._resume(run, held.pending, held.cursor)
                     pending = held.pending
                     while True:
@@ -613,6 +669,7 @@ class Archive:
                             self._finish(run, held, pending, cursor, number)
                             self.committed = cursor
                             size, time = pending.head.size, pending.head.time
+                            self._committed_time = time
                             heads += 1
                             break
             except _PageLimit:

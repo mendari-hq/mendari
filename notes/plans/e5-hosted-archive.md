@@ -189,6 +189,13 @@ version ID, the repair can attest only the currently protected version matching
 the restaged bytes. Every surviving version claim still binds. Retain progress
 records and bindings for as long as later checkpoints depend on them.
 
+For consecutive missing receipts at the end of a completed head, the
+writer first checks all the missing pages against the completion count
+and cursor. It reads their existing objects before storing any repair.
+This prevents a retry at a lower leaf or stream limit from fixing an
+incompatible first page in place. The pass uses one database snapshot
+per page. A restart repeats the pass for any suffix still missing.
+
 The synthetic tests interrupt durable writes, race exporters, exercise receipt
 gaps with one-page and unlimited budgets, and interrupt reads and replies at
 the deadline. They cover recorded HTTP responses, rejection of an older or
@@ -228,10 +235,13 @@ monotonic deadline. A cutoff returns `more` with only confirmed progress.
 An operation in flight can finish late. A late reply can hide an accepted
 checkpoint, which the next run reads back. Recovery also refuses a late
 verifier result. Cold retries repeat validation, so a recurring timeout can
-prevent publication indefinitely. The job shares 240 seconds with integration.
-After bootstrap it allocates half the remaining time to starting integration
-turns. The last turn can run longer. Measure actual time left for publication
-and storage latency at the intended load before activation.
+prevent publication indefinitely. The 240-second job reserves five seconds
+to record status. Bootstrap, existing publication, integration and export
+share the remaining 235 seconds. Once prior publication finishes, half the
+remaining time can start integration turns. The last turn can run longer.
+On expiry a confirmed position retains its signed timestamp. The local
+organization binding cache can lag a committed checkpoint when no time
+remains to project it. Measure both delays before activation.
 
 ### Local measurements
 
@@ -302,6 +312,13 @@ The cold heartbeat still read 239,971,934 bytes. A limit too short to
 check the predecessor and acknowledge progress can still stall publication.
 These shared-host measurements use memory-backed storage. Actual time
 with S3, the sustainable publication rate and external lag remain open.
+
+The first three trials made 16, 82 and 932 listing calls, two more each
+than the earlier recovery trials. The extra checks look for surviving
+receipts after an apparent gap. The growth rows count timely checkpoint
+acknowledgments. A lost reply can leave that count short. The harness now
+compares reconstructed heads with the signed source history, including
+commits confirmed only after a restart.
 
 For an offline repeat with the dependencies cached, run from the repository root.
 
