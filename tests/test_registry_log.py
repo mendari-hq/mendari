@@ -521,3 +521,84 @@ def test_short_hosted_runs_resume_a_walk_under_the_new_key(
         assert store.verify()["ok"]
         with RegistryLog(store).snapshot() as view:
             assert view.head.size == 15  # bridge, 13 namespaces, and the key
+
+
+@pytest.mark.usefixtures("manual_turns")
+def test_a_publisher_stream_never_contains_the_reporting_sites_private_evidence(
+    signing: tuple[bytes, bytes], registry: Registry, tmp_path: Path
+) -> None:
+    from tests.test_registry_chain import _share
+
+    assert registry.publish().status_code == 201
+    _share(registry, tmp_path)
+    store = registry.operator
+    assert RegistryLog(store).integrator().turn().signed
+    with store._db.snapshot() as db:
+        sites = db.all(
+            "SELECT e.event, e.payload, l.leaf FROM hub_log_leaves l "
+            "JOIN hub_events e ON l.seq = e.seq "
+            "WHERE e.event IN ('site.ticket_issued', 'report.shared')"
+        )
+    assert len(sites) == 2 and all("north-health" in row["payload"] for row in sites)
+    client = registry.client
+    headers = {"authorization": f"Bearer {registry.fixture_publisher()[0]}"}
+    stream = client.get("/v1/log/stream", headers=headers)
+    assert stream.status_code == 200
+    assert "north-health" not in stream.text
+    leaves = _leaves(stream)
+    root = fmt.root_entry(client.get("/v1/log/root").json()["note"], signing[1])
+    assert fmt.verify_stream(stream.json()["head"], root, NAMESPACE, leaves) == len(leaves)
+    assert not {row["leaf"] for row in sites}.intersection(item.index for item in leaves)
+    for row in sites:
+        entry = f"/v1/log/entries/{row['leaf']}"
+        assert client.get(entry, headers=headers).status_code == 404
+        assert client.get(entry).status_code == 404
+    assert store.verify()["ok"]
+
+
+@pytest.mark.usefixtures("manual_turns")
+def test_a_backdated_head_is_not_served_or_verified(
+    signing: tuple[bytes, bytes], registry: Registry
+) -> None:
+    assert registry.publish().status_code == 201
+    log = RegistryLog(registry.operator)
+    assert log.integrator().turn().signed
+    with log.snapshot() as view:
+        event = view.db.one("SELECT created_at FROM hub_events ORDER BY seq DESC LIMIT 1")
+        assert event
+        backdated = replace(view.head, time=fmt.ms(event["created_at"]) - 1)
+        note = view.trusted.signed(backdated, [signing[0]])
+    with registry.operator._db.session(exclusive=False) as db:
+        db.all("UPDATE hub_log_heads SET note = ?, time = ?", (note, backdated.time))
+    answer = registry.client.get("/v1/log/head")
+    assert answer.status_code == 503 and answer.json()["error"] == fmt.TIME
+    assert (
+        registry.client.get("/v1/log/recalls", params={"size": backdated.size}).status_code == 503
+    )
+    result = registry.operator.verify()
+    assert not result["ok"] and "time" in result["problem"]
+
+
+@pytest.mark.usefixtures("manual_turns")
+@pytest.mark.parametrize("withdrawal", ["yank", "delete"])
+def test_withdrawal_rows_without_events_still_block_the_current_head(
+    signing: tuple[bytes, bytes],
+    registry: Registry,
+    withdrawal: str,
+) -> None:
+    assert registry.publish().status_code == 201
+    store = registry.operator
+    writer = RegistryLog(store).integrator()
+    assert writer.turn().signed
+    if withdrawal == "yank":
+        store.recall_as_registry(
+            NAMESPACE, NAME, TRIAGE.version, reason="gone", severity="high", by="operator"
+        )
+    else:
+        store.delete(NAMESPACE, NAME, TRIAGE.version, reason="gone", by="operator")
+    with store._db.session(exclusive=False) as db:
+        db.all(
+            "DELETE FROM hub_events WHERE event IN ('agent.recalled','agent.deleted','agent.yanked')"
+        )
+    assert writer.turn(heartbeat=True).alert == "log.untrusted"
+    assert registry.client.get("/v1/log/head").status_code == 503
