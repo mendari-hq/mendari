@@ -244,3 +244,70 @@ def test_time_waiting_before_an_attempt_begins_is_not_provider_time(tick: Time) 
     ):
         http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
     assert failure.value.code == "timeout" and seen.started and not seen.full_timeout
+
+
+@pytest.mark.parametrize("cleanup", [0.249, 0.25, 1.5])
+def test_cleanup_after_an_early_timeout_does_not_count_as_a_provider_wait(
+    tick: Time, cleanup: float
+) -> None:
+    class Closing(Body):
+        def close(self) -> None:
+            tick.wait(cleanup)
+
+    with availability.observe() as seen, pytest.raises(ProviderError) as failed:
+        send(httpx.Response(200, stream=Closing(tick, 0.75)))
+    assert failed.value.code == "timeout"
+    assert seen.started and not seen.full_timeout
+
+
+@pytest.mark.parametrize("code", [200, 529])
+@pytest.mark.parametrize("delay", [0.1, 1.25])
+@pytest.mark.parametrize("error", [httpx.ReadError, httpx.ReadTimeout])
+def test_a_superseding_close_failure_is_neutral(
+    tick: Time, code: int, delay: float, error: type[httpx.HTTPError]
+) -> None:
+    class Closing(Body):
+        def close(self) -> None:
+            tick.wait(1.5)
+            raise error("synthetic cleanup")
+
+    with availability.observe() as seen, pytest.raises(ProviderError) as failed:
+        send(httpx.Response(code, stream=Closing(tick, delay, fail=False)))
+    assert failed.value.code == (
+        "timeout" if error is httpx.ReadTimeout else "provider_unavailable"
+    )
+    assert seen.attempts == 1 and not seen.full_timeout
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_a_connection_reset_after_a_full_read_timeout_replaces_the_observation(
+    tick: Time, retry: bool
+) -> None:
+    class Closing(Body):
+        def close(self) -> None:
+            raise httpx.ReadError("synthetic reset")
+
+    statuses = [429, 200] if retry else [200]
+
+    def send_next(request: httpx.Request) -> httpx.Response:
+        status = statuses.pop(0)
+        if status == 429:
+            return httpx.Response(429, headers={"retry-after": "0"})
+        return httpx.Response(200, stream=Closing(tick, 2))
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(send_next)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failure,
+    ):
+        http.post_json(
+            client,
+            "https://trial.invalid/",
+            {},
+            headers={},
+            timeout_s=1,
+            retries=1,
+            allowed=True,
+        )
+    assert not statuses and failure.value.code == "provider_unavailable"
+    assert seen.attempts == 1 + int(retry) and not seen.full_timeout
