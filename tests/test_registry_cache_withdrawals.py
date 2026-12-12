@@ -432,3 +432,34 @@ def test_an_unsigned_list_cannot_hold_an_approved_copy(alternate: Recording) -> 
             pull(SUBJECT, client)
     assert pins() == before and agent.pulled["yank"] is None
     assert approved(agent).decide(BILL).outcome is Outcome.AUTO
+
+
+@pytest.mark.parametrize("larger", [False, True], ids=["heartbeat", "larger tree"])
+def test_another_head_cannot_discard_a_list_served_only_once(
+    alternate: Recording, larger: bool
+) -> None:
+    """The first client has pinned a head. Another advances the pin while its list
+    is arriving, and then the registry goes offline. Only the first saw the list."""
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        assert decision.vouched()
+        alternate.withdraw()
+        first = alternate.served[RECALLS]
+
+        def once() -> httpx.Response:
+            if larger:
+                alternate.add("agent.accepted", {"agent": TRIAGE.id})
+            alternate.record(when=NOW + 1)
+            alternate.override[RECALLS] = 503
+            with alternate.client() as other, pytest.raises(HubError, match="503"):
+                fetch(SUBJECT, other)
+            alternate.override[KEYS] = 503  # no more material, even on a retry
+            return httpx.Response(200, json=first)
+
+        alternate.override[RECALLS] = once
+        with pytest.raises(HubError, match="503"):
+            fetch(SUBJECT, client)
+        assert pins()["@log"]["note"] == alternate.served[HEAD]["note"]
+        assert pulled_record(cached())["yank"] is None
+        held(decision)
+        held(approved(load_agent(cached(), origin="hub")))

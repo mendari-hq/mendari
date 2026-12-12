@@ -41,8 +41,13 @@ class Withdrawn(HubError):
 class Moved(Exception):
     """Another pull changed the snapshot. Retry, but never discard proof of a fork."""
 
-    def __init__(self, outcome: fmt.Outcome | None = None, keys: bytes | None = None) -> None:
-        self.outcome, self.keys = outcome, keys
+    def __init__(
+        self,
+        outcome: fmt.Outcome | None = None,
+        keys: bytes | None = None,
+        verified: _Withdrawals | None = None,
+    ) -> None:
+        self.outcome, self.keys, self.verified = outcome, keys, verified
 
 
 def unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -267,6 +272,20 @@ class PullLog:
             raise HubError(f"the registry log's {name} answered HTTP {status}")
         return data
 
+    def _save(
+        self,
+        outcome: fmt.Outcome,
+        keys: bytes | None = None,
+        verified: _Withdrawals | None = None,
+    ) -> None:
+        known = verified or self.known
+        shown = _shown(outcome.client, known)
+        if shown != self.expected[PIN]:
+            if not self.compare(self.registry.url, self.expected, {PIN: shown}):
+                raise Moved(outcome, keys, verified)
+            self.expected[PIN] = shown
+        self.current, self.known = outcome.client, known
+
     def _keep(self, outcome: fmt.Outcome, keys: bytes | None = None) -> fmt.Client:
         head = outcome.client.head
         if (
@@ -280,12 +299,7 @@ class PullLog:
             # Another process may still be reading the list of the head we started
             # from. Resolve that one outstanding commitment before superseding it.
             self._recalls(self.current)
-        shown = _shown(outcome.client, self.known)
-        if shown != self.expected[PIN]:
-            if not self.compare(self.registry.url, self.expected, {PIN: shown}):
-                raise Moved(outcome, keys)
-            self.expected[PIN] = shown
-        self.current = outcome.client
+        self._save(outcome, keys)
         if outcome.code is not None:
             raise HubError(f"registry log refused: {fmt.LogRefused(outcome.code, outcome.at)}")
         return outcome.client
@@ -303,11 +317,14 @@ class PullLog:
             raise fmt.LogRefused(fmt.RECALLS, head.size)
         if commitment != self.known.commitment:
             versions = {recall.version: recall.event_hash for recall in listed.recalls}
-            if not self.known.versions.items() <= versions.items():
-                raise fmt.LogRefused(fmt.RECALLS, head.size)
-            self.known = _Withdrawals(state.note, commitment, versions)
-            self._keep(fmt.Outcome(state))
+            self._remember(state, _Withdrawals(state.note, commitment, versions))
         return data
+
+    def _remember(self, state: fmt.Client, verified: _Withdrawals) -> None:
+        assert state.head is not None and state.head.recalls == verified.commitment
+        if not self.known.versions.items() <= verified.versions.items():
+            raise fmt.LogRefused(fmt.RECALLS, state.head.size)
+        self._save(fmt.Outcome(state), verified=verified)
 
     @property
     def root(self) -> str | None:
@@ -331,6 +348,17 @@ class PullLog:
         previous = outcome.client
         if self.before is None or self.before.entry != previous.entry:
             raise HubError("the registry log's pinned root changed during verification")
+        if moved.verified is not None:
+            # The head was already pinned. Only the list write lost. A different
+            # commitment had to resolve ours first (_keep). For the same commitment
+            # keep the authenticated contents under the winner's note before any HTTP.
+            if (
+                self.before.head is not None
+                and self.before.head.recalls == moved.verified.commitment
+                and self.known.commitment != moved.verified.commitment
+            ):
+                self._remember(self.before, replace(moved.verified, note=self.before.note))
+            return
         if previous.evidence is not None:
             state = replace(self.before, evidence=previous.evidence)
             self._keep(fmt.Outcome(state, fmt.FORK, outcome.at))
