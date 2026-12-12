@@ -193,10 +193,11 @@ class Writer:
     ) -> Any:
         """A single guarded statement. Identity is assigned in the supplied order."""
         columns = "subject, kind, body, stamp, prev_hash, digest, writer, ticket"
-        values = ", ".join(
-            f"({i}, ?, ?, ?, ?, ?, ?, CAST(? AS INTEGER), ?)" for i in range(len(rows))
-        )
-        params = [v for i, row in enumerate(rows) for v in (*row, key if i == 0 else None)]
+        # Feed VALUES backwards so only the explicit ORDER BY gives the intended links.
+        values = ", ".join("(?, ?, ?, ?, ?, ?, ?, CAST(? AS INTEGER), ?)" for _ in rows)
+        params = [
+            v for i in reversed(range(len(rows))) for v in (i, *rows[i], key if i == 0 else None)
+        ]
         insert = f"INSERT INTO {TABLES[store]} ({columns})"
         staged = f"staged (pos, {columns}) AS (VALUES {values})"
         statement = f"{insert} WITH {staged}"
