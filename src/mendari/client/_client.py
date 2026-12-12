@@ -1263,17 +1263,23 @@ class Client:
         return found
 
     def check_answer(
-        self, answer: Answer, *, receipt: Mapping[str, Any], route: str | None = None
+        self,
+        answer: Answer,
+        *,
+        receipt: Mapping[str, Any],
+        route: str | None = None,
+        salt: bytes | None = None,
     ) -> log_format.Proved:
         """An answer checked by its full receipt (`receipt`, as served): the answer's bytes as
         received (`Answer.content`) are what its decision committed to, under the salt kept or
-        served (section 9.3). Code `answer` where they are not."""
+        served (section 9.3). For a complete replay after losing the first response,
+        pass the original 32 bytes of the caller's salt. A mismatch is code `answer`."""
         data = json.dumps(dict(receipt), separators=(",", ":")).encode()
         route = answer.log_route if route is None else route
         subject = answer._subject(route)
         if not isinstance(subject, str):
             raise LogCheckFailed(log_format.ANSWER, detail="the answer names no decision")
-        checked = log_format.Answer(route, answer.content)
+        checked = log_format.Answer(route, answer.content, salt)
         return self._receipt_checked(data, subject, answer=checked)
 
     # -- release keys ------------------------------------------------------------------------

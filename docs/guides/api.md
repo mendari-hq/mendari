@@ -211,8 +211,10 @@ the key private.
 Both calls accept `after=[...]` and `shadow=True`. The JSON call accepts `wait=1` through
 `wait=5` and `salt=` with 32 random bytes encoded as unpadded base64url. Keep that salt
 unchanged on retries. A replay returns no salt, drafts or release tokens. Its receipt
-commits to the nested decision. Check the original commitment against a replay only when
-`replay.complete` is true. Both calls set `Answer.replayed` from `Idempotent-Replayed: true`.
+commits to the nested decision. If the first answer was lost and `replay.complete` is true,
+use `client.check_answer(answer, receipt=full, salt=original_bytes)` with the full receipt
+and the original 32 bytes you encoded. Both calls set `Answer.replayed` from
+`Idempotent-Replayed: true`.
 
 A live reservation returns `409` with `Retry-After`. The same key with a different request
 returns `422`. A `410` means the original content was erased or its reference cannot be
@@ -515,7 +517,7 @@ removes the log's state from the file. `LogCheckFailed` carries the specificatio
 receipt's commitment. `log_receipt(id)` refuses a receipt whose leaf is not that decision's
 (`event_hash`), whether or not this client kept its pending one.
 
-`decide` keeps the answer's pending receipt after the engine recorded the decision, so nothing
+`decide` and `decide_fhir` keep a pending receipt after the engine records the decision, so nothing
 about the state file holds the answer back: where the receipt could not be kept, the answer is
 returned all the same, with `Answer.log_failure` saying why. Act on every one:
 

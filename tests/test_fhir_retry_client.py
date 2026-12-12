@@ -426,3 +426,31 @@ def test_an_opted_in_transport_without_the_client_hook_still_bounds_a_body(
             extensions={retrying.READ_KEYED_BYTES: 2**20},
         )
     assert taken == [0, 1, 2]
+
+
+def test_a_callers_own_salt_checks_the_replay_after_the_first_answer_was_lost(
+    served: TestClient, db_target: str, tmp_path: Path
+) -> None:
+    from mendari import log_format
+    from mendari.client import LogCheckFailed
+
+    data = load("triage.json")
+    assert served.post(JSON, json=data).status_code == 200
+    integrated(db_target)
+    entry = trusted(db_target, KEY)
+    salt = bytes(range(32))
+    transport = Dropping(served, {("POST", JSON_TEMPLATE): ["after"]})
+    with Client(
+        URL, transport=transport, log=LogTrust(entry), log_state=tmp_path / "lost.json"
+    ) as client:
+        answer = client.decide_fhir(TRIAGE, data, key="lost-salted", salt=salt_text(salt))
+        assert answer.replayed and answer.body["replay"]["complete"]
+        assert "answer" not in answer.body["receipt"]
+        decision_id = answer.body["decision"]["id"]
+        integrated(db_target)
+        receipt = client.log_receipt(decision_id)
+        assert receipt and "answer" not in receipt
+        assert client.check_answer(answer, receipt=receipt, salt=salt).index > 0
+        with pytest.raises(LogCheckFailed) as error:
+            client.check_answer(answer, receipt=receipt, salt=bytes(32))
+        assert error.value.code == log_format.ANSWER
