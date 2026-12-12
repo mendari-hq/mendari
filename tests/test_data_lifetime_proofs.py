@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import time
+import unicodedata
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +29,7 @@ from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
 from tests.support import data_lifetime as lifetime
+from tests.support import data_lifetime_scan
 from tests.support.data_lifetime_scan import inspect_store, locations
 from tests.support.registry import triage_copy
 from tests.test_improvement_sources import MARKER, ORG_A, ORG_B, reviewed
@@ -408,17 +411,64 @@ def test_covered_staging(tmp_path: Path) -> None:
 
 def test_observations_name_only_exercised_dispositions() -> None:
     observations = lifetime.read()["observations"]
-    tests = {
-        name
-        for name in globals()
-        if name.startswith(("test_covered_", "test_retained_", "test_unsupported_"))
+    # An edit to both sides of the JSON cross-reference cannot expand a test's scope.
+    source = {"decision_inputs.ciphertext", "decision_inputs.details"}
+    assert {
+        f"test_{obs['status']}_{name}": set(obs["fields"]) for name, obs in observations.items()
+    } == {
+        test_covered_source.__name__: source | {"notes.sealed"},
+        test_covered_cutoff.__name__: {"decision_inputs.ciphertext", "notes.sealed"},
+        test_covered_omission.__name__: source | {"decisions.record"},
+        test_covered_grading.__name__: {"written_items.body"},
+        test_covered_limiter.__name__: {
+            "rate_limits.bucket",
+            "rate_limits.tat",
+            "rate_limits.expires_at",
+        },
+        test_covered_staging.__name__: {
+            "store_upload_parts.data",
+            "store_files.data",
+            "hub_archives.data",
+        },
+        test_retained_improvement.__name__: {"store_datasets.data"},
+        test_retained_legacy.__name__: {"decisions.record"},
+        test_retained_registry.__name__: {
+            "hub_namespaces.display_name",
+            "hub_claims.note",
+            "hub_events.payload",
+        },
+        test_retained_younger_note.__name__: {"notes.sealed"},
+        test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
-    assert {f"test_{obs['status']}_{name}" for name, obs in observations.items()} == tests
-    assert all(
-        obs["status"] != "covered"
-        for obs in observations.values()
-        if "store_datasets.data" in obs["fields"]
-    )
+
+
+def test_unknown_nested_member_of_a_real_document_fails_without_editing_history(
+    tmp_path: Path, triage_agent: Agent
+) -> None:
+    with encrypted_store(tmp_path / "nested.sqlite") as store:
+        _record(store, triage_agent)
+        with store._db.snapshot() as db:
+            row = db.one("SELECT record FROM decisions")
+        assert row
+        record = lifetime.parse(row["record"])
+        rule = lifetime.checked(lifetime.read())["decisions", "record"]
+        data_lifetime_scan.check_document(rule, "decisions.record", "document", record)
+        record["answers"][record["primary"]]["unexpected_text"] = INPUT
+        with pytest.raises(ValueError, match="unclassified") as problem:
+            data_lifetime_scan.check_document(rule, "decisions.record", "document", record)
+        assert INPUT not in str(problem.value)
+        assert store.verify(notes=True)["ok"]
+
+
+def test_base64_attachment_counts_and_malformed_content_cannot_pass() -> None:
+    marks = {"attachment": "synthetic-cerámica-91"}
+    text = unicodedata.normalize("NFD", marks["attachment"])
+    attachment = {"contentType": "text/plain", "data": base64.b64encode(text.encode()).decode()}
+    cells = {"decision_inputs.ciphertext": [{"nested": [attachment]}]}
+    assert locations(cells, marks) == {"attachment": ["decision_inputs.ciphertext"]}
+    attachment["data"] = "...malformed..."
+    with pytest.raises(ValueError, match="unreadable"):
+        locations(cells, marks)
 
 
 def test_the_inspector_finds_hidden_children_blobs_and_late_copies() -> None:

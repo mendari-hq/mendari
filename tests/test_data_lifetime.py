@@ -146,9 +146,10 @@ def test_incomplete_or_conflicting_lifetime_rules_fail(change: str) -> None:
         lifetime.checked(data)
 
 
-def test_json_cannot_silently_collapse_a_duplicate_rule() -> None:
+@pytest.mark.parametrize("name", ["sealed", " sealed "])
+def test_json_cannot_silently_collapse_a_duplicate_rule(name: str) -> None:
     with pytest.raises(ValueError, match="duplicate"):
-        lifetime.parse('{"notes":{"sealed":1,"sealed":2}}')
+        lifetime.parse('{"notes":{"sealed":1,"' + name + '":2}}')
 
 
 def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -> None:
