@@ -1,0 +1,383 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Resolve reviewed content rules against /5 and /4, independently of schema generation."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from tests.support import data_inventory
+
+TESTS = Path(__file__).resolve().parents[1]
+CONTRACTS = TESTS / "contracts"
+LAYOUTS = {"engine": "mendari-engine/5", "registry": "mendari-registry/4"}
+EVENTS = {"engine": "audit_events.payload", "registry": "hub_events.payload"}
+Key = tuple[str, str]
+Catalog = dict[Key, str]
+Paths = dict[str, dict[str, list[str]]]
+
+
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # Reject collisions *before* the contract model can strip whitespace from keys.
+    if len({name.strip() for name, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate member")
+    return dict(pairs)
+
+
+def _nonfinite(_: str) -> None:
+    raise ValueError("nonfinite number")
+
+
+def parse(raw: str | bytes) -> Any:
+    return json.loads(raw, object_pairs_hook=_unique, parse_constant=_nonfinite)
+
+
+def read() -> dict[str, Any]:
+    return parse((CONTRACTS / "data_lifetime.json").read_bytes())
+
+
+def paths() -> Paths:
+    return parse((CONTRACTS / "data_lifetime_paths.json").read_bytes())
+
+
+class _Contract(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", strict=True, str_strip_whitespace=True, str_min_length=1
+    )
+
+
+class Retention(_Contract):
+    clock: str
+    erasure: str
+    residual: str
+
+
+class Medium(_Contract):
+    custodian: str
+    expiry: str
+    unknowns: str
+
+
+class Observation(_Contract):
+    status: Literal["covered", "retained", "unsupported"]
+    fields: list[str] = Field(min_length=1)
+    scope: str
+
+
+class Column(_Contract):
+    sql: Literal["TEXT", "BLOB", "INTEGER", "BIGINT", "REAL"]
+    check: Literal["number", "identity", "scalar", "content"]
+    # Opaque fields need a reviewed description beyond their SQLite storage class.
+    encoding: str | None = None
+    key: str | None = None
+    max_bytes: str | None = None
+    variants: dict[str, str] | None = None
+    lifetime: str | None = None
+    copies: list[str] | None = None
+    proofs: list[str] = Field(default_factory=list)
+
+
+class Table(_Contract):
+    stores: list[str] = Field(min_length=1)
+    purpose: str
+    source: str
+    writers: list[str] = Field(min_length=1)
+    owner: str
+    readers: str
+    lifetime: str
+    copies: list[str] = Field(min_length=1)
+    unknowns: str
+    columns: dict[str, Column] = Field(min_length=1)
+
+
+class Inventory(_Contract):
+    layouts: dict[str, str]
+    revision: Literal[0]
+    media: dict[str, Medium]
+    common_copies: list[str] = Field(min_length=1)
+    retention: dict[str, Retention]
+    observations: dict[str, Observation]
+    tables: dict[str, Table]
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One physical field. A proof concerns only the operation in its scope."""
+
+    table: Table
+    column: Column
+    retention: Retention
+    copies: tuple[str, ...]
+    evidence: tuple[Observation, ...]
+    paths: dict[str, list[str]]
+
+    @property
+    def check(self) -> str:
+        return self.column.check
+
+    @property
+    def stores(self) -> list[str]:
+        return self.table.stores
+
+    @property
+    def encoding(self) -> str:
+        return (
+            self.column.encoding
+            or {
+                "TEXT": "SQLite text",
+                "BLOB": "Binary",
+                "INTEGER": "Integer",
+                "BIGINT": "Integer",
+                "REAL": "Binary64",
+            }[self.column.sql]
+        )
+
+    @property
+    def max_bytes(self) -> str:
+        if self.column.max_bytes:
+            return self.column.max_bytes
+        if self.check == "number":
+            return "8 for the intended numeric value. SQLite affinity alone is insufficient"
+        return "Unknown per-field bound. No length in this SQL declaration"
+
+    @property
+    def key(self) -> str:
+        if self.column.key:
+            return self.column.key
+        if self.check == "identity":
+            return "Restricted identity or attribution field. No separate cell seal assumed"
+        return "No separate seal assumed for this scalar. Check the source or commitment"
+
+
+def catalog(path: Path) -> Catalog:
+    """Fresh real stores, closed by the caller. Include generated and hidden columns."""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            "SELECT t.name, c.name, c.type FROM sqlite_master t JOIN pragma_table_xinfo(t.name) c "
+            "WHERE t.type='table' AND t.name NOT GLOB 'sqlite_*'"
+        )
+        fields = {(table, column): kind for table, column, kind in rows}
+        for table, key, store in (("settings", "name", "engine"), ("hub_meta", "key", "registry")):
+            if (table, key) in fields:
+                metadata = dict(
+                    db.execute(
+                        f"SELECT {key}, value FROM {table} WHERE {key} IN ('schema', 'layout')"
+                    )
+                )
+                if metadata.get("schema") != LAYOUTS[store] or metadata.get("layout", "0") != "0":
+                    raise ValueError(f"unreviewed layout in {table}")
+    return fields
+
+
+def compare(rules: dict[Key, Rule], stores: tuple[str, ...], actual: Catalog) -> None:
+    if not stores or not set(stores) <= LAYOUTS.keys():
+        raise ValueError("unknown store")
+    expected = {key: r.column.sql for key, r in rules.items() if set(stores).intersection(r.stores)}
+    for field, kind in actual.items():
+        name = ".".join(field)
+        if field not in expected:
+            raise ValueError(f"unclassified column {name}")
+        if kind != expected[field]:
+            raise ValueError(f"unexpected type for {name}")
+    if missing := expected.keys() - actual.keys():
+        raise ValueError(f"missing column {'.'.join(min(missing))}")
+
+
+def check_paths(reviewed: Paths) -> None:
+    """No automatic adoption of new pin keys. Retain the pin's opaque and data-keyed notation."""
+    expected: Paths = {}
+    for store, mark in LAYOUTS.items():
+        pin = parse((TESTS / "pins" / (mark.replace("/", "-") + ".json")).read_bytes())
+        if pin["mark"] != mark:
+            raise ValueError("wrong pin")
+        expected[EVENTS[store]] = pin["kinds"]
+        for field, keys in pin["documents"].items():
+            expected[field] = {"document": keys}
+    if reviewed.keys() != expected.keys():
+        raise ValueError("unclassified document")
+    for field, variants in expected.items():
+        if reviewed[field].keys() != variants.keys():
+            raise ValueError(f"unclassified variant in {field}")
+        for variant, names in variants.items():
+            seen = reviewed[field][variant]
+            if not isinstance(seen, list) or len(set(seen)) != len(seen) or set(seen) != set(names):
+                raise ValueError(f"unclassified or repeated path in {field} {variant}")
+
+
+# The key's full spelling matters. A new suffix is not covered by an old prefix.
+_DYNAMIC = {"settings": "value", "hub_meta": "value", "smart_sessions": "data"}
+_VARIANTS = {
+    "settings.value": {
+        "schema",
+        "layout",
+        "log.origin",
+        "log.root",
+        "log.alive",
+        "first_admin",
+        "phi_protected",
+        "phi_key_target",
+        "phi_key_known:{id}",
+        "phi_key_retired:{id}",
+        "hash_epoch:{id}",
+        "monitor_reported:{day}",
+        "registry.log-pin.{sha}.{sha}",
+        "log.archive.{sha}.{sha}",
+    },
+    "hub_meta.value": {
+        "schema",
+        "layout",
+        "log.origin",
+        "log.root",
+        "log.expected",
+        "log.root-introduction",
+        "log.acceptance",
+    },
+    "smart_sessions.data": {
+        "pending",
+        "session",
+        "member",
+        "user",
+        "oidc-pending",
+        "jti",
+        "cds-jti",
+    },
+    "alert_deliveries.body": {"mendari", "slack"},
+    "decisions.record": {"off/full", "encrypt/full", "hash"},
+    "hub_archives.data": {"manifest", "files"},
+    "hub_idempotency.ids": {"empty", "single", "multiple"},
+    "idempotency_keys.ids": {"empty", "single", "multiple"},
+    "notes.sealed": {
+        "off",
+        "encrypt",
+        "erased",
+        "review.resolved",
+        "feedback.recorded",
+        "output.held",
+        "action.proposed",
+    },
+    "store_datasets.data": {
+        "upload/plain",
+        "upload/sealed",
+        "improvement/plain",
+        "improvement/sealed",
+    },
+    "store_files.data": {"manifest", "data", "other"},
+    "store_jobs.target": {"agent", "digest"},
+    "store_jobs.dataset": {"id", "name", "legacy"},
+    "store_pins.value": {"namespace", "registry", "log"},
+    "store_upload_parts.data": {"archive", "dataset"},
+    "written_items.body": {"off", "encrypt", "erased"},
+}
+
+
+def variant(rules: dict[Key, Rule], table: str, key: str) -> str:
+    variants = rules[table, _DYNAMIC[table]].column.variants
+    assert variants
+    matched = []
+    for name in variants:
+        pattern = re.escape(name)
+        for tag, part in (
+            ("id", "[a-f0-9]{16}"),
+            ("sha", "[a-f0-9]{64}"),
+            ("day", "[0-9]{4}-[0-9]{2}-[0-9]{2}"),
+        ):
+            pattern = pattern.replace(re.escape("{" + tag + "}"), part)
+        if re.fullmatch(pattern, key):
+            matched.append(name)
+    if len(matched) != 1:
+        raise ValueError(f"unclassified or ambiguous key in {table}")
+    return matched[0]
+
+
+def checked(data: dict[str, Any]) -> dict[Key, Rule]:
+    """A table supplies shared ownership and policy. Never classify by a name heuristic."""
+    book = Inventory.model_validate(data)
+    if book.layouts != LAYOUTS:
+        raise ValueError("unclassified layout")
+    first = data_inventory.checked(data_inventory.read())
+    reviewed = paths()
+    check_paths(reviewed)
+    rules: dict[Key, Rule] = {}
+    witnesses: dict[str, set[str]] = defaultdict(set)
+    used_media: set[str] = set()
+    for table, entry in book.tables.items():
+        if len(set(entry.stores)) != len(entry.stores) or not set(entry.stores) <= LAYOUTS.keys():
+            raise ValueError(f"wrong stores for {table}")
+        for writer in entry.writers:
+            path = Path(writer)
+            if (
+                path.is_absolute()
+                or ".." in path.parts
+                or path.suffix != ".py"
+                or not (TESTS.parent / "src/mendari" / path).is_file()
+            ):
+                raise ValueError(f"unknown writer for {table}")
+        for name, column in entry.columns.items():
+            key = table, name
+            field = ".".join(key)
+            if first.get(key) != column.check:
+                raise ValueError(f"unclassified or changed check for {field}")
+            if column.check == "content" and not (
+                column.encoding and column.key and column.max_bytes and column.variants
+            ):
+                raise ValueError(f"missing content disposition for {field}")
+            if field in EVENTS.values():
+                anchors = column.variants or {}
+                if anchors.keys() != reviewed[field].keys() or any(
+                    ref not in {"@deployment", "@person"} and tuple(ref.split(".")) not in first
+                    for ref in anchors.values()
+                ):
+                    raise ValueError(f"missing event ownership in {field}")
+            elif column.check == "content" and set(column.variants or {}) != _VARIANTS.get(
+                field, {"value"}
+            ):
+                raise ValueError(f"unclassified variants in {field}")
+            retention = book.retention.get(column.lifetime or entry.lifetime)
+            if retention is None:
+                raise ValueError(f"unknown lifetime for {field}")
+            copies = tuple(
+                book.common_copies + (entry.copies if column.copies is None else column.copies)
+            )
+            if not entry.copies or column.copies == [] or len(copies) != len(set(copies)):
+                raise ValueError(f"missing or repeated destinations for {field}")
+            for target in copies:
+                if target.startswith("@") and target[1:] in book.media:
+                    used_media.add(target[1:])
+                elif tuple(target.split(".")) not in first:
+                    raise ValueError(f"unknown destination for {field}")
+            if (
+                len(set(column.proofs)) != len(column.proofs)
+                or not set(column.proofs) <= book.observations.keys()
+            ):
+                raise ValueError(f"invalid evidence for {field}")
+            for proof in column.proofs:
+                witnesses[proof].add(field)
+            rules[key] = Rule(
+                entry,
+                column,
+                retention,
+                copies,
+                tuple(book.observations[p] for p in column.proofs),
+                reviewed.get(field, {}),
+            )
+    if not set(reviewed) <= {".".join(k) for k, r in rules.items() if r.check == "content"}:
+        raise ValueError("document without a content disposition")
+    if used_media != book.media.keys():
+        raise ValueError("unreferenced medium")
+    if witnesses.keys() != book.observations.keys():
+        raise ValueError("unreferenced proof")
+    for name, observation in book.observations.items():
+        if sorted(witnesses[name]) != sorted(observation.fields):
+            raise ValueError(f"unsupported proof scope for {name}")
+    for store in LAYOUTS:
+        stock = data_inventory.expected((store,))
+        compare(rules, (store,), {(t, c): k for t, cols in stock.items() for c, k in cols})
+    return rules

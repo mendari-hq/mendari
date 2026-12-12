@@ -1,0 +1,502 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Local, synthetic witnesses for specific dispositions. Never issue a database-wide verdict."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import time
+import unicodedata
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from mendari import Agent, AuditStore, Decision, load_agent
+from mendari.core import clock, tenancy
+from mendari.core.agent_store import AgentStore, StoreError
+from mendari.core.phi import PhiPolicy
+from mendari.core.written import WrittenStore
+from mendari.errors import NoteError
+from mendari.evals import resolve_dataset, written
+from mendari.evals.store_jobs import JobStore
+from mendari.hub import archive
+from mendari.hub.registry import RegistryStore
+from mendari.providers.judge import Judge
+from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
+from tests.support import data_lifetime as lifetime
+from tests.support import data_lifetime_scan
+from tests.support.data_lifetime_scan import inspect_store, locations
+from tests.support.registry import triage_copy
+from tests.test_improvement_sources import MARKER, ORG_A, ORG_B, reviewed
+
+INPUT = "synthetic-iris-23"
+EVIDENCE = "synthetic-indigo-71"
+REVIEW = "synthetic-review-53"
+RATING = "synthetic-rating-17"
+CONTROL = "synthetic-olive-29"
+MARKERS = {
+    "input": INPUT,
+    "evidence": EVIDENCE,
+    "review": REVIEW,
+    "rating": RATING,
+    "other": CONTROL,
+}
+
+
+def _record(store: AuditStore, agent: Agent, keep: Literal["full", "hash"] = "full") -> str:
+    """Inject a distinct evidence string before the real record writer splits the bodies."""
+    inputs = message(INPUT)
+    result = Decision(agent)(inputs)
+    question = result.primary
+    answer = replace(result.answers[question], evidence=(EVIDENCE,))
+    store.record(
+        replace(result, answers={**result.answers, question: answer}), inputs, store_input=keep
+    )
+    return result.id
+
+
+def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
+    path = tmp_path / "request.sqlite"
+    with encrypted_store(path) as store:
+        with tenancy.acting_for(ORG_B):
+            other = Decision(triage_agent, store=store)(message(CONTROL))
+        with tenancy.acting_for(ORG_A):
+            case = _record(store, triage_agent)
+            review = store.resolve_review(
+                case, reviewer="reviewer", final_label="nurse", note=REVIEW
+            )
+            rating = store.record_feedback(case, rating="down", reporter="rater", note=RATING)
+            shown = store.get(case, reader="reviewer")
+            assert shown is not None and shown["record"]["input"] == message(INPUT)
+            assert EVIDENCE in json.dumps(shown["record"]["answers"])
+            assert {e["note"] for e in shown["events"] if e.get("note")} == {REVIEW, RATING}
+            assert store.verify(notes=True)["notes"] == {"checked": 2, "erased": 0, "unchecked": 0}
+        before = inspect_store(path, store.phi, MARKERS)
+        assert before == {
+            "input": ["decision_inputs.ciphertext"],
+            "evidence": ["decision_inputs.details"],
+            "review": ["notes.sealed"],
+            "rating": ["notes.sealed"],
+            "other": ["decision_inputs.ciphertext"],
+        }
+        with tenancy.acting_for(ORG_A):
+            store.erase_note(rating["note_ref"]["id"], erased_by="operator", reason="request")
+            assert inspect_store(path, store.phi, MARKERS) == {
+                name: fields for name, fields in before.items() if name != "rating"
+            }
+            erased = store.erase_input(case, erased_by="operator", reason="request")
+            assert erased["input"] and not erased["still_in_chain"]
+            assert erased["notes"] == [review["note_ref"]["id"]]
+            with pytest.raises(NoteError, match="keeps no input or note"):
+                store.erase_input(case, erased_by="operator", reason="request")
+
+    with encrypted_store(path) as reopened:
+        assert inspect_store(path, reopened.phi, MARKERS) == {
+            "other": ["decision_inputs.ciphertext"]
+        }
+        with tenancy.acting_for(ORG_A):
+            after = reopened.get(case, reader="reviewer")
+            assert after is not None and after["record"]["input"] is None
+            assert all(not a["evidence"] for a in after["record"]["answers"].values())
+            assert [e["note_status"] for e in after["events"] if "note_status" in e] == [
+                "erased",
+                "erased",
+            ]
+        with tenancy.acting_for(ORG_B):
+            control = reopened.get(other.id, reader="reviewer")
+            assert control is not None and control["record"]["input"] == message(CONTROL)
+        with reopened._db.snapshot() as db:
+            assert not db.all("SELECT * FROM decision_inputs WHERE decision_id = ?", (case,))
+            notes = db.all("SELECT sealed, erased_at FROM notes WHERE decision_id = ?", (case,))
+            assert len(notes) == 2 and all(n["sealed"] is None and n["erased_at"] for n in notes)
+        verified = reopened.verify(notes=True)
+        assert verified["ok"] and verified["notes"] == {"checked": 0, "erased": 2, "unchecked": 0}
+
+
+@pytest.mark.parametrize("source", ["command", "schedule"])
+def test_covered_cutoff(
+    tmp_path: Path, triage_agent: Agent, source: Literal["command", "schedule"]
+) -> None:
+    path = tmp_path / "cutoff.sqlite"
+    cutoff = datetime(2026, 10, 8, 13, 50, 0, 123000, UTC)
+    tick = timedelta(milliseconds=1)
+    now = cutoff - tick
+    markers = {"before": INPUT, "equal": EVIDENCE, "after": CONTROL, "newer": REVIEW}
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        encrypted_store(path) as store,
+    ):
+        decide = Decision(triage_agent, store=store)
+        first = decide(message(INPUT))
+        now = cutoff
+        decide(message(EVIDENCE))
+        now = cutoff + tick
+        decide(message(CONTROL))
+        store.resolve_review(first.id, reviewer="reviewer", final_label="nurse", note=REVIEW)
+        expected = {
+            "before": ["decision_inputs.ciphertext"],
+            "equal": ["decision_inputs.ciphertext"],
+            "after": ["decision_inputs.ciphertext"],
+            "newer": ["notes.sealed"],
+        }
+        assert inspect_store(path, store.phi, markers) == expected
+        now = cutoff + timedelta(days=1)
+        result = store.purge(1, source=source)
+        assert (result["inputs"], result["notes"], result["source"]) == (1, 0, source)
+        del expected["before"]
+        # A newer note has its own clock. This assertion deliberately counts the survivor.
+        assert inspect_store(path, store.phi, markers) == expected
+        assert store.purge(1, source=source)["inputs"] == 0
+        now += 2 * tick
+        result = store.purge(1, source=source)
+        assert (result["inputs"], result["notes"]) == (2, 1)
+        assert not inspect_store(path, store.phi, markers)
+        assert store.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("deployment", ["hash", "encrypt", "off"])
+def test_covered_omission(tmp_path: Path, triage_agent: Agent, deployment: str) -> None:
+    path = tmp_path / "hash.sqlite"
+    policies = {"hash": PhiPolicy("hash", hash_key=INPUT_HASH_KEY), "off": PhiPolicy()}
+    with (
+        encrypted_store(path)
+        if deployment == "encrypt"
+        else AuditStore(path, phi=policies[deployment])
+    ) as store:
+        case = _record(store, triage_agent, keep="full" if deployment == "hash" else "hash")
+        if deployment == "hash":
+            with pytest.raises(NoteError, match="keeps no free text"):
+                store.resolve_review(case, reviewer="reviewer", final_label="nurse", note=REVIEW)
+        row = store.get(case, reader="reviewer")
+        assert row is not None and row["record"]["input_hash"] and row["record"]["input"] is None
+        with store._db.snapshot() as db:
+            assert not db.all("SELECT * FROM decision_inputs")
+        assert not inspect_store(path, store.phi, MARKERS)
+        assert store.verify(notes=True)["ok"]
+
+
+def test_unsupported_immutable_input(tmp_path: Path, triage_agent: Agent) -> None:
+    path = tmp_path / "off.sqlite"
+    with AuditStore(path, phi=PhiPolicy()) as store:
+        case = _record(store, triage_agent)
+        expected = {"input": ["decisions.record"], "evidence": ["decisions.record"]}
+        assert inspect_store(path, store.phi, MARKERS) == expected
+        with pytest.raises(NoteError, match="chained record holds its input and evidence"):
+            store.erase_input(case, erased_by="operator", reason="request")
+        assert inspect_store(path, store.phi, MARKERS) == expected
+        assert store.verify(notes=True)["ok"]
+
+
+def test_retained_legacy(tmp_path: Path, triage_agent: Agent) -> None:
+    path = tmp_path / "legacy.sqlite"
+    with AuditStore(path, phi=PhiPolicy()) as store:
+        case = _record(store, triage_agent)
+        store.resolve_review(case, reviewer="reviewer", final_label="nurse", note=REVIEW)
+        with store._db.snapshot() as db:
+            original = db.one("SELECT record FROM decisions WHERE id = ?", (case,))
+        assert inspect_store(path, store.phi, MARKERS) == {
+            "input": ["decisions.record"],
+            "evidence": ["decisions.record"],
+            "review": ["notes.sealed"],
+        }
+        erased = store.erase_input(case, erased_by="operator", reason="request")
+        assert erased["still_in_chain"] and not erased["input"] and len(erased["notes"]) == 1
+        assert store.purge(0, source="command")["inputs"] == 0
+    with encrypted_store(path) as reopened:
+        assert inspect_store(path, reopened.phi, MARKERS) == {
+            "input": ["decisions.record"],
+            "evidence": ["decisions.record"],
+        }
+        with reopened._db.snapshot() as db:
+            assert db.one("SELECT record FROM decisions WHERE id = ?", (case,)) == original
+        assert reopened.verify(notes=True)["ok"]
+
+
+def test_retained_improvement(tmp_path: Path, triage_agent: Agent) -> None:
+    path = tmp_path / "improvement.sqlite"
+    markers = {
+        "gone": f"hello? {MARKER} {ORG_A}",
+        "sibling": f"an appointment {MARKER} {ORG_A}",
+        "other": f"hello? {MARKER} {ORG_B}",
+    }
+    with encrypted_store(path) as store:
+        mine = reviewed(store, tmp_path, triage_agent)
+        other = reviewed(store, tmp_path, triage_agent, ORG_B)
+        made, control = mine.add(), other.add()
+        dataset = made["id"]
+        assert made["sealed"] and mine.agents.dataset_records(ORG_A, dataset) == mine.records
+        jobs = JobStore(mine.agents, served=dict, decision_for=lambda a, p: Decision(a))
+        job = jobs.create(ORG_A, by="author", digest=mine.digest, dataset={"id": dataset})
+        assert job["state"] == "queued"
+        before = {name: ["decision_inputs.ciphertext", "store_datasets.data"] for name in markers}
+        assert inspect_store(path, store.phi, markers) == before
+        removed = next(
+            row["id"] for row in mine.records if row["input"] == message(markers["gone"])
+        )
+        with tenancy.acting_for(ORG_A):
+            assert store.erase_input(removed, erased_by="operator", reason="request")["input"]
+        with pytest.raises(StoreError) as denied:
+            mine.add()
+        assert denied.value.status == 409
+        with pytest.raises(StoreError) as denied:
+            mine.agents.decide_proposal(
+                ORG_A, mine.digest, dataset, removed, by="author", accept=True
+            )
+        assert denied.value.status == 409
+        state = jobs.advance(ORG_A, job["id"], reader="reviewer")
+        assert state["state"] == "failed" and state["done"] == 0 and not state["report_id"]
+        assert store.verify(notes=True)["ok"]
+
+    with encrypted_store(path) as reopened:
+        agents = AgentStore(reopened, scratch=tmp_path / "reopened")
+        with pytest.raises(StoreError) as denied:
+            agents.dataset_records(ORG_A, dataset)
+        assert denied.value.status == 409
+        assert agents.dataset_records(ORG_B, control["id"]) == other.records
+        # Open the underlying seal independently of the refusing application reader.
+        with reopened._db.snapshot() as db:
+            row = db.one("SELECT data FROM store_datasets WHERE id = ?", (dataset,))
+            assert row and not db.all("SELECT * FROM store_proposals")
+            assert not db.all("SELECT * FROM eval_reports")
+        body = reopened.phi.open("dataset", row["data"], dataset)[0]
+        assert [json.loads(line) for line in body.splitlines()] == mine.records
+        assert inspect_store(path, reopened.phi, markers) == {
+            **before,
+            "gone": ["store_datasets.data"],
+        }
+        assert reopened.verify(notes=True)["ok"]
+
+
+def test_retained_registry(tmp_path: Path) -> None:
+    path = tmp_path / "shared.sqlite"
+    markers = {"display": "synthetic-cobalt-51", "note": "synthetic-coral-39"}
+    with RegistryStore(str(path)) as registry:
+        registry.claim("example-test", org=ORG_A, by="author", display_name=markers["display"])
+        registry.decide_claim("example-test", by="operator", approve=False, note=markers["note"])
+        assert registry.verify()["ok"]
+    expected = {
+        "display": ["hub_namespaces.display_name"],
+        "note": ["hub_claims.note", "hub_events.payload"],
+    }
+    with encrypted_store(path) as engine:
+        assert inspect_store(path, engine.phi, markers) == expected
+        engine.purge(0, source="command")
+        assert engine.verify(notes=True)["ok"]
+    with RegistryStore(str(path)) as registry:
+        assert inspect_store(path, PhiPolicy(), markers) == expected
+        assert registry.verify()["ok"]
+
+
+@pytest.mark.parametrize("operation", ["close", "purge"])
+def test_covered_grading(tmp_path: Path, operation: str) -> None:
+    path = tmp_path / "grading.sqlite"
+    agent = load_agent(ROOT / "tests/fixtures/mini-agents/written-mini")
+    rubric = "reply_quality"
+    run = written.run(
+        Decision(agent, origin_cap=False),
+        resolve_dataset(agent, "written"),
+        rubric,
+        judge=Judge(agent, rubric, mode="canned"),
+    )
+    markers = {"answer": "synthetic-gold-68", "context": "synthetic-green-52"}
+    item = replace(run.items[0], text=markers["answer"], context=message(markers["context"]))
+    with encrypted_store(path) as store:
+        rounds = WrittenStore(store)
+        made = rounds.create_round(
+            ORG_A, agent, rubric, replace(run, items=[item]), sample=1, created_by="operator"
+        )
+        assert inspect_store(path, store.phi, markers) == {
+            name: ["written_items.body"] for name in markers
+        }
+        if operation == "close":
+            rounds.close(made["round"], by="operator", org=ORG_A)
+        else:
+            assert store.purge(0, source="command")["written"] == 1
+        with store._db.snapshot() as db:
+            row = db.one("SELECT body, erased_at FROM written_items")
+            assert row and row["body"] is None and row["erased_at"]
+        assert not inspect_store(path, store.phi, markers)
+        assert store.verify(notes=True)["ok"]
+
+
+def test_covered_limiter(tmp_path: Path) -> None:
+    path = tmp_path / "shared.sqlite"
+    with AuditStore(path) as engine, RegistryStore(str(path)) as registry:
+        for index, caller in enumerate((engine, registry)):
+            assert caller.rate_take(f"synthetic-{index}", 10, 10, 100 + index) is None
+        engine.rate_purge(109, batch=5)
+        with engine._db.snapshot() as db:
+            assert len(db.all("SELECT * FROM rate_limits")) == 2
+        registry.rate_purge(110, batch=5)
+        with engine._db.snapshot() as db:
+            assert db.all("SELECT * FROM rate_limits") == [
+                {"bucket": "synthetic-1", "tat": 111, "expires_at": 111}
+            ]
+        engine.rate_purge(111, batch=5)
+        with engine._db.snapshot() as db:
+            assert not db.all("SELECT * FROM rate_limits")
+
+
+def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
+    """A real second copy of the input, created two days later than the decision."""
+    path = tmp_path / "younger.sqlite"
+    now = datetime(2026, 7, 10, 12, tzinfo=UTC)
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        encrypted_store(path) as store,
+    ):
+        case = Decision(triage_agent, store=store)(message(INPUT))
+        now += timedelta(days=2)
+        store.resolve_review(
+            case.id, reviewer="reviewer", final_label="nurse", note=f"Echo {INPUT}"
+        )
+        assert inspect_store(path, store.phi, MARKERS) == {
+            "input": ["decision_inputs.ciphertext", "notes.sealed"]
+        }
+        result = store.purge(1, source="schedule")
+        assert (result["inputs"], result["notes"]) == (1, 0)
+        assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
+        read = store.get(case.id, reader="reviewer")
+        assert read and read["record"]["input"] is None
+        assert any(INPUT in (event.get("note") or "") for event in read["events"])
+        assert store.verify(notes=True)["ok"]
+        now += timedelta(days=2)
+        assert store.purge(1, source="schedule")["notes"] == 1
+        assert not inspect_store(path, store.phi, MARKERS)
+
+
+def test_covered_staging(tmp_path: Path) -> None:
+    """One file in three places. Completion and both orphan sweeps are independent."""
+    path = tmp_path / "staging.sqlite"
+    root = triage_copy(tmp_path, f"{ORG_A}/sample")
+    marker = "synthetic-violet-45"
+    content = marker.encode()
+    (root / "CHANGELOG.md").write_bytes(content)
+    body = archive.build(load_agent(root), Ed25519PrivateKey.generate())
+    assert content not in body
+    digest = hashlib.sha256(body).hexdigest()
+    with AuditStore(path) as store, RegistryStore(str(path)) as registry:
+        agents = AgentStore(store, scratch=tmp_path / "scratch")
+        made = agents.begin_upload(ORG_A, by="author", size=len(body), sha256=digest)
+        upload = made["upload"]
+        half = len(body) // 2
+        agents.add_part(ORG_A, upload, 0, body[:half])
+        with pytest.raises(ValueError, match="incomplete upload"):
+            inspect_store(path, store.phi, {"member": marker})
+        agents.add_part(ORG_A, upload, 1, body[half:])
+        assert agents.uploaded(ORG_A, upload) == body
+        # Actual pre-admission writes. Neither store has a referencing version yet.
+        registry._keep_archive(digest, body)
+        agents._keep_files({hashlib.sha256(content).hexdigest(): content})
+        expected = ["hub_archives.data", "store_files.data", "store_upload_parts.data"]
+        assert inspect_store(path, store.phi, {"member": marker}) == {"member": expected}
+        agents.finish_upload(ORG_A, upload)
+        assert inspect_store(path, store.phi, {"member": marker}) == {"member": expected[:2]}
+        assert registry.purge_archives()["removed"] == [digest]
+        assert inspect_store(path, store.phi, {"member": marker}) == {
+            "member": ["store_files.data"]
+        }
+        assert agents.purge(orphans=True) == 1
+        assert not inspect_store(path, store.phi, {"member": marker})
+        with store._db.snapshot() as db:
+            for table in ("store_uploads", "store_upload_parts", "store_files", "hub_archives"):
+                assert not db.all(f"SELECT * FROM {table}")
+        assert store.verify(notes=True)["ok"] and registry.verify()["ok"]
+
+
+def test_observations_name_only_exercised_dispositions() -> None:
+    observations = lifetime.read()["observations"]
+    # An edit to both sides of the JSON cross-reference cannot expand a test's scope.
+    source = {"decision_inputs.ciphertext", "decision_inputs.details"}
+    assert {
+        f"test_{obs['status']}_{name}": set(obs["fields"]) for name, obs in observations.items()
+    } == {
+        test_covered_source.__name__: source | {"notes.sealed"},
+        test_covered_cutoff.__name__: {"decision_inputs.ciphertext", "notes.sealed"},
+        test_covered_omission.__name__: source | {"decisions.record"},
+        test_covered_grading.__name__: {"written_items.body"},
+        test_covered_limiter.__name__: {
+            "rate_limits.bucket",
+            "rate_limits.tat",
+            "rate_limits.expires_at",
+        },
+        test_covered_staging.__name__: {
+            "store_upload_parts.data",
+            "store_files.data",
+            "hub_archives.data",
+        },
+        test_retained_improvement.__name__: {"store_datasets.data"},
+        test_retained_legacy.__name__: {"decisions.record"},
+        test_retained_registry.__name__: {
+            "hub_namespaces.display_name",
+            "hub_claims.note",
+            "hub_events.payload",
+        },
+        test_retained_younger_note.__name__: {"notes.sealed"},
+        test_unsupported_immutable_input.__name__: {"decisions.record"},
+    }
+
+
+def test_unknown_nested_member_of_a_real_document_fails_without_editing_history(
+    tmp_path: Path, triage_agent: Agent
+) -> None:
+    with encrypted_store(tmp_path / "nested.sqlite") as store:
+        _record(store, triage_agent)
+        with store._db.snapshot() as db:
+            row = db.one("SELECT record FROM decisions")
+        assert row
+        record = lifetime.parse(row["record"])
+        rule = lifetime.checked(lifetime.read())["decisions", "record"]
+        data_lifetime_scan.check_document(rule, "decisions.record", "document", record)
+        record["answers"][record["primary"]]["unexpected_text"] = INPUT
+        with pytest.raises(ValueError, match="unclassified") as problem:
+            data_lifetime_scan.check_document(rule, "decisions.record", "document", record)
+        assert INPUT not in str(problem.value)
+        assert store.verify(notes=True)["ok"]
+
+
+def test_base64_attachment_counts_and_malformed_content_cannot_pass() -> None:
+    marks = {"attachment": "synthetic-cerámica-91"}
+    text = unicodedata.normalize("NFD", marks["attachment"])
+    attachment = {"contentType": "text/plain", "data": base64.b64encode(text.encode()).decode()}
+    cells = {"decision_inputs.ciphertext": [{"nested": [attachment]}]}
+    assert locations(cells, marks) == {"attachment": ["decision_inputs.ciphertext"]}
+    attachment["data"] = "...malformed..."
+    with pytest.raises(ValueError, match="unreadable"):
+        locations(cells, marks)
+
+
+def test_the_inspector_finds_hidden_children_blobs_and_late_copies() -> None:
+    marks = {"case": "synthetic-sói-83"}
+    text = marks["case"]
+    assert locations(
+        {
+            "store_jobs.lines": [json.dumps({"nested": [{"text": text}]}) + "\n{}"],
+            "store_files.data": [b"prefix" + text.encode()],
+            "store_upload_parts.data": [text.encode(), text.encode()],
+        },
+        marks,
+    ) == {
+        "case": [
+            "store_files.data",
+            "store_jobs.lines",
+            "store_upload_parts.data",
+            "store_upload_parts.data",
+        ]
+    }
+    with pytest.raises(ValueError, match="unreadable"):
+        locations({"store_jobs.lines": ["{bad json"]}, marks)
+
+
+def test_unreadable_seals_do_not_count_as_erasure(tmp_path: Path, triage_agent: Agent) -> None:
+    path = tmp_path / "sealed.sqlite"
+    with encrypted_store(path) as store:
+        Decision(triage_agent, store=store)(message(INPUT))
+    with pytest.raises(ValueError, match=r"decision_inputs\.ciphertext") as problem:
+        inspect_store(path, PhiPolicy(), MARKERS)
+    assert INPUT not in str(problem.value)
