@@ -2366,7 +2366,16 @@ def test_a_rollback_across_a_migration_asks_before_it_changes_anything(tmp_path:
     checked = first(lines, "upgrade.py probe mendari_restore_")
     assert first(lines, r"^stop ") < checked < recorded < swap < first(lines, STARTS)
     assert site.called()[checked]["image"] == OLD and site.called()[checked]["env"] == NEW
-    assert {call["image"] for call in site.called()[recorded + 1 :]} == {OLD}
+    # A lost swap acknowledgement still leaves a choice of two catalogs.
+    # Only the newer image can read both. It must confirm the mapping once
+    # before every subsequent step uses the restored image.
+    calls = site.called()
+    assert all(call["env"] == OLD for call in calls[recorded + 1 :])
+    assert "restore.py inspect" in calls[swap + 1]["line"]
+    assert [i for i, call in enumerate(calls) if i > recorded and call["image"] != OLD] == [
+        swap + 1
+    ]
+    assert calls[swap + 1]["image"] == NEW
     # What was done after the backup is read from the database the restore kept, with NEW: the
     # one release that opens it.
     kept = re.search(r"kept as (mendari_before_\d+)", done.stdout)
