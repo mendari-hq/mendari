@@ -179,3 +179,81 @@ def test_kept_hooks_never_set_peer_history_but_overflow_is_shared() -> None:
 def test_ineligible_modes_preserve_every_outcome(limits: Limits) -> None:
     offers = mixed().offers
     assert replay(offers, Policy(spare=True, burst=1), limits) == replay(offers, Policy(), limits)
+
+
+@pytest.mark.parametrize("threshold", [1, 2])
+def test_pressure_check_removes_false_positives_but_does_not_rescue_c(threshold: int) -> None:
+    for spare in (False, True):
+        policy = Policy(spare=spare, burst=threshold, pressure=True)
+        assert all(r.reason == "served" for r in replay(alternating().offers, policy).results)
+        slow = replay(third().offers, policy)
+        assert [r.reason for r in slow.results if r.offer.org == "C"] == ["slots"] * 10
+        sustained = replay(mixed().offers, policy)
+        assert (
+            177 < sum(r.reason == "served" and r.offer.org == "A" for r in sustained.results) < 640
+        )
+        assert all(r.reason == "served" for r in sustained.results if r.offer.org == "B")
+        assert sustained.costs[0].pressure_episodes > 1
+        shortest = sustained.costs[0].shortest_pressure_us
+        assert shortest is not None and shortest >= 100 * MS
+
+
+def test_pressure_must_be_continuous_confirmed_shared_work_on_this_worker() -> None:
+    policy = Policy(burst=1, pressure=True)
+    b = Offer(0, "B", 300 * MS, credential="b")
+    a = Offer(50 * MS, "A", 100 * MS)
+    group = (a,) * 3
+    offers: tuple[Offer, ...]
+    for when, expected in [(100 * MS - 1, "served"), (100 * MS, "org_burst")]:
+        offers = (b,) * 8 + group + (replace(a, at=when),)
+        assert replay(offers, policy).results[-1].reason == expected
+    for background in (
+        (b,) * 7 + (replace(b, duration=40 * MS),),  # the eighth ends, the clock resets
+        (b,) * 7 + (replace(b, kind="cds"),),  # kept slot
+        (b,) * 7 + (replace(b, worker=1),),
+        (replace(b, duration=1),) + (replace(b, at=1, lookup=200 * MS),) * 8,
+    ):
+        offers = background + group + (replace(a, at=101 * MS),)
+        assert replay(offers, policy).results[-1].reason == "served"
+
+
+def test_burst_history_is_bounded_and_never_evicts_an_active_grant() -> None:
+    a = Offer(0, "A", 200 * MS)
+    churn = tuple(Offer(i, str(i), 1) for i in range(1, 70))
+    trial = replay((a, a, a, *churn, replace(a, at=70)), Policy(burst=1), Limits(per_org=3))
+    assert trial.costs[0].history_peak == 56
+    assert trial.costs[0].evictions == 14
+    assert trial.results[-1].reason == "org_share"
+
+
+def test_peer_expiry_does_not_relax_the_sticky_hard_share() -> None:
+    offers = (Offer(0, "B", 1),) + (Offer(500 * MS, "A", 1),) * 17
+    trial = replay(offers, Policy(spare=True, burst=1))
+    assert [r.reason for r in trial.results] == ["served"] * 17 + ["org_share"]
+
+
+def test_keying_neither_seeds_a_hint_nor_changes_an_admission_decision() -> None:
+    incoming = mixed().offers
+    for policy in (Policy(), Policy(spare=True, burst=1), Policy(burst=2, pressure=True)):
+        control = replay(incoming, policy)
+        for keyed in (True, False):
+            fixed = tuple(replace(o, keyed=keyed) for o in incoming)
+            changed = replay(fixed, policy)
+            assert [(r.stage, r.reason) for r in changed.results] == [
+                (r.stage, r.reason) for r in control.results
+            ]
+            assert changed.costs == control.costs
+
+
+def test_an_unconfirmed_peer_cannot_suppress_work_and_a_replay_can_meet_early_shedding() -> None:
+    b = Offer(0, "B", 1, credential="b")
+    a = Offer(120 * MS, "A", 200 * MS, credential="a")
+    for outcome in ("auth", "limit", "cancel", "replay"):
+        # The original B grant is outside the peer window. Its replacement never starts.
+        late = replace(a, at=600 * MS)
+        peer = replace(b, at=590 * MS, keyed=True, outcome=outcome)
+        trial = replay((b, peer, late, late, late, late), Policy(burst=1))
+        assert all(r.reason == "served" for r in trial.results[2:])
+    blocked = replace(a, keyed=True, lookup=300 * MS, outcome="replay")
+    replayed = replay((b, a, a, a, blocked), Policy(burst=1)).results[-1]
+    assert (replayed.reason, replayed.stage, replayed.ended) == ("org_burst", "reserve", a.at)

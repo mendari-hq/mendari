@@ -20,6 +20,10 @@ MS = 1000
 SECOND = 1000 * MS
 RECENT = 100 * MS
 PEER = 500 * MS
+# Batch 8 observed saturation at about eight concurrent decisions on one install.
+# A sensitivity check, not an estimate of reader or writer utilization.
+PRESSURE_CALLS = 8
+PRESSURE_US = 100 * MS
 Outcome = Literal["work", "auth", "limit", "replay", "cancel"]
 
 
@@ -35,6 +39,7 @@ class Limits:
 class Policy:
     spare: bool = False
     burst: int = 0  # H, 0 disables the burst rule
+    pressure: bool = False
 
 
 DEFAULTS = Limits()
@@ -56,6 +61,7 @@ class Offer:
 
 @dataclass(frozen=True)
 class Result:
+    ordinal: int
     offer: Offer
     reason: str
     stage: str
@@ -70,6 +76,8 @@ class Cost:
     history_peak: int = 0
     evictions: int = 0
     provisional_peak: int = 0
+    pressure_episodes: int = 0
+    shortest_pressure_us: int | None = None  # at an actual burst refusal
 
 
 @dataclass
@@ -86,6 +94,8 @@ class _Rule:
         self.shared = shared
         self.cost = Cost()
         self.held: Counter[str] = Counter()
+        self.active = 0
+        self.since: int | None = None
         self.provisional: dict[str, dict[int, int]] = {}
         # In confirmation order, storing the last pass and the three latest *grant* times.
         self.history: OrderedDict[str, tuple[int, tuple[int, ...]]] = OrderedDict()
@@ -98,6 +108,8 @@ class _Rule:
             return "org_spare"
         if not self.policy.burst or n < self.policy.burst:
             return None
+        if self.policy.pressure and (self.since is None or now - self.since < PRESSURE_US):
+            return None
         # The last distinct peer, if any, is one of the two newest entries.
         peer = next((p for p in reversed(self.history) if p != org), None)
         if peer is None or now - self.history[peer][0] >= PEER:
@@ -105,7 +117,13 @@ class _Rule:
         confirmed = self.history.get(org, (0, ()))[1]
         recent = sum(now - t < RECENT for t in confirmed)
         recent += sum(now - t < RECENT for t in islice(reversed(pending.values()), 3))
-        return "org_burst" if recent >= 3 else None
+        if recent < 3:
+            return None
+        if self.since is not None:
+            age = now - self.since
+            shortest = self.cost.shortest_pressure_us
+            self.cost.shortest_pressure_us = age if shortest is None else min(age, shortest)
+        return "org_burst"
 
     def forget(self, org: str, i: int) -> None:
         pending = self.provisional[org]
@@ -115,6 +133,11 @@ class _Rule:
 
     def start(self, org: str, granted: int, now: int) -> None:
         self.held[org] += 1
+        if self.policy.pressure:
+            self.active += 1
+            if self.active == PRESSURE_CALLS:
+                self.since = now
+                self.cost.pressure_episodes += 1
         if not self.policy.burst:
             return
         _, previous = self.history.pop(org, (0, ()))
@@ -125,6 +148,10 @@ class _Rule:
         self.cost.history_peak = max(self.cost.history_peak, len(self.history))
 
     def finish(self, org: str) -> None:
+        if self.policy.pressure:
+            self.active -= 1
+            if self.active < PRESSURE_CALLS:
+                self.since = None
         self.held[org] -= 1
         if not self.held[org]:
             del self.held[org]
@@ -147,7 +174,7 @@ class _Worker:
             before = self.work._shared
             reserved = self.work.reserve(o.kind, likely)
             if not isinstance(reserved, Reserved):
-                return Result(o, reserved, "reserve", before, o.at)
+                return Result(i, o, reserved, "reserve", before, o.at)
             # Make the ordinary decision first. Undo a denied grant in this same
             # event, before any other event can observe it or sign-in can start.
             rule = self.rule
@@ -156,7 +183,7 @@ class _Worker:
                 if reason:
                     self.work.cancel(reserved)
                     rule.cost.rollbacks += 1
-                    return Result(o, reason, "reserve", before, o.at)
+                    return Result(i, o, reason, "reserve", before, o.at)
                 rule.provisional.setdefault(likely, {})[i] = o.at
             self.pending[i] = reserved
             if rule:
@@ -174,25 +201,25 @@ class _Worker:
         if o.outcome in ("auth", "cancel", "replay"):
             if reserved:
                 self.work.cancel(reserved)
-            return Result(o, o.outcome, "lookup", before, now)
+            return Result(i, o, o.outcome, "lookup", before, now)
         self.seen.saw(o.credential, o.org)
         stage = "claim" if reserved else "take"
         slot = self.work.claim(reserved, o.org) if reserved else self.work.take(o.org, kind=o.kind)
         if not isinstance(slot, Slot):
-            return Result(o, slot, stage, before, now)
+            return Result(i, o, slot, stage, before, now)
         if rule and not slot.kept and (not reserved or reserved.likely != o.org):
             reason = rule.check(o.org, now)
             if reason:
                 self.work.release(slot)
                 rule.cost.rollbacks += 1
-                return Result(o, reason, stage, before, now)
+                return Result(i, o, reason, stage, before, now)
         if o.outcome == "limit":
             self.work.release(slot)
-            return Result(o, "limit", "limits", before, now)
+            return Result(i, o, "limit", "limits", before, now)
         if rule and not slot.kept:
             rule.start(o.org, o.at if reserved else now, now)
         self.running[i] = slot
-        return Result(o, "served", stage, before, now + o.duration)
+        return Result(i, o, "served", stage, before, now + o.duration)
 
     def finish(self, i: int) -> None:
         slot = self.running.pop(i)
@@ -206,6 +233,7 @@ class _Worker:
         assert self.work.held() == self.work._shared == self.work._hooks == 0
         if self.rule:
             assert not self.rule.provisional and not self.rule.held
+            assert self.rule.active == 0 and self.rule.since is None
 
 
 def replay(offers: tuple[Offer, ...], policy: Policy = CONTROL, limits: Limits = DEFAULTS) -> Run:
