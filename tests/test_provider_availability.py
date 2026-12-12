@@ -196,8 +196,51 @@ def test_retries_preserve_only_the_final_attempt_timeout(tick: Time, last: str) 
 def test_no_implicit_observation_or_preflight_sample(tick: Time) -> None:
     assert not availability.observing()
     assert send(httpx.Response(200, json={"a": 1})) == {"a": 1}
-    with availability.observe() as seen, deadline.deadline_until(tick.now):
-        with pytest.raises(ProviderError) as failed:
-            send(httpx.Response(200, json={"a": 1}))
+    with (
+        availability.observe() as seen,
+        deadline.deadline_until(tick.now),
+        pytest.raises(ProviderError) as failed,
+    ):
+        send(httpx.Response(200, json={"a": 1}))
     assert failed.value.code == "timeout"
     assert seen.attempts == 0 and not seen.started and not seen.full_timeout
+
+
+@pytest.mark.parametrize("cause", ["pool", "lookup", "proxy", "reset"])
+def test_deployment_refusals_and_unrelated_failures_do_not_count_as_full_timeouts(
+    tick: Time, cause: str
+) -> None:
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        http._within(1, httpx.ReadTimeout)
+        tick.wait(2)
+        if cause == "pool":
+            raise httpx.PoolTimeout("unused")
+        if cause == "lookup":
+            raise httpx.ConnectTimeout("unused") from http.NoLookup()
+        if cause == "proxy":
+            raise httpx.ConnectTimeout("unused") from http.ProxyUnreachable("unused")
+        raise httpx.ReadError("unused")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(unavailable)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as error,
+    ):
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert error.value.code != "timeout" and not seen.full_timeout
+
+
+def test_time_waiting_before_an_attempt_begins_is_not_provider_time(tick: Time) -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        tick.wait(10)
+        http._within(1, httpx.ReadTimeout)
+        tick.wait(0.1)
+        raise httpx.ReadTimeout("unused")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(refused)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failure,
+    ):
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert failure.value.code == "timeout" and seen.started and not seen.full_timeout

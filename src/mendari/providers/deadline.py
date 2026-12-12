@@ -160,13 +160,19 @@ def work_past() -> bool:
     return end is not None and _now() >= end
 
 
-def remaining() -> float | None:
-    """Seconds left before the deadline (0 or less once it has passed), or None outside one: the
-    process's stop when that comes first."""
+def bound() -> float | None:
+    """Absolute decision or work deadline. The process can start draining at any time."""
     deadline = _DEADLINE.get()
     end = _WORK_END.get()
     if end is not None:
         deadline = end if deadline is None else min(end, deadline)
+    return deadline
+
+
+def remaining() -> float | None:
+    """Seconds left before the deadline (0 or less once it has passed), or None outside one: the
+    process's stop when that comes first."""
+    deadline = bound()
     return None if deadline is None else within_stop(deadline) - _now()
 
 

@@ -333,6 +333,7 @@ NO_INPUT: tuple[str, ...] = (
     "hub/__init__.py",
     "hub/badge.py",
     "hub/opening.py",  # a registry session's reads of its own rows, and the rows it lays out
+    "providers/availability.py",  # typed timing evidence, no request or response parsing
     "providers/batch.py",
     "providers/calibration.py",
     "providers/check.py",

@@ -90,7 +90,7 @@ from mendari.errors import (
     ProviderErrorCode,
     Unavailable,
 )
-from mendari.providers import deadline, pace
+from mendari.providers import availability, deadline, pace
 from mendari.providers.base import account_refused, not_made, store_busy
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
@@ -810,6 +810,9 @@ def _post_once(
     allowed = deadline.clamp(timeout_s)
     timeout = httpx.Timeout(allowed, pool=0.0)
     own = _Attempt(timeout_s)
+    observation = availability.observing()
+    limit = deadline.bound() if observation is not None else None
+    timed_out_at = None
     asked = clock.monotonic()
     attempt = _ATTEMPT.set(own)
     try:
@@ -840,7 +843,8 @@ def _post_once(
             chunks, size = [], 0
             for chunk in response.iter_bytes():
                 deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
-                if clock.monotonic() > own.ends():  # and at its own timeout
+                if (now := clock.monotonic()) > own.ends():  # and at its own timeout
+                    timed_out_at = now
                     raise ProviderError("timeout", "the answer took longer than its timeout")
                 size += len(chunk)
                 if size > max_bytes:
@@ -849,13 +853,19 @@ def _post_once(
         if failpoints.ENABLED:
             failpoints.hit("upstream.provider.after")
     except httpx.HTTPError as error:
-        raise _failed(error) from None
+        ended = clock.monotonic() if observation is not None else None
+        failure = _failed(error)
+        if failure.code == "timeout":
+            timed_out_at = ended
+        raise failure from None
     except UnicodeEncodeError:
         # A header HTTP cannot carry (a key or token that is not ASCII): every one is checked
         # where it is read, so it is the request Mendari formed, never the service's answer.
         raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     finally:
         _ATTEMPT.reset(attempt)
+        if observation is not None:
+            observation.finish(own.began, timeout_s, limit, timed_out_at)
     try:
         # Half a character in an answer (a text cut mid-emoji) is read as U+FFFD: every
         # provider's answer is text a record can keep and a response can carry.
