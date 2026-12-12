@@ -10,6 +10,8 @@
     "threshold": 90.0,
     "complete": [
       "src/mendari/core/policy.py",
+      "src/mendari/core/policy_view.py",
+      "src/mendari/core/replay_arithmetic.py",
       "src/mendari/core/spec.py",
       "src/mendari/core/workflow_runs.py",
       "src/mendari/log_format.py"

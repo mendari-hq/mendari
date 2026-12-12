@@ -180,6 +180,51 @@ def test_workflow_prefixes_deduplicate_the_same_displayed_reason_only() -> None:
     ]
 
 
+@pytest.mark.parametrize(("length", "extra"), [(3, 0), (4, 1), (5, 2)])
+def test_the_workflow_summary_begins_exactly_after_the_third_position(
+    length: int, extra: int
+) -> None:
+    case = independent()
+    case["facts"].update(
+        after=[0],
+        upstream=[{"position": i, "state": "blocked", "version": "other"} for i in range(length)],
+    )
+    assert steps(case) == [
+        ("rule", 0),
+        ("workflow_blocked", 0),
+        ("workflow_blocked", 1),
+        ("workflow_blocked", 2),
+        *([("workflow_blocked_more", extra)] if extra else []),
+        ("workflow_other", 0),
+        ("workflow_other", 1),
+        ("workflow_other", 2),
+        *([("workflow_other_more", extra)] if extra else []),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("proposal", "code"),
+    [
+        ({"refusal": "invalid_arguments"}, "action_invalid"),
+        ({"refusal": "composite_member"}, "action_composite"),
+        ({"refusal": "undeclared", "action": None, "effect": None}, "action_undeclared"),
+        ({"allow_auto": False}, "action_disabled"),
+        ({"effect": "order"}, "action_effect"),
+        ({"free_text": True}, "action_free_text"),
+    ],
+)
+def test_the_first_proposal_with_a_given_action_stop_supplies_its_position(
+    proposal: dict[str, Any], code: str
+) -> None:
+    case = member()
+    p = case["facts"]["evaluation"]
+    p["labels"] = []
+    first = p["proposals"][0]
+    changed = {**first, "action": 1, **proposal}
+    p["proposals"] = [first, changed, changed]
+    assert steps(case) == [("rule", 0), (code, 1)]
+
+
 @pytest.mark.parametrize("stop", ["holds", "quota", "origin", "shadow only"])
 def test_shadow_recomputes_without_removing_any_other_stop(stop: str) -> None:
     case = independent()

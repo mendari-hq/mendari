@@ -177,6 +177,8 @@ directory = "var/coverage/html"
 source_paths = ["src"]
 only_mutate = [
     "src/mendari/core/policy.py",
+    "src/mendari/core/policy_view.py",
+    "src/mendari/core/replay_arithmetic.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
     "src/mendari/log_format.py",
@@ -185,6 +187,8 @@ also_copy = ["agents", "docs"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 pytest_add_cli_args_test_selection = [
     "tests/test_policy.py",
+    "tests/test_replay_arithmetic.py",
+    "tests/test_replay_reasons.py",
     "tests/test_caps_together.py",
     "tests/test_second_signal.py",
     "tests/test_actions.py",

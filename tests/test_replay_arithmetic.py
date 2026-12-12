@@ -8,6 +8,7 @@ import random
 import struct
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +17,27 @@ from mendari.core import replay_arithmetic as math64
 from mendari.core.policy import matches
 from mendari.core.spec import Condition
 from mendari.providers.base import Answer, ProviderInfo
+
+
+@pytest.mark.parametrize(
+    ("runtime", "version", "expected"),
+    [
+        ("cpython", (3, 10), "native"),
+        ("cpython", (3, 11), "left64/1"),
+        ("cpython", (3, 12), "compensated64/1"),
+        ("cpython", (3, 13), "compensated64/1"),
+        ("cpython", (3, 14), "native"),
+        ("other", (3, 12), "native"),
+    ],
+)
+def test_a_runtime_profile_requires_a_reviewed_interpreter(
+    monkeypatch: pytest.MonkeyPatch, runtime: str, version: tuple[int, int], expected: str
+) -> None:
+    target = SimpleNamespace(
+        implementation=SimpleNamespace(name=runtime), version_info=(*version, 0)
+    )
+    monkeypatch.setattr(math64, "sys", target)
+    assert math64.native_profile() == expected
 
 
 def test_display_precision_is_not_a_replay_source() -> None:
