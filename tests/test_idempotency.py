@@ -487,15 +487,15 @@ def test_a_released_or_lapsed_key_is_taken_over_and_decides_under_its_kept_id(
     assert row["state"] == "committed" and int(row["generation"]) == 1
 
 
-def test_a_mutating_route_not_yet_keyed_refuses_a_key(
+def test_keyed_evaluation_validates_the_body_before_binding_work(
     served: tuple[TestClient, AuditStore],
 ) -> None:
     client, store = served
     refused = client.post(
         f"/api/agents/{AGENT}/evals", json={}, headers={"Idempotency-Key": "synthetic-key-5"}
     )
-    assert refused.status_code == 400
-    assert refused.json()["error"] == "KeyRefused"
+    assert refused.status_code == 422
+    assert "dataset" in refused.text
     assert not rows(store)
 
 
