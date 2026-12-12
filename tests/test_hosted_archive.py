@@ -627,6 +627,7 @@ def test_a_page_receipt_cannot_replace_the_objects_it_names(
         "later-tile",
         "later-bundle",
         "later-version",
+        "extra-version",
         "later-content",
         "later-receipt",
         "later-binding",
@@ -670,6 +671,11 @@ def test_a_receipt_gap_never_allows_rewriting_a_later_page(
         del paths[next(p for p in paths if p.startswith("org/") and p.endswith("/000"))]
     elif fault == "later-version":
         paths[later][0] = replace(paths[later][0], version="different")
+    elif fault == "extra-version":
+        item = paths[second][0]
+        saved = writer._records.open(second, item.data)
+        saved["objects"].append([earlier, hosted.digest(bucket.read(earlier)), "different"])
+        paths[second][0] = replace(item, data=writer._records.seal(second, saved))
     elif fault in ("later-content", "first-content", "later-receipt"):
         key = {"later-content": later, "first-content": earlier, "later-receipt": second}[fault]
         paths[key][0] = replace(paths[key][0], data=b"bad")
@@ -818,6 +824,30 @@ def test_rebuilding_a_gap_never_raises_the_current_page_limits(
     else:
         monkeypatch.setattr(archive_stage, "TOUCHED", 1)
     writes = len(bucket.writes)
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
+        _archive(bucket, root).publish(store)
+    assert len(bucket.writes) == writes
+
+
+@pytest.mark.parametrize(("old", "new"), [(4096, 257), (257, 4096)])
+def test_a_repair_cannot_repartition_the_pages_of_a_completion(
+    store: AuditStore, db_target: str, old: int, new: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both splits use only full tenant bundles that really exist. The
+    # authenticated page count distinguishes them even with all receipts lost.
+    chained(store, 512, orgs=("only",))
+    assert Integrator(store, KEY).turn().signed
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    monkeypatch.setattr(archive_stage, "PAGE", old)
+    assert writer.publish(store).heads == 1
+    for path in bucket.writes:
+        if path.startswith("private/progress/"):
+            del bucket.objects[path]
+    writes = len(bucket.writes)
+    monkeypatch.setattr(archive_stage, "PAGE", new)
     with pytest.raises(hosted.ArchiveRefused, match=fmt.FORK):
         _archive(bucket, root).publish(store)
     assert len(bucket.writes) == writes
@@ -982,7 +1012,7 @@ def test_checkpoint_waits_for_readable_publication_records(
     assert fmt.verify_log(writer.reconstruct(), root).heads == 3
 
 
-@pytest.mark.parametrize("change", ["empty-list", "bundle", "cursor", "from"])
+@pytest.mark.parametrize("change", ["empty-list", "duplicate", "bundle", "cursor", "from"])
 def test_progress_must_cover_the_exact_objects_and_end_at_the_committed_cursor(
     store: AuditStore, db_target: str, change: str
 ) -> None:
@@ -998,6 +1028,8 @@ def test_progress_must_cover_the_exact_objects_and_end_at_the_committed_cursor(
     body = writer._records.open(path, item.data)
     if change == "empty-list":
         body["objects"] = []
+    elif change == "duplicate":
+        body["objects"].insert(0, [*body["objects"][0][:2], "different"])
     elif change == "bundle":
         body["cursor"]["streams"][writer._records.tag("private-a")]["bundle"] = "0" * 32
     elif change == "cursor":
