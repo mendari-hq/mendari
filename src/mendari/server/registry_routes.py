@@ -39,7 +39,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from mendari.core.db import read_back
 from mendari.errors import HubError
 from mendari.hub import yank
 from mendari.hub.registry import (
@@ -53,7 +52,15 @@ from mendari.hub.registry import (
     ReviewRequest,
 )
 from mendari.server import security_log
-from mendari.server.auth import Auth, Principal, org_of
+from mendari.server.auth import Auth, Principal
+from mendari.server.registry_retries import (
+    _CLAIM_FIELDS,
+    RegistryReplies,
+    _site_shown,
+    initial_claim,
+    site_decision,
+    version_shown,
+)
 
 TAG = "Registry accounts"
 REVIEW_TAG = "Registry review"
@@ -62,18 +69,6 @@ REVIEW_TAG = "Registry review"
 # chooses its size: one version's is read on its own). What is left out is counted.
 MAX_QUEUE = 50
 MAX_QUEUE_VERSIONS = 5
-_QUEUE_FIELDS = (
-    "id",
-    "name",
-    "version",
-    "digest",
-    "archive_sha256",
-    "published_at",
-    "checked",
-    "claimed",
-    "yank",
-    "deleted",
-)
 DEFAULT_TOKEN_DAYS = 90  # as an engine API key's (`core/audit.py`)
 # What one organization's administrators may make (each a row and a chained event, for good): a
 # namespace's tokens that work, the tokens an organization mints in a day (so revoking and
@@ -82,8 +77,6 @@ MAX_LIVE_TOKENS = 20
 MAX_TOKENS_A_DAY = 50
 MAX_KEYS = 20
 MAX_SITES = 20  # an organization's sites (LP-22i): each a row and a chained event, for good
-# What a claim's holder sees of it: never the organization (their own) or a column added later.
-_CLAIM_FIELDS = ("namespace", "status", "claimed_by", "created_at", "decided_at", "note")
 Answer = TypeVar("Answer")
 
 
@@ -137,20 +130,6 @@ class SiteKeyRevokeRequest(BaseModel):
         return reason
 
 
-def _site_shown(site: dict[str, Any]) -> dict[str, Any]:
-    """A site as its organization's administrators see it: never its organization (their own)
-    nor a key's PEM (the dashboard shows ids)."""
-    return {
-        **{k: site[k] for k in ("id", "name", "status", "created_at", "created_by", "decided_at")},
-        "note": site.get("note"),
-        "closed_at": site.get("closed_at"),
-        "keys": [
-            {k: key[k] for k in ("key_id", "created_at", "added_by", "revoked_at", "compromised")}
-            for key in site["keys"]
-        ],
-    }
-
-
 def _asked(call: Callable[[], Answer]) -> Answer:
     """The registry store's refusal (`HubError`: 404, 409, 422) as this API answers one."""
     try:
@@ -160,25 +139,9 @@ def _asked(call: Callable[[], Answer]) -> Answer:
 
 
 def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> None:
-    def person(request: Request) -> tuple[Principal, str]:
-        """Who the guard let through, and the organization they act for. The guard lets only a
-        signed-in person with `keys` reach these routes; anyone else is refused here too,
-        never served."""
-        principal = auth.acting(request)
-        if principal.kind != "user":
-            raise HTTPException(403, "only a person who signed in may do this")
-        return principal, org_of(principal)
-
-    def held(org: str, namespace: str) -> dict[str, Any]:
-        """`org`'s claim on `namespace`, one that was not refused. A namespace that does not
-        exist, has no claim or is another organization's: one answer. Neither names the
-        namespace, which a token's request sends in its body (ADR-0031, section 3)."""
-        found = registry.claims(org=org, namespace=namespace)
-        if not found:
-            raise HTTPException(404, "this organization has no such namespace")
-        if found[0]["status"] == "refused":
-            raise HTTPException(409, "this organization's claim on the namespace was refused")
-        return found[0]
+    access = RegistryReplies(auth, registry)
+    app.state.registry_replay = access
+    person, held = access.person, access.held
 
     def shown(claim: dict[str, Any]) -> dict[str, Any]:
         space = registry.namespace(claim["namespace"], REVIEWER)
@@ -220,7 +183,7 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
         security_log.event(
             "admin.registry_namespace.claimed", actor=principal.id, org=org, ids=[made["namespace"]]
         )
-        return read_back(lambda: shown(made))
+        return initial_claim(made, body.display_name)
 
     @app.post(
         "/api/registry/namespaces/{namespace}/keys",
@@ -289,7 +252,9 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
         """Revoke a publisher token, at once and for good: the registry refuses it from its
         next request. Unknown, or another organization's: `404`. Chained `token.revoked`."""
         principal, org = person(request)
-        _asked(lambda: registry.revoke_token(token_id, org=org, by=principal.id))
+        _asked(
+            lambda: registry.revoke_token(token_id, org=org, by=principal.id, return_token=False)
+        )
         security_log.event(
             "admin.registry_token.revoked", actor=principal.id, org=org, ids=[token_id]
         )
@@ -333,13 +298,13 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
         principal, org = person(request)
         added = _asked(
             lambda: registry.add_site_key(
-                site_id, body.public_pem, body.proof, org=org, by=principal.id
+                site_id, body.public_pem, body.proof, org=org, by=principal.id, with_site=True
             )
         )
         security_log.event(
             "admin.registry_site_key.added", actor=principal.id, org=org, ids=[added["key_id"]]
         )
-        return _site_shown(read_back(lambda: registry.site_record(site_id, org=org)))
+        return _site_shown(added["site_record"])
 
     @app.delete(
         "/api/registry/sites/{site_id}/keys/{key_id}",
@@ -353,12 +318,14 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
         every report it signed leaves the pooled figures. Another organization's, or not this
         site's: `404`. Chained `site.key_revoked`."""
         principal, org = person(request)
-        found = _asked(lambda: registry.site_record(site_id, org=org))
-        if key_id not in {key["key_id"] for key in found["keys"]}:
-            raise HTTPException(404, "no such site key")
         revoked = _asked(
             lambda: registry.revoke_site_key(
-                key_id, org=org, by=principal.id, reason=body.reason, compromised=body.compromised
+                key_id,
+                org=org,
+                by=principal.id,
+                reason=body.reason,
+                compromised=body.compromised,
+                site_id=site_id,
             )
         )
         security_log.event(
@@ -409,34 +376,11 @@ def add_registry_review_routes(
     `review_org`; each route checks all three again, so a change to the guard's rules alone
     never makes someone a reviewer."""
 
-    def reviewer(request: Request) -> Principal:
-        principal = auth.acting(request)
-        if (
-            principal.kind != "user"
-            or principal.org != review_org
-            or "registry_reviewer" not in principal.roles
-            or not principal.may("registry_review")
-        ):
-            raise HTTPException(403, "only a reviewer of this registry may do this")
-        return principal
+    access: RegistryReplies = app.state.registry_replay
+    reviewer, not_theirs = access.reviewer, access.not_theirs
 
     def logged(name: str, principal: Principal, *ids: str) -> None:
         security_log.event(name, actor=principal.id, org=review_org, ids=list(ids))
-
-    def not_theirs(principal: Principal, namespace: str) -> None:
-        """A reviewer never acts on a namespace whose claim they filed themselves: not its
-        decision, and not what the registry then shows as checked (its publisher type, a
-        version's review) or does to its versions. Another reviewer does."""
-        found = registry.claims(namespace=namespace)
-        if found and found[0]["claimed_by"] == principal.id:
-            raise HTTPException(403, "another reviewer acts on a namespace you claimed")
-
-    def shown(version: dict[str, Any], *, card: bool = False) -> dict[str, Any]:
-        """A version as a reviewer is shown it: what the registry checked apart from what its
-        publisher claims (ADR-0012) and, read on its own (`card`), the card the registry
-        rendered (never an uploaded one: `_version_row`)."""
-        fields = (*_QUEUE_FIELDS, "card_markdown") if card else _QUEUE_FIELDS
-        return {field: version.get(field) for field in fields}
 
     @app.get("/api/registry/review", tags=[REVIEW_TAG], summary="The reviewers' queue")
     def queue(request: Request) -> dict[str, Any]:
@@ -465,7 +409,7 @@ def add_registry_review_routes(
                     "display_name": space["display_name"],
                     "publisher_type": space["publisher_type"],
                     "keys": [k["key_id"] for k in space["keys"]],
-                    "versions": [shown(v) for v in versions],
+                    "versions": [version_shown(v) for v in versions],
                     "more_versions": max(0, total - len(versions)),
                 }
             )
@@ -482,7 +426,7 @@ def add_registry_review_routes(
         reviewer(request)
         _a_version(namespace, name, version)
         found = _asked(lambda: registry.version(namespace, name, version, REVIEWER))
-        return shown(found, card=True)
+        return version_shown(found, card=True)
 
     @app.get("/api/registry/review/sites", tags=[REVIEW_TAG], summary="Sites waiting")
     def site_queue(request: Request) -> dict[str, Any]:
@@ -519,9 +463,7 @@ def add_registry_review_routes(
         No such site: `404`; decided already: `409`. Chained `site.verified` or
         `site.refused`."""
         principal = reviewer(request)
-        found = _asked(lambda: registry.site_record(site_id))
-        if found["created_by"] == principal.id:
-            raise HTTPException(403, "another reviewer decides a site you registered")
+        access.other_site(principal, site_id)
         decided = _asked(
             lambda: registry.decide_site(
                 site_id,
@@ -532,7 +474,7 @@ def add_registry_review_routes(
             )
         )
         logged(f"admin.registry_site.{decided['status']}", principal, site_id)
-        return {k: decided[k] for k in ("id", "org", "name", "status", "decided_at", "note")}
+        return site_decision(decided)
 
     @app.post(
         "/api/registry/review/namespaces/{namespace}",
@@ -574,13 +516,13 @@ def add_registry_review_routes(
         if not _NAME.match(namespace):
             raise HTTPException(404, "no such namespace")
         not_theirs(principal, namespace)
-        now = _asked(lambda: registry.namespace(namespace, REVIEWER))
-        if now["publisher_type"] == body.publisher_type:  # nothing to chain
-            return {"namespace": namespace, "publisher_type": body.publisher_type}
         changed = _asked(
-            lambda: registry.set_publisher_type(namespace, body.publisher_type, by=principal.id)
+            lambda: registry.set_publisher_type(
+                namespace, body.publisher_type, by=principal.id, if_changed=True
+            )
         )
-        logged("admin.registry_namespace.publisher_type_set", principal, namespace)
+        if changed["changed"]:
+            logged("admin.registry_namespace.publisher_type_set", principal, namespace)
         return {"namespace": namespace, "publisher_type": changed["publisher_type"]}
 
     @app.post(
@@ -609,7 +551,7 @@ def add_registry_review_routes(
             )
         )
         logged("admin.registry_agent.reviewed", principal, f"{namespace}/{name}@{version}")
-        return shown(reviewed)
+        return version_shown(reviewed)
 
     @app.post(
         "/api/registry/review/agents/{namespace}/{name}/{version}/recall",
@@ -638,7 +580,7 @@ def add_registry_review_routes(
             )
         )
         logged("admin.registry_agent.recalled", principal, f"{namespace}/{name}@{version}")
-        return shown(recalled)
+        return version_shown(recalled)
 
     @app.post(
         "/api/registry/review/agents/{namespace}/{name}/{version}/delete",
@@ -659,4 +601,4 @@ def add_registry_review_routes(
             lambda: registry.delete(namespace, name, version, reason=body.reason, by=principal.id)
         )
         logged("admin.registry_agent.deleted", principal, f"{namespace}/{name}@{version}")
-        return shown(deleted)
+        return version_shown(deleted)

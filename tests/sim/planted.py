@@ -167,9 +167,9 @@ def a_failed_commit_not_said(monkeypatch: pytest.MonkeyPatch) -> None:
     # committed (the failure comes before anything is sent).
     commit = db_module._commit
 
-    def swallowed(connection: Any, timed: Any) -> None:
+    def swallowed(connection: Any, timed: Any, session: db_module.Session | None = None) -> None:
         try:
-            commit(connection, timed)
+            commit(connection, timed, session)
         except CommitFailed:
             connection.execute("ROLLBACK")
 

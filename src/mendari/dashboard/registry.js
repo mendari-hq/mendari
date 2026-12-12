@@ -17,9 +17,33 @@
 import { adminKit, extendAdmin } from "./admin.js";
 import { views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, api, emptyState, esc, figureHtml, focusHeading, may, signedIn, state, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, api, emptyState, esc, figureHtml, focusHeading, may, orgPin, signedIn, state, time, toast, toastError, whileBusy } from "./ui.js";
 
 const { lists, reload, showOnce, actionButton, ofOrg } = adminKit;
+
+// Keep one key, person and organization for this click, including ui.js's busy
+// retries. A lost response or a cut JSON body gets one bounded recovery attempt.
+// A refusal (including a server that does not take keys) never loses its key.
+async function registryWrite(path, options) {
+  const until = Date.now() + 15000;
+  const empty = options.method === "DELETE" && path.startsWith("/api/registry/tokens/");
+  const headers = {
+    "content-type": "application/json", ...orgPin(),
+    "idempotency-key": crypto.randomUUID(), "x-mendari-principal": state.me.id,
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const answer = await api(path, { ...options, headers });
+      if (answer !== null || empty) return answer;
+    } catch (error) {
+      if (!(error instanceof TypeError) || error.status) throw error;
+    }
+    if (attempt || Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
+    if (Date.now() >= until) break;
+  }
+  throw new Error("The registry reply was lost. Refresh this list before trying again.");
+}
 
 // The registry's limits (hub/registry.py, server/registry_routes.py), so the forms say them.
 const NAME_PATTERN = "[a-z0-9]+(-[a-z0-9]+)*";
@@ -140,7 +164,7 @@ async function claim(event) {
   const displayName = form.querySelector("#claim-display").value.trim();
   try {
     await whileBusy(form.querySelector('button[type="submit"]'), "Claiming…", () =>
-      api("/api/registry/namespaces", { method: "POST", body: JSON.stringify({ name, display_name: displayName }) }));
+      registryWrite("/api/registry/namespaces", { method: "POST", body: JSON.stringify({ name, display_name: displayName }) }));
   } catch (failure) {
     if (!form.isConnected) throw failure; // said as a toast: the form left the page
     error.textContent = claimRefusal(failure, name);
@@ -163,7 +187,7 @@ async function addKey(namespace) {
     run: (form) => {
       const pem = form.querySelector("#key-pem").value.trim();
       if (!pem) throw new Error("Paste the public key.");
-      return api(`/api/registry/namespaces/${encodeURIComponent(namespace.namespace)}/keys`, {
+      return registryWrite(`/api/registry/namespaces/${encodeURIComponent(namespace.namespace)}/keys`, {
         method: "POST", body: JSON.stringify({ public_pem: pem }),
       });
     },
@@ -210,7 +234,7 @@ function showTokens() {
     id: "publisher-tokens",
     caption: `Publisher tokens${ofOrg()}, oldest first`,
     columns: [
-      { key: "name", label: "Name", cell: (t) => esc(t.name), sort: (t) => t.name.toLowerCase() },
+      { key: "name", label: "Name", cell: (t) => `${esc(t.name)}<br><code>${esc(t.id)}</code>`, sort: (t) => t.name.toLowerCase() },
       { key: "namespace", label: "Namespace", cell: (t) => `<code>${esc(t.namespace)}</code>`, sort: (t) => t.namespace },
       { key: "made", label: "Made by", cell: (t) => person(t.owner) },
       { key: "created", label: "Created", className: "nowrap", cell: (t) => esc(time(t.created_at)), sort: (t) => t.created_at },
@@ -241,7 +265,13 @@ async function mint(event) {
     days: Number(form.querySelector("#mint-days").value),
   };
   const made = await whileBusy(form.querySelector('button[type="submit"]'), "Minting…", () =>
-    api("/api/registry/tokens", { method: "POST", body: JSON.stringify(body) }));
+    registryWrite("/api/registry/tokens", { method: "POST", body: JSON.stringify(body) }));
+  if (made.replay?.unavailable?.token === "shown_once") {
+    if (form.isConnected) form.reset();
+    await reload("publisher-tokens");
+    toastError(`Token ${made.id} was issued. Its value was lost. Revoke it before minting another.`);
+    return;
+  }
   // The token first, whatever became of the form meanwhile: it is shown once, and a token minted
   // and never shown is lost.
   showOnce({
@@ -264,7 +294,7 @@ async function revokeToken(token) {
     body: `<p>The registry refuses it from its next request: nothing more is published to <code>${esc(token.namespace)}</code> with it. This can't be undone; mint another if you need one.</p>`,
     action: "Revoke",
     danger: true,
-    run: () => api(`/api/registry/tokens/${encodeURIComponent(token.id)}`, { method: "DELETE" }).catch((error) => {
+    run: () => registryWrite(`/api/registry/tokens/${encodeURIComponent(token.id)}`, { method: "DELETE" }).catch((error) => {
       if (error.status === 404) return "gone";
       throw error;
     }),
@@ -347,7 +377,7 @@ async function registerSite(event) {
   if (!form.reportValidity()) return;
   try {
     await whileBusy(form.querySelector('button[type="submit"]'), "Registering…", () =>
-      api("/api/registry/sites", { method: "POST", body: JSON.stringify({ name: input.value }) }));
+      registryWrite("/api/registry/sites", { method: "POST", body: JSON.stringify({ name: input.value }) }));
   } catch (failure) {
     if (!form.isConnected) throw failure;
     error.textContent = failure.message;
@@ -378,7 +408,7 @@ async function addSiteKey(site) {
         throw new Error("This is not a site key file: it has no public key and proof.");
       }
       if (file.site && file.site !== site.id) throw new Error("This key file was made for another site.");
-      return api(`/api/registry/sites/${encodeURIComponent(site.id)}/keys`, {
+      return registryWrite(`/api/registry/sites/${encodeURIComponent(site.id)}/keys`, {
         method: "POST", body: JSON.stringify({ public_pem: file.public_pem, proof: file.proof }),
       });
     },
@@ -405,7 +435,7 @@ async function revokeSiteKey(site, button) {
       const reason = form.querySelector("#site-key-reason").value.trim();
       if (!reason) throw new Error("Say why, in one line.");
       const compromised = form.querySelector("#site-key-compromised").checked;
-      return api(`/api/registry/sites/${encodeURIComponent(site.id)}/keys/${encodeURIComponent(keyId)}`, {
+      return registryWrite(`/api/registry/sites/${encodeURIComponent(site.id)}/keys/${encodeURIComponent(keyId)}`, {
         method: "DELETE", body: JSON.stringify({ reason, compromised }),
       });
     },
@@ -490,7 +520,7 @@ async function decideSite(siteId, name, decision) {
     danger: !verify,
     run: (form) => {
       const note = form.querySelector("#site-decision-note").value.trim();
-      return api(`/api/registry/review/sites/${encodeURIComponent(siteId)}`, {
+      return registryWrite(`/api/registry/review/sites/${encodeURIComponent(siteId)}`, {
         method: "POST", body: JSON.stringify({ decision, note }),
       });
     },
@@ -628,7 +658,7 @@ async function decide(namespace, decision) {
     danger: !approve,
     run: (form) => {
       const note = form.querySelector("#decision-note").value.trim();
-      return api(`/api/registry/review/namespaces/${encodeURIComponent(namespace)}`, {
+      return registryWrite(`/api/registry/review/namespaces/${encodeURIComponent(namespace)}`, {
         method: "POST", body: JSON.stringify({ decision, note }),
       });
     },

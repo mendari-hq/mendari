@@ -156,6 +156,9 @@ from mendari.evals import figures
 from mendari.evals.share import JOINERS, SiteReportV1, composite_members, where
 from mendari.hub import (
     acceptance,
+    admin_approval,
+    admin_history,
+    admin_keys,
     archive,
     evaluation_page,
     publications,
@@ -525,39 +528,6 @@ def _still_owned(found: Found, token: str | None, namespace: str) -> None:
         raise HubError(f"a token for namespace {namespace!r} is required", 403)
 
 
-def _check_token_caps(
-    rows: list[dict[str, Any]],
-    namespace: str,
-    *,
-    now: str,
-    live_most: int | None,
-    day_most: int | None,
-) -> None:
-    """`mint_token`'s caps, over the organization's tokens its exclusive session's opening read
-    (`HubError` 409 or 429)."""
-    moment = datetime.fromisoformat(now)
-    if live_most is not None:
-        live = [
-            row
-            for row in rows
-            if row["namespace"] == namespace
-            and row["revoked_at"] is None
-            and datetime.fromisoformat(str(row["expires_at"])) > moment
-        ]
-        if len(live) >= live_most:
-            raise HubError(
-                f"a namespace has {live_most} working tokens at most: revoke one first", 409
-            )
-    if day_most is not None:
-        today = [
-            row
-            for row in rows
-            if moment - datetime.fromisoformat(str(row["created_at"])) < timedelta(days=1)
-        ]
-        if len(today) >= day_most:
-            raise HubError(f"an organization mints {day_most} tokens a day at most", 429)
-
-
 def _label(value: str, what: str, most: int) -> str:
     """One printable line of at most `most` characters (a token's name, owner or organization,
     and why an operator acted), or a `HubError` naming `what`."""
@@ -707,7 +677,7 @@ def record_event(
     *,
     row: tuple[str, str, tuple[Any, ...]] | None = None,
     stored: tuple[str, Mapping[str, Any]] | None = None,
-) -> None:
+) -> tuple[str, str]:
     """Append one chained event, in the caller's exclusive session (so with the write it
     records, or not at all). Hashed as the audit chain is (`core/audit/`). The row the write
     leaves is named, its kind and its hash in the event, so `verify` finds any later change to
@@ -748,6 +718,7 @@ def record_event(
     else:
         db.all(_INSERT_EVENT, values)
     keep_head(db, "hub_events", values[5], created)  # read once a transaction (ADR-0033)
+    return values[4], values[5]  # unique predecessor and hash of this exact event
 
 
 def _event_values(
@@ -956,6 +927,13 @@ def stated_head(statement: Any, public: Ed25519PublicKey | None = None) -> str:
     return str(statement["head"])
 
 
+@dataclass(frozen=True)
+class _RegistryRecall:
+    key: Ed25519PrivateKey
+    reason: str
+    severity: str
+
+
 class RegistryStore(
     RateBuckets,
     site_store.SiteStore,
@@ -986,6 +964,8 @@ class RegistryStore(
             migrate=migrate,
         )
 
+        self.idempotency = idempotency.IdempotencyKeys(self._db, idempotency.REGISTRY_TABLES)
+
     @property
     def backend(self) -> str:
         return self._db.kind
@@ -1015,6 +995,16 @@ class RegistryStore(
     def on_fenced(self, callback: Callable[[WriterFenced], None]) -> None:
         """Call `callback` once, when the database first fences this store."""
         self._db.on_fenced = callback
+
+    def purge_keys(self, *, timeout_s: float) -> int:
+        """Sweep expired administration keys off the chain, only at this store's mark."""
+        self._db.check_mark(timeout_s)
+        total = 0
+        while True:
+            gone = self.idempotency.purge(batch=idempotency.PURGE_BATCH)
+            total += gone
+            if gone < idempotency.PURGE_BATCH:
+                return total
 
     def close(self) -> None:
         self._db.close()
@@ -1059,16 +1049,21 @@ class RegistryStore(
         return read_back(lambda: self.namespace(name, REVIEWER))
 
     def set_publisher_type(
-        self, name: str, publisher_type: str, *, by: str = "operator"
+        self, name: str, publisher_type: str, *, by: str = "operator", if_changed: bool = False
     ) -> dict[str, Any]:
-        self.namespace(name, REVIEWER)
         opening = Opening().read(
             "namespace", "SELECT * FROM hub_namespaces WHERE name = ?", (name,)
         )
+        retry = admin_keys.prepare(opening, "set_publisher_type", by, join="namespace")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            held = found_in(db, opening).row("namespace")
+            held = admin_keys.opened(db, opening, retry).row("namespace")
             if held is None:
                 raise HubError(f"no namespace {name!r}", 404)
+            if if_changed and held["publisher_type"] == publisher_type:
+                # The request itself supplies this closed value. Its committed key proves
+                # the equality check under the lock, including at namespace creation.
+                admin_keys.commit(db, retry, (name,), [])
+                return {"publisher_type": publisher_type, "changed": False}
             record_event(
                 db,
                 "namespace.publisher_type_set",
@@ -1079,7 +1074,9 @@ class RegistryStore(
             retyped = Update(
                 "hub_namespaces", ("name",), ("publisher_type",), ((name, publisher_type),)
             )
-            db.commit_with([retyped], "")
+            admin_keys.commit(db, retry, (name,), [retyped])
+        if if_changed:
+            return {"publisher_type": publisher_type, "changed": True}
         return read_back(lambda: self.namespace(name, REVIEWER))
 
     def namespace(self, name: str, viewer: Viewer = PUBLIC) -> dict[str, Any]:
@@ -1152,8 +1149,9 @@ class RegistryStore(
         )
         # The name and the organization's pending claims in the opening; the namespace, its
         # claim and their events in one write sent with its COMMIT (ADR-0038).
+        retry = admin_keys.prepare(opening, "claim_namespace", by, org, join="pending")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            found = found_in(db, opening)
+            found = admin_keys.opened(db, opening, retry)
             if found.rows("namespace"):
                 raise HubError(f"namespace {name!r} exists", 409)
             held = found.row("pending")
@@ -1187,13 +1185,15 @@ class RegistryStore(
                 {"namespace": name, "publisher_type": "community", "org": org, "by": by},
                 stored=("namespaces", made),
             )
-            record_event(
+            reference = record_event(
                 db, "namespace.claimed", f"namespace:{name}", payload, stored=("claims", claimed)
             )
-            db.commit_with(
-                [Insert("hub_namespaces", *laid(made)), Insert("hub_claims", *laid(claimed))], ""
+            admin_keys.commit(
+                db,
+                retry,
+                reference,
+                [Insert("hub_namespaces", *laid(made)), Insert("hub_claims", *laid(claimed))],
             )
-        (claimed,) = self.claims(namespace=name)
         return claimed
 
     def decide_claim(self, name: str, *, approve: bool, by: str, note: str = "") -> dict[str, Any]:
@@ -1209,15 +1209,12 @@ class RegistryStore(
         if approve:
             _signer_read(opening)
             publications.approval_reads(opening, name, self.backend)
-        if own is not None:  # what was published while it was pending, and its keys
-            opening.read("waiting", f"{_WAITING} AND v.namespace = ?", (name,))
-            opening.read(
-                "keys", "SELECT key_id, public_pem FROM hub_keys WHERE namespace = ?", (name,)
-            )
-        # The claim, its versions and their archives in the opening; the claim decided, each
-        # counter-signature and their events in one write sent with its COMMIT (ADR-0038).
+        checked = admin_approval.prepare(self._db, opening, name) if own is not None else None
+        # The chain, claim and exact version identities in the opening. The archives
+        # were checked on a reader. The decision and every statement still commit together.
+        retry = admin_keys.prepare(opening, "decide_namespace", by, join="claim")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            found = found_in(db, opening)
+            found = admin_keys.opened(db, opening, retry)
             claim = found.row("claim")
             if claim is None:
                 raise HubError(f"no claim on namespace {name!r}", 404)
@@ -1238,25 +1235,24 @@ class RegistryStore(
             row = ("claims", {**claim, **changed})
             # Each name written out: the route inventory reads them (tests/test_shipped.py).
             if approve:
-                record_event(db, "namespace.approved", f"namespace:{name}", decided, stored=row)
+                reference = record_event(
+                    db, "namespace.approved", f"namespace:{name}", decided, stored=row
+                )
                 for statement in public:
                     _issue(db, statement)
             else:
-                record_event(db, "namespace.refused", f"namespace:{name}", decided, stored=row)
+                reference = record_event(
+                    db, "namespace.refused", f"namespace:{name}", decided, stored=row
+                )
             writes: list[Write] = [
                 Update("hub_claims", ("namespace",), tuple(changed), ((name, *changed.values()),))
             ]
-            accepted = []
-            for version, data in _waiting(found.rows("waiting")):  # listed from here
-                # Checked again from what is stored: one that is not genuine stays without
-                # a record, and every client of this registry refuses it.
-                if own is not None and _not_genuine(version, data, found.rows("keys")) is None:
-                    accepted.append(_countersign(db, own, version, by)[1])
-            if accepted:
-                writes.append(Insert("hub_acceptances", *laid(*accepted)))
-            db.commit_with(writes, "")
-        (claim_now,) = read_back(lambda: self.claims(namespace=name))
-        return claim_now
+            if own is not None and checked is not None:
+                accepted = [_countersign(db, own, v, by)[1] for v in checked.ready(found)]
+                if accepted:
+                    writes.append(Insert("hub_acceptances", *laid(*accepted)))
+            admin_keys.commit(db, retry, reference, writes)
+        return {**claim, **changed}
 
     def claims(
         self,
@@ -1293,7 +1289,8 @@ class RegistryStore(
         it, checked again in that session (`_still_owned`)."""
         key = archive.load_public_key(public_pem.encode())
         key_id = archive.key_id(key)
-        self.namespace(namespace, REVIEWER)
+        if idempotency.claimed() is None:  # a keyed writer checks the held namespace at open
+            self.namespace(namespace, REVIEWER)
         opening = _token_read(Opening(), token)
         if most is not None:
             opening.read(
@@ -1306,13 +1303,19 @@ class RegistryStore(
         )
         # The token, the namespace's keys and this key's other roles in the opening; the key
         # and its event in one write sent with its COMMIT (ADR-0038).
+        retry = admin_keys.prepare(opening, "add_publisher_key", by, join="count", holder=namespace)
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            found = found_in(db, opening)
+            found = admin_keys.opened(db, opening, retry)
             _still_owned(found, token, namespace)
-            held = found.row("count")
-            if most is not None and held is not None and int(held["n"]) >= most:
-                raise HubError(f"a namespace has {most} publisher keys at most", 409)
             owner = found.row("owner")
+            held = found.row("count")
+            if (
+                (owner is None or retry is None)
+                and most is not None
+                and held is not None
+                and int(held["n"]) >= most
+            ):
+                raise HubError(f"a namespace has {most} publisher keys at most", 409)
             if owner and owner["namespace"] != namespace:
                 raise HubError("that key belongs to another namespace", 409)
             if found.rows("site"):  # one key never signs in two roles (LP-22d)
@@ -1324,6 +1327,7 @@ class RegistryStore(
                     "(`mendari keys generate`) and register it",
                     409,
                 )
+            writes: list[Write] = []
             if owner is None:
                 added = {
                     "key_id": key_id,
@@ -1338,7 +1342,8 @@ class RegistryStore(
                     {"namespace": namespace, "key_id": key_id, "by": by},
                     stored=("keys", added),
                 )
-                db.commit_with([Insert("hub_keys", *laid(added))], "")
+                writes.append(Insert("hub_keys", *laid(added)))
+            admin_keys.commit(db, retry, (key_id,), writes)
         return key_id
 
     def revoke_key(self, namespace: str, key_id: str, *, reason: str, by: str) -> dict[str, Any]:
@@ -1401,7 +1406,8 @@ class RegistryStore(
         not expired) for `namespace`; with `day_most`, refused (429) when `org` minted that
         many in the last 24 hours. Both are counted in the write's own exclusive session, so
         requests at once cannot all pass the count."""
-        self.namespace(namespace, REVIEWER)
+        if idempotency.claimed() is None:  # a keyed writer checks the held namespace at open
+            self.namespace(namespace, REVIEWER)
         if isinstance(days, bool) or not 1 <= days <= MAX_TOKEN_DAYS:
             raise HubError(f"a token lives 1 to {MAX_TOKEN_DAYS} days")
         org, owner = _label(org, "the organization", 200), _label(owner, "the owner", 200)
@@ -1409,30 +1415,38 @@ class RegistryStore(
         payload: dict[str, Any] = {}
         if reason is not None:
             payload["reason"] = _label(reason, "the reason", 200)
-        token = "ohr_" + secrets.token_urlsafe(32)
         created = _now()
         expires = (datetime.fromisoformat(created) + timedelta(days=days)).isoformat(
             timespec="seconds"
         )
         opening = Opening()
         if live_most is not None or day_most is not None:
+            # Every issued token stores UTC ISO seconds. Both comparisons are strict:
+            # a token expiring now is not live and one issued a day ago leaves the count.
+            yesterday = (datetime.fromisoformat(created) - timedelta(days=1)).isoformat(
+                timespec="seconds"
+            )
             opening.read(
                 "tokens",
-                "SELECT namespace, created_at, expires_at, revoked_at FROM hub_publisher_tokens "
-                "WHERE org = ?",
-                (org,),
+                "SELECT COUNT(CASE WHEN namespace = ? AND revoked_at IS NULL "
+                "AND expires_at > ? THEN 1 END) AS live, "
+                "COUNT(CASE WHEN created_at > ? THEN 1 END) AS issued "
+                "FROM hub_publisher_tokens WHERE org = ?",
+                (namespace, created, yesterday, org),
             )
-        # The organization's tokens in the opening, for its caps; the token and its event in
-        # one write sent with its COMMIT (ADR-0038).
+        retry = admin_keys.prepare(
+            opening, "mint_publisher_token", by, org, join="tokens", holder=namespace
+        )
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            if live_most is not None or day_most is not None:
-                _check_token_caps(
-                    found_in(db, opening).rows("tokens"),
-                    namespace,
-                    now=created,
-                    live_most=live_most,
-                    day_most=day_most,
-                )
+            caps = admin_keys.opened(db, opening, retry).row("tokens")
+            token = "ohr_" + secrets.token_urlsafe(32)
+            if caps is not None:
+                if live_most is not None and int(caps["live"]) >= live_most:
+                    raise HubError(
+                        f"a namespace has {live_most} working tokens at most: revoke one first", 409
+                    )
+                if day_most is not None and int(caps["issued"]) >= day_most:
+                    raise HubError(f"an organization mints {day_most} tokens a day at most", 429)
             minted = {
                 "id": token_id(token),
                 "token_sha256": _sha(token),
@@ -1449,7 +1463,7 @@ class RegistryStore(
             # is never answered from a read the store could refuse after the write was kept
             # (ADR-0029; a busy read-back lost it, `PartlyDone`, the token kept unseen).
             row = {field: minted[field] for field in _TOKEN_FIELDS.split(", ")}
-            record_event(
+            reference = record_event(
                 db,
                 "token.issued",
                 f"namespace:{namespace}",
@@ -1464,7 +1478,7 @@ class RegistryStore(
                 },
                 stored=("publisher_tokens", minted),
             )
-            db.commit_with([Insert("hub_publisher_tokens", *laid(minted))], "")
+            admin_keys.commit(db, retry, reference, [Insert("hub_publisher_tokens", *laid(minted))])
         return {**row, "last_used_day": None, "token": token}  # never used: it is new
 
     def tokens(
@@ -1497,7 +1511,13 @@ class RegistryStore(
         return [{**row, "last_used_day": used.get(str(row["id"]))} for row in rows]
 
     def revoke_token(
-        self, id: str, *, org: str | None, by: str, reason: str | None = None
+        self,
+        id: str,
+        *,
+        org: str | None,
+        by: str,
+        reason: str | None = None,
+        return_token: bool = True,
     ) -> dict[str, Any]:
         """Revoke an owned token, at once and for good. `org` is the organization acting: a
         token of another one answers as one that does not exist (None: the operator, any
@@ -1509,10 +1529,12 @@ class RegistryStore(
         opening = Opening()
         if _TOKEN_ID.fullmatch(id):
             opening.read("token", "SELECT * FROM hub_publisher_tokens WHERE id = ?", (id,))
+        retry = admin_keys.prepare(opening, "revoke_publisher_token", by, org, join="token")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            row = found_in(db, opening).row("token")
+            row = admin_keys.opened(db, opening, retry).row("token")
             if row is None or (org is not None and row["org"] != org):
                 raise HubError("no such token", 404)
+            writes: list[Write] = []
             if row["revoked_at"] is None:
                 changed = {"revoked_at": _now(), "revoked_by": by}
                 record_event(
@@ -1531,7 +1553,10 @@ class RegistryStore(
                 revoked = Update(
                     "hub_publisher_tokens", ("id",), tuple(changed), ((id, *changed.values()),)
                 )
-                db.commit_with([revoked], "")
+                writes.append(revoked)
+            admin_keys.commit(db, retry, (id,), writes)
+        if not return_token:
+            return {}
         (revoked_row,) = read_back(lambda: self.tokens(ids=(id,)))
         return revoked_row
 
@@ -1975,6 +2000,38 @@ class RegistryStore(
             "superseded": sum(1 for report in listed if report["superseded_by"] is not None),
         }
 
+    def _version_to_change(self, namespace: str, name: str, version: str) -> dict[str, Any]:
+        """A keyed writer needs only the immutable target before the lock. Its
+        complete reviewer view comes from the committed event's boundary."""
+        if idempotency.claimed() is None:
+            return self.version(namespace, name, version, REVIEWER)
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT * FROM hub_versions WHERE namespace = ? AND name = ? AND version = ?",
+                (namespace, name, version),
+            )
+        if row is None:
+            raise HubError("no such agent version", 404)
+        return _version_row(row, listed=False)
+
+    def _at_transition(
+        self,
+        reference: tuple[str, str],
+        by: str,
+        kind: str,
+        namespace: str,
+        name: str,
+        version: str,
+    ) -> dict[str, Any]:
+        """The snapshot for the winning request is bounded by its event too."""
+
+        def read() -> dict[str, Any]:
+            with self._db.snapshot() as db:
+                at = admin_history.event(db, reference, by, kind)
+                return admin_history.version(db, at, namespace, name, version)
+
+        return read_back(read)
+
     def review(
         self,
         namespace: str,
@@ -1989,7 +2046,7 @@ class RegistryStore(
         may differ from the one the publisher declared) and a short note. The newest review of a
         version is the one shown; each is chained."""
         publications.require_version(namespace, name, version)
-        found = self.version(namespace, name, version, REVIEWER)
+        found = self._version_to_change(namespace, name, version)
         review_id = secrets.token_hex(8)
         reviewed: dict[str, Any] = {
             "id": review_id,
@@ -2005,10 +2062,11 @@ class RegistryStore(
         opening = Opening().read(
             "ordinal", "SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM hub_reviews"
         )
+        retry = admin_keys.prepare(opening, "review_version", reviewer, join="ordinal")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            ordinal = found_in(db, opening).row("ordinal")
+            ordinal = admin_keys.opened(db, opening, retry).row("ordinal")
             reviewed["ordinal"] = int(ordinal["n"]) if ordinal else 1
-            record_event(
+            reference = record_event(
                 db,
                 "agent.reviewed",
                 _version_subject(namespace, name, version),
@@ -2024,7 +2082,11 @@ class RegistryStore(
                 },
                 stored=("reviews", reviewed),
             )
-            db.commit_with([Insert("hub_reviews", *laid(reviewed))], "")
+            admin_keys.commit(db, retry, reference, [Insert("hub_reviews", *laid(reviewed))])
+        if retry is not None:
+            return self._at_transition(
+                reference, reviewer, "agent.reviewed", namespace, name, version
+            )
         # Answered from what its transaction wrote: the version as read before, with this review,
         # the newest, in it (ADR-0029: no read after the commit for a busy store to refuse).
         return _with_review(found, reviewed)
@@ -2051,7 +2113,7 @@ class RegistryStore(
         namespace: str,
         name: str,
         version: str,
-        record: Mapping[str, Any],
+        record: Mapping[str, Any] | _RegistryRecall,
         *,
         by: str,
         token: str | None = None,
@@ -2061,51 +2123,58 @@ class RegistryStore(
         signature holds with a key of the namespace's (`signer: publisher`) or the registry's
         own (`signer: registry`). A version is recalled once (409)."""
         publications.require_version(namespace, name, version)
-        found = self.version(namespace, name, version, REVIEWER)
-        problem = yank.shape_problem(record)
-        if problem:
-            raise HubError(f"not a yank: {problem}")
+        found = self._version_to_change(namespace, name, version)
         expected = {
             "agent": f"{namespace}/{name}",
             "version": version,
             "digest": found["digest"],
             "archive_sha256": found["archive_sha256"],
         }
-        if any(record[field] != value for field, value in expected.items()):
-            raise HubError("the yank is not about this version (its agent, digest or archive)")
-        when = yank.at(record)
-        assert when is not None  # shape_problem checked it
-        if abs((clock.utc_now() - when).total_seconds()) > yank.MAX_SKEW_S:
-            raise HubError("the yank's time is not now: sign it again")
         own = None
-        if record["signer"] == "registry":
-            own = _signing_key("verify a recall")
-            if own is None:
-                raise HubError("this registry has no signing key", 409)
-            public = own.public_key()
+        if isinstance(record, _RegistryRecall):
+            if token is not None:
+                raise HubError("a publisher must sign its own recall", 403)
+            own = record.key
             key_id = yank.registry_public(own)["key_id"]
         else:
-            keys = {
-                k["key_id"]: k["public_pem"] for k in self.namespace(namespace, REVIEWER)["keys"]
-            }
-            key_id = str(record["key_id"])
-            if key_id not in keys or key_id in self.revoked_keys(namespace):
-                raise HubError("the yank is signed by a key that is not this namespace's")
-            public = archive.load_public_key(keys[key_id].encode())
-        problem = yank.problem(record, public, key_id)
-        if problem:
-            raise HubError(f"the yank does not verify: {problem}")
-        stored = {field: record[field] for field in (*yank.FIELDS, "signature")}
+            problem = yank.shape_problem(record)
+            if problem:
+                raise HubError(f"not a yank: {problem}")
+            if any(record[field] != value for field, value in expected.items()):
+                raise HubError("the yank is not about this version (its agent, digest or archive)")
+            when = yank.at(record)
+            assert when is not None  # shape_problem checked it
+            if abs((clock.utc_now() - when).total_seconds()) > yank.MAX_SKEW_S:
+                raise HubError("the yank's time is not now: sign it again")
+            if record["signer"] == "registry":
+                own = _signing_key("verify a recall")
+                if own is None:
+                    raise HubError("this registry has no signing key", 409)
+                public = own.public_key()
+                key_id = yank.registry_public(own)["key_id"]
+            else:
+                keys = {
+                    k["key_id"]: k["public_pem"]
+                    for k in self.namespace(namespace, REVIEWER)["keys"]
+                }
+                key_id = str(record["key_id"])
+                if key_id not in keys or key_id in self.revoked_keys(namespace):
+                    raise HubError("the yank is signed by a key that is not this namespace's")
+                public = archive.load_public_key(keys[key_id].encode())
+            problem = yank.problem(record, public, key_id)
+            if problem:
+                raise HubError(f"the yank does not verify: {problem}")
         opening = _token_read(Opening(), token)  # the publisher's token that sent it, if any
         _withdrawal_read(opening, namespace, name, version)
         if own is not None:
             _signer_read(opening)
-        if record["signer"] == "publisher":
+        if not isinstance(record, _RegistryRecall) and record["signer"] == "publisher":
             opening.read(
                 "revoked", "SELECT key_id FROM hub_key_revocations WHERE key_id = ?", (key_id,)
             )
+        retry = admin_keys.prepare(opening, "recall_version", by, join="withdrawal")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            held = found_in(db, opening)
+            held = admin_keys.opened(db, opening, retry)
             _still_owned(held, token, namespace)
             if own is not None:
                 _require_signer(held, own)
@@ -2117,6 +2186,25 @@ class RegistryStore(
                 raise HubError(f"{namespace}/{name}@{version} is already deleted", 409)
             if state["recalled"]:
                 raise HubError(f"{namespace}/{name}@{version} is already recalled", 409)
+            if isinstance(record, _RegistryRecall):
+                # Only the winning local ask signs, after the key and withdrawal
+                # checks. The signing key was loaded before opening this session.
+                signed = yank.sign(
+                    agent=expected["agent"],
+                    version=version,
+                    digest=found["digest"],
+                    archive_sha256=found["archive_sha256"],
+                    reason=record.reason,
+                    severity=record.severity,
+                    signer="registry",
+                    key=record.key,
+                    key_id=key_id,
+                )
+                problem = yank.problem(signed, record.key.public_key(), key_id)
+                if problem:
+                    raise HubError(f"the yank does not verify: {problem}")
+                record = signed
+            stored = {field: record[field] for field in (*yank.FIELDS, "signature")}
             yanked = {
                 "namespace": namespace,
                 "name": name,
@@ -2124,7 +2212,7 @@ class RegistryStore(
                 "record": json.dumps(stored, sort_keys=True),
                 "created_at": _now_ms(),
             }
-            record_event(
+            reference = record_event(
                 db,
                 "agent.recalled",
                 _version_subject(namespace, name, version),
@@ -2140,7 +2228,9 @@ class RegistryStore(
             )
             if state["listed"]:
                 _issue(db, publications.withdrawal(yanked, "yank"))
-            db.commit_with([Insert("hub_yanks", *laid(yanked))], "")
+            admin_keys.commit(db, retry, reference, [Insert("hub_yanks", *laid(yanked))])
+        if retry is not None:
+            return self._at_transition(reference, by, "agent.recalled", namespace, name, version)
         # Answered from what its transaction wrote: the version as read before, recalled.
         return {**found, "yank": json.loads(json.dumps(stored, sort_keys=True))}
 
@@ -2154,19 +2244,7 @@ class RegistryStore(
         own = self._confirmed_signer("recall")
         if own is None:
             raise HubError(f"this registry has no signing key ({yank.KEY_ENV})", 409)
-        found = self.version(namespace, name, version, REVIEWER)
-        record = yank.sign(
-            agent=f"{namespace}/{name}",
-            version=version,
-            digest=found["digest"],
-            archive_sha256=found["archive_sha256"],
-            reason=reason,
-            severity=severity,
-            signer="registry",
-            key=own,
-            key_id=yank.registry_public(own)["key_id"],
-        )
-        return self.recall(namespace, name, version, record, by=by)
+        return self.recall(namespace, name, version, _RegistryRecall(own, reason, severity), by=by)
 
     def delete(
         self, namespace: str, name: str, version: str, *, reason: str, by: str
@@ -2176,28 +2254,28 @@ class RegistryStore(
         published again. The archive's bytes go when no version that is not deleted needs
         them."""
         publications.require_version(namespace, name, version)
-        found = self.version(namespace, name, version, REVIEWER)
+        found = self._version_to_change(namespace, name, version)
         deleted_at = _now_ms()
         sha = found["archive_sha256"]
         opening = _withdrawal_read(Opening(), namespace, name, version)
-        # The version that can need its archive, by its key (no scan of `hub_versions` under
-        # the lock): this one. An archive names its agent and version in its manifest, which a
-        # publish checks against the version it keeps it for (`purge_archives` keys an archive
-        # the same way, `_UNNEEDED`), so no other version's row holds its hash.
-        named = (namespace, name, version)
-        opening.read(  # that version, if it is not deleted and needs its archive
-            "needed",
-            "SELECT v.namespace, v.name, v.version FROM hub_versions v LEFT JOIN hub_deletions d "
-            "ON d.namespace = v.namespace AND d.name = v.name AND d.version = v.version "
-            "WHERE v.namespace = ? AND v.name = ? AND v.version = ? AND v.archive_sha256 = ? "
-            "AND d.version IS NULL",
-            (*named, sha),
-        )
+        # A signed archive binds a single agent and version. No new publication
+        # can create a different reference to these bytes. Check for an existing
+        # shared reference on a reader before the lock (no archive-hash index).
+        # A racing deletion can only make this conservative and leave bytes to purge.
+        with self._db.session(exclusive=False) as reader:
+            shared = reader.one(
+                "SELECT 1 FROM hub_versions v LEFT JOIN hub_deletions d "
+                "ON d.namespace = v.namespace AND d.name = v.name AND d.version = v.version "
+                "WHERE v.archive_sha256 = ? AND d.version IS NULL "
+                "AND NOT (v.namespace = ? AND v.name = ? AND v.version = ?) LIMIT 1",
+                (sha, namespace, name, version),
+            )
         _archive_read(opening, sha)
         # Its tombstone, what needs its archive and whether it is kept in the opening; the
         # tombstone, the archive's removal and its event in one write sent with its COMMIT.
+        retry = admin_keys.prepare(opening, "delete_version", by, join="withdrawal")
         with self._db.session(exclusive=True, reads=opening.reads) as db:
-            held = found_in(db, opening)
+            held = admin_keys.opened(db, opening, retry)
             state = held.row("withdrawal")
             assert state is not None
             if state["deleted"]:
@@ -2210,12 +2288,11 @@ class RegistryStore(
                 "deleted_by": by,
                 "created_at": deleted_at,
             }
-            # No other version that is not deleted needs it once this one is.
-            removed = all(_key(row) == (namespace, name, version) for row in held.rows("needed"))
+            removed = shared is None
             writes: list[Write] = [Insert("hub_deletions", *laid(tombstone))]
             if removed and held.rows("archive"):
                 writes.append(Delete("hub_archives", ("archive_sha256",), ((sha,),)))
-            record_event(
+            reference = record_event(
                 db,
                 "agent.deleted",
                 _version_subject(namespace, name, version),
@@ -2231,7 +2308,9 @@ class RegistryStore(
             )
             if state["listed"] and not state["recalled"]:
                 _issue(db, publications.withdrawal(tombstone, "delete"))
-            db.commit_with(writes, "")
+            admin_keys.commit(db, retry, reference, writes)
+        if retry is not None:
+            return self._at_transition(reference, by, "agent.deleted", namespace, name, version)
         # Answered from what its transaction wrote: the version as read before, deleted.
         return {**found, "deleted": {"reason": reason, "at": deleted_at}}
 

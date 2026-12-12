@@ -159,6 +159,55 @@ def test_a_new_notice_version_asks_again(
     assert refused.status_code == 403
 
 
+@pytest.mark.parametrize("drop", ["before", "after"])
+def test_a_keyed_notice_never_acknowledges_another_version(
+    signed_in_app: tuple[TestClient, AuditStore], monkeypatch: pytest.MonkeyPatch, drop: str
+) -> None:
+    from mendari.client import Client
+    from tests.test_client_contract import Dropping
+
+    app, store = signed_in_app
+    person = signed_in(store, role="reviewer")
+    original = notices.notice()
+    route = "/api/notice/acknowledge"
+    transport = Dropping(app, {("POST", route): [drop]})
+    with Client(
+        "https://mendari.test",
+        session_cookie=person["cookie"],
+        organization="default",
+        transport=transport,
+    ) as client:
+        once = client.acknowledge_notice(key="one-review")
+        assert once.status == 200 and once.replayed == (drop == "after")
+        assert once.body["required"] and once.body["acknowledged"]
+        # A second key hits the process cache. Its no-op must be recoverable too.
+        cached = client.acknowledge_notice(key="same-version")
+        assert cached.body == {**original, "acknowledged": True, "required": True}
+        assert len(_events(store)) == 1
+        monkeypatch.setattr(notices, "VERSION", "2")
+        monkeypatch.setattr(notices, "NOTICE", "synthetic new version")
+        for key in ("one-review", "same-version"):
+            prior = client.acknowledge_notice(key=key)
+            assert prior.replayed and prior.body["required"] and prior.body["acknowledged"]
+            assert prior.body["text"] == original["text"]
+            assert prior.body["version"] == original["version"]
+        assert not app.get("/api/notice", headers=person).json()["acknowledged"]
+        assert len(_events(store)) == 1
+        assert client.acknowledge_notice(key="new-review").body["version"] == "2"
+        assert client.acknowledge_notice(key="new-review").replayed
+    assert sorted(e["payload"]["version"] for e in _events(store)) == ["1", "2"]
+    assert store.verify()["ok"]
+
+
+def test_a_keyed_notice_without_a_person_stays_unacknowledged(open_client: TestClient) -> None:
+    headers = {"Idempotency-Key": "no-person"}
+    for replayed in (False, True):
+        answer = open_client.post("/api/notice/acknowledge", headers=headers)
+        assert answer.status_code == 200
+        assert ("Idempotent-Replayed" in answer.headers) == replayed
+        assert not answer.json()["required"] and not answer.json()["acknowledged"]
+
+
 def test_an_admin_cannot_mint_a_way_around_it(signed_in_app: tuple[TestClient, AuditStore]) -> None:
     client, store = signed_in_app
     admin = signed_in(store, role="admin")

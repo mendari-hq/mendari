@@ -72,6 +72,17 @@ const decidedText = (orig) => `${outcomeText(orig.outcome)}${orig.recommendation
 const shadowChecked = () => Boolean($("#try-shadow")?.checked);
 const shadowHeaders = (shadow) => (shadow ? { "content-type": "application/json", "x-mendari-shadow": "1" } : undefined);
 
+// A new press is a new decision. The busy and notice retries in api() keep
+// these same headers. getRandomValues also works outside a secure context.
+function fhirKey() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const text = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
+  return text.replace(/^(.{8})(.{4})(.{4})(.{4})(.*)$/, "$1-$2-$3-$4-$5");
+}
+
 function decideFhir(button) {
   let input;
   try {
@@ -90,9 +101,10 @@ function decideFhir(button) {
   const shadow = shadowChecked();
   return whileBusy(button, "Deciding…", async () => {
     try {
-      const answer = await api(endpoint, { method: "POST", headers: shadowHeaders(shadow), body: JSON.stringify(input) });
+      const headers = { ...shadowHeaders(shadow), "content-type": "application/fhir+json", "idempotency-key": fhirKey() };
+      const answer = await api(endpoint, { method: "POST", headers, body: JSON.stringify(input) });
       if (state.agentId !== targetAgent || !$("#result")) return;
-      showResult(answer.decision, { task: answer.task, request: { endpoint, body: input, shadow } });
+      showResult(answer.decision, { task: answer.task, replay: answer.replay, request: { endpoint, body: input, shadow } });
     } catch (error) {
       if (state.agentId === targetAgent && $("#fhir-error")) fhirError(error.message);
     }
@@ -370,7 +382,7 @@ function showResult(result, extra = {}) {
 // reads, and each question's answer. The engine's detail (each label's probability, the
 // providers, thresholds and timings, the reasons as the engine gave them) is in the decision
 // record, one link away.
-function decisionView(r, { task = null, request = null } = {}) {
+function decisionView(r, { task = null, replay = null, request = null } = {}) {
   const urgent = r.outcome === "BLOCK" || r.priority === "stat";
   const why = plainReasons(r);
   // Every question the agent asks: an answer by name, or that none came (a provider failed).
@@ -392,6 +404,7 @@ function decisionView(r, { task = null, request = null } = {}) {
       <h2 id="result-title">${icon(headIcon)}${esc(resultHeadline(r))}</h2>
       <p>${r.recommendation ? `${named(questionName(r.primary), r.primary)}: <b>${named(labelName(r.primary, r.recommendation), r.recommendation)}</b>` : "No recommendation"}${certainty}</p>
     </div>
+    ${replay && !replay.complete ? `<p class="callout neutral">This is the original decision. Unavailable on replay: ${esc(Object.keys(replay.unavailable).join(", "))}.</p>` : ""}
     ${guardrailTrace(r)}
     ${r.fallback ? `<div class="callout ${r.outcome === "BLOCK" ? "danger" : "neutral"}"><b>Instead:</b> ${esc(r.fallback)}</div>` : ""}
     ${why.length ? `<h3>Why</h3><ul class="reasons">${why.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}

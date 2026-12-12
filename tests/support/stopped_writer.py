@@ -35,6 +35,7 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
         "settings": "INTO settings",
         "users": "UPDATE users",
         "job_keep": "usage_ledger",
+        "hub_idempotency": "DELETE FROM hub_idempotency ",
         "hub_site_nonces": "DELETE FROM hub_site_nonces",
         "hub_site_nonces_opened": "DELETE FROM hub_site_nonces",
     }.get(table, table)
@@ -93,6 +94,11 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
             with AuditStore(target) as store:
                 AgentStore(store)._keep_files({sha: data})
+        elif table == "hub_idempotency":
+            from mendari.hub.registry import RegistryStore
+
+            with RegistryStore(target) as registry:
+                registry.purge_keys(timeout_s=10.0)
         elif table == "hub_archives":
             from mendari.hub.registry import RegistryStore
 
