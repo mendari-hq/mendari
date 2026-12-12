@@ -812,8 +812,9 @@ def test_an_old_pause_can_be_observed_but_its_text_is_not_copied_to_the_key(worl
     assert advance(world, ident).status_code == 410
 
 
+@pytest.mark.parametrize("named", [0.0, None])
 def test_a_provider_that_names_no_wait_replays_the_default_without_another_dispatch(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, named: float | None
 ) -> None:
     ident = job(world)
     sliced = JobStore._slice
@@ -822,7 +823,7 @@ def test_a_provider_that_names_no_wait_replays_the_default_without_another_dispa
         part = sliced(self, *args, **kw)
         return replace(
             part,
-            ended=AccountRefused("rate_limited", turned=replace(WAIT, named_s=None)),
+            ended=AccountRefused("rate_limited", turned=replace(WAIT, named_s=named)),
             under_way=True,
         )
 
@@ -869,3 +870,211 @@ def test_a_displaced_reviewed_worker_stops_before_opening_the_next_case(
         assert result.status_code == 403
     else:
         assert result.status_code in (409, 503)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        AccountRefused("credential_unavailable", "LLM_API_KEY"),
+        AccountRefused("insufficient_credit"),
+        AccountRefused("unreadable"),
+        AccountRefused("rate_limited"),
+        Exhausted("budget_exhausted", "llm"),
+        Stopping(),
+    ],
+)
+def test_fixed_deployment_refusals_reconstruct_the_original_advice_and_status(
+    world: Store, monkeypatch: pytest.MonkeyPatch, failure: Any
+) -> None:
+    ident = job(world, 1)
+    with monkeypatch.context() as patch:
+
+        def stop(*args: Any, **kw: Any) -> Any:
+            return store_jobs._Slice(None, {}, 21, ended=failure, under_way=True)
+
+        patch.setattr(JobStore, "_slice", stop)
+        refused = advance(world, ident)
+    assert refused.status_code == failure.status and "paid_again" not in refused.json()
+    assert advance(world, ident, None).json()["state"] == "done"
+    same(refused, advance(world, ident), failure.status)
+    assert "LLM_API_KEY" not in str(keys(world)) and usage(world) == 0
+
+
+@pytest.mark.parametrize("change", ["status", "principal", "parts", "claim", "generation", "route"])
+def test_an_unverifiable_job_key_never_answers_or_dispatches(
+    world: Store, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from mendari.core.idempotency import IdempotencyKeys
+
+    ident = job(world)
+    sent = meter(monkeypatch)
+    assert advance(world, ident).json()["state"] == "done"
+    lookup = IdempotencyKeys.look_up
+    changed: dict[str, Any] = {
+        "status": 429,
+        "principal": "another",
+        "parts": 2,
+        "claim": "new",
+        "generation": 1,
+        "route": "POST /api/store/jobs",
+    }
+
+    def wrong(self: IdempotencyKeys, *args: Any) -> Any:
+        key = lookup(self, *args)
+        assert key
+        return replace(key, **{change: changed[change]})
+
+    monkeypatch.setattr(IdempotencyKeys, "look_up", wrong)
+    observed = advance(world, ident)
+    assert observed.status_code == 410 and REPLAY not in observed.headers
+    assert reports(world) == 1 and len(sent) == usage(world) == 2
+
+
+def test_invalid_or_repeated_pause_headers_never_take_a_slice(world: Store) -> None:
+    ident = job(world, 1)
+    valid = ("X-Mendari-Job-Pause", "1" * 64)
+    for headers, pay, code in (
+        ([valid, valid], True, 400),
+        ([("X-Mendari-Job-Pause", "synthetic-untrusted")], True, 400),
+        ([valid], False, 422),
+    ):
+        result = world.client.post(
+            PATH.format(job_id=ident),
+            json={"pay_again": pay},
+            headers=[*_author(world).items(), (HEADER, KEY), *headers],
+        )
+        assert result.status_code == code and "synthetic-untrusted" not in result.text
+    assert stored(world, ident)["state"] == "queued" and not reports(world)
+
+
+@pytest.mark.parametrize("ending", ["short", "waiting"])
+def test_confirming_a_pause_without_reaching_the_case_cannot_arm_an_unconfirmed_poll(
+    world: Store, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    ident = job(world, 1)
+    called = []
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        called.append(True)
+        if len(called) == 1:
+            return store_jobs._Slice(
+                None, PAID, 30, ended=OutOfTime("lock"), paid=True, under_way=True
+            )
+        if ending == "short":
+            return store_jobs._Slice(None, {}, 30, short_s=44)
+        return store_jobs._Slice(None, {}, 30, ended=AccountRefused("rate_limited", turned=WAIT))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_slice", interrupted)
+        paid = advance(world, ident)
+        expected = {"X-Mendari-Job-Pause": paid.json()["pause"], **_author(world)}
+        attempt = advance(world, ident, "confirm", pay=True, who=expected)
+        status = 200 if ending == "short" else 429
+        assert attempt.status_code == status
+        same(attempt, advance(world, ident, "confirm", pay=True, who=expected), status)
+    new_poll = advance(world, ident, "automatic")
+    assert new_poll.status_code == 503 and new_poll.json()["paid_again"]
+    assert new_poll.json()["pause"] == paid.json()["pause"]
+    assert len(called) == 2 and usage(world) == 1 and not reports(world)
+
+
+@pytest.mark.parametrize("failure", ["missing", "unfinished", "timings", "extra"])
+def test_a_fresh_terminal_observation_cannot_attest_to_an_incomplete_finish(
+    world: Store, failure: str
+) -> None:
+    from mendari.core.audit import _canonical
+
+    ident = job(world, 1)
+    finished = advance(world, ident, None).json()
+    assert finished["state"] == "done"
+    with world.db._db.session(exclusive=False) as db:
+        if failure == "missing":
+            db.all("DELETE FROM eval_reports WHERE id=?", (finished["report_id"],))
+        elif failure == "unfinished":
+            db.all("UPDATE store_jobs SET finished_at=NULL WHERE id=?", (ident,))
+        else:
+            saved = db.one("SELECT report FROM eval_reports WHERE id=?", (finished["report_id"],))
+            assert saved
+            report = json.loads(saved["report"])
+            if failure == "timings":
+                report["run"]["latency_ms"] = {"p50": True}
+            else:
+                report["comparison"] = {"synthetic": 1}
+            db.all("UPDATE eval_reports SET report=?", (_canonical(report),))
+    result = advance(world, ident)
+    assert result.status_code in (409, 410) and REPLAY not in result.headers
+    assert all(row["state"] != "committed" for row in keys(world))
+
+
+@pytest.mark.parametrize("corruption", ["status", "count", "code", "words"])
+def test_a_damaged_pause_cannot_become_a_new_receipt_or_lose_its_interlock(
+    world: Store, monkeypatch: pytest.MonkeyPatch, corruption: str
+) -> None:
+    ident = job(world, 1)
+
+    def stopped(*a: Any, **kw: Any) -> Any:
+        return store_jobs._Slice(None, PAID, 30, ended=OutOfTime("row"), paid=True, under_way=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_slice", stopped)
+        original = advance(world, ident)
+    marker = json.loads(stored(world, ident)["claim"].removeprefix("paused:"))
+    if corruption == "count":
+        marker["facts"][1] = "1.0"
+    elif corruption == "code":
+        marker["facts"][0] = "arbitrary-marker-text"
+    elif corruption == "words":
+        marker["detail"] = "arbitrary-marker-text"
+    else:
+        marker["status"] = 200
+    with world.db._db.session(exclusive=False) as db:
+        db.all("UPDATE store_jobs SET claim=? WHERE id=?", ("paused:" + json.dumps(marker), ident))
+    blocked = advance(world, ident, "new-observation")
+    assert blocked.status_code == 409 and "arbitrary-marker-text" not in blocked.text
+    same(original, advance(world, ident), 503)
+    assert "arbitrary-marker-text" not in str(keys(world)) and usage(world) == 1
+    assert not reports(world)
+
+
+def test_a_receipt_requires_its_exact_recorded_link_even_for_the_same_report(world: Store) -> None:
+    from mendari.log_format import event_hash
+
+    ident = job(world, 1)
+    reply = advance(world, ident)
+    assert reply.json()["state"] == "done"
+    subject = "eval:" + reply.json()["report_id"]
+    with world.db._db.session(exclusive=False) as db:
+        record = db.one("SELECT * FROM audit_events WHERE decision_id=?", (subject,))
+        assert record
+        # A different, internally consistent final link still cannot witness this key.
+        stamp = "2040-01-01T00:00:00.000000+00:00"
+        digest = event_hash(record["prev_hash"], subject, "eval.recorded", record["payload"], stamp)
+        db.all(
+            "UPDATE audit_events SET created_at=?,hash=? WHERE decision_id=?",
+            (stamp, digest, subject),
+        )
+    assert advance(world, ident).status_code == 410
+    assert reports(world) == 1
+
+
+def test_a_loser_cannot_return_metadata_from_a_substituted_job(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ident = job(world)
+    sent = meter(monkeypatch)
+    keep = JobStore._keep
+
+    def substituted(self: JobStore, *a: Any, **kw: Any) -> Any:
+        with self.store._db.session(exclusive=False) as db:
+            db.all(
+                "UPDATE store_jobs SET claim='other',dataset=? WHERE id=?",
+                (json.dumps({"name": "changed-private-name"}), ident),
+            )
+        return keep(self, *a, **kw)
+
+    monkeypatch.setattr(JobStore, "_keep", substituted)
+    rejected = advance(world, ident)
+    assert rejected.status_code == 409 and "changed-private-name" not in rejected.text
+    assert len(sent) == usage(world) == 2
+    assert stored(world, ident)["done"] == 0 and not reports(world)
+    assert keys(world)[0]["state"] == "reserved"

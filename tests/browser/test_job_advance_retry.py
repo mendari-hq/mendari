@@ -107,11 +107,11 @@ def test_paid_refusals_never_arm_an_automatic_step_or_change_a_keyed_body(
         headers = route.request.headers
         sent.append((headers["idempotency-key"], str(route.request.post_data)))
         if len(sent) > 2:
-            assert headers["x-mendari-job-pause"] == pauses[-1]
+            assert headers["x-mendari-job-pause"] == pauses[0 if len(sent) < 5 else 2]
         answer = route.fetch()
         if answer.status == 503:
             pauses.append(answer.json()["pause"])
-        if len(sent) == 1:
+        if len(sent) in (1, 3):
             assert answer.status == 503 and answer.json()["paid_again"]
             route.abort("failed")
         else:
@@ -126,9 +126,42 @@ def test_paid_refusals_never_arm_an_automatic_step_or_change_a_keyed_body(
     assert len(calls) == 1 and len(sent) == 2 and sent[0] == sent[1] and sent[0][1] == "{}"
     button.click()
     expect(button).to_be_enabled()
-    assert len(calls) == 2 and len(sent) == 3
+    assert len(calls) == 2 and len(sent) == 4 and sent[2] == sent[3]
     button.click()
     expect(button).to_have_count(0, timeout=20_000)
     assert len(calls) == 3 and len(set(k for k, _ in sent)) == 3
-    assert pauses[0] == pauses[1] != pauses[2]
-    assert [body for _, body in sent[2:]] == ['{"pay_again":true}'] * 2
+    assert pauses[0] == pauses[1] != pauses[2] == pauses[3]
+    assert [body for _, body in sent[2:]] == ['{"pay_again":true}'] * 3
+
+
+def test_pending_retries_keep_their_key_but_a_provider_wait_starts_a_new_step(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_jobs, "MAX_CASES", 1)
+    page = site.window(person(site, sub="author", org=CLINIC_A, roles=["agent_author"]))
+    digest = copy(page)
+    store_tab(page, "results")
+    page.get_by_label("Version").select_option(digest)
+    page.get_by_role("button", name="Make the job").click()
+    sent: list[str] = []
+
+    def intercept(route: Route) -> None:
+        key = route.request.headers["idempotency-key"]
+        assert route.request.post_data_json == {}
+        sent.append(key)
+        if len(sent) == 1:
+            route.fulfill(status=409, headers={"retry-after": "1"}, json={"detail": "under way"})
+        elif len(sent) == 2:
+            route.fulfill(
+                status=429,
+                headers={"retry-after": "1", "Mendari-Job-Step": "settled"},
+                json={"error": "JobWaiting", "retry_after": 1, "detail": "wait"},
+            )
+        else:
+            route.continue_()
+
+    page.route("**/api/store/jobs/*/advance", intercept)
+    button = page.locator("button[data-advance]")
+    button.click()
+    expect(button).to_have_count(0, timeout=20_000)
+    assert len(sent) == 3 and sent[0] == sent[1] != sent[2]

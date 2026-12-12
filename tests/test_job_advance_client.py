@@ -207,3 +207,37 @@ def test_losing_the_middle_of_a_paid_refusal_keeps_the_same_consent_and_key(
     assert failed.value.answer.body["pause"] != pause
     assert attempts == [("confirm", b'{"pay_again":true}', pause)] * 2
     assert usage(world) == 2
+
+
+@pytest.mark.parametrize("deadline", [None, 10.0])
+def test_an_unsettled_sdk_request_waits_with_the_same_headers_and_body(
+    monkeypatch: pytest.MonkeyPatch, deadline: float | None
+) -> None:
+    held: list[tuple[bytes, str, str]] = []
+    waited: list[float] = []
+    monkeypatch.setattr(retrying, "_pause", waited.append)
+    pause = "1" * 64
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.extensions[retrying.KEYED_DEADLINE_S] == (deadline or 600.0)
+        held.append(
+            (request.content, request.headers[HEADER], request.headers["X-Mendari-Job-Pause"])
+        )
+        if len(held) <= 3:
+            return httpx.Response([409, 429, 503][len(held) - 1], headers={"Retry-After": "1"})
+        assert len(held) == 4
+        return httpx.Response(409, json={"detail": "the pause changed"})
+
+    with (
+        Client(
+            HTTPS,
+            session_cookie="__Host-mendari_session=" + "X" * 32,
+            organization=ORG_A,
+            transport=httpx.MockTransport(answer),
+            deadline_s=deadline,
+        ) as client,
+        pytest.raises(CallFailed) as refused,
+    ):
+        client.advance_job("job", key=KEY, pay_again=True, pause=pause)
+    assert refused.value.answer.status == 409 and waited == [1, 1, 1]
+    assert held == [(b'{"pay_again":true}', KEY, pause)] * 4

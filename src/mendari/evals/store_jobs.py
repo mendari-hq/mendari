@@ -644,7 +644,7 @@ class JobStore:
             if reviewed:
                 claim = _REVIEWED + claim
 
-            previous = step.key.ids[1] if step else None
+            previous = step.binding.phase if step else None
             if previous == "report":
                 if not terminal and (done != total or not step or not step.matches(row)):
                     raise StoreError("the saved job changed before its report", 409)
@@ -652,7 +652,12 @@ class JobStore:
                 # A crash could have paid for this slice. The old consent (if any)
                 # was used in the claim. A replacement may observe, never dispatch.
                 assert step is not None
-                if row["state"] == RUNNING and done == int(step.prefix[3]) and until and not held:
+                if (
+                    row["state"] == RUNNING
+                    and done == int(step.binding.start)
+                    and until
+                    and not held
+                ):
                     step.end = _job_steps.End("unknown", paid=True)
                     step.refusal = _refusal(step.end, row, done)
                     observed = self._shown(row)
@@ -684,7 +689,7 @@ class JobStore:
                     elif until is None:
                         paused = _paused(row["claim"])
                         if paused is not None and step is not None:
-                            end = _pause_end(row["claim"])
+                            end = _pause_end(row, paused)
                 if paused is not None:
                     if step is None:
                         raise paused
@@ -722,6 +727,11 @@ class JobStore:
         try:
             part = self._slice(org, row, done, total, ends, reviewed=reviewed, step=step)
         except Unavailable as refused:
+            # A cut returned as a _Slice has known usage. An exception after
+            # dispatch does not prove that no call was sent or paid for.
+            if step is not None and step.dispatched:
+                step.claim.unconfirmed = True
+                raise PartlyDone("connection") from None
             # Nothing of the slice was kept: the next call takes it again at once, rather than
             # when its claim expires (when the store can say so now). A busy store met as the
             # slice read what it runs (a refusal of its own has its own words) is the job's to
@@ -974,8 +984,11 @@ class JobStore:
             kept = done + len(whole.lines)
             update = _save_cases(job_id, kept, progress, pause, claim)
             if step is not None:
-                if whole.prepared is not None and (
-                    step.original is None or _job_inputs(step.original) != whole.prepared.inputs
+                if (whole.prepared is not None) != _job_steps.needs_reader(step.key) or (
+                    whole.prepared is not None
+                    and (
+                        step.original is None or _job_inputs(step.original) != whole.prepared.inputs
+                    )
                 ):
                     raise StoreError("the job changed before its cases could be saved", 409)
                 plan = _job_steps.effects(step.progress(kept, progress), [update], charges)
@@ -1021,6 +1034,18 @@ class JobStore:
         charges: Insert | None,
     ) -> dict[str, Any]:
         """This claimant can record its own observation and usage, never the job."""
+        if (
+            step.binding.metadata != _job_steps.immutable(row)
+            or row["state"] not in (RUNNING, QUEUED, DONE, FAILED)
+            or type(row["done"]) is not int
+            or not int(step.binding.start) <= row["done"] <= row["total"]
+        ):
+            # A different job is no source for a response. Only the known
+            # charges can be settled, and the dispatch must never be repeated.
+            step.claim.unconfirmed = True
+            if charges is not None:
+                _commit_progress(db, [charges])
+            raise StoreError("the original job can no longer be verified", 409)
         shown = self._left_to(row, lost=lost)
         # If the winner has already finished, verify the actual report after
         # this lock closes. Even then only our lost count belongs to this key.
@@ -1067,7 +1092,22 @@ class JobStore:
                         step.pause = _job_steps.pause_id(job_id, pause)
                     plan = step.settle(step.shown, end=step.end, refused=step.refusal)
                     changed = ("claim", "claimed_until")
-                    values = (pause, None)
+                    # Releasing an unpaid, empty attempt cannot spend consent
+                    # on a future poll. Keep the earlier pause in that case.
+                    if (
+                        not pause
+                        and step.original
+                        and step.original["claim"]
+                        and (
+                            str(step.original["claim"]).startswith(
+                                (_PAUSED, _REVIEWED, _job_steps.ACTIVE)
+                            )
+                            or _job_steps.needs_reader(step.key)
+                        )
+                    ):
+                        values = (step.original["claim"], step.original["claimed_until"])
+                    else:
+                        values = (pause, None)
                 release = Update(
                     "store_jobs", ("id",), changed, ((job_id, *values, claim),), compared=("claim",)
                 )
@@ -1310,6 +1350,8 @@ class JobStore:
                 # Its upstream keys are the case's, the same when a later slice decides it
                 # again (ADR-0037, section 3): a service that deduplicates does it once.
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
+                    if step is not None:
+                        step.dispatched = True
                     result = decision.decide(record["input"])
                 if run.cut is not None or _drained():
                     under_way = result  # cut as it was decided: not among its cases
@@ -1385,13 +1427,14 @@ class JobStore:
                 shown = self._shown(row)
                 if reviewed != _reviewed_source(db, org, row):
                     raise StoreError("the job's dataset kind changed", 409)
-                _improvement.job_commitment(db, org, shown)
+                created = _improvement.job_commitment(db, org, shown)
                 saved = None
                 if terminal and row["state"] == DONE:
                     saved = db.one(
-                        "SELECT created_at,agent_id,dataset,report,ledger FROM eval_reports "
-                        "WHERE id=? AND org=?",
-                        (row["report_id"], org),
+                        "SELECT r.created_at,r.agent_id,r.dataset,r.report,r.ledger,e.hash "
+                        "FROM eval_reports r JOIN audit_events e "
+                        "ON e.decision_id=? AND e.event='eval.recorded' WHERE r.id=? AND r.org=?",
+                        (f"eval:{row['report_id']}", row["report_id"], org),
                     )
                     if not saved:
                         raise StoreError("the job's report is unavailable", 409)
@@ -1416,17 +1459,22 @@ class JobStore:
                     or _canonical(run["latency_ms"])
                     != _canonical(metrics.percentiles(json.loads(row["latencies"] or "[]")))
                     or _canonical(report) != saved["report"]
+                    or set(report) != {*result_of(report), "run", "result_sha256"}
                     or reviewed != (source is not None)
                 ):
                     raise StoreError("the job's report has changed", 409)
                 if source is not None:
                     self.agents.refresh_dataset(org, source.dataset_id, source)
-                return row, _sha([shown, saved["report"], saved["ledger"]]), ledger
+                digest = _sha([shown, saved["report"], saved["ledger"]])
+                return row, _sha([digest, saved["hash"]]), ledger
             if not terminal and "id" in shown["dataset"]:
                 source = self.agents.checked_dataset(org, shown["dataset"]["id"])
                 if (
                     reviewed != (source.head is not None)
                     or len(source.records) != row["dataset_cases"]
+                    or source.created_seq >= created
+                    or source.dataset_id != shown["dataset"]["id"]
+                    or source.org != org
                 ):
                     raise StoreError("the job's dataset changed", 409)
             return row, _sha(shown) if terminal else "-", None
@@ -1434,11 +1482,11 @@ class JobStore:
     def _attach(self, org: str, job_id: str, step: _job_steps.Step) -> dict[str, Any]:
         """No report write here. Attach only to a verified finish of this exact job."""
         row, proof, ledger = self._verified_job(
-            org, job_id, terminal=True, reviewed=step.prefix[5] == "reviewed"
+            org, job_id, terminal=True, reviewed=step.binding.reviewed
         )
-        if step.prefix[7] != _job_steps.immutable(row):
+        if step.binding.metadata != _job_steps.immutable(row):
             raise StoreError("the completed job changed", 409)
-        if step.prefix[1] == "report":
+        if step.binding.phase == "report":
             # _finish clears the lines. Recover that precise prefix from the
             # verified ledger when a different caller won the report race.
             ready = {**row, "state": RUNNING, "finished_at": None, "report_id": None, "error": None}
@@ -1458,13 +1506,16 @@ class JobStore:
 
     def _step_witness(self, key: idempotency.KeyRow) -> bool:
         """After a cut, the exact key must also identify durable business evidence."""
+        if len(key.ids) == 3:
+            return True  # a confirmed pre-dispatch abort restored the initial reservation
+        bound = _job_steps.Binding.of(key)
         if key.state == "committed":
-            return self.replay_step(key, key.ids[2]) is not None
-        if key.ids[1] == "working":
+            return self.replay_step(key, bound.job) is not None
+        if bound.phase == "working":
             # A cut at claim must never start a slice using stale authority.
             with self.store._db.snapshot() as db:
-                row = db.one("SELECT * FROM store_jobs WHERE org=? AND id=?", (key.org, key.ids[2]))
-            return row is not None and _job_steps.position(row) == key.ids[8]
+                row = db.one("SELECT * FROM store_jobs WHERE org=? AND id=?", (key.org, bound.job))
+            return row is not None and _job_steps.position(row) == bound.work
         # _report checks the precise handoff or verifies a concurrent finish.
         return True
 
@@ -1474,12 +1525,10 @@ class JobStore:
         job_id: str,
     ) -> tuple[dict[str, Any], Unavailable | None, int, str] | None:
         """Read a historical job step. No decisions, usage, input reads or reports are written."""
-        if (
-            tenancy.current() != key.org
-            or not _job_steps.valid(key)
-            or key.state != "committed"
-            or key.ids[2] != job_id
-        ):
+        if tenancy.current() != key.org or not _job_steps.valid(key) or key.state != "committed":
+            return None
+        bound = _job_steps.Binding.of(key)
+        if bound.job != job_id:
             return None
         try:
             receipt = _job_steps.Receipt.read(key)
@@ -1492,12 +1541,12 @@ class JobStore:
             if receipt.lost is not None and receipt.state in (DONE, FAILED):
                 proof = _sha(self._shown(row))
             if (
-                key.ids[7] != _job_steps.immutable(row)
+                bound.metadata != _job_steps.immutable(row)
                 or receipt.terminal != proof
                 or receipt.done > row["done"]
             ):
                 return None
-            shown = receipt.show(self._shown(row), int(key.ids[3]))
+            shown = receipt.show(self._shown(row), int(bound.start))
             if receipt.end is not None and receipt.end.code == "legacy":
                 # An old writer kept no typed facts. The exact pause is evidence
                 # only while present. Never copy arbitrary words into the key.
@@ -1638,7 +1687,10 @@ class JobStore:
             if step is None:
                 db.commit_with([*writes, ended], "")
             else:
-                plan = step.settle(answer, terminal=proof)
+                # _insert_report staged eval.recorded and advanced this session's
+                # head. Include that exact link without any late query.
+                event = db.heads["audit_events"][0]
+                plan = step.settle(answer, terminal=_sha([proof, event]))
                 step.write(db, _job_steps.effects(plan, [*writes, ended]))
         return answer
 
@@ -1787,7 +1839,7 @@ def _owns_step(step: _job_steps.Step, row: Mapping[str, Any], claim: str) -> boo
         and row["claim"] == claim
         and row["claimed_until"] is not None
         and datetime.fromisoformat(row["claimed_until"]) > engine_clock.utc_now()
-        and row["done"] == int(step.prefix[3])
+        and row["done"] == int(step.binding.start)
         and step.matches(row)
     )
 
@@ -1885,12 +1937,22 @@ def _refusal(facts: _job_steps.End, row: Mapping[str, Any], done: int) -> Unavai
     )
 
 
-def _pause_end(claim: str) -> _job_steps.End | None:
+def _pause_end(row: Mapping[str, Any], paused: JobPaused) -> _job_steps.End:
+    """A paid marker's typed facts must regenerate the exact original refusal."""
     with _dataset_evidence():
-        data = _improvement.evidence_object(claim[len(_PAUSED) :])
+        data = _improvement.evidence_object(row["claim"][len(_PAUSED) :])
         if "facts" not in data:
             return _job_steps.End("legacy", paid=True)
-        return _job_steps.End.read(data["facts"])
+        facts = _job_steps.End.read(data["facts"])
+        refusal = _refusal(facts, row, row["done"])
+        if (
+            not facts.paid
+            or not getattr(refusal, "paid_again", False)
+            or (refusal.status, type(refusal).__name__, str(refusal))
+            != (paused.status, paused.error, str(paused))
+        ):
+            raise StoreError("the job's pause cannot be verified", 409)
+        return facts
 
 
 def _pause(refused: Unavailable, facts: _job_steps.End | None) -> str:
@@ -1913,12 +1975,16 @@ def _paused(claim: Any) -> JobPaused | None:
     marker."""
     if not isinstance(claim, str) or not claim.startswith(_PAUSED):
         return None
-    data = json.loads(claim[len(_PAUSED) :])
-    return JobPaused(
-        str(data["detail"]),
-        status=int(data["status"]),
-        error=str(data["error"]),
-    )
+    with _dataset_evidence():
+        data = _improvement.evidence_object(claim[len(_PAUSED) :])
+        if (
+            type(data["status"]) is not int
+            or data["status"] not in (429, 503)
+            or data["error"] not in ("EvaluationCut", "EvaluationUnrecorded", "JobCaseUnfinished")
+            or not isinstance(data["detail"], str)
+        ):
+            raise StoreError("the job's pause cannot be verified", 409)
+        return JobPaused(data["detail"], status=data["status"], error=data["error"])
 
 
 def _drained() -> bool:

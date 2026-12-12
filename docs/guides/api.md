@@ -841,6 +841,7 @@ A signed-in author can call `POST /api/store/jobs/{job_id}/advance` with
 `Idempotency-Key` and `{}`. The Python client sends a fresh UUID by default.
 Keep the key before sending if you need to recover after restarting the client.
 
+<!-- check: skip placeholder: client uses the signed-in author's session and job_id comes from job creation -->
 ```python
 from uuid import uuid4
 
@@ -881,6 +882,10 @@ additional time to save, recover a commit and receive the answer. The
 client's default retry budget for one step is 600 seconds. Without a key,
 a resend can advance a later slice. Drain older job writers and reconcile
 unanswered advances before relying on this behavior across versions.
+An older writer may have saved only the words of a paid pause. If another
+step clears that marker, an old observation of it can return `410`. New
+steps keep typed refusal facts so their original answers remain available
+after the pause ends.
 
 ### Retrying a store administration request
 

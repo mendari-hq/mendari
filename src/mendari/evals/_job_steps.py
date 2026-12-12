@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NamedTuple, cast, get_args
 
 from mendari.core import clock, idempotency, store_admin
 from mendari.core.agent_store import StoreError
@@ -88,6 +88,16 @@ def _number(value: str) -> int:
 
 def _seconds(value: float | None) -> int:
     return 0 if value is None else max(1, math.ceil(value))
+
+
+def _provider_wait(value: float | None) -> int:
+    # Keep an explicit zero distinct from no named wait. Both default to
+    # a minute but the original wording distinguishes them.
+    return 0 if value is None else 1 + max(0, math.ceil(value))
+
+
+def _turned(bound: int, named: int) -> TurnedAway:
+    return TurnedAway("run", bound, named - 1 if named else None, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -161,7 +171,7 @@ class End:
                 paid,
                 unkept,
                 _seconds(ended.turned.bound_s),
-                _seconds(ended.turned.named_s),
+                _provider_wait(ended.turned.named_s),
             )
         if isinstance(ended, OutOfTime):
             return cls("deadline", kept, under_way, paid, unkept)
@@ -198,7 +208,7 @@ class End:
                 ),
             )
         if code in ("waiting", "deadline", "time", "patience", "refusal"):
-            turned = TurnedAway("run", self.value, self.named or None, 0, 0)
+            turned = _turned(self.value, self.named)
             if code == "waiting":
                 return JobWaiting(turned, done=done, total=total)
             return JobCaseUnfinished(
@@ -225,9 +235,7 @@ class End:
                 _METRICS[self.value],
             )
         elif code in get_args(AccountReason):
-            cause = AccountRefused(
-                next(c for c in get_args(AccountReason) if c == code), _SETTINGS[self.value]
-            )
+            cause = AccountRefused(cast(AccountReason, code), _SETTINGS[self.value])
         else:
             cause = _CAUSES[code]()
         return cut_refusal(
@@ -308,6 +316,28 @@ def _proof(key: KeyRow, fields: tuple[str, ...]) -> str:
     )
 
 
+class Binding(NamedTuple):
+    """The common, ordered prefix of each bound job reservation and receipt."""
+
+    operation: str
+    phase: str
+    job: str
+    start: str
+    total: str
+    mode: str
+    consent: str
+    metadata: str
+    work: str
+
+    @property
+    def reviewed(self) -> bool:
+        return self.mode == "reviewed"
+
+    @classmethod
+    def of(cls, key: KeyRow) -> Binding:
+        return cls(*key.ids[: len(cls._fields)])
+
+
 def valid(key: KeyRow) -> bool:
     """Only this method's scoped, single-part, typed references permit recovery."""
     if (
@@ -321,33 +351,39 @@ def valid(key: KeyRow) -> bool:
         return False
     if len(key.ids) == 3:
         return store_admin.reserved_work(key, kind=KIND, targeted=True, source=None)
-    if len(key.ids) < 10 or key.ids[-1] != _proof(key, key.ids[:-1]):
+    if len(key.ids) <= len(Binding._fields) or key.ids[-1] != _proof(key, key.ids[:-1]):
         return False
-    _, phase, job, start, total, read, pay, metadata, work, *extra = key.ids[:-1]
+    bound = Binding.of(key)
     return bool(
-        _UUID.fullmatch(job)
-        and _COUNT.fullmatch(start)
-        and _COUNT.fullmatch(total)
-        and 0 <= int(start) <= int(total)
-        and int(total) > 0
-        and read in ("ordinary", "reviewed")
-        and pay in ("0", "1")
-        and _HASH.fullmatch(metadata)
-        and _HASH.fullmatch(work)
+        _UUID.fullmatch(bound.job)
+        and _COUNT.fullmatch(bound.start)
+        and _COUNT.fullmatch(bound.total)
+        and 0 <= int(bound.start) <= int(bound.total)
+        and int(bound.total) > 0
+        and bound.mode in ("ordinary", "reviewed")
+        and bound.consent in ("0", "1")
+        and _HASH.fullmatch(bound.metadata)
+        and _HASH.fullmatch(bound.work)
         and (
             (
-                phase in ("working", "report")
-                and not extra
-                and key.state in ("reserved", "released")
+                bound.phase in ("working", "report")
+                and len(key.ids) == len(bound) + 1
+                and (
+                    key.state == "reserved" or (bound.phase == "report" and key.state == "released")
+                )
                 and key.status is None
             )
-            or (phase == "settled" and key.state == "committed" and key.status in (200, 429, 503))
+            or (
+                bound.phase == "settled"
+                and key.state == "committed"
+                and key.status in (200, 429, 503)
+            )
         )
     )
 
 
 def needs_reader(key: KeyRow) -> bool:
-    return key.ids[5:6] == ("reviewed",)
+    return len(key.ids) >= len(Binding._fields) and Binding.of(key).reviewed
 
 
 @dataclass(frozen=True)
@@ -368,14 +404,17 @@ class Receipt:
 
     @classmethod
     def read(cls, key: KeyRow) -> Receipt:
-        state, done, wait, held, lost, short, ran, turned, terminal, pause, *end = key.ids[9:-1]
+        bound = Binding.of(key)
+        state, done, wait, held, lost, short, ran, turned, terminal, pause, *end = key.ids[
+            len(bound) : -1
+        ]
         if (
             state not in ("queued", "running", "done", "failed")
             or ran not in ("0", "1")
             or (terminal != "-" and not _HASH.fullmatch(terminal))
             or (pause != "-" and not valid_pause(pause))
             or bool(end) != (key.status != 200)
-            or not int(key.ids[3]) <= _number(done) <= int(key.ids[4])
+            or not int(bound.start) <= _number(done) <= int(bound.total)
         ):
             raise ValueError("invalid receipt")
         return cls(
@@ -419,7 +458,7 @@ class Receipt:
         if self.short:
             shown.update(short_s=self.short, ran_out=self.ran_out, kept_now=self.done - start)
         if self.turned is not None:
-            shown["turned"] = TurnedAway("run", 0, self.turned or None, 0, 0)
+            shown["turned"] = _turned(0, self.turned)
         return shown
 
 
@@ -441,7 +480,7 @@ class Step:
     expected_pause: str | None = None
     pause: str = "-"
     roles: str = ""
-    prefix: tuple[str, ...] = ()
+    binding: Binding = field(init=False, repr=False)
     original: Mapping[str, Any] | None = field(default=None, repr=False)
     active: Mapping[str, Any] | None = field(default=None, repr=False)
     shown: dict[str, Any] | None = None
@@ -451,6 +490,7 @@ class Step:
     witness: Callable[[KeyRow], bool] | None = None
     pending: tuple[Session, KeyRow] | None = None
     verify_finish: bool = False
+    dispatched: bool = False
 
     @property
     def key(self) -> KeyRow:
@@ -476,7 +516,7 @@ class Step:
         if len(key.ids) == 3:
             if key.ids[1] != position(row):
                 raise StoreError(_CHANGED, 409)
-            self.prefix = (
+            self.binding = Binding(
                 key.ids[0],
                 "",
                 row["id"],
@@ -488,21 +528,21 @@ class Step:
                 key.ids[1],
             )
         else:
-            self.prefix = key.ids[:9]
+            self.binding = Binding.of(key)
             if (
-                key.ids[2] != row["id"]
-                or read != needs_reader(key)
-                or key.ids[6] != str(int(pay))
-                or key.ids[7] != immutable(row)
+                self.binding.job != row["id"]
+                or read != self.binding.reviewed
+                or self.binding.consent != str(int(pay))
+                or self.binding.metadata != immutable(row)
             ):
                 raise StoreError(_CHANGED, 409)
 
     def matches(self, row: Mapping[str, Any]) -> bool:
         # Compare the exact opening directly during the dispatching request.
         # In particular, don't hash the entire prefix under the chain lock.
-        if self.active is not None and self.prefix[1] == "working":
+        if self.active is not None and self.binding.phase == "working":
             return self.active == row
-        return self.prefix[8] == position(row)
+        return self.binding.work == position(row)
 
     def check_dispatch(self) -> None:
         """No further paid call or reviewed input once the work has moved.
@@ -538,8 +578,7 @@ class Step:
     def resume(self, row: Mapping[str, Any], phase: Literal["working", "report"]) -> Plan:
         if phase == "working":
             self.active = row
-        prefix = (self.prefix[0], phase, *self.prefix[2:8], position(row))
-        return self._plan(prefix)
+        return self._plan(self.binding._replace(phase=phase, work=position(row)))
 
     def settle(
         self,
@@ -560,12 +599,12 @@ class Step:
             shown.get("lost"),
             _seconds(shown.get("short_s")),
             bool(shown.get("ran_out")),
-            _seconds(turned.named_s) if turned else None,
+            _provider_wait(turned.named_s) if turned else None,
             end,
             terminal,
             self.pause if refused and getattr(refused, "paid_again", False) else "-",
         )
-        fields = (self.prefix[0], "settled", *self.prefix[2:], *receipt.fields())
+        fields = (*self.binding._replace(phase="settled"), *receipt.fields())
         return self._plan(fields, status=refused.status if refused else 200)
 
     def progress(self, kept: int, progress: tuple[str, str, str]) -> Plan:
@@ -645,6 +684,7 @@ class Step:
             return
         db, expected = self.pending
         self.pending = None
+        fenced = db.fenced
         if db.counts is None:
             try:
                 read = self.claim.keys.look_up(self.claim.scope, self.claim.key_hash)
@@ -652,9 +692,8 @@ class Step:
                 raise PartlyDone("connection") from None
             if read is None:
                 raise PartlyDone("connection")
-            if not expected.confirmed_by(read):
-                self.claim.fenced = True
-        if db.fenced or self.claim.fenced:
+            fenced = fenced or not expected.confirmed_by(read)
+        if fenced:
             # Distinguish a revoked membership from a replacement key. No
             # mutation or release is safe in either case.
             try:
@@ -673,7 +712,8 @@ class Step:
         self.claim.bound, self.claim.ids = expected, expected.ids
         self.claim.committed = expected.state == "committed"
         self.claim.unconfirmed = False
-        self.prefix = expected.ids[:9]
+        if len(expected.ids) != 3:
+            self.binding = Binding.of(expected)
 
 
 def effects(plan: Plan, changes: Sequence[Write], usage: Insert | None = None) -> Plan:
