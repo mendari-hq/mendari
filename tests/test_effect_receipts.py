@@ -662,3 +662,43 @@ def test_every_outbound_call_is_listed_with_what_records_it_or_excluded_with_why
     assert sorted(found - (named_here | named_out)) == []  # a new call fails until it is listed
     assert sorted((named_here | named_out) - found) == []  # a listed one still makes its call
     assert "effects.md" in (ROOT / "mkdocs.yml").read_text()
+
+
+def test_each_store_replay_is_scoped_even_with_known_result_ids(
+    client: TestClient, db_target: str
+) -> None:
+    from mendari.core import tenancy
+
+    decided = decide(client, REFILL)
+    decision_id = decided["id"]
+    ident = named(decided, "send_template")["id"]
+    begun = start(client, decision_id, ident).json()["start_id"]
+    done = receipt(client, decision_id, ident, begun, "done").json()["receipt_id"]
+    with AuditStore(db_target) as store:
+        hold = store.hold_automation(
+            org=tenancy.DEFAULT_ORG,
+            agent_id=None,
+            agent_digest=None,
+            reason="synthetic drill",
+            set_by="operator",
+        )
+        assert store.lift_hold(hold["id"], lifted_by="operator", org=tenancy.DEFAULT_ORG)
+
+        def replayed() -> list[Any]:
+            return [
+                store.replay_decision(decision_id),
+                store.replay_action(decision_id, ident),
+                store.replay_effect(decision_id, actions.STARTED, begun),
+                store.replay_effect(decision_id, actions.EFFECTED, done),
+                store.replay_hold(hold["id"], lifted=False),
+                store.replay_hold(hold["id"], lifted=True),
+            ]
+
+        assert all(replayed())
+        with tenancy.acting_for(tenancy.DEFAULT_ORG):
+            assert all(replayed())
+        with tenancy.acting_for("other"):
+            assert store.get(decision_id) is None
+            assert replayed() == [None] * 6
+        with tenancy.acting_for_nobody("unbound"), pytest.raises(tenancy.NoOrganization):
+            store.replay_decision(decision_id)

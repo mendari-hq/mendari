@@ -167,7 +167,7 @@ again. Across a mark, promote the new release whole: a Rolling Release or a stag
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
 
-### From 0.5.0 to the registry log
+### From 0.5.0 to 0.5.1
 
 The engine stays on `mendari-engine/5`. The registry moves from `mendari-registry/3`
 to `mendari-registry/4`. A deployment that serves both stores must stop old registry

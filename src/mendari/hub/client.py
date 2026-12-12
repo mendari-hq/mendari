@@ -16,9 +16,10 @@ can refuse service, never delete or write outside the cache.
 
 Every pull and fetch from a logged registry also checks section 10.6 of the log specification
 (`hub/pull_log.py`). Even a cache hit uses the original archive and a locally computed digest.
-A withdrawal refuses that version. The last head, introductions and any evidence of a fork
-are pinned under `@log`. Only a registry with no trusted log and explicit 404 answers on
-both log keys and head gets the legacy path with a warning.
+A withdrawal refuses that version. A pull also marks this registry's cached copy recalled
+or removes it on a confirmed deletion. The last head, introductions and any evidence of a
+fork are pinned under `@log`. Only a registry with no trusted log and explicit 404 answers
+on both log keys and head gets the legacy path with a warning.
 
 A recalled version (a signed `mendari.yank/1` record, `hub/yank.py`) is never the latest. For
 a legacy registry an exact version still pulls. `recall_of` shows the record and whether the
@@ -65,11 +66,10 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
@@ -201,15 +201,39 @@ _PIN_WAIT_S = 10.0
 def _pin_lock(path: Path) -> Iterator[int]:
     """Lock a stable inode, never the file replaced at each write. No HTTP inside."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if sys.platform == "win32":  # pragma: no cover - Windows has no directory flock
+    if sys.platform == "win32":
         descriptor = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
     else:
         descriptor = os.open(path.parent, os.O_RDONLY)
+    with _locked(descriptor, "registry pin state"):
+        yield descriptor
+
+
+@contextmanager
+def _cache_lock(target: Path) -> Iterator[None]:
+    """One stable file per coordinate, shared by all registries. Never lock the directory:
+    it can also be the pin directory. Only the final pin comparison nests inside this lock,
+    never the reverse. Keep the full version, including its last dot and suffix."""
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path = target.with_name(f".{target.name}.lock")
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        with _locked(descriptor, "registry cache entry"):
+            yield
+    except OSError:
+        raise HubError(
+            f"the registry cache entry at {target} cannot be locked or updated"
+        ) from None
+
+
+@contextmanager
+def _locked(descriptor: int, what: str) -> Iterator[None]:
+    """Take an exclusive lock on a fresh descriptor, released by closing it on every exit."""
     try:
         until = clock.monotonic() + _PIN_WAIT_S
         while True:
             try:
-                if sys.platform == "win32":  # pragma: no cover - Windows
+                if sys.platform == "win32":
                     import msvcrt
 
                     msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
@@ -220,9 +244,9 @@ def _pin_lock(path: Path) -> Iterator[int]:
                 break
             except (BlockingIOError, PermissionError):
                 if clock.monotonic() >= until:
-                    raise HubError("registry pin state is locked") from None
+                    raise HubError(f"{what} is locked") from None
                 clock.sleep(0.01)
-        yield descriptor
+        yield
     finally:
         os.close(descriptor)
 
@@ -796,30 +820,32 @@ def _attempt(
     try:
         log.read(subject, authority)
     except pull_log.Withdrawn:
+        if target is not None:
+            assert authority is not None  # a signed log requires a trusted registry key
+            _withdraw_cached(target, log, agent_id, meta, authority)
         if isinstance(deleted, Mapping):
-            _purge_deleted(target, client.url)
             raise HubError(f"registry log refused: recalled ({subject} was deleted)", 410) from None
         raise
     if isinstance(deleted, Mapping):
         if log.transcript is None:
-            log.recheck()
-            _purge_deleted(target, client.url)
-        # A logged registry's unsigned listing alone cannot remove a cached copy.
+            if target is None:
+                log.recheck()
+            else:
+                _withdraw_cached(target, log, agent_id, meta, None)
+        # A listing alone cannot remove a cached copy, even on the legacy path.
         raise HubError(f"{subject} was deleted from the registry: {deleted.get('reason')}", 410)
     accepted = _accepted(agent_id, meta, authority)
     logged = log.transcript is not None
     if logged and meta.get("yank") is not None:
         raise HubError("the registry reports this version as recalled")
-    if (
-        not logged
-        and target is not None
-        and pulled_record(target).get("archive_sha256") == meta["archive_sha256"]
-    ):
-        agent = load_agent(target, origin="hub")
-        if agent.digest == meta["digest"]:
-            log.recheck()
-            _write_origin(target, client, namespace, meta, accepted)
-            return agent
+    if not logged and target is not None and target.is_dir():
+        with _cache_lock(target):
+            if pulled_record(target).get("archive_sha256") == meta["archive_sha256"]:
+                agent = load_agent(target, origin="hub")
+                if agent.digest == meta["digest"]:
+                    log.recheck()
+                    _write_origin(target, client, namespace, meta, accepted)
+                    return agent
 
     verified, data = _verified(client, agent_id, version, meta, accepted, accept_new_key, log)
     marked = {**meta, "archive_sha256": verified.sha256}
@@ -831,19 +857,32 @@ def _attempt(
         with tempfile.TemporaryDirectory(dir=target.parent if target else None) as scratch:
             staged = Path(scratch) / "agent"
             agent = archive.extract(verified, staged, origin="hub")
-            log.finish(data, agent.digest)
-            if accepted and agent.digest != meta["digest"]:
-                raise HubError("the agent is not the build the registry counter-signed")
-            if target is not None:
-                _write_origin(staged, client, namespace, marked, accepted)
-                if target.exists():
-                    shutil.rmtree(target)
-                staged.rename(target)
-                return load_agent(target, origin="hub")
+            with _cache_lock(target) if target is not None else nullcontext():
+                log.finish(data, agent.digest)
+                if accepted and agent.digest != meta["digest"]:
+                    raise HubError("the agent is not the build the registry counter-signed")
+                if target is not None:
+                    _write_origin(staged, client, namespace, marked, accepted)
+                    return _publish(staged, target)
     else:
         log.recheck()
     origin = origin_record(client, namespace, marked, accepted)
     return Fetched(agent_id, version, dict(meta), verified, accepted, origin)
+
+
+def _publish(staged: Path, target: Path) -> Agent:
+    """Under the coordinate lock, retire the old directory whole and load our own build.
+    The staging directory's cleanup removes the previous copy after the lock is released."""
+    previous = staged.with_name("previous")
+    if target.exists():
+        target.rename(previous)
+    try:
+        staged.rename(target)
+    except OSError:
+        if previous.exists():
+            previous.rename(target)
+        raise
+    return load_agent(target, origin="hub")
 
 
 def _verified(
@@ -882,12 +921,75 @@ def _verified(
     return verified, data
 
 
-def _purge_deleted(target: Path | None, url: str) -> None:
-    """The cache is shared across registries. A deletion only covers this registry's copy."""
-    if target is not None:
-        source = pulled_record(target).get("registry")
-        if isinstance(source, str) and _pin_url(source) == _pin_url(url):
-            shutil.rmtree(target)
+def _withdraw_cached(
+    target: Path,
+    log: pull_log.PullLog,
+    agent_id: str,
+    meta: Mapping[str, Any],
+    authority: acceptance.Authority | None,
+) -> None:
+    """A signed withdrawal is final for this registry and version. A legacy deletion
+    (no log authority) can only hold automation. Neither listing supplies provenance."""
+    from mendari.hub import yank
+
+    client = log.registry
+    with _cache_lock(target):
+        if authority is None:
+            log.recheck()
+        origin = pulled_record(target)
+        source = origin.get("registry")
+        if not isinstance(source, str) or _pin_url(source) != _pin_url(client.url):
+            return
+        # The signed list attests neither a reason nor a severity. Hold immediately,
+        # before any optional publisher lookup, without discarding a previous reason.
+        if not isinstance(origin.get("yank"), Mapping):
+            reason = (
+                "withdrawn in the registry's signed log"
+                if authority is not None
+                else "the registry reports a deletion (unverified)"
+            )
+            origin["yank"] = {"reason": reason}
+            _write_private(target / MARKER, origin)
+        if authority is None:
+            return
+        if isinstance(meta.get("deleted"), Mapping):
+            log.recheck()
+            # Remove the whole copy from the search path before deleting individual files.
+            with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
+                target.rename(Path(scratch) / "withdrawn")
+            return
+
+    record = meta.get("yank")
+    if not isinstance(record, Mapping) or yank.shape_problem(record):
+        return
+    if (record["agent"], record["version"], record["digest"], record["archive_sha256"]) != (
+        agent_id,
+        target.name,
+        origin.get("digest"),
+        origin.get("archive_sha256"),
+    ):
+        return
+    key = authority.key
+    if record["signer"] == "publisher":
+        try:
+            keys = _trusted_keys(
+                client,
+                agent_id.split("/")[0],
+                record["key_id"],
+                signed_at=record["at"],
+                accept_new_key=False,
+                pin_on_first_use=False,
+            )
+        except (HubError, httpx.HTTPError):
+            return  # a failed lookup cannot undo the signed withdrawal
+        if record["key_id"] not in keys:
+            return
+        key = keys[record["key_id"]]
+    if yank.problem(record, key, archive.key_id(key)) is None:
+        with _cache_lock(target):
+            # A deletion or another registry's publication may have won during HTTP.
+            if pulled_record(target) == origin:
+                _write_private(target / MARKER, {**origin, "yank": record})
 
 
 def _cached_at(cache: Path, agent_id: str, version: str) -> Path:
@@ -896,7 +998,7 @@ def _cached_at(cache: Path, agent_id: str, version: str) -> Path:
     namespace, name = agent_id.split("/")
     root = cache.resolve() / namespace / name
     target = root / version
-    if not target.resolve().is_relative_to(root):
+    if target.is_symlink() or not target.resolve().is_relative_to(root):
         raise HubError(f"the registry answered a version that is not one of {agent_id}")
     return target
 
@@ -910,10 +1012,7 @@ def _write_origin(
 ) -> None:
     """The verified marker (`core/origin.py` `pulled_record`), which holds `origin_record`.
     Written whole, then moved in."""
-    record = origin_record(client, namespace, meta, accepted)
-    staged = root / f"{MARKER}.new"
-    staged.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
-    staged.replace(root / MARKER)
+    _write_private(root / MARKER, origin_record(client, namespace, meta, accepted))
 
 
 def origin_record(
@@ -1143,9 +1242,11 @@ def _trusted_keys(
     *,
     signed_at: str | None,
     accept_new_key: bool,
+    pin_on_first_use: bool = True,
 ) -> dict[str, Ed25519PublicKey]:
     """The namespace's keys this machine trusts for what was signed at `signed_at`, pinning
-    them the first time it sees them. A key the registry lists as revoked (`revoked_at`) is
+    them the first time it sees them, except for an optional withdrawal detail lookup.
+    A key the registry lists as revoked (`revoked_at`) is
     trusted only for what was signed strictly before it was revoked, as the registry itself
     keeps verifying what such a key signed before (`mendari registry revoke-key`, ADR-0020);
     for a `signed_at` that is missing or not a UTC time, never. Refused outright when `signer`
@@ -1188,7 +1289,7 @@ def _trusted_keys(
     if not isinstance(held, list) or not all(isinstance(item, str) for item in held):
         raise HubError("the publisher's pinned keys cannot be read")
     pinned = set(held)
-    if not pinned or accept_new_key:
+    if (not pinned and pin_on_first_use) or accept_new_key:
         pinned |= set(found)
         _pin(client.url, namespace, mine.get(namespace), sorted(pinned))
     elif signer not in pinned:

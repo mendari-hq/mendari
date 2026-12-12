@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.5.0"
+version = "0.5.1"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -118,8 +118,8 @@ packages = ["src/mendari"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Browser tests (tests/browser) need Chromium and a live server: run them with `-m browser`.
-# The older releases' tests install 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3 and
-# 0.4.0 from PyPI: run them with `-m older`.
+# The older releases' tests install 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3,
+# 0.4.0, 0.4.1, 0.4.2 and 0.5.0 from PyPI: run them with `-m older`.
 # With `-n`, pytest-xdist hands each worker an even share and lets an idle worker take tests
 # still waiting on a busy one (`worksteal`): no module's tests wait behind another's on one
 # worker, as with `loadscope`, whose last module ran minutes after the others. A module's
@@ -132,7 +132,7 @@ markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about half a minute: manifest loading, decisions, policy (uv run pytest -m core -n 2; the list is CORE in tests/conftest.py)",
-    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and 0.4.2, from PyPI, against this tree (uv run pytest -m older)",
+    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",
