@@ -14,7 +14,7 @@ from mendari.core import connections
 from mendari.core.connections import ConnectionStore
 from mendari.server.app import create_app
 from tests.conftest import encrypted_store, member
-from tests.test_backend_services import EC_KEY, on
+from tests.test_backend_services import EC_KEY, RSA_KEY, on
 from tests.test_client_contract import Dropping
 from tests.test_written_routes import HTTPS, memberships
 
@@ -122,6 +122,92 @@ def test_admin_retries_preserve_a_later_replacement_and_return_only_the_original
     other = member(store, org="south", roles=["admin"], sub="ops")
     assert app.delete(path, headers={**other, "Idempotency-Key": "once"}).status_code == 404
     assert app.delete(template.split("{", 1)[0] + replacement, headers=who).status_code == 204
+    assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("cut", ["before", "after"])
+def test_lost_credential_replies_recover_metadata_without_issuing_another_secret(
+    admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str
+) -> None:
+    app, store, who = admin
+    transport = Dropping(
+        app,
+        {
+            ("POST", "/api/auth/keys"): [cut],
+            ("POST", "/api/auth/keys/{key_id}/rotate"): [cut],
+            ("POST", "/api/auth/invitations"): [cut],
+        },
+    )
+    address = "reader@example.org"
+    with Client(
+        HTTPS, session_cookie=who["cookie"], organization=ORG, transport=transport
+    ) as client:
+        key = client.create_api_key("observer", "viewer", days=5, key="issue")
+        assert key.status == 201 and key.replayed == (cut == "after")
+        original = key.body["id"]
+        replacement = client.rotate_api_key(original, overlap_hours=0, key="rotate")
+        assert replacement.status == 201 and replacement.body["replaces"]["id"] == original
+        invitation = client.create_invitation(address, ["viewer"], key="invite")
+        assert invitation.status == 201 and invitation.body["status"] == "open"
+        assert client.revoke_api_key(replacement.body["id"]).status == 204
+        assert client.revoke_invitation(invitation.body["id"]).status == 204
+        for first, repeated, field in (
+            (key, client.create_api_key("observer", "viewer", days=5, key="issue"), "key"),
+            (replacement, client.rotate_api_key(original, overlap_hours=0, key="rotate"), "key"),
+            (invitation, client.create_invitation(address, ["viewer"], key="invite"), "link"),
+        ):
+            assert (field in first.body) == (cut == "before")
+            assert first.unavailable == ({field: "shown_once"} if cut == "after" else {})
+            assert repeated.replayed and repeated.status == 201
+            assert repeated.unavailable == {field: "shown_once"}
+            assert not repeated.body["replay"]["complete"]
+            assert field not in repeated.body and "token" not in repeated.body
+            assert {k: v for k, v in repeated.body.items() if k != "replay"} == {
+                k: v for k, v in first.body.items() if k not in ("replay", field)
+            }
+            if cut == "before":
+                assert first.body[field].encode() not in repeated.content
+    with store._db.session(exclusive=False) as db:
+        assert db.one("SELECT COUNT(*) AS n FROM api_keys")["n"] == 2
+        assert db.one("SELECT COUNT(*) AS n FROM invitations")["n"] == 1
+        keys = str(db.all("SELECT * FROM idempotency_keys"))
+    assert all(value not in keys for value in (address, "observer", "ohk_", "/invite#"))
+    assert store.verify()["ok"]
+
+
+@pytest.mark.parametrize("cut", ["before", "after"])
+def test_a_backend_registration_or_replacement_key_never_repeats_a_key_change(
+    admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str
+) -> None:
+    app, store, who = admin
+    transport = Dropping(
+        app,
+        {
+            ("POST", "/api/auth/clients"): [cut],
+            ("POST", "/api/auth/clients/{client_id}/keys"): [cut],
+        },
+    )
+    public = {"keys": [EC_KEY.jwk]}
+    new = {"keys": [RSA_KEY.jwk]}
+    with Client(
+        HTTPS, session_cookie=who["cookie"], organization=ORG, transport=transport
+    ) as client:
+        made = client.register_client("synthetic", "service", public, key="register")
+        ident = made.body["client_id"]
+        assert made.replayed == (cut == "after") and made.status == 201
+        assert made.body["token_endpoint"].startswith(HTTPS)
+        token, _ = store.issue_token(ident, "system/*.rs", 300)
+        changed = client.replace_client_keys(ident, new, key="replace")
+        assert changed.replayed == (cut == "after") and not store.access_token(token)
+        assert changed.body["tokens_dropped"] == 1
+        later, _ = store.issue_token(ident, "system/*.rs", 300, keys_version=1)
+        same = client.replace_client_keys(ident, new, key="replace")
+        assert same.replayed and same.body["tokens_dropped"] == 1 and store.access_token(later)
+        assert client.revoke_client(ident).status == 204
+        prior = client.register_client("synthetic", "service", public, key="register")
+        assert prior.replayed and prior.body["client_id"] == ident
+        assert prior.body["keys"] == made.body["keys"]
+        assert not any(k in prior.body for k in ("jwks", "token"))
     assert store.verify()["ok"]
 
 

@@ -99,6 +99,10 @@ def _template(path: str) -> str:
         return "/api/written/labelling/{assignment_id}"
     if path.startswith("/api/connections/"):
         return "/api/connections/{namespace}/{name}"
+    if path.startswith("/api/auth/keys/") and len(parts) == 6:
+        return "/api/auth/keys/{key_id}/rotate"
+    if path.startswith("/api/auth/clients/") and len(parts) == 6:
+        return "/api/auth/clients/{client_id}/keys"
     if path.startswith("/api/auth/") and len(parts) == 5:
         return "/".join(
             [
