@@ -49,7 +49,7 @@ from mendari.retrying import (
     read_within,
 )
 
-_STORE_CALLS = {
+_STORE_ADMIN_CALLS = {
     "add_store_key": ("POST", "/api/store/keys"),
     "revoke_store_key": ("DELETE", "/api/store/keys/{key_id}"),
     "promote_version": ("POST", "/api/store/promotions"),
@@ -61,7 +61,7 @@ _STORE_CALLS = {
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
 OPERATIONS: dict[tuple[str, str], str] = {
     **REGISTRY_OPERATIONS,
-    **{route: name for name, route in _STORE_CALLS.items()},
+    **{route: name for name, route in _STORE_ADMIN_CALLS.items()},
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
     ("POST", "/fhir/$decide"): "fhir_decide",
@@ -359,6 +359,7 @@ class Client(RegistryClient):
         json: Any = None,
         key: str | None = None,
         keyed: bool,
+        retry_body: bool = False,
         fhir_headers: Mapping[str, str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
     ) -> Answer:
@@ -376,7 +377,7 @@ class Client(RegistryClient):
         extensions = (
             {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
             if keyed
-            and (fhir_headers is not None or path.startswith(("/api/registry/", "/api/store/")))
+            and (retry_body or fhir_headers is not None or path.startswith("/api/registry/"))
             else {}
         )
         with self._http.stream(
@@ -636,9 +637,11 @@ class Client(RegistryClient):
             for value in params.values()
         ):
             raise ValueError("supply one identifier for each agent store path component")
-        method, template = _STORE_CALLS[operation]
+        method, template = _STORE_ADMIN_CALLS[operation]
         path = template.format(**{k: quote(v, safe=":") for k, v in params.items()})
-        return self._ok(operation, self._send(method, path, json=body, key=key, keyed=True))
+        return self._ok(
+            operation, self._send(method, path, json=body, key=key, keyed=True, retry_body=True)
+        )
 
     def add_store_key(self, public_pem: str, *, key: str | None = None) -> Answer:
         """Register an author's public key. A retry returns the original registration."""

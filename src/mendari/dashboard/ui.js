@@ -175,15 +175,15 @@ export const OWN_REQUEST = { "x-mendari-request": "1" };
 // kept nothing of it: asked again after those seconds, three tries in all, while less than
 // BUSY_PATIENCE_MS have passed since the first (a hold the server tried a minute is not tried
 // again here). A 503 without one is not about load, and a refusal of any other kind is the
-// view's to say, as is the last 503. Never asked again: a request whose answer never came.
+// view's to say, as is the last 503. Only a keyed caller can recover a lost response.
 const BUSY_TRIES = 3;
 const BUSY_PATIENCE_MS = 15_000;
 
 // A keyed store write can also wait out a rate limit or a busy key.
 // A business conflict without Retry-After always goes back to the person.
-function busySeconds(response, storeWrite) {
+function busySeconds(response, keyedStore) {
   const raw = (response.headers.get("retry-after") ?? "").trim();
-  const busy = response.status === 503 || (storeWrite && [409, 429].includes(response.status));
+  const busy = response.status === 503 || (keyedStore && [409, 429].includes(response.status));
   if (!busy || !/^[0-9]+$/.test(raw)) return null;
   const seconds = Number(raw);
   return seconds <= 30 ? seconds : null;
@@ -192,25 +192,25 @@ function busySeconds(response, storeWrite) {
 // The answer to a request, asked again while the server says it is too busy now.
 // `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
 // `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
-async function answered(path, init, retryBody = null) {
-  const started = Date.now();
+async function answered(path, init, retryBody = null, storeUntil = null) {
+  const until = storeUntil ?? Date.now() + BUSY_PATIENCE_MS;
   for (let tried = 1; ; tried += 1) {
     const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
     const response = await fetch(path, current);
-    const wait = busySeconds(response, path.startsWith("/api/store/") && init.headers["idempotency-key"]);
-    const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
+    const wait = busySeconds(response, storeUntil !== null);
+    const late = wait !== null && Date.now() + wait * 1000 > until;
     if (wait === null || tried >= BUSY_TRIES || late) return response;
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));
   }
 }
 
 export async function api(path, options = {}, asked = false) {
-  const { retryBody = null, ...rest } = options;
+  const { retryBody = null, storeUntil = null, ...rest } = options;
   const pin = orgPin();
   const headers = rest.headers
     ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await answered(path, { ...rest, headers }, retryBody);
+  const response = await answered(path, { ...rest, headers }, retryBody, storeUntil);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
@@ -218,7 +218,7 @@ export async function api(path, options = {}, asked = false) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
     const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
-    return api(path, next, true);
+    return api(path, { ...next, storeUntil }, true);
   }
   refusal(path, response, body);
   return body;
@@ -233,7 +233,7 @@ export async function storeWrite(method, path, body) {
     "content-type": "application/json", ...orgPin(),
     "idempotency-key": crypto.randomUUID(), "x-mendari-principal": state.me.id,
   };
-  const request = { method, body: JSON.stringify(body), headers };
+  const request = { method, body: JSON.stringify(body), headers, storeUntil: until };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const answer = await api(path, request);

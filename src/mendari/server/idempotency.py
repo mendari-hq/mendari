@@ -843,7 +843,8 @@ class _Keyed:
                 )
             if self.route.admin_write:
                 # These operations have no reservation or takeover phase.
-                raise StoreBusy("row", "the administrative key has no settled result")
+                source = "registry" if self.route.registry else "agent store"
+                raise StoreBusy("row", f"the {source} key has no settled result")
             if again:
                 return self._claim(row)
             taken = keys.take_over(
