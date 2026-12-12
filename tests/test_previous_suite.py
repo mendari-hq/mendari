@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from scripts import previous_suite as suite
@@ -22,6 +22,11 @@ SOURCE = {
     "writers": {"engine": "mendari-engine/5", "registry": "mendari-registry/3"},
     "module": "src/mendari/__init__.py",
     "python": "3.12.12",
+    "interpreter": ".venv/bin/python",
+    "pytest": "9.1.1",
+    "xdist": "3.8.0",
+    "environment_sha256": "0" * 64,
+    "postgres_configured": False,
 }
 COLLECTION = {"modules": [MODULE], "selected": [FIRST, SECOND], "deselected": {OTHER: ["browser"]}}
 PASSED = [["setup", "passed"], ["call", "passed"], ["teardown", "passed"]]
@@ -37,7 +42,7 @@ def session(*, collect: bool = False, distributed: bool = False) -> Document:
         if distributed:
             reports = {"gw0": {FIRST: PASSED}, "gw1": {SECOND: SKIPPED}}
             for name, cases in reports.items():
-                workers[name] = observe.witness(name, SOURCE, COLLECTION, cases, 0)
+                workers[name] = observe.witness(name, copy.deepcopy(SOURCE), COLLECTION, cases, 0)
         else:
             reports = {"local": {FIRST: PASSED, SECOND: SKIPPED}}
     return copy.deepcopy(
@@ -192,6 +197,22 @@ def test_no_empty_reference_no_unrepeated_or_self_baselined_candidate() -> None:
         suite.compare(reference, [wrong, copy.deepcopy(wrong)], workers=0)
 
 
+@pytest.mark.parametrize("problem", ["interpreter", "environment", "warning", "reason"])
+def test_repeating_incomplete_identity_or_warning_evidence_is_not_enough(problem: str) -> None:
+    reference, run = session(collect=True), session()
+    if problem == "interpreter":
+        reference["source"]["interpreter"] = "other/bin/python"
+    elif problem == "environment":
+        reference["source"]["environment_sha256"] = ""
+    elif problem == "warning":
+        run["warnings"] = [[]]
+    else:
+        run["reports"]["local"][SECOND][0].pop()
+    run["source"] = reference["source"]
+    with pytest.raises(ValueError):
+        suite.compare(reference, [run, copy.deepcopy(run)], workers=0)
+
+
 @pytest.mark.parametrize("problem", ["hidden", "extra", "duplicate", "selected", "missing"])
 def test_only_the_tags_own_marker_exclusions_count(problem: str) -> None:
     observed = observe.Observer()
@@ -220,9 +241,16 @@ def test_only_the_tags_own_marker_exclusions_count(problem: str) -> None:
         )
 
 
-def test_a_hidden_module_cannot_hide_in_both_the_reference_and_the_runs() -> None:
+@pytest.mark.parametrize("appears_empty", [False, True])
+def test_a_hidden_module_cannot_hide_in_both_the_reference_and_the_runs(
+    appears_empty: bool,
+) -> None:
+    reference = session(collect=True)
+    modules = [MODULE, "tests/test_hidden.py"]
+    if appears_empty:
+        reference["collection"]["modules"] = modules
     with pytest.raises(ValueError, match="module"):
-        suite.check_inventory(session(collect=True), [MODULE, "tests/test_hidden.py"])
+        suite.check_inventory(reference, modules)
 
 
 def test_observer_sees_real_pytest_skips_exclusions_and_warning_without_free_text(
@@ -235,7 +263,7 @@ def test_observer_sees_real_pytest_skips_exclusions_and_warning_without_free_tex
     monkeypatch.delenv("PYTEST_PLUGINS", raising=False)
     monkeypatch.setattr(observe, "source", lambda config: SOURCE)
     (tmp_path / "pytest.ini").write_text(
-        "[pytest]\ntestpaths = tests\nmarkers = browser\n"
+        "[pytest]\ntestpaths = tests\nmarkers = browser\nfilterwarnings = always::UserWarning\n"
         "addopts = -m 'not browser and not slow and not older'\n"
     )
     path = tmp_path / MODULE
@@ -250,7 +278,11 @@ def test_observer_sees_real_pytest_skips_exclusions_and_warning_without_free_tex
         "def test_browser(): assert False\n"
     )
     observer = observe.Observer()
-    assert pytest.main(["-q", "-p", "no:cacheprovider"], plugins=[observer]) == 0
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    try:
+        assert pytest.main(["-q", "-p", "no:cacheprovider"], plugins=[observer]) == 0
+    finally:
+        sys.modules.pop(path.stem, None)
     seen = observer.report()
     assert seen["collection"]["selected"] == [FIRST, SECOND, f"{MODULE}::test_three"]
     assert seen["collection"]["deselected"] == {OTHER: ["browser"]}
@@ -295,3 +327,192 @@ def test_no_candidate_or_missing_checkout_can_start_a_suite(tmp_path: Path) -> N
     for root in (suite.ROOT, tmp_path):
         with pytest.raises(ValueError):
             suite.checkout(root)
+
+
+def test_checkout_checks_real_git_bytes_even_when_the_index_hides_a_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.git_repo import git_in
+
+    # A tiny local history stands in for the pin. No interpreter is launched.
+    git = git_in(tmp_path)
+    git("init", "-q", "-b", "main")
+    test = tmp_path / MODULE
+    test.parent.mkdir()
+    test.write_text("def test_example(): pass\n")
+    (tmp_path / "uv.lock").write_text("")
+    (tmp_path / ".gitignore").write_text(".venv/\n")
+    git("add", ".")
+    git("commit", "-qs", "-m", "synthetic release")
+    git("tag", "-a", "v0.5.0", "-m", "synthetic")
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    pinned = suite.release()
+    for name, key, rev in (
+        ("COMMIT", "commit", "HEAD"),
+        ("TREE", "tree", "HEAD^{tree}"),
+        ("TAG_OBJECT", "tag_object", "refs/tags/v0.5.0"),
+    ):
+        pinned[key] = git("rev-parse", rev)
+        monkeypatch.setattr(suite.contract_snapshot, name, pinned[key])
+    pinned["lock_sha256"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    monkeypatch.setattr(suite, "release", lambda: pinned)
+    monkeypatch.setattr(suite, "version_problems", lambda tag, root: [])
+    assert suite.checkout(tmp_path) == [MODULE]
+    test.write_text("")
+    with pytest.raises(ValueError, match="dirty"):
+        suite.checkout(tmp_path)
+    git("update-index", "--assume-unchanged", MODULE)
+    with pytest.raises(ValueError, match="bytes"):
+        suite.checkout(tmp_path)
+    test.write_text("def test_example(): pass\n")
+    (tmp_path / ".git/shallow").write_text(pinned["commit"] + "\n")
+    with pytest.raises(ValueError, match="full checkout"):
+        suite.checkout(tmp_path)
+
+
+@pytest.mark.parametrize("change", ["complete", "postgres", "lost", "failed", "different"])
+def test_driver_invokes_only_the_tagged_python_and_never_confirms_partial_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    root, out = tmp_path / "tag", tmp_path / "evidence"
+    monkeypatch.setattr(suite, "checkout", lambda root: [MODULE])
+    postgres = change == "postgres"
+    url = "postgresql://127.0.0.1:56432/mendari_test"
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", url)
+    monkeypatch.setitem(SOURCE, "postgres_configured", postgres)
+    calls: list[Path] = []
+
+    def simulate(command: list[str], **options: Any) -> Any:
+        assert options["cwd"] == root
+        assert ("MENDARI_TEST_DATABASE_URL" in options["env"]) == postgres
+        assert command[:3] == [str(root / ".venv/bin/python"), "-I", "-B"]
+        observer = Path(command[3])
+        assert observer.read_bytes() == Path(observe.__file__).read_bytes()
+        assert not observer.is_relative_to(suite.ROOT)
+        collect = not calls
+        assert command[4:] == (["--collect-only", "-n0"] if collect else ["-n2"])
+        calls.append(observer)
+        report = observer.with_name("report.json")
+        result = session(collect=collect, distributed=not collect)
+        if change == "different" and len(calls) == 3:
+            result["warnings"].clear()
+        if change != "lost" or collect:
+            report.write_text(json.dumps(result))
+        return SimpleNamespace(returncode=int(change == "failed" and not collect))
+
+    monkeypatch.setattr(suite.subprocess, "run", simulate)
+    if change in {"complete", "postgres"}:
+        summary = suite.capture(root, out, 2, postgres=postgres)
+        assert len(set(calls)) == 3
+        assert json.loads((out / "summary.json").read_text()) == summary
+        assert summary["passed"] == summary["skipped"] == 1
+        assert summary["postgres_configured"] == postgres
+        assert all(url not in path.read_text() for path in out.iterdir())
+        assert (out / "run-2.json").is_file()
+    else:
+        with pytest.raises(ValueError):
+            suite.capture(root, out, 2)
+        assert not (out / "summary.json").exists()
+    with pytest.raises(FileExistsError):
+        suite.capture(root, out, 2)
+
+
+def test_postgres_is_explicit_local_test_only_and_never_in_the_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "MENDARI_TEST_DATABASE_URL"
+    monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError):
+        suite.environment(tmp_path, tmp_path, postgres=True)
+    local = "postgresql://127.0.0.1:56432/mendari_test"
+    for bad in (
+        local + "?host=elsewhere",
+        local.replace("127.0.0.1", "remote.invalid"),
+        local + "2",
+    ):
+        monkeypatch.setenv(name, bad)
+        with pytest.raises(ValueError):
+            suite.environment(tmp_path, tmp_path, postgres=True)
+    monkeypatch.setenv(name, local)
+    assert name not in suite.environment(tmp_path, tmp_path)
+    assert suite.environment(tmp_path, tmp_path, postgres=True)[name] == local
+
+
+def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
+    monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config
+) -> None:
+    """Exercise both sides of the xdist hooks with pytest's own report serialization."""
+    monkeypatch.setattr(observe, "source", lambda config: SOURCE)
+    worker, controller = observe.Observer(), observe.Observer()
+    remote: Any = SimpleNamespace(
+        config=SimpleNamespace(workerinput={"workerid": "gw0"}, workeroutput={}), exitstatus=0
+    )
+    local: Any = SimpleNamespace(config=SimpleNamespace(), exitstatus=0)
+    worker.pytest_sessionstart(remote)
+    controller.pytest_sessionstart(local)
+    worker.collection = COLLECTION
+    steps: list[tuple[str, Literal["setup", "call", "teardown"], Literal["passed", "skipped"]]] = [
+        (FIRST, "setup", "passed"),
+        (FIRST, "call", "passed"),
+        (FIRST, "teardown", "passed"),
+        (SECOND, "setup", "skipped"),
+        (SECOND, "teardown", "passed"),
+    ]
+    for nodeid, phase, outcome in steps:
+        report = pytest.TestReport(
+            nodeid=nodeid,
+            location=(MODULE, 1, "example"),
+            keywords={},
+            outcome=outcome,
+            when=phase,
+            longrepr=(MODULE, 1, "Skipped: example") if outcome == "skipped" else None,
+        )
+        worker.pytest_runtest_logreport(report)
+        data = pytestconfig.hook.pytest_report_to_serializable(config=pytestconfig, report=report)
+        data["worker_id"] = "gw0"
+        restored = pytestconfig.hook.pytest_report_from_serializable(config=pytestconfig, data=data)
+        controller.pytest_runtest_logreport(restored)
+    worker.pytest_sessionfinish(remote)
+    controller.pytest_testnodedown(remote.config, None)
+    controller.pytest_sessionfinish(local)
+    run = controller.report()
+    assert compare(run, copy.deepcopy(run), workers=1)["passed"] == 1
+    with pytest.raises(ValueError):
+        controller.pytest_testnodedown(remote.config, None)
+
+
+def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use this tree's own modules and a simulated prefix. No other Python runs here."""
+    from tests.support import writer_pin
+
+    root = suite.ROOT
+    monkeypatch.chdir(root)
+    config: Any = SimpleNamespace(
+        rootpath=root,
+        inipath=root / "pyproject.toml",
+        args=["tests"],
+        option=SimpleNamespace(markexpr=writer_pin.DEFAULT_MARKS, keyword="example"),
+    )
+    with pytest.raises(ValueError, match="default"):
+        observe.source(config)
+    config.option.keyword = ""
+    simulated = SimpleNamespace(
+        prefix=str(root / ".venv"),
+        executable=str(root / "other/bin/python"),
+        modules={name: sys.modules[name] for name in ("mendari", "tests.support.writer_pin")},
+        version=sys.version,
+    )
+    monkeypatch.setattr(observe, "sys", simulated)
+    with pytest.raises(ValueError, match="interpreter"):
+        observe.source(config)
+    simulated.executable = str(root / ".venv/bin/python")
+    observed = observe.source(config)
+    assert observed["module"] == "src/mendari/__init__.py"
+    assert observed["writers"] == writer_pin.marks()
+    monkeypatch.setattr(observe.metadata, "version", lambda name: "0.0.0")
+    with pytest.raises(ValueError, match="lock"):
+        observe.source(config)
