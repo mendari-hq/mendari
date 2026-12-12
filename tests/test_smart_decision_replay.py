@@ -74,6 +74,30 @@ def launched(
         yield app, ehr, opened(app, ehr)
 
 
+def test_smart_lease_expiry_before_record_keeps_the_decision_for_an_explicit_retry(
+    launched: tuple[TestClient, FakeEhr, str], db_target: str
+) -> None:
+    app, _, pin = launched
+    with AuditStore(db_target) as store:
+        attempts: list[str] = []
+
+        def expire(name: str, facts: Any) -> None:
+            attempts.append(name)
+            set_row(store, "lease_until = 0")
+
+        headers = {**KEY, PIN: pin}
+        with failpoints.install({"decision.record.before": expire}):
+            stale = app.post(PATH, headers=headers, json=DECIDE_BODY)
+        assert len(attempts) == 1
+        assert stale.status_code == 503 and int(stale.headers["retry-after"]) >= 1
+        assert decided(store) == 0
+        [old] = rows(store)
+        assert old["state"] == "reserved" and old["lease_until"] == 0
+        again = app.post(PATH, headers=headers, json=DECIDE_BODY)
+        assert again.status_code == 200 and again.json()["decision"]["id"] == old["ids"].split()[0]
+        assert decided(store) == 1 and store.verify()["ok"]
+
+
 def test_replay_for_the_same_launch_without_a_pin_returns_the_committed_view(
     launched: tuple[TestClient, FakeEhr, str],
     db_target: str,

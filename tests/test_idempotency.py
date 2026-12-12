@@ -846,6 +846,30 @@ def test_a_write_that_met_its_key_twice_is_503_with_retry_after(
     assert "Idempotent-Replayed" not in busy.headers
 
 
+def test_an_expired_owner_cannot_commit_or_start_a_second_decision_in_the_same_call(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    from mendari.core import failpoints
+
+    client, store = served
+    attempts: list[str] = []
+
+    def lapse(name: str, context: Any) -> None:
+        attempts.append(name)
+        set_row(store, "lease_until = 0")
+
+    key = {"Idempotency-Key": "decision-past-lease"}
+    with failpoints.install({"decision.record.before": lapse}):
+        refused = client.post(DECIDE, json=message(LETTER), headers=key)
+    assert len(attempts) == 1 and decided(store) == 0
+    assert refused.status_code == 503 and int(refused.headers["retry-after"]) >= 1
+    [old] = rows(store)
+    assert old["state"] == "reserved" and old["lease_until"] == 0
+    retry = client.post(DECIDE, json=message(LETTER), headers=key)
+    assert retry.status_code == 200 and retry.json()["id"] == old["ids"]
+    assert decided(store) == 1 and store.verify()["ok"]
+
+
 def test_a_decision_taken_over_mid_record_writes_nothing_and_is_409_with_retry_after(
     served: tuple[TestClient, AuditStore],
 ) -> None:
