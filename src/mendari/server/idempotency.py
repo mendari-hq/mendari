@@ -144,7 +144,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/audit/{decision_id}/feedback"): Route(
         "in_write", "the original feedback and any retrievable note", "feedback"
     ),
-    ("POST", "/api/audit/{decision_id}/erase"): Route("pending", _PENDING),
+    ("POST", "/api/audit/{decision_id}/erase"): Route(
+        "in_write", "the original group of input and note erasures", "erase"
+    ),
     ("POST", "/api/written/labelling/{assignment_id}"): Route("pending", _PENDING),
     # Governance.
     ("POST", "/api/governance"): Route(

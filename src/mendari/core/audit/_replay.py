@@ -304,6 +304,71 @@ class _Replays(_Notes):
             )
             return self._with_note(db, reply, decision, org, "feedback.recorded")
 
+    def replay_erasure(self, ids: Sequence[str], org: str) -> Replay | None:
+        """Only the original, contiguous erasure group. No reads of kept notes or input."""
+        if len(ids) != 4:
+            return None
+        decision, before, last, expected = ids
+        scope, scoped = _scope()
+        limit = MAX_WRITE_PARAMETERS // 7
+        with self._db.snapshot() as db:
+            source = db.one(
+                f"SELECT record FROM decisions d WHERE d.id = ? AND d.org = ? AND {scope}",
+                (decision, org, *scoped),
+            )
+            if source is None:
+                return None
+            # Both boundaries use the unique predecessor index. A later note and a
+            # second erasure have no bearing on this answer.
+            rows = db.all(
+                "SELECT prev_hash, hash, event, payload, created_at FROM audit_events "
+                "WHERE decision_id = ? AND seq BETWEEN "
+                "(SELECT seq FROM audit_events WHERE prev_hash = ?) AND "
+                "(SELECT seq FROM audit_events WHERE prev_hash = ?) ORDER BY seq LIMIT ?",
+                (decision, before, last, limit + 1),
+            )
+        record = _parsed(source["record"])
+        if not isinstance(record, dict) or not rows or len(rows) > limit:
+            return None
+        if rows[-1]["hash"] != expected or rows[-1]["prev_hash"] != last:
+            return None
+        notes: list[str] = []
+        erased_input = False
+        who = None
+        for row in rows:
+            kind = row["event"]
+            if (
+                erased_input
+                or row["prev_hash"] != before
+                or row["hash"]
+                != event_hash(before, decision, kind, row["payload"], row["created_at"])
+            ):
+                return None
+            before = row["hash"]
+            payload = _parsed(row["payload"])
+            if not isinstance(payload, dict) or payload.pop("org", None) != org:
+                return None
+            if kind == "note.erased" and isinstance(payload.get("note_id"), str):
+                notes.append(payload.pop("note_id"))
+            elif kind == "input.erased":
+                erased_input = True
+            else:
+                return None
+            if set(payload) != {"reason", "erased_by"} or (who is not None and who != payload):
+                return None
+            who = payload
+        assert who is not None
+        return Replay(
+            {
+                "decision_id": decision,
+                "input": erased_input,
+                "notes": notes,
+                **who,
+                "erased_at": rows[0]["created_at"],
+                "still_in_chain": record.get("input") is not None,
+            }
+        )
+
     def replay_review(self, ids: Sequence[str], org: str) -> Replay | None:
         """An entire review group, bounded by the original transaction and its two hashes."""
         if len(ids) != 3:

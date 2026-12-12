@@ -142,7 +142,8 @@ def test_an_erasure_retry_never_erases_a_later_note_or_rebuilds_the_input(
     erased = first.json()
     assert erased["notes"] and erased["input"] == (mode == "encrypt")
     assert erased["still_in_chain"] == (mode == "off")
-    assert client.post(path, json={"reason": "error"}, headers=header).status_code == 409
+    mismatch = client.post(path, json={"reason": "error"}, headers=header)
+    assert mismatch.status_code == 422 and mismatch.json()["error"] == "KeyMismatch"
     feedback = store.record_feedback(decision, rating="up", reporter="staff", note="later")
     later = feedback["note_ref"]["id"]
     again = client.post(path, json=body, headers=header)

@@ -905,6 +905,7 @@ def create_app(
             "outcome": outcome_replay(store),
             "review": lambda row: store.replay_review(row.ids, row.org),
             "feedback": lambda row: store.replay_feedback(row.ids, row.org),
+            "erase": lambda row: store.replay_erasure(row.ids, row.org),
             "approval": approval_replay(store, "governance.approved", "governance"),
             "revoke_approval": approval_replay(store, "governance.revoked", "governance"),
             "registry_approval": approval_replay(

@@ -376,6 +376,10 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   rating even if another has superseded it. A note under encryption or erased
   since the first answer stays unavailable. A replay never opens a sealed note
   or issues an action token. Read `replay.unavailable` before using the answer.
+- Retry `client.erase(decision_id, reason="request", key=request_id)` with the
+  same key to recover the original erasure time and note ids. Notes added later
+  remain intact. Erasing those notes requires a new key. Check `still_in_chain`
+  for plaintext kept in the immutable decision record. A key cannot remove it.
 - Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
   observation. Keep the key across retries. If another observation later corrects
   the label, the first key returns the original label and recorder and leaves

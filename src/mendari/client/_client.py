@@ -49,6 +49,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/audit/{decision_id}/outcome"): "outcome",
     ("POST", "/api/review/{decision_id}"): "review",
     ("POST", "/api/audit/{decision_id}/feedback"): "feedback",
+    ("POST", "/api/audit/{decision_id}/erase"): "erase",
     ("POST", "/api/governance"): "approve_automation",
     ("DELETE", "/api/governance/{approval_id}"): "revoke_approval",
     ("POST", "/api/registry-approvals"): "approve_registry_agent",
@@ -503,6 +504,13 @@ class Client:
             "expected": None if expected is None else dict(expected),
         }
         return self._ok("feedback", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def erase(self, decision_id: str, *, reason: str, key: str | None = None) -> Answer:
+        """Erase the retained input and notes once. Later notes require a new operation."""
+        path = f"/api/audit/{quote(decision_id, safe='')}/erase"
+        return self._ok(
+            "erase", self._send("POST", path, json={"reason": reason}, key=key, keyed=True)
+        )
 
     def outcome(
         self, decision_id: str, final_label: str, *, source: str, key: str | None = None

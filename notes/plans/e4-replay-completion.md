@@ -1123,3 +1123,11 @@ and 38 parameters, including the 15 key fields and the two fields of a
 prior rating's supersession on the same write. The decision and key lookup
 share one row. Review retained its prior byte and parameter ceilings.
 Both retain their original row and statement ceilings.
+
+An erasure with a key uses the committed first event's time for its answer
+and its note rows. Input-only erasures now have a replayable time without a
+new column. Two indexed predecessor hashes bound the original group. The
+replay checks order, hashes, organization, actor and reason. An added note
+survives a retry. The encrypted, plain and dropped-connection tests passed
+on SQLite and Postgres. The three new write shapes retain the existing
+one-statement limit, 18-row opening and 2,176-byte, 63-parameter ceilings.
