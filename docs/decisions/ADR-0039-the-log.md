@@ -834,6 +834,18 @@ the bridge retain their original bytes.
   its own origin, its own key (`MENDARI_REGISTRY_LOG_KEY`), heads signed after its writes and
   at least hourly (a scheduled job in the root `vercel.json`, where the registry runs) so a
   fresh one always exists.
+- **Separate identities in a shared database.** Opening either log with a configured
+  identity checks the other log's name, first public key and introductions. A
+  registry that opens with a signing key records its chosen public log key and
+  public acceptance key as `log.expected`. This records intent only. The first
+  head and its introduction still require the configured signers. A shipped
+  root must match the original key, including when the first signing turn runs
+  in a later process. Check the other store again before the first signature
+  or a rotation. On Postgres the two logs try a common transaction lock for
+  those changes, before reading each other's public history. The schema opening
+  takes that lock in its existing round trip and only requires it for creation
+  or migration. SQLite rechecks the choice inside its write transaction. A busy
+  lock defers work. Ordinary log turns retain their independent locks.
 - **The recalled set in every head.** The registry's head has a `recalls` line: the hash of the
   sorted list of every recalled version with its `agent.yanked` event's hash, up to that head
   (spec §10.6). A version is recalled at most once and nothing un-recalls one (the registry

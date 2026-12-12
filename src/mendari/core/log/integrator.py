@@ -58,6 +58,7 @@ from mendari import log_format
 from mendari.core import clock, failpoints, ids
 from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
 from mendari.core.db import (
+    LOG_IDENTITY_LOCK,
     SCHEMA_ROW,
     Backend,
     Insert,
@@ -67,7 +68,7 @@ from mendari.core.db import (
     Write,
     _alone_keys,
 )
-from mendari.core.log import ENGINE, REGISTRY, Layout
+from mendari.core.log import ENGINE, REGISTRY, Layout, identity
 from mendari.core.log import walked as checkpoint
 from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
 from mendari.core.log.tiles import (
@@ -117,11 +118,14 @@ def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
         if layout is REGISTRY
         else f"SELECT size, time, root, note FROM {layout.heads}"
     )
+    settings = (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT)
+    names = (*settings, identity.EXPECTED) if layout is REGISTRY else settings
+    marks = ", ".join("?" for _ in names)
     return (
         Read(
             f"SELECT {layout.key} AS name, value FROM {layout.settings} "
-            f"WHERE {layout.key} IN (?, ?, ?) AND {held} ORDER BY {layout.key}",
-            (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT),
+            f"WHERE {layout.key} IN ({marks}) AND {held} ORDER BY {layout.key}",
+            names,
             lock=True,
             share=True,  # a migration raises the mark only once the turn is over
         ),
@@ -266,6 +270,7 @@ class Integrator:
         origin: str | _AsRead | None = AS_READ,
         exported: Callable[[], str | None] = lambda: None,
         introduce_root: Callable[[VerifierKey, int], str] | None = None,
+        acceptance_key: bytes | None = None,
     ):
         self._db = store._db
         layout = REGISTRY if self._db.baseline.name == "mendari-registry" else ENGINE
@@ -283,6 +288,7 @@ class Integrator:
         self._seeds = [seed for seed in (key, next_key) if seed is not None]
         self._exported = exported
         self._introduce_root = introduce_root
+        self._acceptance_key = acceptance_key
         self._published: str | None = None
         self._read_at: float | None = None
         self._known: Head | None = None  # the newest head this process saw committed
@@ -366,6 +372,10 @@ class Integrator:
                 with backend.unchained(self._sqlite_reads[:3]) as db:
                     if db.found != found[:3]:
                         raise _Lost
+                    if built.head is not None and (not found[2] or built.turn.introduced):
+                        # An independent signer may have committed since our snapshot.
+                        # BEGIN IMMEDIATE serializes this final check with both logs.
+                        self._separate(db, built.head.origin)
                     db.commit_with(built.writes, "")
         if built.checked is not None:
             self._checked = built.checked
@@ -374,6 +384,22 @@ class Integrator:
         if built.saved is not None:
             self._saved = built.saved
         return replace(built.turn, seen=0 if self._known is None else self._known.size)
+
+    def _separate(self, db: Session, origin: str) -> None:
+        """Serialize the two stores' first signatures and rotations, never ordinary turns."""
+        if isinstance(self._db, PostgresBackend):
+            held = db.one(
+                "SELECT pg_try_advisory_xact_lock(?::int, ?::int) AS held",
+                LOG_IDENTITY_LOCK,
+            )
+            if not held or not held["held"]:
+                raise _Lost
+        try:
+            identity.separate(
+                db, self._layout, origin, self._seeds, acceptance=self._acceptance_key
+            )
+        except identity.IdentityError:
+            raise LogRefused(log_format.KEYS) from None
 
     def _planned(
         self, db: Session, found: Sequence[Rows], heartbeat: bool, introduce: bool
@@ -419,6 +445,17 @@ class Integrator:
             raise LogRefused(log_format.TILES, size)
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
         signing = self._signing(state, heartbeat, introduce)
+        if signing.time is not None:
+            if identity.EXPECTED in said:
+                first, signer = identity.registered(said[identity.EXPECTED])
+                if (
+                    state.trusted is None
+                    or state.trusted.root.keys != (first,)
+                    or self._acceptance_key not in (None, signer)
+                ):
+                    raise LogRefused(log_format.KEYS)
+            if not state.rooted or signing.introduce:
+                self._separate(db, state.origin)
         if self._layout is REGISTRY and signing.time is not None:
             from mendari.hub.publications import withdrawals_match
 

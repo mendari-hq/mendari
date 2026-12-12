@@ -14,10 +14,10 @@ from mendari.core.db import Baseline, Initial
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
+from mendari.core.log import REGISTRY, identity
 from mendari.core.spec import Outcome
 from mendari.errors import MendariError
 from mendari.log_format import MAX_TEXT_BYTES, leaf_text
-from mendari.settings import log_origin
 
 Rating = Literal["up", "down"]
 
@@ -920,6 +920,7 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
+    initial_reads=identity.opening_reads(REGISTRY),
     name="mendari-engine",
     version=5,
     anchor="audit_events",
@@ -1051,14 +1052,14 @@ def _refuse_unleafable(db: _Session) -> None:
     )
 
 
-def _first_rows(_db: _Session, found: int | None, _initial: Initial | None) -> list[str]:
+def _first_rows(db: _Session, found: int | None, initial: Initial | None) -> list[str]:
     """What opens the log (ADR-0039, point 12) in the transaction that makes the schema or brings it
     from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
     bridge, leaf 0, which names the chain's last event (0: an empty chain). An older release chains
     nothing after it: the fence is raised in the same transaction."""
     if found is not None and found >= LOG_OPENED_AT:
         return []
-    origin = log_origin().replace("'", "''")
+    origin = identity.engine_opening(db, initial).replace("'", "''")
     return [
         f" INSERT INTO settings (name, value) VALUES ('{LOG_ORIGIN}', '{origin}');",
         " INSERT INTO log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM audit_events;",

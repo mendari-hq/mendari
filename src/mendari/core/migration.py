@@ -19,8 +19,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from mendari.core.audit import ENGINE_SCHEMA, AuditStore
+from mendari.core.audit import ENGINE_SCHEMA, LOG_OPENED_AT, AuditStore
 from mendari.core.db import Baseline, check_baseline, schema_snapshot
+from mendari.core.log import identity
 from mendari.errors import MendariError
 
 
@@ -85,12 +86,17 @@ def migrate_database(
         # Validate both halves before starting either migration. The registry
         # repeats this check in the transaction that fixes the permanent name.
         if any(
+            baseline == ENGINE_SCHEMA and version is not None and version < LOG_OPENED_AT
+            for baseline, _, version in found
+        ):
+            identity.engine_opening(db)
+        if any(
             baseline.name == "mendari-registry" and version is not None and version < 4
             for baseline, _, version in found
         ):
-            from mendari.hub.registry import registry_opening_origin
+            from mendari.hub.registry import registry_opening
 
-            registry_opening_origin(db)
+            registry_opening(db)
     held = any(version is not None for _, _, version in found)
     states = []
     for baseline, opener, version in found:

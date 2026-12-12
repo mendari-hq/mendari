@@ -5,19 +5,22 @@ from __future__ import annotations
 
 import base64
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
 
 from mendari import AuditStore
+from mendari import log_format as fmt
 from mendari.core.log.integrator import Integrator
 from mendari.core.migration import migrate_database
-from mendari.errors import MendariError, NotMigrated
+from mendari.errors import MendariError, NotMigrated, StoreBusy
 from mendari.hub import registry, yank
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore
 from tests.support.log_tables import direct
-from tests.support.released import catalog, contents
+from tests.support.released import catalog, contents, downgrade
 from tests.test_registry_migration import as_released
 
 HUB = "example.org/registry"
@@ -75,6 +78,51 @@ def test_an_engine_created_after_the_registry_also_checks_its_identity(
     assert (catalog(db_target), contents(db_target)) == before
 
 
+def test_engine_preflight_cannot_open_over_an_existing_registry_identity(
+    db_target: str, signer: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    AuditStore(db_target).close()
+    downgrade(db_target, "engine", to=4)
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_ORIGIN")
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_KEY")
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ENGINE)
+    _set(monkeypatch, "MENDARI_LOG_KEY", signer)
+    before = catalog(db_target), contents(db_target)
+    for check in (True, False):
+        with pytest.raises(MendariError, match="different"):
+            migrate_database(db_target, check=check)
+        assert (catalog(db_target), contents(db_target)) == before
+
+
+def test_an_already_signed_registry_still_requires_its_own_acceptance_key(
+    db_target: str, signer: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+        store.create_namespace("active", "community", "Active")
+        before = contents(db_target)
+        with monkeypatch.context() as changed:
+            _set(changed, yank.KEY_ENV, os.urandom(32))
+            other = RegistryLog(store)
+            assert other.integrator().turn().alert == "log.untrusted"
+            with pytest.raises(fmt.LogRefused), other.snapshot():
+                pytest.fail("a different signer served an existing head")
+        assert contents(db_target) == before
+        assert RegistryLog(store).integrator().turn().signed
+
+
+def test_an_unreadable_first_key_commitment_never_signs_or_serves(
+    db_target: str, signer: bytes
+) -> None:
+    with RegistryStore(db_target) as store:
+        with direct(db_target) as db:
+            db.all("UPDATE hub_meta SET value = 'bad' WHERE key = 'log.expected'")
+        assert RegistryLog(store).integrator().turn().alert == "log.untrusted"
+        assert not store.verify()["ok"]
+
+
 @pytest.mark.parametrize("engine_first", [True, False])
 def test_two_signers_cannot_rotate_to_each_others_keys(
     db_target: str, signer: bytes, monkeypatch: pytest.MonkeyPatch, engine_first: bool
@@ -129,3 +177,53 @@ def test_missing_engine_settings_do_not_make_a_signed_engine_disappear(
     with pytest.raises(MendariError):
         RegistryStore(db_target, migrate=True).close()
     assert (catalog(db_target), contents(db_target)) == before
+
+
+def test_a_busy_identity_check_defers_creation_but_never_stops_a_current_open(
+    db_target: str, signer: bytes
+) -> None:
+    if not db_target.startswith(("postgres://", "postgresql://")):
+        pytest.skip("only Postgres uses a separate identity lock")
+    from mendari.core.db import _alone_keys
+
+    AuditStore(db_target).close()
+    with direct(db_target) as locker:
+        locker.all("BEGIN")
+        locker.all(
+            "SELECT pg_advisory_xact_lock(?::int, ?::int)",
+            _alone_keys(0, "mendari.log.identities"),
+        )
+        with AuditStore(db_target) as existing:
+            assert existing.verify()["ok"]
+        with pytest.raises(StoreBusy):
+            RegistryStore(db_target).close()
+        locker.all("ROLLBACK")
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+
+
+def test_racing_first_signatures_cannot_accept_the_same_key(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.log.integrator import Turn
+
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", HUB)
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ENGINE)
+    seed = os.urandom(32)
+    start = threading.Barrier(2)
+
+    def sign(writer: Integrator) -> Turn:
+        start.wait(timeout=10)
+        return writer.turn(heartbeat=True)
+
+    with (
+        AuditStore(db_target) as engine,
+        RegistryStore(db_target) as store,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        writers = (Integrator(engine, seed), Integrator(store, seed))
+        turns = list(pool.map(sign, writers))
+        assert sum(turn.signed for turn in turns) == 1
+        loser = writers[next(i for i, turn in enumerate(turns) if not turn.signed)]
+        assert loser.turn(heartbeat=True).alert == "log.untrusted"
+        assert store.verify()["ok"] and engine.verify()["ok"]
