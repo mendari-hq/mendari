@@ -9,10 +9,10 @@ import inspect
 import json
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -35,17 +35,68 @@ from mendari.client._logs import (
     commitment_of,
     raised,
 )
+from mendari.client._registry import REGISTRY_OPERATIONS, RegistryClient, registry_path
 from mendari.client._releases import ReleaseDowngraded, Releases
 from mendari.release_format import CHECKS, ReleaseRefused, Trusted
-from mendari.retrying import DEADLINE_S, HEADER, Retrying, new_key, read_within
+from mendari.retrying import (
+    DEADLINE_S,
+    HEADER,
+    MAX_ANSWER_BYTES,
+    READ_KEYED_BYTES,
+    AnswerTooLarge,
+    Retrying,
+    new_key,
+    read_within,
+)
+
+_STORE_CALLS = {
+    "upload_archive": ("POST", "/api/store/versions"),
+    "copy_agent": ("POST", "/api/store/copies"),
+    "edit_version": ("POST", "/api/store/versions/{digest}/edits"),
+    "add_store_key": ("POST", "/api/store/keys"),
+    "revoke_store_key": ("DELETE", "/api/store/keys/{key_id}"),
+    "promote_version": ("POST", "/api/store/promotions"),
+    "retire_promotion": ("POST", "/api/store/promotions/{promotion_id}/retire"),
+    "withdraw_version": ("DELETE", "/api/store/versions/{digest}"),
+}
 
 # Each keyed operation of the API, by its method and the route's template, and the call here
 # that makes it (`tests/test_client_contract.py` holds it to the server's table of keyed routes).
 OPERATIONS: dict[tuple[str, str], str] = {
+    **REGISTRY_OPERATIONS,
+    **{route: name for name, route in _STORE_CALLS.items()},
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
+    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide_fhir",
+    ("POST", "/fhir/$decide"): "fhir_decide",
+    ("POST", "/api/smart/decide"): "smart_decide",
     ("POST", "/api/agents/{namespace}/{name}/actions"): "ask_action",
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
+    ("POST", "/api/audit/{decision_id}/outcome"): "outcome",
+    ("POST", "/api/review/{decision_id}"): "review",
+    ("POST", "/api/audit/{decision_id}/feedback"): "feedback",
+    ("POST", "/api/audit/{decision_id}/erase"): "erase",
+    ("POST", "/api/written/labelling/{assignment_id}"): "grade",
+    ("POST", "/api/notice/acknowledge"): "acknowledge_notice",
+    ("POST", "/api/auth/keys"): "create_api_key",
+    ("POST", "/api/auth/keys/{key_id}/rotate"): "rotate_api_key",
+    ("POST", "/api/auth/invitations"): "create_invitation",
+    ("POST", "/api/auth/invitations/accept"): "accept_invitation",
+    ("POST", "/api/auth/access-requests"): "request_access",
+    ("POST", "/api/auth/access-requests/{request_id}"): "handle_access_request",
+    ("PUT", "/api/auth/members/{membership_id}/roles"): "set_membership_roles",
+    ("POST", "/api/auth/clients"): "register_client",
+    ("POST", "/api/auth/clients/{client_id}/keys"): "replace_client_keys",
+    ("PUT", "/api/connections/{namespace}/{name}"): "set_connection",
+    ("DELETE", "/api/connections/{namespace}/{name}"): "clear_connection",
+    ("DELETE", "/api/auth/keys/{key_id}"): "revoke_api_key",
+    ("DELETE", "/api/auth/invitations/{invitation_id}"): "revoke_invitation",
+    ("DELETE", "/api/auth/clients/{client_id}"): "revoke_client",
+    ("DELETE", "/api/auth/members/{membership_id}"): "remove_membership",
+    ("POST", "/api/governance"): "approve_automation",
+    ("DELETE", "/api/governance/{approval_id}"): "revoke_approval",
+    ("POST", "/api/registry-approvals"): "approve_registry_agent",
+    ("DELETE", "/api/registry-approvals/{approval_id}"): "revoke_registry_approval",
     ("POST", "/api/holds"): "hold",
     ("DELETE", "/api/holds/{hold_id}"): "lift",
 }
@@ -71,10 +122,6 @@ EXPORT_CAPS = {"checkpoint": log_format.MAX_NOTE_BYTES, "log-keys.json": log_for
 # most, each 32 bytes in base64 (past it, no proof was read: `consistency`).
 HEAD_CAP = log_format.MAX_HEAD_LINE_BYTES + 1024
 PROOF_CAP = (log_format.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
-# Every other answer is read no further than this: the engine's largest (a decision's, its texts
-# for a person included) is far below it, so whatever answers at the engine's address cannot fill
-# the runner's memory within the timeout (`AnswerTooLarge`).
-MAX_ANSWER_BYTES = 16 * 2**20
 # How many times a step is asked again when another client of the state file kept another head
 # between its proof and the step (`Moved`).
 STEP_TRIES = 5
@@ -138,10 +185,15 @@ class Answer:
     # later checks refuse (`dropped`), since nothing is left to check them against.
     log_dropped: tuple[str, ...] = ()
 
+    # The route selects the committed view and the location of the decision id.
+    log_route: str = log_format.ROUTES[0]
 
-class AnswerTooLarge(Exception):
-    """An answer larger than `MAX_ANSWER_BYTES`: no answer of the engine's is, so it is not the
-    engine's word, and nothing of it is kept."""
+    def _subject(self, route: str) -> str | None:
+        body = self.body
+        if route in log_format.ROUTES[1:] and isinstance(body, dict):
+            body = body.get("decision")
+        subject = body.get("id") if isinstance(body, dict) else None
+        return subject if isinstance(subject, str) else None
 
 
 class CallFailed(Exception):
@@ -172,7 +224,59 @@ class Ran:
 Effect = Callable[..., Any]
 
 
-class Client:
+def _fhir_omissions(body: Any) -> dict[str, str]:
+    """Read only the closed replay fields of an informational incomplete issue."""
+    missing = {}
+    entries = body.get("entry") if isinstance(body, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
+        item = entry.get("resource") if isinstance(entry, dict) else None
+        if not isinstance(item, dict) or item.get("resourceType") != "OperationOutcome":
+            continue
+        issues = item.get("issue")
+        for issue in issues if isinstance(issues, list) else ():
+            if not isinstance(issue, dict) or issue.get("severity") != "information":
+                continue
+            details = issue.get("details")
+            if issue.get("code") != "incomplete" or not isinstance(details, dict):
+                continue
+            field_name, codes = details.get("text"), details.get("coding")
+            if field_name not in ("evidence", "input_issues.resource", "reasons"):
+                continue
+            if isinstance(codes, list) and codes and isinstance(codes[0], dict):
+                why = codes[0].get("code")
+                if why in ("not_kept", "sealed"):
+                    missing[field_name] = why
+    return missing
+
+
+def _receipt_headers(salt: str | None, wait: int | None) -> dict[str, str]:
+    headers = {"accept": "application/json"}
+    if salt is not None:
+        headers["Mendari-Answer-Salt"] = salt
+    if wait is not None:
+        if type(wait) is not int or not 1 <= wait <= 5:
+            raise ValueError("wait must be between 1 and 5 seconds")
+        headers["Prefer"] = f"wait={wait}"
+    return headers
+
+
+def _links(after: Sequence[str], shadow: bool) -> list[tuple[str, str]]:
+    if isinstance(after, str):
+        raise ValueError("after must be a sequence of decision ids")
+    links = [("after", value) for value in after]
+    if shadow:
+        links.append(("shadow", "true"))
+    return links
+
+
+class _Omitted:
+    """Omitting a connection token keeps it on the same endpoint. None clears it."""
+
+
+_OMITTED = _Omitted()
+
+
+class Client(RegistryClient):
     """Mendari's API for a runner: `url` the deployment's address, `token` an API key that may
     decide (a bearer token), `transport` the HTTP transport underneath (`Retrying` is put over
     it), `deadline_s` how long a keyed call is asked again. `audience` is the principal release
@@ -191,6 +295,9 @@ class Client:
         url: str | httpx.URL,
         *,
         token: str | None = None,
+        session_cookie: str | None = None,
+        organization: str | None = None,
+        joining_only: bool = False,
         transport: httpx.BaseTransport | None = None,
         deadline_s: float = DEADLINE_S,
         timeout_s: float = 60.0,
@@ -202,6 +309,30 @@ class Client:
         export_transport: httpx.BaseTransport | None = None,
     ) -> None:
         headers = {"accept": "application/json"}
+        self._joining_only = joining_only
+        if session_cookie is not None or organization is not None or joining_only:
+            address = httpx.URL(url)
+            local = address.host in ("localhost", "127.0.0.1", "::1")
+            name = "mendari_session" if local else "__Host-mendari_session"
+            if (
+                token is not None
+                or address.scheme not in (("https", "http") if local else ("https",))
+                or not address.host
+                or address.userinfo
+                or address.query
+                or address.fragment
+                or session_cookie is None
+                or not re.fullmatch(name + r"=[A-Za-z0-9_-]{16,256}", session_cookie)
+                or (joining_only and organization is not None)
+                or (
+                    not joining_only
+                    and (not organization or not re.fullmatch(r"[!-~]{1,255}", organization))
+                )
+            ):
+                raise ValueError("use one local or HTTPS session with its active organization")
+            headers.update({"cookie": session_cookie, "x-mendari-request": "1"})
+            if organization is not None:
+                headers["x-mendari-org"] = organization
         if token:
             headers["authorization"] = f"Bearer {token}"
         # Every answer read within the timeout in all, not each read (`read_within`).
@@ -235,14 +366,55 @@ class Client:
 
     # -- the calls ---------------------------------------------------------------------------
 
-    def _send(
-        self, method: str, path: str, *, json: Any = None, key: str | None = None, keyed: bool
+    def _admin(
+        self, operation: str, key: str | None, body: dict[str, Any] | None = None, **params: str
     ) -> Answer:
-        headers = {}
+        if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
+            raise ValueError("registry administration requires a session and its organization")
+        method, path = registry_path(operation, params)
+        return self._ok(operation, self._send(method, path, json=body, key=key, keyed=True))
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any = None,
+        content: bytes | None = None,
+        key: str | None = None,
+        keyed: bool,
+        retry_body: bool = False,
+        fhir_headers: Mapping[str, str] | None = None,
+        query: Sequence[tuple[str, str]] | None = None,
+    ) -> Answer:
+        if self._joining_only and OPERATIONS.get((method, path)) not in (
+            "request_access",
+            "accept_invitation",
+        ):
+            raise ValueError("a joining session can only request access or accept an invitation")
+        headers = dict(fhir_headers or {})
+        if content is not None:
+            headers["content-type"] = "application/octet-stream"
+        if fhir_headers is not None and key is not None and not key.strip():
+            raise ValueError("the idempotency key cannot be empty")
         if keyed:
             key = key or new_key()
             headers[HEADER] = key
-        with self._http.stream(method, path, json=json, headers=headers) as response:
+        extensions = (
+            {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
+            if keyed
+            and (retry_body or fhir_headers is not None or path.startswith("/api/registry/"))
+            else {}
+        )
+        with self._http.stream(
+            method,
+            path,
+            json=json,
+            content=content,
+            headers=headers,
+            params=None if query is None else tuple(query),
+            extensions=extensions,
+        ) as response:
             # Read as it comes, no further than `MAX_ANSWER_BYTES` (a host that sends without end
             # holds no memory) nor longer than the timeout once its headers are in (the client's
             # own bound, `read_within`, holds the try as a whole).
@@ -298,6 +470,123 @@ class Client:
         path = f"/api/agents/{self._agent(agent_id)}/decide"
         answer = self._ok("decide", self._send("POST", path, json=dict(case), key=key, keyed=True))
         return self._kept_pending(answer)
+
+    def decide_fhir(
+        self,
+        agent_id: str,
+        data: Mapping[str, Any],
+        *,
+        after: Sequence[str] = (),
+        shadow: bool = False,
+        salt: str | None = None,
+        wait: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Send a Bundle, resource or prefetch for a JSON decision, proposed Task and receipt.
+
+        Reuse the same random base64url salt and key on retries. An incomplete replay
+        names withheld fields in Answer.unavailable and may have no safe Task.
+        """
+        headers = {"content-type": "application/fhir+json", **_receipt_headers(salt, wait)}
+        path = f"/api/agents/{self._agent(agent_id)}/fhir/decide"
+        reply = self._send(
+            "POST",
+            path,
+            json=dict(data),
+            keyed=True,
+            key=key,
+            fhir_headers=headers,
+            query=_links(after, shadow),
+        )
+        answer = self._ok("decide_fhir", reply)
+        return self._kept_pending(replace(answer, log_route=log_format.ROUTES[1]))
+
+    def smart_decide(
+        self,
+        agent_id: str,
+        focus: str,
+        *,
+        launch_cookie: str,
+        launch_id: str,
+        salt: str | None = None,
+        wait: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Decide for one existing SMART launch, pinned across all transport retries.
+
+        Give the engine's single launch cookie as name=value and the launch_id from
+        /api/smart/session. Use a client without a bearer or sign-in cookie. Only this
+        request carries the launch credential, never a log read or a call to the EHR.
+        """
+        address = self._http.base_url
+        local = address.host in ("localhost", "127.0.0.1", "::1")
+        name = "mendari_smart" if local else "__Host-mendari_smart"
+        if (
+            "authorization" in self._http.headers
+            or "cookie" in self._http.headers
+            or address.scheme not in (("https", "http") if local else ("https",))
+            or not address.host
+            or address.userinfo
+            or address.query
+            or address.fragment
+            or not re.fullmatch(name + r"=[A-Za-z0-9_-]{16,256}", launch_cookie)
+            or not re.fullmatch(r"[0-9a-f]{16}", launch_id)
+        ):
+            raise ValueError("use one local or HTTPS SMART launch with its launch id")
+        headers = {
+            **_receipt_headers(salt, wait),
+            "content-type": "application/json",
+            "cookie": launch_cookie,
+            "x-mendari-request": "1",
+            "x-mendari-launch": launch_id,
+        }
+        reply = self._send(
+            "POST",
+            "/api/smart/decide",
+            json={"agent_id": self._agent(agent_id), "focus": focus},
+            keyed=True,
+            key=key,
+            fhir_headers=headers,
+        )
+        answer = self._ok("smart_decide", reply)
+        return self._kept_pending(replace(answer, log_route=log_format.ROUTES[2]))
+
+    def fhir_decide(
+        self,
+        agent_id: str,
+        data: Mapping[str, Any],
+        *,
+        version: str | None = None,
+        focus: str | None = None,
+        after: Sequence[str] = (),
+        shadow: bool = False,
+        key: str | None = None,
+    ) -> Answer:
+        """Invoke POST /fhir/$decide on a Bundle. The collection Bundle carries its
+        own OperationOutcome issues for missing fields and has no body receipt."""
+        parameters: list[dict[str, Any]] = [
+            {"name": "agent", "valueString": self._agent(agent_id)},
+            {"name": "data", "resource": dict(data)},
+        ]
+        for name, value in (("version", version), ("focus", focus)):
+            if value is not None:
+                parameters.append({"name": name, "valueString": value})
+        reply = self._send(
+            "POST",
+            "/fhir/$decide",
+            json={"resourceType": "Parameters", "parameter": parameters},
+            keyed=True,
+            key=key,
+            query=_links(after, shadow),
+            fhir_headers={
+                "content-type": "application/fhir+json",
+                "accept": "application/fhir+json",
+            },
+        )
+        answer = self._ok("fhir_decide", reply)
+        if answer.replayed:
+            return replace(answer, unavailable=_fhir_omissions(answer.body))
+        return answer
 
     def ask_action(
         self,
@@ -386,6 +675,373 @@ class Client:
         body = {"decision_id": decision_id, "start_id": start_id, "outcome": outcome}
         path = f"/api/actions/{quote(action_id, safe='')}/receipt"
         return self._ok("receipt", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def approve_automation(
+        self,
+        agent_id: str,
+        reference: str,
+        *,
+        days: int = 180,
+        approver: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Record a time-limited approval using the caller's existing authority."""
+        body = {"agent_id": agent_id, "reference": reference, "days": days, "approver": approver}
+        return self._ok(
+            "approve_automation",
+            self._send("POST", "/api/governance", json=body, key=key, keyed=True),
+        )
+
+    def set_connection(
+        self,
+        agent_id: str,
+        endpoint: str,
+        *,
+        token: str | _Omitted | None = _OMITTED,
+        allow_origin: bool = False,
+        key: str | None = None,
+    ) -> Answer:
+        """Set a service endpoint. Omit token to keep it on an unchanged endpoint."""
+        path = f"/api/connections/{self._agent(agent_id)}"
+        body: dict[str, Any] = {"endpoint": endpoint}
+        if token is not _OMITTED:
+            body["token"] = token
+        if allow_origin:
+            body["allow_origin"] = True
+        return self._ok("set_connection", self._send("PUT", path, json=body, key=key, keyed=True))
+
+    def _store_write(
+        self,
+        operation: str,
+        key: str | None,
+        body: dict[str, Any] | bytes | None = None,
+        **params: str,
+    ) -> Answer:
+        if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
+            raise ValueError("agent store writes require a session and its organization")
+        if key is not None and not key.strip():
+            raise ValueError("the idempotency key cannot be empty")
+        if any(
+            not value
+            or not value.isprintable()
+            or value in (".", "..")
+            or "/" in value
+            or "\\" in value
+            for value in params.values()
+        ):
+            raise ValueError("supply one identifier for each agent store path component")
+        method, template = _STORE_CALLS[operation]
+        path = template.format(**{k: quote(v, safe=":") for k, v in params.items()})
+        return self._ok(
+            operation,
+            self._send(
+                method,
+                path,
+                json=None if isinstance(body, bytes) else body,
+                content=body if isinstance(body, bytes) else None,
+                key=key,
+                keyed=True,
+                retry_body=True,
+            ),
+        )
+
+    def upload_archive(self, archive: bytes, *, key: str | None = None) -> Answer:
+        """Submit one signed archive. Each attempt sends the identical bytes."""
+        if not isinstance(archive, bytes):
+            raise ValueError("supply the signed archive as bytes")
+        return self._store_write("upload_archive", key, archive)
+
+    def copy_agent(self, agent: str, name: str, *, key: str | None = None) -> Answer:
+        """Copy a served agent into the organization and recover that original draft."""
+        return self._store_write("copy_agent", key, {"agent": agent, "name": name})
+
+    def edit_version(
+        self, digest: str, files: Sequence[Mapping[str, str]], *, key: str | None = None
+    ) -> Answer:
+        """Replace text files in order and recover the child of this exact parent."""
+        edits = {"files": [dict(file) for file in files]}
+        return self._store_write("edit_version", key, edits, digest=digest)
+
+    def add_store_key(self, public_pem: str, *, key: str | None = None) -> Answer:
+        """Register an author's public key. A retry returns the original registration."""
+        return self._store_write("add_store_key", key, {"public_pem": public_pem})
+
+    def revoke_store_key(self, key_id: str, *, key: str | None = None) -> Answer:
+        """Revoke an author key once and recover the original revocation time."""
+        return self._store_write("revoke_store_key", key, key_id=key_id)
+
+    def promote_version(
+        self,
+        version: str,
+        reports: Sequence[str],
+        reference: str,
+        *,
+        note: str | None = None,
+        automate: bool = False,
+        key: str | None = None,
+    ) -> Answer:
+        """Promote an exact digest. A replay describes the original sign-off."""
+        body = {
+            "version": version,
+            "reports": list(reports),
+            "reference": reference,
+            "note": note,
+            "automate": automate,
+        }
+        return self._store_write("promote_version", key, body)
+
+    def retire_promotion(self, promotion_id: str, *, key: str | None = None) -> Answer:
+        """Retire this promotion only, even if the same version is served again."""
+        return self._store_write("retire_promotion", key, promotion_id=promotion_id)
+
+    def withdraw_version(self, digest: str, *, key: str | None = None) -> Answer:
+        """Withdraw a draft and recover its original withdrawal time."""
+        return self._store_write("withdraw_version", key, digest=digest)
+
+    def clear_connection(self, agent_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/connections/{self._agent(agent_id)}"
+        return self._ok("clear_connection", self._send("DELETE", path, key=key, keyed=True))
+
+    def revoke_api_key(self, key_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/keys/{quote(key_id, safe='')}"
+        return self._ok("revoke_api_key", self._send("DELETE", path, key=key, keyed=True))
+
+    def revoke_invitation(self, invitation_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/invitations/{quote(invitation_id, safe='')}"
+        return self._ok("revoke_invitation", self._send("DELETE", path, key=key, keyed=True))
+
+    def revoke_client(self, client_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/clients/{quote(client_id, safe='')}"
+        return self._ok("revoke_client", self._send("DELETE", path, key=key, keyed=True))
+
+    def remove_membership(self, membership_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/auth/members/{quote(membership_id, safe='')}"
+        return self._ok("remove_membership", self._send("DELETE", path, key=key, keyed=True))
+
+    def request_access(self, org: str, *, key: str | None = None) -> Answer:
+        """Ask once. The acknowledgement reveals nothing about the organization."""
+        return self._ok(
+            "request_access",
+            self._send("POST", "/api/auth/access-requests", json={"org": org}, key=key, keyed=True),
+        )
+
+    def accept_invitation(self, token: str, *, key: str | None = None) -> Answer:
+        """Join once. A retry never changes the session's selected organization."""
+        return self._ok(
+            "accept_invitation",
+            self._send(
+                "POST", "/api/auth/invitations/accept", json={"token": token}, key=key, keyed=True
+            ),
+        )
+
+    def set_membership_roles(
+        self, membership_id: str, roles: Sequence[str], *, key: str | None = None
+    ) -> Answer:
+        """Replace one membership's roles. A retry returns the original roles."""
+        path = f"/api/auth/members/{quote(membership_id, safe='')}/roles"
+        return self._ok(
+            "set_membership_roles",
+            self._send("PUT", path, json={"roles": list(roles)}, key=key, keyed=True),
+        )
+
+    def handle_access_request(
+        self,
+        request_id: str,
+        outcome: Literal["granted", "refused"],
+        *,
+        roles: Sequence[str] | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Grant or refuse one request once, even after that membership ends."""
+        body: dict[str, Any] = {"outcome": outcome}
+        if roles is not None:
+            body["roles"] = list(roles)
+        path = f"/api/auth/access-requests/{quote(request_id, safe='')}"
+        return self._ok(
+            "handle_access_request", self._send("POST", path, json=body, key=key, keyed=True)
+        )
+
+    def create_api_key(
+        self,
+        name: str,
+        role: str,
+        *,
+        scope: str | None = None,
+        preset: str | None = None,
+        days: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Issue a credential. Its value is unavailable after a lost response."""
+        body: dict[str, Any] = {"name": name, "role": role}
+        if days is not None:
+            body["days"] = days
+        if scope is not None:
+            body["scope"] = scope
+        if preset is not None:
+            body["preset"] = preset
+        return self._ok(
+            "create_api_key", self._send("POST", "/api/auth/keys", json=body, key=key, keyed=True)
+        )
+
+    def rotate_api_key(
+        self,
+        key_id: str,
+        *,
+        days: int | None = None,
+        overlap_hours: int | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Rotate once. The original overlap time survives a retry, the secret does not."""
+        body = {}
+        if days is not None:
+            body["days"] = days
+        if overlap_hours is not None:
+            body["overlap_hours"] = overlap_hours
+        path = f"/api/auth/keys/{quote(key_id, safe='')}/rotate"
+        return self._ok("rotate_api_key", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def create_invitation(
+        self, email: str, roles: Sequence[str], *, days: int | None = None, key: str | None = None
+    ) -> Answer:
+        """Create a single invitation. The link is shown only in the original response."""
+        body: dict[str, Any] = {"email": email, "roles": list(roles)}
+        if days is not None:
+            body["days"] = days
+        return self._ok(
+            "create_invitation",
+            self._send("POST", "/api/auth/invitations", json=body, key=key, keyed=True),
+        )
+
+    def register_client(
+        self,
+        name: str,
+        role: str,
+        jwks: Mapping[str, Any],
+        *,
+        scope: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Register a Backend Services client with its public key set."""
+        body: dict[str, Any] = {"name": name, "role": role, "jwks": dict(jwks)}
+        if scope is not None:
+            body["scope"] = scope
+        return self._ok(
+            "register_client",
+            self._send("POST", "/api/auth/clients", json=body, key=key, keyed=True),
+        )
+
+    def replace_client_keys(
+        self, client_id: str, jwks: Mapping[str, Any], *, key: str | None = None
+    ) -> Answer:
+        """Replace one registered public key set, invalidating the previous tokens once."""
+        path = f"/api/auth/clients/{quote(client_id, safe='')}/keys"
+        return self._ok(
+            "replace_client_keys",
+            self._send("POST", path, json={"jwks": dict(jwks)}, key=key, keyed=True),
+        )
+
+    def revoke_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/governance/{quote(approval_id, safe='')}"
+        return self._ok("revoke_approval", self._send("DELETE", path, key=key, keyed=True))
+
+    def approve_registry_agent(
+        self,
+        agent_id: str,
+        agent_digest: str,
+        reference: str,
+        *,
+        approver: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        body = {
+            "agent_id": agent_id,
+            "agent_digest": agent_digest,
+            "reference": reference,
+            "approver": approver,
+        }
+        return self._ok(
+            "approve_registry_agent",
+            self._send("POST", "/api/registry-approvals", json=body, key=key, keyed=True),
+        )
+
+    def revoke_registry_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/registry-approvals/{quote(approval_id, safe='')}"
+        return self._ok("revoke_registry_approval", self._send("DELETE", path, key=key, keyed=True))
+
+    def review(
+        self,
+        decision_id: str,
+        final_label: str,
+        *,
+        reviewer: str,
+        note: str | None = None,
+        texts: Mapping[str, str] | None = None,
+        deny_actions: tuple[str, ...] = (),
+        release_actions: tuple[str, ...] = (),
+        key: str | None = None,
+    ) -> Answer:
+        """Resolve a pending decision once, including its text and action verdicts."""
+        path = f"/api/review/{quote(decision_id, safe='')}"
+        body = {
+            "final_label": final_label,
+            "reviewer": reviewer,
+            "note": note,
+            "texts": dict(texts or {}),
+            "deny_actions": list(deny_actions),
+            "release_actions": list(release_actions),
+        }
+        return self._ok("review", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def feedback(
+        self,
+        decision_id: str,
+        rating: str,
+        *,
+        reporter: str | None = None,
+        expected: Mapping[str, str] | None = None,
+        note: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Rate a decision. A correction is a separate request with its own key."""
+        path = f"/api/audit/{quote(decision_id, safe='')}/feedback"
+        body = {
+            "rating": rating,
+            "reporter": reporter,
+            "note": note,
+            "expected": None if expected is None else dict(expected),
+        }
+        return self._ok("feedback", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def erase(self, decision_id: str, *, reason: str, key: str | None = None) -> Answer:
+        """Erase the retained input and notes once. Later notes require a new operation."""
+        path = f"/api/audit/{quote(decision_id, safe='')}/erase"
+        return self._ok(
+            "erase", self._send("POST", path, json={"reason": reason}, key=key, keyed=True)
+        )
+
+    def acknowledge_notice(self, *, key: str | None = None) -> Answer:
+        """Acknowledge the current notice. Use a fresh key for a newly reviewed version."""
+        return self._ok(
+            "acknowledge_notice",
+            self._send("POST", "/api/notice/acknowledge", key=key, keyed=True),
+        )
+
+    def grade(
+        self, assignment_id: str, labels: Mapping[str, str], *, key: str | None = None
+    ) -> Answer:
+        """Submit a blind grade and recover the original remaining count on a retry."""
+        path = f"/api/written/labelling/{quote(assignment_id, safe='')}"
+        return self._ok(
+            "grade", self._send("POST", path, json={"labels": dict(labels)}, key=key, keyed=True)
+        )
+
+    def outcome(
+        self, decision_id: str, final_label: str, *, source: str, key: str | None = None
+    ) -> Answer:
+        """Report an observation once. A deliberate correction gets a fresh key."""
+        path = f"/api/audit/{quote(decision_id, safe='')}/outcome"
+        body = {"final_label": final_label, "source": source}
+        return self._ok("outcome", self._send("POST", path, json=body, key=key, keyed=True))
 
     def hold(
         self,
@@ -675,7 +1331,7 @@ class Client:
         if self.log is None:
             return answer
         trust = self.log
-        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
+        subject = answer._subject(answer.log_route)
         try:
             if not isinstance(subject, str):
                 raise LogCheckFailed(log_format.MALFORMED, detail="the answer names no decision")
@@ -735,7 +1391,7 @@ class Client:
             raise LogCheckFailed(
                 log_format.EVENT_HASH, detail="the pending receipt names another decision"
             )
-        commitment = commitment_of(log_format.ROUTES[0], answer.content, data)
+        commitment = commitment_of(answer.log_route, answer.content, data)
         return self.log_heads.keep(trust.entry, subject, Pending(data, commitment))
 
     def _receipt_checked(
@@ -809,16 +1465,23 @@ class Client:
         return found
 
     def check_answer(
-        self, answer: Answer, *, receipt: Mapping[str, Any], route: str = log_format.ROUTES[0]
+        self,
+        answer: Answer,
+        *,
+        receipt: Mapping[str, Any],
+        route: str | None = None,
+        salt: bytes | None = None,
     ) -> log_format.Proved:
         """An answer checked by its full receipt (`receipt`, as served): the answer's bytes as
         received (`Answer.content`) are what its decision committed to, under the salt kept or
-        served (section 9.3). Code `answer` where they are not."""
+        served (section 9.3). For a complete replay after losing the first response,
+        pass the original 32 bytes of the caller's salt. A mismatch is code `answer`."""
         data = json.dumps(dict(receipt), separators=(",", ":")).encode()
-        subject = answer.body.get("id") if isinstance(answer.body, dict) else None
+        route = answer.log_route if route is None else route
+        subject = answer._subject(route)
         if not isinstance(subject, str):
             raise LogCheckFailed(log_format.ANSWER, detail="the answer names no decision")
-        checked = log_format.Answer(route, answer.content)
+        checked = log_format.Answer(route, answer.content, salt)
         return self._receipt_checked(data, subject, answer=checked)
 
     # -- release keys ------------------------------------------------------------------------

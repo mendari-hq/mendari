@@ -692,6 +692,18 @@ fallback paths, following a reference and code sets are in the spec
 ([the FHIR mapping](../spec/agent-manifest.md#91-the-fhir-mapping)). How an EHR connects is in
 [Connecting an EHR](connecting-an-ehr.md).
 
+For [keyed FHIR decisions](api.md#retrying-a-fhir-decision), retain the exact original
+agent digest and mapping while keys are live. A retry can rebuild a retired version's
+proposal from that version and the input the caller resends. A changed mapping cannot
+supply an older decision's Task. Once the decision commits, a retry makes no new
+call to your service.
+
+A [SMART retry](api.md#retrying-a-smart-decision) can recover the original focus and
+patient references only through the same live launch. Return the requested resource
+type and id. Use a relative `Patient/<id>` reference or that same reference under the
+launch's FHIR base. Another spelling can leave the replay without a Task. An unfinished
+decision may ask your service again with the same upstream key, so deduplicate that call.
+
 ## 14. Publish the card
 
 ```bash

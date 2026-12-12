@@ -550,6 +550,7 @@ def add_backend_routes(
             created_by=principal.actor,
             scopes=scope,
             jwks=keys,
+            token_endpoint=settings.token_url,
         )
         security_log.event(
             "admin.client.registered",

@@ -18,10 +18,11 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
+from uuid import UUID
 
 import httpx
 import pytest
-from playwright.sync_api import Browser, Locator, Page, expect
+from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from mendari.providers import reach
 from mendari.server.app import create_app
@@ -86,6 +87,54 @@ def connect(section: Locator, address: str, token: str | None = None) -> None:
     if token is not None:
         section.locator("#connection-token").fill(token)
     section.get_by_role("button", name="Save connection").click()
+
+
+@pytest.mark.parametrize("cut", ["network", "body", "busy"])
+def test_a_lost_connection_save_reuses_its_key_without_showing_the_token(
+    site: Site,
+    service: Service,  # noqa: F811
+    cut: str,
+) -> None:
+    admin = window(site, "lead", "admin")
+    section = card(admin)
+    sends: list[tuple[str, str, str]] = []
+
+    def interrupt(route: Route) -> None:
+        if route.request.method != "PUT":
+            route.continue_()
+            return
+        headers = route.request.headers
+        sends.append(
+            (
+                headers.get("idempotency-key", ""),
+                headers.get("x-mendari-principal", ""),
+                headers.get("x-mendari-org", ""),
+            )
+        )
+        if len(sends) > 1:
+            route.continue_()
+            return
+        done = route.fetch()
+        assert done.status == 200
+        done.dispose()
+        if cut == "busy":
+            route.fulfill(status=503, headers={"retry-after": "0"}, json={"detail": "busy"})
+        elif cut == "body":
+            route.fulfill(status=200, content_type="application/json", body='{"connection":')
+        else:
+            route.abort("failed")
+
+    admin.route("**/api/connections/**", interrupt)
+    connect(section, service.url, TOKEN)
+    expect(section).to_contain_text(f"Connected to {service.url}.")
+    assert len(sends) == 2 and sends[0] == sends[1]
+    key, actor, organization = sends[0]
+    assert UUID(key).version == 4 and actor and organization == CLINIC_A
+    assert TOKEN not in admin.content()
+    expect(section.locator("#connection-token")).to_have_value("")
+    with site.store._db.snapshot() as db:
+        events = db.all("SELECT hash FROM audit_events WHERE event = 'agent_connection.set'")
+    assert len(events) == 1
 
 
 def test_an_administrator_connects_checks_changes_and_clears_an_agents_service(

@@ -23,7 +23,7 @@ from mendari.sandbox.code_systems import CASE_SYSTEM
 from mendari.sandbox.fhir_records import message_entries
 from mendari.sandbox.fhir_workflow import _process_batch
 from mendari.standards import us_core
-from mendari.standards.fhir import FhirAdapter
+from mendari.standards.fhir import DECISION_ID_SYSTEM, FhirAdapter
 from tests.conftest import CHART_DIR, DEMO_AGENT_DIR, TRIAGE_DIR
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,10 +50,17 @@ class StaleFhir:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == "engine.test":
             self.decisions += 1
-            decision = {"outcome": "AUTO", "recommendation": "refill", "priority": "routine"}
-            return httpx.Response(
-                200, json={"decision": decision, "task": {"resourceType": "Task"}}
-            )
+            decision = {
+                "id": "synthetic",
+                "outcome": "AUTO",
+                "recommendation": "refill",
+                "priority": "routine",
+            }
+            task = {
+                "resourceType": "Task",
+                "identifier": [{"system": DECISION_ID_SYSTEM, "value": decision["id"]}],
+            }
+            return httpx.Response(200, json={"decision": decision, "task": task})
         if request.method == "GET":
             return httpx.Response(200, json={"entry": [{"resource": self.cached_search}]})
         if request.method == "PUT":

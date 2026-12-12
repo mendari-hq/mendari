@@ -202,6 +202,28 @@ A hold is tried for a minute before it is refused, so holding automation (First 
 through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:
 a probe does not restart an overloaded engine.
 
+## A FHIR decision or Task lost its response
+
+1. For a [keyed FHIR decision](../guides/api.md#retrying-a-fhir-decision) less than a
+   day old, retry the same request under the same principal and organization with its
+   original key. First check that no input hash key rotation or restore crossed the
+   request. If one did, check the audit trail before sending anything. Keep keys, salts
+   and case data out of incident reports.
+   For [SMART](../guides/api.md#retrying-a-smart-decision), keep the same active launch,
+   window pin, agent and focus. Stop if the launch ended, changed or lost permission.
+   A refusal can follow a commit if the session ended while the answer was being built.
+   Have an authorized reader check the organization's trail before anyone decides again.
+   Never copy launch credentials into an incident report.
+2. Respect `Retry-After` on a live reservation. Stop on a `409` without a retry time,
+   a `410`, a changed request (`422`) or a server that refuses keys. Check the committed
+   decision by its identifier. A JSON replay can omit the Task. The FHIR operation
+   returns a terminal OperationOutcome when it cannot reconstruct a safe proposal.
+   A later review may have changed the served Task.
+3. If a Task write to the EHR lost its answer, search that EHR by the decision
+   identifier before another write. Keep the Communication claimed until the result
+   is known. Reconcile an existing Task with the workflow owner. Use a conditional
+   create only when the EHR supports it and the work is still authorized.
+
 ## Telling people
 
 - **The organizations affected**: tell their administrators, whom the organization ids in the

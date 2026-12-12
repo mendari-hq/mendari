@@ -85,10 +85,15 @@ FUZZED: dict[str, str] = {
     "hub/site_signing.py": SERVER_HUB,
     "hub/evaluations.py": SERVER_HUB,
     "hub/acceptance.py": SERVER_HUB,
+    "hub/admin_history.py": SERVER_HUB,
+    "client/_registry.py": SERVER_HUB,
     "hub/yank.py": SERVER_HUB,
     "hub/checkpoint.py": SERVER_HUB,
     "mcp.py": SERVER_HUB,
     "agent_kit.py": SERVER_HUB,
+    "server/fhir_replay.py": SERVER_HUB,
+    "server/registry_retries.py": SERVER_HUB,
+    "server/smart_replay.py": SERVER_HUB,
 }
 
 # Untrusted input reaches it only through a fuzzed parser's entry point, named beside it, and
@@ -179,7 +184,11 @@ OWN: tuple[str, ...] = (
     "notices.py",
     "settings.py",
     "hub/evaluation_page.py",
+    "hub/admin_approval.py",  # candidate rows from the registry's own opening
+    "hub/admin_keys.py",  # the middleware's typed claim and the database clock
+    "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
     "core/audit/__init__.py",
+    "core/audit/_fhir_replay.py",  # scoped immutable rows and previously validated events
     "core/audit/_accounts.py",
     "core/audit/_administrative_events.py",
     "core/audit/_base.py",
@@ -312,6 +321,9 @@ NO_INPUT: tuple[str, ...] = (
     "providers/signals.py",
     "server/__init__.py",
     "server/api_docs.py",
+    "server/fhir_contract.py",  # OpenAPI response schemas
+    "server/registry_contract.py",  # OpenAPI response schemas
+    "server/store_contract.py",  # store OpenAPI response schemas
     "server/asgi.py",
     "server/capacity.py",
     "server/headers.py",

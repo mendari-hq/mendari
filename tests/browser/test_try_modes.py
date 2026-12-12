@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -81,6 +82,27 @@ def test_fhir_errors_are_said_under_the_input(page: Page, agent_id: str) -> None
     expect(page.locator("#result")).to_be_empty()
     mode(page, "Form")  # back to the record, as it was
     expect(page.locator("#record-form [data-path]").first).to_be_visible()
+
+
+def test_fhir_busy_retry_reuses_one_key_and_a_new_press_gets_another(page: Page) -> None:
+    keys: list[str] = []
+
+    def busy_once(route: Route) -> None:
+        keys.append(route.request.headers.get("idempotency-key", ""))
+        if len(keys) == 1:
+            route.fulfill(status=503, headers={"Retry-After": "0"}, json={})
+        else:
+            route.continue_()
+
+    page.route("**/fhir/decide", busy_once)
+    open_agent(page, TRIAGE, "try")
+    mode(page, "FHIR")
+    page.get_by_label("FHIR R4 JSON").fill(json.dumps(fhir_example()))
+    for _ in range(2):
+        page.locator("#decide").click()
+        expect(page.locator("#result-title")).to_be_focused()
+    assert len(keys) == 3 and keys[0] == keys[1] != keys[2]
+    assert all(uuid.UUID(key).version == 4 for key in keys)
 
 
 def test_the_new_routes_ask_for_the_notice_like_decide(page: Page) -> None:

@@ -91,6 +91,15 @@ _KEYED_STATUSES = frozenset({409, 429, 503})
 # A request's own bound on reading its answer, in seconds (`read_within`), where the client's
 # would end a longer one too soon (a registry's archive, a Bulk file).
 READ_WITHIN = "mendari.read_within_s"
+# Opt in to receiving a complete, bounded success inside a keyed try. Streaming
+# callers keep the original transport contract unless they supply this limit.
+READ_KEYED_BYTES = "mendari.read_keyed_bytes"
+# Bound a decision reply (including any held text), for the client and sandbox.
+MAX_ANSWER_BYTES = 16 * 2**20
+
+
+class AnswerTooLarge(Exception):
+    """Stop reading a successful answer as soon as it exceeds the client's byte limit."""
 
 
 def _pause(seconds: float) -> None:
@@ -190,10 +199,22 @@ class Retrying(httpx.BaseTransport):
         """A request with a key, asked again until its deadline."""
         until = _now() + self._deadline_s
         attempt = 0
+        limit = request.extensions.get(READ_KEYED_BYTES)
         while True:
             try:
                 _begin(request)
+                if limit is not None:
+                    held = request.extensions.get(_HELD)
+                    reading = (
+                        held
+                        if isinstance(held, _Reading)
+                        else _Reading(request, self._deadline_s, _now)
+                    )
+                    # Bound every attempt, including a transport used without read_within.
+                    reading.until = min(reading.until, reading.monotonic() + max(0, until - _now()))
                 response = self._transport.handle_request(request)
+                if limit is not None and response.is_success:
+                    return _received(response, reading, int(limit))
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
                 attempt += 1
@@ -211,16 +232,47 @@ class Retrying(httpx.BaseTransport):
         self._transport.close()
 
 
+def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.Response:
+    """Consume a bounded success while a transport cut is still retryable.
+
+    Keep the original status and media type. httpx has already decoded these bytes,
+    so never ask the outer client to decompress the answer a second time.
+    """
+    data = bytearray()
+    try:
+        for block in response.iter_bytes():
+            if len(data) + len(block) > limit:
+                raise AnswerTooLarge(f"an answer is {limit} bytes at most")
+            if reading.monotonic() > reading.until:
+                raise reading.late()
+            data.extend(block)
+    finally:
+        response.close()
+    headers = httpx.Headers(response.headers)
+    declared = headers.get("content-length")
+    if (
+        declared is not None
+        and "content-encoding" not in headers
+        and (declared.strip().lstrip("0") or "0") != str(len(data))
+    ):
+        raise httpx.RemoteProtocolError("the answer ended at a different length")
+    for name in ("content-encoding", "content-length", "transfer-encoding"):
+        headers.pop(name, None)
+    return httpx.Response(
+        response.status_code, headers=headers, content=bytes(data), extensions=response.extensions
+    )
+
+
 class _Reading:
     """One try of a request held to `bound_s` in all, on `clock`: from when it is sent (`begin`,
     again at each try, `Retrying`) to the last byte of its answer."""
 
     def __init__(self, request: httpx.Request, bound_s: float, clock: Callable[[], float]) -> None:
-        self.request, self.bound_s, self.clock = request, bound_s, clock
+        self.request, self.bound_s, self.monotonic = request, bound_s, clock
         self.until = clock() + bound_s
 
     def begin(self) -> None:
-        self.until = self.clock() + self.bound_s
+        self.until = self.monotonic() + self.bound_s
 
     def late(self) -> httpx.ReadTimeout:
         return httpx.ReadTimeout(
@@ -230,7 +282,7 @@ class _Reading:
     def left(self, timeout: float | None, late: type[Exception]) -> float:
         """What is left of the bound, or `timeout` if that is less; `late` (httpcore's timeout of
         the step) once nothing is left, so that no step starts after the bound."""
-        left = self.until - self.clock()
+        left = self.until - self.monotonic()
         if left <= 0:
             raise late(f"the answer took longer than {self.bound_s:g} s in all")
         return left if timeout is None else min(timeout, left)
@@ -362,7 +414,7 @@ class _Within(httpx.SyncByteStream):
             finally:
                 _READING.reset(token)
             yield part
-            if self._reading.clock() > self._reading.until:
+            if self._reading.monotonic() > self._reading.until:
                 raise self._reading.late()
 
     def close(self) -> None:

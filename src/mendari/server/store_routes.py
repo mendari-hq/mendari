@@ -9,17 +9,18 @@ administrators (`keys`, people only). Every route acts for the organization the 
 person through for (`org_of`), never one a body, a query or a path names: another
 organization's version, key or upload answers as one that does not exist (`404`).
 
-A new version (an upload, a copy, an edit) passes, before any row is written, the archive's own
-checks (size, signature by one of the organization's author keys, names, expansion; an upload),
-the PHI detector over every text file (a refusal answers `422` with the report: kinds, files,
-lines and counts, never a value), the load on the bounded engine, the namespace rule (its id is
-`<organization>/<name>`), then the validation and dataset checks (kept with it).
+For an upload the store checks the archive size, signature by a trusted author, names and
+expansion. Every upload, copy or edit passes the PHI detector before file staging. A refusal
+answers `422` with kinds, files, lines and counts, never a matched value. The store loads the
+agent on the bounded engine, checks its namespace and records validation and dataset checks
+with the version. A keyed request reserves its version id before any of this work.
 
 No draft is served: no decide route reads the store (LP-20h adds promotion). The security log
 names ids, digests and counts only; the access line names the route's template."""
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -31,8 +32,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
+from mendari.core import idempotency
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
+from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
 from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
@@ -40,7 +43,7 @@ from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
-from mendari.server.errors import log_waiting, provider_s
+from mendari.server.errors import identified, log_waiting, provider_s
 from mendari.server.limits import DEFAULT_RATES, Rate
 
 TAG = "Agent store"
@@ -211,6 +214,9 @@ def add_store_routes(
         parent: str | None = None,
         copied_from: Mapping[str, str] | None = None,
         expect_digest: str | None = None,
+        author_key: str | None = None,
+        original_manifest: bytes | None = None,
+        expect_version: tuple[str, str] | None = None,
     ) -> JSONResponse:
         """Every check a new version passes, then the version as the uploader may see it."""
         try:
@@ -223,6 +229,9 @@ def add_store_routes(
                 copied_from=copied_from,
                 claimed=claimed,
                 expect_digest=expect_digest,
+                author_key=author_key,
+                original_manifest=original_manifest,
+                expect_version=expect_version,
             )
         except PhiRejected as error:
             security_log.event(
@@ -233,7 +242,9 @@ def add_store_routes(
                 org=org,
                 count=len(error.report["findings"]),
             )
-            return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
+            return JSONResponse(
+                identified({"detail": str(error), "phi": error.report}), status_code=422
+            )
         except StoreError as error:
             security_log.event(
                 "store.version.refused", outcome="refused", reason="checks", actor=by, org=org
@@ -243,6 +254,15 @@ def add_store_routes(
         # The version as its transaction wrote it: no read after the commit, which a busy store
         # would refuse after the version was kept (ADR-0029).
         return JSONResponse(_detail(made.row), status_code=201)
+
+    def replay_version(
+        request: Request, source: str, key: idempotency.KeyRow
+    ) -> idempotency.Replay | None:
+        person(request)
+        row = store.replay_version(key, source)
+        return idempotency.Replay(_detail(row)) if row is not None else None
+
+    app.state.store_version_replay = replay_version
 
     def owned(org: str, digest: str, *, states: tuple[str, ...] | None = None) -> dict[str, Any]:
         try:
@@ -354,6 +374,7 @@ def add_store_routes(
             verified.files,
             source="upload",
             expect_digest=str(verified.manifest.get("digest")),
+            author_key=verified.key_id,
         )
 
     @app.post("/api/store/uploads", status_code=201, tags=[TAG], summary="Begin an archive")
@@ -411,6 +432,23 @@ def add_store_routes(
         with suppress(Unavailable):
             store.finish_upload(org, upload_id)
 
+    def copy_target(org: str, body: CopyRequest) -> tuple[Agent | None, str, str]:
+        source = served().get(body.agent)
+        target = f"{org}/{body.name}"
+        resolved = None if source is None else (source.id, source.version, source.digest)
+        return source, target, _sha(["store-copy/1", resolved, target])
+
+    def reserve_copy(org: str, raw: bytes) -> str:
+        """Resolve from installed metadata only, when reserving a new request."""
+        try:
+            body = CopyRequest.model_validate(json.loads(raw))
+        except (ValueError, RecursionError):
+            # Leave validation and its ordinary sanitized 422 to FastAPI.
+            return _sha(["store-copy/1", "invalid"])
+        return copy_target(org, body)[2]
+
+    app.state.store_copy_target = reserve_copy
+
     @app.post(
         "/api/store/copies",
         status_code=201,
@@ -428,16 +466,37 @@ def add_store_routes(
         by, org = person(request)
         if not NAME.fullmatch(body.name):
             raise HTTPException(422, "a name is lower-case letters, digits and hyphens")
-        source = served().get(body.agent)
+        source, target, pin = copy_target(org, body)
+        claim = idempotency.claimed("store_version.created")
+        if claim is not None and claim.ids[1] != pin:
+            raise HTTPException(
+                409,
+                "The served source changed. Check the agent store and the current source "
+                "before starting a new copy.",
+            )
         if source is None:
             raise HTTPException(404, "no such agent served here to copy")
-        files = {
-            path.relative_to(source.root).as_posix(): path.read_bytes()
-            for path in agent_files(source.root)
-        }
-        files[MANIFEST] = _renamed(files[MANIFEST], f"{org}/{body.name}")
+        try:
+            files = {
+                path.relative_to(source.root).as_posix(): path.read_bytes()
+                for path in agent_files(source.root)
+            }
+            original = files[MANIFEST]
+            files[MANIFEST] = _renamed(original, target)
+        except (OSError, KeyError, UnicodeDecodeError):
+            raise HTTPException(
+                409, "The served files changed. Check the source before copying."
+            ) from None
         copied = {"id": source.id, "version": source.version, "digest": source.digest}
-        return admitted(org, by, files, source="copy", copied_from=copied)
+        return admitted(
+            org,
+            by,
+            files,
+            source="copy",
+            copied_from=copied,
+            original_manifest=original,
+            expect_version=(target, source.version),
+        )
 
     @app.post(
         "/api/store/versions/{digest}/edits",
@@ -538,7 +597,7 @@ def add_store_routes(
         """Withdraw a draft of your organization's store: its row and events stay, its files are
         freed 30 days later."""
         by, org = person(request)
-        owned(org, digest, states=(DRAFT,))
+        # The scoped draft check shares the locked opening with the retry key.
         try:
             moved = store.withdraw(org, digest, by=by)
         except StoreError as error:
@@ -975,6 +1034,23 @@ def add_store_routes(
 
     # -- promotion (LP-20h) -------------------------------------------------------------------
 
+    def promotion_actor(request: Request) -> tuple[str, str]:
+        claim = idempotency.claimed()
+        if claim is not None:
+            request.state.promotion_owner = claim.owner
+        return person(request)
+
+    def replay_admin(request: Request, key: idempotency.KeyRow) -> idempotency.Replay | None:
+        person(request)
+        answer = store.replay_admin(key)
+        # A lost COMMIT reply can skip the handler's cache invalidation. Refresh
+        # only for our own verified commit, never for a resend or a losing guard.
+        if answer is not None and getattr(request.state, "promotion_owner", None) == key.claim:
+            on_promotion()
+        return answer
+
+    app.state.store_admin_replay = replay_admin
+
     @app.get("/api/store/promotions", tags=[TAG], summary="Promotions, and what may be promoted")
     def store_promotions(request: Request) -> dict[str, Any]:
         """For `governance` and administrators: the organization's promotions (in force and
@@ -1004,7 +1080,7 @@ def add_store_routes(
         Refused when you made it or any version it was made from. The promoted version of the
         same agent before it is retired. At risk levels 2 and 3 it still automates only with the
         automation approval of its digest. Chained `store_version.promoted`."""
-        by, org = person(request)
+        by, org = promotion_actor(request)
         try:
             made = store.promote(
                 org,
@@ -1030,7 +1106,7 @@ def add_store_routes(
     def retire_promotion(request: Request, promotion_id: str) -> dict[str, Any]:
         """Stop serving a promoted version: the organization is served no version of that agent
         until another is promoted. A store agent's recall. Chained `store_version.retired`."""
-        by, org = person(request)
+        by, org = promotion_actor(request)
         try:
             retired = store.retire(org, promotion_id, by=by)
         except StoreError as error:

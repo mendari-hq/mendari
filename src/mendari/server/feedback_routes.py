@@ -40,6 +40,13 @@ _NOTE = (
 )
 
 
+class OutcomeRecorded(BaseModel):
+    id: str
+    final_label: str
+    recorded_by: str
+    replay: dict[str, Any] | None = None
+
+
 class OutcomeRequest(BaseModel):
     final_label: str = Field(
         min_length=1, max_length=200, description="one of the labels of the decision's question"
@@ -96,8 +103,10 @@ def add_feedback_routes(
         "/api/audit/{decision_id}/outcome",
         tags=["Review and feedback"],
         summary="Record what really happened",
+        response_model=OutcomeRecorded,
+        response_model_exclude_none=True,
     )
-    def record_outcome(decision_id: str, request: OutcomeRequest, http: Request) -> dict[str, str]:
+    def record_outcome(decision_id: str, request: OutcomeRequest, http: Request) -> dict[str, Any]:
         """Record what really happened, from a downstream system (e.g. where the message was
         really handled), for monitoring: one of the labels of the decision's question, kept as
         its `observed_label` beside a reviewer's `final_label`, which it never changes. `409`
@@ -105,7 +114,9 @@ def add_feedback_routes(
         or another organization's, and a label that is not one of its question's (or a decision
         whose labels this deployment does not know). `source` names that system as an
         identifier (anything else, like a label over 200 characters, is the body's `422`); who
-        recorded it is the caller (the signed-in person or API key), whatever the body says."""
+        recorded it is the caller (the signed-in person or API key), whatever the body says.
+        Supply an Idempotency-Key to receive the original observation after a lost response.
+        A correction needs a new key. Reuse with a different request returns 422."""
         recorded_by = principal_of(http).actor
         store.record_outcome(
             decision_id,

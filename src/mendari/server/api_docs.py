@@ -17,7 +17,7 @@ from typing import Any
 from mendari import notices
 from mendari.core.agent import Agent
 from mendari.evals.behaviour_tests import load_cases
-from mendari.server import scopes
+from mendari.server import fhir_contract, scopes, store_contract
 
 TAGS = [
     {"name": "Decisions", "description": "Run an agent on an input and get its decision."},
@@ -188,9 +188,9 @@ next step): send it again after those seconds, a few times. A `503` without one 
 load, or its request changed something before the database became busy, or before it was cut
 short (`PartlyDone`): look before you send it again. A request whose answer
 never came may have been done: send it again with the same `Idempotency-Key` header (1 to 255
-printable ASCII characters, kept for a day). A decision, an action asked for, an online action's
-start or receipt, or a hold that was done is answered as it was first (`Idempotent-Replayed:
-true`, and a `replay` object naming what it does not carry, such as a release token:
+printable ASCII characters, kept for a day). A keyed operation returns its original result
+on retry, including the original erasure or grading count. Look for `Idempotent-Replayed:
+true` and, on JSON answers, a `replay` object naming what it does not carry (a release token is
 `not_replayed`); one still under way is a `409` with `Retry-After`; the same key with another
 request is a `422`; a route that takes no key yet refuses one (`400`). Without a key, a decision
 sent again can be a second one. A released action carries `release`, a `mendari.release/1` token
@@ -207,7 +207,16 @@ a FHIR Bundle (a `GuidanceResponse` first; act on its `outcome`, not its `status
 bare Bundle, one resource or CDS Hooks prefetch and get Mendari's JSON back, use
 `POST /api/agents/{{namespace}}/{{name}}/fhir/decide`. FHIR input first passes a structural R4
 check (a `400` otherwise), then R4 and US Core 6.1.0 rules; an error on a FHIR route is an
-`OperationOutcome`.
+`OperationOutcome`. Both operations take an optional `Idempotency-Key`. A retry returns the
+original proposal with `Idempotent-Replayed: true`. The JSON replay lists unavailable fields
+and omits a Task it cannot safely reconstruct. The collection Bundle uses informational
+`OperationOutcome` issues. A Bundle replay without a safe Task returns a terminal `409`
+OperationOutcome identifying the decision.
+
+For `POST /api/smart/decide`, resend the same JSON, key and `X-Mendari-Launch` pin
+while the original launch can still decide. The server checks the session even without
+the pin. A committed retry reads no EHR data and runs no provider. Both success and
+errors use ordinary JSON. Check `replay.unavailable` before using a recovered proposal.
 
 Decisions are also read and searched as FHIR, your organization's only: each is a read-only
 `Task` (`GET /fhir/Task/{{id}}`; `/_history/{{n}}` for a version; `GET /fhir/Task?status=requested`
@@ -288,11 +297,16 @@ def document(
     class of an operation or None), the `429` a limited operation can answer. `session_cookie`
     is the session cookie's name at the public URL (server/sessions.py), `launch_cookie` an EHR
     launch's."""
+    from mendari.server.idempotency import ROUTES
+
     ordered = sorted(agents, key=lambda agent_id: (agent_id != default_agent, agent_id))
     inputs = {agent_id: _example_input(agents[agent_id]) for agent_id in ordered}
     for path, operations in schema.get("paths", {}).items():
         fitting = [agent_id for agent_id in ordered if _fits(agents[agent_id], path)]
         for method, operation in operations.items():
+            route = ROUTES.get((method.upper(), path))
+            if route is not None and route.policy in ("in_write", "keyed"):
+                _retry_fields(operation, route.status)
             for parameter in operation.get("parameters", []):
                 if parameter.get("in") == "path" and parameter["name"] in ("namespace", "name"):
                     part = 0 if parameter["name"] == "namespace" else 1
@@ -304,9 +318,19 @@ def document(
                 body["examples"] = examples
             if permission_for is not None:
                 permission = permission_for(method.upper(), path)
+                if route is not None and route.store_write:
+                    store_contract.describe(operation, route, permission)
+                    continue
                 _secure(operation, method.upper(), path, permission, tokens=token_url is not None)
             if limit_for is not None and limit_for(method.upper(), path) is not None:
                 operation.setdefault("responses", {})["429"] = TOO_MANY
+            if method == "post" and path in (
+                "/api/agents/{namespace}/{name}/fhir/decide",
+                "/fhir/$decide",
+            ):
+                fhir_contract.describe(operation, bundle=path == "/fhir/$decide")
+            if method == "post" and path == "/api/smart/decide":
+                fhir_contract.describe_smart(operation)
     if permission_for is not None:
         schemes: dict[str, Any] = {
             "apiKey": {
@@ -389,11 +413,34 @@ PUBLISHER_TOKEN = {
 _SCHEMA_REF = '"#/components/schemas/'
 
 
+def _retry_fields(operation: dict[str, Any], status: int) -> None:
+    """Describe the same finite set of operations the middleware accepts."""
+    fields = operation.setdefault("parameters", [])
+    if not any(field.get("name", "").lower() == "idempotency-key" for field in fields):
+        fields.append(
+            {
+                "in": "header",
+                "name": "Idempotency-Key",
+                "required": False,
+                "description": "Reuse this key for the same request for one day.",
+                "schema": {"type": "string", "minLength": 1, "maxLength": 255},
+            }
+        )
+    response = operation["responses"][str(status)]
+    response.setdefault("headers", {})["Idempotent-Replayed"] = {
+        "description": "True for a replay of an earlier commit.",
+        "schema": {"type": "string", "enum": ["true"]},
+    }
+
+
 def mounted(schema: dict[str, Any], registry: Mapping[str, Any], *, prefix: str) -> None:
     """Add the mounted registry's operations to this deployment's document, under `prefix`
     (LP-19d). Its schemas are renamed (`Registry…`: the two apps name some alike), its reads
     are marked as needing no credential and its writes a publisher token. Called after
     `document`, which knows only the engine's own rules and examples."""
+    from mendari.server import registry_contract
+
+    registry_contract.describe(schema)
     renamed = json.loads(json.dumps(registry).replace(_SCHEMA_REF, f"{_SCHEMA_REF}Registry"))
     for path, operations in renamed.get("paths", {}).items():
         for method, operation in operations.items():

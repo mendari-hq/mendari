@@ -19,7 +19,7 @@
 
 import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -37,6 +37,7 @@ const cellTable = ({ id, columns, rows }) =>
 
 // A JSON request through `api` (its refusals in words).
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+const draft = (path, body) => storeWrite("POST", path, body, { draft: true });
 
 const TABS = [
   { key: "agents", label: "Agents", shown: () => may("author") },
@@ -126,7 +127,7 @@ async function showAgents(body) {
     const name = form.name.value.trim();
     if (!agent || !name) return toastError("Enter both the source agent and a name for the copy.");
     whileBusy(form.querySelector("button"), "Copying…", async () => {
-      const made = await post("/api/store/copies", { agent, name });
+      const made = await draft("/api/store/copies", { agent, name });
       toast(`Copied into a draft: ${made.agent_id}`);
       location.hash = `#store/version/${encodeURIComponent(made.digest)}`;
     }).catch((error) => toastError(error.message));
@@ -156,12 +157,17 @@ function lineageHtml(lineage) {
 async function upload(file) {
   const progress = $("#upload-progress");
   const result = $("#upload-result");
-  const data = new Uint8Array(await file.arrayBuffer());
   let answer;
   try {
-    if (data.length <= PART_BYTES) {
-      answer = await send("/api/store/versions", { method: "POST", raw: data });
+    if (file.size <= PART_BYTES) {
+      try {
+        answer = { ok: true, body: await draft("/api/store/versions", file) };
+      } catch (error) {
+        if (!error.body?.phi) throw error;
+        answer = { ok: false, body: error.body };
+      }
     } else {
+      const data = new Uint8Array(await file.arrayBuffer());
       const digest = await crypto.subtle.digest("SHA-256", data);
       const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
       const begun = await post("/api/store/uploads", { size: data.length, sha256 });
@@ -178,7 +184,7 @@ async function upload(file) {
     progress.hidden = true;
   }
   result.innerHTML = uploadedHtml(answer);
-  if (answer.ok) toast(`Uploaded: ${answer.body.agent_id}`);
+  if (answer.ok) toast(answer.body.replay ? "Recovered the original upload" : `Uploaded: ${answer.body.agent_id}`);
 }
 
 // A request whose refusal is shown in the page (the PHI report), not only in a toast.
@@ -201,7 +207,9 @@ function uploadedHtml({ ok, body }) {
       <p>Use synthetic data only. Where each was found (never what):</p>
       ${cellTable({ id: "phi-report", columns: ["Kind", "File", "Line"], rows })}</div>`;
   }
-  return `<div class="callout ok" role="status">A draft: <a href="#store/version/${encodeURIComponent(body.digest)}">${esc(body.agent_id)} ${esc(body.version)}</a>.</div>`;
+  const link = `<a href="#store/version/${encodeURIComponent(body.digest)}">${esc(body.agent_id)} ${esc(body.version)}</a>`;
+  const saved = body.replay ? "was originally saved as a draft" : "was saved as a draft";
+  return `<div class="callout ok" role="status">${link} ${saved}.</div>`;
 }
 
 // -- one version -----------------------------------------------------------------------------------
@@ -225,7 +233,7 @@ async function showVersion(main, digest) {
     event.preventDefault();
     const form = event.target;
     whileBusy(form.querySelector("button"), "Saving…", async () => {
-      const made = await post(`/api/store/versions/${encodeURIComponent(digest)}/edits`, {
+      const made = await draft(`/api/store/versions/${encodeURIComponent(digest)}/edits`, {
         files: [{ path: form.path.value, content: form.content.value }],
       });
       toast("Saved as a new draft");
@@ -491,7 +499,7 @@ async function showPromote(body) {
         body: `<p>Your organization is then served no version of this agent until another is promoted.</p>`,
         action: "Stop serving",
         danger: true,
-        run: () => post(`/api/store/promotions/${promoId}/retire`, {}),
+        run: () => storeWrite("POST", `/api/store/promotions/${promoId}/retire`, {}),
       }).then((done) => done && showPromote(body).then(() => wire(body)));
     });
   }
@@ -525,7 +533,7 @@ async function promote(form) {
     body: `<p>From now on, <code>${esc(form.dataset.agent)}</code> ${esc(form.dataset.version)} answers every decide request for this agent made in <b>${esc(org)}</b>, by people, keys, clients and the EHR, and no other organization's. The version served before it is retired. It recommends; it automates only where its risk level and the automation approval allow.</p>`,
     action: "Promote",
     run: () =>
-      post("/api/store/promotions", {
+      storeWrite("POST", "/api/store/promotions", {
         version: form.dataset.promote,
         reports,
         reference: form.reference.value.trim(),

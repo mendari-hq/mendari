@@ -39,9 +39,9 @@ action is the runner's effect, and Mendari records what it is told of it:
 | `install.py` | The one-machine installer's check that the address it was given answers, once, on the operator's machine, before anything is deployed |
 | `client/_client.py` | The runner's client (`mendari.client`, ADR-0037, section 7): it calls this engine on a runner's behalf, in the runner's process, and runs no effect of its own; the effect is the runner's callable, which the action's start and receipt record |
 | `sandbox/cds_client.py` | A synthetic CDS client, a test harness that calls this engine, never a patient's system |
-| `sandbox/fhir_workflow.py` | The sandbox's worker, which reads and writes the local synthetic HAPI FHIR server |
+| `sandbox/fhir_workflow.py` | The sandbox worker claims each synthetic Communication with `If-Match`. It sends one key to the engine and uses a separate conditional create by decision identifier for the Task in HAPI FHIR. An uncertain Task write leaves the Communication claimed for reconciliation. |
 | `sandbox/pilot_check.py` | A pilot's checks against a deployment, run by an operator from the command line |
-| `sandbox/smart_launch.py` | A simulated EHR launch against the sandbox's own servers |
+| `sandbox/smart_launch.py` | A simulated launch against the sandbox's servers. Each decision uses one launch pin and one key across retries. The key goes only to the engine. A committed replay reads no EHR data and makes no provider call. |
 
 The fail points around each listed call (`upstream.provider.*`, `upstream.fhir.*`,
 `upstream.alert.*`, `upstream.registry.*`, `core/failpoints.py`) let a test cut it where the

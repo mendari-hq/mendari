@@ -27,7 +27,7 @@ from mendari.core.audit._decisions import (
     _with_outputs,
 )
 from mendari.core.audit._order import _legacy
-from mendari.core.audit._replay import effect_answer
+from mendari.core.audit._replay import action_kind, effect_answer
 from mendari.core.audit._schema import SYSTEM_ID, TEXT_HELD, TEXT_RESOLVED, VERDICTS, QuestionLabels
 from mendari.core.audit._write import Stops
 from mendari.core.db import GUARD, Read, Update, When, Write
@@ -81,15 +81,19 @@ class _Review(_Decisions):
             raise ReviewError("a reviewer identity is required")
         note = self._may_keep(note)
         denied, named = set(deny_actions), set(release_actions)
+        claim = self.keyed("review")
         reads = [
             _decision_read(self._db.kind, decision_id),
             _events_read([decision_id]),
             *self._note_reads(),
+            *self.key_reads(claim),
         ]
         # The decision, its events and the facts a note needs, in the opening; its resolution,
         # the note and every event of the review in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, events_found, *noted = db.found
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            found, events_found, *noted = db.found[:4]
             if not found:
                 raise ReviewError(f"unknown decision {decision_id}")
             row = _row(found[0])
@@ -130,22 +134,25 @@ class _Review(_Decisions):
                 "note_ref": note_ref,
             }
             chained = self._bound(payload, row["org"])
-            self._append(db, decision_id, "review.resolved", chained)
+            events_written = self._append_many(db, "review.resolved", [(decision_id, chained)])
             # Each held text's verdict, and each held action's resolution, here and nowhere
             # else, so exactly once: a text or an action is held only on a decision that awaits
             # review, and this is the only way out of it.
-            self._append_many(
-                db,
-                "output.resolved",
-                [
-                    (
-                        decision_id,
-                        self._bound(
-                            {"output": name, "verdict": verdict, "reviewer": reviewer}, row["org"]
-                        ),
-                    )
-                    for name, verdict in verdicts.items()
-                ],
+            events_written.extend(
+                self._append_many(
+                    db,
+                    "output.resolved",
+                    [
+                        (
+                            decision_id,
+                            self._bound(
+                                {"output": name, "verdict": verdict, "reviewer": reviewer},
+                                row["org"],
+                            ),
+                        )
+                        for name, verdict in verdicts.items()
+                    ],
+                )
             )
             # Once a text is withheld, no held action is released unless the review names it.
             withheld = "withheld" in verdicts.values()
@@ -164,12 +171,18 @@ class _Review(_Decisions):
                 }
                 for action in held
             ]
-            self._append_many(
-                db,
-                "action.resolved",
-                [(decision_id, self._bound(item, row["org"])) for item in resolved],
+            events_written.extend(
+                self._append_many(
+                    db,
+                    "action.resolved",
+                    [(decision_id, self._bound(item, row["org"])) for item in resolved],
+                )
             )
-            db.commit_with([settled, *kept], "")
+            answered = (decision_id, events_written[0]["prev_hash"], events_written[-1]["hash"])
+            when = None if claim is None else GUARD
+            changes = [_guarded(write, when) for write in (settled, *kept)]
+            db.commit_with([*self.key_written(db, claim, answered), *changes], "")
+            self.key_settled(db, claim, answered)
         answer = {"id": decision_id, "resolved_at": resolved_at, **payload, "note": note}
         if verdicts:
             answer["outputs"] = [
@@ -230,6 +243,8 @@ class _Review(_Decisions):
         # in the opening; the action's event, its note, the mark and its key (ADR-0037) in one
         # write sent with its COMMIT (ADR-0038). A repeat writes its key alone.
         with self._db.session(exclusive=True, reads=reads) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             item = _decision_found(db, db.found[0], stops=stops)
             if item is None or item["agent_id"] != agent_id:
                 raise AgentNotFoundError(f"no such decision of {agent_id}")
@@ -248,6 +263,7 @@ class _Review(_Decisions):
                     # names the action it answered.
                     answered = (str(action["id"]), decision_id)
                     if claim is not None:
+                        claim.committed_kind = action_kind(answer)
                         db.commit_with(self.key_written(db, claim, answered), "")
                         self.key_settled(db, claim, answered)
                     if answer["disposition"] == "released":
@@ -282,6 +298,8 @@ class _Review(_Decisions):
             )
             when = None if claim is None else GUARD
             others = [_guarded(write, when) for write in (*mark, *note)]
+            if claim is not None:
+                claim.committed_kind = action_kind(payload)
             db.commit_with([*self.key_written(db, claim, answered), *others], "")
             self.key_settled(db, claim, answered)
         if epoch is not None:  # committed: this process need not look again
@@ -350,6 +368,8 @@ class _Review(_Decisions):
         # The decision with its stops and its events in the opening; the start's event and its
         # key (ADR-0037) in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             item = _decision_found(db, db.found[0], stops=stops)
             if item is None or item["agent_id"] != agent_id:
                 raise AgentNotFoundError(f"no such action of {agent_id}")
@@ -404,19 +424,25 @@ class _Review(_Decisions):
         claim = self.keyed("receipt")
         scope, scoped = _scope()
         reads = [
+            # The event lookup already needs this join for tenant scope. Keep
+            # the owner from it too, without a second row under the lock.
             Read(
-                f"SELECT d.org FROM decisions d WHERE d.id = ? AND {scope}", (decision_id, *scoped)
+                "SELECT d.org, e.decision_id, e.event, e.created_at, e.payload "
+                "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+                f"WHERE e.decision_id = ? AND e.event IN (?, ?) AND {scope} ORDER BY e.seq",
+                (decision_id, actions.STARTED, actions.EFFECTED, *scoped),
             ),
-            _events_read([decision_id], kinds=(actions.STARTED, actions.EFFECTED)),
             *self.key_reads(claim),
         ]
         # The decision's organization and its starts and receipts in the opening; the receipt's
         # event and its key (ADR-0037) in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if not db.found[0]:
                 raise AgentNotFoundError("no such start")
             row = db.found[0][0]
-            events = _events_found(db.found[1], [decision_id])[decision_id]
+            events = _events_found(db.found[0], [decision_id])[decision_id]
             start = next(
                 (
                     e
@@ -452,6 +478,10 @@ class _Review(_Decisions):
                 answer = effect_answer(
                     decision_id, actions.EFFECTED, same["payload"], same["created_at"]
                 )
+                if claim is not None:
+                    answered = (str(answer["receipt_id"]), decision_id)
+                    db.commit_with(self.key_written(db, claim, answered), "")
+                    self.key_settled(db, claim, answered)
                 return {**answer, "repeated": True}
             answered = (receipt_id, decision_id)  # its key, if sent
             payload: dict[str, Any] = {
@@ -557,14 +587,17 @@ class _Review(_Decisions):
             raise ReviewError("who records an outcome is required")
         scope, scoped = _scope()
         read = Read(
-            f"SELECT review_status, agent_id, record, org FROM decisions d "
+            f"SELECT review_status, agent_id, record, org AS decision_org FROM decisions d "
             f"WHERE id = ? AND {scope}",
             (decision_id, *scoped),
         )
         # The decision in the opening; its outcome and the event in one write sent with its
         # COMMIT (ADR-0038).
-        with self._db.session(exclusive=True, reads=[read]) as db:
-            if not db.found[0]:
+        claim = self.keyed("outcome")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, read)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if not db.found[0] or db.found[0][0]["decision_org"] is None:
                 raise ReviewError(f"unknown decision {decision_id}")
             row = db.found[0][0]
             if row["review_status"] == "pending":
@@ -574,9 +607,11 @@ class _Review(_Decisions):
                 "decisions", ("id",), ("observed_label",), ((decision_id, final_label),)
             )
             payload = {"final_label": final_label, "source": source, "recorded_by": recorded_by}
-            chained = self._bound(payload, row["org"])
-            self._append(db, decision_id, "outcome.recorded", chained)
-            db.commit_with([observed], "")
+            chained = self._bound(payload, row["decision_org"])
+            (event,) = self._append_many(db, "outcome.recorded", [(decision_id, chained)])
+            # A correction may have replaced the label by the time a retry arrives.
+            # The unique predecessor identifies this event before its sequence is known.
+            self.commit_event(db, claim, event, [observed])
 
     def pending_reviews(
         self,
