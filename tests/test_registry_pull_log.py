@@ -9,30 +9,40 @@ import base64
 import hashlib
 import json
 import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
 from collections.abc import Callable, Iterator
-from contextlib import nullcontext
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from mendari import cli
+from mendari import Decision, cli, load_agent
 from mendari import log_format as fmt
 from mendari.core import clock
+from mendari.core.agent import Agent
 from mendari.core.agent_store import OrgPins
 from mendari.core.audit import AuditStore
 from mendari.core.origin import MARKER, pulled_record
+from mendari.core.spec import Outcome
 from mendari.errors import HubError
-from mendari.hub import acceptance, archive, yank
+from mendari.hub import acceptance, archive, pull_log, yank
 from mendari.hub import client as hub
 from mendari.hub.client import RegistryClient, fetch, pinned_in, pull
 from tests.conftest import postgres_target
-from tests.support.registry import TRIAGE
+from tests.support.registry import BILL, TRIAGE, outside_agent
 
 URL = "https://registry.example"
+OTHER = "https://elsewhere.example"
 ORIGIN = "registry.example/mendari/registry-log"
 SUBJECT = f"{TRIAGE.id}@{TRIAGE.version}"
 NS = TRIAGE.id.split("/")[0]
@@ -62,7 +72,8 @@ def sha(data: bytes) -> str:
 
 
 class Recording:
-    def __init__(self) -> None:
+    def __init__(self, agent: Agent = TRIAGE) -> None:
+        assert (agent.id, agent.version) == (TRIAGE.id, TRIAGE.version)
         self.publisher = Ed25519PrivateKey.generate()
         self.acceptance = Ed25519PrivateKey.generate()
         self.log = Ed25519PrivateKey.generate()
@@ -85,11 +96,11 @@ class Recording:
                 "note": fmt.signed(fmt.root_text(ORIGIN, self.key, NOW), ORIGIN, [self.acceptance])
             },
         }
-        self.offer(archive.build(TRIAGE, self.publisher))
+        self.offer(archive.build(agent, self.publisher), agent.digest)
         self.payload = {
             "agent": TRIAGE.id,
             "version": TRIAGE.version,
-            "digest": TRIAGE.digest,
+            "digest": agent.digest,
             "archive_sha256": sha(self.served[ARCHIVE]),
             "source_sha256": sha(b"immutable synthetic row"),
         }
@@ -153,6 +164,20 @@ class Recording:
         )
         self.listed.append(fmt.Recall(SUBJECT, len(self.entries) - 1, self.previous))
         self.record()
+
+    def yank_record(self, claim: str = "publisher") -> dict[str, str]:
+        key = self.acceptance if claim == "registry" else self.publisher
+        return yank.sign(
+            agent=TRIAGE.id,
+            version=TRIAGE.version,
+            digest=self.payload["digest"],
+            archive_sha256=ZERO if claim == "wrong build" else self.payload["archive_sha256"],
+            reason="misroutes synthetic bills",
+            severity="high",
+            signer="registry" if claim == "registry" else "publisher",
+            key=key,
+            key_id=archive.key_id(key.public_key()),
+        )
 
     def rotate(self) -> str:
         self.signer = Ed25519PrivateKey.generate()
@@ -251,6 +276,14 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> Recording:
     return Recording()
 
 
+@pytest.fixture
+def alternate(recorded: Recording, tmp_path: Path, release_agents: None) -> Recording:
+    """Another real build at the same coordinates. This one can automate once approved."""
+    agent = load_agent(outside_agent(tmp_path, agent_id=TRIAGE.id))
+    assert agent.digest != recorded.payload["digest"]
+    return Recording(agent)
+
+
 def pins() -> dict[str, Any]:
     return json.loads((hub.config_dir() / "trusted_keys.json").read_text())[URL]
 
@@ -335,14 +368,19 @@ def test_a_withdrawal_binds_both_clients_even_when_the_listing_hides_it(
 ) -> None:
     with recorded.client() as client:
         pull(SUBJECT, client)
-        before = (cached() / MARKER).read_bytes()
+        before = pulled_record(cached())
         recorded.withdraw(cause)
         recorded.calls.clear()
-        for download in (pull, fetch):
-            with pytest.raises(HubError, match="recalled"):
-                download(SUBJECT, client)
+        with pytest.raises(HubError, match="recalled"):
+            fetch(SUBJECT, client)
+        assert pulled_record(cached()) == before  # fetch never touches the machine's cache
+        with pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, client)
         assert RECEIPTS not in recorded.calls and ARCHIVE not in recorded.calls
-        assert (cached() / MARKER).read_bytes() == before
+        after = pulled_record(cached())
+        assert {**after, "yank": None} == before
+        assert "withdrawn" in after["yank"]["reason"]
+        assert not {"signer", "signature", "severity", "at"} & after["yank"].keys()
         assert pins()["@log"]["note"] == recorded.served[HEAD]["note"]
         # The older view, quite consistent and within the age limit, hides the withdrawal.
         recorded.record(size=3)
@@ -351,6 +389,98 @@ def test_a_withdrawal_binds_both_clients_even_when_the_listing_hides_it(
                 pull(SUBJECT, client)
         assert recorded.calls.count(PROOF) >= 3
         assert pins()["@log"]["rolled_back"] is True
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "publisher",
+        "registry",
+        "hidden",
+        "tampered",
+        "wrong build",
+        "unavailable",
+        "missing key",
+        "unpinned",
+    ],
+)
+def test_a_signed_withdrawal_holds_the_next_approved_offline_decision(
+    alternate: Recording, claim: str
+) -> None:
+    with alternate.client("https://REGISTRY.example:443/") as client:
+        approved = pull(SUBJECT, client).digest
+
+    def offline() -> Decision:
+        return Decision.from_hub(SUBJECT, origin_approval=lambda agent: agent.digest == approved)
+
+    assert offline().decide(BILL).outcome is Outcome.AUTO
+    before = pulled_record(cached())
+    alternate.withdraw()
+    record = alternate.yank_record(claim)
+    if claim == "tampered":
+        record["reason"] = "unverified"
+    if claim == "unavailable":
+        alternate.override[PUBLISHER] = 404
+    if claim == "missing key":
+        alternate.override[PUBLISHER] = {"keys": []}
+    if claim == "unpinned":
+        earlier = pins()
+        del earlier[NS]
+        hub._write_private(hub._pins_path(), {URL: earlier})
+    if claim == "hidden":
+        # The listing cannot supply replacement provenance for an existing copy.
+        alternate.served[VERSION].update(digest="sha256:" + ZERO, key_id="untrusted")
+    else:
+        alternate.served[VERSION]["yank"] = record
+    with alternate.client() as client, pytest.raises(HubError, match="recalled"):
+        pull(SUBJECT, client)
+    if claim == "unpinned":
+        assert NS not in pins()  # an optional reason cannot introduce a new publisher
+    result = offline().decide(BILL)
+    assert result.outcome is Outcome.HUMAN_REVIEW
+    verified = claim in ("publisher", "registry")
+    severity = "high" if verified else "unknown"
+    assert any(f"recalled by its registry ({severity})" in reason for reason in result.reasons)
+    after = pulled_record(cached())
+    assert {**after, "yank": None} == before
+    if verified:
+        assert after["yank"] == record
+    else:
+        assert "withdrawn" in after["yank"]["reason"] and "severity" not in after["yank"]
+    # No new statement is made on deletion after a recall. A listing that stops
+    # showing the reason must neither clear the hold nor discard a verified record.
+    alternate.served[VERSION].pop("yank", None)
+    with alternate.client() as client:
+        with pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, client)
+        assert pulled_record(cached()) == after
+        alternate.served[VERSION]["deleted"] = {"reason": "removed"}
+        with pytest.raises(HubError, match="deleted") as gone:
+            pull(SUBJECT, client)
+        assert gone.value.status == 410 and not cached().exists()
+
+
+def test_a_publisher_lookup_cannot_delay_a_hold_or_mark_a_replacement(
+    recorded: Recording, alternate: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hub, "_PIN_WAIT_S", 0)
+
+    def replace_copy() -> None:
+        # No lock is held over this request and the signed withdrawal is already in force.
+        assert "withdrawn" in pulled_record(cached())["yank"]["reason"]
+        with alternate.client(OTHER) as other:
+            pull(SUBJECT, other)
+
+    with recorded.client() as client:
+        pull(SUBJECT, client)
+        recorded.withdraw()
+        recorded.served[VERSION]["yank"] = recorded.yank_record()
+        recorded.before[PUBLISHER] = replace_copy
+        with pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, client)
+    origin = pulled_record(cached())
+    assert origin["registry"] == OTHER and origin["yank"] is None
+    assert origin["digest"] == alternate.payload["digest"]
 
 
 def test_a_fresh_head_and_a_list_omitting_a_withdrawal_disagree(recorded: Recording) -> None:
@@ -959,6 +1089,27 @@ def test_a_legacy_cache_hit_rechecks_absence_before_marking_it(recorded: Recordi
         assert (cached() / MARKER).read_bytes() == before
 
 
+def test_a_changed_legacy_copy_is_downloaded_again_without_a_lock_over_http(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_CONFIG_DIR", str(hub.cache_dir()))
+    monkeypatch.setattr(hub, "_PIN_WAIT_S", 0)
+    alternate.override = {KEYS: 404, HEAD: 404}
+
+    def unlocked() -> None:
+        with hub._cache_lock(cached()), hub._pin_lock(hub._pins_path()):
+            assert pulled_record(cached())["digest"] == alternate.payload["digest"]
+
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+        with (cached() / "agent.yaml").open("a", encoding="utf-8") as manifest:
+            manifest.write("\n# local change\n")
+        assert load_agent(cached(), origin="hub").digest != agent.digest
+        alternate.before[ARCHIVE] = unlocked
+        assert pull(SUBJECT, client).digest == agent.digest
+        assert alternate.calls.count(ARCHIVE) == 2
+
+
 def test_a_locked_or_unwritable_file_cannot_lose_the_saved_head(
     recorded: Recording,
     monkeypatch: pytest.MonkeyPatch,
@@ -1063,30 +1214,264 @@ def test_an_organization_does_not_read_a_broken_pin_as_a_new_log(store: AuditSto
         held.read()
 
 
-def test_only_a_confirmed_deletion_can_purge_a_logged_cache_entry(recorded: Recording) -> None:
+def test_only_a_confirmed_deletion_can_purge_a_logged_cache_entry(
+    recorded: Recording, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """A listing alone is unsigned. A signed withdrawal plus an explicit deletion removes
     the cached copy as before. An uncorroborated deletion must not remove anything."""
+    remove = shutil.rmtree
+    visible = []
+
+    def cleanup(path: str | Path, *args: Any, **kwargs: Any) -> None:
+        # Offline readers must never find the directory with only some files removed.
+        visible.append(cached().exists())
+        remove(path, *args, **kwargs)
+
     with recorded.client() as client:
         pull(SUBJECT, client)
+        before = (cached() / MARKER).read_bytes()
         recorded.served[VERSION]["deleted"] = {"reason": "removed"}
         with pytest.raises(HubError, match="deleted"):
             pull(SUBJECT, client)
-        assert cached().exists()
+        assert (cached() / MARKER).read_bytes() == before
         recorded.withdraw("delete")
-        with pytest.raises(HubError, match="recalled"):
-            pull(SUBJECT, client)
-        assert not cached().exists()
+        with pytest.raises(HubError, match="deleted"):
+            fetch(SUBJECT, client)
+        assert (cached() / MARKER).read_bytes() == before
+        monkeypatch.setattr(cli, "_registry_client", lambda _: recorded.client())
+        monkeypatch.setattr(shutil, "rmtree", cleanup)
+        assert cli.main(["pull", SUBJECT]) == 1
+        refused = capsys.readouterr().err
+        assert "recalled" in refused and "deleted" in refused
+        assert visible and not any(visible) and not cached().exists()
         assert pins()["@log"]["note"] == recorded.served[HEAD]["note"]
 
 
 def test_a_logged_deletion_never_purges_another_registrys_cache(recorded: Recording) -> None:
-    with recorded.client("https://elsewhere.example") as other:
+    with recorded.client(OTHER) as other:
         pull(SUBJECT, other)
-    recorded.served[VERSION]["deleted"] = {"reason": "removed"}
-    recorded.withdraw("delete")
-    with recorded.client() as client, pytest.raises(HubError, match="recalled"):
+    before = (cached() / MARKER).read_bytes()
+    recorded.withdraw()
+    with recorded.client() as client:
+        with pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, client)
+        assert (cached() / MARKER).read_bytes() == before
+        recorded.served[VERSION]["deleted"] = {"reason": "removed"}
+        with pytest.raises(HubError, match="deleted"):
+            pull(SUBJECT, client)
+        assert (cached() / MARKER).read_bytes() == before
+
+
+def test_a_withdrawal_cannot_follow_a_cache_link_to_another_version(recorded: Recording) -> None:
+    with recorded.client() as client:
         pull(SUBJECT, client)
-    assert cached().exists()
+        other = cached().with_name("1.0.1")
+        cached().rename(other)
+        before = (other / MARKER).read_bytes()
+        cached().symlink_to(other, target_is_directory=True)
+        recorded.withdraw()
+        with pytest.raises(HubError, match="version"):
+            pull(SUBJECT, client)
+        assert (other / MARKER).read_bytes() == before
+
+
+@contextmanager
+def overlap(
+    monkeypatch: pytest.MonkeyPatch, second: Callable[[], None]
+) -> Iterator[Callable[[], None]]:
+    """Start the other pull at an exact point in the first. Resume the first when
+    the second either waits for its lock or (without the fix) runs to completion."""
+    resume = threading.Event()
+    sleep = clock.sleep
+
+    def waiting(seconds: float) -> None:
+        resume.set()
+        sleep(seconds)
+
+    monkeypatch.setattr(clock, "sleep", waiting)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future: Future[None] | None = None
+
+        def start() -> None:
+            nonlocal future
+            if threading.current_thread() is owner and future is None:
+                future = worker.submit(second)
+                future.add_done_callback(lambda _: resume.set())
+                assert resume.wait(15)
+
+        owner = threading.current_thread()
+        yield start
+        assert future is not None
+        future.result()
+
+
+@pytest.mark.parametrize("operation", ["publish", "cache hit", "delete"])
+def test_another_registry_cannot_replace_the_copy_being_loaded_marked_or_deleted(
+    recorded: Recording, alternate: Recording, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    if operation == "cache hit":
+        recorded.override = {KEYS: 404, HEAD: 404}
+    if operation != "publish":
+        with recorded.client() as client:
+            pull(SUBJECT, client)
+    if operation == "delete":
+        recorded.withdraw("delete")
+        recorded.served[VERSION]["deleted"] = {"reason": "removed"}
+
+    def replace_copy() -> None:
+        with alternate.client(OTHER) as other:
+            assert pull(SUBJECT, other).digest == alternate.payload["digest"]
+
+    with recorded.client() as client, overlap(monkeypatch, replace_copy) as start:
+        if operation == "publish":
+            # The first has renamed its directory and is about to reload it.
+            def load(root: Path, **kwargs: Any) -> Agent:
+                if root == cached():
+                    start()
+                return load_agent(root, **kwargs)
+
+            monkeypatch.setattr(hub, "load_agent", load)
+        else:
+            # The first has identified a cache hit or the copy it can delete.
+            def read(root: Path) -> dict[str, Any]:
+                marker = pulled_record(root)
+                start()
+                return marker
+
+            monkeypatch.setattr(hub, "pulled_record", read)
+        if operation == "delete":
+            with pytest.raises(HubError, match="deleted"):
+                pull(SUBJECT, client)
+        else:
+            assert pull(SUBJECT, client).digest == TRIAGE.digest
+            assert recorded.calls.count(ARCHIVE) == 1
+    assert pulled_record(cached())["registry"] == OTHER
+    assert load_agent(cached(), origin="hub").digest == alternate.payload["digest"]
+
+
+@pytest.mark.parametrize("cache_hit", [False, True])
+def test_a_withdrawal_cannot_be_undone_by_a_pull_past_its_final_check(
+    recorded: Recording, monkeypatch: pytest.MonkeyPatch, cache_hit: bool
+) -> None:
+    if cache_hit:
+        recorded.override = {KEYS: 404, HEAD: 404}
+        with recorded.client() as client:
+            pull(SUBJECT, client)
+
+    def withdraw() -> None:
+        recorded.override.clear()
+        recorded.withdraw()
+        with recorded.client() as other, pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, other)
+
+    recheck = pull_log.PullLog.recheck
+    with recorded.client() as client, overlap(monkeypatch, withdraw) as start:
+
+        def checked(log: pull_log.PullLog) -> None:
+            recheck(log)
+            start()
+
+        monkeypatch.setattr(pull_log.PullLog, "recheck", checked)
+        assert pull(SUBJECT, client).digest == TRIAGE.digest
+    assert pulled_record(cached())["yank"] is not None
+    assert recorded.calls.count(ARCHIVE) == 1
+
+
+def test_a_withdrawal_during_the_archive_read_preempts_publication(
+    recorded: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hub, "_PIN_WAIT_S", 0)
+
+    def withdraw() -> None:
+        recorded.withdraw()
+        with recorded.client() as other, pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, other)
+
+    with recorded.client() as client:
+        pull(SUBJECT, client)
+        recorded.before[ARCHIVE] = withdraw
+        with pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, client)
+        assert "withdrawn" in pulled_record(cached())["yank"]["reason"]
+
+
+def test_cache_lock_is_per_version_and_process_and_independent_of_pins(
+    recorded: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_CONFIG_DIR", str(cached().parent))
+    monkeypatch.setattr(hub, "_PIN_WAIT_S", 0)
+    with recorded.client() as client:
+        pull(SUBJECT, client)
+        before = (cached() / MARKER).read_bytes()
+        with hub._cache_lock(cached()), hub._cache_lock(cached().with_name("1.0.1")):
+            assert fetch(SUBJECT, client).accepted
+            with pytest.raises(HubError, match=r"cache.*locked"):
+                pull(SUBJECT, client)
+            assert (cached() / MARKER).read_bytes() == before
+            # A separate interpreter, with no inherited descriptors or in-process mutex.
+            child = """
+import sys
+from pathlib import Path
+from mendari.hub import client
+from mendari.errors import HubError
+client._PIN_WAIT_S = 0
+try:
+    with client._cache_lock(Path(sys.argv[1])):
+        raise AssertionError("not locked")
+except HubError as error:
+    assert "locked" in str(error)
+"""
+            subprocess.run([sys.executable, "-c", child, str(cached())], check=True, timeout=30)
+        assert pull(SUBJECT, client).digest == TRIAGE.digest
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_failed_publish_keeps_the_previous_copy_and_releases_the_lock(
+    recorded: Recording, alternate: Recording, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    if existing:
+        with recorded.client() as client:
+            pull(SUBJECT, client)
+    before = pulled_record(cached())
+    rename = Path.rename
+
+    def fail_publish(source: Path, target: Path) -> Path:
+        if source.name == "agent" and target == cached():
+            raise OSError("cannot rename")
+        return rename(source, target)
+
+    with alternate.client(OTHER) as other:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "rename", fail_publish)
+            with pytest.raises(HubError, match="cache entry"):
+                pull(SUBJECT, other)
+        assert pulled_record(cached()) == before
+        if existing:
+            assert load_agent(cached(), origin="hub").digest == TRIAGE.digest
+        else:
+            assert not cached().exists()
+        assert pull(SUBJECT, other).digest == alternate.payload["digest"]
+
+
+def test_windows_locks_use_separate_stable_files_for_each_version_and_pins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    locked: list[int] = []
+
+    def lock(descriptor: int, mode: int, length: int) -> None:
+        assert (mode, length, os.lseek(descriptor, 0, os.SEEK_CUR)) == (2, 1, 0)
+        locked.append(os.fstat(descriptor).st_ino)
+
+    monkeypatch.setattr(hub, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(locking=lock, LK_NBLCK=2))
+    with (
+        hub._cache_lock(cached()),
+        hub._cache_lock(cached().with_name("1.0.1")),
+        hub._pin_lock(cached().parent / "trusted_keys.json"),
+    ):
+        assert len(set(locked)) == 3
+    with hub._cache_lock(cached()):
+        assert locked[-1] == locked[0]
 
 
 def test_a_receipt_without_the_event_cannot_authorize_an_archive(recorded: Recording) -> None:
