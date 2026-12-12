@@ -285,28 +285,44 @@ class Archive:
             bundle = self._records.mapping(tag, stream.bundle)
             return Binding(bundle, stream.count, held.cursor.through)
 
+    def _confirm(self, expected: tuple[str, str, str]) -> None:
+        path, checksum, version = expected
+        limit = MAX_TILE if path.startswith("tile/") else MAX_BUNDLE
+        item = self._records.required(path, limit)
+        if item.version != version or digest(item.data) != checksum:
+            raise ArchiveRefused("changed_object")
+
     def _resume(self, held: Position) -> tuple[int, Cursor]:
-        """Find the last complete page by exponential search, then binary search."""
-        target = held.pending
+        """A receipt identifies what to check. It cannot stand in for the objects.
+
+        Re-read every completed page of the pending head, including earlier
+        pages. The transport checks the retained version and its protection.
+        No completed history preceding this checkpoint has to be replayed.
+        """
+        target, cursor = held.pending, held.cursor
+        number = 0
         if target is None:
-            return 0, held.cursor
-        lo, hi = 0, 1
-        cursor = held.cursor
-        while True:
-            saved = self._records.private(_progress(target, hi))
+            return number, cursor
+        while cursor.through < target.head.size:
+            saved = self._records.private(_progress(target, number + 1))
             if saved is None:
                 break
-            lo, hi, cursor = hi, hi * 2, _cursor(saved["cursor"])
-            if cursor.through == target.head.size:
-                return lo, cursor
-        while lo + 1 < hi:
-            mid = (lo + hi) // 2
-            saved = self._records.private(_progress(target, mid))
-            if saved is None:
-                hi = mid
-            else:
-                lo, cursor = mid, _cursor(saved["cursor"])
-        return lo, cursor
+            after = _cursor(saved["cursor"])
+            if (
+                saved["from"] != cursor.through
+                or not cursor.through < after.through <= target.head.size
+            ):
+                raise ArchiveRefused(fmt.FORK)
+            self._map(self._confirm, saved["objects"])
+            changed = [
+                (code, stream.bundle)
+                for code, stream in after.streams.items()
+                if stream != cursor.streams.get(code)
+            ]
+            self._map(lambda item: self._records.mapping(*item), changed)
+            cursor = after
+            number += 1
+        return number, cursor
 
     def _bundle(self, code: str, before: Cursor, page: Page) -> tuple[Stream, dict[str, bytes]]:
         old = before.streams.get(code, Stream())
