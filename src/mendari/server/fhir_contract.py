@@ -86,6 +86,77 @@ _ERRORS = {
 }
 
 
+def _receipt_headers(parameters: list[dict[str, Any]]) -> None:
+    parameters.extend(
+        [
+            {
+                "in": "header",
+                "name": "Mendari-Answer-Salt",
+                "description": "32 random bytes, unpadded base64url. Reuse on retries.",
+                "schema": {"type": "string", "minLength": 43, "maxLength": 43},
+            },
+            {
+                "in": "header",
+                "name": "Prefer",
+                "description": "Wait for an inclusion receipt.",
+                "schema": {"type": "string", "example": "wait=1"},
+            },
+        ]
+    )
+
+
+class SmartDecisionError(BaseModel):
+    """A JSON refusal, including validation failures that list fields."""
+
+    detail: str | list[dict[str, Any]]
+    error: str | None = None
+    request_id: str | None = None
+
+
+def describe_smart(operation: dict[str, Any]) -> None:
+    """SMART uses the nested JSON answer and ordinary JSON errors on this route."""
+    fields = operation["parameters"]
+    _receipt_headers(fields)
+    fields.append(
+        {
+            "in": "header",
+            "name": "X-Mendari-Launch",
+            "required": False,
+            "description": "Pin the launch_id from /api/smart/session across every attempt.",
+            "schema": {"type": "string"},
+        }
+    )
+    responses = operation["responses"]
+    errors = {
+        "400": "Invalid key, duplicate launch pin, invalid answer salt or malformed request.",
+        "401": "No live SMART session. Open the app from the EHR again.",
+        "403": "The launch cannot decide here or the focus belongs to another patient.",
+        "404": "Unknown agent.",
+        "408": "The request took too long to arrive.",
+        "409": "With Retry-After, another attempt is running. Otherwise the launch was "
+        "replaced or the reserved work changed. Reconcile before deciding again.",
+        "410": _ERRORS["410"],
+        "413": _ERRORS["413"],
+        "422": "Different request or launch under this key, invalid input or unreadable focus.",
+        "503": _ERRORS["503"],
+    }
+    if "429" in responses:
+        errors["429"] = "The rate limit was reached."
+    for status, description in errors.items():
+        error: dict[str, Any] = {
+            "description": description,
+            "content": {"application/json": {"schema": SmartDecisionError.model_json_schema()}},
+        }
+        if status in ("409", "429", "503"):
+            error["headers"] = {
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying with the same key and launch.",
+                    "schema": {"type": "integer"},
+                }
+            }
+        responses[status] = error
+
+
 def describe(operation: dict[str, Any], *, bundle: bool) -> None:
     """Declare both accepted request media and the actual response media, errors included."""
     parameters = operation.setdefault("parameters", [])
@@ -100,22 +171,7 @@ def describe(operation: dict[str, Any], *, bundle: bool) -> None:
             }
         )
     if not bundle:
-        parameters.extend(
-            [
-                {
-                    "in": "header",
-                    "name": "Mendari-Answer-Salt",
-                    "description": "32 random bytes, unpadded base64url. Reuse on retries.",
-                    "schema": {"type": "string", "minLength": 43, "maxLength": 43},
-                },
-                {
-                    "in": "header",
-                    "name": "Prefer",
-                    "description": "Wait for an inclusion receipt.",
-                    "schema": {"type": "string", "example": "wait=1"},
-                },
-            ]
-        )
+        _receipt_headers(parameters)
     body = operation["requestBody"]["content"]
     if bundle:
         body["application/json"]["schema"] = FhirParameters.model_json_schema()

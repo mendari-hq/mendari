@@ -213,6 +213,11 @@ and omits a Task it cannot safely reconstruct. The collection Bundle uses inform
 `OperationOutcome` issues. A Bundle replay without a safe Task returns a terminal `409`
 OperationOutcome identifying the decision.
 
+For `POST /api/smart/decide`, resend the same JSON, key and `X-Mendari-Launch` pin
+while the original launch can still decide. The server checks the session even without
+the pin. A committed retry reads no EHR data and runs no provider. Both success and
+errors use ordinary JSON. Check `replay.unavailable` before using a recovered proposal.
+
 Decisions are also read and searched as FHIR, your organization's only: each is a read-only
 `Task` (`GET /fhir/Task/{{id}}`; `/_history/{{n}}` for a version; `GET /fhir/Task?status=requested`
 for the review queue), and its audit trail is `/fhir/AuditEvent` and `/fhir/Provenance`.
@@ -321,6 +326,8 @@ def document(
                 "/fhir/$decide",
             ):
                 fhir_contract.describe(operation, bundle=path == "/fhir/$decide")
+            if method == "post" and path == "/api/smart/decide":
+                fhir_contract.describe_smart(operation)
     if permission_for is not None:
         schemes: dict[str, Any] = {
             "apiKey": {

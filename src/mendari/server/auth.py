@@ -1108,15 +1108,18 @@ class Auth:
         launch = self.launch(request)
         return None if launch is None else launch.principal
 
-    def launch(self, request: Request) -> Launch | None:
+    def launch(self, request: Request, *, fresh: bool = False) -> Launch | None:
         """The EHR launch this request's launch cookie names, once per request (`/api/smart/*`
-        and the guard share it); None for none: SMART off, no cookie or an ended launch, an
+        and the guard share it). `fresh` rechecks it without replacing the original authority.
+        None for none: SMART off, no cookie or an ended launch, an
         `Authorization` header with sign-in on (it decides alone), and, with sign-in on or with
         EHRs registered, a launch whose EHR is not registered (in the registrations this
         process started with) or, with sign-in on, one whose callback did not make sign-in on's
         checks (made while sign-in was off, or before launches named who launched)."""
         if self.ehrs is None:
             return None
+        if fresh:
+            return self._resolve(request)
         cached: Launch | bool | None = getattr(request.state, "launch", False)
         if cached is not False:
             return cached if isinstance(cached, Launch) else None

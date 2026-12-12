@@ -389,8 +389,7 @@ def test_a_changed_ehr_record_on_takeover_never_reuses_the_upstream_key(
     from mendari.providers.agent import AgentProvider
     from tests.conftest import calm_agent
 
-    calm_agent(monkeypatch)
-    monkeypatch.setenv("MENDARI_PROVIDERS", "screen=agent,router=agent")
+    providers = calm_agent(monkeypatch)
     ehr = FakeEhr()
     focus = communication(TEXT, rid="synthetic-focus", patient=PATIENT)
     ehr.resources.append(focus)
@@ -403,7 +402,10 @@ def test_a_changed_ehr_record_on_takeover_never_reuses_the_upstream_key(
         return post(self, request, **kwargs)
 
     monkeypatch.setattr(httpx.Client, "send", tracked)
-    with smart_app(db_target, ehr, monkeypatch) as app, AuditStore(db_target) as store:
+    with (
+        smart_app(db_target, ehr, monkeypatch, default_providers={TRIAGE: providers}) as app,
+        AuditStore(db_target) as store,
+    ):
         opened(app, ehr)
         interrupted(app, MESSAGE)
         [prior] = rows(store)
