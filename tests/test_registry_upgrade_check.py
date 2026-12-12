@@ -8,7 +8,9 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from scripts import check_registry_upgrade as check
 
@@ -16,7 +18,7 @@ from mendari import log_format as fmt
 from mendari.core.log.heads import verifier_key
 from mendari.errors import HubError
 from mendari.hub import acceptance
-from mendari.hub.client import RegistryClient, agents_cache, config_dir
+from mendari.hub.client import Fetched, RegistryClient, agents_cache, config_dir
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
 from tests.conftest import Registry
@@ -55,6 +57,7 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
             assert result["root"] == fmt.entry_hash(acceptance.log_root(root)).hex()
             assert result["ref"] == SUBJECT
             assert result["log_size"] > 1
+            _require_the_same_counter_signature(client, data, monkeypatch)
             previous = tmp_path / "earlier.json"
             previous.write_text(json.dumps(result))
             with pytest.raises(HubError, match="newer"):
@@ -85,6 +88,27 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
                 check.verify(client, ref=SUBJECT, checkpoint=data)
         assert not agents_cache().exists()
         assert {p for p in config_dir().rglob("*")} == before
+
+
+def _require_the_same_counter_signature(
+    client: RegistryClient, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetch = check.fetch
+    other = Ed25519PrivateKey.generate()
+
+    def changed(ref: str, server: RegistryClient) -> Fetched:
+        pulled = fetch(ref, server)
+        accepted = pulled.meta["checked"]["accepted"]
+        replacement = acceptance.sign(
+            **{field: accepted[field] for field in acceptance.NAMED},
+            key=other,
+        )
+        return replace(pulled, meta={**pulled.meta, "checked": {"accepted": replacement}})
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(check, "fetch", changed)
+        with pytest.raises(HubError, match="acceptance"):
+            check.verify(client, ref=SUBJECT, checkpoint=data)
 
 
 def _wrong_evidence(
@@ -134,3 +158,29 @@ def test_the_upgrade_command_refuses_incomplete_evidence_before_network_access(
     captured = capsys.readouterr()
     assert not captured.out and "failed" in captured.err
     assert data.name not in captured.err
+
+
+@pytest.mark.parametrize("failure", [httpx.InvalidURL, httpx.ReadTimeout])
+def test_the_upgrade_checker_never_prints_transport_details(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: type[Exception]
+) -> None:
+    def refused(*args: object, **kwargs: object) -> None:
+        raise failure("synthetic-private-detail")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_registry_upgrade.py",
+            "--registry",
+            "https://example.invalid",
+            "--ref",
+            SUBJECT,
+            "--checkpoint",
+            "synthetic.json",
+        ],
+    )
+    monkeypatch.setattr(check, "verify", refused)
+    assert check.main() == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "synthetic-private-detail" not in captured.err

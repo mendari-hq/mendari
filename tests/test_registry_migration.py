@@ -64,13 +64,16 @@ def rehash(target: str) -> None:
             previous = digest
 
 
-@pytest.mark.parametrize("fault", ["name", "seed", "missing"])
+@pytest.mark.parametrize("fault", ["name", "seed", "missing", "acceptance"])
 def test_invalid_signing_settings_are_refused_before_an_origin_is_committed(
     db_target: str, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     with RegistryStore(db_target) as store:
         as_released(store, db_target)
     before = catalog(db_target), contents(db_target)
+    acceptance_seed = base64.b64encode(bytes([3]) * 32).decode()
+    if fault != "acceptance":
+        monkeypatch.setenv("MENDARI_REGISTRY_SIGNING_KEY", acceptance_seed)
     monkeypatch.setenv("MENDARI_LOG_ORIGIN", "example.org/engine-log")
     monkeypatch.setenv("MENDARI_LOG_KEY", base64.b64encode(bytes([1]) * 32).decode())
     monkeypatch.setenv(
@@ -87,12 +90,63 @@ def test_invalid_signing_settings_are_refused_before_an_origin_is_committed(
     with pytest.raises(MendariError, match=r"different|requires"):
         RegistryStore(db_target, migrate=True).close()
     assert (catalog(db_target), contents(db_target)) == before
+    monkeypatch.setenv("MENDARI_REGISTRY_SIGNING_KEY", acceptance_seed)
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
     monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(bytes([2]) * 32).decode())
     assert any(state.due for state in migrate_database(db_target, check=True))
     migrate_database(db_target)
     with RegistryStore(db_target) as current:
         assert current.verify()["ok"]
+
+
+@pytest.mark.parametrize("conflict", ["origin", "first", "rotated", "next"])
+def test_registry_preflight_checks_the_engine_even_without_its_environment(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, conflict: str
+) -> None:
+    from mendari.core.log.integrator import Integrator
+
+    engine = "example.org/engine-history"
+    first, rotated = bytes([7]) * 32, bytes([8]) * 32
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", engine)
+    with AuditStore(db_target) as store:
+        writer = Integrator(store, first, rotated, origin=engine)
+        assert writer.turn(heartbeat=True).signed
+        assert writer.turn(introduce=True).signed
+    with RegistryStore(db_target) as registry:
+        as_released(registry, db_target)
+    monkeypatch.delenv("MENDARI_LOG_ORIGIN")
+    monkeypatch.setenv("MENDARI_REGISTRY_SIGNING_KEY", base64.b64encode(bytes([9]) * 32).decode())
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", engine if conflict == "origin" else ORIGIN)
+    seed = {"first": first, "rotated": rotated}.get(conflict, bytes([5]) * 32)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(seed).decode())
+    if conflict == "next":
+        monkeypatch.setenv("MENDARI_REGISTRY_LOG_NEXT_KEY", base64.b64encode(rotated).decode())
+    before = catalog(db_target), contents(db_target)
+    for check in (True, False):
+        with pytest.raises(MendariError, match="different"):
+            migrate_database(db_target, check=check)
+        assert (catalog(db_target), contents(db_target)) == before
+    with pytest.raises(MendariError, match="different"):
+        RegistryStore(db_target, migrate=True).close()
+    assert (catalog(db_target), contents(db_target)) == before
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(bytes([5]) * 32).decode())
+    monkeypatch.delenv("MENDARI_REGISTRY_LOG_NEXT_KEY", raising=False)
+    assert any(state.due for state in migrate_database(db_target, check=True))
+    assert any(state.migrated for state in migrate_database(db_target))
+
+
+def test_a_fresh_registry_also_checks_the_engine_before_making_tables(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_LOG_ORIGIN", ORIGIN)
+    AuditStore(db_target).close()
+    monkeypatch.delenv("MENDARI_LOG_ORIGIN")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", ORIGIN)
+    before = catalog(db_target), contents(db_target)
+    with pytest.raises(MendariError, match="different"):
+        RegistryStore(db_target).close()
+    assert (catalog(db_target), contents(db_target)) == before
 
 
 def test_new_registry_has_a_separate_empty_bridge_and_fixed_origin(
