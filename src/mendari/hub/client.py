@@ -793,11 +793,19 @@ def _attempt(
         raise HubError(f"the registry's record of {subject} is incomplete")
     target = _cached_at(agents_cache(), agent_id, version) if cache else None
     authority = _authority(client, subject, mode, authorities)
-    log.read(subject, authority)
     deleted = meta.get("deleted")
+    try:
+        log.read(subject, authority)
+    except pull_log.Withdrawn:
+        if isinstance(deleted, Mapping):
+            _purge_deleted(target, client.url)
+            raise HubError(f"registry log refused: recalled ({subject} was deleted)", 410) from None
+        raise
     if isinstance(deleted, Mapping):
-        if target is not None and target.exists():
-            shutil.rmtree(target)
+        if log.transcript is None:
+            log.recheck()
+            _purge_deleted(target, client.url)
+        # A logged registry's unsigned listing alone cannot remove a cached copy.
         raise HubError(f"{subject} was deleted from the registry: {deleted.get('reason')}", 410)
     accepted = _accepted(agent_id, meta, authority)
     logged = log.transcript is not None
@@ -810,7 +818,7 @@ def _attempt(
     ):
         agent = load_agent(target, origin="hub")
         if agent.digest == meta["digest"]:
-            log.finish(b"", agent.digest)
+            log.recheck()
             _write_origin(target, client, namespace, meta, accepted)
             return agent
 
@@ -834,7 +842,7 @@ def _attempt(
                 staged.rename(target)
                 return load_agent(target, origin="hub")
     else:
-        log.finish(data, "")
+        log.recheck()
     origin = origin_record(client, namespace, marked, accepted)
     return Fetched(agent_id, version, dict(meta), verified, accepted, origin)
 
@@ -873,6 +881,14 @@ def _verified(
     if accepted and verified.key_id != meta["key_id"]:
         raise HubError("the archive is not signed by the key the registry counter-signed")
     return verified, data
+
+
+def _purge_deleted(target: Path | None, url: str) -> None:
+    """The cache is shared across registries. A deletion only covers this registry's copy."""
+    if target is not None:
+        source = pulled_record(target).get("registry")
+        if isinstance(source, str) and _pin_url(source) == _pin_url(url):
+            shutil.rmtree(target)
 
 
 def _cached_at(cache: Path, agent_id: str, version: str) -> Path:
@@ -933,6 +949,8 @@ def _shown_url(url: str) -> str:
 
     parts = urlsplit(url)
     host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
     netloc = f"{host}:{parts.port}" if parts.port else host
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 

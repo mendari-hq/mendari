@@ -33,6 +33,10 @@ _PROOF_CAP = (fmt.MAX_CONSISTENCY_HASHES + 1) * 64 + 64
 Compare = Callable[[str, Mapping[str, Any], Mapping[str, Any]], bool]
 
 
+class Withdrawn(HubError):
+    """The head commits to a list that withdraws this version."""
+
+
 class Moved(Exception):
     """Another pull changed the snapshot. Retry, but never discard proof of a fork."""
 
@@ -243,6 +247,8 @@ class PullLog:
         try:
             self._read(subject, authority)
         except fmt.LogRefused as error:
+            if error.code == fmt.RECALLED:
+                raise Withdrawn("registry log refused: recalled") from None
             raise HubError(f"registry log refused: {error}") from None
 
     def _read(self, subject: str, authority: acceptance.Authority | None) -> None:
@@ -318,5 +324,9 @@ class PullLog:
             )
             if outcome.code is not None:
                 raise HubError(f"registry log refused: {fmt.LogRefused(outcome.code, outcome.at)}")
+        self.recheck()
+
+    def recheck(self) -> None:
+        """The snapshot is current even for a legacy cache hit or deletion."""
         if not self.compare(self.registry.url, self.expected, {}):
             raise Moved

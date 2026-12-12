@@ -1061,3 +1061,77 @@ def test_an_organization_does_not_read_a_broken_pin_as_a_new_log(store: AuditSto
         db.all("UPDATE store_pins SET value = ? WHERE name = '@log'", ('{"note":',))
     with pytest.raises(HubError, match="cannot be read"):
         held.read()
+
+
+def test_only_a_confirmed_deletion_can_purge_a_logged_cache_entry(recorded: Recording) -> None:
+    """A listing alone is unsigned. A signed withdrawal plus an explicit deletion removes
+    the cached copy as before. An uncorroborated deletion must not remove anything."""
+    with recorded.client() as client:
+        pull(SUBJECT, client)
+        recorded.served[VERSION]["deleted"] = {"reason": "removed"}
+        with pytest.raises(HubError, match="deleted"):
+            pull(SUBJECT, client)
+        assert cached().exists()
+        recorded.withdraw("delete")
+        with pytest.raises(HubError, match="recalled"):
+            pull(SUBJECT, client)
+        assert not cached().exists()
+        assert pins()["@log"]["note"] == recorded.served[HEAD]["note"]
+
+
+def test_a_logged_deletion_never_purges_another_registrys_cache(recorded: Recording) -> None:
+    with recorded.client("https://elsewhere.example") as other:
+        pull(SUBJECT, other)
+    recorded.served[VERSION]["deleted"] = {"reason": "removed"}
+    recorded.withdraw("delete")
+    with recorded.client() as client, pytest.raises(HubError, match="recalled"):
+        pull(SUBJECT, client)
+    assert cached().exists()
+
+
+def test_a_receipt_without_the_event_cannot_authorize_an_archive(recorded: Recording) -> None:
+    del recorded.receipts[3, NOW]["event"]
+    with recorded.client() as client, pytest.raises(HubError, match="malformed"):
+        pull(SUBJECT, client)
+    assert PUBLISHER not in recorded.calls and ARCHIVE not in recorded.calls
+
+
+def test_the_log_cannot_override_the_accepted_bytes_or_digest(recorded: Recording) -> None:
+    with recorded.client() as client:
+        original = recorded.served[ARCHIVE]
+        replacement = bytearray(original)
+        replacement[4] ^= 1
+        recorded.offer(bytes(replacement))
+        recorded.override[ARCHIVE] = original  # only the receipt agrees
+        with pytest.raises(HubError, match="not the one the registry recorded"):
+            fetch(SUBJECT, client)
+        recorded.offer(original, "sha256:" + ZERO)
+        with pytest.raises(HubError, match="not the build the registry counter-signed"):
+            fetch(SUBJECT, client)
+
+
+def test_corrupt_key_pins_are_never_trusted_on_first_use(recorded: Recording) -> None:
+    with recorded.client() as client:
+        fetch(SUBJECT, client)
+        good = pins()
+        for name in ("@registry", NS):
+            path = hub.config_dir() / "trusted_keys.json"
+            path.write_text(json.dumps({URL: {**good, name: None}}))
+            with pytest.raises(HubError, match="cannot be read"):
+                fetch(SUBJECT, client)
+
+
+def test_a_request_too_slow_even_to_send_the_headers_is_refused(
+    recorded: Recording,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+
+    def slow() -> None:
+        now[0] = hub.TIMEOUT + 1
+
+    recorded.before[KEYS] = slow
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    with recorded.client() as client, pytest.raises(HubError, match="took longer"):
+        fetch(SUBJECT, client)
+    assert HEAD not in recorded.calls

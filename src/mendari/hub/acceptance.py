@@ -26,8 +26,9 @@ The keys a client trusts without first use ship in `registry_keys.json`, beside 
 the independently verified public verifier strings under the acceptance key they belong to.
 Without it (including every /1 file), a log's root needs that key's signed introduction.
 
-Public keys only, never a hostname: whichever registry presents one of them and signs with it
-is trusted. It ships the Mendari registry's key, made by its owner on 2026-11-15.
+The acceptance key identifies the registry independently of its address. The log origin names
+its signed notes. The file ships the Mendari registry's public key, made by its owner on
+2026-11-15.
 """
 
 from __future__ import annotations
