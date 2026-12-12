@@ -662,10 +662,15 @@ def test_a_replacement_replay_requires_both_events_in_the_original_order(world: 
     # The event hashes alone do not bind sequence numbers. A reordered
     # replacement must not pass simply because both hashes can be found.
     with world.db._db.session(exclusive=True) as db:
-        db.all(
-            "UPDATE audit_events SET seq = ? WHERE seq = ?",
-            (promoted["seq"] + 1, retired["seq"]),
-        )
+        if db.kind == "postgres":
+            # PostgreSQL generates the sequence and only accepts DEFAULT.
+            db.all("UPDATE audit_events SET seq = DEFAULT WHERE seq = ?", (retired["seq"],))
+        else:
+            db.all(
+                "UPDATE audit_events SET seq = ? WHERE seq = ?",
+                (promoted["seq"] + 1, retired["seq"]),
+            )
     before = business(world)
+    assert before["audit_events"][-1]["hash"] == retired["hash"]
     gone(call.send(world.client))
     assert business(world) == before
