@@ -12,6 +12,7 @@ from mendari.core import replay_arithmetic as math64
 from mendari.core import replay_wire as wire
 from mendari.core.canonical import canonical
 from mendari.core.decision import DecisionResult
+from mendari.core.policy import action_stops
 from mendari.core.policy_view import PolicyView
 from mendari.core.spec import Outcome
 
@@ -43,6 +44,15 @@ def projection(agent: Agent, result: DecisionResult) -> bytes:
     primary = labels[p.primary]
     action_names = list(m.actions)
     trace = PolicyView(p, m.risk)
+    checked = [
+        actions.Checked(
+            actions.Proposed(act.name, act.arguments, slot=act.slot),
+            m.actions[act.name],
+            act.reason if act.reason in actions.REFUSALS else None,
+        )
+        for act in result.actions or ()
+    ]
+    assert action_stops(checked, trace=trace) == tuple(inputs.actions)
     native = inputs.apply(trace)
     assert native.outcome == result.outcome and native.reasons == result.reasons
     references = {

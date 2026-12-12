@@ -140,9 +140,17 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
     linked = workflow.RunLink(
         "offline",
         tuple(map(str, facts.after)),
-        tuple(workflow.Upstream(str(e.position), e.state, e.version) for e in facts.upstream),
+        tuple(
+            workflow.Upstream(
+                f"{e.position if e.prefix is None else e.prefix:08d}-{e.position}",
+                e.state,
+                e.version,
+            )
+            for e in facts.upstream
+        ),
     )
-    run_caps = workflow.caps(linked)
+    workflow_reasons: dict[str, tuple[str, int]] = {}
+    run_caps = workflow.caps(linked, trace=workflow_reasons)
     limits = [f"limit-{i}" for i in facts.limits]
     p = facts.evaluation
     proposals: list[CheckedView] = []
@@ -157,10 +165,18 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
             reasons.append({"code": "refused", "at": None})
         if unread:
             reasons.append({"code": "unreadable", "at": None})
-        reasons.extend({"code": "limit", "at": i} for i in range(len(limits)))
-        reasons.extend({"code": "workflow", "at": i} for i in range(len(run_caps)))
+        reasons.extend({"code": "limit", "at": i} for i in facts.limits)
+        reasons.extend({"code": code, "at": i} for code, i in workflow_reasons.values())
     else:
         view = _view(p, priority, profile)
+        for text, (code, position) in workflow_reasons.items():
+            view.bind("workflow", text, code, position)
+        for group in facts.limits:
+            view.bind("limit", f"limit-{group}", "limit", group)
+        for group in p.translated:
+            view.bind("translated", f"site-{group:05d}", "translated", group)
+        for cap in p.caps:
+            view.bind("provider_cap", f"cap-{cap.group}", cap.kind + "_cap", cap.group)
         base = PolicyInputs(
             answers={str(a.question): _answer(a) for a in p.answers},
             failures={str(f.question): f.category for f in p.failures},

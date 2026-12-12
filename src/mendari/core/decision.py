@@ -1692,7 +1692,11 @@ def _policed(
         governance=governance,
         hold=hold,
         blocks_to_person="; ".join(origin_holds) or None,
-        actions=action_stops(checked, vouched=not origin_holds),
+        actions=action_stops(
+            checked,
+            vouched=not origin_holds,
+            trace=manifest if isinstance(manifest, PolicyView) else None,
+        ),
     )
     policy = policy_inputs.apply(manifest)
     held_from = None

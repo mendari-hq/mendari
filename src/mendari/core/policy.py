@@ -79,6 +79,7 @@ from mendari.core.policy_view import (
     begin,
     observed,
     observed_caps,
+    observed_inputs,
     probability_mass,
 )
 from mendari.core.spec import AgentManifest, Condition, Effect, Outcome, Priority, RiskLevel
@@ -262,6 +263,8 @@ def apply_policy(
             limits,
             canned,
         )
+    else:
+        observed_inputs(manifest, translated, limits, canned)
     site_reason = f"site code translated ({', '.join(translated)}): a person decides"
     if translated and not any(reason.startswith(site_reason) for reason in reasons):
         # Already HUMAN_REVIEW or ABSTAIN: the reason only says a translation was read, for the
@@ -274,10 +277,6 @@ def apply_policy(
         reasons.append(canned_reason(canned))  # likewise, last as its step is (6)
     if outcome is Outcome.ABSTAIN:
         recommendation = None
-    observed_caps(manifest, "translated", translated)
-    observed_caps(manifest, "limit", limits)
-    if canned is not None:
-        observed(manifest, "canned")
     observed_caps(manifest, "provider_cap", caps)
     if outcome is not Outcome.BLOCK:
         observed_caps(manifest, "action_cap", actions)
@@ -498,7 +497,10 @@ def risk_permits_auto(level: RiskLevel, governance: GovernanceOverride | None) -
 
 
 def action_stops(
-    checked: Sequence[Checked | CheckedView], *, vouched: bool = True
+    checked: Sequence[Checked | CheckedView],
+    *,
+    vouched: bool = True,
+    trace: PolicyView | None = None,
 ) -> tuple[str, ...]:
     """Why each proposed action could not be released with an AUTO decision, in order and once
     each: what `apply_policy` takes as `actions`. An agent that proposes what it never declared,
@@ -509,27 +511,36 @@ def action_stops(
     the first that applies in that order. A reason names a declared action only: any other name
     is the agent's text."""
     stops: list[str] = []
-    for item in checked:
+    for position, item in enumerate(checked):
         name = item.proposed.name
         if item.refusal == "invalid_arguments" and item.spec is not None:
+            code = "action_invalid"
             stops.append(f"action {name!r}: its arguments do not match its schema")
         elif item.refusal == "composite_member":
+            code = "action_composite"
             stops.append(
                 "a composite's member proposed an action, which this version does not take"
             )
         elif item.refusal is not None or item.spec is None:
+            code = "action_undeclared"
             stops.append("the agent proposed an action its manifest does not declare")
         elif not item.spec.allow_auto:
+            code = "action_disabled"
             stops.append(f"action {name!r} is never released without a person (allow_auto: false)")
         elif gate_of(item.spec.effect, vouched=vouched) is Gate.PERSON:
+            code = "action_effect"
             effect = item.spec.effect.value
             stops.append(f"action {name!r} ({effect}) is never released without a person")
         else:
             gate = gate_of(item.spec.effect, vouched=vouched, free_text=item.spec.free_text)
-            if gate is Gate.PERSON:  # only its free text made it so: the effect alone did not
-                stops.append(
-                    f"action {name!r} can carry free text and is never released without a person"
-                )
+            if gate is not Gate.PERSON:
+                continue
+            code = "action_free_text"
+            stops.append(
+                f"action {name!r} can carry free text and is never released without a person"
+            )
+        if trace is not None:
+            trace.bind("action_cap", stops[-1], code, position)
     return tuple(dict.fromkeys(stops))
 
 
@@ -626,6 +637,7 @@ def _cap(
     """AUTO, or HUMAN_REVIEW with why. The site code, not-offered and canned caps and a hold
     keep the reason the other caps would give too."""
     outcome = _caps(manifest, recommendation, failures, governance, variants, reasons)
+    observed_inputs(manifest, site_code, not_offered, canned)
     if site_code:
         reasons.append(f"site code translated ({', '.join(site_code)}): a person decides")
         outcome = Outcome.HUMAN_REVIEW

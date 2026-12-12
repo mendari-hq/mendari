@@ -36,6 +36,13 @@ class PolicyView:
     passes: list[list[tuple[str, str | int | None]]] = field(
         default_factory=list, repr=False, compare=False
     )
+    causes: dict[tuple[str, str], tuple[str, int]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+
+    def bind(self, category: str, message: str, kind: str, ref: int) -> None:
+        """Use the first cause when the policy renders identical reasons only once."""
+        self.causes.setdefault((category, message), (kind, ref))
 
 
 @dataclass(frozen=True)
@@ -72,5 +79,18 @@ def observed(manifest: AgentManifest | PolicyView, code: str, ref: str | int | N
 
 def observed_caps(manifest: AgentManifest | PolicyView, code: str, entries: Sequence[str]) -> None:
     if isinstance(manifest, PolicyView):
-        for i in range(len(dict.fromkeys(entries))):
-            observed(manifest, code, i)
+        for i, entry in enumerate(dict.fromkeys(entries)):
+            kind, ref = manifest.causes.get((code, entry), (code, i))
+            observed(manifest, kind, ref)
+
+
+def observed_inputs(
+    manifest: AgentManifest | PolicyView,
+    translated: Sequence[str],
+    limits: Sequence[str],
+    canned: str | None,
+) -> None:
+    observed_caps(manifest, "translated", translated)
+    observed_caps(manifest, "limit", limits)
+    if canned is not None:
+        observed(manifest, "canned")
