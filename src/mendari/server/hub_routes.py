@@ -44,6 +44,7 @@ from mendari.core.agent_store import HUB, AgentStore, OrgPins, PhiRejected, Stor
 from mendari.core.spec import is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub.client import RegistryClient, fetch, pinned_in, pinned_keys
+from mendari.hub.pull_log import Withdrawn
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
 from mendari.server.store_routes import _detail
@@ -427,6 +428,9 @@ def add_hub_routes(
         try:
             with RegistryClient(address) as client, pinned_in(pins):
                 fetched = fetch(body.ref, client, accept_new_key=body.accept_new_key)
+        except Withdrawn:
+            refused("verification")
+            raise HTTPException(409, "this version was recalled by its registry") from None
         except HubError as error:
             if error.status in (404, 410):
                 refused("not_listed")

@@ -830,7 +830,10 @@ def log_origin() -> str:
 
 def registry_log_origin() -> str:
     """The registry's permanent name, drawn only when its own log opens."""
-    return _origin_for(REGISTRY_LOG_ORIGIN, "registry-log")
+    name = _origin_for(REGISTRY_LOG_ORIGIN, "registry-log")
+    if name == os.environ.get(LOG_ORIGIN, "").strip():
+        raise MendariError(f"{REGISTRY_LOG_ORIGIN} must be different from {LOG_ORIGIN}")
+    return name
 
 
 def registry_log_settings() -> LogSettings:
@@ -848,8 +851,6 @@ def registry_log_settings() -> LogSettings:
             other = _log_seed(name)
             if other is not None and other in (key, following):
                 raise MendariError(f"the registry log needs a different signing key from {name}")
-        if named == os.environ.get(LOG_ORIGIN, "").strip():
-            raise MendariError(f"{REGISTRY_LOG_ORIGIN} must be different from {LOG_ORIGIN}")
     return LogSettings(
         key, following, DEFAULT_LOG_BATCH_MS, origin=registry_log_origin() if named else None
     )

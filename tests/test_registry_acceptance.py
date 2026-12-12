@@ -713,7 +713,8 @@ def test_a_pin_file_that_cannot_be_read_is_refused_and_is_written_whole(
         pins.write_text(broken)
         with _client(registry) as client, pytest.raises(HubError, match="cannot be read") as lost:
             pull(TRIAGE.id, client)
-        assert str(pins) in str(lost.value) and "remove it" in str(lost.value)
+        assert str(pins) in str(lost.value) and "Restore the file" in str(lost.value)
+        assert "matching registry log checkpoints" in str(lost.value)
         assert pins.read_text() == broken and _cached() == []  # never overwritten, nothing pulled
     pins.write_text(whole)
     with _client(registry) as client, pytest.raises(HubError, match="publishes none now"):
