@@ -26,7 +26,8 @@ Paths = dict[str, dict[str, list[str]]]
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    if len(dict(pairs)) != len(pairs):
+    # Reject collisions *before* the contract model can strip whitespace from keys.
+    if len({name.strip() for name, _ in pairs}) != len(pairs):
         raise ValueError("duplicate member")
     return dict(pairs)
 

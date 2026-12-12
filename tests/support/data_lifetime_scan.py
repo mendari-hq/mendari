@@ -86,6 +86,14 @@ def _strings(value: Any, depth: int = 0) -> Iterable[str]:
     if isinstance(value, str):
         yield unicodedata.normalize("NFC", value)
     elif isinstance(value, dict):
+        if "contentType" in value and "data" in value:
+            if value["contentType"] not in ("text/plain", "application/json"):
+                raise ValueError("unsupported fixture attachment type")
+            text = base64.b64decode(value["data"], validate=True).decode()
+            yield from _strings(
+                lifetime.parse(text) if value["contentType"] == "application/json" else text,
+                depth + 1,
+            )
         for key, item in value.items():
             yield from _strings(key, depth + 1)
             yield from _strings(item, depth + 1)
@@ -123,7 +131,7 @@ def locations(
                     for name, mark in needles.items()
                     if mark in text
                 }
-            except (ValueError, RecursionError):
+            except (TypeError, ValueError, RecursionError):
                 raise ValueError(f"unreadable content in {field}") from None
             for name in found:
                 hits[name].append(field)
@@ -174,6 +182,16 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     return value
 
 
+def check_document(rule: lifetime.Rule, field: str, variant: str, document: Any) -> None:
+    """Use the pin's path notation on actual values. This is an allowlist, not a schema."""
+    if field in lifetime.EVENTS.values():
+        keys = writer_pin.keys_of(document)
+    else:
+        keys = writer_pin.document_keys(field, document)
+    if variant not in rule.paths or not keys <= set(rule.paths[variant]):
+        raise ValueError(f"unclassified event or nested path in {field}")
+
+
 def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dict[str, list[str]]:
     """Inspect every non-null logical cell, including surviving seals, without a service read."""
     rules = lifetime.checked(lifetime.read())
@@ -209,17 +227,11 @@ def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dic
                         if rule.check == "number" and not isinstance(value, int | float):
                             raise ValueError
                         opened = _open(field, row, phi, value)
+                        if rule.encoding == "JSON":
+                            opened = lifetime.parse(opened)
                         if rule.paths:
-                            document = lifetime.parse(opened)
-                            if field in lifetime.EVENTS.values():
-                                variant = row["event"]
-                                keys = writer_pin.keys_of(document)
-                            else:
-                                variant = "document"
-                                keys = writer_pin.document_keys(field, document)
-                            if variant not in rule.paths or not keys <= set(rule.paths[variant]):
-                                raise ValueError
-                            opened = document
+                            kind = row["event"] if field in lifetime.EVENTS.values() else "document"
+                            check_document(rule, field, kind, opened)
                     except (ValueError, TypeError, RecursionError, MendariError):
                         raise ValueError(f"unreadable or unclassified content in {field}") from None
                     cells[field].append(opened)
