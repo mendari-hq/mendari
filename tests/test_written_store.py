@@ -866,11 +866,14 @@ def test_retention_uses_one_exact_cutoff_for_all_three_kinds_of_content(
 ) -> None:
     from tests.test_notes import reviewed
 
+    def fixed(at: datetime) -> Callable[[], datetime]:
+        return lambda: at
+
     boundary = datetime(2026, 1, 31, 23, 59, 59, micros, tzinfo=UTC)
     saved: dict[int, tuple[str, str]] = {}
     for offset in (-1, 0, 1):
         stamp = boundary + timedelta(milliseconds=offset)
-        with clock.override(utc=lambda stamp=stamp: stamp, monotonic=time.monotonic):
+        with clock.override(utc=fixed(stamp), monotonic=time.monotonic):
             saved[offset] = (reviewed(world.store, triage_agent), world.round(1))
 
     def check_remaining(offsets: set[int]) -> None:
@@ -887,9 +890,24 @@ def test_retention_uses_one_exact_cutoff_for_all_three_kinds_of_content(
     start = boundary + timedelta(days=30)
     for elapsed, remaining in ((0, {0, 1}), (1, {1}), (1000, {1}), (1001, set())):
         when = start + timedelta(microseconds=elapsed)
-        with clock.override(utc=lambda when=when: when, monotonic=time.monotonic):
+        with clock.override(utc=fixed(when), monotonic=time.monotonic):
             world.store.purge(30, source="command")
         check_remaining(remaining)
+
+
+def test_zero_days_includes_the_current_stored_millisecond(
+    world: World, triage_agent: Agent
+) -> None:
+    from tests.test_notes import reviewed
+
+    now = datetime(2026, 2, 1, tzinfo=UTC)
+    with clock.override(utc=lambda: now, monotonic=time.monotonic):
+        reviewed(world.store, triage_agent)
+        world.round(1)
+        assert world.store.purge_inputs(0) == 1
+        assert world.store.purge_notes(0) == 2
+        assert world.store.purge_written(0) == 1
+    assert world.store.verify(notes=True)["ok"]
 
 
 def test_a_slow_retention_pass_never_moves_the_cutoff_between_tables(
