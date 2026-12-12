@@ -97,6 +97,20 @@ def _template(path: str) -> str:
         return "/api/holds/{hold_id}"
     if path.startswith("/api/written/labelling/"):
         return "/api/written/labelling/{assignment_id}"
+    if path.startswith("/api/connections/"):
+        return "/api/connections/{namespace}/{name}"
+    if path.startswith("/api/auth/") and len(parts) == 5:
+        return "/".join(
+            [
+                *parts[:4],
+                {
+                    "keys": "{key_id}",
+                    "invitations": "{invitation_id}",
+                    "members": "{membership_id}",
+                    "clients": "{client_id}",
+                }.get(parts[3], parts[4]),
+            ]
+        )
     return path
 
 
@@ -173,6 +187,8 @@ def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
         documented = app.get("/openapi.json").json()["paths"]
     # Blind grading is mounted only for an encrypted membership deployment.
     memberships(monkeypatch)
+    monkeypatch.setenv("MENDARI_BACKEND_SERVICES", "on")
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
     with TestClient(create_app(db_path=tmp_path / "members.db")) as members:
         member_app: Any = members.app
         documented.update(member_app.openapi()["paths"])
