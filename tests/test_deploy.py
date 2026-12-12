@@ -2008,6 +2008,9 @@ if ARGS[0] == "compose":
             state["marks"] = f"{engine}.{registry}"
             done(out=state["migrate_says"])
         if "upgrade.py probe" in asked:
+            import runpy
+            probe = runpy.run_path(str(SITE / "upgrade.py"))
+            identities = " ".join(probe["commitments"](settings()))
             database, marks = state["database_id"], state["marks"]
             if rest[-1].startswith("mendari_restore_"):
                 database, marks = "123-43", state.get("copy_marks", state["restored"])
@@ -2015,7 +2018,7 @@ if ARGS[0] == "compose":
             fresh = "fresh" if state["opens_log"] and not marks.startswith(writer[0]) else "keep"
             if image in state.get("logless", []):
                 fresh = "none"
-            done(out=f"site/1 {database} {marks.replace('.', ' ')} {writer} {fresh}\n")
+            done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} {identities}\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
         if "log reopen --new-log" in asked:
@@ -2056,7 +2059,8 @@ elif ARGS[0] == "run":
         fresh = "--fresh-origin" in installer  # the migration opens the log: a name anew
         said = ""
         if not values.get("MENDARI_LOG_KEY"):
-            values["MENDARI_LOG_KEY"] = "a-new-key"
+            import base64
+            values["MENDARI_LOG_KEY"] = base64.b64encode(bytes([9]) * 32).decode()
             said += "added MENDARI_LOG_KEY (the log's key): generated\n"
         if fresh or not values.get("MENDARI_LOG_ORIGIN"):
             state["drawn"] = state.get("drawn", 0) + 1
@@ -2178,9 +2182,10 @@ def rolled_forward(folder: Path, **state: Any) -> Site:
     contents = b"the upgrade's backup"
     (site.backups / KEPT).write_bytes(contents)
     (site.backups / ".upgrade").write_text(
-        f"from={OLD}\nto={NEW}\nbackup={KEPT}\nformat=1\n"
+        f"from={OLD}\nto={NEW}\nbackup={KEPT}\nformat=2\n"
         f"from_id={OLD.split('@')[1]}\nto_id={NEW.split('@')[1]}\n"
         f"database=123-42\nbefore=2.0\nafter=3.0\nsha256={hashlib.sha256(contents).hexdigest()}\n"
+        "engine_log=-.-\nregistry_log=-\n"
     )
     return site
 
@@ -2415,7 +2420,8 @@ def test_an_upgrade_whose_migration_opens_the_log_draws_its_name_anew(
     site = upgrading(tmp_path, marks="2.0", writers=ACROSS, opens_log=opens, migrate_says=MIGRATED)
     held = "site.example/mendari/log/0ld0ld00"
     (site.site / ".env").write_text(
-        (site.site / ".env").read_text() + f"MENDARI_LOG_KEY=k\nMENDARI_LOG_ORIGIN={held}\n"
+        (site.site / ".env").read_text()
+        + f"MENDARI_LOG_KEY={'A' * 43}=\nMENDARI_LOG_ORIGIN={held}\n"
     )
     ran = site.run("upgrade", "--image", NEW)
     assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]

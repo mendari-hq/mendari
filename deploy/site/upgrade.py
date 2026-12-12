@@ -8,12 +8,15 @@ The file commands have no network and run as the owner of the site's files.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import os
 import re
 import stat
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +29,118 @@ PENDING = BACKUPS / ".upgrade-pending"
 
 class Refused(Exception):
     pass
+
+
+def public(values: Mapping[str, str], name: str) -> bytes | None:
+    """Read the same Ed25519 seeds in a release that predates either log."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    raw = values.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(raw, validate=True))
+    except ValueError:
+        raise Refused(f"invalid key in {name}") from None
+    return key.public_key().public_bytes_raw()
+
+
+def commitment(role: str, *parts: bytes | str | None) -> str:
+    """Domain and position separate current, next and acceptance public keys."""
+    if not any(parts):
+        return "-"
+    fields = [p.hex() if isinstance(p, bytes) else p for p in parts]
+    return hashlib.sha256(json.dumps([role, *fields]).encode()).hexdigest()
+
+
+def commitments(values: Mapping[str, str]) -> tuple[str, str]:
+    # An older installation may need the engine's key or name added. Bind
+    # those independently so adding one cannot authorize changing the other.
+    keys = commitment(
+        "engine", public(values, "MENDARI_LOG_KEY"), public(values, "MENDARI_LOG_NEXT_KEY")
+    )
+    origin = commitment("origin", values.get("MENDARI_LOG_ORIGIN", "").strip())
+    registry = commitment(
+        "registry",
+        values.get("MENDARI_REGISTRY_LOG_ORIGIN", "").strip(),
+        public(values, "MENDARI_REGISTRY_LOG_KEY"),
+        public(values, "MENDARI_REGISTRY_LOG_NEXT_KEY"),
+        public(values, "MENDARI_REGISTRY_SIGNING_KEY"),
+    )
+    return f"{keys}.{origin}", registry
+
+
+def file_settings() -> dict[str, str]:
+    from mendari.install import parse
+
+    return parse((SITE / ".env").read_text(encoding="utf-8"))
+
+
+def check_identities(db: Any, engine: int, registry: int) -> None:
+    """Before a switch, compare the configured signers with the active public history.
+
+    A released image checks only the log formats it understands. No signature
+    is requested. A pending rotation may still have the active key in NEXT.
+    """
+    if engine >= 5:
+        check_log(db, registry=False)
+    if registry >= 4:
+        check_log(db, registry=True)
+
+
+def check_log(db: Any, *, registry: bool) -> None:
+    from mendari import log_format as fmt
+    from mendari.core.log.heads import Trusted
+
+    prefix, table, key, log = (
+        ("MENDARI_REGISTRY_LOG_", "hub_meta", "key", "hub_log")
+        if registry
+        else ("MENDARI_LOG_", "settings", "name", "log")
+    )
+    meta = {
+        row["name"]: row["value"]
+        for row in db.all(
+            f"SELECT {key} AS name, value FROM {table} WHERE {key} IN "
+            "('log.origin','log.root','log.expected','log.root-introduction','log.acceptance')"
+        )
+    }
+    origin = meta.get("log.origin")
+    named = os.environ.get(prefix + "ORIGIN", "").strip()
+    current = public(os.environ, prefix + "KEY")
+    following = public(os.environ, prefix + "NEXT_KEY")
+    if not origin or ((named or current) and named != origin):
+        raise Refused(f"{prefix}ORIGIN does not match the stored log")
+    head = db.one(f"SELECT note FROM {log}_heads ORDER BY size DESC, time DESC LIMIT 1")
+    root = meta.get("log.root")
+    if (root is None) != (head is None):
+        raise Refused(f"incomplete {log} signing history")
+    if registry:
+        from mendari.core.log import identity
+
+        acceptance = public(os.environ, "MENDARI_REGISTRY_SIGNING_KEY")
+        pair = identity.bound(meta)
+        if identity.acceptance_key(meta) not in (None, acceptance) or (
+            pair and (pair[1] != acceptance or (root is None and pair[0].public != current))
+        ):
+            raise Refused("registry signing keys differ from the stored commitments")
+    if head is None:
+        return
+    rows = db.all(
+        f"SELECT leaf, introduction FROM {log}_leaves WHERE seq IS NULL AND leaf > 0 "
+        "ORDER BY leaf LIMIT ?",
+        (fmt.MAX_INTRODUCTIONS + 1,),
+    )
+    if len(rows) > fmt.MAX_INTRODUCTIONS:
+        raise Refused("too many log key introductions")
+    # 0.5.0's Trusted.read has no kind argument.
+    trusted = (
+        Trusted.read(origin, root, rows, kind=fmt.REGISTRY_LOG)
+        if registry
+        else Trusted.read(origin, root, rows)
+    )
+    trusted.head(head["note"])
+    if not current or not all(k.public in (current, following) for k in trusted.entry.keys):
+        raise Refused(f"{prefix}KEY does not match the signed log")
 
 
 def observed(db: Any, schema: Any) -> int:
@@ -91,6 +206,8 @@ def probe(name: str = "") -> None:
         if compatible:
             for schema in schemas:
                 check_baseline(db, schema)
+            if name == live:
+                check_identities(db, engine, registry)
 
     # 0.2.0 and earlier predate the named migration. Their own check_baseline
     # above validates both stores and they only know the first marks.
@@ -113,7 +230,7 @@ def probe(name: str = "") -> None:
     if writes[0] >= 5:
         log = "fresh" if engine < audit.LOG_OPENED_AT else "keep"
     # Fixed fields only. 0 denotes an absent optional registry, never a writer mark.
-    print("site/1", key, engine, registry, *writes, log)
+    print("site/2", key, engine, registry, *writes, log, *commitments(os.environ))
 
 
 def sync(path: Path) -> None:
@@ -145,6 +262,8 @@ def record(
     before: str,
     after: str,
     backup: str,
+    engine_log: str,
+    registry_log: str,
 ) -> None:
     if not re.fullmatch(r"mendari-[0-9]{8}T[0-9]{6}Z\.dump", backup):
         raise Refused("invalid upgrade backup name")
@@ -152,12 +271,15 @@ def record(
         raise Refused("invalid image identity")
     if any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9:./_@-]+", ref) for ref in (source, target)):
         raise Refused("invalid image reference")
+    if commitments(file_settings()) != (engine_log, registry_log):
+        raise Refused("the log identities differ from the settings used by Compose")
     checksum = digest(BACKUPS / backup, saving=action == "prepare")
     # Keep the three original fields for operators and the jobs' retention rule.
     expected = (
-        f"from={source}\nto={target}\nbackup={backup}\nformat=1\n"
+        f"from={source}\nto={target}\nbackup={backup}\nformat=2\n"
         f"from_id={source_id}\nto_id={target_id}\ndatabase={database}\n"
         f"before={before}\nafter={after}\nsha256={checksum}\n"
+        f"engine_log={engine_log}\nregistry_log={registry_log}\n"
     ).encode("ascii")
     if action == "prepare":
         # Flush the dump and the settings the migration will use, then publish

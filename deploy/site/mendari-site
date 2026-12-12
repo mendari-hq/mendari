@@ -263,9 +263,10 @@ opens_with() {
 '*) die "the database check returned more than one result. Nothing was switched." ;;
     esac
     number='[1-9][0-9]{0,8}'
-    printf '%s\n' "$answer" | grep -Eq "^site/1 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none)$" ||
+    hash='(-|[0-9a-f]{64})'
+    printf '%s\n' "$answer" | grep -Eq "^site/2 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) $hash[.]$hash $hash$" ||
         die "the engine and registry check was incomplete. Nothing was switched."
-    read -r _ db_id engine registry write_engine write_registry origin <<EOF
+    read -r _ db_id engine registry write_engine write_registry origin engine_log registry_log <<EOF
 $answer
 EOF
     observed=$engine.$registry
@@ -330,11 +331,17 @@ preflight() {
         before_marks=$supported
         seen=$observed
         source_state=$verdict
+        engine_identity=$engine_log
+        registry_identity=$registry_log
         opens_with "$image"
-        [ "$db_id" = "$database" ] && [ "$observed" = "$seen" ] ||
-            die "the two images saw different databases or marks. Nothing was changed."
+        [ "$db_id" = "$database" ] && [ "$observed" = "$seen" ] && same_logs ||
+            die "the two images saw different databases, marks or log identities. Nothing was changed."
         after_marks=$supported
     fi
+}
+
+same_logs() {
+    [ "$engine_log" = "$engine_identity" ] && [ "$registry_log" = "$registry_identity" ]
 }
 
 pending() {
@@ -364,12 +371,12 @@ upgrade_record() {
 
 record_forward() {
     upgrade_record "$1" "$current" "$current_id" "$image" "$next_id" "$database" \
-        "$before_marks" "$after_marks" "$backup_made"
+        "$before_marks" "$after_marks" "$backup_made" "$engine_identity" "$registry_identity"
 }
 
 record_back() {
     upgrade_record verify "$image" "$next_id" "$current" "$current_id" "$database" \
-        "$after_marks" "$before_marks" "$backup_made"
+        "$after_marks" "$before_marks" "$backup_made" "$engine_identity" "$registry_identity"
 }
 
 # A backup now, by the jobs: in their container when it runs, else in one of their image (the
@@ -739,6 +746,17 @@ upgrade_to() {
     upgrade_step "The settings, read by the new version"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
         die "the new version does not start on these settings (the line above says why). $unchanged."
+    if [ -n "$existing" ] && [ -z "$resume" ]; then
+        # Only additions made by the installer above are legitimate differences.
+        # In particular, opening an engine log never changes a registry identity.
+        opens_with "$image"
+        [ "$db_id" = "$database" ] && [ "$observed" = "$seen" ] && [ "$supported" = "$after_marks" ] &&
+            [ "$registry_log" = "$registry_identity" ] &&
+            { [ "${engine_identity%.*}" = - ] || [ "${engine_identity%.*}" = "${engine_log%.*}" ]; } &&
+            { [ -n "$fresh" ] || [ "${engine_identity#*.}" = - ] || [ "${engine_identity#*.}" = "${engine_log#*.}" ]; } ||
+            die "the database or log identities changed since the upgrade check. Nothing was switched."
+        engine_identity=$engine_log
+    fi
     if [ -n "$due$resume" ]; then
         upgrade_across
     else
@@ -749,7 +767,7 @@ upgrade_to() {
 # Recheck the database involved, not just an exit status or a container's health.
 expect_marks() {
     opens_with "$1"
-    [ "$db_id" = "$database" ] && [ "$observed" = "$2" ] && [ "$supported" = "$3" ]
+    [ "$db_id" = "$database" ] && [ "$observed" = "$2" ] && [ "$supported" = "$3" ] && same_logs
 }
 
 # No migration: the version running serves until the new one replaces it.
@@ -806,6 +824,8 @@ upgrade_across() {
     check_images
     upgrade_step "The database, brought up to date by the new version"
     if [ -n "$due" ]; then
+        expect_marks "$image" "$seen" "$after_marks" ||
+            die "the database or log identities changed after the backup. Keep the services stopped."
         # A disconnect, even with no output, can follow a COMMIT. The server
         # can still be finishing. Never start either image on an uncertain result.
         migrate_now ||

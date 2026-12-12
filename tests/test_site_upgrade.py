@@ -8,13 +8,14 @@ import base64
 import hashlib
 import json
 import re
+import runpy
 import stat
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.test_deploy import KEPT, LONG_RUNNING, STARTS, Jobs, Site, posix, site_state
+from tests.test_deploy import KEPT, LONG_RUNNING, SITE, STARTS, Jobs, Site, posix, site_state
 
 pytestmark = posix
 
@@ -72,7 +73,7 @@ def test_a_probe_failure_is_never_permission_to_switch(
     elif reason == "malformed":
         rule.update(out="mendari-engine: /5, up to date\n")
     elif reason == "duplicate":
-        rule.update(out="site/1 123-42 5 0 5 3 keep\n" * 2)
+        rule.update(out="site/2 123-42 5 0 5 3 keep -.- -\n" * 2)
     elif reason == "ps":
         rule = {"when": "ps -a -q postgres", "status": 1}
     if operation == "upgrade":
@@ -348,7 +349,6 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
     from mendari.core.migration import migrate_database
     from tests.conftest import postgres_target
     from tests.support.older import older_engine, snapshot
-    from tests.test_deploy import SITE
     from tests.test_older_releases import installed
 
     with postgres_target() as target:
@@ -372,13 +372,14 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
 
         before = snapshot(target)
         source = probe(release.python)
-        assert source[:1] == ["site/1"] and source[2:] == ["5", "3", "5", "3", "keep"]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", "5", "4", "keep"]
+        config = ["keep", "-.-", "-"]
+        assert source[:1] == ["site/2"] and source[2:] == ["5", "3", "5", "3", *config]
+        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", "5", "4", *config]
         assert snapshot(target) == before
         assert [s.migrated for s in migrate_database(target)] == [False, True]
         after = snapshot(target)
-        assert probe(release.python) == [*source[:2], "5", "4", "5", "3", "keep"]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", "5", "4", "keep"]
+        assert probe(release.python) == [*source[:2], "5", "4", "5", "3", *config]
+        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", "5", "4", *config]
         assert snapshot(target) == after
 
 
@@ -430,6 +431,36 @@ SIGNERS = {
 def configured(site: Site, **changes: str) -> None:
     values = {**site.settings(), **changes}
     (site.site / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+
+
+def test_original_preflight_checks_stored_log_identities_with_both_marks_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.audit import AuditStore
+    from mendari.core.db import schema_snapshot
+    from mendari.core.log.integrator import Integrator
+    from mendari.hub.log import RegistryLog
+    from mendari.hub.registry import RegistryStore
+
+    for key, value in SIGNERS.items():
+        monkeypatch.setenv(key, value)
+    target = str(tmp_path / "synthetic.db")
+    with AuditStore(target) as audit, RegistryStore(target) as registry:
+        assert (
+            Integrator(audit, bytes([1]) * 32, origin=SIGNERS["MENDARI_LOG_ORIGIN"]).turn().signed
+        )
+        assert RegistryLog(registry).integrator().turn().signed
+    helper = runpy.run_path(str(SITE / "upgrade.py"))
+    with schema_snapshot(target) as db:
+        check = helper["check_identities"]
+        check(db, 5, 4)
+        for name in SIGNERS:
+            if "NEXT" in name:
+                continue  # configured in advance of a rotation, not yet introduced
+            with monkeypatch.context() as patch:
+                patch.setenv(name, "other.example/log" if name.endswith("ORIGIN") else seed(9))
+                with pytest.raises(helper["Refused"]):
+                    check(db, 5, 4)
 
 
 @pytest.mark.parametrize("setting", SIGNERS)
