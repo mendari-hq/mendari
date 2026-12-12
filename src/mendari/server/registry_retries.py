@@ -34,6 +34,15 @@ _QUEUE_FIELDS = (
 _CLAIM_FIELDS = ("namespace", "status", "claimed_by", "created_at", "decided_at", "note")
 
 
+def _request_object(content: bytes) -> dict[str, Any] | None:
+    """Only a matching, previously accepted JSON object can rebuild an answer."""
+    try:
+        body = json.loads(content)
+    except (ValueError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
 def _site_shown(site: dict[str, Any]) -> dict[str, Any]:
     """A site as its organization's administrators see it: never its organization (their own)
     nor a key's PEM (the dashboard shows ids)."""
@@ -142,8 +151,8 @@ class RegistryReplies:
             return None
         try:
             op = row.result_kind.removeprefix("registry.")
-            body = json.loads(content) if content and row.status != 204 else {}
-            if not isinstance(body, dict):
+            body = _request_object(content) if content and row.status != 204 else {}
+            if body is None:
                 return None
             if op in ("mint_publisher_token", "add_publisher_key"):
                 self.held(

@@ -79,6 +79,17 @@ def original_work() -> Iterator[bool]:
         raise
 
 
+def _request_object(body: bytes) -> dict[str, Any]:
+    """The JSON object both JSON and FHIR replay envelopes carry."""
+    try:
+        parsed = json.loads(body)
+    except (ValueError, RecursionError):
+        raise KeyRefused("expected a JSON request") from None
+    if not isinstance(parsed, dict):
+        raise KeyRefused("expected a JSON object")
+    return parsed
+
+
 @dataclass(frozen=True)
 class FhirDecisions:
     store: AuditStore
@@ -110,12 +121,7 @@ class FhirDecisions:
                     log_format.read_salt(salts[0])
                 except log_format.LogRefused:
                     raise KeyRefused("invalid answer salt") from None
-        try:
-            parsed = json.loads(body)
-        except (ValueError, RecursionError):
-            raise KeyRefused("expected a JSON request") from None
-        if not isinstance(parsed, dict):
-            raise KeyRefused("expected a JSON object")
+        parsed = _request_object(body)
         agent_id = None
         if template == JSON_ROUTE:
             agent_id = f"{params['namespace']}/{params['name']}"
