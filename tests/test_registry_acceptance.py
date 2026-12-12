@@ -22,6 +22,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
+from mendari import log_format as fmt
 from mendari.cli import main
 from mendari.core import checkpoint
 from mendari.core.agent import load_agent
@@ -793,9 +794,9 @@ def test_the_shipped_file_holds_public_keys_only() -> None:
     assert acceptance.KEYS_FILE.name == "registry_keys.json"
     text = acceptance.KEYS_FILE.read_text(encoding="utf-8")
     listing = json.loads(text)
-    assert set(listing) == {"format", "keys"} and listing["format"] == "mendari.registry-keys/1"
+    assert set(listing) == {"format", "keys"} and listing["format"] == "mendari.registry-keys/2"
     for entry in listing["keys"]:
-        assert set(entry) == {"key_id", "public_key"}
+        assert set(entry) in ({"key_id", "public_key"}, {"key_id", "public_key", "log"})
         assert len(base64.b64decode(entry["public_key"], validate=True)) == 32
     assert len(acceptance.shipped_keys()) == len(listing["keys"])
     for word in ("PRIVATE", "seed", "secret", "http", "://", "host", "url"):
@@ -809,5 +810,46 @@ def test_a_private_key_in_the_keys_file_is_not_read_as_a_public_one(tmp_path: Pa
     for entry in ({**listed, "private_key": seed}, {**listed, "public_key": pem}):
         path = tmp_path / "keys.json"
         path.write_text(json.dumps({"format": acceptance.KEYS_FORMAT, "keys": [entry]}))
+        with pytest.raises(HubError, match=r"keys\.json"):
+            acceptance.shipped_keys(path)
+
+
+def test_a_release_adds_the_public_log_root_to_its_acceptance_key(tmp_path: Path) -> None:
+    """A release example. Copy the independently verified public verifier strings (spec
+    section 7.3) under the actual acceptance key. Never ship a log signing seed."""
+    authority = yank.registry_public(_key())
+    origin = "registry.example/mendari/registry-log"
+    verifier = fmt.key_text(fmt.public_of(origin, Ed25519PrivateKey.generate()))
+    root = {"origin": origin, "keys": [verifier]}
+    path = tmp_path / "keys.json"
+
+    def write(version: int, log: Any) -> None:
+        listing = {
+            "format": f"mendari.registry-keys/{version}",
+            "keys": [{**authority, "log": log}],
+        }
+        path.write_text(json.dumps(listing))
+
+    path.write_text(json.dumps({"format": "mendari.registry-keys/1", "keys": [authority]}))
+    assert list(acceptance.shipped_keys(path)) == [authority["key_id"]]
+    write(2, root)
+    assert list(acceptance.shipped_keys(path)) == [authority["key_id"]]
+    write(1, root)
+    with pytest.raises(HubError):
+        acceptance.shipped_keys(path)
+    bad: Any
+    for bad in (
+        None,
+        [],
+        {},
+        {"keys": [verifier]},
+        {**root, "keys": []},
+        {**root, "origin": "another"},
+        {**root, "keys": [verifier, verifier]},
+        {**root, "kind": "engine"},
+        {**root, "keys": ["not a verifier"]},
+        {**root, "from": 2},
+    ):
+        write(2, bad)
         with pytest.raises(HubError, match=r"keys\.json"):
             acceptance.shipped_keys(path)
