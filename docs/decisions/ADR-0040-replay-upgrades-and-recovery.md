@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed for independent design review, 2026-12-12. This is the design for wave E6 of the
+Proposed on 2026-12-12 and revised after independent design review. This is the design for wave E6 of the
 engineering program. It changes no running service, release, policy or retention setting.
 Mendari remains in research preview. The build plan is `notes/plans/e6-replay-upgrades-recovery.md`.
 
@@ -114,12 +114,19 @@ For `policy` keep exactly the following data. Ordinals are zero-based within thi
 Use ordered arrays for ordered maps, even though the surrounding JSON sorts object keys.
 Distinguish missing, null, empty and false wherever the engine does.
 
+An ordinal is a wire value. The adapter resolves it to a checked, typed reference.
+Use an explicit absence test at every optional reference, including the primary
+answer, recommendation, rule, slot, declared action and per-label cap. A reference
+to position zero must remain present through the shared kernel and its renderer.
+Passing raw integers to existing truth-value checks can turn a prohibited first
+label into an automated decision.
+
 | Fact | Representation and meaning |
 |---|---|
 | Policy | Primary question, default priority, fallback presence, risk level, review and auto thresholds, per-label automation flags and optional thresholds. The ordered rules have condition question, label list, confidence, probability and score bounds, outcome, optional recommendation and priority. A rule's identity is its position. |
 | Answers | Question and label ordinals, final selected label, exact confidence, probability pairs by label and exact optional score **after** score filling. A missing answer is distinct from a zero. Keep failures independently, including a failure beside an answer, with closed error categories. |
 | Variants | Slot ordinals in the order `automation_requires.items()` iterates, allowed variant ordinals in order, and the running variant per slot, including missing. Keep the first failing requirement observable. |
-| Governance and stops | Override absent, fixed or stored, its effective `allow_auto`, and the store-generated approval id for a stored override. Keep the final operator hold facts, unavailable-read flag, origin approval and recall facts, quota and shadow separately. Keep the difference between a hold and a reason to send an agent rule's BLOCK to a person. |
+| Governance and stops | Override absent, fixed or stored, its effective `allow_auto`, and an approval id only for an override verified against its scoped store row. A callback can supply an arbitrary id. Record its effective facts with external provenance and omit the id. Keep the final operator hold facts, unavailable-read flag, origin approval and recall facts, quota and shadow separately. Keep the difference between a hold and a reason to send an agent rule's BLOCK to a person. |
 | Other caps | The sorted distinct translated set positions, first-occurrence EHR limitation positions, canned presence and ordered provider cap classes with local equality groups. Preserve `Signals.reasons()` order and coalescing across calibration, repeat and check. Keep workflow upstream states and same/other version in the order read, with local references for the ids used in cap grouping. |
 | Actions | In final distinct order, an ordinal per proposal, its declared action ordinal or null, refusal code or null, effect, `allow_auto`, dispute and `free_text` flags. A repeated declared name can have several different proposals. Keep absence of an actions member distinct from an empty list. |
 | Texts | Only which declared output positions were present. The review state determines `held` or `not_released`. |
@@ -168,7 +175,10 @@ is a presentation difference. Never describe a structural match as reproducing t
 
 Represent every real policy operand by the 16 lowercase hex digits of its big-endian
 IEEE 754 binary64 bits. Preserve signed zero. Reject infinities, NaNs, booleans masquerading
-as numbers, out-of-domain probabilities and impossible bounds. Do not re-normalize or
+as numbers and out-of-domain probabilities. For each historical revision use the
+actual accepted range and comparison semantics. A legacy inverted score interval is
+admissible where its manifest allowed it. Retain both bounds and reproduce its
+comparison. A later validation change needs a new compatibility decision. Do not re-normalize or
 infer a score from the rounded answer. The saved score is already the one used. Keep
 the live validation contract for each kind of answer, including partial provider failures.
 
@@ -212,6 +222,23 @@ reviewed kernel and its constants in the package before editing the current one.
 share unchanged functions covered by all historical vectors. An unavailable revision
 fails explicitly. There is no fallback to the latest policy.
 
+### Integrity and equivalence
+
+An exact policy match and an intact record answer different questions. Two adjacent
+binary64 values may yield both the same displayed value and the same decision.
+A detached replay proves structural agreement only. It cannot prove the origin or
+integrity of the supplied operands. To report authenticated integrity, require the
+original canonical record bytes, their exact digest in the matching decision event
+and verification back to an independent signed head or checkpoint. Report the
+anchor and its scope. If no anchor is available, report that limitation.
+
+For record `/2` reject duplicate members, extra members, non-canonical encodings,
+invalid UTF-8, unknown versions and trailing bytes before display or evaluation.
+Compare the original bytes with the canonical encoding and hash the original bytes
+directly. A parse followed by hashing the reserialized value can hide an extra
+member or whitespace. Preserve the historical reader for `/1`. Never let a malformed
+new-format record fall back to a historical decoder.
+
 ### Capture and verification
 
 1. Build the immutable, text-free facts at each call to `made` inside `Decision.decide`,
@@ -247,8 +274,13 @@ retry route still reports erased or unavailable data by its own rules. Existing 
 records with `store_input: full` can contain plaintext in the immutable record. An old
 database can contain those records even after a mode change. E6 neither copies their
 content into replay nor promises to erase it. The scan uses the projection only.
-Treat replay data as restricted decision metadata under the same tenancy as the audit
-record. Exact scores and the pattern of caps can themselves reveal information.
+Scope the scanner at the first SQL read. Join the decision to its creation and
+action events, match the organization in each original payload and constrain each
+note to its owning decision. Require an authenticated, explicitly scoped principal
+for tenant scans. A deployment-wide scan needs an explicit operator capability.
+Recheck these predicates on resume and in the command-line and library paths.
+Treat replay data and exports as restricted decision metadata under the same tenancy
+and retention boundary as the audit record. Exact scores and the pattern of caps can themselves reveal information.
 
 ### Limits and failure semantics
 
@@ -402,6 +434,20 @@ these numbers on the latest shipped marks before cutting each release. Never rec
 number after it ships. Keep the E5 bridge, first rows and registry `AfterDDL` attestation
 exactly once when upgrading from an older mark.
 
+### Before the first writer change
+
+Before the first `/6` writer, ship layout recognition and the activation controller
+in a compatible release. Include immutable runtime manifests in both distributions
+and test them against independent pins. Census each actual catalog before any
+repair or DDL, even when the stored mark is unchanged. Verify both stores, their
+roles and all layout constraints. An engine and registry sharing a database each
+report their readiness. Require a durable stop of old traffic, workers, signers
+and schedules, a verified backup, a dry run and an explicit activation step.
+A partial activation blocks both stores. No process writes a new record until
+both catalogs are ready for this generation. Before activation, rehearse both
+a safe return and the refusal to roll back after the first incompatible write.
+A registry upgrade never repeats the opening attestations behind the E5 bridge.
+
 ### Proof and rollback
 
 Run the previous release tag's actual test suite with that release's code and dependencies
@@ -493,7 +539,7 @@ would break [ADR-0038](ADR-0038-one-statement-under-the-chains-lock.md).
    store call may bypass the prerequisite. Recheck authority and the subject under the
    existing transaction rules. A changed set of targets needs a new preparation.
 3. **Commit.** In the same guarded write as the affected rows and their events, insert
-   a unique `recovery_ops` or `hub_recovery_ops` row binding the operation, generation,
+   a unique `recovery_ops` or `hub_recovery_ops` row binding the operation, generation, fencing token,
    position, intent digest, target tags and resulting event hash or typed state digest.
    Use the same generation and reservation guards as the effect. Insert no witness for
    a fenced claimant. Resolve a cut commit by reading this row and its evidence before
@@ -517,8 +563,17 @@ would break [ADR-0038](ADR-0038-one-statement-under-the-chains-lock.md).
 
 A timeout never means absence. Reserve capacity for stops independently of the normal
 queue, within `HOLD_TRIES_S`. If the independent journal cannot prepare a stop, trip
-a local durable deployment-wide emergency interlock immediately and retry the protected
-stop within its bound. Return an explicit failure if it cannot be protected. Never
+a local durable emergency interlock immediately and retry the protected stop within
+its bound. The latch protects only the process or host that received the failure.
+All positive authority in this profile requires a current, single-operation
+permit from the independent keeper, validated at the point of release by the
+target or enforcing gateway. No reusable local permit authorizes a later operation.
+The keeper serializes stops and permits. A permit issued just before a partition
+is already in flight. Report its bounded delivery window. A partitioned worker
+unable to obtain or validate a permit cannot release anything. A failed stop
+that never reached the keeper cannot protect other partitions. Return failure
+and require the independent emergency control path. A deployment that cannot
+enforce this at every release boundary cannot enrol. Return an explicit failure if it cannot be protected. Never
 acknowledge a durable named hold or erase on the strength of that local latch alone.
 With the database unreachable, deny work at ingress too. Restores always start under a
 fresh interlock, even if the old latch was lost. An archive fault must not keep a caller
@@ -528,7 +583,7 @@ into an apparent success. This makes availability of the keeper a real operating
 ### Journal format, cuts and completeness
 
 `mendari.recovery-journal/1` uses canonical, length-bounded entries. The signed batch
-binds the format, deployment, store scope, generation, lane, first index, count,
+binds the format, deployment, store scope, generation, controller fencing token, lane, first index, count,
 predecessor digest, ordered entries and key epoch. Each entry has a type, stable random
 operation id and a closed payload for that type. Use service-issued ids or domain-
 separated HMAC tags over framed scope and subject, with a key independent of input
@@ -610,6 +665,40 @@ a fake `action.started` or a guessed `review.resolved`. A lost hold lift or new 
 leave access more restricted until independently reauthorized. A resolved restriction
 already included in a verified prefix is not applied twice.
 
+### Durable proposal identity and settlement
+
+An action UUID, request key or the current input hash alone cannot identify a
+previously spent natural proposal. A restore before a request-time proposal can
+allocate a different UUID. Rotation of the input hash key also changes
+`arguments_hash`. Before allocating or disclosing an action id, reserve an
+independent HMAC-SHA256 tag over length-framed fields in this order. Use a
+`mendari.recovery-proposal/1` label, the persistent deployment id, organization,
+decision id, original declared action name and the exact canonical argument bytes.
+The keeper retains the tag and its key epoch only. It never receives the arguments.
+The deployment holds this key separately from the signing and input-hash keys.
+The tag deliberately omits generation, runner, attempt, request key and action id.
+
+Atomically check and reserve against every retained tag epoch before any new
+proposal. At start, atomically claim the natural identity across all its epochs
+and bind the decision, action id, approved runner and stable start id. Serialize
+competitors for that identity. The independent denial survives every recovery,
+lift of the release interlock and local expiry. Retain the comparison keys until
+the last applicable restore and retry horizon has ended. A missing epoch, an
+unrecoverable argument set, or a pre-enrolment spent start without an unambiguous
+binding quarantines all matching proposals. A known identity never obtains new
+authority from changing keys or callers. Unrelated new decisions still require
+target-side deduplication by the receiving system's business identity.
+
+Ordinary E4 receipts require the original decision and start. If either is missing,
+append a recovery-only `settlement` to the independent journal. Authenticate the
+currently authorized original runner, bind its identity to the witnessed start,
+natural tag, original scope and intent digest, and require a signed terminal
+attestation with an opaque evidence commitment. Only an identical duplicate
+is idempotent. Conflicting evidence leaves a dispute under permanent denial.
+A revoked, substituted or unverifiable runner cannot settle the start. Retain
+verified terminal evidence through a second recovery without manufacturing the
+original decision, start, or a new permission. An unknown outcome remains spent.
+
 ### The effect boundary
 
 `Client.run_action` treats a successful start response as authority to call the
@@ -646,7 +735,7 @@ execution starts and keyed response replays, even with release tokens off.
   `_Keyed._replay` as well as in the store. A mismatched caller learns nothing.
 - Preserve confirmed `done` or `failed`. A prepared start, missing receipt, lost
   acknowledgement or `unknown` is spent and unresolved. Only a verified terminal
-  report from the original authorized runner may settle uncertainty under E4.
+  report from the original authorized runner may settle uncertainty. Use the recovery-only settlement above when the E4 rows are missing.
   Preserve the denial even if the decision itself was lost. A receiver that can
   deduplicate or answer a read-only status query by stable business identity can
   settle the external result. Otherwise report unknown. No blind resubmission.
@@ -667,9 +756,21 @@ An independent, durable record of each stage pins the run, generation, image dig
 target and cuts. A restart reads back the result before repeating a step. No untrusted
 path, host, SQL, command or environment is taken from a journal entry.
 
+Before any disruptive operation the keeper atomically issues an exclusive,
+expiring controller lease with a strictly increasing fencing token, including
+takeovers of the same generation. Bind that token to every journal append and
+seal, recovery witness and write, new origin reservation, signer operation,
+traffic change, egress change and irreversible resource operation. Each receiver
+validates current ownership atomically with its own operation and persists the
+highest accepted token. A process-local check before sending is insufficient.
+Use independently enforced fencing or a serializing gateway that waits for
+outstanding operations to settle before takeover. With no receiver-side
+enforcement, the operation is unsupported. Stop on loss of keeper access.
+After takeover, reconcile the prior operation's durable result before retry.
+
 1. **Fence.** Isolate the old deployment from traffic, workers, signers, automatic
    migration, crons, clients and targets. Prove the old database writer and signing
-   credentials cannot serve a stale instance. Acquire the independent recovery lease,
+   credentials cannot serve a stale instance. Under that lease,
    seal the lanes and enforce the interlock outside the restored database. A new
    lease holder fences its predecessor. Failure leaves the deployment isolated.
 2. **Stage.** Fetch and verify the independent manifest and every required object.
@@ -783,6 +884,25 @@ and Kubernetes templates supply the independent repository and fencing adapters 
 run the same drill before advertising the site's bounds.
 
 These are **proposed acceptance ceilings**, not measurements or service guarantees.
+A full replay of an unbounded journal is outside this budget. At ten decisions
+per second, fourteen days of preparations and confirmations alone give 24,192,000
+entries. Even with no other traffic, a 100 Mbit/s link over 15 minutes allows
+only 465 bytes per entry. The keeper periodically seals an authenticated,
+indexed recovery snapshot at a contiguous cut in both lanes. Include every
+unexpired denial, spending record, settlement, unresolved intent, erasure,
+protected operation identity and active key epoch. Retain the original history
+under its retention policy. Compare the snapshot with a full fold in the drill.
+Verify the checkpoint signature, lane roots, cut and index digests independently
+before using it, and replay the entire suffix. Detect gaps, rollback and omission.
+
+Before enrolment measure the maximum suffix in entries and bytes, transfer,
+decryption, reconciliation throughput, database restore and full verification
+time, memory for records and key indexes, plus cutover and probe time. Budget
+these together. Enforce those ceilings at admission, including in-flight credits,
+and report the period as unprotected on overrun. Measure the full audit verifier's
+peak memory separately from log verification. No stated objective applies before
+the complete drill at those limits.
+
 Use a reproducible first profile with a 1 GiB or smaller seeded database, 100,000
 events, two organizations, sustained 10 admitted synthetic decisions per second, a
 pre-provisioned empty recovery host and at least 100 Mbit/s to the repository. Include

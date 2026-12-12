@@ -1,6 +1,6 @@
 # Wave E6. Replay, upgrades and recovery
 
-Proposed on 2026-12-12 at `9093244f`. This is the implementation and acceptance plan
+Proposed on 2026-12-12 at `9093244f` and revised after independent design review. This is the implementation and acceptance plan
 for [ADR-0040](../../docs/decisions/ADR-0040-replay-upgrades-and-recovery.md).
 It covers [engineering standard](../../docs/engineering-standard.md) statements 7,
 8 and 9. All new commands, files, jobs and figures below are proposed. Nothing is
@@ -9,16 +9,12 @@ is implied by this plan.
 
 ## Integration and order
 
-The design change contains only this plan and the ADR. When integrating it, add the
-following line under Decisions in `mkdocs.yml`, immediately after ADR-0039. The
-navigation test in `tests/test_packaging.py` and the strict build require it.
-
-```yaml
-      - "ADR-0040: Replay, upgrades and recovery": decisions/ADR-0040-replay-upgrades-and-recovery.md
-```
-
-Start with an independent design review against this checkout. Resolve every confirmed
-finding and recheck the fixes before making production changes. Re-read the current
+The first independent review reproduced unsafe cases for ordinal zero,
+natural proposal identity, restore before a proposal and replacement of an input
+hash key. It also reproduced a missing tenant check in the existing replay
+helper. The implementation order below incorporates the corrections in ADR-0040.
+Recheck the design before production changes. Phase 0 gathers evidence only.
+Re-read the current
 pins, tags, E5 review changes and intervening E4 route conversions at each boundary.
 The tag `v0.5.0` and this checkout both write engine `/5`. Only the checkout writes
 registry `/4`. Start from the released E5 registry migration and its verified log
@@ -28,8 +24,8 @@ from implementation and local trials.
 | Phase | Hand-off | Engine / registry | May ship when |
 |---|---|---|---|
 | 0 | Contract baselines, fixture harness and red scenarios | 5 / 4 | No writer changes. Baselines are reproducible from the predecessor. |
-| 1 | Shared policy inputs, offline evaluator, limits and readers | 5 / 4 | Ship the bridge with phase 0 and the additive layout reader. The previous suite can now exercise a supplied layout. |
-| 2 | Replay-producing record, scan, release corpus and upgrade report | 6 / 4 | Full parity, privacy, predecessor and rollback gates pass. First release with replay support is named in the changelog. |
+| 1 | Shared policy inputs, offline evaluator, limits and readers | 5 / 4 | Ship the read-only bridge and additive layout reader after phase 0. The previous suite can now exercise a supplied layout. |
+| 2 | Replay-producing record, scan, release corpus and upgrade report | 6 / 4 | First pass the activation controller and both-store rollback checks below. Then prove parity, privacy and predecessor compatibility. First release with replay support is named in the changelog. |
 | 3 | Recovery tables expanded, dormant, backfill and rollback rehearsal | 6 / 4, layout 1 | Actual phase-2 tests and binaries run against the expansion. No protected work is accepted yet. |
 | 4 | Independent journal, protected operations, fences and reconciliation | 7 / 5 at activation | Combine with phase 5 for activation. Test code and adapters can land behind a disabled enrolment path. |
 | 5 | Recovery controller, site continuous archive, fresh trust and destructive drills in isolation | 7 / 5 | The site and SQLite profiles have independent evidence. Advertise only the measured profile. |
@@ -73,6 +69,23 @@ No change depends on group commit, SQL hashing, a new provider algorithm or E7.
   considering any explicit baseline change.
 
 ## Phase 0. Make the predecessor and the promises testable
+
+### Minimal first slice
+
+- [ ] Pin the actual predecessor and both store marks. Capture reproducible
+  synthetic decisions, event inventories, agent messages and HTTP operations.
+  Prove a deliberately incompatible fixture fails. Keep historical shapes
+  without an authoritative schema explicitly classified as observations.
+- [ ] Demonstrate a catalog census and an inert predecessor layout fixture
+  with the tests from the tagged source. A published source distribution
+  omits the tests. A candidate harness running today's suite does not count.
+- [ ] Retain the review counterexamples as reproducible synthetic fixtures.
+  Record which demonstrate historical limitations and which are regression
+  gates. No writer mark, policy, runtime reply or stored byte changes in phase 0.
+  Classify unknown compatibility changes conservatively.
+- [ ] Start with fixed inventories and representative semantic fixtures. The
+  complete versioned schemas, compatibility checker and expanded-layout suite
+  remain separate gates before claiming statement 8.
 
 ### Contract sources and release identity
 
@@ -234,11 +247,28 @@ explicit saved permutations as well. Never depend on finding a particular hash o
 by chance. For each runtime compare 10,000 seeded normalized distributions of 2 to
 255 terms with the two reductions in the ADR. Include zeros, subnormals, ties, close
 sums, signed zero and duplicate condition labels. For the selected profile every
-bit must agree. Capture on one interpreter and replay with all the others. A changed
-traversal, reduction, answer bit, bound or saved mass must either produce a reported
-change or fail input validation as appropriate. No epsilon equality.
+bit must agree. Capture on one interpreter and replay with all the others. Check exact
+operand integrity by authenticating original bytes to a retained anchor. Test two
+adjacent binary64 operands with identical displays and outcomes. A detached
+policy comparison correctly reports that match. A modified authenticated input
+fails the integrity check even where its evaluation agrees. No epsilon equality.
 
 ### Red tests and acceptance
+
+- [ ] Run ordinal-zero vectors through the pure kernel, including primary,
+  recommendation, rule, slot, variant and declared action. A prohibited
+  first label stays prohibited. Compare null, false and zero explicitly.
+  Reproduce an inverted score interval permitted by the legacy reader.
+- [ ] Separate internal and external approval provenance. A synthetic callback
+  supplies a well-formed, nonexistent approval id. It cannot create stored
+  authority or a permanent free-text field. Compare a real scoped approval.
+- [ ] Verify canonical `/2` bytes, including duplicate names, added whitespace
+  and changed low bits as negative controls. Preserve published `/1` behaviour.
+- [ ] Exercise scoped decision, action, effect and hold reads with the other
+  organization's ids. A forged note reference cannot cross decision ownership.
+  Require explicit scope and matching event ownership at scanner entry and resume.
+  Cover input erasure, retention purge, note-only erasure, retired keys and a
+  legacy immutable plaintext record after a mode change as different cases.
 
 - [ ] `tests/test_policy_replay.py` makes a decision in memory, discards the agent
   and result, then reads only its replay member in a new process. Patch provider
@@ -282,6 +312,20 @@ rendered text on the synthetic fixtures. The bridge ships with a replay reader f
 vectors only. No `/5` record is relabelled replayable.
 
 ## Phase 2. Commit the final inputs and gate every release
+
+### Before enabling a producer
+
+- [ ] Move the activation controller, census, dry run, both-store readiness
+  and rollback rehearsals of phase 3 ahead of every `/6` producer. Package
+  immutable runtime manifests with independent test pins. Missing objects
+  at an equal mark fail the census before any repair. Prove no silent DDL.
+- [ ] Require drain evidence from both stores and their workers, backup
+  verification, explicit activation and a durable generation fence. Interrupt
+  between stores and require both to stay unready. Exercise return before
+  incompatible writes and refusal after one. The registry bridge and opening
+  events must never be replayed by an equal-mark expansion.
+
+### Producer and scanner
 
 - [ ] In `Decision.decide` pass final basis and checked facts into `made` on both
   paths. Attach an immutable internal value to `DecisionResult`, excluded from
@@ -468,6 +512,25 @@ permitted only as an explicitly labelled test double.
 
 ### Machine checks
 
+- [ ] Run `Client.run_action` from three restored cuts, before the decision,
+  before a request-time proposal, and after a finished start. Retry after
+  release of the interlock with new request keys, a different authorized
+  runner and a rotated input hash key. Keep the natural proposal tag across
+  all recoveries and require zero duplicate starts or target effects. Missing
+  tag epochs quarantine their affected identities.
+- [ ] Settle without an original decision or start using only an authenticated
+  journal witness. Try a revoked runner, a delayed terminal report, a duplicate,
+  contradictory reports and a second restore. A spent result stays spent.
+- [ ] Pause the old controller immediately before each append, seal, recovery
+  write, origin reservation, signer access, routing change and target operation.
+  Take over in the same generation. Resume the paused controller and assert
+  each receiver refuses its stale fencing token. Partition a worker from the
+  keeper while a stop fails to prepare. No local latch counts as global proof.
+- [ ] Exercise a signed indexed snapshot plus a bounded suffix, then compare
+  with the full fold, including unresolved intents, every key epoch and
+  terminal settlement. Benchmark the worst retained suffix and full audit
+  verification separately. Admission must enforce the measured ceilings.
+
 | File | Scenario and pass condition |
 |---|---|
 | `tests/test_recovery_journal.py` | Fault before append, after sync, on lost acknowledgement, at conflicting append, after DB commit and before confirmation. Include the same id twice, same id with different facts, two writers and a concurrent seal. Exactly one accepted logical operation or explicit refusal. |
@@ -584,6 +647,10 @@ in `tests/test_site_recovery.py`.
    a successful post-recovery archive and journal append, and a routed authenticated
    read and held decision. Only now stop the recovery clock. A smoke test may use a
    deterministic local rule fixture. It cannot call a model or release anything.
+
+- [ ] Include a restored registry cache with revoked and current versions.
+  Race a pull and a signed withdrawal across a change of origin. A stale
+  cache cannot restore automation or republish a withdrawn build.
 
 ### Required fault files
 
