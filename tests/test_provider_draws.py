@@ -859,3 +859,64 @@ def test_each_llm_draw_resolves_its_destination_once_on_the_coordinator(
     monkeypatch.setattr(llm.LlmProvider, "base_url", property(local))
     assert engine(REFILL).usage["llm"].calls == 2
     assert seen == [caller] * 3  # one preflight and one resolution per draw
+
+
+def test_the_permit_follows_a_cancelled_queue_item_until_the_worker_takes_it(
+    pool: Dispatcher, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from concurrent.futures import Future
+
+    queue: list[tuple[Callable[[], None], Future[None]]] = []
+    sent: list[str] = []
+
+    def hold(fn: Callable[..., None], *args: Any) -> Future[None]:
+        future: Future[None] = Future()
+        queue.append((lambda: fn(*args), future))
+        return future
+
+    def ask(k: str) -> dict[str, Any]:
+        sent.append(k)
+        if k == key(1):
+            raise asyncio.CancelledError("cancel")
+        return answer()
+
+    monkeypatch.setattr(pool._workers, "submit", hold)
+    fake(monkeypatch, ask)
+    engine = Decision(load_agent(subject(tmp_path, 2)), _draws=pool)
+    with upstream.scoped("test-case"), pytest.raises(asyncio.CancelledError):
+        engine(REFILL)
+    assert sent == [key(1)]
+    assert len(queue) == 1 and not pool._free.acquire(blocking=False)
+    with upstream.scoped("other"):
+        assert engine(REFILL).usage["agent"].calls == 2
+    assert len(queue) == 1 and len(sent) == 3
+    fn, physical = queue.pop()
+    fn()
+    assert len(sent) == 3
+    physical.set_result(None)
+    assert pool._free.acquire(blocking=False)
+    pool._free.release()
+
+
+def test_legacy_llm_body_override_stays_callable_on_both_widths(
+    pool: Dispatcher, agent_copy: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.providers.llm import LlmProvider
+
+    old = LlmProvider.request_body
+    invoked = []
+
+    def override(self: LlmProvider, questions: Any, state: Any) -> dict[str, Any]:
+        invoked.append(threading.get_ident())
+        return old(self, questions, state)
+
+    def edit(manifest: dict[str, Any]) -> None:
+        manifest["providers"]["router"]["variants"]["llm"]["repeat"] = 2
+
+    monkeypatch.setattr(LlmProvider, "request_body", override)
+    gateway(monkeypatch, reply)
+    agent = load_agent(agent_copy(manifest=edit))
+    for permitted in (None, pool):
+        engine = Decision(agent, providers={"router": "llm"}, _draws=permitted)
+        assert engine(REFILL).usage["llm"].calls == 2
+    assert invoked == [threading.get_ident()] * 4
