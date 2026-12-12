@@ -4,7 +4,10 @@
 statement 5 says of overload, of one organization against another, and of connections.
 
     uv run python -m tests.support.load_job --part overload --part orgs \\
-        [--delay 0] [--pooler] [--seconds 60] [--json load.json] [--summary FILE] [--tree DIR]
+        [--shape install] [--pooler] [--seconds 60] [--json load.json] [--summary FILE] [--tree DIR]
+
+`--diagnostics` also measures the request's waits and scores each stream in each interval
+independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
 Needs `MENDARI_TEST_DATABASE_URL` (Mendari's own test container: `docker ps` first) and, with
 `--pooler`, `MENDARI_TEST_POOLER_URL` (PgBouncer in transaction mode in front of it). Each part
@@ -30,18 +33,15 @@ recorded: 0); the chain verifies; and no process held more connections than the 
 budget (below). It reports the chain's lock's share of each second (the holds the servers'
 sessions report, summed by second), and the rate served.
 
-**One organization against another** (`--part orgs`), at the install's shape, every decision
-metered (each record writes `usage_ledger`): three phases of a third of `--seconds` each, on
-one database and one set of servers. B alone at a tenth of the capacity; then organization A
-beside it at twice its share (its share: the capacity times the slots one organization may hold,
-`MENDARI_MAX_DECISIONS_PER_ORG`, over the slots every route shares); then the same with a child
-process stopped (`SIGSTOP`) at the fail point after its `add_usage` for A's row of the ledger
-(today, `org-a`, the stub's provider type `agent`, `decision`) left (`tests/support/
-stopped_writer.py`). It fails unless B's p99 with A beside it is within `ORG_MARGIN` (20%) of B
-alone (and the same with the child stopped), every answer a success or a `503` given within
-`SHED_S`, and no hold of the chain's lock while the child is stopped (A's records waiting for
-its row among them) longer than `ROW_WAIT_S`, one statement's time on a loaded machine: the
-bound of invariant W's (d) for a row with one writer outside the lock (§2.7).
+**One organization against another** (`--part orgs`) offers B a tenth of capacity for four
+equal phases on one metered installation. First B runs alone, then beside invalid credentials,
+then beside A, then beside A with a writer of A's ledger row stopped (`SIGSTOP` after
+`add_usage`, `tests/support/stopped_writer.py`). A and strangers each get twice the reference
+share (16 of 28 shared slots) during their phases, even when a trial sets different limits.
+B must never be refused. The ordinary job reports the beside/alone margin under
+`NOT_YET_HELD` and checks the stopped allowance against beside, A's progress and the longest
+lock hold (`ROW_WAIT_S`). The optional trial also enforces the margin and checks that A
+finishes recorded work inside the confirmed stop.
 
 **Connections** (`tests/support/connection_budget.py`): each server process counts every
 connection psycopg makes and closes, in all and by the pool that made it (`tests/support/
@@ -227,6 +227,8 @@ class Answer:
     decision: str | None = None
     error: str | None = None
     keyed: bool = False  # sent with an `Idempotency-Key`
+    worker: int = 0  # index of the server's port, never its pid
+    timing: str | None = None  # private load-server counters, only with --diagnostics
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -453,6 +455,7 @@ class Run:
     ports: list[int] = field(default_factory=list)
     processes: list[subprocess.Popen[bytes]] = field(default_factory=list)
     controls: list[Connection] = field(default_factory=list)
+    diagnostics: str | None = None
 
     def take(self) -> list[dict[str, Any]]:
         taken = []
@@ -511,6 +514,7 @@ def servers(run: Run, count: int) -> Iterator[Run]:
                     str(listener.address[1]),
                     authkey.hex(),
                     log,
+                    *((DECIDE,) if run.diagnostics else ()),
                 ),
                 env=child_env(run.env),
             )
@@ -582,12 +586,19 @@ class _Stream:
     own runs it (`_offer`), so that its callers wait on no interpreter but their own."""
 
     def __init__(
-        self, ports: Sequence[int], key: str, org: str, body: bytes, strangers: bool = False
+        self,
+        ports: Sequence[int],
+        key: str,
+        org: str,
+        body: bytes,
+        strangers: bool = False,
+        diagnostics: str | None = None,
     ):
         self.ports, self.key, self.org, self.body = ports, key, org, body
         self.strangers = strangers
+        self.diagnostics = diagnostics
         self.answers: list[Answer] = []
-        self._due: queue.Queue[tuple[float, bool] | None] = queue.Queue()
+        self._due: queue.Queue[tuple[float, int] | None] = queue.Queue()
         self._guard = threading.Lock()
 
     def run(self, schedule: Schedule, ends: float, workers: int) -> list[Answer]:
@@ -601,7 +612,7 @@ class _Stream:
             now = time.perf_counter()
             if due > now:
                 time.sleep(due - now)
-            self._due.put((due, index % KEYED_EVERY == 0))
+            self._due.put((due, index))
         for _ in callers:
             self._due.put(None)
         for caller in callers:
@@ -609,18 +620,30 @@ class _Stream:
         return self.answers
 
     def _caller(self, index: int) -> None:
-        port = self.ports[index % len(self.ports)]
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        if self.diagnostics:
+            from tests.support.load_diagnostics import worker_for
+            from tests.support.load_observer import HEADER, MAX_HEADER
+
+        worker = index % len(self.ports)
+        connections: dict[int, http.client.HTTPConnection] = {}
         # No timeout: the stream puts one `None` for each caller when its schedule ends, however
         # long before its first decision a caller starts.
         while (item := self._due.get()) is not None:
-            due, keyed = item
+            due, ordinal = item
+            keyed = ordinal % KEYED_EVERY == 0
+            if self.diagnostics and self.diagnostics != "natural":
+                worker = worker_for(self.diagnostics, self.org, ordinal)
+            if worker not in connections:
+                connections[worker] = http.client.HTTPConnection(
+                    "127.0.0.1", self.ports[worker], timeout=60
+                )
+            connection = connections[worker]
             key = f"ohk_{secrets.token_urlsafe(30)}" if self.strangers else self.key
             headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
             if keyed:
                 headers["idempotency-key"] = f"load-{secrets.token_urlsafe(24)}"
             sent = time.perf_counter()
-            answer = Answer(self.org, due, sent, 0.0, 0, keyed=keyed)
+            answer = Answer(self.org, due, sent, 0.0, 0, keyed=keyed, worker=worker)
             try:
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
@@ -628,16 +651,20 @@ class _Stream:
                 answer.took = time.perf_counter() - sent
                 answer.status = got.status
                 answer.retry_after = got.getheader("retry-after")
+                if self.diagnostics:
+                    timing = got.getheader(HEADER)
+                    if timing and len(timing) <= MAX_HEADER:
+                        answer.timing = timing
                 if got.status == 200:
                     answer.decision = json.loads(read).get("id")
             except (OSError, http.client.HTTPException, ValueError) as error:
                 answer.took = time.perf_counter() - sent
                 answer.error = f"{type(error).__name__}: {error}"[:200]
-                connection.close()
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                connections.pop(worker).close()
             with self._guard:
                 self.answers.append(answer)
-        connection.close()
+        for connection in connections.values():
+            connection.close()
 
 
 def _offer(
@@ -650,9 +677,10 @@ def _offer(
     workers: int,
     strangers: bool,
     out: Connection,
+    diagnostics: str | None = None,
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
-    answers = _Stream(ports, key, org, body, strangers).run(schedule, ends, workers)
+    answers = _Stream(ports, key, org, body, strangers, diagnostics).run(schedule, ends, workers)
     out.send([astuple(answer) for answer in answers])
     out.close()
 
@@ -683,6 +711,7 @@ class Offer:
         processes: int = 1,
         workers: int = WORKERS,
         strangers: bool = False,
+        diagnostics: str | None = None,
     ):
         context = multiprocessing.get_context("spawn")
         self.answers: list[Answer] = []
@@ -694,7 +723,18 @@ class Offer:
             ours, theirs = context.Pipe(duplex=False)
             process = context.Process(
                 target=_offer,
-                args=(list(ports), key, org, body, shifted, ends, workers, strangers, theirs),
+                args=(
+                    list(ports),
+                    key,
+                    org,
+                    body,
+                    shifted,
+                    ends,
+                    workers,
+                    strangers,
+                    theirs,
+                    diagnostics,
+                ),
                 daemon=True,
             )
             process.start()
@@ -864,8 +904,9 @@ def recorded_ids(run: Run) -> set[str]:
         return {row[0] for row in connection.execute("SELECT id FROM decisions").fetchall()}
 
 
-def unrecorded(run: Run, answers: Sequence[Answer]) -> int:
-    held = recorded_ids(run)
+def unrecorded(run: Run, answers: Sequence[Answer], held: set[str] | None = None) -> int:
+    if held is None:
+        held = recorded_ids(run)
     return len([each for each in answers if each.status == 200 and each.decision not in held])
 
 
@@ -1052,6 +1093,39 @@ def by_keyed(answers: Sequence[Answer]) -> dict[str, dict[str, int]]:
     }
 
 
+def _aggregate_errors(found: dict[str, Any]) -> None:
+    """Leave counts for the same judges, excluding raw probe bodies, headers and driver
+    exceptions from diagnostic artifacts and from the judges' failure messages."""
+    for group in ("misanswered", "strangers_misanswered"):
+        if group in found:
+            found[group]["examples"] = []
+    for probe in found.get("probes", {}).values():
+        probe["why"] = []
+    pooler = found["connections"]["pooler"]
+    if pooler and pooler.get("error"):
+        pooler["error"] = "statistics unavailable"
+
+
+def _diagnose(
+    found: dict[str, Any],
+    regime: str,
+    taken: Sequence[dict[str, Any]],
+    phases: dict[str, tuple[float, float]],
+    streams: dict[str, tuple[float, list[Answer]]],
+    recorded: set[str],
+) -> None:
+    from tests.support.load_diagnostics import assess
+
+    trial = assess(phases, streams, recorded, len(taken), regime)
+    trial["limits_by_worker"] = [server["limits"] for server in taken]
+    found["diagnostics"] = trial
+    found["failures"].extend(f"diagnostics: {line}" for line in trial["failures"])
+    # The ordinary job has already judged infinities. Keep diagnostic JSON strict.
+    for phase, value in found.get("b_p99_s", {}).items():
+        if not math.isfinite(value):
+            found["b_p99_s"][phase] = None
+
+
 def overload(
     args: argparse.Namespace, baseline: dict[str, Any], target: str, upstream: str, logs: Path
 ) -> dict[str, Any]:
@@ -1059,6 +1133,7 @@ def overload(
     rate = capacity(baseline, shape, target)
     offered = 2 * rate * args.factor
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload") as run:
+        run.diagnostics = getattr(args, "diagnostics", None)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [LOAD_ORG], "people": PROBES_ORG})
         )
@@ -1073,6 +1148,7 @@ def overload(
                 [(first, rate / 4), (began, offered)],
                 ends,
                 processes=client_processes(offered),
+                diagnostics=run.diagnostics,
             )
             probes = Probes(run.ports[0], made["people"], ends)
             watch = pooler_watch(target, upstream, run)
@@ -1090,6 +1166,7 @@ def overload(
         holds = [(g, r) for server in taken for (g, r, _) in server["sessions"]["held"]]
         shares = lock_share_by_second(holds, began, ends - began)
         served = [a for a in answers if a.status == 200]
+        held_ids = recorded_ids(run)
         found = {
             "shape": shape.name,
             "target": target,
@@ -1106,7 +1183,7 @@ def overload(
             "pool_wait_ms": wait_ms(taken),
             "misanswered": misanswered_summary(answers),
             "probes": probed,
-            "unrecorded": unrecorded(run, answers),
+            "unrecorded": unrecorded(run, answers, held_ids),
             "verified": checked["ok"],
             "lock_share": {
                 "by_second": shares,
@@ -1115,7 +1192,18 @@ def overload(
             },
             "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
+    if run.diagnostics:
+        _aggregate_errors(found)
     found["failures"] = judge_overload(found)
+    if run.diagnostics:
+        _diagnose(
+            found,
+            run.diagnostics,
+            taken,
+            {"overload": (began, ends)},
+            {LOAD_ORG: (offered, stream.answers)},
+            held_ids,
+        )
     return found
 
 
@@ -1136,6 +1224,7 @@ def orgs(
     a_rate, b_rate = 2 * share * args.factor, rate / 10
     phase_s = args.seconds / 4
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "orgs") as run:
+        run.diagnostics = getattr(args, "diagnostics", None)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [ORG_A, ORG_B], "people": PROBES_ORG})
         )
@@ -1147,7 +1236,15 @@ def orgs(
             # The stopped writer starts when the phase beside ends, and its phase begins once it
             # has stopped: the streams run on past it for as long as that may take.
             ends = beside + 2 * phase_s + STOPPING_S
-            b = Offer(run.ports, made["keys"][ORG_B], ORG_B, [(first, b_rate)], ends, workers=16)
+            b = Offer(
+                run.ports,
+                made["keys"][ORG_B],
+                ORG_B,
+                [(first, b_rate)],
+                ends,
+                workers=16,
+                diagnostics=run.diagnostics,
+            )
             strangers = Offer(
                 run.ports,
                 "",
@@ -1156,6 +1253,7 @@ def orgs(
                 ends,
                 processes=client_processes(a_rate),
                 strangers=True,
+                diagnostics=run.diagnostics,
             )
             a = Offer(
                 run.ports,
@@ -1164,6 +1262,7 @@ def orgs(
                 [(first, 0.0), (beside, a_rate)],
                 ends,
                 processes=client_processes(a_rate),
+                diagnostics=run.diagnostics,
             )
             watch = pooler_watch(target, upstream, run)
             sleep_until(alone)
@@ -1241,12 +1340,27 @@ def orgs(
                 [x for x in a_in["stopped"] if x.status == 200 and x.decision in held_ids]
             ),
             "misanswered": misanswered_summary(every),
-            "unrecorded": len([x for x in every if x.status == 200 and x.decision not in held_ids]),
+            "unrecorded": unrecorded(run, every, held_ids),
             "verified": checked["ok"],
             "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
+    if run.diagnostics:
+        _aggregate_errors(found)
     found["failures"] = judge_orgs(found)
     found["not_yet_held"] = {"isolation": isolation(found)} if "isolation" in NOT_YET_HELD else {}
+    if run.diagnostics:
+        _diagnose(
+            found,
+            run.diagnostics,
+            during_stop,
+            phases,
+            {
+                ORG_A: (a_rate, a.answers),
+                ORG_B: (b_rate, b.answers),
+                STRANGERS: (a_rate, strangers.answers),
+            },
+            held_ids,
+        )
     return found
 
 
@@ -1271,7 +1385,21 @@ def stopped_writer(run: Run) -> Iterator[float]:
         line = child.stdout.readline().strip()
         if line != "stopping":
             raise RuntimeError(f"the stopped writer said {line!r} ({child.poll()})")
+        if run.diagnostics:
+            # The child prints just BEFORE raising SIGSTOP. Measure only from the
+            # kernel's confirmation.
+            while True:
+                pid, status = os.waitpid(child.pid, os.WUNTRACED | os.WNOHANG)
+                if pid and os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP:
+                    break
+                if pid or time.perf_counter() - started >= STOPPING_S:
+                    raise RuntimeError("the harness could not confirm the stopped writer")
+                time.sleep(0.001)
         yield time.perf_counter() - started
+        if run.diagnostics:
+            pid, _ = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+            if pid:
+                raise RuntimeError("the writer did not stay stopped through the interval")
     finally:
         if child.poll() is None:
             os.kill(child.pid, signal.SIGCONT)
@@ -1296,12 +1424,19 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         verdict = "held" if not found["failures"] else "FAILED"
         lines.append(f"**{name}** ({found['target']}, {found['shape']}): {verdict}")
         lines.append("")
+        if trial := found.get("diagnostics"):
+            lines += [f"Diagnostic routing `{trial['routing']}`", ""]
+            if bound := trial.get("isolation"):
+                lines += [f"B's 1.20 bound and first arrival `{json.dumps(bound)}`", ""]
         for statement, said in found.get("not_yet_held", {}).items():
             told = "; ".join(said) or "held in this run"
             lines += [f"Not yet held, {statement}: {told}. Why: {NOT_YET_HELD[statement]}", ""]
         lines.append("```")
         lines.append(
-            json.dumps({k: v for k, v in found.items() if k != "connections"}, indent=1)[:6000]
+            json.dumps(
+                {k: v for k, v in found.items() if k not in ("connections", "diagnostics")},
+                indent=1,
+            )[:6000]
         )
         lines.append(
             json.dumps(found["connections"]["budget"])
@@ -1322,9 +1457,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--tree", type=Path, default=ROOT)
     parser.add_argument("--setting", action="append", default=[], help="NAME=VALUE, a trial's")
+    parser.add_argument(
+        "--diagnostics",
+        nargs="?",
+        const="natural",
+        choices=("natural", "balanced", "skewed", "segregated"),
+        help="score the synthetic trial and attribute waits (optional two-worker routing)",
+    )
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
+    if args.diagnostics:
+        if args.diagnostics != "natural" and SHAPES[args.shape].processes != 2:
+            parser.error("controlled routing needs --shape two or two-5ms")
+        if args.diagnostics == "segregated" and args.part != ["orgs"]:
+            parser.error("segregated routing needs --part orgs alone")
+        if not all(math.isfinite(n) and n > 0 for n in (args.seconds, args.factor)):
+            parser.error("diagnostics need a positive duration and offer")
     EXTRA_SETTINGS.update(dict(each.split("=", 1) for each in args.setting))
     args.database_url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     if not args.database_url:
