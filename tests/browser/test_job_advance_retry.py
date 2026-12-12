@@ -30,15 +30,8 @@ def test_cut_progress_and_final_replies_send_one_key_per_step(
     page = site.window(person(site, sub="author", org=CLINIC_A, roles=["agent_author", "viewer"]))
     digest = copy(page)
     sent: list[tuple[str, int, bool]] = []
-    original = JobStore._slice
-
-    def one_case(self: JobStore, *args: Any, **kwargs: Any) -> Any:
-        with monkeypatch.context() as patch:
-            if args[2] == 0:
-                patch.setattr(store_jobs, "SLICE_SECONDS", 0)
-            return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(JobStore, "_slice", one_case)
+    monkeypatch.setattr(store_jobs, "MAX_CASES", 2)
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0)
 
     def intercept(route: Route) -> None:
         headers = route.request.headers
@@ -61,7 +54,7 @@ def test_cut_progress_and_final_replies_send_one_key_per_step(
     if view == "results":
         store_tab(page, "results")
         page.get_by_label("Version").select_option(digest)
-        page.get_by_label("Dataset").select_option("name:examples")
+        page.get_by_label("Dataset").select_option("name:test")
         page.get_by_role("button", name="Make the job").click()
         page.locator("button[data-advance]").click()
         expect(page.locator("button[data-advance]")).to_have_count(0, timeout=30_000)
@@ -77,8 +70,8 @@ def test_cut_progress_and_final_replies_send_one_key_per_step(
     assert sent == [
         (sent[0][0], 1, False),
         (sent[0][0], 1, True),
-        (sent[2][0], 12, False),
-        (sent[2][0], 12, True),
+        (sent[2][0], 2, False),
+        (sent[2][0], 2, True),
     ]
     assert sent[0][0] != sent[2][0]
     with site.store._db.snapshot() as db:
@@ -88,15 +81,17 @@ def test_cut_progress_and_final_replies_send_one_key_per_step(
 def test_paid_refusals_never_arm_an_automatic_step_or_change_a_keyed_body(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(store_jobs, "MAX_CASES", 2)
     page = site.window(person(site, sub="author", org=CLINIC_A, roles=["agent_author"]))
     digest = copy(page)
     store_tab(page, "results")
     page.get_by_label("Version").select_option(digest)
-    page.get_by_label("Dataset").select_option("name:examples")
+    page.get_by_label("Dataset").select_option("name:test")
     page.get_by_role("button", name="Make the job").click()
     sent: list[tuple[str, str]] = []
     original = JobStore._slice
-    calls = []
+    calls: list[bool] = []
+    pauses: list[str] = []
 
     def interrupted(self: JobStore, *args: Any, **kwargs: Any) -> Any:
         calls.append(True)
@@ -111,7 +106,11 @@ def test_paid_refusals_never_arm_an_automatic_step_or_change_a_keyed_body(
     def intercept(route: Route) -> None:
         headers = route.request.headers
         sent.append((headers["idempotency-key"], str(route.request.post_data)))
+        if len(sent) > 2:
+            assert headers["x-mendari-job-pause"] == pauses[-1]
         answer = route.fetch()
+        if answer.status == 503:
+            pauses.append(answer.json()["pause"])
         if len(sent) == 1:
             assert answer.status == 503 and answer.json()["paid_again"]
             route.abort("failed")
@@ -131,4 +130,5 @@ def test_paid_refusals_never_arm_an_automatic_step_or_change_a_keyed_body(
     button.click()
     expect(button).to_have_count(0, timeout=20_000)
     assert len(calls) == 3 and len(set(k for k, _ in sent)) == 3
+    assert pauses[0] == pauses[1] != pauses[2]
     assert [body for _, body in sent[2:]] == ['{"pay_again":true}'] * 2

@@ -110,7 +110,8 @@ def test_a_settled_refusal_does_not_send_the_same_step_forever_or_confirm_paymen
                     assert answer.body["retry_after"] == 18
             assert usage(world) == int(paid)
         assert sent == [(KEY, b"{}")] * 2
-        assert client.advance_job(ident, key="new", pay_again=paid).body["state"] == "done"
+        done = client.advance_job(ident, key="new", pay_again=paid, pause=answer.body.get("pause"))
+        assert done.body["state"] == "done"
         assert sent[-1] == ("new", b'{"pay_again":true}' if paid else b"{}")
 
 
@@ -130,6 +131,10 @@ def test_the_sdk_requires_one_job_and_a_real_boolean_consent() -> None:
         bad: Any = "yes"
         with pytest.raises(ValueError):
             client.advance_job("a", pay_again=bad)
+        with pytest.raises(ValueError):
+            client.advance_job("a", pause="0" * 64)
+        with pytest.raises(ValueError):
+            client.advance_job("a", pay_again=True, pause="bad")
 
 
 def test_openapi_describes_held_progress_pause_and_terminal_answers(world: Store) -> None:
@@ -160,3 +165,45 @@ def test_openapi_describes_held_progress_pause_and_terminal_answers(world: Store
         validator.validate(record)
         assert not validator.is_valid({**record, "lines": []})
         assert not validator.is_valid({**record, "done": True})
+
+
+def test_losing_the_middle_of_a_paid_refusal_keeps_the_same_consent_and_key(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ident = job(world, 1)
+    attempts = []
+
+    def dropped(*args: Any, **kwargs: Any) -> Any:
+        return store_jobs._Slice(None, PAID, 30, ended=OutOfTime("row"), paid=True, under_way=True)
+
+    monkeypatch.setattr(JobStore, "_slice", dropped)
+    monkeypatch.setattr(retrying, "_pause", lambda _: None)
+    pause = advance(world, ident).json()["pause"]
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        attempts.append(
+            (request.headers[HEADER], request.content, request.headers["X-Mendari-Job-Pause"])
+        )
+        assert len(attempts) <= 2
+        app: Any = world.client._transport
+        reply = app.handle_request(request)
+        data = reply.read()
+        assert reply.status_code == 503 and "retry-after" not in reply.headers
+        if len(attempts) == 1:
+            data = data[: len(data) // 2]
+        return httpx.Response(503, headers=reply.headers, content=data)
+
+    with (
+        Client(
+            HTTPS,
+            session_cookie=_author(world)["cookie"],
+            organization=ORG_A,
+            transport=httpx.MockTransport(transport),
+        ) as client,
+        pytest.raises(CallFailed) as failed,
+    ):
+        client.advance_job(ident, key="confirm", pay_again=True, pause=pause)
+    assert failed.value.answer.replayed
+    assert failed.value.answer.body["pause"] != pause
+    assert attempts == [("confirm", b'{"pay_again":true}', pause)] * 2
+    assert usage(world) == 2

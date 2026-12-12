@@ -725,3 +725,147 @@ def test_an_invalid_request_cannot_answer_an_old_key_or_take_the_next_step(
     )
     assert REPLAY not in bad.headers and KEY not in bad.text
     assert stored(world, ident)["done"] == 1 and reports(world) == 0
+
+
+def test_a_late_click_on_an_old_pause_cannot_pay_for_the_next_one(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A colleague can confirm and drop again between seeing a pause and pressing Run."""
+    ident = job(world, 1)
+    sent = []
+
+    def stopped(*args: Any, **kwargs: Any) -> Any:
+        sent.append(True)
+        return store_jobs._Slice(None, PAID, 30, ended=OutOfTime("row"), paid=True, under_way=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_slice", stopped)
+        first = advance(world, ident)
+        original = first.json()["pause"]
+        other = member(world.db, org=ORG_A, roles=["agent_author"], sub="next-author")
+        second = advance(world, ident, "colleague", who=other, pay=True)
+        later = second.json()["pause"]
+        assert first.json()["detail"] == second.json()["detail"] and original != later
+        assert len(sent) == usage(world) == 2
+    same(first, advance(world, ident), 503)
+    old = {**_author(world), "X-Mendari-Job-Pause": original}
+    new = {**_author(world), "X-Mendari-Job-Pause": later}
+    stale = advance(world, ident, "stale", pay=True, who=old)
+    assert stale.status_code == 409 and "retry-after" not in stale.headers
+    assert usage(world) == 2 and stored(world, ident)["done"] == 0
+    assert advance(world, ident, "stale", pay=True, who=new).status_code == 422
+    assert advance(world, ident, "explicit", pay=True, who=new).json()["state"] == "done"
+    same(second, advance(world, ident, "colleague", who=other, pay=True), 503)
+
+
+@pytest.mark.parametrize("transition", ["keep", "release", "fail"])
+def test_ownership_lost_to_an_already_finished_job_is_a_replayable_observation(
+    world: Store, monkeypatch: pytest.MonkeyPatch, transition: str
+) -> None:
+    """Only the other caller publishes. The loser retains its actual charges and lost count."""
+    ident = job(world, 1)
+    sent = meter(monkeypatch)
+    sliced = JobStore._slice
+    winner = []
+
+    def interrupted(self: JobStore, *a: Any, **kw: Any) -> Any:
+        if not claimed():
+            return sliced(self, *a, **kw)
+        if transition == "fail":
+            raise StoreError("stale error", 409)
+        if transition == "release":
+            return store_jobs._Slice(None, {}, 30, short_s=60)
+        return sliced(self, *a, **kw)
+
+    setattr_name = "_" + transition
+    original = getattr(JobStore, setattr_name)
+
+    def finish_elsewhere(self: JobStore, *a: Any, **kw: Any) -> Any:
+        if claimed():
+            given_back(world, ident)
+            winner.append(Context().run(advance, world, ident, None))
+        return original(self, *a, **kw)
+
+    monkeypatch.setattr(JobStore, "_slice", interrupted)
+    monkeypatch.setattr(JobStore, setattr_name, finish_elsewhere)
+    lost = advance(world, ident)
+    assert lost.status_code == 200 and lost.json() == {
+        **winner[0].json(),
+        "lost": int(transition == "keep"),
+    }
+    same(lost, advance(world, ident))
+    assert reports(world) == 1 and usage(world) == len(sent) == 1 + int(transition == "keep")
+
+
+def test_an_old_pause_can_be_observed_but_its_text_is_not_copied_to_the_key(world: Store) -> None:
+    ident = job(world)
+    marker = "paused:" + json.dumps(
+        {"status": 503, "error": "EvaluationUnrecorded", "detail": "synthetic legacy pause"}
+    )
+    with world.db._db.session(exclusive=False) as db:
+        db.all("UPDATE store_jobs SET state='running', claim=? WHERE id=?", (marker, ident))
+    first = advance(world, ident)
+    assert first.status_code == 503 and first.json()["detail"] == "synthetic legacy pause"
+    same(first, advance(world, ident), 503)
+    assert "legacy pause" not in str(keys(world))
+    assert advance(world, ident, "continue", pay=True).json()["state"] == "done"
+    assert advance(world, ident).status_code == 410
+
+
+def test_a_provider_that_names_no_wait_replays_the_default_without_another_dispatch(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ident = job(world)
+    sliced = JobStore._slice
+
+    def refused(self: JobStore, *args: Any, **kw: Any) -> Any:
+        part = sliced(self, *args, **kw)
+        return replace(
+            part,
+            ended=AccountRefused("rate_limited", turned=replace(WAIT, named_s=None)),
+            under_way=True,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_slice", refused)
+        patch.setattr(store_jobs, "SLICE_SECONDS", 0)
+        result = advance(world, ident)
+    assert result.json()["retry_after"] == 60
+    same(result, advance(world, ident))
+
+
+@pytest.mark.parametrize("changed", ["membership", "key", "job"])
+def test_a_displaced_reviewed_worker_stops_before_opening_the_next_case(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    ident = sample.create().json()["id"]
+    before = reads(sample)
+
+    def displace(number: int) -> None:
+        if number != 1:
+            return
+        operation = claimed()
+        assert operation
+        with sample.world.db._db.session(exclusive=False) as db:
+            if changed == "membership":
+                db.all(
+                    "UPDATE memberships SET roles=? WHERE org=? AND user_id=?",
+                    (json.dumps(["agent_author"]), ORG_A, operation.scope.principal),
+                )
+            elif changed == "key":
+                db.all("UPDATE idempotency_keys SET lease_until=0")
+            else:
+                db.all("UPDATE store_jobs SET claim='successor' WHERE id=?", (ident,))
+
+    sent = meter(monkeypatch, after=displace)
+    result = advance(sample.world, ident, who=sample.headers)
+    assert len(sent) == reads(sample) - before == charged(sample) == 1
+    assert reports(sample.world) == 0
+    assert stored(sample.world, ident)["done"] == 0
+    if changed == "job":
+        assert result.json()["lost"] == 1 and result.json()["held"]
+        same(result, advance(sample.world, ident, who=sample.headers))
+    elif changed == "membership":
+        assert result.status_code == 403
+    else:
+        assert result.status_code in (409, 503)

@@ -6,11 +6,13 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from mendari import Decision
 from mendari.core import failpoints
 from mendari.core.agent_store import StoreError
 from mendari.core.db import Session
@@ -18,6 +20,7 @@ from mendari.core.idempotency import IdempotencyKeys, claimed
 from mendari.errors import OutOfTime, StoreBusy
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
+from mendari.server.security_log import InternalError
 from tests.conftest import postgres_target
 from tests.support import round_trips
 from tests.test_idempotency import pooled_database
@@ -52,7 +55,7 @@ def interrupt_at(
     with world.db._db.snapshot() as opened:
         session = type(opened)
     original = session.commit_with
-    seen = []
+    seen: list[str] = []
 
     def interrupt(self: Session, writes: Any, returning: str) -> Any:
         stop = phase_of(writes) == phase and not seen and claimed() is not None
@@ -182,7 +185,7 @@ def test_after_an_unknown_crash_the_same_key_cannot_auto_confirm_its_own_paid_wo
 
     with monkeypatch.context() as patch:
         patch.setattr(JobStore, "_keep", crashed)
-        with pytest.raises(RuntimeError, match="synthetic interruption"):
+        with pytest.raises(InternalError, match="RuntimeError"):
             advance(world, ident, pay=True)
     (row,) = keys(world)
     assert row["state"] == "reserved" and len(sent) == 1
@@ -348,6 +351,14 @@ def reviewed(site: Store) -> Sample:
 def test_cost_in_the_preexisting_lock_windows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pooled: bool, protected: bool
 ) -> None:
+    # Fix the synthetic latency so comparing statement bytes cannot measure
+    # the machine's load rather than the guard.
+    decide = Decision.decide
+
+    def timed(self: Decision, *args: Any, **kw: Any) -> Any:
+        return replace(decide(self, *args, **kw), latency_ms=10)
+
+    monkeypatch.setattr(Decision, "decide", timed)
     target = pooled_database if pooled else postgres_target
     with target() as url, contextmanager(store_world)(url, tmp_path, monkeypatch) as site:
         source = reviewed(site) if protected else None
@@ -395,8 +406,6 @@ def test_cost_in_the_preexisting_lock_windows(
 def test_the_readback_must_name_the_exact_writer_before_any_dependent_work(
     world: Store, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
-    from dataclasses import replace
-
     ident = job(world, 1)
     sent = meter(monkeypatch)
     interrupted = interrupt_at(monkeypatch, world, phase, "missing")
@@ -430,7 +439,7 @@ def test_a_cut_between_the_last_save_and_report_cannot_run_the_slice_again(
 
     with monkeypatch.context() as patch:
         patch.setattr(JobStore, "_report", crash)
-        with pytest.raises(RuntimeError, match="report interruption"):
+        with pytest.raises(InternalError, match="RuntimeError"):
             advance(world, ident)
     (row,) = keys(world)
     assert row["state"] == "reserved" and "report" in row["ids"].split()

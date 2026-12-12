@@ -97,6 +97,8 @@ READ_WITHIN = "mendari.read_within_s"
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
 # A synchronous evaluation can need time for a lease to lapse and a full second run.
 KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
+# An advance refusal can itself be a settled result. Its wait is for a new step.
+JOB_STEP = "mendari.job_step"
 # A registered CDS client signs a new, single-use assertion for every wire
 # attempt, including one after a connection cut or a partial response body.
 CDS_ASSERTION = "mendari.cds_assertion"
@@ -219,7 +221,11 @@ class Retrying(httpx.BaseTransport):
                     # Bound every attempt, including a transport used without read_within.
                     reading.until = min(reading.until, reading.monotonic() + max(0, until - _now()))
                 response = self._transport.handle_request(request)
-                if limit is not None and response.is_success:
+                settled = (
+                    request.extensions.get(JOB_STEP)
+                    and response.headers.get("Mendari-Job-Step") == "settled"
+                )
+                if limit is not None and (response.is_success or settled):
                     return _received(response, reading, int(limit))
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
@@ -228,6 +234,8 @@ class Retrying(httpx.BaseTransport):
                     raise
                 _pause(wait)
                 continue
+            if settled:
+                return response
             wait_s = keyed_wait_s(response)
             if wait_s is None or _now() + wait_s > until:
                 return response
@@ -239,7 +247,7 @@ class Retrying(httpx.BaseTransport):
 
 
 def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.Response:
-    """Consume a bounded success while a transport cut is still retryable.
+    """Consume a bounded success or final step refusal while a cut is retryable.
 
     Keep the original status and media type. httpx has already decoded these bytes,
     so never ask the outer client to decompress the answer a second time.

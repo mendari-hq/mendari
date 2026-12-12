@@ -25,6 +25,7 @@ import math
 import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from dataclasses import replace
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -39,19 +40,33 @@ from mendari.core.audit import _sha
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
 from mendari.errors import (
+    EvaluationCut,
     EvaluationUnrecorded,
     HubError,
+    JobCaseUnfinished,
+    JobPaused,
+    JobWaiting,
     MendariError,
+    StoreBusy,
     Unavailable,
     job_held,
     job_short,
     job_waits,
 )
+from mendari.evals import _job_steps
 from mendari.evals.harness import REQUEST_PATIENCE_S, counted, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
-from mendari.server.errors import identified, log_waiting, provider_s
+from mendari.server.errors import (
+    identified,
+    log_busy,
+    log_cut,
+    log_job,
+    log_waiting,
+    provider_s,
+    retry_headers,
+)
 from mendari.server.limits import DEFAULT_RATES, Rate
 
 TAG = "Agent store"
@@ -762,12 +777,41 @@ def add_store_routes(
         except StoreError as error:
             raise _refused(error) from None
 
-    @app.post("/api/store/jobs/{job_id}/advance", tags=[TAG], summary="Run a job's next slice")
-    def advance_job(
-        request: Request, job_id: str, body: AdvanceRequest | None = None
-    ) -> dict[str, Any]:
-        """Run the next slice of a job: as many cases as fit about 20 seconds. Safe to call
-        twice: a slice another call holds is not run again. The last slice writes its report
+    def refusal_body(error: Unavailable, pause: str) -> dict[str, Any]:
+        code = error.error if isinstance(error, JobPaused) else type(error).__name__
+        body: dict[str, Any] = {"error": code, "detail": str(error)}
+        if isinstance(error, JobWaiting):
+            body["retry_after"] = provider_s(error.turned.named_s)
+        if getattr(error, "paid_again", False):
+            body["paid_again"] = True
+            if pause != "-":
+                body["pause"] = pause
+        return body
+
+    def step_replay(
+        request: Request, job_id: str, key: idempotency.KeyRow
+    ) -> idempotency.Replay | None:
+        by, org = person(request)
+        if (by, org) != (key.principal, key.org):
+            return None
+        if _job_steps.needs_reader(key):
+            case_reader(request, "running a job on the improvement dataset")
+        answer = with_jobs().replay_step(key, job_id)
+        if answer is None:
+            return None
+        shown, error, wait, pause = answer
+        if error is not None:
+            return _job_steps.StepReplay(refusal_body(error, pause), wait=wait)
+        return idempotency.Replay(step_body(shown, wait, replay=True))
+
+    app.state.store_step_replay = step_replay
+    app.state.store_step_target = lambda org, job_id: with_jobs().step_target(org, job_id)
+
+    @app.post(_job_steps.PATH, tags=[TAG], summary="Run a job's next slice")
+    def advance_job(request: Request, job_id: str, body: AdvanceRequest | None = None) -> Any:
+        """Run up to about 20 seconds of new cases. Reuse one Idempotency-Key with the
+        same body to recover this step. A new key asks for the next step. An unkeyed
+        resend can advance again once a slice is saved. The last slice writes its report
         with its ledger (chained `eval.recorded`). On the improvement dataset it needs the
         permission to read inputs, and each case decided is chained as your read of its
         decision's input. At this deployment's model account's rate limit the job goes at the
@@ -802,23 +846,67 @@ def add_store_routes(
         one case starts none and answers `short_s`, `retry_after` and `detail`, and so does one
         whose time ran out while its next case waited for the database, beside the cases it
         kept."""
-        _, org = person(request)
+        by, org = person(request)
         asked = body or AdvanceRequest()
+        key = idempotency.claimed(_job_steps.KIND)
+        step = None
+        pause = request.headers.get(_job_steps.PAUSE_HEADER)
+        if pause is not None and (key is None or not asked.pay_again):
+            raise HTTPException(422, "a pause identifier needs a keyed payment confirmation")
+        if key is not None:
+            principal = auth.acting(request)
+            membership = getattr(request.state, "member_session", {}).get("membership")
+            if not membership or (key.scope.org, key.scope.principal) != (org, by):
+                raise HTTPException(403, "this step needs an active membership")
+
+            def authorized(roles: frozenset[str], reviewed: bool) -> bool:
+                current = replace(principal, roles=roles)
+                return current.may("author") and (not reviewed or current.may("read_input"))
+
+            step = _job_steps.Step(
+                key,
+                membership,
+                authorized,
+                lambda error: int(retry_headers(error).get("Retry-After", "0")),
+                held_wait_s,
+                expected_pause=pause,
+            )
         try:
-            # A route must expressly authorize reviewed reads. A job that changes
-            # source after this check cannot fall back to the library's requester.
+            # Explicit authorization is required even when the key previously
+            # bound a reviewed source whose current classification has changed.
             reader = ""
-            if improvement(org, with_jobs().job(org, job_id).get("dataset")):
+            if (key and key.bound and _job_steps.needs_reader(key.bound)) or improvement(
+                org, with_jobs().job(org, job_id).get("dataset")
+            ):
                 reader = case_reader(request, "running a job on the improvement dataset")
-            # A job advances where it stopped, whatever an earlier call kept (its claim, a
-            # slice's cases, its report): sent again, it takes up the next step, so what it
-            # writes is no part of what a busy store's answer says was kept (ADR-0029).
             with repeatable():
                 job = dict(
-                    with_jobs().advance(org, job_id, reader=reader, pay_again=asked.pay_again)
+                    with_jobs().advance(
+                        org, job_id, reader=reader, pay_again=asked.pay_again, step=step
+                    )
                 )
         except StoreError as error:
             raise _refused(error) from None
+        except Unavailable as error:
+            if not step or not step.claim.committed or step.refusal is not error:
+                raise
+            if isinstance(error, StoreBusy):
+                log_busy(error)
+            elif isinstance(error, EvaluationCut):
+                log_cut(error)
+            elif isinstance(error, JobWaiting | JobCaseUnfinished):
+                log_job(error)
+            # A committed refusal is the answer to this step. Its wait is
+            # strictly for the next one, even after a lost response.
+            headers = {"Mendari-Job-Step": "settled"}
+            if step.wait:
+                headers.update({"Retry-After": str(step.wait), "Cache-Control": "no-store"})
+            return JSONResponse(
+                identified(refusal_body(error, step.pause)), error.status, headers=headers
+            )
+        return step_body(job, held_wait_s)
+
+    def step_body(job: dict[str, Any], held_wait_s: int, *, replay: bool = False) -> dict[str, Any]:
         # A slice its model account's rate limit ended, with cases kept: the provider's own
         # time beside the job's progress, in whole seconds and in the words `JobWaiting` says
         # (`errors.job_waits`), as that refusal's body carries them, so that a caller waits it
@@ -827,7 +915,8 @@ def add_store_routes(
         if turned is not None:
             job["retry_after"] = provider_s(turned.named_s)
             job["detail"] = job_waits(turned, done=job["done"], total=job["total"])
-            log_waiting(job["retry_after"])
+            if not replay:
+                log_waiting(job["retry_after"])
         # Another call holds the job's slice: said beside the job's progress with the seconds to
         # wait before asking again, so that no caller's loop sends its next advance at once
         # (`JobStore._left_to`; re-check 6, R6-1), and how long that call's claim still runs, in

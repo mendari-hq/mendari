@@ -75,6 +75,7 @@ from mendari.errors import (
     Unavailable,
     WorkflowRunRefused,
 )
+from mendari.evals import _job_steps
 from mendari.log_format import LogRefused
 from mendari.providers import deadline
 from mendari.server import evaluation_replay, sessions
@@ -263,7 +264,12 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/jobs"): Route(
         "keyed", "the job as first queued", store_admin.JOB, 201, store_admin=True
     ),
-    ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
+    ("POST", _job_steps.PATH): Route(
+        "keyed",
+        "the original step, its progress or refusal and wait",
+        _job_steps.KIND,
+        store_admin=True,
+    ),
     ("POST", "/api/store/keys"): Route(
         "in_write", "the original author key registration", "store_key.added", 201, store_admin=True
     ),
@@ -581,6 +587,10 @@ class Idempotency:
             if contextual and len(headers.getlist("x-mendari-org")) > 1:
                 raise KeyRefused("send a single organization pin")
             key = idempotency.parse_key(raw)
+            if route.result_kind == _job_steps.KIND and _job_steps.PAUSE_HEADER in headers:
+                values = headers.getlist(_job_steps.PAUSE_HEADER)
+                if len(values) != 1 or not _job_steps.valid_pause(values[0]):
+                    raise KeyRefused("send one valid job pause identifier")
         except KeyRefused as refused:
             await _answer(path, 400, refused)(scope, receive, send)
             return
@@ -683,6 +693,10 @@ class Idempotency:
                     scope, receive, send
                 )
                 return
+        if route.result_kind == _job_steps.KIND and _job_steps.PAUSE_HEADER in headers:
+            print_ = idempotency._keyed(
+                self.secret, "job-confirmation/1", print_, headers[_job_steps.PAUSE_HEADER]
+            )
         state = scope.setdefault("state", {})
         # The guard's look-up, where it made one (`look_up_first`): its row, or none, is not read
         # again; the reservation's fresh read covers a row that came meanwhile.
@@ -709,7 +723,15 @@ class Idempotency:
             )
         elif route.store_admin:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
-            if route.result_kind == store_admin.JOB:
+            if route.result_kind == _job_steps.KIND:
+                keyed.step_reader = principal.may("read_input")
+                keyed.work_target = partial(
+                    request.app.state.store_step_target, key_scope.org, params["job_id"]
+                )
+                keyed.request_replay = partial(
+                    request.app.state.store_step_replay, request, params["job_id"]
+                )
+            elif route.result_kind == store_admin.JOB:
                 keyed.work_target = partial(request.app.state.store_job_target, key_scope.org, body)
             elif route.result_kind == store_admin.IMPROVEMENT:
                 keyed.work_target = partial(
@@ -901,6 +923,7 @@ class _Keyed:
         self.keys = owner.keys
         self.request_replay: Replayer | None = None
         self.work_target: Callable[[], str] | None = None
+        self.step_reader = False
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -922,6 +945,8 @@ class _Keyed:
             in_write=in_write,
             status=self.route.status,
         )
+        if claim.result_kind == _job_steps.KIND:
+            claim.bound = row
         if self.fhir is not None and row is not None:
             self.fhir.prepare(claim, row)
         if self.evaluation_started is not None and row is not None:
@@ -935,11 +960,15 @@ class _Keyed:
             self.hashed,
             self.name,
             self.fingerprint,
-        ) and store_admin.reserved_work(
-            row,
-            kind=self.route.result_kind,
-            targeted=self.work_target is not None,
-            source=self.route.store_source,
+        ) and (
+            _job_steps.valid(row)
+            if self.route.result_kind == _job_steps.KIND
+            else store_admin.reserved_work(
+                row,
+                kind=self.route.result_kind,
+                targeted=self.work_target is not None,
+                source=self.route.store_source,
+            )
         )
 
     def settle(
@@ -983,6 +1012,15 @@ class _Keyed:
             ):
                 self._said("mismatch")
                 return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
+            if (
+                self.route.result_kind == _job_steps.KIND
+                and _job_steps.needs_reader(row)
+                and not self.step_reader
+            ):
+                return JSONResponse(
+                    identified({"detail": "running this job requires permission to read inputs"}),
+                    403,
+                )
             if self.evaluation_started is not None and not self._valid_evaluation(row):
                 return self._missing_evaluation()
             if self.fhir is not None and (
@@ -1068,7 +1106,10 @@ class _Keyed:
             self.request_replay is not None
             and row.route == self.name
             and row.result_kind == self.route.result_kind
-            and row.status == self.route.status
+            and (
+                row.status == self.route.status
+                or (self.route.result_kind == _job_steps.KIND and row.status in (429, 503))
+            )
             and row.parts == 1
             and row.org == self.scope.org
             and row.principal == self.scope.principal
@@ -1152,6 +1193,11 @@ class _Keyed:
                 change[1]()
         status = row.status or self.route.status
         headers = {REPLAYED_HEADER: "true"}
+        if isinstance(replay, _job_steps.StepReplay) and status != 200:
+            headers["Mendari-Job-Step"] = "settled"
+            if replay.wait:
+                headers.update({"Retry-After": str(replay.wait), "Cache-Control": "no-store"})
+            return JSONResponse(identified(replay.replayed()), status, headers=headers)
         if status == 204:
             return Response(status_code=204, headers=headers)
         if self.route.result_kind == "card_feedback":
@@ -1163,6 +1209,10 @@ class _Keyed:
         with its original ids. Other unused reservations can be forgotten. A busy
         store leaves the lease to run."""
         if claim.in_write or claim.committed or claim.unconfirmed:
+            return
+        if claim.result_kind == _job_steps.KIND and claim.ids[1:2] == ("working",):
+            # An interrupted slice may have spent money, even before any
+            # progress could be kept. Never release that uncertainty.
             return
         try:
             if self.route.reserved_store:

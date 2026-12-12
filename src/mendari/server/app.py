@@ -1061,7 +1061,12 @@ def create_app(
             claims = app.state.registry_store.claims(org=org, namespace=namespace)
             return any(claim["status"] == "approved" for claim in claims)
 
-        from mendari.evals.store_jobs import JobStore
+        from mendari.evals import _job_steps
+        from mendari.evals.store_jobs import SLICE_REQUEST_S, JobStore
+
+        leases[f"POST {_job_steps.PATH}"] = (
+            SLICE_REQUEST_S + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+        )
 
         agent_store = AgentStore(store)
         app.state.agent_store = agent_store

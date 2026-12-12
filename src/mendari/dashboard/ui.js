@@ -201,14 +201,18 @@ function busySeconds(response, keyedStore) {
 }
 
 // The answer to a request, asked again while the server says it is too busy now.
-// `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
-// `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
-async function answered(path, init, retryBody = null, storeUntil = null, pendingUntil = null) {
+// The body and key are fixed for every attempt at one operation.
+async function answered(path, init, step = null, storeUntil = null, pendingUntil = null) {
   const until = pendingUntil ?? storeUntil ?? Date.now() + BUSY_PATIENCE_MS;
   for (let tried = 1; ; tried += 1) {
     if (pendingUntil !== null && Date.now() >= until) throw new DOMException("Deadline reached", "AbortError");
-    const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
-    const response = await fetch(path, current);
+    if (step && !step.wanted()) throw new DOMException("Job view closed", "AbortError");
+    const response = await fetch(path, init);
+    if (step) {
+      step.settled = response.headers.get("Mendari-Job-Step") === "settled";
+      step.wait = busySeconds(response, true);
+      if (step.settled || (step.confirm && response.status === 503)) return response;
+    }
     // A committed result can arrive after several in-progress replies.
     // Only a positive, bounded Retry-After extends the usual three tries.
     const pending = pendingUntil !== null && response.status === 409;
@@ -221,21 +225,21 @@ async function answered(path, init, retryBody = null, storeUntil = null, pending
 }
 
 export async function api(path, options = {}, asked = false) {
-  const { retryBody = null, storeUntil = null, pendingUntil = null, ...rest } = options;
+  const { step = null, storeUntil = null, pendingUntil = null, ...rest } = options;
   const pin = orgPin();
   const headers = rest.headers
     ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await answered(path, { ...rest, headers }, retryBody, storeUntil, pendingUntil);
+  const response = await answered(path, { ...rest, headers }, step, storeUntil, pendingUntil);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
   if (response.status === 403 && response.headers.get("Mendari-Notice-Required") && !asked) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
-    const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
-    return api(path, { ...next, storeUntil, pendingUntil }, true);
+    return api(path, { ...rest, step, storeUntil, pendingUntil }, true);
   }
+  if (step?.settled && !body) throw new TypeError("The step reply was incomplete.");
   refusal(path, response, body);
   return body;
 }
@@ -245,10 +249,11 @@ export async function api(path, options = {}, asked = false) {
 // A refusal (including a server that does not take keys) never loses its key.
 export async function keyedWrite(path, options, { empty = false, lost, store = false, draft = false } = {}) {
   // A draft can wait out one 60 s reservation after an interrupted upload.
-  const until = Date.now() + BUSY_PATIENCE_MS + (draft ? 60_000 : 0);
+  const until = options.pendingUntil ?? Date.now() + BUSY_PATIENCE_MS + (draft ? 60_000 : 0);
   const headers = {
     "content-type": options.body instanceof Blob ? "application/octet-stream" : "application/json", ...orgPin(),
-    "idempotency-key": crypto.randomUUID(),
+    "idempotency-key": options.step ? decisionKey() : crypto.randomUUID(),
+    ...(options.step?.pauseId ? { "x-mendari-job-pause": options.step.pauseId } : {}),
     ...(state.me?.id ? { "x-mendari-principal": state.me.id } : {}),
   };
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -259,7 +264,8 @@ export async function keyedWrite(path, options, { empty = false, lost, store = f
       if (!(error instanceof TypeError) || error.status) throw error;
     }
     if (attempt || Date.now() >= until) break;
-    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 250));
+    // Jitter in the upper half of a half-second backoff.
+    await new Promise((resolve) => setTimeout(resolve, 500 * (1 + Math.random()) / 2));
     if (Date.now() >= until) break;
   }
   throw new Error(lost ?? "The reply was lost. Refresh before trying again.");
@@ -327,19 +333,30 @@ export async function advanceJob(id, { waiting = () => {}, before = null, wanted
       pausing(false);
     }
   };
-  let confirm = Boolean(payAgain);
-  for (let waited = 0, heldFor = 0, heldMost = null; ; ) {
-    if (!wanted()) return null; // the person has left: nothing more is asked
-    // Send `{"pay_again": true}` ONLY on the very first POST of an explicit user press made
-    // after showing a paid-again refusal: never on any automatic retry (`held`, `limit`, `503`).
-    const request = confirm
-      ? { method: "POST", body: JSON.stringify({ pay_again: true }), retryBody: "{}" }
-      : { method: "POST", body: "{}" };
-    confirm = false;
+  let consent = payAgain;
+  for (let waited = 0, heldFor = 0, heldMost = null, busy = 0; ; ) {
+    if (!wanted()) return null;
+    // One key for this step, including transport recovery. A new poll or
+    // slice never inherits consent, even after a confirmed press met a hold.
+    const step = { confirm: Boolean(consent), pauseId: typeof consent === "string" ? consent : null, wanted };
+    consent = false;
+    const body = step.confirm ? JSON.stringify({ pay_again: true }) : "{}";
     let job;
     try {
-      job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, request);
+      job = await keyedWrite(`/api/store/jobs/${encodeURIComponent(id)}/advance`, {
+        method: "POST", body, step, pendingUntil: Date.now() + 330_000,
+      }, { lost: "The job reply was lost. Check progress before advancing again." });
     } catch (error) {
+      if (!wanted()) return null;
+      if (error.body?.paid_again) throw error;
+      // The original result is final, or a confirmed request was refused at
+      // admission. After the specified delay ask *without* consent on a new key.
+      if (error.status === 503 && (step.settled || (step.confirm && error.code === "Overloaded"))
+        && step.wait !== null && busy < BUSY_TRIES - 1) {
+        busy += 1;
+        await pause(step.wait);
+        continue;
+      }
       const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
       if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
       waiting(seconds, null, "limit");
