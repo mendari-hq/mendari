@@ -69,3 +69,24 @@ def test_a_site_with_the_notice_on_every_page_passes(
 def test_an_empty_or_missing_site_fails(tmp_path: Path) -> None:
     assert check.main([str(tmp_path)]) == 1
     assert check.main([str(tmp_path / "nothing")]) == 1
+
+
+def test_the_versioned_notice_selects_only_the_current_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "src/mendari/notices.py"
+    source.parent.mkdir(parents=True)
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    source.write_text(
+        'VERSION = "2"\nVERSIONS = {"1": "earlier", "2": "current"}\n'
+        'NOTICE = VERSIONS[VERSION]\nraise AssertionError("do not execute the module")\n'
+    )
+    assert check.notice() == "current"
+    source.write_text('VERSION = "3"\nVERSIONS = {"1": "earlier"}\nNOTICE = VERSIONS[VERSION]\n')
+    with pytest.raises(SystemExit, match="NOTICE not found"):
+        check.notice()
+    source.write_text('NOTICE = ""\n')
+    with pytest.raises(SystemExit, match="NOTICE not found"):
+        check.notice()
+    source.write_text('NOTICE = "original"\n')
+    assert check.notice() == "original"
