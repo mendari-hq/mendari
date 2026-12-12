@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""E7's development runner. No target argument, inherited database or reset operation.
+"""E7's shared runner. No target argument, inherited database or reset operation.
 
 Each invocation owns a temporary directory and, on Postgres, a new container of the
 locally cached CI image. Every operation runs in a fresh interpreter. Only the first
@@ -27,16 +27,21 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, ClassVar, Never
 
+from tests.support.bench_scale_limits import MIB, Guard, Limits, Stopped
 from tests.support.child_env import measured
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "mendari-bench-data/1"
+SCALE_FORMAT = "mendari-bench-scale/1"
 SIZES = (200, 10_000)
 MAX_BYTES = 64 * 1024
+WORKER = "from tests.support.bench_data import _worker; _worker()"
 PROFILES = ("engine", "registry")
 BACKENDS = ("sqlite", "postgres")
+COMMON_JOBS = ("seed", "rebuild", "verify", "purge")
+ENGINE_JOBS = (*COMMON_JOBS, "tail", "export", "queue", "benchmark", "resume")
 SETTINGS = (
     "MENDARI_",
     "PG",
@@ -55,20 +60,30 @@ JSON = dict[str, Any]
 
 @dataclass(frozen=True)
 class Recipe:
+    engineering: ClassVar[bool] = False
+    sizes: ClassVar[tuple[int, ...]] = SIZES
     profile: str
     events: int
     seed: int
 
     def __post_init__(self) -> None:
-        if self.profile not in PROFILES or self.events not in SIZES or not 0 <= self.seed < 2**32:
-            raise ValueError("invalid development recipe")
+        if (
+            self.profile not in PROFILES
+            or type(self.events) is not int
+            or self.events not in self.sizes
+            or type(self.seed) is not int
+            or not 0 <= self.seed < 2**32
+        ):
+            raise ValueError("invalid recipe")
 
     @property
     def jobs(self) -> tuple[str, ...]:
-        both = ("seed", "rebuild", "verify", "purge")
-        return both + (
-            ("tail", "export", "queue", "benchmark", "resume") if self.profile == "engine" else ()
-        )
+        return ENGINE_JOBS if self.profile == "engine" else COMMON_JOBS
+
+
+class ScaleRecipe(Recipe):
+    engineering = True
+    sizes = (100_000, 1_000_000, 10_000_000)
 
 
 def encoded(data: Any) -> bytes:
@@ -97,10 +112,12 @@ def sources() -> JSON:
         "engine_sha256": files(*(ROOT / "src/mendari").rglob("*.py")),
         "harness_sha256": files(
             ROOT / "scripts/bench_data.py",
+            ROOT / "scripts/bench_scale.py",
             ROOT / "scripts/bench_chain.py",
             ROOT / "tests/support/metered.py",
             ROOT / "tests/support/round_trips.py",
             *(ROOT / "tests/support").glob("bench_data*.py"),
+            *(ROOT / "tests/support").glob("bench_scale*.py"),
         ),
         "agents_sha256": files(
             *(ROOT / "agents/portal-message-agent").rglob("*"),
@@ -159,20 +176,40 @@ def postgres_port(identity: str, owners: Sequence[str], ports: JSON) -> int:
     return port
 
 
+class _Targets:
+    def __init__(self, create: Callable[[str], str], remove: Callable[[str], None]) -> None:
+        self.create = create
+        self.remove = remove
+        self.owned: set[str] = set()
+
+    def __call__(self, job: str) -> str:
+        if job not in ENGINE_JOBS:
+            raise ValueError("unknown job")
+        target = self.create(job)
+        self.owned.add(job)
+        return target
+
+    def release(self, job: str) -> None:
+        if job not in self.owned or job == "seed":
+            raise ValueError("not a private clone")
+        self.remove(job)
+        self.owned.remove(job)
+
+
 @contextmanager
-def _postgres() -> Iterator[Callable[[str], str]]:
+def _postgres(guard: Guard | None = None) -> Iterator[_Targets]:
     """Own the server too. Never connect to a pre-existing name or a user-specified port."""
     pin = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())
     password = secrets.token_hex(32)
     command = ["docker"]
 
-    def docker(*args: str) -> str:
+    def docker(*args: str, timeout: int = 60) -> str:
         return subprocess.run(
             [*command, *args],
             capture_output=True,
             text=True,
             check=True,
-            timeout=60,
+            timeout=timeout,
             env={
                 "HOME": str(Path.home()),
                 "PATH": os.environ["PATH"],
@@ -189,12 +226,13 @@ def _postgres() -> Iterator[Callable[[str], str]]:
         "--detach",
         "--rm",
         "--pull=never",
+        *(["--memory", f"{guard.limits.rss_mib}m"] if guard else []),
         "--env",
         "POSTGRES_PASSWORD",
         "--publish",
         "127.0.0.1::5432",
         "--label",
-        "mendari.bench-data=development",
+        "mendari.bench-data=engineering" if guard else "mendari.bench-data=development",
         pin["image"],
     )
     if not re.fullmatch(r"[0-9a-f]{64}", identity):
@@ -225,37 +263,80 @@ def _postgres() -> Iterator[Callable[[str], str]]:
         ):
             raise ValueError("Postgres version differs from CI")
 
+        def usage() -> tuple[int, int]:
+            lines = docker(
+                "exec", identity, "sh", "-ec", 'du -sk "$PGDATA"; df -Pk "$PGDATA"', timeout=10
+            ).splitlines()
+            return int(lines[0].split()[0]) * 1024, int(lines[-1].split()[3]) * 1024
+
+        if guard:
+            guard.postgres = usage
+            guard.preflight()
+        timeout = guard.limits.worker_seconds if guard else 60
+
         def create(job: str) -> str:
             name = f"e7_{job}"
             template = "template0" if job in ("seed", "rebuild") else "e7_seed"
-            docker("exec", identity, "createdb", "-U", "postgres", "-T", template, name)
+            docker(
+                "exec",
+                identity,
+                "createdb",
+                "-U",
+                "postgres",
+                "-T",
+                template,
+                name,
+                timeout=timeout,
+            )
             return f"postgresql://postgres:{password}@127.0.0.1:{port()}/{name}?sslmode=disable"
 
-        yield create
+        def remove(job: str) -> None:
+            docker("exec", identity, "dropdb", "-U", "postgres", f"e7_{job}", timeout=timeout)
+
+        yield _Targets(create, remove)
     finally:
+        if guard:
+            guard.postgres = None
         docker("stop", "--time", "10", identity)
 
 
 @contextmanager
-def _databases(root: Path, backend: str) -> Iterator[Callable[[str], str]]:
+def _databases(root: Path, backend: str, guard: Guard | None = None) -> Iterator[_Targets]:
     if backend == "postgres":
-        with _postgres() as create:
+        with _postgres(guard) as create:
             yield create
         return
 
+    def sidecars(job: str) -> Iterator[Path]:
+        for suffix in ("-wal", "-shm", "-journal"):
+            yield root / f"{job}.db{suffix}"
+
     def sqlite(job: str) -> str:
         path = root / f"{job}.db"
+        copy = job not in ("seed", "rebuild")
+        # Seed process exited, its last connection closed and its WAL checkpointed.
+        if copy and any(p.exists() for p in sidecars("seed")):
+            raise ValueError("snapshot still has a journal")
+        if any(p.exists() for p in sidecars(job)):
+            raise FileExistsError("existing sidecar")
+        source = root / "seed.db"
+        if guard and job != "seed":
+            guard.check(reserving=source.stat().st_size)
         with path.open("xb") as destination:
-            if job not in ("seed", "rebuild"):
-                # Seed process exited, its last connection closed and its WAL checkpointed.
-                source = root / "seed.db"
-                if (root / "seed.db-wal").exists() or (root / "seed.db-journal").exists():
-                    raise ValueError("snapshot still has a journal")
+            if copy:
                 with source.open("rb") as original:
-                    shutil.copyfileobj(original, destination)
+                    while chunk := original.read(MIB):
+                        destination.write(chunk)
+                        if guard and destination.tell() % (64 * MIB) == 0:
+                            guard.check()
         return str(path)
 
-    yield sqlite
+    def remove(job: str) -> None:
+        for sidecar in sidecars(job):
+            sidecar.unlink(missing_ok=True)
+        (root / f"{job}.db").unlink()
+
+    yield _Targets(sqlite, remove)
 
 
 def local_only(event: str, args: tuple[Any, ...]) -> None:
@@ -276,22 +357,37 @@ def _worker() -> None:
     from tests.support.bench_data_fixture import exercise
 
     request = json.load(sys.stdin)
+    recipe = ScaleRecipe if request["engineering"] else Recipe
     result = exercise(
-        Recipe(**request["recipe"]),
+        recipe(**request["recipe"]),
         request["job"],
         request["target"],
         Path(request["folder"]),
         request["fixture"],
+        verifier_seconds=request["verifier_seconds"],
     )
     result["peak_rss_bytes"] = peak_bytes()
+    record = encoded(result)
+    if len(record) > MAX_BYTES:
+        raise ValueError("oversized measurement")
     with os.fdopen(pipe, "wb") as output:
-        output.write(encoded(result))
+        output.write(record)
 
 
-def _child(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON) -> JSON:
+def _child(
+    recipe: Recipe,
+    job: str,
+    target: str,
+    folder: Path,
+    fixture: JSON,
+    *,
+    guard: Guard | None = None,
+) -> JSON:
     folder.mkdir()
     request = {
         "recipe": asdict(recipe),
+        "engineering": recipe.engineering,
+        "verifier_seconds": guard.limits.worker_seconds if guard else 120,
         "job": job,
         "target": target,
         "folder": str(folder),
@@ -299,164 +395,275 @@ def _child(recipe: Recipe, job: str, target: str, folder: Path, fixture: JSON) -
     }
     # No inherited deployment, proxy, credential, provider or libpq configuration. No URL on
     # the command line. Only the worker can see the server's random, disposable password.
-    start = time.perf_counter_ns()
-    process = subprocess.run(
-        [sys.executable, "-c", "from tests.support.bench_data import _worker; _worker()"],
-        cwd=ROOT,
-        env=measured(
-            {
-                "HOME": str(folder),
-                "TMPDIR": str(folder),
-                "TZ": "UTC",
-                "PYTHONHASHSEED": "0",
-                "PYTHONUTF8": "1",
-            }
-        ),
-        input=encoded(request),
-        capture_output=True,
-        timeout=900,
-        check=False,
+    env = measured(
+        {
+            "HOME": str(folder),
+            "TMPDIR": str(folder),
+            "TZ": "UTC",
+            "PYTHONHASHSEED": "0",
+            "PYTHONUTF8": "1",
+        }
     )
+    args = [sys.executable, "-c", WORKER]
+    start = time.perf_counter_ns()
+    if guard:
+        output = guard.run(args, cwd=ROOT, env=env, request=encoded(request))
+    else:
+        process = subprocess.run(
+            args, cwd=ROOT, env=env, input=encoded(request), capture_output=True, timeout=900
+        )
+        if process.returncode:
+            raise RuntimeError("worker failed")
+        output = process.stdout
     wall = elapsed(start)
-    if process.returncode or len(process.stdout) > MAX_BYTES:
+    if len(output) > MAX_BYTES:
         # Do not echo exception messages, request bodies, file paths or connection strings.
         raise RuntimeError("worker failed")
-    result = json.loads(process.stdout)
+    result = json.loads(output)
+    if guard:
+        if wall > guard.limits.worker_seconds * 1000:
+            raise Stopped("worker-timeout")
+        guard.check_rss(result["peak_rss_bytes"])
+        if "typescript" in result:
+            guard.check_rss(result["typescript"]["peak_rss_bytes"])
+        guard.check()
     return {**result, "wall_ms": wall}
 
 
-def _engine_results(fixture: JSON, results: JSON, failures: list[str]) -> None:
-    events = fixture["events"]
-    tail = results["tail"]
-    expected = events - fixture["checkpoint_events"]
-    if tail["ok"]:
-        if failures or tail["verified_events"] != expected:
-            raise ValueError("incomplete tail")
-    elif not (
-        failures == ["tail"]
-        and tail["failure"]["code"] == "org_walk"
-        and "verified_events" not in tail
-        and tail["attempted_events"] == expected
+def check_notes(fixture: JSON, job: str, result: JSON) -> None:
+    """Every synthetic reference names one note, including those erased by a sweep.
+    Each new HTTP decision contributes one proposal. A replay contributes none."""
+    references = fixture["rows"]["notes"]
+    if references != sum(
+        fixture["by_event"][event]
+        for event in ("action.proposed", "output.held", "review.resolved", "feedback.recorded")
     ):
-        raise ValueError("unclassified tail failure")
-    if results["export"]["verified_leaves"] != fixture["leaves"]:
-        raise ValueError("incomplete export")
-    for name in ("purge", "resume"):
-        swept = results[name]
-        if not (
-            swept["removed"] == fixture["expired"]
-            and swept["removed"]["inputs"] == events // 10
-            and swept["removed_parts"] == 6
-            and swept["interrupted_after_inputs"]
-            == (0 if name == "purge" else min(500, events // 10))
-            and all(
-                sum(b["rows"] for b in swept["batches"][key]) == swept["removed"][key]
-                for key in ("inputs", "notes", "written")
-            )
-            and swept["remaining_inputs"] == fixture["rows"]["decision_inputs"] - events // 10
-            and swept["application_readable"] == 0
-            and swept["remaining_copies"] == fixture["expired_copies"] == 2
-            and swept["verified_events"]
-            == events + sum(swept["removed"][k] for k in ("inputs", "notes")) + 3
-        ):
-            raise ValueError("wrong retention result")
-    queue = results["queue"]
-    labels = {
-        f"{org}/{role}/{agent}"
-        for org in ("hot", "small", "empty")
-        for role in ("viewer", "reviewer")
-        for agent in ("all", "many", "missing")
-    }
-    if not (
-        queue["audited_reads"] > 0
-        and queue["verified_events"] == events + queue["audited_reads"]
-        and set(queue["cells"]) == labels
-        and queue["audited_reads"]
-        == sum(
-            c["returned"] * c["samples"]
-            for name, c in queue["cells"].items()
-            if "/reviewer/" in name
+        raise ValueError("wrong note population")
+    erased = fixture["expired"]["notes"] if job in ("purge", "resume") else 0
+    if job == "benchmark":
+        references += result["created"] + result["warmup"]
+    expected = {"checked": references - erased, "erased": erased, "unchecked": 0}
+    if result.get("notes") != expected or any(type(n) is not int for n in result["notes"].values()):
+        raise ValueError("incomplete note checks")
+
+
+def _batches(data: Any, rows: int, compact: bool) -> bool:
+    # The writer's 500-row boundary is also the interruption boundary.
+    total = math.ceil(rows / 500)
+    if not compact:
+        return (
+            isinstance(data, list)
+            and len(data) == total
+            and sum(b["rows"] for b in data) == rows
+            and all(b["elapsed_ms"] > 0 for b in data)
         )
+    if not isinstance(data, dict) or (
+        data["count"] != total or data["rows"] != rows or data["elapsed_ms"] <= 0
     ):
-        raise ValueError("incomplete queue")
-    benchmark = results["benchmark"]
-    if not (
-        benchmark["offered"]
-        == benchmark["admitted"]
-        == benchmark["replies"]
-        == benchmark["created"] + benchmark["cells"]["replay"]["samples"]
-        and benchmark["verified_events"]
-        == events + 2 + 2 * (benchmark["created"] + benchmark["warmup"])
-        and benchmark["refused"] == 0
-        and set(benchmark["cells"]) == {"unkeyed", "keyed", "replay", "linked", "heavy", "warm"}
-    ):
-        raise ValueError("incomplete benchmark")
-    for job, expected_samples in (
-        (queue, 1 if events == 200 else 5),
-        (benchmark, 2 if events == 200 else 20),
-    ):
-        for name, cell in job["cells"].items():
+        return False
+    for sample, n in (("first", 1), ("middle", 1 + total // 2), ("last", total)):
+        batch = data[sample]
+        if not (
+            batch["number"] == n
+            and batch["rows"] == min(500, rows - (n - 1) * 500)
+            and 0 < batch["elapsed_ms"] <= data["elapsed_ms"]
+        ):
+            return False
+    return True
+
+
+def _engine_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: bool) -> None:
+    events = fixture["events"]
+    if name == "tail":
+        expected = events - fixture["checkpoint_events"]
+        if job["ok"] is True and job["verified_events"] == expected:
+            return
+        if (
+            not recipe.engineering
+            and job["ok"] is False
+            and job["failure"]["code"] == "org_walk"
+            and "verified_events" not in job
+            and job["attempted_events"] == expected
+        ):
+            return
+        raise ValueError("incomplete tail")
+    if name == "export":
+        if job["verified_leaves"] != fixture["leaves"]:
+            raise ValueError("incomplete export")
+        if typescript:
+            node = job["typescript"]
             if not (
-                cell["samples"] == (benchmark["warmup"] if name == "warm" else expected_samples)
-                and all(cell[k] == v for k, v in latencies(cell["values_ms"]).items())
-                and 0 < cell["p50_ms"] <= cell["p95_ms"] <= cell["p99_ms"] <= cell["max_ms"]
+                node["verified_leaves"] == fixture["leaves"]
+                and node["elapsed_ms"] > 0
+                and node["peak_rss_bytes"] > 0
             ):
-                raise ValueError("missing latency samples")
+                raise ValueError("missing second verifier")
+        return
+    check_notes(fixture, name, job)
+    if name in ("purge", "resume") and not (
+        job["removed"] == fixture["expired"]
+        and job["removed"]["inputs"] == events // 10
+        and job["removed_parts"] == 6
+        and job["interrupted_after_inputs"] == (0 if name == "purge" else min(500, events // 10))
+        and all(
+            _batches(job["batches"][key], job["removed"][key], recipe.engineering)
+            for key in ("inputs", "notes", "written")
+        )
+        and job["remaining_inputs"] == fixture["rows"]["decision_inputs"] - events // 10
+        and job["application_readable"] == 0
+        and job["remaining_copies"] == fixture["expired_copies"] == 2
+        and job["verified_events"]
+        == events + sum(job["removed"][k] for k in ("inputs", "notes")) + 3
+    ):
+        raise ValueError("wrong retention result")
+    if name == "queue":
+        labels = {
+            f"{org}/{role}/{agent}"
+            for org in ("hot", "small", "empty")
+            for role in ("viewer", "reviewer")
+            for agent in ("all", "many", "missing")
+        }
+        if not (
+            job["audited_reads"] > 0
+            and job["verified_events"] == events + job["audited_reads"]
+            and set(job["cells"]) == labels
+            and all(
+                c["returned"] == 0
+                if label.startswith("empty/") or label.endswith("/missing")
+                else 0 < c["returned"] <= 50
+                for label, c in job["cells"].items()
+            )
+            and job["audited_reads"]
+            == sum(
+                c["returned"] * c["samples"]
+                for label, c in job["cells"].items()
+                if "/reviewer/" in label
+            )
+        ):
+            raise ValueError("incomplete queue")
+        expected_samples = 1 if events == 200 else 5
+    elif name == "benchmark":
+        if not (
+            job["offered"]
+            == job["admitted"]
+            == job["replies"]
+            == job["created"] + job["cells"]["replay"]["samples"]
+            and job["verified_events"] == events + 2 + 2 * (job["created"] + job["warmup"])
+            and job["refused"] == 0
+            and set(job["cells"]) == {"unkeyed", "keyed", "replay", "linked", "heavy", "warm"}
+        ):
+            raise ValueError("incomplete benchmark")
+        expected_samples = 2 if events == 200 else 20
+    else:
+        return
+    for label, cell in job["cells"].items():
+        if not (
+            cell["samples"] == (job["warmup"] if label == "warm" else expected_samples)
+            and all(cell[k] == v for k, v in latencies(cell["values_ms"]).items())
+            and 0 < cell["p50_ms"] <= cell["p95_ms"] <= cell["p99_ms"] <= cell["max_ms"]
+        ):
+            raise ValueError("missing latency samples")
+
+
+def _check_job(recipe: Recipe, name: str, fixture: JSON, job: JSON, typescript: bool) -> None:
+    """Stop at the first incomplete job. Use this same check on a report read back."""
+    durations = ["elapsed_ms"]
+    if name in ("seed", "rebuild"):
+        durations.extend(("open_ms", "write_ms", "validation_ms"))
+    if name == "export":
+        durations.append("write_ms")
+    if name in ("purge", "resume"):
+        durations.append("empty_ms")
+    if name not in ("verify", "tail", "export"):
+        durations.append("verify_ms")
+        if recipe.profile == "engine" or name != "purge":
+            durations.append("integrate_ms")
+            if job["turns"] < 1 or job["leaves"] != job["verified_events"] + 2:
+                raise ValueError("incomplete signed cut")
+    if not (
+        job["peak_rss_bytes"] > 0
+        and job["prepare_database_ms"] >= 0
+        and len(job["load_1m"]) == 2
+        and all(job["wall_ms"] >= job[key] > 0 for key in durations)
+    ):
+        raise ValueError("missing measurement")
+    if name != "tail" and job.get("ok", True) is not True:
+        raise ValueError("worker refused")
+    if name in ("seed", "rebuild"):
+        if not (
+            job["storage"]["database_bytes"] > 0
+            and job["verified_events"] == recipe.events == fixture["events"]
+            and job["leaves"] == fixture["leaves"] == recipe.events + 2
+            and sum(fixture["by_event"].values()) == recipe.events
+            and fixture["sha256"]
+            == digest(encoded({k: v for k, v in fixture.items() if k != "sha256"}))
+        ):
+            raise ValueError("incomplete build")
+    elif job["starting_head"] != fixture["head"] or job["starting_events"] != recipe.events:
+        raise ValueError("wrong starting cut")
+    if name == "verify" and not (job["ok"] is True and job["verified_events"] == recipe.events):
+        raise ValueError("incomplete verification")
+    if name != "export" and job.get("ok") is not False and job["order_findings"] != 0:
+        raise ValueError("stop findings")
+    if recipe.profile == "engine":
+        _engine_job(recipe, name, fixture, job, typescript)
+    elif name == "purge" and (
+        job["removed"] != {"orphan_archives": 1} or job["verified_events"] != recipe.events
+    ):
+        raise ValueError("wrong registry cleanup")
 
 
 def validate_report(report: JSON) -> None:
-    """Refuse missing jobs, corrupt cuts and missing OS samples. No performance pass/fail."""
+    """Refuse missing jobs, corrupt cuts and missing OS samples. No qualification verdict."""
     try:
-        recipe = Recipe(**report["recipe"])
+        engineering = report["scope"] == "engineering"
+        recipe = (ScaleRecipe if engineering else Recipe)(**report["recipe"])
         fixture, results = report["fixture"], report["measurements"]
         if not (
-            report["format"] == FORMAT
-            and report["scope"] == "development"
+            report["format"] == (SCALE_FORMAT if engineering else FORMAT)
+            and report["scope"] in ("engineering", "development")
             and report["qualifying"] is False
-            and report["recipe_version"] == "e7-development/1"
+            and report["recipe_version"] == f"e7-{report['scope']}/1"
             and report["backend"] in BACKENDS
             and set(results) == set(recipe.jobs)
-            and fixture["events"] == recipe.events == sum(fixture["by_event"].values())
             and fixture["sha256"] == report["rebuild_sha256"]
-            and fixture["sha256"]
-            == digest(encoded({k: v for k, v in fixture.items() if k != "sha256"}))
-            and results["seed"]["storage"]["database_bytes"] > 0
-            and results["verify"]["ok"] is True
-            and results["verify"]["order_findings"] == 0
-            and fixture["leaves"] == recipe.events + 2
-            and results["verify"]["verified_events"] == recipe.events
-            and results["purge"]["verified_events"] >= recipe.events
+            and report["failed"] == (["tail"] if results.get("tail", {}).get("ok") is False else [])
             and len(encoded(report)) + 1 <= MAX_BYTES
         ):
             raise ValueError("incomplete report")
-        if recipe.profile == "engine":
-            _engine_results(fixture, results, report["failed"])
-            if "typescript" in report:
-                node = results["export"]["typescript"]
-                if not (
-                    node["verified_leaves"] == fixture["leaves"]
-                    and node["elapsed_ms"] > 0
-                    and node["peak_rss_bytes"] > 0
-                ):
-                    raise ValueError("missing second verifier")
-        elif (
-            report["failed"]
-            or results["purge"]["removed"] != {"orphan_archives": 1}
-            or results["purge"]["verified_events"] != recipe.events
-        ):
-            raise ValueError("wrong registry cleanup")
-        for name, job in results.items():
-            if not (job["peak_rss_bytes"] > 0 and job["wall_ms"] >= job["elapsed_ms"] > 0):
-                raise ValueError("missing measurement")
-            if name not in ("seed", "rebuild") and (
-                job["starting_head"] != fixture["head"] or job["starting_events"] != recipe.events
+        if engineering:
+            limits = Limits(**report["limits"])
+            usage = report["observed"]
+            if not (
+                not report["failed"]
+                and ("typescript" in report) == (recipe.profile == "engine")
+                and 0 < usage["peak_scratch_bytes"] <= limits.scratch_mib * MIB
+                and usage["minimum_free_bytes"] >= limits.reserve_mib * MIB
+                and 0 <= usage["sampled_group_rss_bytes"] <= limits.rss_mib * MIB
+                and all(
+                    job["peak_rss_bytes"] <= limits.rss_mib * MIB
+                    and job["wall_ms"] <= limits.worker_seconds * 1000
+                    and job.get("typescript", {}).get("peak_rss_bytes", 0) <= limits.rss_mib * MIB
+                    for job in results.values()
+                )
             ):
-                raise ValueError("wrong starting cut")
+                raise ValueError("incomplete engineering observation")
+        if "typescript" in report:
+            build = report["typescript"]
+            if not (
+                recipe.profile == "engine"
+                and re.fullmatch(r"v24\.\d+\.\d+", build["node"])
+                and re.fullmatch(r"[0-9a-f]{64}", build["lock_sha256"])
+                and build["build_ms"] > 0
+            ):
+                raise ValueError("incomplete second verifier build")
+        for name, job in results.items():
+            _check_job(recipe, name, fixture, job, "typescript" in report)
     except (KeyError, TypeError) as error:
         raise ValueError("missing field") from error
 
 
-def build_typescript(folder: Path) -> JSON:
+def build_typescript(folder: Path, guard: Guard | None = None) -> JSON:
     """Optional Node 24 cross-check. Compile a clean copy, no download or install scripts."""
     node, npm = shutil.which("node"), shutil.which("npm")
     if not node or not npm:
@@ -470,12 +677,18 @@ def build_typescript(folder: Path) -> JSON:
     (folder / "node").symlink_to(node)
     env = {
         "HOME": str(folder),
+        "TMPDIR": str(folder),
         "PATH": str(Path(node).parent) + os.pathsep + os.defpath,
         "npm_config_cache": str(Path.home() / ".npm"),
+        "npm_config_logs_dir": str(folder / "npm-logs"),
         "npm_config_update_notifier": "false",
     }
 
     def command(*args: str) -> str:
+        if guard:
+            output = guard.run(args, cwd=folder, env=env, request=b"")
+            guard.check()
+            return output.decode().strip()
         return subprocess.run(
             list(args), cwd=folder, env=env, capture_output=True, text=True, check=True, timeout=120
         ).stdout.strip()
@@ -492,12 +705,121 @@ def build_typescript(folder: Path) -> JSON:
     }
 
 
-def run(recipe: Recipe, backend: str, *, typescript: bool = False) -> JSON:
+def _measure(
+    recipe: Recipe,
+    report: JSON,
+    job: str,
+    root: Path,
+    targets: _Targets,
+    guard: Guard | None,
+) -> JSON:
+    folder = root / job
+    load = os.getloadavg()[0]
+    if guard:
+        reserve = 0
+        if report["backend"] == "postgres" and job != "seed":
+            reserve = report["measurements"]["seed"]["storage"]["database_bytes"]
+        guard.check(reserving=reserve)
+    start = time.perf_counter_ns()
+    target = targets(job)
+    prepare = elapsed(start)
+    try:
+        args = (recipe, job, target, folder, report.get("fixture", {}))
+        if guard:
+            guard.check()
+            stats = _child(*args, guard=guard)
+        else:
+            try:
+                stats = _child(*args)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError(job) from exc
+        stats.update(prepare_database_ms=prepare, load_1m=[load, os.getloadavg()[0]])
+        if job == "seed":
+            report["fixture"] = stats.pop("fixture")
+        elif job == "rebuild":
+            second = stats.pop("fixture")
+            if second != report["fixture"]:
+                raise Stopped("non-reproducible-fixture")
+            report["rebuild_sha256"] = second["sha256"]
+        _check_job(recipe, job, report["fixture"], stats, "typescript" in report)
+        return stats
+    finally:
+        # Each private database and its export can go as soon as its worker has exited.
+        # The seed and its independent queue witness live until every stage has finished.
+        if job != "seed":
+            targets.release(job)
+            if folder.exists():
+                shutil.rmtree(folder)
+
+
+def _counts(job: JSON) -> JSON:
+    """Only bounded aggregate observations survive a later worker failure."""
+    keys = (
+        "verified_events",
+        "verified_leaves",
+        "notes",
+        "removed",
+        "interrupted_after_inputs",
+        "remaining_copies",
+        "application_readable",
+        "audited_reads",
+        "created",
+        "replies",
+        "turns",
+        "elapsed_ms",
+        "wall_ms",
+        "peak_rss_bytes",
+    )
+    result = {key: job[key] for key in keys if key in job}
+    if "storage" in job:
+        result["database_bytes"] = job["storage"]["database_bytes"]
+    if "typescript" in job:
+        result["typescript_leaves"] = job["typescript"]["verified_leaves"]
+    return result
+
+
+def _progress(stage: str, state: str, **counts: Any) -> None:
+    event = {"scope": "engineering", "qualifying": False, "stage": stage, "state": state, **counts}
+    print(encoded(event).decode(), file=sys.stderr, flush=True)
+
+
+def _failure(stage: str, report: JSON, guard: Guard | None, error: BaseException) -> JSON:
+    if isinstance(error, Stopped):
+        reason = str(error)
+    elif isinstance(error, KeyboardInterrupt):
+        reason = "interrupted"
+    elif isinstance(error, subprocess.TimeoutExpired):
+        reason = "command-timeout"
+    elif isinstance(error, (KeyError, TypeError, ValueError)):
+        reason = "incomplete-evidence"
+    else:
+        reason = "stage-failed"
+    _progress(stage, "failed", reason=reason)
+    completed = {name: _counts(job) for name, job in report["measurements"].items()}
+    return {
+        **{key: value for key, value in report.items() if key not in ("measurements", "fixture")},
+        "observed": guard.observations() if guard else {},
+        "failed": [stage],
+        "reason": reason,
+        "completed": completed,
+    }
+
+
+def run(
+    recipe: Recipe, backend: str, *, typescript: bool = False, limits: Limits | None = None
+) -> JSON:
     if backend not in BACKENDS or any(k.startswith(SETTINGS) for k in os.environ):
         raise ValueError("inherited settings or invalid backend")
+    if recipe.engineering != (limits is not None):
+        raise ValueError("limits required only for engineering")
+    if typescript and recipe.profile != "engine":
+        raise ValueError("only the engine exports a directory")
+    if recipe.engineering and recipe.profile == "engine" and not typescript:
+        raise ValueError("missing engineering verifier")
+    scope = "engineering" if recipe.engineering else "development"
     report: JSON = {
-        "format": FORMAT,
-        "scope": "development",
+        "format": SCALE_FORMAT if recipe.engineering else FORMAT,
+        "scope": scope,
         "backend": backend,
         "recipe": asdict(recipe),
         "machine": {
@@ -512,47 +834,55 @@ def run(recipe: Recipe, backend: str, *, typescript: bool = False) -> JSON:
             "rss": "fresh worker only",
         },
         "taken_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-        "recipe_version": "e7-development/1",
+        "recipe_version": f"e7-{scope}/1",
         "qualifying": False,
-        **sources(),
         "measurements": {},
     }
-    if backend == "postgres":
-        report["image"] = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())["image"]
-    with (
-        tempfile.TemporaryDirectory(prefix="mendari-e7-") as folder,
-        _databases(Path(folder), backend) as create,
-    ):
-        root = Path(folder)
-        if typescript:
-            report["typescript"] = build_typescript(root / "typescript")
-        for job in recipe.jobs:
-            load = os.getloadavg()[0]
-            start = time.perf_counter_ns()
-            target = create(job)
-            prepare = elapsed(start)
-            try:
-                stats = _child(recipe, job, target, root / job, report.get("fixture", {}))
-            except (RuntimeError, subprocess.TimeoutExpired) as exc:
-                raise RuntimeError(job) from exc
-            if job == "seed":
-                report["fixture"] = stats.pop("fixture")
-            elif job == "rebuild":
-                second = stats.pop("fixture")
-                if second != report["fixture"]:
-                    raise RuntimeError("non-reproducible fixture")
-                report["rebuild_sha256"] = second["sha256"]
-            report["measurements"][job] = {
-                **stats,
-                "prepare_database_ms": prepare,
-                "load_1m": [load, os.getloadavg()[0]],
-            }
-    failed = [job for job, data in report["measurements"].items() if data.get("ok") is False]
-    report["failed"] = failed
-    if any(report[key] != value for key, value in sources().items()):
-        raise RuntimeError("sources changed")
-    validate_report(report)
-    return report
+    stage = "preflight"
+    guard = None
+    if limits:
+        report["limits"] = asdict(limits)
+    try:
+        report.update(sources())
+        if backend == "postgres":
+            pin = json.loads((ROOT / "tests/baselines/postgres.json").read_bytes())
+            report["image"] = pin["image"]
+        with tempfile.TemporaryDirectory(prefix="mendari-e7-") as folder:
+            root = Path(folder)
+            if limits:
+                guard = Guard(root, limits)
+                guard.preflight()
+            if typescript:
+                stage = "typescript"
+                if guard:
+                    _progress(stage, "started")
+                report["typescript"] = build_typescript(root / "typescript", guard)
+                if guard:
+                    _progress(stage, "completed", build_ms=report["typescript"]["build_ms"])
+            stage = "provision"
+            with _databases(root, backend, guard) as targets:
+                for stage in recipe.jobs:
+                    if guard:
+                        _progress(stage, "started")
+                    stats = _measure(recipe, report, stage, root, targets, guard)
+                    report["measurements"][stage] = stats
+                    if guard:
+                        _progress(stage, "completed", **_counts(stats))
+                stage = "cleanup"
+            if guard:
+                report["observed"] = guard.observations()
+        stage = "validation"
+        report["failed"] = [
+            job for job, data in report["measurements"].items() if data.get("ok") is False
+        ]
+        if any(report[key] != value for key, value in sources().items()):
+            raise Stopped("sources-changed")
+        validate_report(report)
+        return report
+    except (Exception, KeyboardInterrupt) as error:
+        if not recipe.engineering:
+            raise
+        return _failure(stage, report, guard, error)
 
 
 class _Arguments(argparse.ArgumentParser):

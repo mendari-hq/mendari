@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +129,7 @@ def report(
         )
     )
     assert not list(tmp.iterdir())
-    data = json.loads(result.stdout)
+    data: dict[str, Any] = json.loads(result.stdout)
     assert data["recipe"]["profile"] == request.param
     return data
 
@@ -261,10 +264,10 @@ def test_a_fault_in_a_child_cleans_only_its_own_database(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in list(bench.os.environ):
+    for name in list(os.environ):
         if name.startswith(bench.SETTINGS):
             monkeypatch.delenv(name)
-    monkeypatch.setattr(bench.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     existing = tmp_path / "seed.db"
     existing.write_bytes(b"untouched")
 
@@ -316,7 +319,7 @@ def test_typescript_build_is_offline_and_uses_a_private_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(bench.shutil, "which", lambda name: str(tmp_path / name))
+    monkeypatch.setattr(shutil, "which", lambda name: str(tmp_path / name))
 
     def command(args: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         calls.append(args)
@@ -326,7 +329,7 @@ def test_typescript_build_is_offline_and_uses_a_private_copy(
         return subprocess.CompletedProcess(args, 0, "v24.0.0\n", "")
 
     monkeypatch.setenv("MENDARI_AGENT_TOKEN", "unset-in-child")
-    monkeypatch.setattr(bench.subprocess, "run", command)
+    monkeypatch.setattr(subprocess, "run", command)
     result = bench.build_typescript(tmp_path / "build")
     assert result["node"] == "v24.0.0"
     install = next(args for args in calls if "ci" in args)
@@ -401,7 +404,7 @@ def test_postgres_stops_only_its_own_container_on_a_port_conflict(
             output = ""
         return subprocess.CompletedProcess(argv, 0, output, "")
 
-    monkeypatch.setattr(bench.subprocess, "run", command)
+    monkeypatch.setattr(subprocess, "run", command)
     with pytest.raises(ValueError, match="ambiguous"), bench._postgres():
         pytest.fail("another container's port was accepted")
     assert "stop" in ran[-1] and len(ran) == 5
@@ -425,3 +428,108 @@ def test_existing_private_path_is_never_reopened_for_seeding(tmp_path: Path) -> 
         with pytest.raises(FileExistsError):
             create("seed")
         assert path.read_bytes() == b"unchanged"
+
+
+def test_full_checks_account_for_every_note_even_after_an_interruption(
+    report: dict[str, Any],
+) -> None:
+    if report["recipe"]["profile"] != "engine":
+        return
+    jobs = report["measurements"]
+    assert report["fixture"]["rows"]["notes"] == 60
+    for name in ("seed", "rebuild", "verify", "queue", "benchmark", "purge", "resume"):
+        erased = 12 if name in ("purge", "resume") else 0
+        added = jobs[name]["created"] + jobs[name]["warmup"] if name == "benchmark" else 0
+        assert jobs[name]["notes"] == {
+            "checked": 60 + added - erased,
+            "erased": erased,
+            "unchecked": 0,
+        }
+        assert jobs[name]["verified_events"] >= 200
+        for field in ("checked", "erased", "unchecked", None):
+            bad = copy.deepcopy(report)
+            job = bad["measurements"][name]
+            if field is None:
+                del job["notes"]
+            else:
+                job["notes"][field] += 1
+            with pytest.raises(ValueError):
+                bench.validate_report(bad)
+    assert "notes" not in jobs["tail"]
+
+
+def test_measurements_cannot_omit_or_contradict_the_cold_work(report: dict[str, Any]) -> None:
+    for stage, field in (
+        ("seed", "validation_ms"),
+        ("rebuild", "write_ms"),
+        ("verify", "prepare_database_ms"),
+        ("purge", "verify_ms"),
+    ):
+        broken = copy.deepcopy(report)
+        del broken["measurements"][stage][field]
+        with pytest.raises(ValueError):
+            bench.validate_report(broken)
+    failed = copy.deepcopy(report)
+    failed["measurements"]["purge"]["ok"] = False
+    with pytest.raises(ValueError):
+        bench.validate_report(failed)
+    if report["recipe"]["profile"] == "engine":
+        for stage in ("purge", "resume", "queue", "benchmark"):
+            wrong = copy.deepcopy(report)
+            wrong["measurements"][stage]["leaves"] -= 1
+            with pytest.raises(ValueError):
+                bench.validate_report(wrong)
+
+
+def test_engineering_report_requires_both_verifiers_bounds_and_compact_recovery(
+    report: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.bench_data_engine import Batches
+
+    if report["recipe"]["profile"] != "engine":
+        return
+    # Exercise the reader on development observations and a synthetic second-verifier
+    # response. Never require Node or start a large trial in the Python test suite.
+    monkeypatch.setattr(bench.ScaleRecipe, "sizes", (200,))
+    sample = copy.deepcopy(report)
+    sample.update(
+        format=bench.SCALE_FORMAT,
+        scope="engineering",
+        recipe_version="e7-engineering/1",
+        limits={"rss_mib": 8192, "scratch_mib": 10, "reserve_mib": 1, "worker_seconds": 7200},
+        observed={
+            "minimum_free_bytes": 20 * 1024**2,
+            "sampled_group_rss_bytes": 1,
+            "peak_scratch_bytes": 2 * 1024**2,
+        },
+        typescript={"node": "v24.0.0", "build_ms": 1.0, "lock_sha256": "1" * 64},
+    )
+    jobs = sample["measurements"]
+    jobs["export"]["typescript"] = {"verified_leaves": 202, "elapsed_ms": 1.0, "peak_rss_bytes": 1}
+    for stage in ("purge", "resume"):
+        for kind, rows in jobs[stage]["batches"].items():
+            series = Batches(jobs[stage]["removed"][kind], compact=True)
+            for row in rows:
+                series.add(row["rows"], row["elapsed_ms"])
+            jobs[stage]["batches"][kind] = series.result()
+    bench.validate_report(sample)
+    for path in (
+        ("limits", "rss_mib"),
+        ("observed", "peak_scratch_bytes"),
+        ("typescript", "build_ms"),
+        ("measurements", "export", "typescript"),
+        ("measurements", "resume", "batches", "inputs", "middle"),
+        ("measurements", "purge", "batches", "notes", "rows"),
+    ):
+        bad = copy.deepcopy(sample)
+        node = bad
+        for key in path[:-1]:
+            node = node[key]
+        del node[path[-1]]
+        with pytest.raises(ValueError):
+            bench.validate_report(bad)
+    for name in ("rss_mib", "scratch_mib"):
+        over = copy.deepcopy(sample)
+        over["limits"][name] = 1
+        with pytest.raises(ValueError):
+            bench.validate_report(over)
