@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Every actual /5 and /4 field needs a disposition, even when evidence is missing."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mendari import AuditStore
+from mendari.hub.registry import RegistryStore
+from tests.support import data_lifetime as lifetime
+
+
+@pytest.mark.parametrize(
+    "order, tables, fields",
+    [
+        (("engine",), 52, 411),
+        (("registry",), 28, 184),
+        (("engine", "registry"), 79, 592),
+        (("registry", "engine"), 79, 592),
+    ],
+)
+def test_each_catalog_matches_the_inventory_in_both_directions(
+    tmp_path: Path, order: tuple[str, ...], tables: int, fields: int
+) -> None:
+    path = tmp_path / "fresh.sqlite"
+    for name in order:
+        with AuditStore(path) if name == "engine" else RegistryStore(str(path)):
+            pass
+    actual = lifetime.catalog(path)
+    assert len(actual) == fields
+    assert len({table for table, column in actual}) == tables
+    rules = lifetime.checked(lifetime.read())
+    lifetime.compare(rules, order, actual)
+    if len(order) == 2:
+        assert Counter(actual.values()) == {
+            "TEXT": 496,
+            "BLOB": 13,
+            "INTEGER": 53,
+            "BIGINT": 26,
+            "REAL": 4,
+        }
+        assert Counter(rule.check for rule in rules.values()) == {
+            "content": 91,
+            "identity": 126,
+            "scalar": 292,
+            "number": 83,
+        }
+        assert {key for key, rule in rules.items() if len(rule.stores) > 1} == {
+            ("rate_limits", field) for field in ("bucket", "tat", "expires_at")
+        }
+
+
+def test_a_new_column_fails_even_if_the_writer_pin_did_not_change(tmp_path: Path) -> None:
+    path = tmp_path / "fresh.sqlite"
+    with AuditStore(path):
+        pass
+    actual = lifetime.catalog(path)
+    rules = lifetime.checked(lifetime.read())
+    lifetime.compare(rules, ("engine",), actual)
+    # Mutate only the observed catalog. No production DDL or writer pin is changed.
+    actual["decision_inputs", "attachment"] = "BLOB"
+    with pytest.raises(ValueError, match=r"unclassified.*decision_inputs\.attachment"):
+        lifetime.compare(rules, ("engine",), actual)
+    del actual["decision_inputs", "attachment"]
+    actual["notes", "sealed"] = "BLOB"
+    with pytest.raises(ValueError, match=r"type.*notes\.sealed"):
+        lifetime.compare(rules, ("engine",), actual)
+    del actual["notes", "sealed"]
+    with pytest.raises(ValueError, match=r"missing.*notes\.sealed"):
+        lifetime.compare(rules, ("engine",), actual)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "omitted column",
+        "misclassified",
+        "unknown table",
+        "wrong store",
+        "missing reader",
+        "blank owner",
+        "missing clock",
+        "missing operation",
+        "no residual",
+        "no copies",
+        "unknown destination",
+        "unknown custodian",
+        "no format",
+        "no key purpose",
+        "no limits",
+        "missing variant",
+        "unknown status",
+        "unproved claim",
+        "exemption",
+    ],
+)
+def test_incomplete_or_conflicting_lifetime_rules_fail(change: str) -> None:
+    data: dict[str, Any] = lifetime.read()
+    tables = data["tables"]
+    table = tables["decision_inputs"]
+    body = table["columns"]["ciphertext"]
+    retention = data["retention"][table["lifetime"]]
+    if change == "omitted column":
+        del table["columns"]["ciphertext"]
+    elif change == "misclassified":
+        tables["decisions"]["columns"]["org"]["check"] = "scalar"
+    elif change == "unknown table":
+        tables["other"] = table
+    elif change == "wrong store":
+        tables["rate_limits"]["stores"] = ["engine"]
+    elif change == "missing reader":
+        del table["readers"]
+    elif change == "blank owner":
+        table["owner"] = " "
+    elif change == "missing clock":
+        del retention["clock"]
+    elif change == "missing operation":
+        del retention["erasure"]
+    elif change == "no residual":
+        del retention["residual"]
+    elif change == "no copies":
+        table["copies"] = []
+    elif change == "unknown destination":
+        table["copies"] = ["forgotten.data"]
+    elif change == "unknown custodian":
+        del data["media"]["backup"]["custodian"]
+    elif change == "no format":
+        del body["encoding"]
+    elif change == "no key purpose":
+        del body["key"]
+    elif change == "no limits":
+        del body["max_bytes"]
+    elif change == "missing variant":
+        del tables["smart_sessions"]["columns"]["data"]["variants"]["member"]
+    elif change == "unknown status":
+        data["observations"]["source"]["status"] = "clean"
+    elif change == "unproved claim":
+        data["observations"]["source"]["fields"].append("store_datasets.data")
+    else:
+        body["ignore"] = True
+    with pytest.raises(ValueError):
+        lifetime.checked(data)
+
+
+def test_json_cannot_silently_collapse_a_duplicate_rule() -> None:
+    with pytest.raises(ValueError, match="duplicate"):
+        lifetime.parse('{"notes":{"sealed":1,"sealed":2}}')
+
+
+def test_paths_are_reviewed_separately_for_each_document_and_each_event_kind() -> None:
+    paths = lifetime.paths()
+    lifetime.check_paths(paths)
+    assert len(paths["audit_events.payload"]) == 65
+    assert len(paths["hub_events.payload"]) == 29
+    assert len(paths) - 2 == 21
+    assert sum(len(group) for variants in paths.values() for group in variants.values()) == 1468
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "kind", "extra", "wrong kind"])
+def test_even_one_missing_or_unknown_nested_path_fails(change: str) -> None:
+    paths = lifetime.paths()
+    events = paths["audit_events.payload"]
+    if change == "missing":
+        paths["decisions.record"]["document"].remove("answers.*.evidence")
+    elif change == "duplicate":
+        events["review.resolved"].append("note_ref.sha256")
+    elif change == "kind":
+        del paths["hub_events.payload"]["namespace.refused"]
+    elif change == "extra":
+        events["decision.created"].append("case.free_text")
+    else:
+        events["review.resolved"].remove("note_ref.sha256")
+        events["decision.created"].append("note_ref.sha256")
+    with pytest.raises(ValueError):
+        lifetime.check_paths(paths)
+
+
+@pytest.mark.parametrize(
+    "table, key",
+    [
+        ("settings", "schema"),
+        ("settings", "phi_key_known:" + "a" * 16),
+        ("settings", "log.archive." + "f" * 64 + "." + "b" * 64),
+        ("hub_meta", "log.root-introduction"),
+        ("smart_sessions", "oidc-pending"),
+    ],
+)
+def test_dynamic_keys_are_scoped_and_bounded(table: str, key: str) -> None:
+    rules = lifetime.checked(lifetime.read())
+    assert lifetime.variant(rules, table, key)
+    with pytest.raises(ValueError, match="unclassified"):
+        lifetime.variant(rules, table, key + ".extra")
+    with pytest.raises(ValueError, match="unclassified"):
+        lifetime.variant(rules, "hub_meta", "phi_key_known:" + "a" * 16)
