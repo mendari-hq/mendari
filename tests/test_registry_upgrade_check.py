@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from scripts import check_registry_upgrade as check
 
 from mendari import log_format as fmt
 from mendari.core.log.heads import verifier_key
@@ -17,7 +19,6 @@ from mendari.hub import acceptance
 from mendari.hub.client import RegistryClient, agents_cache, config_dir
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
-from scripts import check_registry_upgrade as check
 from tests.conftest import Registry
 from tests.test_registry_acceptance import _client
 from tests.test_registry_log import ORIGIN, SUBJECT, manual_turns, signing  # noqa: F401
@@ -45,38 +46,50 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
         monkeypatch.setattr(acceptance, "KEYS_FILE", path)
         assert log.integrator().turn().alert is None
         before = {p for p in config_dir().rglob("*")}
-        with TestClient(create_registry_app(store=store)) as app:
-            with _client(replace(registry, client=app, operator=store)) as client:
-                result = check.verify(client, ref=SUBJECT, checkpoint=data)
-                assert result["bridge"] == statement["head"]
-                assert result["root"] == fmt.entry_hash(acceptance.log_root(root)).hex()
-                assert result["ref"] == SUBJECT
-                assert result["log_size"] > 1
-                previous = tmp_path / "earlier.json"
-                previous.write_text(json.dumps(result))
-                with pytest.raises(HubError, match="newer"):
-                    check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
-                store.create_namespace("newer", "community", "Another")
-                assert log.integrator().turn().alert is None
-                again = check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
-                assert again["log_size"] > result["log_size"]
-                assert again["signed_ms"] > result["signed_ms"]
-                for change in ({"proof": []}, {"index": False}, {"leaf": "AAAA"}, {"head": "other"}):
-                    _wrong_evidence(client, data, change, monkeypatch)
-                data.write_text(json.dumps(store.checkpoint()))
-                with pytest.raises(HubError, match="bridge"):
-                    check.verify(client, ref=SUBJECT, checkpoint=data)
-                data.write_text(json.dumps({**statement, "head": "0" * 64}))
-                with pytest.raises(HubError, match="checkpoint"):
-                    check.verify(client, ref=SUBJECT, checkpoint=data)
+        with (
+            TestClient(create_registry_app(store=store)) as app,
+            _client(replace(registry, client=app, operator=store)) as client,
+        ):
+            result = check.verify(client, ref=SUBJECT, checkpoint=data)
+            assert result["bridge"] == statement["head"]
+            assert result["root"] == fmt.entry_hash(acceptance.log_root(root)).hex()
+            assert result["ref"] == SUBJECT
+            assert result["log_size"] > 1
+            previous = tmp_path / "earlier.json"
+            previous.write_text(json.dumps(result))
+            with pytest.raises(HubError, match="newer"):
+                check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
+            assert log.integrator().turn(heartbeat=True).signed
+            idle = check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
+            assert idle["log_size"] == result["log_size"]
+            assert idle["signed_ms"] > result["signed_ms"]
+            previous.write_text(json.dumps(idle))
+            store.create_namespace("newer", "community", "Another")
+            assert log.integrator().turn().alert is None
+            again = check.verify(client, ref=SUBJECT, checkpoint=data, previous=previous)
+            assert again["log_size"] > result["log_size"]
+            assert again["signed_ms"] > result["signed_ms"]
+            changes: tuple[dict[str, object], ...] = (
+                {"proof": []},
+                {"index": False},
+                {"leaf": "AAAA"},
+                {"head": "other"},
+            )
+            for change in changes:
+                _wrong_evidence(client, data, change, monkeypatch)
+            data.write_text(json.dumps(store.checkpoint()))
+            with pytest.raises(HubError, match="bridge"):
+                check.verify(client, ref=SUBJECT, checkpoint=data)
+            data.write_text(json.dumps({**statement, "head": "0" * 64}))
+            with pytest.raises(HubError, match="checkpoint"):
+                check.verify(client, ref=SUBJECT, checkpoint=data)
         assert not agents_cache().exists()
         assert {p for p in config_dir().rglob("*")} == before
 
 
 def _wrong_evidence(
-    client: RegistryClient, data: Path, change: object, monkeypatch: pytest.MonkeyPatch
+    client: RegistryClient, data: Path, change: dict[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert isinstance(change, dict)
     original = client.log_read
 
     def altered(route: str, cap: int, **params: str | int) -> tuple[int, bytes]:
@@ -89,3 +102,35 @@ def _wrong_evidence(
         isolated.setattr(client, "log_read", altered)
         with pytest.raises((HubError, ValueError)):
             check.verify(client, ref=SUBJECT, checkpoint=data)
+
+
+@pytest.mark.parametrize(
+    "source", [None, b"{}", b'{"key_id":"bad","key_id":"bad"}', b"x" * (check.LIMIT + 1)]
+)
+def test_the_upgrade_command_refuses_incomplete_evidence_before_network_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: bytes | None,
+) -> None:
+    data = tmp_path / "sensitive-filename"
+    if source is not None:
+        data.write_bytes(source)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_registry_upgrade.py",
+            "--registry",
+            "https://example.invalid",
+            "--ref",
+            SUBJECT,
+            "--checkpoint",
+            str(data),
+        ],
+    )
+    monkeypatch.setattr(RegistryClient, "registry_key", lambda _: pytest.fail("unexpected request"))
+    assert check.main() == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "failed" in captured.err
+    assert data.name not in captured.err

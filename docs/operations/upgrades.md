@@ -195,6 +195,36 @@ writers before migrating. On an engine without a registry there is no registry t
    from an independent client before distributing 0.5.1. This client requires a signed
    log on its very first pull from that registry. An older deployment cannot satisfy it.
 
+#### Check the signed registry from a separate machine
+
+With old writers stopped, take a **final** signed registry checkpoint and keep it
+outside the deployment alongside the previous checkpoint. Verify continuity with
+the earlier checkpoint before using the final one. A public chain head alone lacks
+the signature needed here. The [registry guide](registry.md#the-chain) covers
+checkpoint creation.
+
+After migration, use the matching release's `scripts/check_registry_upgrade.py`
+and install its wheel on the checking machine. Use a version listed before the
+upgrade. Set `REGISTRY` to the registry base URL and `REF` to its exact
+`namespace/name@version`. No operator token, database URL or signing key is needed.
+
+```bash
+python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json > first.json
+# After the next scheduled signing turn, check the next signed head.
+python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --previous first.json > next.json
+```
+
+Both commands must exit zero. The first checks the public key introduction,
+the bridge's inclusion in the same signed tree as the pull, and the exact
+pre-upgrade chain hash. It downloads and verifies the archive in memory without
+installing it or using existing pins. The second also checks for a later
+signature over the same tree or a consistent extension. Compare the signed times
+with the authenticated job history. The signatures alone cannot establish what
+triggered a signing turn. If a head changes during a check, rerun that command.
+Keep both reports with the independent checkpoint.
+
 ### From 0.4.2 to 0.5.0
 
 0.5.0 raises the engine's mark from `mendari-engine/4` to `mendari-engine/5` (the tables of the
