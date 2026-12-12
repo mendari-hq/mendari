@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import strategies as st
@@ -31,6 +32,8 @@ from mendari.core import (
     agent,
     checkpoint,
     idempotency,
+    layout,
+    layout_catalog,
     nesting,
     origin,
     patterns,
@@ -658,6 +661,24 @@ def test_each_parser_on_the_inventory_is_called_by_a_target_of_its_file() -> Non
 def test_binary64_replay_operands(value: str) -> None:
     number = replay_arithmetic.real(value)
     assert replay_arithmetic.bits(number) == value
+
+
+@fuzz(wild_text, examples=["0", "01", "-1", "0\n", "rehearsal"])
+def test_layout_revisions_must_be_exactly_known(value: str) -> None:
+    mark = "mendari-engine/5"
+    manifest = layout.manifests()["sqlite", mark, 0]
+    if value == "0":
+        assert layout.recognize("sqlite", mark, value, manifest.objects) is manifest
+    else:
+        with pytest.raises(layout.LayoutError):
+            layout.recognize("sqlite", mark, value, manifest.objects)
+
+
+@fuzz(wild_text, UnicodeError, examples=["", "CREATE TABLE t (a TEXT)", "'x  y'", LONE])
+def test_layout_census_keeps_each_definition_as_an_opaque_digest(value: str) -> None:
+    row = {"kind": "table", "owner": "fixture", "name": "fixture", "definition": value}
+    found = layout_catalog.census("sqlite", [row])
+    assert list(found) == ["table fixture"] and len(found["table fixture"]) == 64
 
 
 @fuzz(json_bytes, examples=JSON_BYTES_FORMS)

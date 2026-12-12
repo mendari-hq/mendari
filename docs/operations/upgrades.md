@@ -34,6 +34,22 @@ rate-limit buckets, usage counters, alert deliveries and the alerts they post, t
 jobs' records, checkpoints, capability versions and the agent store's upload parts. Stopping it
 remains your step (below).
 
+## Layout recognition
+
+Before opening a database, the reader compares its physical layout with the
+catalogs included in the installed package. Each writer mark has an initial
+layout. An absent layout marker means that initial layout only if the objects
+agree. The check includes columns, indexes and the trigger that enforces the
+writer mark. A mounted engine and registry share a rate table but have separate
+marks.
+
+An equal mark with a missing index or a changed trigger now stops the open.
+The check does not rebuild objects as a side effect. Use `mendari migrate
+--check` with both stores in scope and compare the reported discrepancy
+with the last verified backup before intervening. Keep unrelated tables and
+views in a different schema. Never change a mark by hand to force an open.
+An empty database can still be initialized normally.
+
 ## Upgrading
 
 The order, wherever Mendari runs:

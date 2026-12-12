@@ -41,6 +41,8 @@ FUZZED: dict[str, str] = {
     "core/decision.py": CORE,
     # An `Idempotency-Key` header, and a keyed request's body as its fingerprint reads it.
     "core/idempotency.py": CORE,
+    "core/layout.py": CORE,
+    "core/layout_catalog.py": CORE,
     "core/replay_arithmetic.py": CORE,
     "core/replay.py": CORE,
     "core/replay_wire.py": CORE,

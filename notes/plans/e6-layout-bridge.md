@@ -130,7 +130,34 @@ and this checkout, two stores and two backends). On both backends it created and
 mounted stores, then rejected a missing registry index on check, migration and direct
 open and left that index absent.
 
-## Integration conflicts
+## Integration results
+
+An equal mark with missing objects now requires refusal and an unchanged
+catalog on a second read. The Postgres timeout test holds the metadata table
+exclusively. It still requires a lock timeout at ordinary open with both an
+application bound and only a role bound. The counter test uses a complete
+historical /2 catalog on direct Postgres and PgBouncer. A separate negative
+control refuses changing the version label alone. All five formerly failing
+cases passed. Both layout readers have generated parser checks.
+
+The cold-open query now checks definitions, constraints, sequences,
+function bodies and triggers in addition to table and index names. On
+Postgres the mounted catalog returned 313 objects, with 31,741 bytes of
+field values before protocol framing. Engine alone returned 214 objects
+and 21,630 bytes, registry alone 103 and 10,497 bytes. Six warm reads on
+a shared host at load 37 to 39 took 11.54 to 28.59 ms mounted, 11.86 to
+25.69 ms engine only, and 4.12 to 33.23 ms registry only. Postgres computes
+definition digests on the server. Each object remains a separately counted row.
+
+The four measured Postgres opening row ceilings now reflect these checks.
+An ordinary open of a mounted engine or registry read 314 rows including
+metadata, up from 91 and 38 respectively. The schema-changing opens read
+297 and 303 rows, up from 90 and 43. The pipeline still makes one round trip
+on open. No decision or other ordinary write gains a read or a write.
+Statement and parameter limits are unchanged. These local observations
+cannot establish a hosted cold-start budget.
+
+## Original integration conflicts
 
 The regression run below used direct Postgres and SQLite. It produced 644 passes,
 44 skips and four failures. A recheck of the same three tests with PgBouncer enabled reproduced all four
