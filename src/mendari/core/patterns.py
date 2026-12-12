@@ -133,6 +133,16 @@ def budget_active() -> bool:
     return _DEADLINE.get() is not None
 
 
+@contextmanager
+def transport_only() -> Iterator[None]:
+    """A helper inherits request context but cannot use its caller's thread CPU clock."""
+    token = _DEADLINE.set(None)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
 def cpu() -> float:
     """This thread's CPU time so far, on the clock the budget is counted on."""
     return time.thread_time()

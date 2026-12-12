@@ -338,6 +338,7 @@ NO_INPUT: tuple[str, ...] = (
     "providers/check.py",
     "providers/credentials.py",
     "providers/deadline.py",
+    "providers/draws.py",  # schedules prepared calls, response parsing stays in each provider
     "providers/pace.py",
     "providers/repeat.py",
     "providers/signals.py",

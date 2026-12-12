@@ -77,6 +77,11 @@ def batching(providers: Iterable[Provider]) -> Iterator[None]:
         _ACTIVE.reset(token)
 
 
+def shared(provider: Provider) -> bool:
+    """Whether this leaf is part of a real multi-member request in the current decision."""
+    return id(provider) in (_ACTIVE.get() or {})
+
+
 def unwrap(result: ProviderOutput | ProviderError) -> ProviderOutput:
     """One provider's share of a call: its output, or its own failure raised."""
     if isinstance(result, ProviderError):

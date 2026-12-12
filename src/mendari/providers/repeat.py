@@ -30,7 +30,7 @@ with different arguments`), and the action is held for the decision's reviewer a
 released without one, whatever its effect (`policy.gate_of`). A reason names a declared action
 only, and never an argument.
 
-Every run is the provider's own single call, made in turn: each one is charged to the daily
+Every run is the provider's own single call, admitted in turn. Each is charged to the daily
 budget and the organization's quota, counted and priced by the decision's meter, and held to
 the decision's one deadline, which the N share. Its tokens and cost are the sum of the runs
 that answered; a run that was sent and did not answer leaves the decision's cost unknown, as
@@ -53,6 +53,7 @@ from mendari.core import actions as proposals
 from mendari.core.spec import AgentManifest
 from mendari.errors import ProviderError
 from mendari.providers.base import Answer, Provider, ProviderOutput
+from mendari.providers.draws import Prepared, ordered
 from mendari.providers.signals import (
     Cap,
     Checked,
@@ -61,7 +62,6 @@ from mendari.providers.signals import (
     merged,
     proposed_what,
 )
-from mendari.providers.upstream import running
 
 MIN_RUNS, MAX_RUNS = 2, 5
 CANNED_NOTE = "repeat: asked once, canned answers cannot vary, so no agreement is claimed"
@@ -151,7 +151,11 @@ def _fallback(
 
 
 def repeated(
-    provider: Provider, runs: int | None, ask: Callable[[], ProviderOutput]
+    provider: Provider,
+    runs: int | None,
+    ask: Callable[[], ProviderOutput],
+    *,
+    prepare: Callable[[], Prepared[ProviderOutput]] | None = None,
 ) -> ProviderOutput:
     """`ask()` once (no `runs`), or `runs` times combined as the module docstring says."""
     if runs is None:
@@ -160,13 +164,10 @@ def repeated(
     outputs: list[ProviderOutput] = []
     failed: list[str] = []
     first_error: ProviderError | None = None
-    for attempt in range(runs):
-        try:
-            with running(attempt):  # each run its own upstream key (ADR-0037, section 3)
-                output = ask()
-        except ProviderError as error:
-            failed.append(error.code)
-            first_error = first_error or error
+    for attempt, output in enumerate(ordered(provider, runs, ask, prepare)):
+        if isinstance(output, ProviderError):
+            failed.append(output.code)
+            first_error = first_error or output
             continue
         if output.canned is not None:
             if attempt:

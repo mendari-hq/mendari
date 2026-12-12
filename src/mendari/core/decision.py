@@ -85,7 +85,15 @@ from mendari.errors import (
     StoreBusy,
     StoreWait,
 )
-from mendari.providers import Answer, Provider, ProviderInfo, build_provider, deadline, upstream
+from mendari.providers import (
+    Answer,
+    Provider,
+    ProviderInfo,
+    build_provider,
+    deadline,
+    draws,
+    upstream,
+)
 from mendari.providers.agent import AgentProvider, ConnectionSource
 from mendari.providers.base import (
     METER,
@@ -515,6 +523,7 @@ class Decision:
         promotion: str | None = None,
         canned_cap: bool = False,
         connection_source: ConnectionSource | None = None,
+        _draws: draws.Dispatcher | None = None,
     ):
         """`governance` fixes an override for every decision; `governance_source` looks one up
         for each decision instead (a deployment's recorded approvals, per organization), as an
@@ -561,6 +570,7 @@ class Decision:
         self.budget = budget
         self.fhir_validation = fhir_validation
         self.deadline_s = deadline_s if deadline_s is not None else decision_deadline_s()
+        self._draws = _draws
         self.site_codes = site_codes
         # An agent store's version is served under its promotion (LP-20h), named on each record.
         self.promotion = promotion
@@ -1203,7 +1213,10 @@ class Decision:
                                         # nothing more: not its store, nor a provider.
                                         refuse_if_cut()
                                         provider.preflight()
-                                        output = provider.answer(inputs)
+                                        with draws.slot(
+                                            self._draws if live and not shadow else None, provider
+                                        ):
+                                            output = provider.answer(inputs)
                                 except ProviderError as error:
                                     failed = dict.fromkeys(
                                         manifest.providers[slot].answers, error.code

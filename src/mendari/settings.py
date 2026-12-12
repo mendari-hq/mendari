@@ -194,6 +194,11 @@ DEFAULT_MAX_DECISIONS = 32
 DEFAULT_DRAIN_S = 30.0
 
 
+def provider_draw_width() -> int:
+    """How many draws of one eligible live repeat can overlap. Serial by default."""
+    return _count("MENDARI_PROVIDER_DRAW_WIDTH", 1, least=1, most=2)
+
+
 def threads() -> int:
     """The size of the server's thread pool ($MENDARI_THREADS; 40), which runs every route and
     the admission check before each: set, not inherited. At least the threads kept for work

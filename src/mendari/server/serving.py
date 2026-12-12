@@ -45,7 +45,7 @@ from mendari.errors import (
 )
 from mendari.evals import declared_dataset, load_dataset
 from mendari.evals.harness import Dataset
-from mendari.providers import slots_without_model
+from mendari.providers import draws, slots_without_model
 from mendari.providers.agent import AgentProvider, Connection
 from mendari.server.auth import AuthSettings
 from mendari.server.cds_clients import CdsRegistry
@@ -253,6 +253,7 @@ def start_serving(
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
     recall_background: bool = True,
+    draw_pool: draws.Dispatcher | None = None,
 ) -> Serving:
     """Find the agents and build each one's Decision, once, at start-up. `agents_paths`,
     `providers`, `default_providers` and `datasets_dir` are `create_app`'s own; the rest is
@@ -449,6 +450,7 @@ def start_serving(
                 site_codes=site_maps,
                 canned_cap=sign_in is not None,  # canned answers never automate with sign-in
                 connection_source=connection_for,
+                _draws=draw_pool,
             )
         except MendariError:
             raise
@@ -501,6 +503,7 @@ def start_serving(
                             promotion=promotion,
                             canned_cap=sign_in is not None,
                             connection_source=connection_for,
+                            _draws=draw_pool,
                         )
                     except MendariError:
                         raise

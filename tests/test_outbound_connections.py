@@ -206,8 +206,9 @@ def test_the_pools_hold_a_connection_for_every_call_the_slots_admit() -> None:
     assert capacity.most_calls(0, 40) == 40 * 8  # no bound on the slots: every thread's
 
 
+@pytest.mark.parametrize(("width", "expected"), [(1, 228), (2, 232)])
 def test_a_server_sizes_every_pool_a_call_goes_through_to_its_slots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int, expected: int
 ) -> None:
     """The deployment's client, each proxy's pool beside it, and the client an organization's
     connection is called through: each holds what the server's slots admit, from the settings
@@ -219,13 +220,14 @@ def test_a_server_sizes_every_pool_a_call_goes_through_to_its_slots(
         return {pool._max_connections for pool in pools if pool is not None}
 
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")  # a pool of its own
+    monkeypatch.setenv("MENDARI_PROVIDER_DRAW_WIDTH", str(width))
     http.close_shared_client()
     try:
         create_app(db_path=tmp_path / "audit.db", agents_paths=[TRIAGE_DIR])
-        assert http.pool_size() == 228
+        assert http.pool_size() == expected
         shared = http._shared_client()
-        assert len(shared._mounts) >= 1 and held(shared) == {228}
-        assert held(reach.public_client()) == {228}
+        assert len(shared._mounts) >= 1 and held(shared) == {expected}
+        assert held(reach.public_client()) == {expected}
         one_slot(monkeypatch)
         create_app(db_path=tmp_path / "audit.db", agents_paths=[TRIAGE_DIR])
         assert http.pool_size() == EIGHT
