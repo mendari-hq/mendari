@@ -33,7 +33,9 @@ def test_recover_one_run_then_show_a_paid_refusal_without_retry(
             assert first.status == 200
             first.dispose()
             route.fulfill(status=200, content_type="application/json", body='{"run":')
-        elif len(sent) == 2:
+        elif 2 <= len(sent) <= 4:
+            route.fulfill(status=409, headers={"Retry-After": "1"}, json={"detail": "in progress"})
+        elif len(sent) == 5:
             replay = route.fetch()
             assert replay.headers["idempotent-replayed"] == "true"
             route.fulfill(response=replay)
@@ -51,10 +53,10 @@ def test_recover_one_run_then_show_a_paid_refusal_without_retry(
         button = page.get_by_role("button", name="Run evaluation")
         button.click()
         expect(page.locator("#run-report .stats-primary")).to_be_visible(timeout=15000)
-        assert len(sent) == 2 and sent[0] == sent[1] and UUID(sent[0]).version == 4
+        assert len(sent) == 5 and len(set(sent)) == 1 and UUID(sent[0]).version == 4
         button.click()
         expect(page.locator("#run-report")).to_contain_text(notice)
         expect(button).to_be_enabled()
-        assert len(sent) == 3 and sent[2] != sent[0] and UUID(sent[2]).version == 4
+        assert len(sent) == 6 and sent[5] != sent[0] and UUID(sent[5]).version == 4
         with AuditStore(target) as store:
             assert len(store.reports()) == 1
