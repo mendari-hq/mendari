@@ -6,6 +6,7 @@ is refused with the code, and at the place, its `expect.json` names."""
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from typing import Any
@@ -197,3 +198,177 @@ def test_a_wrong_tile_two_levels_up_is_the_tiles_fault() -> None:
         assert place({**files, "tile/2/000.p/1": wrong}) == ("tiles", None)
     del files["tile/2/000.p/1"]
     assert place(files) == ("tiles", None)
+
+
+def test_upper_hashes_end_at_the_last_complete_subtree() -> None:
+    """A full upper tile, a partial one, and 255 more leaves which form no upper hash.
+    The next tile is never opened before its first hash is needed."""
+    hashes = [w.h(w.u64(i)) for i in range(257)]
+    files = {"tile/1/000": b"".join(hashes[:256]), "tile/1/001.p/1": hashes[256]}
+    asked: list[str] = []
+
+    def read(name: str) -> io.BytesIO:
+        asked.append(name)
+        return io.BytesIO(files[name])
+
+    upper = lf._upper_hashes(read, 8, 257 * 256 + 255)
+    assert [next(upper) for _ in range(256)] == hashes[:256]
+    assert asked == ["tile/1/000"]
+    assert list(upper) == hashes[256:]
+    assert asked == list(files)
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "at"),
+    [
+        ("log-keys.json", "too_large", None),
+        ("heads.jsonl", "too_large", None),
+        ("checkpoint", "malformed", None),
+        ("tile/0/000", "tiles", None),
+        ("tile/1/000.p/1", "tiles", None),
+        ("tile/entries/000", "tiles", 0),
+        ("tile/entries/001.p/15", "tiles", 256),
+    ],
+)
+def test_a_read_stops_at_the_first_excess_byte(path: str, code: str, at: int | None) -> None:
+    """Only the requested width, a line or a document, plus the byte proving it too long.
+    Even a bundle's tail can be arbitrarily long. Every handle closes on refusal."""
+    folder = LOGS / "honest-271"
+    files = directory(folder)
+    if path == "log-keys.json":
+        files[path] = files[path].ljust(4 * 1024 * 1024)
+    if path == "heads.jsonl":
+        files[path] = files[path].splitlines()[0].ljust(128 * 1024)
+    limit = len(files[path])
+    files[path] += bytes(32)
+    ends: list[int] = []
+    opened: list[io.BytesIO] = []
+
+    class Measured(io.BytesIO):
+        def close(self) -> None:
+            ends.append(self.tell())
+            super().close()
+
+    def read(name: str) -> io.BytesIO:
+        source = Measured(files[name]) if name == path else io.BytesIO(files[name])
+        opened.append(source)
+        return source
+
+    with pytest.raises(lf.LogRefused) as refused:
+        lf.verify_log(read, entry_of(expected(folder)["entry"]))
+    assert (refused.value.code, refused.value.at) == (code, at)
+    assert ends == [limit + 1]
+    assert all(source.closed for source in opened)
+
+
+@pytest.mark.parametrize("rewind", [1, 2])
+@pytest.mark.parametrize("change", ["rewrite", "cut", "empty", "append"])
+def test_only_the_heads_verified_in_step_two_count_on_replay(rewind: int, change: str) -> None:
+    """The earlier-root check and the leaf check must each see the same signed history.
+    Even another well-formed line, or an extra head out of order, must not pass."""
+    folder = LOGS / "honest-271"
+    files = directory(folder)
+    original = files["heads.jsonl"]
+    first, _, rest = original.partition(b"\n")
+    changed = {
+        "rewrite": b" " + original,
+        "cut": rest,
+        "empty": b"",
+        "append": original + first + b"\n",
+    }
+
+    class Moving(io.BytesIO):
+        rewinds = 0
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            self.rewinds += 1
+            if self.rewinds == rewind:
+                super().seek(0)
+                self.truncate()
+                self.write(changed[change])
+            return super().seek(offset, whence)
+
+    def read(name: str) -> io.BytesIO:
+        return Moving(original) if name == "heads.jsonl" else io.BytesIO(files[name])
+
+    with pytest.raises(lf.LogRefused) as refused:
+        lf.verify_log(read, entry_of(expected(folder)["entry"]))
+    assert (refused.value.code, refused.value.at) == ("malformed", None)
+
+
+def test_a_swapped_tile_and_its_matching_bundle_are_not_the_signed_tree() -> None:
+    """After checking the tree a reader gives a different, internally consistent pair.
+    The altered nonce changes no part of the chain a walk checks."""
+    folder = LOGS / "honest-271"
+    files = directory(folder)
+    tile, bundle = "tile/0/001.p/15", "tile/entries/001.p/15"
+    first = files[tile]
+    data = bytearray(files[bundle])
+    size = int.from_bytes(data[:2])
+    data[size + 1] ^= 1
+    files[bundle] = bytes(data)
+    files[tile] = w.leaf_hash(bytes(data[2 : size + 2])) + first[32:]
+    seen = 0
+
+    def read(name: str) -> io.BytesIO:
+        nonlocal seen
+        if name == tile:
+            seen += 1
+            if seen == 1:
+                return io.BytesIO(first)
+        return io.BytesIO(files[name])
+
+    with pytest.raises(lf.LogRefused) as refused:
+        lf.verify_log(read, entry_of(expected(folder)["entry"]))
+    assert (refused.value.code, refused.value.at) == ("tiles", None)
+
+
+def test_a_failed_read_closes_the_open_bundle_and_gives_no_verdict() -> None:
+    folder = LOGS / "honest-271"
+    files = directory(folder)
+    opened: dict[str, io.BytesIO] = {}
+
+    class Interrupted(io.BytesIO):
+        def readline(self, size: int | None = -1) -> bytes:
+            if "tile/entries/000" in opened:
+                raise OSError("interrupted during the leaf walk")
+            return super().readline(size)
+
+    def read(name: str) -> io.BytesIO:
+        source = Interrupted(files[name]) if name == "heads.jsonl" else io.BytesIO(files[name])
+        opened[name] = source
+        return source
+
+    with pytest.raises(OSError, match="interrupted during the leaf walk"):
+        lf.verify_log(read, entry_of(expected(folder)["entry"]))
+    assert all(source.closed for source in opened.values())
+
+
+def test_the_first_failure_is_by_step_across_bundles() -> None:
+    """An early head predates a leaf, a later one in the first bundle does not link,
+    then the next bundle is missing. A fork and a bad upper tile each come first."""
+    origin, key = "engine.example/mendari/log", w.Key("old")
+    trusted = w.entry(origin, key)
+    leaves = w.laid(
+        w.Opened(origin),
+        [w.Event("engine", n, w.stamp(n), "org", "d", "kind", "{}") for n in range(1, 259)],
+    )
+    leaves[100] = leaves[99]
+    tree = w.tree_of(leaves)
+    early = w.note(w.head_text(origin, 2, tree.root(2), 0), origin, key)
+    last = w.note(w.head_text(origin, 259, tree.root(259), 259), origin, key)
+    files = w.exported(leaves, w.log_keys(trusted), [early, last])
+
+    def check(code: str, at: int | None) -> None:
+        with pytest.raises(lf.LogRefused) as refused:
+            lf.verify_log(files, entry_of(trusted))
+        assert (refused.value.code, refused.value.at) == (code, at)
+
+    check("chain", 100)
+    del files["tile/entries/001.p/3"]
+    check("tiles", 256)
+    fork = w.note(w.head_text(origin, 1, bytes(32), 0), origin, key)
+    files["heads.jsonl"] = json.dumps({"note": fork}).encode() + b"\n" + files["heads.jsonl"]
+    check("fork", 1)
+    files["tile/1/000.p/1"] = bytes(32)
+    check("tiles", None)

@@ -158,7 +158,7 @@ def test_an_entry_and_its_matching_hash_cannot_change_below_a_signed_parent(
     assert files_of(folder) == before
 
 
-def test_verify_log_keeps_neither_the_tree_nor_the_entries() -> None:
+def test_verify_log_keeps_neither_the_tree_nor_the_entries_or_heads() -> None:
     """Measure only the verifier, after the caller made the files. Even the level-0 hashes
     alone, one bytes object a leaf, would take more than a MiB."""
     origin, key = "engine.example/mendari/log", w.Key("old")
@@ -170,6 +170,12 @@ def test_verify_log_keeps_neither_the_tree_nor_the_entries() -> None:
     tree = w.tree_of(leaves)
     sizes = (1, 255, 256, 257, 511, 512, 513, 8193, 16_384, len(leaves))
     notes = [w.note(w.head_text(origin, n, tree.root(n), n), origin, key) for n in sizes]
+    # Enough heartbeats that keeping just the parsed heads would break the same bound.
+    size = len(leaves)
+    notes.extend(
+        w.note(w.head_text(origin, size, tree.root(size), size + beat), origin, key)
+        for beat in range(1, 4097)
+    )
     files = w.exported(leaves, w.log_keys(trusted), notes)
     tracemalloc.start()
     try:
@@ -789,6 +795,11 @@ def test_the_folder_read_by_verify_is_its_own_files_only(tmp_path: Path) -> None
     read = _ExportFolder(folder)
     assert "checkpoint" not in read and "tile/0/000" not in read
     assert sorted(read) == ["heads.jsonl"]
+    for name in ("", "../outside/note", "tile/./0", "checkpoint", "tile/0/000", "tile", "absent"):
+        with pytest.raises(KeyError):
+            read(name)
+    with read("heads.jsonl") as source:
+        assert source.read(1) == b""
     assert not hasattr(log_export, "files_of")  # one reading of a folder, the verifier's
 
 
