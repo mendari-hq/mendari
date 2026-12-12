@@ -12,6 +12,8 @@ state again at that point, even on an unchanged head or a registry with no log.
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -39,6 +41,14 @@ class Withdrawn(HubError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, 409)
+
+
+class LogChange(dict[str, Any]):
+    """A verified change. Only a machine's interrupted-write journal needs its proof."""
+
+    def __init__(self, shown: dict[str, Any], proof: tuple[bytes, ...]) -> None:
+        super().__init__({PIN: shown})
+        self.proof = proof
 
 
 class Moved(Exception):
@@ -204,13 +214,129 @@ def withdrawn(saved: Any, subject: str, root: object) -> bool:
     if saved is None and root is None:
         return False  # no log known for a legacy copy
     state, known = _kept(saved)
-    if root is not None and (state.head is None or fmt.entry_hash(state.entry).hex() != root):
+    if state.head is None or (root is not None and fmt.entry_hash(state.entry).hex() != root):
         raise HubError("the agent's registry log pin is missing or changed")
     if subject in known.versions:
         return True
-    if state.head is not None and state.head.recalls != known.commitment:
+    if state.rolled_back or state.head.recalls != known.commitment:
         raise HubError("the registry's signed withdrawal list is unavailable")
     return False
+
+
+def _digest(registry: str, value: Any) -> str:
+    data = json.dumps([registry, value], sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def checkpoint(registry: str, saved: dict[str, Any]) -> dict[str, str]:
+    """An independent binding to this registry, original root and exact accepted state."""
+    entry = acceptance.log_root(saved["root"])
+    return {
+        "format": "mendari.registry-pin/1",
+        "registry": hashlib.sha256(registry.encode()).hexdigest(),
+        "root": fmt.entry_hash(entry).hex(),
+        "digest": _digest(registry, saved),
+    }
+
+
+def prepared(registry: str, before: Any, change: LogChange) -> dict[str, Any]:
+    """The verified successor, recoverable even after losing power between replacements."""
+    after = change[PIN]
+    result: dict[str, Any] = checkpoint(registry, after)
+    previous = _digest(registry, before)
+    proof = [digest.hex() for digest in change.proof]
+    result["pending"] = {
+        "previous": previous,
+        "state": after,
+        "proof": proof,
+        "binding": _digest(registry, [previous, result["digest"], proof]),
+    }
+    return result
+
+
+def _extends(before: Any, after: dict[str, Any], proof: list[bytes]) -> None:
+    # A fork record must survive a crash too. Only strip the evidence to validate
+    # the frozen state. The actual committed state still refuses every future use.
+    successor, known = _kept(
+        {**after, "evidence": None} if after["evidence"] is not None else after
+    )
+    if before is None:
+        if proof or successor.head is not None:
+            raise ValueError
+        return
+    prior, earlier = _kept(before)
+    if (
+        prior.entry != successor.entry
+        or prior.introductions != successor.introductions[: len(prior.introductions)]
+        or not earlier.versions.items() <= known.versions.items()
+    ):
+        raise ValueError
+    old, new = prior.head, successor.head
+    if old is None:
+        if proof:
+            raise ValueError
+        return
+    if new is None or new.size < old.size or new.time < old.time:
+        raise ValueError
+    if new.size == old.size and (
+        new.recalls != old.recalls or (prior.rolled_back and not successor.rolled_back)
+    ):
+        raise ValueError
+    if old.recalls != earlier.commitment and old.recalls != new.recalls:
+        raise ValueError
+    fmt.verify_consistency(old.size, new.size, proof, old.root, new.root)
+
+
+def recover(
+    registry: str, pins: Mapping[str, Any], witness: Any, *, locked: bool
+) -> dict[str, Any] | None:
+    """Check the two files, returning the exact next log pin only for a pending commit.
+    The caller must hold the machine lock to finish a write. An offline decision never does."""
+    try:
+        if witness is None:
+            if PIN in pins:
+                raise ValueError
+            return None
+        if not isinstance(witness, dict):
+            raise ValueError
+        current = pins.get(PIN)
+        if PIN in pins and not isinstance(current, dict):
+            raise ValueError
+        if "pending" not in witness:
+            if current is None or witness != checkpoint(registry, current):
+                raise ValueError
+            return None
+        if not locked:
+            raise ValueError
+        pending = witness["pending"]
+        if not isinstance(pending, dict) or set(pending) != {
+            "previous",
+            "state",
+            "proof",
+            "binding",
+        }:
+            raise ValueError
+        state = pending["state"]
+        if not isinstance(state, dict):
+            raise ValueError
+        final = checkpoint(registry, state)
+        if witness != {**final, "pending": pending}:
+            raise ValueError
+        previous, hashes = pending["previous"], pending["proof"]
+        if (
+            not isinstance(hashes, list)
+            or len(hashes) > fmt.MAX_CONSISTENCY_HASHES
+            or any(not isinstance(h, str) or len(h) != 64 for h in hashes)
+            or pending["binding"] != _digest(registry, [previous, final["digest"], hashes])
+        ):
+            raise ValueError
+        if current != state:
+            if previous != _digest(registry, current):
+                raise ValueError
+            _extends(current, state, [bytes.fromhex(h) for h in hashes])
+        return state
+    except (AttributeError, KeyError, ValueError, TypeError, RecursionError, fmt.LogRefused):
+        raise HubError("the registry log's pinned state cannot be read") from None
 
 
 def _note(data: bytes, *, origin: str | None = None) -> str:
@@ -280,16 +406,19 @@ class PullLog:
         outcome: fmt.Outcome,
         keys: bytes | None = None,
         verified: _Withdrawals | None = None,
+        proof: tuple[bytes, ...] = (),
     ) -> None:
         known = verified or self.known
         shown = _shown(outcome.client, known)
         if shown != self.expected[PIN]:
-            if not self.compare(self.registry.url, self.expected, {PIN: shown}):
+            if not self.compare(self.registry.url, self.expected, LogChange(shown, proof)):
                 raise Moved(outcome, keys, verified)
             self.expected[PIN] = shown
         self.current, self.known = outcome.client, known
 
-    def _keep(self, outcome: fmt.Outcome, keys: bytes | None = None) -> fmt.Client:
+    def _keep(
+        self, outcome: fmt.Outcome, keys: bytes | None = None, *, proof: tuple[bytes, ...] = ()
+    ) -> fmt.Client:
         head = outcome.client.head
         if (
             outcome.code is None
@@ -302,7 +431,9 @@ class PullLog:
             # Another process may still be reading the list of the head we started
             # from. Resolve that one outstanding commitment before superseding it.
             self._recalls(self.current)
-        self._save(outcome, keys)
+        prior = self.current.head if self.current else None
+        advancing = prior is not None and head is not None and prior.size < head.size
+        self._save(outcome, keys, proof=proof if advancing else ())
         if outcome.code is not None:
             raise HubError(f"registry log refused: {fmt.LogRefused(outcome.code, outcome.at)}")
         return outcome.client
@@ -370,7 +501,8 @@ class PullLog:
         elif previous.head is not None:
             proof = self._between(self.before, previous.head)
             self.before = self._keep(
-                fmt.client_head(self.before, previous.note, clock.epoch_ms(), proof=proof)
+                fmt.client_head(self.before, previous.note, clock.epoch_ms(), proof=proof),
+                proof=proof,
             )
 
     def resume(self, moved: Moved) -> None:
@@ -421,7 +553,7 @@ class PullLog:
         if now - head.time > self.max_age:
             raise fmt.LogRefused(fmt.STALE, head.size)
         proof = self._between(state, head)
-        kept = self._keep(fmt.client_head(state, note, now, proof=proof, newest=True))
+        kept = self._keep(fmt.client_head(state, note, now, proof=proof, newest=True), proof=proof)
         if kept.head is not None and head.size < kept.head.size:
             raise fmt.LogRefused(fmt.ROLLED_BACK, head.size)
         recalls = self._recalls(kept)

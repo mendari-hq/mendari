@@ -186,6 +186,160 @@ def test_losing_only_the_machine_companion_cannot_reset_trust(
         assert decision.vouched()
 
 
+@pytest.mark.parametrize("transition", ["introduction", "rollback", "fork", "initial"])
+def test_restart_finishes_a_verified_transition_even_if_the_next_request_fails(
+    alternate: Recording, transition: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = hub._pins_path()
+    witness = hub._pin_checkpoint(path, URL)
+    with alternate.client() as client:
+        if transition != "initial":
+            fetch(SUBJECT, client)
+        if transition == "introduction":
+            alternate.rotate()
+        elif transition == "rollback":
+            alternate.record(size=2)
+        elif transition == "fork":
+            alternate.fork()
+        write = hub._write_private
+
+        def crash(file: Path, value: dict[str, Any]) -> None:
+            write(file, value)
+            if file == witness and "pending" in value:
+                raise OSError("stopped before pin replacement")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", crash)
+            with pytest.raises(HubError, match="cannot be locked or saved"):
+                fetch(SUBJECT, client)
+        prepared = json.loads(witness.read_bytes())["pending"]["state"]
+        # Recovery must precede HTTP, including when the registry no longer answers.
+        alternate.override[HEAD] = 503
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="fork" if transition == "fork" else "503"):
+            fetch(SUBJECT, client)
+        assert pins()["@log"] == prepared
+        assert "pending" not in json.loads(witness.read_bytes())
+        assert path.is_file()
+        if transition == "fork":
+            assert prepared["evidence"] and not alternate.calls
+        elif transition == "rollback":
+            assert prepared["rolled_back"]
+        elif transition == "introduction":
+            assert prepared["introductions"]
+        else:
+            assert not prepared["note"]
+
+
+def test_recovery_preserves_other_registries_and_rejects_a_stale_pending_change(
+    alternate: Recording, recorded: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with alternate.client() as client:
+        decision = approved(pull(SUBJECT, client))
+        path = hub._pins_path()
+        marker = hub._pin_checkpoint(path, URL)
+        alternate.record(when=NOW + 1)
+        write = hub._write_private
+
+        def crash(file: Path, value: dict[str, Any]) -> None:
+            write(file, value)
+            if file == marker and "pending" in value:
+                raise OSError("stop")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", crash)
+            with pytest.raises(HubError, match="saved"):
+                fetch(SUBJECT, client)
+        old = marker.read_bytes()
+        with recorded.client(OTHER) as other:
+            fetch(SUBJECT, other)
+        unrelated = json.loads(path.read_bytes())[OTHER]
+        assert not decision.vouched()
+        fetch(SUBJECT, client)
+        assert json.loads(path.read_bytes())[OTHER] == unrelated
+        assert decision.vouched()
+        alternate.withdraw()
+        alternate.record(when=NOW + 2)
+        with pytest.raises(pull_log.Withdrawn):
+            fetch(SUBJECT, client)
+        latest = path.read_bytes()
+        marker.write_bytes(old)
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert path.read_bytes() == latest and not decision.vouched()
+
+
+@pytest.mark.parametrize(
+    "damage", ["cut", "registry", "root", "pending", "digest", "proof", "duplicate"]
+)
+def test_unusable_pin_recovery_evidence_never_overwrites_the_predecessor(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    path = hub._pins_path()
+    marker = hub._pin_checkpoint(path, URL)
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+        before = path.read_bytes()
+        alternate.withdraw()
+        save = hub._write_private
+
+        def cut(file: Path, value: dict[str, Any]) -> None:
+            save(file, value)
+            if file == marker:
+                raise OSError("interrupt")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_write_private", cut)
+            with pytest.raises(HubError, match="saved"):
+                fetch(SUBJECT, client)
+        interrupted = json.loads(marker.read_bytes())
+        if damage == "cut":
+            marker.write_bytes(b"{")
+        elif damage == "duplicate":
+            marker.write_bytes(b'{"digest":null,' + marker.read_bytes()[1:])
+        else:
+            if damage == "proof":
+                pending = interrupted["pending"]
+                pending["proof"] = [ZERO]
+                # Also check the actual consistency proof after the receipt check.
+                pending["binding"] = pull_log._digest(
+                    URL, [pending["previous"], interrupted["digest"], pending["proof"]]
+                )
+            else:
+                interrupted[damage] = ZERO
+            save(marker, interrupted)
+        alternate.calls.clear()
+        with pytest.raises(HubError, match="pinned state"):
+            fetch(SUBJECT, client)
+        assert alternate.calls == [] and path.read_bytes() == before
+        assert not approved(agent).vouched()
+
+
+def test_offline_verdict_does_not_use_files_replaced_during_its_read(
+    alternate: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with alternate.client() as client:
+        agent = pull(SUBJECT, client)
+    original = hub._witness
+    invoked = 0
+
+    def moved(path: Path) -> dict[str, Any] | None:
+        nonlocal invoked
+        result = original(path)
+        assert result is not None
+        invoked += 1
+        hub._write_private(path, result)
+        return result
+
+    decision = approved(agent)
+    hub._machine_withdrawn.cache_clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(hub, "_witness", moved)
+        assert not decision.vouched()
+    assert invoked == 1
+    assert decision.vouched()
+
+
 def test_a_legacy_build_holds_once_the_registry_root_is_observed_without_a_head(
     alternate: Recording,
 ) -> None:

@@ -153,6 +153,22 @@ def _pins_path() -> Path:
     return config_dir() / "trusted_keys.json"
 
 
+def _pin_checkpoint(path: Path, registry: str) -> Path:
+    """One companion per normalized registry, separate from the replaceable pin file."""
+    name = hashlib.sha256(registry.encode()).hexdigest()
+    return path.with_name(f"registry-log-{name}.json")
+
+
+def _sync_directory(descriptor: int) -> None:
+    if sys.platform != "win32":
+        os.fsync(descriptor)
+
+
+def _save_synced(path: Path, data: dict[str, Any], directory: int) -> None:
+    _write_private(path, data)
+    _sync_directory(directory)
+
+
 class Pins(Protocol):
     """Where pinned keys are kept, when it is not this machine's file: every registry's pins,
     by address. Compare and change only the pins a step used, including the absence of a
@@ -264,6 +280,50 @@ def _locked(descriptor: int, what: str) -> Iterator[None]:
         os.close(descriptor)
 
 
+def _witness(path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > _OFFLINE_PIN_BYTES:
+                raise ValueError
+            data = stream.read(size + 1)
+            if len(data) != size:
+                raise ValueError
+        saved = json.loads(data.decode(), object_pairs_hook=pull_log.unique_members)
+        if not isinstance(saved, dict):
+            raise ValueError
+        return saved
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError, RecursionError):
+        raise HubError("the registry log's pinned state cannot be read") from None
+
+
+def _checked_pins(path: Path, address: str, directory: int) -> dict[str, Any]:
+    """Called with the pin lock. Complete only an interrupted update for this registry."""
+    pins = _machine_pins(path)
+    mine = _pins_of(pins, address)
+    marker = _pin_checkpoint(path, address)
+    pending = pull_log.recover(address, mine, _witness(marker), locked=True)
+    if pending is not None:
+        if mine.get(pull_log.PIN) != pending:
+            pins[address] = {**mine, pull_log.PIN: pending}
+            _save_synced(path, pins, directory)
+        _save_synced(marker, pull_log.checkpoint(address, pending), directory)
+    return pins
+
+
+def _pull_pins(url: str) -> dict[str, Any]:
+    if _PINS.get() is not None:
+        return _pins_of(_read_pins(), url)
+    path, address = _pins_path(), _pin_url(url)
+    try:
+        with _pin_lock(path) as directory:
+            return _pins_of(_checked_pins(path, address, directory), address)
+    except OSError:
+        raise HubError(f"the pinned keys in {path} cannot be locked or saved") from None
+
+
 def _compare_pins(url: str, expected: Mapping[str, Any], changes: Mapping[str, Any]) -> bool:
     """A durable comparison even without a write. Never replace another writer's pins
     with a snapshot read before a network request, for this registry or any other."""
@@ -275,15 +335,24 @@ def _compare_pins(url: str, expected: Mapping[str, Any], changes: Mapping[str, A
     path = _pins_path()
     try:
         with _pin_lock(path) as directory:
-            pins = _read_pins()
+            pins = _checked_pins(path, address, directory)
             mine = _pins_of(pins, url)
             if any(mine.get(name) != value for name, value in expected.items()):
                 return False
             if any(mine.get(name) != value for name, value in changes.items()):
                 pins[address] = {**mine, **changes}
-                _write_private(path, pins)
-                if sys.platform != "win32":
-                    os.fsync(directory)
+                if isinstance(changes, pull_log.LogChange):
+                    marker = _pin_checkpoint(path, address)
+                    intent = pull_log.prepared(address, mine.get(pull_log.PIN), changes)
+                    _save_synced(marker, intent, directory)
+                    _save_synced(path, pins, directory)
+                    _save_synced(
+                        marker, pull_log.checkpoint(address, changes[pull_log.PIN]), directory
+                    )
+                else:
+                    if pull_log.PIN in changes:
+                        raise HubError("the registry log requires a verified pin update")
+                    _save_synced(path, pins, directory)
             return True
     except OSError:
         raise HubError(f"the pinned keys in {path} cannot be locked or saved") from None
@@ -323,8 +392,8 @@ def _machine_pins(path: Path, limit: int = -1) -> dict[str, Any]:
         pins = None
     if not isinstance(pins, dict) or not all(isinstance(held, dict) for held in pins.values()):
         raise HubError(
-            f"the pinned keys in {path} cannot be read, so no registry key is trusted: restore "
-            "the file, or remove it to pin every registry's keys again on first use"
+            f"the pinned keys in {path} cannot be read. Restore the file and its matching "
+            "registry log checkpoints from a trusted backup. Do not remove it to reset trust"
         )
     return pins
 
@@ -384,18 +453,34 @@ def refreshed_origin(
     return original
 
 
-# One machine file, bounded even when it holds pins for many registries. The hot
-# path stats it once. Atomic replacement invalidates the answer across processes.
+# The pin file and its separate per-registry checkpoint. Atomic replacement
+# of either invalidates the cached verdict across processes.
 _OFFLINE_PIN_BYTES = 64 * 1024 * 1024
+
+
+def _identity(path: Path) -> tuple[int, ...]:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return ()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 @lru_cache(maxsize=128)
 def _machine_withdrawn(
-    path: Path, registry: str, subject: str, root: str | None, identity: tuple[int, ...]
+    path: Path,
+    registry: str,
+    subject: str,
+    root: str | None,
+    identity: tuple[int, ...],
+    checkpoint_identity: tuple[int, ...],
 ) -> bool:
+    marker = _pin_checkpoint(path, registry)
     pins = _pins_of(_machine_pins(path, _OFFLINE_PIN_BYTES), registry)
-    if pull_log.PIN in pins and pins[pull_log.PIN] is None:
-        raise HubError("the registry log pin cannot be read")
+    witness = _witness(marker)
+    if identity != _identity(path) or checkpoint_identity != _identity(marker):
+        raise HubError("the registry pin changed during the check")
+    pull_log.recover(registry, pins, witness, locked=False)
     return pull_log.withdrawn(pins.get(pull_log.PIN), subject, root)
 
 
@@ -418,12 +503,14 @@ def withdrawn(agent: Agent, origin: Mapping[str, Any]) -> bool:
             return agent.registry_withdrawn(address, agent.ref)
         path = agent.cache_pins
         assert path is not None
-        try:
-            info = path.stat()
-        except FileNotFoundError:
-            return pull_log.withdrawn(None, agent.ref, root)
-        identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-        return _machine_withdrawn(path, address, agent.ref, root, identity)
+        return _machine_withdrawn(
+            path,
+            address,
+            agent.ref,
+            root,
+            _identity(path),
+            _identity(_pin_checkpoint(path, address)),
+        )
     except (OSError, ValueError):
         raise HubError("the registry withdrawal state cannot be read") from None
 
@@ -907,7 +994,7 @@ def _download(
     authorities = acceptance.authorities(registry_keys)
     pending = None
     for _ in range(_PULL_TRIES):
-        pins = _pins_of(_read_pins(), client.url)
+        pins = _pull_pins(client.url)
         log = pull_log.PullLog(client, pins, _compare_pins, max_age)
         try:
             if pending is not None:
@@ -1213,7 +1300,7 @@ def _shown_url(url: str) -> str:
     host = parts.hostname or ""
     if ":" in host:
         host = f"[{host}]"
-    netloc = f"{host}:{parts.port}" if parts.port else host
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 

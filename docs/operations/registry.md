@@ -194,8 +194,8 @@ reason, its bytes go once no version that is not deleted needs them, and its row
 tombstone stay, so the version is never published again. `mendari pull` refuses a
 deleted version. An exact pull removes the matching local copy after the registry's
 signed withdrawal list confirms the deletion notice. A listing alone does not remove
-files. For a registry without a signed log, keep the version held and remove a legacy
-copy through your local cache procedure. On a case-insensitive volume, two versions
+files. For a registry without a signed log, prevent further use of a deleted
+version until the operator removes its legacy copy. On a case-insensitive volume, two versions
 that differ only in capitalization cannot share a cache directory. Fetching the second
 one leaves the first copy untouched.
 
@@ -678,6 +678,20 @@ approval view reports that the withdrawal state is unavailable. Preserve both
 tables when restoring a database. Restoring both from an older backup can
 also restore an older list. Compare the restored head with independent
 evidence and fetch current withdrawals before allowing automation again.
+
+On a machine, back up `trusted_keys.json` together with every
+`registry-log-<digest>.json` in the same Mendari configuration directory.
+The digest in the filename identifies the normalized registry address.
+These private checkpoint files let the client detect the loss or restoration
+of an older pin, even for a build first cached before logging was enabled.
+The client holds automation when the files disagree or an update is pending.
+A subsequent pull can finish an interrupted update from its exact predecessor
+or finalize one already installed. It never rewinds another registry.
+
+If the files still disagree, preserve them for diagnosis. Compare the
+last signed head and key history with independent evidence before restoring
+matching files. Restoring or deleting the entire trust directory together
+can conceal a rollback. A local checkpoint cannot detect that loss.
 
 The registry checks a head against the latest heartbeat of the preceding
 size as well as the newest event it covers. During a signing key change the
