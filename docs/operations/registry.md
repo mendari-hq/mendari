@@ -650,8 +650,11 @@ origin. Resolve any conflict before migration.
 
 The registry records the public acceptance key as `log.acceptance` if configured
 at opening. Keep it separate from the engine's current and next keys even while
-registry log signing is off. With log signing configured at opening, the registry records the public log and
-acceptance keys together in `hub_meta` under `log.expected`. If signing is
+registry log signing is off. Until enrollment, an operator can defer counter-signing
+and later use the original key to sign the waiting versions.
+
+With log signing configured at opening, the registry records the public log
+and acceptance keys together in `hub_meta` under `log.expected`. If signing is
 enabled later, the first signature records both public keys in its own
 transaction. The first signed head establishes `log.root` and its signed
 `log.root-introduction`. Preserve all these rows in backups. If the public pair
@@ -659,6 +662,10 @@ or its signed introduction is missing after activation, restore the verified
 evidence before resuming. Subsequent key changes must follow the
 rotation procedure below. Changing either setting before the first signature
 does not replace the original choice.
+The public key endpoint, publication, claim approval, counter-signing, checkpoints
+and registry recalls check the same acceptance identity. A mismatched key stops
+these operations. A rotation retry checks the original evidence even when the
+new log key is already in force.
 
 In a shared database the same separation applies when the registry is created
 first. Both signers check the other log before first signing and before key

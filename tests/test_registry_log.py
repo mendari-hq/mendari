@@ -104,6 +104,59 @@ def test_an_unconfigured_registry_draws_a_distinct_name(monkeypatch: pytest.Monk
     assert one != settings.registry_log_origin()
 
 
+@pytest.mark.usefixtures("manual_turns")
+@pytest.mark.parametrize(
+    "operation", ["announce", "publish", "approve", "checkpoint", "countersign", "recall"]
+)
+def test_registry_operations_share_the_log_acceptance_identity(
+    registry: Registry,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    store = registry.operator
+    registry.fixture_publisher()
+    if operation == "recall":
+        assert registry.publish().status_code == 201
+    if operation == "approve":
+        Claimed(registry, db_target, tmp_path).publish()
+    assert RegistryLog(store).integrator().turn().signed
+    before = store.verify()
+    assert before["ok"]
+    public = registry.client.get("/v1/registry-key").json()
+    changed = base64.b64encode(os.urandom(32)).decode()
+    with monkeypatch.context() as other:
+        other.setenv(yank.KEY_ENV, changed)
+        if operation in ("announce", "publish"):
+            reply = (
+                registry.publish()
+                if operation == "publish"
+                else registry.client.get("/v1/registry-key")
+            )
+            assert reply.status_code == 503 and changed not in reply.text
+        else:
+            with pytest.raises(HubError) as rejected:
+                if operation == "approve":
+                    store.decide_claim("acme", approve=True, by="operator")
+                elif operation == "checkpoint":
+                    store.checkpoint()
+                elif operation == "countersign":
+                    store.countersign(by="operator")
+                else:
+                    store.recall_as_registry(
+                        NAMESPACE,
+                        NAME,
+                        TRIAGE.version,
+                        reason="withdrawn",
+                        severity="high",
+                        by="operator",
+                    )
+            assert rejected.value.status == 503 and changed not in str(rejected.value)
+    assert store.verify() == before
+    assert registry.client.get("/v1/registry-key").json() == public
+
+
 def test_a_lost_signing_turn_keeps_the_hosted_job_incomplete(
     signing: tuple[bytes, bytes], db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -124,6 +124,7 @@
  "hub_log_tiles": [],
  "hub_log_walked": [],
  "hub_meta": [
+  "{\"key\": \"log.acceptance\", \"value\": \"JUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0=\"}",
   "{\"key\": \"log.origin\", \"value\": \"registry.example/test-log\"}",
   "{\"key\": \"schema\", \"value\": \"mendari-registry/4\"}"
  ],
