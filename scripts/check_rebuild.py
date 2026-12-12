@@ -25,11 +25,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -69,6 +71,46 @@ def export(root: Path, destination: Path) -> None:
     with tarfile.open(tarball) as archive:
         archive.extractall(destination, filter="data")
     tarball.unlink()
+
+
+def check_backend(source: Path) -> None:
+    """Check the complete build environment, including dependencies of the backend.
+
+    The sdist contains pyproject.toml and no uv.lock. An isolated frontend therefore
+    has only build-system.requires to constrain its resolver. Resolve for every
+    supported platform, including dependencies conditional on a Python version.
+    """
+    with (source / "pyproject.toml").open("rb") as stream:
+        pins = tomllib.load(stream)["build-system"]["requires"]
+    for pin in pins:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*==[0-9]+(?:\.[0-9]+)*", pin):
+            raise SystemExit(f"expected an exact build dependency pin, got {pin}")
+    resolved = subprocess.run(
+        [
+            "uv",
+            "pip",
+            "compile",
+            "--universal",
+            "--python-version",
+            "3.11",
+            "--no-header",
+            "--no-annotate",
+            "--no-config",
+            "-",
+        ],
+        input="\n".join(pins) + "\n",
+        cwd=source,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if resolved.returncode:
+        raise SystemExit(f"could not resolve the pinned build environment:\n{resolved.stderr}")
+    missing = sorted(set(resolved.stdout.splitlines()) - set(pins))
+    if missing:
+        raise SystemExit(
+            "pin every build dependency in build-system.requires, including " + ", ".join(missing)
+        )
 
 
 def build(source: Path, out: Path, epoch: int, *, elsewhere: bool = False) -> None:
@@ -177,12 +219,13 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="mendari-rebuild-") as scratch:
         work = Path(scratch)
         first = args.against
+        second = work / "somewhere" / "else" / "again" / "dist"
+        export(ROOT, second.parent / "source")
+        check_backend(second.parent / "source")
         if first is None:
             export(ROOT, work / "first" / "source")
             first = work / "first" / "dist"
             build(work / "first" / "source", first, epoch)
-        second = work / "somewhere" / "else" / "again" / "dist"
-        export(ROOT, second.parent / "source")
         build(second.parent / "source", second, epoch, elsewhere=True)
         found = differences(first, second)
         differing = {line.split(":", 1)[0] for line in found}

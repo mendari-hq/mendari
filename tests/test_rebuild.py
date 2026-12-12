@@ -238,6 +238,7 @@ def builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, 
     monkeypatch.setattr(check, "commit", lambda root=ROOT: ("c" * 40, EPOCH))
     monkeypatch.setattr(check, "export", lambda root, destination: destination.mkdir(parents=True))
     monkeypatch.setattr(check, "build", build)
+    monkeypatch.setattr(check, "check_backend", lambda source: None)
     return made
 
 
@@ -324,6 +325,47 @@ def test_the_backend_that_makes_the_build_repeatable_is_pinned() -> None:
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert project["build-system"]["build-backend"] == "hatchling.build"
-    (backend,) = project["build-system"]["requires"]
-    assert backend.startswith("hatchling==")
+    pins = project["build-system"]["requires"]
+    assert any(pin.startswith("hatchling==") for pin in pins)
     assert "reproducible" not in project["tool"]["hatch"].get("build", {})
+
+
+def test_rebuild_refuses_a_build_dependency_left_to_the_resolver(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even two byte-identical builds today can drift when an unpinned dependency updates."""
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[build-system]\nrequires = ["backend==1.0"]\n')
+
+    def resolved(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["input"].strip() == "backend==1.0"
+        return subprocess.CompletedProcess(argv, 0, "backend==1.0\nhelper==2.0\n", "")
+
+    monkeypatch.setattr(check.subprocess, "run", resolved)
+    with pytest.raises(SystemExit, match=r"helper==2\.0"):
+        check.check_backend(tmp_path)
+
+
+def test_rebuild_rejects_a_range_even_if_it_resolves_to_the_current_version(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["backend==1.0", "helper>=2.0"]\n'
+    )
+    with pytest.raises(SystemExit, match=r"helper>=2\.0"):
+        check.check_backend(tmp_path)
+
+
+def test_rebuild_checks_the_exported_commit_before_any_build(
+    builds: list[tuple[Path, bool]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(source: Path) -> None:
+        assert source.is_dir() and source != ROOT
+        raise SystemExit("unpinned dependency")
+
+    monkeypatch.setattr(check, "check_backend", refused)
+    with pytest.raises(SystemExit, match="unpinned dependency"):
+        check.main([])
+    assert builds == []
