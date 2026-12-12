@@ -88,7 +88,7 @@ from mendari.log_format import NONCE_BYTES, TILE_HEIGHT, Head, LogRefused, Verif
 ORDER = "log.order"
 UNTRUSTED = "log.untrusted"
 CLOCK = "log.clock"
-ROOT_NOTE = "log.root-introduction"
+ROOT_NOTE = identity.INTRODUCTION
 
 MAX_EVENTS = 4_096  # in one turn: what its write holds SQLite's lock for
 # Leaves of the log walked in one turn, at most, before the integrator makes any (about 20 µs a
@@ -119,7 +119,7 @@ def _reads(held: str, layout: Layout = ENGINE) -> tuple[Read, ...]:
         else f"SELECT size, time, root, note FROM {layout.heads}"
     )
     settings = (SCHEMA_ROW, LOG_ORIGIN, LOG_ROOT)
-    names = (*settings, identity.EXPECTED) if layout is REGISTRY else settings
+    names = (*settings, identity.EXPECTED, ROOT_NOTE) if layout is REGISTRY else settings
     marks = ", ".join("?" for _ in names)
     return (
         Read(
@@ -201,6 +201,7 @@ class _State:
     checked: Checked  # the whole log, walked
     trusted: Trusted | None  # None: no head was ever signed, and there is no key
     rooted: bool  # whether the first key is written down, as it is with the first head
+    registered: bool  # the registry may enable signing after the migration
     head: Head | None
     # each with its stream, the leaf before it there, and its place there (`org_n`)
     events: list[tuple[Mapping[str, Any], str, int, int]]
@@ -446,8 +447,9 @@ class Integrator:
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
         signing = self._signing(state, heartbeat, introduce)
         if signing.time is not None:
-            if identity.EXPECTED in said:
-                first, signer = identity.registered(said[identity.EXPECTED])
+            pair = identity.bound(said)
+            if pair is not None:
+                first, signer = pair
                 if (
                     state.trusted is None
                     or state.trusted.root.keys != (first,)
@@ -510,6 +512,7 @@ class Integrator:
             checked=checked,
             trusted=trusted,
             rooted=LOG_ROOT in said,
+            registered=identity.EXPECTED in said,
             head=head,
             events=placed,
             walk=walk,
@@ -663,6 +666,12 @@ class Integrator:
                     # Bind the locally generated root at creation. Never ask an acceptance
                     # signer to introduce a key read from a database it does not trust.
                     roots.append((ROOT_NOTE, self._introduce_root(root_key, time)))
+                    if not state.registered and self._acceptance_key is not None:
+                        # Signing was enabled after creation. Publish both public
+                        # identities, the introduction and first head atomically.
+                        roots.append(
+                            (identity.EXPECTED, identity.expected(root_key, self._acceptance_key))
+                        )
                 writes.append(
                     Insert(self._layout.settings, (self._layout.key, "value"), tuple(roots))
                 )

@@ -649,8 +649,9 @@ must match it. The migration repeats these checks before committing the registry
 origin. Resolve any conflict before migration.
 
 With signing configured at opening, the registry records the public log and
-acceptance keys together in `hub_meta` under `log.expected`. Keep this row
-in backups. It identifies the keys the first signature must use. The first
+acceptance keys together in `hub_meta` under `log.expected`. If signing is
+enabled later, the first signature records both public keys in its own
+transaction. Keep this row in backups. The first
 signed head establishes `log.root`. Subsequent key changes must follow the
 rotation procedure below. Changing either setting before the first signature
 does not replace the original choice.

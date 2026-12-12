@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +24,7 @@ from mendari.core.log.heads import Trusted, verifier_key
 from mendari.errors import MendariError
 
 EXPECTED = "log.expected"
+INTRODUCTION = "log.root-introduction"
 _ORIGIN = "log.origin"
 _ROOT = "log.root"
 _LIMIT = fmt.MAX_INTRODUCTIONS + 1
@@ -41,7 +42,7 @@ def opening_reads(peer: Layout) -> tuple[tuple[str, str], ...]:
             peer.settings,
             f"SELECT COALESCE(json_object_agg({peer.key}, value)::text, '{{}}') AS value "
             f"FROM {peer.settings} WHERE {peer.key} IN "
-            f"('{SCHEMA_ROW}', '{_ORIGIN}', '{_ROOT}', '{EXPECTED}')",
+            f"('{SCHEMA_ROW}', '{_ORIGIN}', '{_ROOT}', '{EXPECTED}', '{INTRODUCTION}')",
         ),
         (
             peer.heads,
@@ -74,6 +75,22 @@ def registered(value: str) -> tuple[fmt.VerifierKey, bytes]:
     except (TypeError, ValueError, RecursionError):
         pass
     raise fmt.LogRefused(fmt.KEYS)
+
+
+def bound(meta: Mapping[str, str]) -> tuple[fmt.VerifierKey, bytes] | None:
+    """Validate the public pair and its signed introduction as one identity."""
+    if EXPECTED not in meta:
+        if INTRODUCTION in meta:
+            raise fmt.LogRefused(fmt.KEYS)
+        return None
+    first, signer = registered(meta[EXPECTED])
+    if first.name != meta.get(_ORIGIN) or (_ROOT in meta and fmt.key_text(first) != meta[_ROOT]):
+        raise fmt.LogRefused(fmt.KEYS)
+    if INTRODUCTION in meta and (
+        _ROOT not in meta or fmt.root_entry(meta[INTRODUCTION], signer).keys != (first,)
+    ):
+        raise fmt.LogRefused(fmt.KEYS)
+    return first, signer
 
 
 def engine_opening(db: Session, initial: Initial | None = None) -> str:
@@ -109,10 +126,9 @@ def _history(
             trusted.head(newest)
             used.update(key.public for key in trusted.root.keys)
             used.update(step.key.public for step in trusted.introductions)
-        if EXPECTED in meta:
-            key, acceptance = registered(meta[EXPECTED])
-            if key.name != origin or (root is not None and fmt.key_text(key) != root):
-                raise fmt.LogRefused(fmt.KEYS)
+        pair = bound(meta)
+        if pair is not None:
+            key, acceptance = pair
             used.update((key.public, acceptance))
     except fmt.LogRefused:
         raise IdentityError(
@@ -141,8 +157,8 @@ def _peer(db: Session, peer: Layout, initial: Initial | None) -> _Peer | None:
             row["name"]: row["value"]
             for row in db.all(
                 f"SELECT {peer.key} AS name, value FROM {peer.settings} "
-                f"WHERE {peer.key} IN (?, ?, ?, ?)",
-                (SCHEMA_ROW, _ORIGIN, _ROOT, EXPECTED),
+                f"WHERE {peer.key} IN (?, ?, ?, ?, ?)",
+                (SCHEMA_ROW, _ORIGIN, _ROOT, EXPECTED, INTRODUCTION),
             )
         }
     mark = meta.get(SCHEMA_ROW)

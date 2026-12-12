@@ -282,3 +282,30 @@ def test_combined_upgrade_checks_the_registry_acceptance_before_either_store_cha
             migrate_database(db_target, check=check)
         assert base64.b64encode(acceptance).decode() not in str(refused.value)
         assert (catalog(db_target), contents(db_target)) == before
+
+
+@pytest.mark.parametrize("damage", ["missing", "introduction", "signer"])
+def test_a_missing_or_inconsistent_public_pair_is_never_silently_replaced(
+    db_target: str, signer: bytes, damage: str
+) -> None:
+    from mendari.core.log import identity
+    from mendari.core.log.heads import verifier_key
+
+    with RegistryStore(db_target) as store:
+        assert RegistryLog(store).integrator().turn().signed
+        store.create_namespace("other", "community", "Other")
+        with direct(db_target) as db:
+            if damage == "missing":
+                db.all("DELETE FROM hub_meta WHERE key = 'log.expected'")
+            elif damage == "introduction":
+                db.all("UPDATE hub_meta SET value = 'bad' WHERE key = 'log.root-introduction'")
+            else:
+                changed = identity.expected(verifier_key(HUB, signer), os.urandom(32))
+                db.all("UPDATE hub_meta SET value = ? WHERE key = 'log.expected'", (changed,))
+        before = contents(db_target)
+        log = RegistryLog(store)
+        assert log.integrator().turn().alert == "log.untrusted"
+        with pytest.raises(fmt.LogRefused), log.snapshot():
+            pytest.fail("served an inconsistent registry signing identity")
+        assert not store.verify()["ok"]
+        assert contents(db_target) == before

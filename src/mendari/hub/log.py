@@ -98,12 +98,7 @@ def check_history(db: Session) -> None:
         raise fmt.LogRefused(fmt.BRIDGE, 0)
     size = last["leaf"] + 1
     origin = meta[LOG_ORIGIN]
-    if identity.EXPECTED in meta:
-        initial, signer = identity.registered(meta[identity.EXPECTED])
-        if initial.name != origin or (LOG_ROOT in meta and fmt.key_text(initial) != meta[LOG_ROOT]):
-            raise fmt.LogRefused(fmt.KEYS)
-        if ROOT_NOTE in meta and fmt.root_entry(meta[ROOT_NOTE], signer).keys != (initial,):
-            raise fmt.LogRefused(fmt.KEYS)
+    identity.bound(meta)
     heads = db.all(REGISTRY_HEAD + " ORDER BY size, time")
     if bool(heads) != (LOG_ROOT in meta):
         raise fmt.LogRefused(fmt.KEYS)
@@ -468,8 +463,9 @@ class RegistryLog:
             if len(leaves) > fmt.MAX_INTRODUCTIONS:
                 raise fmt.LogRefused(fmt.TOO_LARGE)
             trusted = Trusted.read(meta[LOG_ORIGIN], meta[LOG_ROOT], leaves, kind=REGISTRY.kind)
-            if identity.EXPECTED in meta:
-                first, signer = identity.registered(meta[identity.EXPECTED])
+            pair = identity.bound(meta)
+            if pair is not None:
+                first, signer = pair
                 if (
                     trusted.root.keys != (first,)
                     or self._acceptance is None
