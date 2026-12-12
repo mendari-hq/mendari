@@ -698,6 +698,12 @@ proposal from that version and the input the caller resends. A changed mapping c
 supply an older decision's Task. Once the decision commits, a retry makes no new
 call to your service.
 
+A [SMART retry](api.md#retrying-a-smart-decision) can recover the original focus and
+patient references only through the same live launch. Return the requested resource
+type and id. Use a relative `Patient/<id>` reference or that same reference under the
+launch's FHIR base. Another spelling can leave the replay without a Task. An unfinished
+decision may ask your service again with the same upstream key, so deduplicate that call.
+
 ## 14. Publish the card
 
 ```bash
