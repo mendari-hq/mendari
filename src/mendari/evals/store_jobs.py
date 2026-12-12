@@ -311,11 +311,18 @@ class _Attempts:
     reads: list[str] = field(default_factory=list, repr=False)
     current: _CaseMeter | None = None
     remote: bool = False
+    under_way: DecisionResult | None = field(default=None, repr=False)
+
+    @property
+    def uncertain(self) -> bool:
+        return self.current is not None and (self.remote or not self.current.reported)
 
     def usage(self) -> dict[str, Metered]:
         # A returned result already includes its meter. Only an interrupted
         # decision needs its independent tally of sends and prices.
-        total = usage_of(self.results)
+        total = usage_of(
+            self.results if self.under_way is None else [*self.results, self.under_way]
+        )
         if self.current is not None:
             for name, calls in self.current.totals().items():
                 total.setdefault(name, Metered()).add(calls)
@@ -323,15 +330,44 @@ class _Attempts:
 
     def interrupted(self, store: AuditStore, org: str, reader: str | None) -> tuple[bool, int]:
         """Settle only work before any progress write. A returned slice owns its own usage."""
-        known = self.usage()
-        billed = any(m.calls for m in known.values())
-        with last_step(), tenancy.acting_for(org):
-            unkept = counted(store, known) if billed else 0
-            if self.reads:
-                assert reader is not None
-                with suppress(Unavailable):
-                    store.chain_input_reads(org, self.reads, reader=reader)
-        return billed, unkept
+        return _interrupted(store, org, reader, self.usage(), self.reads)
+
+
+def _interrupted(
+    store: AuditStore,
+    org: str,
+    reader: str | None,
+    known: Mapping[str, Metered],
+    reads: Sequence[str],
+) -> tuple[bool, int]:
+    billed = any(m.calls for m in known.values())
+    with last_step(), tenancy.acting_for(org):
+        unkept = counted(store, known) if billed else 0
+        if reads:
+            assert reader is not None
+            with suppress(Unavailable):
+                store.chain_input_reads(org, reads, reader=reader)
+    return billed, unkept
+
+
+@dataclass
+class _ProgressOwner:
+    """Remember where the measured calls went before an unexpected exit.
+
+    The job writer owns them from the point it may have sent COMMIT. An
+    independent ledger write takes ownership before it is attempted. Neither
+    a lost acknowledgement nor a later report failure permits a second write.
+    """
+
+    writer: Session | None = field(default=None, repr=False)
+    separate: bool = False
+    reads_submitted: int = 0
+
+    def unsubmitted(self, error: BaseException) -> bool:
+        db = self.writer
+        if self.separate or (db is not None and (db.committed or db.commit_started)):
+            return False
+        return db is None or not isinstance(error, Exception) or db.failed_before_commit(error)
 
 
 @dataclass(frozen=True)
@@ -800,10 +836,7 @@ class JobStore:
             # Only a local decision that handed back its meter establishes
             # a zero-send result. A missing report leaves the claim active.
             billed, unkept = attempts.interrupted(self.store, org, reader)
-            uncertain = attempts.current is not None and (
-                attempts.remote or not attempts.current.reported
-            )
-            if billed or uncertain:
+            if billed or attempts.uncertain:
                 if step is not None:
                     step.claim.unconfirmed = True
                 if step is None and billed:
@@ -846,7 +879,7 @@ class JobStore:
                     denied=StoreError(str(error), 409),
                     attempted=tuple(attempts.reads),
                     discarded=len(attempts.results),
-                    uncertain=attempts.remote and attempts.current is not None,
+                    uncertain=attempts.uncertain,
                 )
             else:
                 try:
@@ -875,6 +908,45 @@ class JobStore:
                     )
                     raise _refusal(failed, row, done) from None
             raise
+        # The slice now owns all calls, including the interrupted case.
+        # Do not keep its individual decisions alive through a report retry.
+        del attempts
+        owner = _ProgressOwner()
+        try:
+            return self._publish_slice(
+                org, job_id, row, claim, claimed, part, reader, step, prior, owner
+            )
+        except (Exception, CancelledError) as error:
+            if not owner.unsubmitted(error):
+                raise
+            if step is not None:
+                step.claim.unconfirmed = True
+            _, unkept = _interrupted(
+                self.store, org, reader, part.usage, part.attempted[owner.reads_submitted :]
+            )
+            if unkept:
+                if isinstance(error, CancelledError):
+                    error.add_note(usage_said(unkept))
+                else:
+                    lost_cases = len(part.whole.lines) if part.whole else part.discarded
+                    failed = _job_steps.End("unsaved", lost_cases, paid=True, unkept=unkept)
+                    raise _refusal(failed, row, done) from None
+            raise
+
+    def _publish_slice(
+        self,
+        org: str,
+        job_id: str,
+        row: Mapping[str, Any],
+        claim: str,
+        claimed: float,
+        part: _Slice,
+        reader: str | None,
+        step: _job_steps.Step | None,
+        prior: tuple[str, str | None] | None,
+        owner: _ProgressOwner,
+    ) -> dict[str, Any]:
+        done, total = int(row["done"]), int(row["total"])
         if part.short_s is not None:
             # It had not the time for one case: nothing decided, nothing paid for, and the
             # slice free again at once. The job as its claim left it, with why.
@@ -978,6 +1050,8 @@ class JobStore:
                         # Each batch commits separately. A refusal of a later batch
                         # may retry only that batch, within the one save deadline.
                         for i, batch in enumerate(self.store.input_read_batches(part.attempted)):
+                            # A lost result cannot justify issuing this batch again.
+                            owner.reads_submitted += len(batch)
                             chained = retried(
                                 partial(self.store.chain_input_reads, org, batch, reader=reader),
                                 until=instant,
@@ -990,7 +1064,15 @@ class JobStore:
                     if whole is not None:
                         saved, shown = retried(
                             lambda: self._keep(
-                                org, job_id, claim, done, whole, part.usage, pause=pause, step=step
+                                org,
+                                job_id,
+                                claim,
+                                done,
+                                whole,
+                                part.usage,
+                                pause=pause,
+                                step=step,
+                                owner=owner,
                             ),
                             until=instant,
                             first_s=RECORD_FIRST_S,
@@ -1009,12 +1091,14 @@ class JobStore:
                         usage=part.usage,
                         lost=decided_now,
                         step=step,
+                        owner=owner,
                     )
             except StoreBusy as busy:
                 # No progress committed. Settle the pause and its receipt together.
                 if step is not None and step.claim.unconfirmed:
                     raise
                 paid = part.uncertain or any(metered.calls for metered in part.usage.values())
+                owner.separate = True
                 with tenancy.acting_for(org):
                     unkept = counted(self.store, part.usage, instant)
                 unrecorded = EvaluationUnrecorded(
@@ -1022,11 +1106,18 @@ class JobStore:
                     calls_unkept=unkept,
                     work="slice",
                     said=slice_unkept(
-                        decided=decided_now, paid=paid, done=done, total=total, calls_unkept=unkept
+                        decided=decided_now,
+                        paid=paid,
+                        done=done,
+                        total=total,
+                        calls_unkept=unkept,
+                        uncertain=part.uncertain,
                     ),
                     paid_again=paid,
                 )
-                failed = _job_steps.End("unsaved", decided_now, paid=paid, unkept=unkept)
+                failed = _job_steps.End(
+                    "unsaved", decided_now, under_way=part.uncertain, paid=paid, unkept=unkept
+                )
                 if step is not None:
                     step.end, step.refusal = failed, unrecorded
                     step.shown = {**self._shown(row), "state": RUNNING}
@@ -1043,6 +1134,7 @@ class JobStore:
                 raise unrecorded from None
         if whole is None:
             if step is None:
+                owner.separate = True
                 with tenancy.acting_for(org):
                     unkept = counted(self.store, part.usage, instant)
                 if unkept and facts:
@@ -1050,7 +1142,14 @@ class JobStore:
                     refusal = end_refusal(kept=kept, kept_now=0, unkept=unkept)
                     pause = _pause(refusal, facts)
             lost = self._release(
-                org, job_id, claim, pause=pause, step=step, usage=part.usage, prior=prior
+                org,
+                job_id,
+                claim,
+                pause=pause,
+                step=step,
+                usage=part.usage,
+                prior=prior,
+                owner=owner,
             )
             if lost is not None:
                 return lost
@@ -1087,6 +1186,7 @@ class JobStore:
         *,
         pause: str | None = None,
         step: _job_steps.Step | None = None,
+        owner: _ProgressOwner | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Keep a slice's cases with the job, and what its remote calls used in the usage
         ledger, in one transaction. Whether they were kept, and the job to answer with: as this
@@ -1139,6 +1239,8 @@ class JobStore:
                 _job_steps.settling(step),
                 self.store._db.session(exclusive=True, reads=opening) as db,
             ):
+                if owner is not None:
+                    owner.writer = db
                 self._source_current(db, fresh)
                 return self._write_slice(
                     db,
@@ -1155,6 +1257,8 @@ class JobStore:
                 )
         after = sum(1 for metered in usage.values() if metered.calls)
         with _job_steps.settling(step), self.store._db.unchained(opening, after=after) as db:
+            if owner is not None:
+                owner.writer = db
             return self._write_slice(
                 db, org, job_id, claim, done, whole, usage, pause, step=step, plan=plan
             )
@@ -1196,6 +1300,7 @@ class JobStore:
         step: _job_steps.Step,
         usage: Mapping[str, Metered] | None,
         pause: str | None,
+        owner: _ProgressOwner | None = None,
     ) -> dict[str, Any] | None:
         """Release a no-progress claim only together with the exact outcome.
 
@@ -1211,6 +1316,8 @@ class JobStore:
                     [_locked(org, job_id)], after=len(charges.rows) if charges else 0
                 ) as db,
             ):
+                if owner is not None:
+                    owner.writer = db
                 row = _found(db)
                 if not _owns_step(step, row, claim):
                     # A busy save can reach release after deciding whole cases.
@@ -1255,6 +1362,8 @@ class JobStore:
             if step.claim.unconfirmed:
                 raise PartlyDone("connection") from None
             if usage:
+                if owner is not None:
+                    owner.separate = True
                 with tenancy.acting_for(org):
                     unkept = counted(self.store, usage, lambda: engine_clock.monotonic())
                 if unkept and step.end is not None and step.original is not None:
@@ -1332,6 +1441,7 @@ class JobStore:
         step: _job_steps.Step | None = None,
         usage: Mapping[str, Metered] | None = None,
         prior: tuple[str, str | None] | None = None,
+        owner: _ProgressOwner | None = None,
     ) -> dict[str, Any] | None:
         """Give back the claim of a slice that kept nothing, so that the next call takes it at
         once (another instance's, when a stop cut it: a last step, given 2 s at the least past
@@ -1339,7 +1449,7 @@ class JobStore:
         Where `pause` is set, atomically replaces the active claim with the pause marker while
         clearing `claimed_until`, only if this slice still owns `claim`."""
         if step is not None:
-            return self._release_step(org, job_id, claim, step, usage, pause)
+            return self._release_step(org, job_id, claim, step, usage, pause, owner)
         read = Read(
             "SELECT claim FROM store_jobs WHERE id = ? AND org = ?", (job_id, org), lock=True
         )
@@ -1499,12 +1609,13 @@ class JobStore:
                 with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
                     attempts.remote = decision.is_remote
                     attempts.current = run.measured = _CaseMeter()
-                    result = decision.decide(record["input"])
+                    result = attempts.under_way = decision.decide(record["input"])
                     attempts.current = run.measured = None
                 if run.cut is not None or _drained():
-                    under_way = result  # cut as it was decided: not among its cases
+                    under_way = result  # not among the completed cases
                     break
                 results.append(result)
+                attempts.under_way = None
         ended = stopped or run.cut_short()
         usage = usage_of([*results, *([] if under_way is None else [under_way])])
         whole = None
@@ -1845,6 +1956,7 @@ class JobStore:
         usage: Mapping[str, Metered] | None = None,
         lost: int = 0,
         step: _job_steps.Step | None = None,
+        owner: _ProgressOwner | None = None,
     ) -> dict[str, Any]:
         """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
         since it was made), unless another call holds its slice now or ended the job meanwhile,
@@ -1864,6 +1976,8 @@ class JobStore:
                 [_locked(org, job_id)], after=len(used.rows) if used else 0
             ) as db,
         ):
+            if owner is not None:
+                owner.writer = db
             row = _found(db)
             if claim is None:
                 its_step = int(row["done"]) >= int(row["total"])

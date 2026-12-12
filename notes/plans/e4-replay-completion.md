@@ -1344,3 +1344,23 @@ The receipt shares the conditional write with the job, report and audit
 event. One progress path also records the actual usage. The measured row
 counts and held statement budgets remain unchanged. The larger parameter
 counts and three newly observed statement shapes are in the lock inventory.
+
+### Interrupted model work
+
+The active claim is written in the same transaction that starts a slice.
+An ordinary worker that disappears can leave paid work behind just like a
+keyed one. A later caller needs confirmation after that claim expires.
+A reported zero-send local failure can release the claim and preserve
+an earlier pause, including a reviewed claim from the previous writer.
+An absent meter cannot establish that no call was sent.
+
+The deciding worker keeps the charge for an interrupted case alongside
+the completed cases until it constructs the slice. During progress
+publication, explicit state tracks submitted input-read batches, the
+writer session responsible for the charge and any independent usage
+transaction. An exception before submission can record that usage once.
+An unknown commit outcome must never trigger another charge. The checks
+in `tests/test_job_payment_recovery.py` interrupt the ledger, quota return,
+source validation and save, including after a confirmed commit. A process
+killed before writing can still lose its in-memory usage. The surviving
+marker can prevent automatic repayment but cannot reconstruct a lost meter.

@@ -582,12 +582,23 @@ def test_an_absent_meter_and_a_busy_failure_write_never_authorize_a_second_send(
         response = advance(world, job_id, key)
     assert response.status_code == 503 and "retry-after" not in response.headers
     assert response.json()["paid_again"] and stored(world, job_id)["claim"]
+    assert "may repeat paid work" in response.json()["detail"]
+    assert "calls were paid" not in response.json()["detail"]
+    if key is not None:
+        replayed = advance(world, job_id, key)
+        assert (
+            replayed.headers[REPLAY] == "true"
+            and replayed.json()["detail"] == response.json()["detail"]
+        )
     again = advance(world, job_id, "poll")
     assert again.status_code == 503 and again.json()["paid_again"]
+    assert again.json()["detail"] == response.json()["detail"]
     assert sends == ["dispatched"] and not usage(world) and not reports(world)
 
 
-@pytest.mark.parametrize("error", [RuntimeError, CancelledError])
+@pytest.mark.parametrize(
+    ("error", "keyed"), [(RuntimeError, True), (RuntimeError, False), (CancelledError, False)]
+)
 @pytest.mark.parametrize(
     "point", ["ledger", "give-back", "before-save", "refresh", "all-cases", "commit", "after"]
 )
@@ -596,6 +607,7 @@ def test_usage_passes_from_draws_to_the_save_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
     point: str,
     error: type[BaseException],
+    keyed: bool,
 ) -> None:
     from mendari.core.agent_store import AgentStore
     from mendari.providers.base import METER, RUN, Meter
@@ -654,8 +666,12 @@ def test_usage_passes_from_draws_to_the_save_exactly_once(
             patch.setattr(AgentStore, "refresh_dataset", revalidate)
         else:
             patch.setattr(session, "commit_with", interrupted)
-        with pytest.raises(error, match="synthetic interruption"):
-            library(sample).advance(ORG_A, ident, reader="reader")
+        if keyed:
+            with pytest.raises(InternalError, match="RuntimeError"):
+                advance(site, ident, KEY, who=sample.headers)
+        else:
+            with pytest.raises(error, match="synthetic interruption"):
+                library(sample).advance(ORG_A, ident, reader="reader")
     assert len(calls) == usage(site) == reads(sample) - before == expected
     assert stored(site, ident)["done"] == int(point == "after") and reports(site) == 0
     expire(site, ident)
