@@ -145,8 +145,9 @@ def test_a_known_abort_does_not_start_a_second_step(
 
 
 @pytest.mark.parametrize("phase", ["claim", "keep", "finish"])
+@pytest.mark.parametrize("missing", [False, True])
 def test_an_unreadable_witness_never_gives_back_or_repeats_an_uncertain_step(
-    world: Store, monkeypatch: pytest.MonkeyPatch, phase: str
+    world: Store, monkeypatch: pytest.MonkeyPatch, phase: str, missing: bool
 ) -> None:
     ident = job(world, 1)
     sent = meter(monkeypatch)
@@ -157,6 +158,8 @@ def test_an_unreadable_witness_never_gives_back_or_repeats_an_uncertain_step(
     def busy(self: IdempotencyKeys, *args: Any) -> Any:
         if interrupted:
             checks.append(True)
+            if missing:
+                return None
             raise StoreBusy("connection")
         return lookup(self, *args)
 
@@ -703,3 +706,111 @@ def test_a_replacement_key_can_only_observe_a_displaced_step(
         assert observed.json()["state"] == "done"
     same(observed, advance(world, ident))
     assert len(sent) == (2 if later == "finished" else 1)
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_postgres_a_revoked_reader_cannot_finish_but_another_author_can(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pooled: bool
+) -> None:
+    """A role change after the last save fences the report and even its historical replay."""
+    from tests.test_improvement_accounting import reads
+
+    target = pooled_database if pooled else postgres_target
+    with target() as url, contextmanager(store_world)(url, tmp_path, monkeypatch) as site:
+        source = reviewed(site)
+        ident = source.create().json()["id"]
+        colleague = member(site.db, org=ORG_A, roles=["agent_author", "reviewer"], sub="new-reader")
+        before = reads(source)
+        sent = meter(monkeypatch)
+        original = JobStore._finish
+        memberships: list[str] = []
+
+        def revoke(self: JobStore, *args: Any, **kw: Any) -> Any:
+            current = claimed()
+            assert current
+            chosen = self.store.membership_in_force(current.scope.principal, ORG_A)
+            assert chosen
+            memberships.append(chosen["id"])
+            Context().run(
+                site.db.set_membership_roles,
+                chosen["id"],
+                ["agent_author"],
+                org=ORG_A,
+                changed_by="test",
+            )
+            return original(self, *args, **kw)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(JobStore, "_finish", revoke)
+            denied = advance(site, ident, who=source.headers)
+        assert denied.status_code == 403 and not reports(site)
+        (row,) = keys(site)
+        assert row["state"] == "reserved" and "report" in row["ids"].split()
+        assert stored(site, ident)["done"] == len(source.cases)
+        assert advance(site, ident, who=source.headers).status_code == 403
+        winner = advance(site, ident, "new-key", who=colleague)
+        assert winner.status_code == 200 and winner.json()["state"] == "done"
+        with site.db._db.session(exclusive=False) as db:
+            db.all("UPDATE idempotency_keys SET lease_until=0 WHERE state='reserved'")
+        assert advance(site, ident, who=source.headers).status_code == 403
+        site.db.set_membership_roles(
+            memberships[0], ["agent_author", "reviewer"], org=ORG_A, changed_by="test"
+        )
+        claimed_result = advance(site, ident, who=source.headers)
+        assert claimed_result.status_code == 200 and claimed_result.json() == winner.json()
+        same(claimed_result, advance(site, ident, who=source.headers))
+        source.erase()
+        assert advance(site, ident, who=source.headers).status_code == 410
+        assert advance(site, ident, "new-key", who=colleague).status_code == 410
+        assert len(sent) == usage(site) == reads(source) - before == len(source.cases)
+        assert reports(site) == 1 and site.db.verify(notes=True)["ok"]
+
+
+@pytest.mark.parametrize("lost", [0, 2])
+def test_the_release_loser_preserves_its_actual_case_count_and_usage(
+    world: Store, monkeypatch: pytest.MonkeyPatch, lost: int
+) -> None:
+    """Even the fallback after a busy save can lose the job before writing the pause."""
+    from tests.test_job_held import given_back, held_by_another_call
+
+    ident = job(world, 2)
+    save = JobStore._release
+    sent = meter(monkeypatch)
+
+    def busy(*args: Any, **kw: Any) -> None:
+        raise StoreBusy("lock")
+
+    def lost_claim(self: JobStore, *a: Any, **kw: Any) -> Any:
+        held_by_another_call(world, ident)
+        return save(self, *a, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_release", lost_claim)
+        if lost:
+            patch.setattr(store_jobs, "within_stop", lambda _: 0.0)
+            patch.setattr(JobStore, "_keep", busy)
+        else:
+            prepare("release", patch)
+        result = advance(world, ident)
+    assert result.status_code == 200 and result.json()["lost"] == lost and result.json()["held"]
+    assert stored(world, ident)["claim"] == "another-call"
+    assert usage(world) == (len(sent) if lost else 1)
+    given_back(world, ident)
+    assert advance(world, ident, None).json()["state"] == "done"
+    same(result, advance(world, ident))
+    assert usage(world) == len(sent) + int(not lost)
+
+
+def test_a_verified_later_report_still_cannot_replace_this_handoffs_saved_prefix(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ident = job(world, 1)
+    with monkeypatch.context() as patch:
+        cut_after_progress = interrupt_at(patch, world, "finish", "before")
+        assert advance(world, ident).status_code == 503 and cut_after_progress
+    with world.db._db.session(exclusive=False) as db:
+        db.all("UPDATE store_jobs SET latencies='[1001]' WHERE id=?", (ident,))
+    assert advance(world, ident, None).json()["state"] == "done"
+    refused = advance(world, ident)
+    assert refused.status_code == 409 and "retry-after" not in refused.headers
+    assert reports(world) == 1 and keys(world)[0]["state"] == "released"

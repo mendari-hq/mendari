@@ -1079,7 +1079,9 @@ class JobStore:
             ):
                 row = _found(db)
                 if not _owns_step(step, row, claim):
-                    return self._lost(db, step, row, 0, charges)
+                    # A busy save can reach release after deciding whole cases.
+                    lost = step.end.kept if step.end is not None else 0
+                    return self._lost(db, step, row, lost, charges)
                 changed: tuple[str, ...]
                 if step.shown is None:
                     original = step.original
