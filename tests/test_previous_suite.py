@@ -53,6 +53,8 @@ def session(*, collect: bool = False, distributed: bool = False) -> Document:
             "workers": workers,
             "warnings": [] if collect else [WARNING],
             "exitstatus": 0,
+            "controller_returncode": 0,
+            "worker_returncodes": dict.fromkeys(workers, 0),
         }
     )
 
@@ -72,6 +74,31 @@ def test_serial_and_rebalanced_workers_check_every_phase_and_keep_skips_separate
     for name, cases in after["reports"].items():
         after["workers"][name] = observe.witness(name, SOURCE, COLLECTION, cases, 0)
     assert compare(before, after, workers=2)["passed"] == 1
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        {},
+        {"gw0": 0},
+        {"gw0": 0, "gw1": 1},
+        {"gw0": 0, "gw1": False},
+        {"gw0": 0, "gw1": 0, "gw2": 0},
+    ],
+)
+def test_all_final_worker_statuses_must_confirm_the_session_witnesses(codes: Document) -> None:
+    run = session(distributed=True)
+    run["worker_returncodes"] = codes
+    with pytest.raises(ValueError):
+        compare(run, copy.deepcopy(run), workers=2)
+
+
+@pytest.mark.parametrize("code", [None, False, 1, -1])
+def test_worker_success_cannot_substitute_for_an_unknown_controller_return(code: Any) -> None:
+    run = session()
+    run["controller_returncode"] = code
+    with pytest.raises(ValueError):
+        compare(run, copy.deepcopy(run))
 
 
 @pytest.mark.parametrize(
@@ -399,6 +426,9 @@ def test_driver_invokes_only_the_tagged_python_and_never_confirms_partial_output
         calls.append(observer)
         report = observer.with_name("report.json")
         result = session(collect=collect, distributed=not collect)
+        result.pop("controller_returncode")
+        for name, code in result.pop("worker_returncodes").items():
+            observer.with_name(f"return-{name}.json").write_text(json.dumps(code))
         if change == "different" and len(calls) == 3:
             result["warnings"].clear()
         if change != "lost" or collect:
@@ -418,6 +448,8 @@ def test_driver_invokes_only_the_tagged_python_and_never_confirms_partial_output
         with pytest.raises(ValueError):
             suite.capture(root, out, 2)
         assert not (out / "summary.json").exists()
+        if change == "failed":
+            assert json.loads((out / "run-1.json").read_text())["controller_returncode"] == 1
     with pytest.raises(FileExistsError):
         suite.capture(root, out, 2)
 
@@ -481,9 +513,47 @@ def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     controller.pytest_testnodedown(remote.config, None)
     controller.pytest_sessionfinish(local)
     run = controller.report()
+    run.update(controller_returncode=0, worker_returncodes={"gw0": 0})
     assert compare(run, copy.deepcopy(run), workers=1)["passed"] == 1
     with pytest.raises(ValueError):
         controller.pytest_testnodedown(remote.config, None)
+
+
+@pytest.mark.parametrize("late", ["worker", "controller", "neither"])
+def test_final_command_status_includes_late_session_finish_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    """One real local xdist worker. The initial end-of-session witness always says zero."""
+    root = tmp_path / "example"
+    root.mkdir()
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    (root / "test_example.py").write_text("def test_one(): pass\n")
+    (root / "conftest.py").write_text(
+        "import pytest\n"
+        "import _previous_suite_observer as observer\n"
+        f"observer.source = lambda config: {SOURCE!r}\n"
+        "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
+        "def pytest_sessionfinish(session):\n"
+        "    yield\n"
+        "    role = 'worker' if hasattr(session.config, 'workerinput') else 'controller'\n"
+        f"    if role == {late!r}: session.exitstatus = pytest.ExitCode.TESTS_FAILED\n"
+    )
+    run = suite.subprocess.run
+
+    def local(command: list[str], **options: Any) -> Any:
+        return run([sys.executable, *command[1:]], **options)
+
+    monkeypatch.setattr(suite.subprocess, "run", local)
+    output = tmp_path / "test-results.json"
+    if late == "neither":
+        suite._run(root, output, 1, postgres=False)
+    else:
+        with pytest.raises(ValueError):
+            suite._run(root, output, 1, postgres=False)
+    observed = json.loads(output.read_bytes())
+    assert observed["exitstatus"] == observed["workers"]["gw0"]["exitstatus"] == 0
+    assert observed["worker_returncodes"] == {"gw0": int(late == "worker")}
+    assert observed["controller_returncode"] == int(late == "controller")
 
 
 def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
