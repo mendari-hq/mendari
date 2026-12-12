@@ -45,6 +45,27 @@ def test_decision_batches_use_the_subject_index_at_every_width(ids: int) -> None
     assert all(row["subjects"] == ids for row in found.values())
 
 
+def test_a_plan_is_for_one_nonempty_batch_of_distinct_subjects() -> None:
+    from tests.support.verification_plan import plans
+
+    with AuditStore(":memory:") as store, store._db.snapshot(long=True) as db:
+        for sample in ([], ["same", "same"], [f"subject-{n}" for n in range(501)]):
+            with pytest.raises(ValueError, match="batch"):
+                plans(db, sample, 1000000)
+
+
+def test_measurement_requires_a_nonempty_checkpoint_and_suffix(triage_agent: Agent) -> None:
+    from tests.support.verification_plan import measure
+
+    with AuditStore(":memory:") as store:
+        Decision(triage_agent, providers=SCREENED, store=store)(message(ROUTINE))
+        with pytest.raises(RuntimeError, match="checkpoint"):
+            measure(store)
+        assert store.record_checkpoint()["ok"]
+        with pytest.raises(RuntimeError, match="checkpoint"):
+            measure(store)
+
+
 def test_a_wide_parent_set_still_uses_the_subject_index_after_statistics(
     tmp_path: Path, triage_agent: Agent
 ) -> None:
