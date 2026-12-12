@@ -131,6 +131,13 @@ def _single(index: int, prepare: _Prepare, owner: Meter) -> _Answer:
     return _result(draw.settle(owner))
 
 
+@dataclass
+class _Permit:
+    """The executor can still own the prepared payload after logical cancellation."""
+
+    work: Future[None] | None = None
+
+
 class Dispatcher:
     """One lazy pool per serving application, at most one helper per admitted decision."""
 
@@ -147,12 +154,23 @@ class Dispatcher:
     def pair(self, index: int, prepare: _Prepare, owner: Meter) -> tuple[_Answer, _Answer] | None:
         if self._closed.is_set() or not self._free.acquire(blocking=False):
             return None
+        permit = _Permit()
         try:
-            return self._admit(index, prepare, owner)
+            return self._admit(index, prepare, owner, permit)
         finally:
-            self._free.release()
+            if permit.work is None:
+                self._free.release()
+            else:
+                # A cancelled ticket remains in the executor queue until
+                # pickup. Keep its capacity charged until the item is done.
+                permit.work.add_done_callback(self._released)
 
-    def _admit(self, index: int, prepare: _Prepare, owner: Meter) -> tuple[_Answer, _Answer]:
+    def _released(self, work: Future[None]) -> None:
+        self._free.release()
+
+    def _admit(
+        self, index: int, prepare: _Prepare, owner: Meter, permit: _Permit
+    ) -> tuple[_Answer, _Answer]:
         try:
             first = _Draw(index, prepare)
         except ProviderError as refused:
@@ -171,8 +189,8 @@ class Dispatcher:
         second = None
         try:
             try:
-                work = self._workers.submit(copy_context().run, _helper, done, first)
-                work.add_done_callback(retired)
+                permit.work = self._workers.submit(copy_context().run, _helper, done, first)
+                permit.work.add_done_callback(retired)
             except BaseException:
                 # submit() can leave a task queued when the OS refuses a thread.
                 # Retire this pool, release queued contexts and keep future
