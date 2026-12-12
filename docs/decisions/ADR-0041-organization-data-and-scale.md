@@ -487,9 +487,13 @@ One erased, purged or unverifiable case blocks the version. Compare the chain
 head in the same transaction that publishes a dataset, proposal, job, progress
 or report. Revalidate cases outside the lock. This check covers operations
 started after committed erasure and serializes publication with erasure.
-A call already admitted can still finish. The original sealed dataset remains
-in storage. All processes must run the protected implementation before relying
-on this application policy. An older process at the same writer mark lacks it.
+Admission covers one case. An admitted case can finish its provider draws
+and retries after erasure. The next case needs fresh evidence. Refuse
+recognizable review exports as ordinary uploads, including when reopening
+existing versions. This cannot identify copies stripped of their provenance.
+The original sealed dataset remains in storage. All processes must run the
+protected implementation before relying on this application policy. An older
+process at the same writer mark lacks it.
 
 **Durable cleanup in a later migration.**
 

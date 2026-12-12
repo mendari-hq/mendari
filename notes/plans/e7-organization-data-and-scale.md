@@ -94,6 +94,25 @@ source validation run before the lock. On a moved head it rechecks eligibility
 within the existing save deadline. It never repeats paid calls to refresh a
 check. A superseded worker may settle only its own usage.
 
+The case is the admission unit. A provider can finish a repeat or retry for
+an admitted case after erasure. Check again before starting the next case,
+including after a worker restart. Record attempted case reads and measured
+usage even when the result cannot be published. Improvement claims preserve
+the need for explicit `pay_again` consent if a worker loses a paid result and
+cannot commit its pause. A terminal refusal and the owning worker's usage
+commit together. A confirmed commit cannot be charged again on a late error.
+The protected progress write checks the 1 MiB bound before taking the lock.
+An oversized save fails the job without publishing a partial report.
+
+The creation event and ledger header bind the job to its original dataset
+on a report retry and on both sides of a comparison. Changing a stored
+reference to an agent-declared name cannot change that commitment.
+The library corrections builder uses the same source checks. Uploaded data
+with the built-in review-export marker or correction provenance is refused
+on creation and on read. Copies with all markers removed require separate
+controls. Older decisions with a null digest column still need the deciding
+digest from their authenticated record.
+
 On the two-backend, 26-case consumer run the additional protected save had
 one statement under the lock, seven returned rows, 17 parameters and 2,130
 parameter bytes at the measured maximum. Its three shapes cover progress,
