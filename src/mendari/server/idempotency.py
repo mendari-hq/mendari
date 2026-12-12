@@ -131,6 +131,10 @@ class Route:
         """Signed-in agent store writes with an organization-scoped replay."""
         return self.store_admin or self.store_source is not None
 
+    @property
+    def reserved_store(self) -> bool:
+        return self.policy == "keyed" and self.store_write
+
     def key_store(self, request: Request, engine: IdempotencyKeys) -> IdempotencyKeys:
         """Both admission and commit resolve the same store after the optional mount."""
         if self.registry:
@@ -250,7 +254,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/agents/{namespace}/{name}/improvement"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/copies"): _admission("copy"),
     ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
-    ("POST", "/api/store/jobs"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/jobs"): Route(
+        "keyed", "the job as first queued", store_admin.JOB, 201, store_admin=True
+    ),
     ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/keys"): Route(
         "in_write", "the original author key registration", "store_key.added", 201, store_admin=True
@@ -286,7 +292,10 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/versions/{digest}/edits"): _admission("edit"),
     ("POST", "/api/store/versions/{digest}/tests"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"): Route(
-        "pending", _STORE_PENDING
+        "in_write",
+        "the original decision on the proposed test",
+        store_admin.PROPOSAL,
+        store_admin=True,
     ),
     # Accounts.
     ("POST", "/api/auth/access-requests"): Route(
@@ -689,6 +698,8 @@ class Idempotency:
             )
         elif route.store_admin:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
+            if route.result_kind == store_admin.JOB:
+                keyed.work_target = partial(request.app.state.store_job_target, key_scope.org, body)
         elif route.result_kind == "card_feedback":
             keyed.request_replay = partial(
                 request.app.state.card_feedback_replay, params["service_id"], body
@@ -698,7 +709,7 @@ class Idempotency:
                 request.app.state.store_version_replay, request, route.store_source
             )
             if route.store_source == "copy":
-                keyed.copy_target = partial(
+                keyed.work_target = partial(
                     request.app.state.store_copy_target, key_scope.org, body
                 )
         try:
@@ -731,7 +742,7 @@ class Idempotency:
             except BaseException:
                 # An interrupted decision or admission may have an unknown
                 # commit outcome. Preserve its reservation until the lease lapses.
-                if claim.result_kind != "decision" and route.store_source is None:
+                if claim.result_kind != "decision" and not route.reserved_store:
                     await run_in_threadpool(keyed.given_back, claim)
                 raise
             # A refusal before the opening (e.g. a namespace was refused or a
@@ -775,7 +786,7 @@ class Idempotency:
                 if isinstance(settled, Claim) and claim.unconfirmed:
                     await unavailable_response(path, PartlyDone("connection"))(scope, receive, send)
                     return
-                if isinstance(settled, Claim) and route.store_source is not None:
+                if isinstance(settled, Claim) and route.reserved_store:
                     # A replacement owner may have given the row back again.
                     # Re-enter the guard before any fresh work.
                     break
@@ -870,7 +881,7 @@ class _Keyed:
         )
         self.keys = owner.keys
         self.request_replay: Replayer | None = None
-        self.copy_target: Callable[[], str] | None = None
+        self.work_target: Callable[[], str] | None = None
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -898,14 +909,16 @@ class _Keyed:
             evaluation_replay.prepare(claim, row, self.evaluation_started)
         return claim
 
-    def _reserved_version(self, row: KeyRow) -> bool:
+    def _reserved_work(self, row: KeyRow) -> bool:
         return (row.org, row.principal, row.key_hash, row.route, row.fingerprint) == (
             self.scope.org,
             self.scope.principal,
             self.hashed,
             self.name,
             self.fingerprint,
-        ) and store_admin.reserved_version(row, copying=self.route.store_source == "copy")
+        ) and store_admin.reserved_work(
+            row, kind=self.route.result_kind, targeted=self.work_target is not None
+        )
 
     def settle(
         self, found: KeyRow | None, again: bool = False, looked: bool = False
@@ -922,9 +935,11 @@ class _Keyed:
                     self._said("new")
                     return self._claim(None, in_write=True)
                 lease = self.owner.lease_s(self.name)
-                if self.route.store_source is not None:
-                    target = self.copy_target() if self.copy_target is not None else None
-                    reserved_ids = store_admin.version_ids(self.hashed, self.fingerprint, target)
+                if self.route.reserved_store:
+                    target = self.work_target() if self.work_target is not None else None
+                    reserved_ids = store_admin.work_ids(
+                        self.route.result_kind, self.hashed, self.fingerprint, target
+                    )
                 else:
                     reserved_ids = self.owner.ids(self.route.result_kind)
                 row, ours = keys.reserve(
@@ -966,9 +981,11 @@ class _Keyed:
                 if self.request_replay is not None:
                     return self._request_result(row)
                 return self._replay(row)
-            if self.route.store_source is not None and not self._reserved_version(row):
+            if self.route.reserved_store and not self._reserved_work(row):
                 self._said("conflict")
-                return _answer(self.path, 410, KeyGone("the reserved draft cannot be verified"))
+                return _answer(
+                    self.path, 410, KeyGone("the reserved store operation cannot be verified")
+                )
             if row.live:
                 self._said("conflict")
                 return _answer(
@@ -989,7 +1006,7 @@ class _Keyed:
                 if (
                     self.fhir is not None
                     or self.evaluation_started is not None
-                    or self.route.store_source is not None
+                    or self.route.reserved_store
                 ) and (
                     taken.fingerprint != self.fingerprint
                     or taken.route != self.name
@@ -998,7 +1015,7 @@ class _Keyed:
                     or taken.state != "reserved"
                     or (self.fhir is not None and not self.fhir.valid(taken))
                     or (self.evaluation_started is not None and not self._valid_evaluation(taken))
-                    or (self.route.store_source is not None and not self._reserved_version(taken))
+                    or (self.route.reserved_store and not self._reserved_work(taken))
                 ):
                     row = keys.look_up(self.scope, self.hashed)
                     continue
@@ -1126,8 +1143,8 @@ class _Keyed:
         if claim.in_write or claim.committed or claim.unconfirmed:
             return
         try:
-            if self.route.store_source is not None:
-                # Keep the UUID and any pinned copy source even after a busy
+            if self.route.reserved_store:
+                # Keep the UUID and any pinned inputs even after a busy
                 # attempt. A lost release can also mean the effect committed.
                 if not claim.keys.release(claim):
                     claim.fenced = True

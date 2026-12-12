@@ -342,7 +342,7 @@ async function showResults(body) {
     const [kind, value] = form.source.value.split(/:(.*)/s);
     const target = form.agent.value.trim() ? { agent: form.agent.value.trim() } : { version: form.version.value };
     whileBusy(form.querySelector("button"), "Making…", async () => {
-      await post("/api/store/jobs", { ...target, dataset: { [kind === "id" ? "id" : "name"]: value } });
+      await storeWrite("POST", "/api/store/jobs", { ...target, dataset: { [kind === "id" ? "id" : "name"]: value } });
       toast("Job made: run it below");
       await showResults(body);
       wire(body);

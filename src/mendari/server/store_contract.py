@@ -63,6 +63,31 @@ def _draft(source: str) -> Schema:
 
 
 def _answer(kind: str) -> Schema:
+    if kind == "store_job.created":
+        job = _object(
+            id=_TEXT,
+            digest=_TEXT,
+            dataset={"oneOf": [_object(id=_TEXT), _object(name=_TEXT)]},
+            dataset_sha256=_TEXT,
+            config=_object(variants={"type": "object", "additionalProperties": _TEXT}),
+            state={"const": "queued"},
+            done={"const": 0},
+            total=_COUNT,
+            report_id=_NULL,
+            error=_NULL,
+            created_by=_TEXT,
+            created_at=_TEXT,
+            finished_at=_NULL,
+        )
+        job["properties"]["agent"] = _TEXT
+        return job
+    if kind == "store_dataset.proposal":
+        return _object(
+            dataset=_TEXT,
+            case=_TEXT,
+            digest=_TEXT,
+            state={"type": "string", "enum": ["accepted", "dismissed"]},
+        )
     if kind == "store_upload.begun":
         return _object(upload=_TEXT, size=_COUNT, sha256=_TEXT, created_at=_TEXT)
     if kind == "store_upload.part":
@@ -97,6 +122,13 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
     operation["description"] += (
         f"\n\n**Needs** a signed-in person with the `{permission}` permission in this organization."
     )
+    if route.result_kind == "store_dataset.proposal":
+        operation["description"] += " Reading the result also requires `read_input`."
+    if route.result_kind == "store_job.created":
+        operation["description"] += (
+            " Improvement jobs require read_input on replay too. A retry returns the original "
+            "queued answer. Read the job by id to see current progress."
+        )
     for header, field in (("X-Mendari-Org", "org"), ("X-Mendari-Principal", "id")):
         operation["parameters"].append(
             {

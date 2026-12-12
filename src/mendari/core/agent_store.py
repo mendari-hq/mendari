@@ -1870,9 +1870,12 @@ class AgentStore:
         if case_id not in {r["id"] for r in checked.records}:
             raise StoreError("no such case in that dataset", 404)
         state, now = ("accepted" if accept else "dismissed"), _now()
-        # Nothing to read: the decision, one upsert of its key, and its event in one write sent
-        # with its COMMIT (ADR-0038).
-        with self.store._db.session(exclusive=True, reads=[]) as db:
+        answer = {"dataset": dataset_id, "case": case_id, "digest": digest, "state": state}
+        claim = self.store.keyed(store_admin.PROPOSAL)
+        # Check an earlier choice before a changed source head can hide a concurrent commit.
+        with self.store._db.session(exclusive=True, reads=self.store.key_reads(claim)) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             self.check_dataset_head(db, checked.head)
             decided = Insert(
                 "store_proposals",
@@ -1884,17 +1887,13 @@ class AgentStore:
                 "decided_at = excluded.decided_at",
             )  # fmt: skip
             payload = {"dataset": dataset_id, "case": case_id, "digest": digest, "by": by}
-            chained = self.store._bound(payload, org)
+            entries = [(f"store_dataset:{dataset_id}", self.store._bound(payload, org))]
             if accept:
-                self.store._append(
-                    db, f"store_dataset:{dataset_id}", "store_dataset.proposal_accepted", chained
-                )
+                (event,) = self.store._append_many(db, "store_dataset.proposal_accepted", entries)
             else:
-                self.store._append(
-                    db, f"store_dataset:{dataset_id}", "store_dataset.proposal_dismissed", chained
-                )
-            db.commit_with([decided], "")
-        return {"dataset": dataset_id, "case": case_id, "digest": digest, "state": state}
+                (event,) = self.store._append_many(db, "store_dataset.proposal_dismissed", entries)
+            store_admin.commit(self.store, db, claim, event, [decided], answer)
+        return answer
 
     # -- the operator's check -------------------------------------------------------------------
 

@@ -37,7 +37,8 @@ def send(context: Sample, accept: bool = True, key: str = KEY, case: int = 0) ->
 def state(context: Sample) -> tuple[list[Any], list[Any]]:
     with context.world.db._db.snapshot() as db:
         return db.all("SELECT state, decided_at FROM store_proposals"), db.all(
-            "SELECT event,hash FROM audit_events WHERE event LIKE 'store_dataset.proposal_%' ORDER BY seq"
+            "SELECT event, hash FROM audit_events WHERE event LIKE ? ORDER BY seq",
+            ("store_dataset.proposal_%",),
         )
 
 

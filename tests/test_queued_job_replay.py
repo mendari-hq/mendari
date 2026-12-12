@@ -162,3 +162,77 @@ def test_a_python_client_recovers_after_an_unread_queue_receipt(world: Store) ->
         answer = client.create_job({"name": "test"}, agent=SERVED, key=KEY)
     assert answer.replayed and answer.body["state"] == "queued"
     assert len(queued(world)) == 1
+
+
+def test_an_expired_queue_owner_writes_nothing_and_a_retry_uses_the_reserved_id(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = JobStore._target
+    reserved: list[str] = []
+
+    def expired(self: JobStore, *args: Any, **kw: Any) -> Any:
+        selected = target(self, *args, **kw)
+        claim = claimed("store_job.created")
+        assert claim is not None
+        reserved.append(claim.ids[0])
+        with world.db._db.session(exclusive=False) as db:
+            db.all(
+                "UPDATE idempotency_keys SET lease_until=0 WHERE result_kind='store_job.created'"
+            )
+        return selected
+
+    body = {"agent": SERVED, "dataset": {"name": "test"}}
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_target", expired)
+        stale = post(world, body)
+    assert stale.status_code == 503 and not queued(world)
+    answer = post(world, body)
+    assert answer.status_code == 201 and reserved == [answer.json()["id"]]
+    assert len(queued(world)) == 1
+
+
+def test_new_job_cannot_substitute_a_different_served_version_after_reservation(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = JobStore._target
+
+    def changed(self: JobStore, *args: Any, **kw: Any) -> Any:
+        agent, named = target(self, *args, **kw)
+        return agent, {**named, "digest": "sha256:" + "7" * 64}
+
+    body = {"agent": SERVED, "dataset": {"name": "test"}}
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_target", changed)
+        result = post(world, body)
+    assert result.status_code == 409 and "retry-after" not in result.headers
+    assert not queued(world)
+    assert post(world, body).status_code == 201
+    assert len(queued(world)) == 1
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_an_unknown_postgres_guard_count_recovers_the_queued_job(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, pooled: bool
+) -> None:
+    from contextlib import contextmanager
+
+    from tests.conftest import postgres_target
+    from tests.test_idempotency import pooled_database
+    from tests.test_record_write import cut
+    from tests.test_store_uploads import store_world
+
+    target = pooled_database if pooled else postgres_target
+    with target() as url, contextmanager(store_world)(url, tmp_path, monkeypatch) as site:
+        body = {"agent": SERVED, "dataset": {"name": "test"}}
+        pids: list[int] = []
+        lose = cut(completed=True, url=url, pids=pids)
+
+        def interrupted(name: str, info: Mapping[str, Any]) -> None:
+            if claimed("store_job.created") and info["session"].exclusive:
+                lose(name, info)
+
+        with failpoints.install({"db.commit.sent": interrupted}):
+            reply = post(site, body)
+        assert len(pids) == 1 and reply.status_code == 201
+        assert post(site, body).json()["id"] == reply.json()["id"]
+        assert len(queued(site)) == 1

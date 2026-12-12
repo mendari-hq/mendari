@@ -1237,6 +1237,11 @@ row for the key. Neither adds a statement between the chain lock and commit.
 
 ### Connection revision evidence, 2026-12-12
 
+The combined CDS, evaluation and store tests also exercised a longer
+action proposal reference (1,398 bytes at the existing parameter count)
+and three multi-order decision writes with ordered child keys. Each
+retains one statement under the lock.
+
 The PUT now commits its result reference with the exact set event. An
 unchanged KEEP uses the preceding event and writes only the request key.
 An indexed read of the last set or clear is joined to the key lookup in
@@ -1263,6 +1268,22 @@ selected with the connection. Two replacements by the same person in the
 same millisecond are distinct revisions even when their public fields match.
 An admission refusal during a concurrent PUT checks for the winner before
 returning a terminal response.
+
+### Job creation and proposed test decisions, 2026-12-12
+
+Job creation reserves the id with the reference to the selected build,
+dataset and variants. The guarded write commits the quota, queued job and
+creation event. The original answer comes from the same immutable fields
+on creation and replay. It carries no report or case body. A subsequent
+job read supplies current progress. An improvement job also binds its
+reader requirement. A proposed test decision is reconstructed from its
+specific event after later changes, with the current reader permission.
+
+The two-backend fixtures measured 37 parameters and 1,477 parameter bytes
+for creation, 30 and 1,275 for a proposed test, and one additional key
+lookup row for the choice. A full run of the 40-case named fixture
+exercised a 115,540-byte report save. This increases the sample size of
+the earlier report test. The one-statement ceiling and 1 MiB bound remain.
 
 ### Signed-in store administration and SMART integration, 2026-12-12
 

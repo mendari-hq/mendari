@@ -52,6 +52,11 @@ from mendari.retrying import (
 )
 
 _STORE_CALLS = {
+    "create_job": ("POST", "/api/store/jobs"),
+    "decide_proposed_test": (
+        "POST",
+        "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}",
+    ),
     "begin_upload": ("POST", "/api/store/uploads"),
     "upload_part": ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"),
     "upload_archive": ("POST", "/api/store/versions"),
@@ -867,6 +872,40 @@ class Client(RegistryClient):
         """Replace text files in order and recover the child of this exact parent."""
         edits = {"files": [dict(file) for file in files]}
         return self._store_write("edit_version", key, edits, digest=digest)
+
+    def create_job(
+        self,
+        dataset: Mapping[str, str],
+        *,
+        agent: str | None = None,
+        version: str | None = None,
+        variants: Mapping[str, str] | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Queue one evaluation job. Retrying recovers the original queued answer."""
+        if (agent is None) == (version is None) or set(dataset) not in ({"id"}, {"name"}):
+            raise ValueError("choose one agent or version and one dataset by name or id")
+        body: dict[str, Any] = {"dataset": dict(dataset)}
+        if agent is not None:
+            body["agent"] = self._agent(agent)
+        else:
+            body["version"] = version
+        if variants is not None:
+            body["variants"] = dict(variants)
+        return self._store_write("create_job", key, body)
+
+    def decide_proposed_test(
+        self, digest: str, dataset_id: str, case_id: str, *, accept: bool, key: str | None = None
+    ) -> Answer:
+        """Accept or dismiss a proposed test and recover that original choice by key."""
+        return self._store_write(
+            "decide_proposed_test",
+            key,
+            {"accept": accept},
+            digest=digest,
+            dataset_id=dataset_id,
+            case_id=case_id,
+        )
 
     def add_store_key(self, public_pem: str, *, key: str | None = None) -> Answer:
         """Register an author's public key. A retry returns the original registration."""

@@ -772,6 +772,25 @@ earlier part leaves later replacements alone. A receipt can outlive the
 temporary upload. Replaying it never recreates an upload or restores bytes.
 Check the original completion result before starting a new upload.
 
+### Retrying a job or proposed test decision
+
+Give each new job its own key. For example,
+`client.create_job({"name": "test"}, version=digest, key=job_key)` runs a
+dataset declared by a stored version. Use `{"id": dataset_id}` for an
+uploaded dataset, or `agent=agent_id` in place of `version=` to select an
+installed agent. The HTTP route is `POST /api/store/jobs`. A committed
+retry returns the original queued state, with zero completed cases and
+the original total. Use `GET /api/store/jobs/{job_id}` for current progress.
+If the selected build or dataset changed during an interrupted request,
+check the job list before deciding whether to start another one.
+
+Use `client.decide_proposed_test(digest, dataset_id, case_id, accept=True, key=choice_key)`
+to accept a case. To dismiss it later, pass `accept=False` with a fresh key.
+Retrying the earlier key returns the original answer and leaves the later
+choice in effect. The signed-in author still needs permission to read inputs
+for both proposed tests and improvement jobs. A committed replay reads the
+saved metadata without rerunning any case.
+
 ### Retrying a store administration request
 
 Use `Client(url, session_cookie=cookie, organization=org)` with the person's existing

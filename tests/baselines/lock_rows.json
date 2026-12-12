@@ -5,7 +5,7 @@
     "mendari.core.agent_store:AgentStore._insert": 21,
     "mendari.core.agent_store:AgentStore.add_dataset": 8,
     "mendari.core.agent_store:AgentStore.add_key": 7,
-    "mendari.core.agent_store:AgentStore.decide_proposal": 6,
+    "mendari.core.agent_store:AgentStore.decide_proposal": 7,
     "mendari.core.agent_store:AgentStore.promote": 10,
     "mendari.core.agent_store:AgentStore.purge": 1006,
     "mendari.core.agent_store:AgentStore.retire": 7,

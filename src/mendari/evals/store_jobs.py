@@ -99,7 +99,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 
-from mendari.core import _improvement, tenancy
+from mendari.core import _improvement, idempotency, store_admin, tenancy
 from mendari.core import clock as engine_clock
 from mendari.core.agent import Agent
 from mendari.core.agent_store import (
@@ -124,7 +124,6 @@ from mendari.core.db import (
     Write,
     Writes,
     last_step,
-    read_back,
     retried,
     within,
 )
@@ -442,6 +441,18 @@ class JobStore:
             )
         target, named = self._target(org, digest, agent)
         data, source = self._dataset(org, target, dataset)
+        claim = idempotency.claimed(store_admin.JOB)
+        if claim is not None:
+            metadata = (
+                (data.sha256, len(data.records), source is not None) if "id" in dataset else None
+            )
+            if (
+                claim.scope.org != org
+                or claim.scope.principal != by
+                or len(claim.ids) != 3
+                or claim.ids[1] != store_admin.job_target(named, dataset, variants, metadata)
+            ):
+                raise StoreError("the reserved job's version or dataset changed", 409)
         problems = record_problems(target.manifest, data)
         if problems:
             raise StoreError(f"the dataset does not fit the agent: {problems[0]}")
@@ -461,7 +472,7 @@ class JobStore:
                     f"({', '.join('eval_' + t for t in unset)} in MENDARI_ORG_DAILY_LIMITS)"
                 )
             total = min(total, REMOTE_LIMIT)
-        job_id, now = str(uuid.uuid4()), _now()
+        job_id, now = claim.ids[0] if claim else str(uuid.uuid4()), _now()
         config = {"variants": dict(sorted((variants or {}).items()))}
         quota = (limits or {}).get("store_jobs")
         day = engine_clock.today().isoformat()
@@ -472,14 +483,18 @@ class JobStore:
         # The job's row (locked, `NOWAIT`) and the day's usage in the opening; the day's usage,
         # the job and its event in one write sent with its COMMIT (ADR-0038).
         with self.store._db.session(exclusive=True, reads=reads) as db:
-            _, used = db.found
+            existing, used = db.found
+            if existing:
+                raise StoreError("a job with this identifier already exists", 409)
             if source is not None:
                 self.agents.check_dataset_head(db, source.head)
             if quota is not None and (int(used[0]["jobs"]) if used else 0) >= quota:
                 raise StoreError(f"this organization has made its {quota} jobs for today", 429)
             payload = {"job": job_id, **named, "dataset_sha256": data.sha256, "by": by}
             chained = self.store._bound(payload, org)
-            self.store._append(db, f"store_job:{job_id}", "store_job.created", chained)
+            (event,) = self.store._append_many(
+                db, "store_job.created", [(f"store_job:{job_id}", chained)]
+            )
             columns = (
                 "id",
                 "org",
@@ -510,7 +525,11 @@ class JobStore:
                 by,
                 now,
             )
-            db.commit_with(
+            answer = store_admin.queued_job(dict(zip(columns, values, strict=True)))
+            store_admin.commit_job(
+                db,
+                claim,
+                event,
                 [
                     Insert(
                         "store_usage",
@@ -520,9 +539,11 @@ class JobStore:
                     ),
                     Insert("store_jobs", columns, (values,)),
                 ],
-                "",
-            )  # fmt: skip
-        return read_back(lambda: self.job(org, job_id))
+                answer,
+                len(data.records),
+                improvement=source is not None,
+            )
+        return answer
 
     def advance(
         self,

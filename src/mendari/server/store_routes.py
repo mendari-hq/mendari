@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
-from mendari.core import idempotency
+from mendari.core import idempotency, store_admin
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.audit import _sha
@@ -695,6 +695,27 @@ def add_store_routes(
             raise HTTPException(404, "evaluation jobs are not served here")
         return jobs
 
+    def job_target(org: str, raw: bytes) -> str:
+        """Choose immutable references before reserving, without reading any case bodies."""
+        try:
+            body = JobRequest.model_validate(json.loads(raw))
+            if body.agent is not None:
+                target = served().get(body.agent)
+                named = {"agent": body.agent, "digest": target.digest if target else None}
+            else:
+                named = {"digest": body.version}
+            metadata = None
+            if "id" in body.dataset:
+                row = store.dataset(org, body.dataset["id"])
+                metadata = row["sha256"], int(row["cases"]), row["kind"] == "improvement"
+            return store_admin.job_target(named, body.dataset, body.variants, metadata)
+        except (ValueError, RecursionError, StoreError):
+            # The route returns the usual validation or lookup error. A retry
+            # cannot silently select a different build or a newly created dataset.
+            return _sha(["store-job-target/1", "missing"])
+
+    app.state.store_job_target = job_target
+
     @app.get("/api/store/jobs", tags=[TAG], summary="Your organization's evaluation jobs")
     def store_jobs(request: Request) -> list[dict[str, Any]]:
         """The jobs of the organization you act for, newest first: what each runs, on which
@@ -1076,6 +1097,10 @@ def add_store_routes(
 
     def replay_admin(request: Request, key: idempotency.KeyRow) -> idempotency.Replay | None:
         person(request)
+        if key.result_kind == store_admin.PROPOSAL:
+            case_reader(request, "deciding a proposed test")
+        if key.result_kind == store_admin.JOB and key.ids[3:4] == ("reviewed",):
+            case_reader(request, "a job on the improvement dataset")
         answer = store.replay_admin(key)
         # A lost COMMIT reply can skip the handler's cache invalidation. Refresh
         # only for our own verified commit, never for a resend or a losing guard.

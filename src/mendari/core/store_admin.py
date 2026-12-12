@@ -29,7 +29,15 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 CREATED = "store_version.created"
 BEGUN = "store_upload.begun"
 PART = "store_upload.part"
+PROPOSAL = "store_dataset.proposal"
+JOB = "store_job.created"
+_CHOICES = {
+    "store_dataset.proposal_accepted": "accepted",
+    "store_dataset.proposal_dismissed": "dismissed",
+}
 _REFERENCES = {
+    JOB: {"job": _UUID, "digest": _DIGEST, "dataset_sha256": _HASH},
+    PROPOSAL: {"dataset": _UUID, "case": _UUID, "digest": _DIGEST},
     "store_key.added": {"key_id": _KEY_ID},
     "store_key.revoked": {"key_id": _KEY_ID},
     "store_version.withdrawn": {"digest": _DIGEST},
@@ -110,26 +118,124 @@ def _upload(key: KeyRow) -> Replay | None:
     return Replay(answer)
 
 
-def version_ids(hashed: str, fingerprint: str, target: str | None) -> tuple[str, ...]:
-    """Reserve a version id once. Only a copy resolves a mutable target in addition
-    to the request (an archive's bytes, or the parent digest and ordered edits)."""
+def _work_hash(kind: str, hashed: str, fingerprint: str, work: tuple[str, ...]) -> str:
+    domain = "store-admission/1" if kind == CREATED else f"store-work/1/{kind}"
+    return _sha([domain, hashed, fingerprint, *work])
+
+
+def work_ids(kind: str, hashed: str, fingerprint: str, target: str | None) -> tuple[str, ...]:
+    """Reserve one identifier with any resolved inputs outside the request."""
     ident = str(ids.uuid4())
     work = (ident,) if target is None else (ident, target)
-    return (*work, _sha(["store-admission/1", hashed, fingerprint, *work]))
+    return (*work, _work_hash(kind, hashed, fingerprint, work))
 
 
-def reserved_version(row: KeyRow, *, copying: bool) -> bool:
+def reserved_work(row: KeyRow, *, kind: str, targeted: bool) -> bool:
     """A takeover can never substitute a new id, source or request."""
     return (
         row.state in ("reserved", "released")
         and row.status is None
-        and row.result_kind == CREATED
+        and row.result_kind == kind
         and row.parts == 1
-        and len(row.ids) == (3 if copying else 2)
+        and len(row.ids) == (3 if targeted else 2)
         and _UUID.fullmatch(row.ids[0]) is not None
-        and (not copying or _HASH.fullmatch(row.ids[1]) is not None)
-        and row.ids[-1] == _sha(["store-admission/1", row.key_hash, row.fingerprint, *row.ids[:-1]])
+        and (not targeted or _HASH.fullmatch(row.ids[1]) is not None)
+        and row.ids[-1] == _work_hash(kind, row.key_hash, row.fingerprint, row.ids[:-1])
     )
+
+
+def job_target(
+    named: Mapping[str, Any],
+    ref: Mapping[str, str],
+    variants: Mapping[str, str] | None,
+    stored: tuple[str, int, bool] | None,
+) -> str:
+    """Bind the selected build, dataset locator, stored content and requested variants."""
+    return _sha(["store-job-target/1", named, ref, dict(variants or {}), stored])
+
+
+def queued_job(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Creation is always queued, even if another worker already finished this job."""
+    return {
+        "id": row["id"],
+        **json.loads(row["target"]),
+        "dataset": json.loads(row["dataset"]),
+        "dataset_sha256": row["dataset_sha256"],
+        "config": json.loads(row["config"]),
+        "state": "queued",
+        "done": 0,
+        "total": int(row["total"]),
+        "report_id": None,
+        "error": None,
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+        "finished_at": None,
+    }
+
+
+def _job_proof(
+    key: Claim | KeyRow, event: Mapping[str, Any], answer: dict[str, Any], cases: int, mode: str
+) -> str:
+    return _binding(
+        key, event["hash"], event["prev_hash"], {"queued": answer, "cases": cases, "mode": mode}
+    )
+
+
+def commit_job(
+    db: Session,
+    claim: Claim | None,
+    event: Mapping[str, Any],
+    changes: Sequence[Write],
+    answer: dict[str, Any],
+    cases: int,
+    *,
+    improvement: bool,
+) -> None:
+    if claim is None:
+        db.commit_with(changes, "")
+        return
+    mode = "reviewed" if improvement else "ordinary"
+    proof = _job_proof(claim, event, answer, cases, mode)
+    result = (answer["id"], event["prev_hash"], event["hash"], mode, proof)
+    commit_reserved(claim, db, changes, result_ids=result)
+
+
+def _job(store: AuditStore, key: KeyRow) -> Replay | None:
+    if len(key.ids) != 5 or not _UUID.fullmatch(key.ids[0]):
+        return None
+    ident, before, expected, mode, proof = key.ids
+    if mode not in ("ordinary", "reviewed") or not all(
+        _HASH.fullmatch(v) for v in (before, expected, proof)
+    ):
+        return None
+    subject = "store_job:" + ident
+    with store._db.snapshot() as db:
+        row = db.one(
+            "SELECT j.id,j.target,j.dataset,j.dataset_sha256,j.dataset_cases,j.config,j.total,"
+            "j.created_by,j.created_at,e.decision_id,e.event,e.payload,e.created_at AS event_time,"
+            "e.prev_hash,e.hash FROM store_jobs j JOIN audit_events e ON e.prev_hash=? "
+            "AND e.decision_id=? WHERE j.org=? AND j.id=?",
+            (before, subject, key.org, ident),
+        )
+    if not row or row["created_by"] != key.principal:
+        return None
+    event = {**row, "created_at": row["event_time"]}
+    payload = _event(event, key, JOB, before, expected)
+    if (
+        payload is None
+        or payload["job"] != ident
+        or payload["dataset_sha256"] != row["dataset_sha256"]
+    ):
+        return None
+    try:
+        answer = queued_job(row)
+        if answer.get("digest") != payload["digest"] or answer.get("agent") != payload.get("agent"):
+            return None
+        if proof != _job_proof(key, event, answer, int(row["dataset_cases"]), mode):
+            return None
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return Replay(answer)
 
 
 def commit_version(
@@ -214,7 +320,7 @@ def _event(
     payload = _parsed(row["payload"])
     actor = "approver" if kind == "store_version.promoted" else "by"
     if (
-        row["event"] != kind
+        (row["event"] not in _CHOICES if kind == PROPOSAL else row["event"] != kind)
         or row["prev_hash"] != before
         or row["hash"] != expected
         or not isinstance(payload, dict)
@@ -224,7 +330,7 @@ def _event(
             not isinstance(payload.get(name), str) or not pattern.fullmatch(payload[name])
             for name, pattern in _REFERENCES[kind].items()
         )
-        or event_hash(before, subject, kind, row["payload"], row["created_at"]) != expected
+        or event_hash(before, subject, row["event"], row["payload"], row["created_at"]) != expected
     ):
         return None
     return payload
@@ -254,6 +360,8 @@ def replay(store: AuditStore, key: KeyRow) -> Replay | None:
     kind = key.result_kind
     if kind in (BEGUN, PART) and tenancy.current() == key.org:
         return _upload(key)
+    if kind == JOB and tenancy.current() == key.org:
+        return _job(store, key)
     if (
         tenancy.current() != key.org
         or kind not in _REFERENCES
@@ -283,7 +391,12 @@ def replay(store: AuditStore, key: KeyRow) -> Replay | None:
             previous = _event(events[0], key, "store_version.retired", prior, before)
             if previous is None or previous.get("replaced_by") != payload["promotion"]:
                 return None
-        if prefix == "store_key":
+        if kind == PROPOSAL:
+            if payload["dataset"] != ident:
+                return None
+            answer = {field: payload[field] for field in ("dataset", "case", "digest")}
+            answer["state"] = _CHOICES[events[-1]["event"]]
+        elif prefix == "store_key":
             row = db.one(
                 "SELECT key_id, added_by, added_at, revoked_at FROM store_keys "
                 "WHERE id = ? AND org = ? AND key_id = ?",

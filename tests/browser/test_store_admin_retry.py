@@ -50,6 +50,38 @@ def lose_first(page: Page, sub: str, seen: list[str]) -> None:
     page.route("**/api/store/**", intercept)
 
 
+def test_recover_a_queued_job_without_making_another_one(site: Site) -> None:
+    page = site.window(person(site, sub="author", org=CLINIC_A, roles=["agent_author"]))
+    digest = copy(page)
+    store_tab(page, "results")
+    sent: list[str] = []
+
+    def send(route: Route) -> None:
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        key = route.request.headers["idempotency-key"]
+        assert UUID(key).version == 4
+        sent.append(key)
+        result = route.fetch()
+        assert result.status == 201
+        if len(sent) == 1:
+            route.abort("failed")
+        else:
+            assert result.headers["idempotent-replayed"] == "true"
+            route.fulfill(response=result)
+        result.dispose()
+
+    page.route("**/api/store/jobs", send)
+    page.get_by_label("Version").select_option(digest)
+    page.get_by_label("Dataset").select_option("name:test")
+    page.get_by_role("button", name="Make the job").click()
+    expect(page.locator("button[data-advance]")).to_have_count(1, timeout=20_000)
+    assert len(sent) == 2 and sent[0] == sent[1]
+    with site.store._db.snapshot() as db:
+        assert len(db.all("SELECT id FROM store_jobs")) == 1
+
+
 def test_start_stop_restart_and_retire_keep_their_own_keys(site: Site) -> None:
     author = site.window(person(site, sub="author", org=CLINIC_A, roles=["agent_author", "viewer"]))
     digest = copy(author)
