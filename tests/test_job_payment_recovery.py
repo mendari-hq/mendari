@@ -197,3 +197,92 @@ def test_unavailable_mid_case_retains_the_partial_meter_and_attempted_input_rece
     assert (
         stored(site, ident)["done"] == 0 and reports(site) == 0 and site.db.verify(notes=True)["ok"]
     )
+
+
+def expire(world: Store, job_id: str) -> None:
+    with world.db._db.session(exclusive=False) as session:
+        session.all(
+            "UPDATE store_jobs SET claimed_until='2020-01-01T00:00:00+00:00' WHERE id=?", (job_id,)
+        )
+
+
+def test_unkeyed_interruption_after_a_billed_case_retains_the_charge_and_pause(
+    world: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id = job(world)
+    calls = meter(monkeypatch)
+    original = Decision.decide
+
+    def interrupted(*a: Any, **kw: Any) -> Any:
+        if calls:
+            raise StoreBusy("connection")
+        return original(*a, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Decision, "decide", interrupted)
+        refusal = advance(world, job_id, None)
+    assert refusal.status_code == 503 and "retry-after" not in refusal.headers
+    assert len(calls) == usage(world) == 1
+    expire(world, job_id)
+    observed = advance(world, job_id, "next")
+    assert observed.status_code == 503 and observed.json()["paid_again"]
+    assert len(calls) == usage(world) == 1 and reports(world) == 0
+
+
+def test_an_unkeyed_unrecorded_charge_requires_fresh_consent_on_another_client(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = job(world)
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_slice", dropped)
+        patch.setattr(type(world.db), "add_usage", busy)
+        patch.setattr(JobStore, "_release", lambda *args, **kwargs: None)
+        response = advance(world, job_id, None)
+    assert response.status_code == 503 and response.json()["paid_again"] and usage(world) == 0
+    assert "could not be counted" in response.json()["detail"]
+    sent = meter(monkeypatch)
+    expire(world, job_id)
+    pause = advance(world, job_id, "later")
+    assert pause.status_code == 503 and pause.json()["paid_again"] and pause.json()["pause"]
+    assert not sent and usage(world) == reports(world) == 0
+
+
+def test_the_first_possible_remote_send_requires_a_durable_claim(
+    world: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mendari.evals import _job_steps
+
+    job_id = job(world, 1)
+    seen = []
+
+    def remote_case(*args: Any, **kwargs: Any) -> None:
+        seen.append(stored(world, job_id)["claim"])
+        raise StoreBusy("connection")
+
+    monkeypatch.setattr(Decision, "is_remote", property(lambda self: True))
+    monkeypatch.setattr(Decision, "decide", remote_case)
+    response = advance(world, job_id, None)
+    assert len(seen) == 1 and seen[0].startswith(_job_steps.ACTIVE)
+    assert response.status_code == 503 and "retry-after" not in response.headers
+    expire(world, job_id)
+    assert advance(world, job_id, None).json()["paid_again"]
+    assert len(seen) == 1 and not usage(world)
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_a_local_failure_before_any_send_never_claims_payment(
+    world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    job_id = job(world, 1)
+
+    def refused(self: Decision, *args: Any, **kwargs: Any) -> None:
+        assert not self.is_remote
+        raise MendariError("local decision did not complete")
+
+    monkeypatch.setattr(Decision, "decide", refused)
+    monkeypatch.setattr(JobStore, "_fail", busy)
+    response = advance(world, job_id, key)
+    assert response.status_code == 503 and not response.json().get("paid_again")
+    assert usage(world) == 0 and stored(world, job_id)["claim"] is None
