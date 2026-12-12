@@ -64,10 +64,21 @@ class _Governance(_Replays):
             "created_at": _now(),
             "expires_at": expires_at,
         }
-        with self._db.session(exclusive=True, reads=[]) as db:
-            self._append(db, f"governance:{approval['id']}", "governance.approved", approval)
+        claim = self.keyed("approval")
+        with self._db.session(exclusive=True, reads=self.key_reads(claim)) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            (event,) = self._append_many(
+                db, "governance.approved", [(f"governance:{approval['id']}", approval)]
+            )
             row = (tuple(approval.values()),)
-            db.commit_with([Insert("governance_approvals", tuple(approval), row)], "")
+            written = Insert(
+                "governance_approvals",
+                tuple(approval),
+                row,
+                when=GUARD if claim is not None else None,
+            )
+            self.commit_event(db, claim, event, [written])
         return approval
 
     def acknowledge_notice(self, chain_id: str, *, version: str, actor: str) -> bool:
@@ -226,8 +237,11 @@ class _Governance(_Replays):
             "SELECT id FROM governance_approvals WHERE id = ? AND org = ? AND revoked_at IS NULL",
             (approval_id, org),
         )
-        with self._db.session(exclusive=True, reads=[live]) as db:
-            if not db.found[0]:
+        claim = self.keyed("revoke_approval")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if not db.found[0] or db.found[0][0]["id"] is None:
                 return False
             revoked = Update(
                 "governance_approvals",
@@ -235,10 +249,13 @@ class _Governance(_Replays):
                 ("revoked_at", "revoked_by"),
                 ((approval_id, _now(), revoked_by),),
                 where="revoked_at IS NULL",
+                when=GUARD if claim is not None else None,
             )
             payload = self._bound({"id": approval_id, "revoked_by": revoked_by}, org)
-            self._append(db, f"governance:{approval_id}", "governance.revoked", payload)
-            db.commit_with([revoked], "")
+            (event,) = self._append_many(
+                db, "governance.revoked", [(f"governance:{approval_id}", payload)]
+            )
+            self.commit_event(db, claim, event, [revoked])
         return True
 
     def approvals(self, agent_id: str | None = None) -> list[dict[str, Any]]:
@@ -276,15 +293,24 @@ class _Governance(_Replays):
             "AND agent_digest = ? AND revoked_at IS NULL",
             (approval["org"], agent_id, agent_digest),
         )
-        with self._db.session(exclusive=True, reads=[live]) as db:
-            if db.found[0]:
+        claim = self.keyed("registry_approval")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if db.found[0] and db.found[0][0]["id"] is not None:
                 # One live approval a digest, so revoking it stops automation at once.
                 raise ReviewError("this digest is approved already: revoke that approval first")
-            self._append(
-                db, f"registry_approval:{approval['id']}", "registry_agent.approved", approval
+            (event,) = self._append_many(
+                db, "registry_agent.approved", [(f"registry_approval:{approval['id']}", approval)]
             )
             row = (tuple(approval.values()),)
-            db.commit_with([Insert("registry_approvals", tuple(approval), row)], "")
+            written = Insert(
+                "registry_approvals",
+                tuple(approval),
+                row,
+                when=GUARD if claim is not None else None,
+            )
+            self.commit_event(db, claim, event, [written])
         return approval
 
     def revoke_registry_approval(self, approval_id: str, *, revoked_by: str) -> bool:
@@ -294,8 +320,11 @@ class _Governance(_Replays):
             "SELECT id FROM registry_approvals WHERE id = ? AND org = ? AND revoked_at IS NULL",
             (approval_id, org),
         )
-        with self._db.session(exclusive=True, reads=[live]) as db:
-            if not db.found[0]:
+        claim = self.keyed("revoke_registry_approval")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if not db.found[0] or db.found[0][0]["id"] is None:
                 return False
             revoked = Update(
                 "registry_approvals",
@@ -303,10 +332,13 @@ class _Governance(_Replays):
                 ("revoked_at", "revoked_by"),
                 ((approval_id, _now(), revoked_by),),
                 where="revoked_at IS NULL",
+                when=GUARD if claim is not None else None,
             )
             payload = self._bound({"id": approval_id, "revoked_by": revoked_by}, org)
-            self._append(db, f"registry_approval:{approval_id}", "registry_agent.revoked", payload)
-            db.commit_with([revoked], "")
+            (event,) = self._append_many(
+                db, "registry_agent.revoked", [(f"registry_approval:{approval_id}", payload)]
+            )
+            self.commit_event(db, claim, event, [revoked])
         return True
 
     def registry_approvals(self, agent_id: str | None = None) -> list[dict[str, Any]]:

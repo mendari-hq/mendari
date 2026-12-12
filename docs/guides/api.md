@@ -362,6 +362,15 @@ holds the retry contract for you ([ADR-0037](../decisions/ADR-0037-the-retry-con
 section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, `receipt`,
 `outcome`, `hold`, `lift` and `run_action`.
 
+- A person already signed in can pass a single `session_cookie` and the current
+  `organization` to `Client` instead of a machine token. Keep that cookie in the
+  protected process that owns the session. Use HTTPS except on loopback. The
+  organization is pinned across each attempt, and authorization still runs
+  before the key is checked.
+- `approve_automation` and `approve_registry_agent` return the original grant on
+  a retry, even after revocation. Replaying `revoke_approval` or
+  `revoke_registry_approval` returns the original 204. Neither operation can
+  reinstate or revoke a later grant. Use a fresh key for a new grant.
 - Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
   observation. Keep the key across retries. If another observation later corrects
   the label, the first key returns the original label and recorder and leaves

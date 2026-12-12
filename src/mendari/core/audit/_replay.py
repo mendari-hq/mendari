@@ -18,7 +18,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any, get_args
 
-from mendari.core import actions
+from mendari.core import actions, tenancy
 from mendari.core.audit._base import _record, _scope
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import TEXT_HELD
@@ -46,6 +46,22 @@ class _Replays(_Notes):
         """The read a keyed converted site's opening ends with: the database's time."""
         return [] if claim is None else [self.idempotency.now_read(claim)]
 
+    def key_lookup(self, claim: Claim | None, read: Read) -> Read:
+        """Read a single unlocked result with its key in one opening row.
+
+        The result columns must have distinct names from those of a key. For
+        keyed requests they are NULL if the result row no longer exists.
+        """
+        if claim is None:
+            return read
+        if read.lock:
+            raise ValueError("a locked read cannot be joined to a key lookup")
+        lookup = self.idempotency.now_read(claim)
+        return Read(
+            f"SELECT k.*, d.* FROM ({lookup.sql}) k LEFT JOIN ({read.sql}) d ON 1 = 1",
+            (*lookup.params, *read.params),
+        )
+
     def key_written(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> list[Write]:
         """The reservation a keyed converted site's list starts with (its guard), stamped with
         the time its opening read last; none without a key."""
@@ -58,6 +74,14 @@ class _Replays(_Notes):
         (nothing of it written), else its key committed with it."""
         if claim is not None:
             IdempotencyKeys.settled(claim, answered, fenced=db.fenced)
+
+    def commit_event(
+        self, db: Any, claim: Claim | None, event: Mapping[str, Any], changes: Sequence[Write]
+    ) -> None:
+        """Commit a result's immutable event reference in the same transaction as its rows."""
+        answered = (event["decision_id"], event["prev_hash"], event["hash"])
+        db.commit_with([*self.key_written(db, claim, answered), *changes], "")
+        self.key_settled(db, claim, answered)
 
     def replay_decision(self, decision_id: str, *, tokens: bool = False) -> Replay | None:
         """A decision's answer as `/decide` first gave it, rebuilt from its record, its events
@@ -198,20 +222,31 @@ class _Replays(_Notes):
         body = json.loads(sealed)
         return str(body["text"]), "not_kept"
 
-    def replay_event(self, ids: Sequence[str], kind: str, org: str) -> dict[str, Any] | None:
+    def replay_event(
+        self, ids: Sequence[str], kind: str, org: str, *, administrative: bool = False
+    ) -> dict[str, Any] | None:
         """Find an exact decision event using its unique predecessor and verify its binding."""
         if len(ids) != 3:
             return None
         decision_id, before, expected = ids
         scope, scoped = _scope()
+        if administrative and tenancy.current() not in (None, org):
+            return None
         with self._db.snapshot() as db:
-            row = db.one(
-                "SELECT e.payload, e.created_at, e.hash FROM audit_events e "
-                "JOIN decisions d ON e.decision_id = d.id "
-                "WHERE e.prev_hash = ? AND e.decision_id = ? AND e.event = ? "
-                f"AND d.org = ? AND {scope}",
-                (before, decision_id, kind, org, *scoped),
-            )
+            if administrative:
+                row = db.one(
+                    "SELECT payload, created_at, hash FROM audit_events "
+                    "WHERE prev_hash = ? AND decision_id = ? AND event = ?",
+                    (before, decision_id, kind),
+                )
+            else:
+                row = db.one(
+                    "SELECT e.payload, e.created_at, e.hash FROM audit_events e "
+                    "JOIN decisions d ON e.decision_id = d.id "
+                    "WHERE e.prev_hash = ? AND e.decision_id = ? AND e.event = ? "
+                    f"AND d.org = ? AND {scope}",
+                    (before, decision_id, kind, org, *scoped),
+                )
         if not row or row["hash"] != expected:
             return None
         if event_hash(before, decision_id, kind, row["payload"], row["created_at"]) != expected:

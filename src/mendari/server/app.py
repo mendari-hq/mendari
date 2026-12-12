@@ -94,6 +94,7 @@ from mendari.server.hub_routes import add_hub_routes
 from mendari.server.idempotency import (
     Idempotency,
     action_replay,
+    approval_replay,
     decision_replay,
     effect_replay,
     hold_replay,
@@ -902,6 +903,14 @@ def create_app(
             ),
             "action": action_replay(store, NOTICE, tokens=releases is not None),
             "outcome": outcome_replay(store),
+            "approval": approval_replay(store, "governance.approved", "governance"),
+            "revoke_approval": approval_replay(store, "governance.revoked", "governance"),
+            "registry_approval": approval_replay(
+                store, "registry_agent.approved", "registry_approval"
+            ),
+            "revoke_registry_approval": approval_replay(
+                store, "registry_agent.revoked", "registry_approval"
+            ),
             "hold": hold_replay(store, lifted=False),
             "lift": hold_replay(store, lifted=True),
             "start": effect_replay(store, actions.STARTED),

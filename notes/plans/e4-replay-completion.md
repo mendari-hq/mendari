@@ -1101,3 +1101,14 @@ Only those two measured maxima change in `lock_bytes.json`. Joining the clock
 and key into the decision lookup keeps the existing seven-row limit. The
 statement limit stays at one. The changed shapes include the receipt no-op
 which writes a key without a second receipt.
+
+The two approval kinds and both revocations use the same guarded event
+references. One write still commits everything. The scoped live-row lookup
+shares the key's opening row on revocation. Each grant that previously had no
+row to read returns one key lookup row. The measured Postgres maxima are
+1,156 bytes and 31 parameters for a governance grant, 1,125 and 30 for a
+registry grant, 739 and 25 for a governance revocation, and 774 and 25 for a
+registry revocation. In each case 15 parameters are the key. The tests retry
+after revocation and a new grant, with the caller and organization checked at
+each attempt. The new public client accepts a single existing session bound to
+one organization, without a second bearer credential.

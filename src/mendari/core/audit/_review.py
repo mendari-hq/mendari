@@ -581,15 +581,7 @@ class _Review(_Decisions):
         # The decision in the opening; its outcome and the event in one write sent with its
         # COMMIT (ADR-0038).
         claim = self.keyed("outcome")
-        if claim is not None:
-            # A single opening row covers both the key and the decision. Keep
-            # the key even if the requested decision no longer exists.
-            lookup = self.idempotency.now_read(claim)
-            read = Read(
-                f"SELECT k.*, d.* FROM ({lookup.sql}) k LEFT JOIN ({read.sql}) d ON 1 = 1",
-                (*lookup.params, *read.params),
-            )
-        with self._db.session(exclusive=True, reads=[read]) as db:
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, read)]) as db:
             if claim is not None:
                 claim.check_opening(db.found[-1][0])
             if not db.found[0] or db.found[0][0]["decision_org"] is None:
@@ -606,11 +598,9 @@ class _Review(_Decisions):
             (event,) = self._append_many(db, "outcome.recorded", [(decision_id, chained)])
             # A correction may have replaced the label by the time a retry arrives.
             # The unique predecessor identifies this event before its sequence is known.
-            answered = (decision_id, event["prev_hash"], event["hash"])
             if claim is not None:
                 observed = replace(observed, when=GUARD)
-            db.commit_with([*self.key_written(db, claim, answered), observed], "")
-            self.key_settled(db, claim, answered)
+            self.commit_event(db, claim, event, [observed])
 
     def pending_reviews(
         self,

@@ -105,17 +105,6 @@ def add_feedback_routes(
         summary="Record what really happened",
         response_model=OutcomeRecorded,
         response_model_exclude_none=True,
-        openapi_extra={
-            "parameters": [
-                {
-                    "in": "header",
-                    "name": "Idempotency-Key",
-                    "required": False,
-                    "schema": {"type": "string", "minLength": 1, "maxLength": 255},
-                }
-            ]
-        },
-        responses={200: {"headers": {"Idempotent-Replayed": {"schema": {"type": "string"}}}}},
     )
     def record_outcome(decision_id: str, request: OutcomeRequest, http: Request) -> dict[str, Any]:
         """Record what really happened, from a downstream system (e.g. where the message was

@@ -288,11 +288,16 @@ def document(
     class of an operation or None), the `429` a limited operation can answer. `session_cookie`
     is the session cookie's name at the public URL (server/sessions.py), `launch_cookie` an EHR
     launch's."""
+    from mendari.server.idempotency import ROUTES
+
     ordered = sorted(agents, key=lambda agent_id: (agent_id != default_agent, agent_id))
     inputs = {agent_id: _example_input(agents[agent_id]) for agent_id in ordered}
     for path, operations in schema.get("paths", {}).items():
         fitting = [agent_id for agent_id in ordered if _fits(agents[agent_id], path)]
         for method, operation in operations.items():
+            route = ROUTES.get((method.upper(), path))
+            if route is not None and route.policy in ("in_write", "keyed"):
+                _retry_fields(operation, route.status)
             for parameter in operation.get("parameters", []):
                 if parameter.get("in") == "path" and parameter["name"] in ("namespace", "name"):
                     part = 0 if parameter["name"] == "namespace" else 1
@@ -387,6 +392,26 @@ PUBLISHER_TOKEN = {
     "registry's routes only.",
 }
 _SCHEMA_REF = '"#/components/schemas/'
+
+
+def _retry_fields(operation: dict[str, Any], status: int) -> None:
+    """Describe the same finite set of operations the middleware accepts."""
+    fields = operation.setdefault("parameters", [])
+    if not any(field.get("name", "").lower() == "idempotency-key" for field in fields):
+        fields.append(
+            {
+                "in": "header",
+                "name": "Idempotency-Key",
+                "required": False,
+                "description": "Reuse this key for the same request for one day.",
+                "schema": {"type": "string", "minLength": 1, "maxLength": 255},
+            }
+        )
+    response = operation["responses"][str(status)]
+    response.setdefault("headers", {})["Idempotent-Replayed"] = {
+        "description": "True for a replay of an earlier commit.",
+        "schema": {"type": "string", "enum": ["true"]},
+    }
 
 
 def mounted(schema: dict[str, Any], registry: Mapping[str, Any], *, prefix: str) -> None:

@@ -47,6 +47,10 @@ OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/actions/{action_id}/start"): "start",
     ("POST", "/api/actions/{action_id}/receipt"): "receipt",
     ("POST", "/api/audit/{decision_id}/outcome"): "outcome",
+    ("POST", "/api/governance"): "approve_automation",
+    ("DELETE", "/api/governance/{approval_id}"): "revoke_approval",
+    ("POST", "/api/registry-approvals"): "approve_registry_agent",
+    ("DELETE", "/api/registry-approvals/{approval_id}"): "revoke_registry_approval",
     ("POST", "/api/holds"): "hold",
     ("DELETE", "/api/holds/{hold_id}"): "lift",
 }
@@ -192,6 +196,8 @@ class Client:
         url: str | httpx.URL,
         *,
         token: str | None = None,
+        session_cookie: str | None = None,
+        organization: str | None = None,
         transport: httpx.BaseTransport | None = None,
         deadline_s: float = DEADLINE_S,
         timeout_s: float = 60.0,
@@ -203,6 +209,26 @@ class Client:
         export_transport: httpx.BaseTransport | None = None,
     ) -> None:
         headers = {"accept": "application/json"}
+        if session_cookie is not None or organization is not None:
+            address = httpx.URL(url)
+            local = address.host in ("localhost", "127.0.0.1", "::1")
+            name = "mendari_session" if local else "__Host-mendari_session"
+            if (
+                token is not None
+                or address.scheme not in (("https", "http") if local else ("https",))
+                or not address.host
+                or address.userinfo
+                or address.query
+                or address.fragment
+                or session_cookie is None
+                or not re.fullmatch(name + r"=[A-Za-z0-9_-]{16,256}", session_cookie)
+                or not organization
+                or not re.fullmatch(r"[!-~]{1,255}", organization)
+            ):
+                raise ValueError("use one local or HTTPS session with its active organization")
+            headers.update(
+                {"cookie": session_cookie, "x-mendari-org": organization, "x-mendari-request": "1"}
+            )
         if token:
             headers["authorization"] = f"Bearer {token}"
         # Every answer read within the timeout in all, not each read (`read_within`).
@@ -387,6 +413,50 @@ class Client:
         body = {"decision_id": decision_id, "start_id": start_id, "outcome": outcome}
         path = f"/api/actions/{quote(action_id, safe='')}/receipt"
         return self._ok("receipt", self._send("POST", path, json=body, key=key, keyed=True))
+
+    def approve_automation(
+        self,
+        agent_id: str,
+        reference: str,
+        *,
+        days: int = 180,
+        approver: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Record a time-limited approval using the caller's existing authority."""
+        body = {"agent_id": agent_id, "reference": reference, "days": days, "approver": approver}
+        return self._ok(
+            "approve_automation",
+            self._send("POST", "/api/governance", json=body, key=key, keyed=True),
+        )
+
+    def revoke_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/governance/{quote(approval_id, safe='')}"
+        return self._ok("revoke_approval", self._send("DELETE", path, key=key, keyed=True))
+
+    def approve_registry_agent(
+        self,
+        agent_id: str,
+        agent_digest: str,
+        reference: str,
+        *,
+        approver: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        body = {
+            "agent_id": agent_id,
+            "agent_digest": agent_digest,
+            "reference": reference,
+            "approver": approver,
+        }
+        return self._ok(
+            "approve_registry_agent",
+            self._send("POST", "/api/registry-approvals", json=body, key=key, keyed=True),
+        )
+
+    def revoke_registry_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
+        path = f"/api/registry-approvals/{quote(approval_id, safe='')}"
+        return self._ok("revoke_registry_approval", self._send("DELETE", path, key=key, keyed=True))
 
     def outcome(
         self, decision_id: str, final_label: str, *, source: str, key: str | None = None

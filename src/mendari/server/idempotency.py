@@ -143,10 +143,21 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/audit/{decision_id}/erase"): Route("pending", _PENDING),
     ("POST", "/api/written/labelling/{assignment_id}"): Route("pending", _PENDING),
     # Governance.
-    ("POST", "/api/governance"): Route("pending", _PENDING),
-    ("DELETE", "/api/governance/{approval_id}"): Route("pending", _PENDING),
-    ("POST", "/api/registry-approvals"): Route("pending", _PENDING),
-    ("DELETE", "/api/registry-approvals/{approval_id}"): Route("pending", _PENDING),
+    ("POST", "/api/governance"): Route(
+        "in_write", "the original approval event", "approval", status=201
+    ),
+    ("DELETE", "/api/governance/{approval_id}"): Route(
+        "in_write", "the original revoke approval event", "revoke_approval", status=204
+    ),
+    ("POST", "/api/registry-approvals"): Route(
+        "in_write", "the original registry approval event", "registry_approval", status=201
+    ),
+    ("DELETE", "/api/registry-approvals/{approval_id}"): Route(
+        "in_write",
+        "the original revoke registry approval event",
+        "revoke_registry_approval",
+        status=204,
+    ),
     ("POST", "/api/notice/acknowledge"): Route(
         "natural", "natural: one acknowledgement a person and notice version, again answers false"
     ),
@@ -765,6 +776,21 @@ def effect_replay(store: Any, kind: str) -> Replayer:
         if found is not None and kind == "action.effected":
             found.body = {**found.body, "repeated": True}
         return found
+
+    return replay
+
+
+def approval_replay(store: Any, kind: str, subject: str) -> Replayer:
+    """The grant as made, even where the row is now revoked, or a successful revocation."""
+
+    def replay(row: KeyRow) -> Replay | None:
+        event = store.replay_event(row.ids, kind, row.org, administrative=True)
+        if event is None:
+            return None
+        payload = event["payload"]
+        if row.ids[0] != f"{subject}:{payload.get('id')}":
+            return None
+        return Replay(body={} if row.status == 204 else dict(payload))
 
     return replay
 

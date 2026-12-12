@@ -134,13 +134,14 @@ def test_personal_session_is_bound_to_one_server_and_one_organization() -> None:
     ) as client:
         assert client.revoke_registry_approval("review").status == 204
     assert asked == ["/api/registry-approvals/review"]
-    for url, change in [
+    cases: list[tuple[str, dict[str, Any]]] = [
         ("http://engine.example", {}),
         ("https://engine.example", {"organization": None}),
         ("https://engine.example", {"session_cookie": "bad"}),
         ("https://engine.example", {"token": "other"}),
         ("https://engine.example", {"session_cookie": settings["session_cookie"] + "; extra=bad"}),
         ("https://engine.example", {"organization": "first\nsecond"}),
-    ]:
+    ]
+    for url, change in cases:
         with pytest.raises(ValueError):
             Client(url, **(settings | change))
