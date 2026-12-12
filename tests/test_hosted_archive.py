@@ -796,7 +796,10 @@ def test_a_completion_proves_the_unpublished_last_page_already_existed(
         writes = len(bucket.writes)
         with pytest.raises(hosted.ArchiveRefused):
             _archive(bucket, root).publish(store, max_pages=pages)
-        assert bucket.writes[writes:] == missing[:-1]
+        # With only a final completion, verify the whole missing suffix
+        # before restoring its first immutable receipt.
+        assert bucket.writes[writes:] == []
+        assert all(key not in bucket.objects for key in missing)
     else:
         assert _archive(bucket, root).publish(store, max_pages=pages).heads == 1
         assert {key: bucket.read(key) for key in missing} == originals
