@@ -376,6 +376,9 @@ def create_app(
         or not cron_secret
     ):
         raise MendariError("the hosted log archive requires Vercel production and CRON_SECRET")
+    if registry_on:
+        # Check the whole configured key set before startup can migrate either store.
+        settings.registry_log_settings()
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )

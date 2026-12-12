@@ -114,12 +114,17 @@ from starlette.middleware import Middleware
 from mendari import __version__, settings
 from mendari.core import clock, idempotency
 from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
-from mendari.core.audit import GENESIS, _canonical, _chain_hash
+from mendari.core.audit import (
+    GENESIS,
+    _canonical,
+    _chain_hash,
+)
 from mendari.core.db import (
     AfterDDL,
     Backend,
     Baseline,
     Delete,
+    Initial,
     Insert,
     Session,
     Update,
@@ -132,6 +137,8 @@ from mendari.core.db import (
 )
 from mendari.core.db import chain_head as read_chain_head
 from mendari.core.https_only import is_local_host
+from mendari.core.log import ENGINE, REGISTRY, identity
+from mendari.core.log.heads import verifier_key
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
@@ -203,6 +210,7 @@ REGISTRY_SCHEMA = Baseline(
     table="hub_meta",
     key="key",
     missing="not a Mendari registry (no registry chain in it): give the registry's --db",
+    initial_reads=identity.opening_reads(ENGINE),
 )
 _TABLES = (
     """
@@ -2421,14 +2429,38 @@ def _migrate(db: Session, found: int) -> AfterDDL | None:
     return AfterDDL(_attest, additions)
 
 
-def _first_rows(found: int | None) -> list[str]:
-    """Open the registry's own log once. Its first signature will set `log.root`."""
+def registry_opening(db: Session, initial: Initial | None = None) -> list[tuple[str, str]]:
+    """Bind the first signer selected at migration, without inventing a signed head."""
+    config = settings.registry_log_settings()
+    origin = config.origin or settings.registry_log_origin()
+    rows = [("log.origin", origin)]
+    signer = _signing_key("establish the registry identity")
+    public = None if signer is None else signer.public_key().public_bytes_raw()
+    if signer is not None:
+        rows.append((identity.ACCEPTANCE, yank.registry_public(signer)["public_key"]))
+    if config.key is not None:
+        if signer is None or public is None:
+            raise MendariError(f"{settings.REGISTRY_LOG_KEY} requires {yank.KEY_ENV}")
+        first = verifier_key(origin, config.key)
+        if not acceptance.permits_root(signer.public_key(), first):
+            raise MendariError("the initial registry log differs from its shipped identity")
+        rows.append((identity.EXPECTED, identity.expected(first, public)))
+    if config.origin is not None or public is not None:
+        identity.separate(
+            db, REGISTRY, origin, (config.key, config.next_key), initial=initial, acceptance=public
+        )
+    return rows
+
+
+def _first_rows(db: Session, found: int | None, initial: Initial | None) -> list[str]:
+    """The registry's public signing commitments. The first head sets `log.root`."""
     if found is not None and found >= 4:
         return []
-    config = settings.registry_log_settings()
-    origin = (config.origin or settings.registry_log_origin()).replace("'", "''")
+    rows = registry_opening(db, initial)
+    escaped = [(key, value.replace("'", "''")) for key, value in rows]
+    values = ", ".join(f"('{key}', '{value}')" for key, value in escaped)
     return [
-        f" INSERT INTO hub_meta (key, value) VALUES ('log.origin', '{origin}');",
+        f" INSERT INTO hub_meta (key, value) VALUES {values};",
         " INSERT INTO hub_log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM hub_events;",
     ]
 
