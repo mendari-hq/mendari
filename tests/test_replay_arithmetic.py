@@ -136,3 +136,11 @@ def test_ten_thousand_synthetic_traversals_agree_bit_for_bit_with_this_runtime()
         scale = math.fsum(values)
         normalized = [v / scale for v in values]
         assert math64.total(normalized, profile).hex() == sum(normalized).hex()
+
+
+@pytest.mark.parametrize(
+    "terms", [[], [0.0] * 256, [True], [0], [-0.4], [math.nan], [math.inf], [1.01]]
+)
+def test_invalid_reductions_are_never_attempted(terms: list[Any]) -> None:
+    with pytest.raises(ValueError, match="terms"):
+        math64.total(terms, math64.LEFT)

@@ -35,6 +35,7 @@ from mendari.core import (
     origin,
     patterns,
     phi,
+    replay_arithmetic,
     session_seal,
     telemetry,
     templates,
@@ -645,3 +646,13 @@ def test_each_parser_on_the_inventory_is_called_by_a_target_of_its_file() -> Non
         )
     for module, entry in {**fuzz_inventory.THROUGH, **fuzz_inventory.AFTER}.items():
         assert entry in fuzz_inventory.FUZZED, f"{module} rests on {entry}, which no file fuzzes"
+
+
+@fuzz(
+    wild_text | st.text("0123456789abcdef", min_size=16, max_size=16),
+    ValueError,
+    examples=["0" * 16, "8000000000000000", "7ff0000000000000", LONE],
+)
+def test_binary64_replay_operands(value: str) -> None:
+    number = replay_arithmetic.real(value)
+    assert replay_arithmetic.bits(number) == value

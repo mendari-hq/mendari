@@ -41,6 +41,7 @@ FUZZED: dict[str, str] = {
     "core/decision.py": CORE,
     # An `Idempotency-Key` header, and a keyed request's body as its fingerprint reads it.
     "core/idempotency.py": CORE,
+    "core/replay_arithmetic.py": CORE,
     "core/telemetry.py": CORE,  # a request's `traceparent` header, and its method
     # A release token a runner sends back, and the key set and introductions it is checked by.
     "release_format.py": CORE,
