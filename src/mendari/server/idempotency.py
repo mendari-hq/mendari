@@ -70,7 +70,8 @@ from mendari.core.idempotency import (
 from mendari.core.log.receipts import Receipts
 from mendari.errors import MendariError, PartlyDone, StoreBusy, Unavailable
 from mendari.log_format import LogRefused
-from mendari.server import sessions
+from mendari.providers import deadline
+from mendari.server import evaluation_replay, sessions
 from mendari.server.auth import COOKIE, InvitationAcceptRequest, OrganizationRequest
 from mendari.server.errors import (
     error_response,
@@ -90,6 +91,7 @@ OUTCOMES = ("new", "replayed", "conflict", "mismatch", "takeover", "released", "
 HEADER = "idempotency-key"
 # Where the guard leaves what its look-up found (a row, or None) for the middleware.
 LOOKED = "idempotency_found"
+EVALUATION_STARTED = "evaluation_started"
 REPLAYED_HEADER = "Idempotent-Replayed"
 MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # The tries a request makes to settle its key against others (reserve, fresh read, takeover).
@@ -205,7 +207,9 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/connections/{namespace}/{name}/check"): Route(
         "excluded", "a probe of the service: again is a second check, its purpose"
     ),
-    ("POST", "/api/agents/{namespace}/{name}/evals"): Route("pending", _PENDING),
+    ("POST", evaluation_replay.PATH): Route(
+        "keyed", "the original evaluation report, comparison and figures", "evaluation"
+    ),
     # The agent store.
     ("POST", "/api/store/agents/{namespace}/{name}/improvement"): Route("pending", _STORE_PENDING),
     ("POST", "/api/store/copies"): Route("pending", _STORE_PENDING),
@@ -492,10 +496,11 @@ class Idempotency:
                 scope, receive, send
             )
             return
+        pinned = route.registry or route.result_kind == "evaluation"
         try:
             if len(headers.getlist(HEADER)) != 1:
                 raise KeyRefused("send a single Idempotency-Key header")
-            if route.registry and len(headers.getlist("x-mendari-org")) > 1:
+            if pinned and len(headers.getlist("x-mendari-org")) > 1:
                 raise KeyRefused("send a single organization pin")
             key = idempotency.parse_key(raw)
         except KeyRefused as refused:
@@ -518,7 +523,7 @@ class Idempotency:
             await capped(scope, receive, send)
             return
         request = Request(scope)
-        if route.registry and body and route.status != 204:
+        if pinned and body and route.status != 204:
             media = headers.get("content-type", "").partition(";")[0].strip().lower()
             if len(headers.getlist("content-type")) > 1 or not (
                 media == "application/json"
@@ -532,7 +537,7 @@ class Idempotency:
         # A browser's session cookie can change in another window while a reply
         # is in flight. A resend must not become a fresh write for another user.
         if (
-            route.registry
+            pinned
             and "x-mendari-principal" in headers
             and headers.getlist("x-mendari-principal") != [principal.id]
         ):
@@ -649,6 +654,11 @@ class Idempotency:
             # a `409` with `Retry-After` while another holds it, a `422`).
             try:
                 settled = await run_in_threadpool(keyed.settle, None, True)
+                if isinstance(settled, Claim) and claim.result_kind == "evaluation":
+                    # Never start another potentially paid run in this same request.
+                    lost = evaluation_replay.EvaluationLeaseLost(claim.evaluation_paid)
+                    await _answer(path, 409, lost)(scope, receive, send)
+                    return
                 if isinstance(settled, Claim) and claim.unconfirmed:
                     await unavailable_response(path, PartlyDone("connection"))(scope, receive, send)
                     return
@@ -736,6 +746,11 @@ class _Keyed:
         self.state = state
         self.joining = joining
         self.fhir = fhir
+        self.evaluation_started = (
+            state.pop(EVALUATION_STARTED, deadline.now())
+            if route.result_kind == "evaluation"
+            else None
+        )
         self.keys = owner.keys
         self.registry_replay: Replayer | None = None
 
@@ -761,6 +776,8 @@ class _Keyed:
         )
         if self.fhir is not None and row is not None:
             self.fhir.prepare(claim, row)
+        if self.evaluation_started is not None and row is not None:
+            evaluation_replay.prepare(claim, row, self.evaluation_started)
         return claim
 
     def settle(
@@ -795,6 +812,8 @@ class _Keyed:
             ):
                 self._said("mismatch")
                 return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
+            if self.evaluation_started is not None and not self._valid_evaluation(row):
+                return self._missing_evaluation()
             if self.fhir is not None and (
                 (row.org, row.principal, row.key_hash)
                 != (self.scope.org, self.scope.principal, self.hashed)
@@ -827,13 +846,14 @@ class _Keyed:
                 self.scope, self.hashed, lease_s=self.owner.lease_s(self.name), observed=row
             )
             if taken is not None:
-                if self.fhir is not None and (
+                if (self.fhir is not None or self.evaluation_started is not None) and (
                     taken.fingerprint != self.fingerprint
                     or taken.route != self.name
                     or taken.ids != row.ids
                     or taken.result_kind != row.result_kind
                     or taken.state != "reserved"
-                    or not self.fhir.valid(taken)
+                    or (self.fhir is not None and not self.fhir.valid(taken))
+                    or (self.evaluation_started is not None and not self._valid_evaluation(taken))
                 ):
                     row = keys.look_up(self.scope, self.hashed)
                     continue
@@ -882,6 +902,9 @@ class _Keyed:
         return self._reply(row, replay)
 
     def _replay(self, row: KeyRow) -> Response:
+        if self.evaluation_started is not None:
+            original = self.owner.replays["evaluation"](row)
+            return self._missing_evaluation() if original is None else self._reply(row, original)
         if self.joining is not None:
             # Only consult these bytes after the keyed fingerprint matched. No address,
             # submitted organization or invitation token belongs in a key row.
@@ -912,6 +935,18 @@ class _Keyed:
                 KeyConflict("the old key has no recorded judgment. Ask again with a new key"),
             )
         return self._reply(row, replay)
+
+    def _valid_evaluation(self, row: KeyRow) -> bool:
+        return (
+            row.route == self.name
+            and (row.org, row.principal, row.key_hash)
+            == (self.scope.org, self.scope.principal, self.hashed)
+            and evaluation_replay.valid(row)
+        )
+
+    def _missing_evaluation(self) -> Response:
+        self._said("conflict")
+        return _answer(self.path, 410, KeyGone("the original evaluation cannot be verified"))
 
     def _reply(self, row: KeyRow, replay: Replay | None) -> Response:
         if replay is None or replay.gone:
@@ -959,6 +994,9 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
     route = None if found is None else ROUTES.get((request.method, found[0]))
     if route is None or route.policy not in ("keyed", "in_write"):
         return None
+    if route.result_kind == "evaluation":
+        # Include key lookup and the body read in the budget for new work.
+        request.scope.setdefault("state", {})[EVALUATION_STARTED] = deadline.now()
     try:
         key = idempotency.parse_key(key_headers[0])
     except KeyRefused:
@@ -970,7 +1008,7 @@ def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> Key
     try:
         row = route.key_store(request, keys).look_up(scope, hashed)
     except StoreBusy:
-        if route.registry:
+        if route.registry or route.result_kind == "evaluation":
             raise
         return None
     request.scope.setdefault("state", {})[LOOKED] = row

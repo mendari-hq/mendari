@@ -30,6 +30,8 @@ makes it again harmlessly, so it is no part of what the request `kept`):
 - `bind_decision`: append only two digests to the reserved id and set a versioned kind
   with two bounded finding counts for a FHIR decision. The id never changes. The update
   requires the live reservation's original random ownership token and generation.
+- `bind_evaluation`: bind the reserved run to its resolved inputs before the first case.
+  Its guarded save adds the report commitment and its audit event's predecessor.
 - `take_over`: one `UPDATE` raising the generation of a row whose lease has passed, or that was
   given back (`released`) or left part way (`partial`).
 - `release`: a row whose request committed nothing chained is given back (`released`) with its
@@ -95,6 +97,7 @@ INFO = b"mendari-idempotency/1"
 # How long a key lives from its reservation (ADR-0037, section 2, point 6), unless the
 # deployment's input retention is shorter.
 KEY_TTL_S = 24 * 3600
+EVALUATION_BOUND = "evaluation/1"
 # The most a `409`'s `Retry-After` says while another request holds the key.
 MOST_RETRY_AFTER_S = 30
 # Expired rows the retention job deletes in one statement (and their parts in one more).
@@ -107,7 +110,7 @@ MOST_KEY_CHARS = 255
 PERSON_SCOPE = "@person"
 # What the ids of a row are, as `result_kind` names them.
 ResultKind = Literal[
-    "decision", "decisions", "hold", "lift", "action", "start", "receipt", "record"
+    "decision", "decisions", "hold", "lift", "action", "start", "receipt", "record", "evaluation"
 ]
 
 # The database's time, in milliseconds since the epoch, on each database: a lease is the
@@ -449,6 +452,9 @@ class Claim:
     )
     connection_for: Callable[[str, str], Connection | None] | None = field(default=None, repr=False)
     decision_deadline: float | None = None
+    evaluation_deadline: float | None = None
+    evaluation_current: Callable[[], bool] | None = field(default=None, repr=False)
+    evaluation_paid: bool = False
     owner: str = field(default="", repr=False)
     unconfirmed: bool = False
     committed_kind: str | None = None
@@ -558,6 +564,23 @@ class Claim:
             )
         return written
 
+    def evaluation_guard(self, before: str, commitment: str) -> Update:
+        """Commit only the bound run, under the same live owner as its model work."""
+        if self.committed_kind != EVALUATION_BOUND or len(self.ids) != 2:
+            raise ValueError("the evaluation has no input commitment")
+        self.answered_ids = (*self.ids, before, commitment)
+        guard = self._parent(finished=True)
+        return replace(
+            guard,
+            columns=(*guard.columns, "ids"),
+            rows=((*guard.rows[0], " ".join(self.answered_ids)),),
+            where=(
+                f"{guard.where} AND lease_until > {self.keys._now} "
+                "AND parts = 1 AND result_kind = ? AND ids = ? AND status IS NULL"
+            ),
+            where_params=(*guard.where_params, EVALUATION_BOUND, " ".join(self.ids)),
+        )
+
 
 def commit_reserved(claim: Claim, db: _Session, changes: Sequence[Write]) -> None:
     """Settle one pre-reserved operation and its whole effect under the same guard."""
@@ -649,6 +672,28 @@ class IdempotencyKeys:
             guard=True,
         )
         with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            db.commit_with([bound], "")
+            return db.counts == [1]
+
+    def bind_evaluation(self, claim: Claim, work: str) -> bool:
+        """A single conditional counter write, never an overwrite on takeover."""
+        if self.tables != ENGINE_TABLES or claim.result_kind != "evaluation" or len(claim.ids) != 1:
+            raise ValueError("expected one reserved evaluation")
+        named = (claim.scope.org, claim.scope.principal, claim.key_hash)
+        keys, _ = self.tables
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            bound = Update(
+                keys,
+                ("org", "principal", "key_hash"),
+                ("ids", "result_kind"),
+                ((*named, " ".join((*claim.ids, work)), EVALUATION_BOUND),),
+                where=(
+                    f"{claim.owns()} AND lease_until > {self._now} AND parts = 1 "
+                    "AND result_kind = 'evaluation' AND ids = ? AND status IS NULL"
+                ),
+                where_params=(*claim.identity(), claim.ids[0]),
+                guard=True,
+            )
             db.commit_with([bound], "")
             return db.counts == [1]
 

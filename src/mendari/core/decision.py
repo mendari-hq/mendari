@@ -1127,7 +1127,8 @@ class Decision:
         signals = Signals()  # what its providers found that can only lower automation
         # A measured run's ledger and result hash include the amounts on the outputs it
         # consumed. Keep those bytes until a separate compatibility decision (ADR-0032).
-        live = RUN.get() is None and (self.budget is None or not self.budget.evaluation)
+        measuring_run = RUN.get()
+        live = measuring_run is None and (self.budget is None or not self.budget.evaluation)
         amounts = DecisionUsage(self.providers.values()) if live else None
         meter = Meter(amounts)  # its remote calls, as they are made
 
@@ -1273,6 +1274,8 @@ class Decision:
                     finally:
                         METER.reset(metering)
                         OVER_QUOTA.reset(over)
+                        if measuring_run is not None and measuring_run.measured is not None:
+                            measuring_run.measured.add(meter)
                     if amounts is not None:
                         tokens_in, tokens_out = amounts.input_tokens, amounts.output_tokens
                         cost = amounts.cost()
