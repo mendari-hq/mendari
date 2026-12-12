@@ -698,6 +698,13 @@ proposal from that version and the input the caller resends. A changed mapping c
 supply an older decision's Task. Once the decision commits, a retry makes no new
 call to your service.
 
+A [CDS hook](api.md#retrying-a-cds-hook) can record several decisions even when
+your card template suppresses some of them. Keep the original card templates
+and mapping available during the same retry window. A resumed request skips
+finished decisions. If a call reached your service before an interruption,
+the retry uses the same upstream key for that decision. Deduplicate that key
+at your service.
+
 ## 14. Publish the card
 
 ```bash
