@@ -62,6 +62,7 @@ _STORE_CALLS = {
     "upload_part": ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"),
     "upload_archive": ("POST", "/api/store/versions"),
     "copy_agent": ("POST", "/api/store/copies"),
+    "pull_agent": ("POST", "/api/store/pulls"),
     "edit_version": ("POST", "/api/store/versions/{digest}/edits"),
     "add_store_key": ("POST", "/api/store/keys"),
     "revoke_store_key": ("DELETE", "/api/store/keys/{key_id}"),
@@ -866,6 +867,15 @@ class Client(RegistryClient):
     def copy_agent(self, agent: str, name: str, *, key: str | None = None) -> Answer:
         """Copy a served agent into the organization and recover that original draft."""
         return self._store_write("copy_agent", key, {"agent": agent, "name": name})
+
+    def pull_agent(
+        self, ref: str, *, accept_new_key: bool = False, key: str | None = None
+    ) -> Answer:
+        """Add a registry version. A replay describes the original draft, including its origin.
+
+        Check a changed publisher key independently before accepting it in a new call.
+        """
+        return self._store_write("pull_agent", key, {"ref": ref, "accept_new_key": accept_new_key})
 
     def edit_version(
         self, digest: str, files: Sequence[Mapping[str, str]], *, key: str | None = None

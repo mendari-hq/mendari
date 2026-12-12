@@ -47,7 +47,7 @@ import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -66,6 +66,7 @@ from mendari.core.agent import (
 )
 from mendari.core.audit import _canonical, _now, store_version_sha256
 from mendari.core.db import (
+    GUARD,
     Delete,
     Insert,
     Read,
@@ -157,6 +158,102 @@ def _dataset_evidence() -> Iterator[None]:
         raise
     except (MendariError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
         raise StoreError(_DATASET_UNAVAILABLE, 409) from None
+
+
+@dataclass
+class PullReservation:
+    """A signed-in author's live claim on one registry version.
+
+    The registry is fixed before network access. Its first complete listing fixes
+    the version before even the registry's own first-use pin. A verified log
+    update can survive a failed admission. Only the live owner can write one.
+    """
+
+    claim: idempotency.Claim
+    membership: str
+    agent_id: str
+    registry: str
+    log: tuple[str, str | None] | None = field(default=None, init=False)
+
+    @property
+    def version(self) -> str | None:
+        return self.claim.ids[2] if len(self.claim.ids) == 5 else None
+
+    def bind(self, metadata: Mapping[str, Any]) -> None:
+        if any(
+            metadata.get(field) is not None and not isinstance(metadata[field], Mapping)
+            for field in ("deleted", "yank")
+        ):
+            raise StoreError("not added: the registry's withdrawal status is invalid")
+        work = store_admin.pull_selection(self.claim, self.agent_id, metadata)
+        if self.version is not None:
+            if work != self.claim.ids:
+                raise StoreError(
+                    "The selected registry build changed. Check the listing and use a new key.",
+                    409,
+                )
+            return
+        if work is None:
+            raise StoreError("not added: the registry's build identifiers are invalid")
+        with (
+            repeatable(),
+            self.claim.keys._db.session(exclusive=False, counter=True, reads=[]) as db,
+        ):
+            self._stage(db, self.claim.bound_guard(work, finished=False), [])
+        self.claim.ids = work
+
+    def author(self) -> Read:
+        scope = self.claim.scope
+        return Read(
+            "SELECT roles FROM memberships WHERE id = ? AND org = ? AND user_id = ? "
+            "AND removed_at IS NULL",
+            (self.membership, scope.org, scope.principal),
+        )
+
+    def check_author(self, rows: Sequence[Mapping[str, Any]]) -> str:
+        if not rows or "agent_author" not in json.loads(rows[0]["roles"]):
+            raise StoreError("The original membership with the agent author role is required.", 403)
+        if self.log is not None and "log_hash" in rows[0] and rows[0]["log_hash"] != self.log[1]:
+            # A withdrawal, fork or other new head while the loader was running.
+            # Resume verification of this same subject outside the lock.
+            raise StoreBusy("row", "the registry log changed during admission")
+        return str(rows[0]["roles"])
+
+    def admission(self) -> Read:
+        """Read only the companion hash of the log last verified by this fetch.
+        Even on a registry without a log, a concurrent first log must be noticed."""
+        if self.log is None:
+            raise StoreError("not added: the registry check was not completed")
+        member = self.author()
+        return Read(
+            "SELECT roles, (SELECT value FROM settings WHERE name = ?) AS log_hash "
+            f"FROM ({member.sql}) AS author",
+            (self.log[0], *member.params),
+        )
+
+    def pin(self, db: Session, writes: Sequence[Write]) -> None:
+        """The pin comparison used the organization's lock. Check the same
+        membership again in the write, without holding it across a round trip."""
+        roles = self.check_author(db.found[-1])
+        guard = self.claim.bound_guard(self.claim.ids, finished=False)
+        member = self.author()
+        guard = replace(
+            guard,
+            where=f"{guard.where} AND EXISTS ({member.sql} AND roles = ?)",
+            where_params=(*guard.where_params, *member.params, roles),
+        )
+        self._stage(db, guard, writes)
+
+    def _stage(self, db: Session, guard: Update, writes: Sequence[Write]) -> None:
+        db.commit_with([guard, *(replace(write, when=GUARD) for write in writes)], "")
+        if db.counts is None:
+            # COMMIT alone cannot prove the guard won. A new attempt can inspect
+            # the selection and all durable pins after the lease.
+            self.claim.unconfirmed = True
+            raise StoreBusy("row")
+        if db.fenced:
+            self.claim.fenced = True
+            raise idempotency.ClaimFenced("this pull's reservation changed")
 
 
 @dataclass(frozen=True)
@@ -456,6 +553,7 @@ class AgentStore:
         pulled: Mapping[str, Any] | None = None,
         author_key: str | None = None,
         original_manifest: bytes | None = None,
+        pull: PullReservation | None = None,
     ) -> Stored:
         """A new version of `org` that passed every check an upload, a copy or an edit passes,
         in this order, before staging files (LP-20f): no file reads as a person's details
@@ -477,6 +575,8 @@ class AgentStore:
         claim = idempotency.claimed(store_admin.CREATED)
         if claim is not None and (claim.scope.org, claim.scope.principal) != (org, by):
             raise StoreError("The original person and organization are required.", 403)
+        if source == HUB and claim is not None and (pull is None or pull.claim is not claim):
+            raise StoreError("The original registry reservation is required.", 409)
         self._refuse_over_quota(org, "store_uploads")
         for path in files:
             _check_path(path)
@@ -521,6 +621,7 @@ class AgentStore:
             pulled=pulled,
             author_key=author_key,
             claim=claim,
+            pull=pull,
         )
 
     def admit_pulled(
@@ -530,6 +631,7 @@ class AgentStore:
         *,
         by: str,
         served_ids: Iterable[str] = (),
+        pull: PullReservation | None = None,
     ) -> Stored:
         """A version `hub/client.py` `fetch` verified (its archive's SHA-256 against the
         registry's record, its signature by a key of its namespace, the registry's
@@ -559,6 +661,20 @@ class AgentStore:
         signed = fetched.verified.manifest.get("digest")
         if not isinstance(signed, str) or signed != fetched.meta.get("digest"):
             raise StoreError("the archive is not the build the registry recorded")
+        if pull is not None and (
+            (fetched.agent_id, fetched.version) != (pull.agent_id, pull.version)
+            or fetched.origin.get("registry") != pull.registry
+            or fetched.origin.get("namespace") != fetched.agent_id.partition("/")[0]
+            or any(
+                fetched.origin.get(field) != fetched.meta.get(field)
+                for field in ("digest", "key_id", "archive_sha256")
+            )
+            or fetched.verified.sha256 != fetched.meta.get("archive_sha256")
+            or fetched.verified.key_id != fetched.meta.get("key_id")
+            or store_admin.pull_selection(pull.claim, fetched.agent_id, fetched.meta)
+            != pull.claim.ids
+        ):
+            raise StoreError("not added: the archive is not the selected registry build")
         if fetched.agent_id in set(served_ids):
             raise StoreError(
                 f"this deployment serves {fetched.agent_id} from its own files: a version from "
@@ -577,6 +693,7 @@ class AgentStore:
             expect_digest=signed,
             expect_version=(fetched.agent_id, fetched.version),
             pulled=fetched.origin,
+            pull=pull,
         )
 
     def refuse_before_adding(self, org: str) -> None:
@@ -651,6 +768,7 @@ class AgentStore:
         pulled: Mapping[str, Any] | None = None,
         author_key: str | None = None,
         claim: idempotency.Claim | None = None,
+        pull: PullReservation | None = None,
     ) -> Stored:
         by_sha = {item["sha256"]: kept[item["path"]] for item in listed}
         # Every check that can refuse it, on a reader, before any byte is written: a request
@@ -694,11 +812,16 @@ class AgentStore:
                             (org, author_key),
                         )
                     )
+                if pull is not None:
+                    reads.append(pull.admission())
                 # Its digest, its parent, the day's upload quota and its files, each keyed, in
                 # the opening; the version, the day's usage and its event in one write sent with
                 # its COMMIT (ADR-0038).
                 with self.store._db.session(exclusive=True, reads=reads) as db:
                     found = db.found
+                    if pull is not None:
+                        pull.check_author(found[-1])
+                        found = found[:-1]
                     if author_key is not None:
                         if not found[-1]:
                             raise StoreError("the archive's author key is no longer trusted")
@@ -2094,8 +2217,11 @@ class OrgPins:
 
     where = "this organization's pinned keys (the deployment's database, table store_pins)"
 
-    def __init__(self, store: AuditStore, org: str, by: str) -> None:
+    def __init__(
+        self, store: AuditStore, org: str, by: str, *, pull: PullReservation | None = None
+    ) -> None:
         self.store, self.org, self.by = store, _org(org), _actor(by)
+        self._pull = pull
         # What the last `read` found, by registry and name: what a `write` after it changes, and
         # refuses to change where another writer changed it since (None: nothing read yet).
         self._seen: dict[tuple[str, str], Any] | None = None
@@ -2148,11 +2274,18 @@ class OrgPins:
         """Compare specific pins, even a missing pin (None) and even for a read-only step.
         A registry pull may make several other reads while fetching a proof. Its comparison
         must use the snapshot that went into that proof, never the last read on this object."""
+        from mendari.hub.pull_log import PIN
+
         assert changes.keys() <= expected.keys()
-        return self._compare(
+        matched = self._compare(
             {(registry, name): value for name, value in expected.items()},
             {(registry, name): value for name, value in changes.items()},
         )
+        if not matched and self._pull is not None and changes and PIN not in changes:
+            # A first-use or rotation race needs a fresh check against the
+            # winner. Log races follow PullLog's own proof recovery instead.
+            raise StoreBusy("row", "the organization's pinned keys changed during verification")
+        return matched
 
     def _compare(
         self,
@@ -2164,17 +2297,26 @@ class OrgPins:
         held_rows = Read(
             "SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,), lock=True
         )
+        reads = [held_rows, self._bindings()]
+        if self._pull is not None and wanted:
+            reads.append(self._pull.author())
         now = _now()
         with (
             repeatable(),
-            self.store._db.unchained(
-                [held_rows, self._bindings()], alone=f"store_pins:{self.org}"
-            ) as db,
+            self.store._db.unchained(reads, alone=f"store_pins:{self.org}") as db,
         ):
-            rows, bindings = db.found
+            rows, bindings = db.found[:2]
             stored = _pins_found(self.org, rows, bindings)
             if any(stored.get(key) != value for key, value in expected.items()):
                 return False
+            if self._pull is not None and not wanted:
+                # PullLog.recheck just compared the verified snapshot. Retain
+                # its checked companion hash without serializing the log again.
+                for registry, name in expected:
+                    if name == PIN:
+                        key = _pin_name(self.org, registry)
+                        digest = next((r["value"] for r in bindings if r["name"] == key), None)
+                        self._pull.log = (key, digest)
             changed = {
                 key: _canonical(value) for key, value in wanted.items() if stored.get(key) != value
             }
@@ -2205,7 +2347,10 @@ class OrgPins:
                             "ON CONFLICT (name) DO UPDATE SET value = excluded.value",
                         )
                     )
-                db.commit_with(writes, "")
+                if self._pull is None:
+                    db.commit_with(writes, "")
+                else:
+                    self._pull.pin(db, writes)
         return True
 
 

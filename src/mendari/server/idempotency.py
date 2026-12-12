@@ -280,7 +280,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/promotions/{promotion_id}/retire"): Route(
         "in_write", "the promotion as retired", "store_version.retired", store_admin=True
     ),
-    ("POST", "/api/store/pulls"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/pulls"): _admission("hub"),
     ("POST", "/api/store/uploads"): Route(
         "in_write", "the original upload receipt", store_admin.BEGUN, 201, store_admin=True
     ),
@@ -727,6 +727,8 @@ class Idempotency:
                 keyed.work_target = partial(
                     request.app.state.store_copy_target, key_scope.org, body
                 )
+            elif route.store_source == "hub":
+                keyed.work_target = lambda: request.app.state.store_pull_registry
         try:
             settled = await run_in_threadpool(keyed.settle, first, False, looked)
         except StoreBusy as busy:
@@ -934,7 +936,10 @@ class _Keyed:
             self.name,
             self.fingerprint,
         ) and store_admin.reserved_work(
-            row, kind=self.route.result_kind, targeted=self.work_target is not None
+            row,
+            kind=self.route.result_kind,
+            targeted=self.work_target is not None,
+            source=self.route.store_source,
         )
 
     def settle(

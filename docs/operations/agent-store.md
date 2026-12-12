@@ -140,12 +140,20 @@ console uses one key for creation and a separate key for each part. The
 server preserves the original receipt for each step, including after cleanup.
 Ordinary clients without keys can still replace a part by sending it again.
 
-An author can [retry a direct upload, copy or edit](../guides/api.md#recovering-a-lost-draft-reply)
+An author can [retry a direct upload, copy, edit or registry pull](../guides/api.md#recovering-a-lost-draft-reply)
 with its original key. A committed retry recovers the creation record and leaves
 the upload quota unchanged. It does not restore withdrawn files, promote a version
 or attest to current author key trust. Check the version list before acting on it.
 If a copy was interrupted and a new deployment serves different files, check the
 original source digest and the destination before submitting a fresh copy.
+
+For a keyed registry pull, the server budgets 45 seconds for registry reads
+within the 60-second reservation. A live reservation returns `409` with a wait.
+After a change of owner, the next attempt verifies the selected version again.
+If the organization learned of a new signed head while the files were being
+checked, retry with the same key so the server can check that head. A verified
+withdrawal or evidence of a fork remains in the organization's pins even when
+admission fails. Keep the pins and their companion records together.
 
 ## Recovering a lost administrative reply
 

@@ -20,6 +20,7 @@ from mendari.core import ids, tenancy
 from mendari.core.audit import AuditStore, _parsed, _sha, store_version_sha256
 from mendari.core.db import GUARD, Session, Write
 from mendari.core.idempotency import Claim, KeyRow, Replay, commit_reserved
+from mendari.core.spec import is_version
 from mendari.log_format import event_hash
 
 _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
@@ -132,14 +133,60 @@ def work_ids(kind: str, hashed: str, fingerprint: str, target: str | None) -> tu
     return (*work, _work_hash(kind, hashed, fingerprint, work))
 
 
-def reserved_work(row: KeyRow, *, kind: str, targeted: bool) -> bool:
+def pull_registry(address: str) -> str:
+    """The configured endpoint, including its path, before the first registry request."""
+    return _sha(["store-pull-registry/1", address.rstrip("/")])
+
+
+def pull_selection(
+    claim: Claim, agent_id: str, metadata: Mapping[str, Any]
+) -> tuple[str, ...] | None:
+    """Keep the bounded version for the next exact lookup, and a commitment to
+    the artifact, signer and time used to check revocation. Never keep a listing."""
+    version = metadata.get("version")
+    if (
+        not is_version(version)
+        or any(
+            not isinstance(metadata.get(name), str) or not check.fullmatch(metadata[name])
+            for name, check in (("key_id", _KEY_ID), ("digest", _DIGEST), ("archive_sha256", _HASH))
+        )
+        or any(
+            metadata.get(name) is not None and not isinstance(metadata[name], str)
+            for name in ("published_at", "publisher_type")
+        )
+    ):
+        return None
+    selected = _sha(
+        [
+            "store-pull/1",
+            agent_id,
+            version,
+            metadata["key_id"],
+            metadata["digest"],
+            metadata["archive_sha256"],
+            metadata.get("published_at"),
+        ]
+    )
+    work = (*claim.ids[:2], version, selected)
+    return (*work, _work_hash(CREATED, claim.key_hash, claim.fingerprint, work))
+
+
+def reserved_work(row: KeyRow, *, kind: str, targeted: bool, source: str | None) -> bool:
     """A takeover can never substitute a new id, source or request."""
     return (
         row.state in ("reserved", "released")
         and row.status is None
         and row.result_kind == kind
         and row.parts == 1
-        and len(row.ids) == (3 if targeted else 2)
+        and (
+            len(row.ids) == (3 if targeted else 2)
+            or (
+                source == "hub"
+                and len(row.ids) == 5
+                and is_version(row.ids[2])
+                and _HASH.fullmatch(row.ids[3]) is not None
+            )
+        )
         and _UUID.fullmatch(row.ids[0]) is not None
         and (not targeted or _HASH.fullmatch(row.ids[1]) is not None)
         and row.ids[-1] == _work_hash(kind, row.key_hash, row.fingerprint, row.ids[:-1])

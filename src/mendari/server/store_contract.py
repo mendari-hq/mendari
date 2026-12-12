@@ -41,6 +41,20 @@ def _draft(source: str) -> Schema:
     copied = _object(id=_TEXT, version=_TEXT, digest=_TEXT)
     file = _object(path=_TEXT, sha256=_TEXT, size=_COUNT)
     problem = _object(kind=_TEXT, file=_TEXT, place=_TEXT, text=_TEXT)
+    origin = {}
+    if source == "hub":
+        origin["pulled"] = _object(
+            format={"const": "mendari.origin/1"},
+            registry=_TEXT,
+            namespace=_TEXT,
+            publisher_type={"type": ["string", "null"]},
+            key_id=_TEXT,
+            archive_sha256=_TEXT,
+            digest=_TEXT,
+            pulled_at=_TEXT,
+            yank=_NULL,
+            accepted={"enum": [True, None]},
+        )
     return _object(
         digest=_TEXT,
         agent_id=_TEXT,
@@ -59,6 +73,7 @@ def _draft(source: str) -> Schema:
             phi=_object(files=_COUNT, findings=_COUNT),
             datasets={"type": "array", "items": {"type": "object"}},
         ),
+        **origin,
     )
 
 
@@ -174,7 +189,15 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
     schema = _draft(route.store_source) if route.store_source else _answer(route.result_kind)
     schema["properties"]["replay"] = _object(complete={"const": True}, unavailable=_object())
     success["content"]["application/json"]["schema"] = schema
-    for status, description in _ERRORS.items():
+    errors = dict(_ERRORS)
+    if route.store_source == "hub":
+        errors[404] = "The registry does not list this agent or version, or it was deleted."
+        errors[409] = (
+            "The session, organization, selection or store changed, the version was recalled, "
+            "or a new publisher key requires confirmation. Retry only with Retry-After."
+        )
+        errors[502] = "The registry could not be reached or did not return a usable response."
+    for status, description in errors.items():
         error: Schema = {
             "description": description,
             "content": {
@@ -196,6 +219,10 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
                 "type": "object",
                 "description": "Detector report with kinds, file names and locations only.",
             }
+        if status == 409 and route.store_source == "hub":
+            error["content"]["application/json"]["schema"]["properties"]["key_changed"] = _object(
+                namespace=_TEXT, key_id=_TEXT, pinned=_LIST
+            )
         if status in (409, 429, 503):
             error["headers"] = {
                 "Retry-After": {

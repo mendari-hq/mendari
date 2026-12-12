@@ -180,6 +180,7 @@ def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
     memberships(monkeypatch)
     monkeypatch.setenv("MENDARI_BACKEND_SERVICES", "on")
     monkeypatch.setenv("MENDARI_AGENT_STORE", "on")
+    monkeypatch.setenv("MENDARI_REGISTRY_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
     with TestClient(create_app(db_path=tmp_path / "members.db")) as members:
         member_app: Any = members.app

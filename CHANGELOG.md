@@ -14,6 +14,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   for each new call and a fresh signed assertion per attempt. See
   [Retrying a CDS hook](docs/guides/api.md#retrying-a-cds-hook).
 
+- **Registry draft retries.** `POST /api/store/pulls`, the console's **Add**
+  action and `Client.pull_agent` can recover a lost reply with the same request
+  key. An interrupted pull keeps its selected build. A completed retry returns
+  the original draft and its registry origin without another download.
 - **FHIR decision retries.** Both `POST /api/agents/{namespace}/{name}/fhir/decide` and
   `POST /fhir/$decide` now accept `Idempotency-Key`. The Python client can recover a
   lost response, including a cut during the body. See [Retrying a FHIR decision](docs/guides/api.md#retrying-a-fhir-decision)

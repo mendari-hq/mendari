@@ -606,7 +606,8 @@ function addHtml(found, hub) {
 // files that read as a person's details come with where (never what).
 async function pull(ref, acceptNewKey) {
   try {
-    return { ok: true, body: await post("/api/store/pulls", { ref, accept_new_key: acceptNewKey }) };
+    const body = await storeWrite("POST", "/api/store/pulls", { ref, accept_new_key: acceptNewKey }, { draft: true });
+    return { ok: true, body };
   } catch (error) {
     if (error.body?.key_changed || error.body?.phi) return { ok: false, body: error.body };
     throw error;
@@ -641,6 +642,12 @@ async function add(agentId, a, found) {
     return;
   }
   $("#hub-add-button")?.remove();
+  if (answer.body.replay) {
+    result.innerHTML = `<div class="callout neutral" role="status"><p>${esc(ref)} was originally saved as a draft for ${esc(orgName())}.
+      Its status may have changed. <a href="#agents">Check its current status under Our agents.</a></p></div>`;
+    toast("Original draft recovered");
+    return;
+  }
   result.innerHTML = `<div class="callout ok" role="status"><p><b>Added and verified.</b> ${esc(ref)} is kept for ${esc(orgName())}, and is not in use yet.</p>
         <p>Next: evaluate it here, then someone other than you starts serving it. <a href="#agents">See it under Our agents.</a></p></div>`;
   toast("Added: not in use yet");
