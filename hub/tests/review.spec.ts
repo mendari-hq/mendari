@@ -9,7 +9,7 @@ const agent = "/agents/mendari/portal-message-agent";
 const screens: Record<string, string> = {
   catalog: "/", agent, evaluation: agent + "/evaluation", publisher: "/publishers/mendari",
   comparison: agent + "/evaluation#compare-0", local: agent + "#use-heading",
-  evidence: agent + "#evidence-heading", empty: "/?risk=4", failure: "/?q=failure-test", missing: "/agents/example/missing",
+  evidence: agent + "#evidence-heading", revoked: "/publishers/revoked", unlisted: "/publishers/empty", empty: "/?risk=4", failure: "/?q=failure-test", missing: "/agents/example/missing",
   palette: "/", preferences: "/", guide: "/", shell: "/",
 };
 const stage = process.env.HUB_REVIEW;
