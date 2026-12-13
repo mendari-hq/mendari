@@ -82,6 +82,21 @@ def test_an_acknowledgement_without_a_durable_receipt_fails_the_job(
     assert "receipt_mismatches" in retries_job.failures(report)
 
 
+def test_a_matching_receipt_cannot_replace_an_observed_online_callback(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Client.run_action
+
+    def skip_callback(self: Client, decision: Any, action: str, effect: Any) -> Any:
+        return run(self, decision, action, lambda **kw: None)
+
+    monkeypatch.setattr(Client, "run_action", skip_callback)
+    report = small(db_target, requests=25, drop=0.0)
+    assert report["receipts"] == report["starts"] > 0
+    assert report["acknowledgements"] == report["receipts"]
+    assert "callback_mismatches" in retries_job.failures(report)
+
+
 def test_the_job_fails_a_report_that_does_not_hold() -> None:
     held = {
         "duplicates": 0,

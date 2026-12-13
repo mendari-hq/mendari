@@ -308,6 +308,20 @@ def test_lost_reply(case: Call, at: str, pauses: list[float]) -> None:
     check_answer(case, answer, expected, replayed=replayed)
 
 
+@pytest.mark.parametrize("case", CALLS, ids=lambda case: case.name)
+def test_wrong_success_body_kind_is_recovered_with_the_original_key(
+    case: Call, pauses: list[float]
+) -> None:
+    wrong = httpx.Response(200, json={}) if case.status == 204 else httpx.Response(204)
+    expected = case.response(True)
+    wire = Wire(wrong, expected)
+    with case.client(httpx.MockTransport(wire)) as client:
+        answer = case.invoke(client, KEY)
+    wire.check(case, KEY)
+    assert len(pauses) == 1
+    check_answer(case, answer, expected, replayed=True)
+
+
 @pytest.mark.parametrize("case", WITH_BODY, ids=lambda case: case.name)
 @pytest.mark.parametrize("at", ["middle", "eof"])
 def test_automatic_retry_during_a_successful_body(case: Call, at: str, pauses: list[float]) -> None:

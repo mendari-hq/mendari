@@ -111,6 +111,26 @@ def test_final_refusal_must_finish_within_the_original_deadline(
     assert sends == [status] and closed == [True]
 
 
+@pytest.mark.parametrize("status", [403, 409, 429, 503])
+@pytest.mark.parametrize("empty", [True, False])
+def test_a_buffered_refusal_received_after_the_deadline_is_not_returned(
+    timer: list[float], status: int, empty: bool
+) -> None:
+    sends = []
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        sends.append(status)
+        timer[0] += 1.25
+        return httpx.Response(status, content=b"" if empty else b"refused")
+
+    with (
+        Client(BASE, transport=httpx.MockTransport(refused), deadline_s=1) as client,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        client.start("action", decision_id="decision", key=KEY)
+    assert sends == [status]
+
+
 @pytest.mark.parametrize("streamed", [False, True])
 def test_a_204_with_bytes_must_recover_an_empty_reply_with_the_original_key(
     streamed: bool, monkeypatch: pytest.MonkeyPatch
