@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Kill a SQLite worker inside the selected COMMIT. MENDARI_RETRY_PROCESS_LOSS=all runs both sides."""
+"""Kill a SQLite worker at the selected COMMIT. MENDARI_RETRY_PROCESS_LOSS=all runs both sides."""
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -24,6 +25,13 @@ if MODE not in ("all", "smoke"):
 TRIALS = (
     tuple((name, point) for name in INDEX for point in (BEFORE, AFTER)) if MODE == "all" else SMOKE
 )
+
+
+@pytest.fixture(scope="module")
+def workspace(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    # Children share only cached bytecode. Drop each database as soon as its trial finishes.
+    with TemporaryDirectory(dir=tmp_path_factory.getbasetemp()) as directory:
+        yield Path(directory)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -67,6 +75,9 @@ def test_exit_alone_or_an_unrelated_commit_is_not_evidence() -> None:
         "in_transaction": False,
         "committed": True,
         "fenced": False,
+        "guard": 0,
+        "tables": [case.keys, "decisions", case.chain],
+        "business_count": 1,
         "counts": [1, 1, 2],
         "expected": [1, 1, 2],
         "events": list(case.events),
@@ -86,6 +97,7 @@ def test_exit_alone_or_an_unrelated_commit_is_not_evidence() -> None:
     for invalid in (b"", raw[:-1], raw + raw):
         with pytest.raises(AssertionError):
             read(EXIT[AFTER], invalid)
+    changed: Mapping[str, object]
     for changed in (
         {"pid": os.getpid()},
         {"request": "6" * 64},
@@ -94,6 +106,10 @@ def test_exit_alone_or_an_unrelated_commit_is_not_evidence() -> None:
         {"in_transaction": True},
         {"committed": False},
         {"fenced": True},
+        {"guard": 1},
+        {"tables": [case.keys, "store_jobs", case.chain]},
+        {"business_count": None},
+        {"counts": [1, 1, 1], "expected": [1, 1, 1]},
         {"route": INDEX["evaluate"].call.route},
         {"events": ["deployment.recorded", "decision.created"]},
         {"hashes": []},
@@ -107,8 +123,9 @@ def test_exit_alone_or_an_unrelated_commit_is_not_evidence() -> None:
 
 @pytest.mark.parametrize(("name", "point"), TRIALS)
 def test_recover_after_worker_exit(
-    name: str, point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: list[Result]
+    name: str, point: str, workspace: Path, monkeypatch: pytest.MonkeyPatch, recorded: list[Result]
 ) -> None:
     case = INDEX[name]
     recorded.append(Result(name, case.call.route, point, None))
-    recorded[-1] = exercise(case, point, tmp_path, monkeypatch)
+    with TemporaryDirectory(dir=workspace) as trial:
+        recorded[-1] = exercise(case, point, Path(trial), monkeypatch)
