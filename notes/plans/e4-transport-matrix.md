@@ -1,6 +1,10 @@
 # E4 transport evidence
 
-Measured on local integration `f1189fb0a7f593e799293eb80e53b94627f3524d`.
+At `f1189fb0`, 22 methods propagated a midstream read error and
+returned a successful status with `body=None` on a clean, truncated JSON reply.
+The same caller could recover by resending a previously saved key. The
+expanded matrix at `65c236ad` produced 131 failures before the correction.
+All 748 cases passed after the client change in `2db00310`.
 The [matrix](../../tests/test_retry_transport_matrix.py) calls the real Python SDK with
 [synthetic cases](../../tests/support/retry_transport_matrix.py) and an in-process
 `httpx.MockTransport`. With test dependencies installed and the test database and pooler
@@ -23,9 +27,11 @@ need a separate [inventory](../../tests/test_idempotency_routes.py).
 | --- | --- |
 | Connect error before dispatch | 68/68 automatically retried with the same generated UUID and received the scripted first answer. |
 | Complete response read and discarded by the mock, then a timeout | 68/68 automatically retried with the caller's key and surfaced the scripted replay. |
-| Successful stream raised `ReadError` halfway through | 37/59 automatically retried. The other 22 raised the error to the caller. |
-| Half of the same JSON followed by normal EOF without a declared length | 37/59 automatically retried. The same 22 returned a **2xx with `body=None` and partial bytes**. |
-| Caller explicitly resent the 22 interrupted calls with a key saved before the first send | 22/22 returned the scripted replay in each scenario. This took a second SDK invocation. |
+| Successful stream raised `ReadError` halfway through | All 59 retried with the original key. |
+| Half the JSON followed by EOF with no declared length | All 59 recovered a complete replay. |
+| Interrupted first response, followed by a truncated replay | All 59 recovered on the third send with one generated UUID. |
+| Insufficient time for another try | All 59 raised a transport error on each kind of cut. For each one, an explicit retry with the saved key recovered the replay. |
+| An explicitly empty or whitespace-only key | All 68 refused before the first send. |
 
 The nine 204 responses had no bytes to interrupt. They returned `body=None`, empty
 `content` and the right replay flag. The other statuses were 33 × 200, 25 × 201 and
@@ -45,51 +51,51 @@ builders. The remaining examples are representative fields. IDs, public key mate
 proofs, archive bytes and caller credentials are fixtures. No signature or permission
 was established.
 
-## Where server evidence belongs
+## Application evidence
 
-The table lists existing SDK-to-app tests found by source inspection at this base.
-They were **not run** for this offline task. The cuts column counts a connection loss
-before dispatch, a lost complete answer, and a cut or short body on either the first
-answer or a replay. Some tests inject a short prefix after the app responds. These
-tests need separate inspection for the exact commit, race and permissions they cover.
-The body column reports the new offline measurement. **Caller** marks the 22 gaps.
+The table maps each method to the SDK tests that call the application.
+The cuts column distinguishes connection loss before dispatch, a lost
+complete answer and an interrupted body on either the first answer or
+a replay. The SDK can recover one-time values only as an omission.
+The mock matrix above cannot establish any server effect.
 
 | Public SDK methods | Body | App cuts found | Existing tests under `tests/` |
 | --- | --- | --- | --- |
-| `decide`, `ask_action`, `start`, `receipt`, `hold` | Caller | Before, lost | [Client](../../tests/test_client_contract.py), [action judgments and receipts](../../tests/test_effect_receipts.py), [busy holds](../../tests/test_idempotency.py) |
+| `decide`, `ask_action`, `start`, `receipt`, `hold` | Automatic | Before, lost, body | [Client](../../tests/test_client_contract.py), [action judgments and receipts](../../tests/test_effect_receipts.py), [busy holds](../../tests/test_idempotency.py) |
 | `lift` | 204 | Before, lost | [Client](../../tests/test_client_contract.py) |
-| `outcome`, `review`, `feedback`, `erase` | Caller | Before, lost | [Client](../../tests/test_client_contract.py), [privacy and later corrections](../../tests/test_replay_matrix.py) |
-| `grade`, `acknowledge_notice` | Caller | Before, lost | [Grading](../../tests/test_written_routes.py), [notice](../../tests/test_notice.py) |
-| `approve_automation` | Caller | Before, lost | [Approvals](../../tests/test_approval_replay.py) |
-| `approve_registry_agent` | Caller | No SDK drop found | [Direct request replay](../../tests/test_approval_replay.py) |
-| `revoke_approval`, `revoke_registry_approval` | 204 | No SDK drop found | [Direct repeats, SDK revoke and session check](../../tests/test_approval_replay.py) |
+| `outcome`, `review`, `feedback`, `erase` | Automatic | Before, lost, body | [Client](../../tests/test_client_contract.py), [privacy and later corrections](../../tests/test_replay_matrix.py) |
+| `grade`, `acknowledge_notice` | Automatic | Before, lost, body | [Grading](../../tests/test_written_routes.py), [notice](../../tests/test_notice.py) |
+| `approve_automation` | Automatic | Before, lost, body | [Approvals](../../tests/test_approval_replay.py) |
+| `approve_registry_agent` | Automatic | Before, lost, body | [Registry grant](../../tests/test_approval_replay.py) |
+| `revoke_approval`, `revoke_registry_approval` | 204 | Before, lost | [Revocation and replacement](../../tests/test_approval_replay.py) |
 | `decide_fhir`, `fhir_decide`, `smart_decide` | Automatic | Before, lost, body | [FHIR](../../tests/test_fhir_retry_client.py), [SMART](../../tests/test_smart_retry_client.py) |
 | `cds_invoke`, `evaluate` | Automatic | Before, lost, body | [CDS](../../tests/test_cds_decision_replay.py), [evaluation](../../tests/test_evaluation_replay.py) |
-| `card_feedback`, `set_connection` | Automatic | Before, lost | [Card batches](../../tests/test_cds_feedback_replay.py), [connection revisions](../../tests/test_connection_replay.py) |
+| `card_feedback`, `set_connection` | Automatic | Before, lost, body | [Card batches](../../tests/test_cds_feedback_replay.py), [connection revisions](../../tests/test_connection_replay.py) |
 | `clear_connection`, `revoke_api_key`, `revoke_invitation`, `remove_membership`, `revoke_client` | 204 | Before, lost | [Administrative removals](../../tests/test_admin_retry.py) |
-| `create_api_key`, `rotate_api_key`, `create_invitation`, `register_client`, `replace_client_keys` | Caller | Before, lost | [Issuance and replacement](../../tests/test_admin_retry.py) |
-| `request_access`, `accept_invitation`, `handle_access_request`, `set_membership_roles` | Caller | Before, lost | [Joins](../../tests/test_join_retry.py), [membership](../../tests/test_membership_retry.py) |
-| `begin_upload`, `upload_part`, `complete_upload`, `add_dataset` | Automatic | Lost | [Parts](../../tests/test_store_part_replay.py), [completion](../../tests/test_upload_completion.py) |
-| `build_improvement`, `create_job`, `decide_proposed_test` | Automatic | Lost | [Selection](../../tests/test_dataset_replay.py), [queue](../../tests/test_queued_job_replay.py), [choice](../../tests/test_proposal_replay.py) |
+| `create_api_key`, `rotate_api_key`, `create_invitation`, `register_client`, `replace_client_keys` | Automatic | Before, lost, body | [Issuance and replacement](../../tests/test_admin_retry.py) |
+| `request_access`, `accept_invitation`, `handle_access_request`, `set_membership_roles` | Automatic | Before, lost, body | [Joins](../../tests/test_join_retry.py), [membership](../../tests/test_membership_retry.py) |
+| `begin_upload`, `upload_part`, `complete_upload`, `add_dataset` | Automatic | Before, lost, body | [Parts](../../tests/test_store_part_replay.py), [completion](../../tests/test_upload_completion.py) |
+| `build_improvement`, `create_job`, `decide_proposed_test` | Automatic | Before, lost, body | [Selection](../../tests/test_dataset_replay.py), [queue](../../tests/test_queued_job_replay.py), [choice](../../tests/test_proposal_replay.py) |
 | `upload_archive`, `copy_agent`, `edit_version`, `pull_agent` | Automatic | Before, lost, body | [Admission](../../tests/test_store_admission_client.py), [pull](../../tests/test_store_pull_client.py) |
 | `add_store_key`, `revoke_store_key`, `promote_version`, `retire_promotion`, `withdraw_version` | Automatic | Before, lost, body | [Store administration](../../tests/test_store_admin_client.py) |
 | `test_version`, `advance_job` | Automatic | Before, lost, body | [Tests](../../tests/test_version_test_replay.py), [steps](../../tests/test_job_advance_client.py) |
 | `claim_namespace`, `add_publisher_key`, `mint_publisher_token`, `register_site`, `add_site_key`, `revoke_site_key`, `decide_site`, `decide_namespace`, `set_publisher_type`, `review_version`, `recall_version`, `delete_version` | Automatic | Before, lost, body | [Registry client](../../tests/test_registry_retry_client.py), [registry commits](../../tests/test_registry_retries.py) |
 | `revoke_publisher_token` | 204 | Before, lost | [Registry client](../../tests/test_registry_retry_client.py) |
 
-The source inventory above identifies 58 before-dispatch, 65 lost-answer and 28
-body-cut cases by method. Start with the three approval gaps. Add before-dispatch
-cases for the seven store methods marked **Lost** only. Those seven plus card
-feedback and connection PUT are the nine automatic body retries that still need
-matching SDK-to-app body cuts in this inventory.
+The first map at `f1189fb0` identified 58 before-dispatch, 65 lost-answer
+and 28 body-cut cases by method. At `6f46ad2b` the additional
+[application tests](../../tests/test_client_contract.py) extend the first
+two to 68 and the last to all 59 methods with a JSON answer. The first
+focused run passed 96 SQLite cases. The independent 204 checks have no
+JSON prefix to cut. The original reservation and any subsequent ownership
+transfer remain database concerns.
 
-[Client._send](../../src/mendari/client/_client.py) opts only some calls into
-`READ_KEYED_BYTES`. [Retrying._keyed](../../src/mendari/retrying.py) can retry a body
-cut only while it owns that read. For a future SDK fix, move the remaining JSON
-success reads inside that bounded try. Remove names from `CALLER_RESEND` as both
-kinds of interruption recover automatically. Keep 204 empty, respect terminal refusals
-and preserve the original answer bytes. Do not treat the current passing characterization
-as closure of the body-read gaps.
+[Client._send](../../src/mendari/client/_client.py) sets `READ_KEYED_BYTES`
+for every keyed operation. [Retrying._keyed](../../src/mendari/retrying.py)
+reads a bounded JSON object or an empty 204 before handing the result back
+to the caller. The 16 MiB cap and total deadline still apply. A retry after
+an interrupted answer must preserve the request bytes and operation key.
+A complete reply retains its original JSON bytes for receipt checks.
 
 For every method, independently verify current authorization, conflicting inputs,
 concurrent owners, a later state change, cuts on either side of the business commit
