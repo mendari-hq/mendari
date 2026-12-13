@@ -205,6 +205,46 @@ def test_summary_returns_aggregates_only(queue: Queue, monkeypatch: pytest.Monke
         http._queue(*queue, None)
 
 
+@pytest.mark.parametrize("fault", ["arguments", "summary", "feedback"])
+def test_exact_values_are_required_even_when_ids_and_audit_events_match(
+    queue: Queue, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    store, client, *_ = queue
+    get = client.get
+    changed = False
+
+    def substituted(path: str, **kwargs: Any) -> httpx.Response:
+        nonlocal changed
+        reply = get(path, **kwargs)
+        if path == "/api/review/summary" and fault == "summary":
+            summary = reply.json()
+            for item in summary:
+                for key in ("stat", "asap", "urgent"):
+                    if item[key] in (0, 1):
+                        item[key] = bool(item[key])
+                        changed = True
+            return httpx.Response(200, json=summary)
+        if path == "/api/review" and fault != "summary":
+            rows = reply.json()
+            for row in rows:
+                if fault == "feedback" and row["feedback_up"] in (0, 1):
+                    row["feedback_up"] = bool(row["feedback_up"])
+                    changed = True
+                for action in row.get("actions", []):
+                    if fault == "arguments" and action.get("arguments") is not None:
+                        action["arguments"] = {"queue": "another-team"}
+                        # A matching hash in the response must not replace the original.
+                        action["arguments_hash"] = store.phi.arguments_hash(action["arguments"])
+                        changed = True
+            return httpx.Response(200, json=rows)
+        return reply
+
+    monkeypatch.setattr(client, "get", substituted)
+    with pytest.raises(ValueError, match="wrong (action arguments|summary|queue counts)"):
+        http._queue(*queue, None)
+    assert changed
+
+
 class _Meter:
     """A deterministic clock and the reset-on-take counter used by bench_chain."""
 

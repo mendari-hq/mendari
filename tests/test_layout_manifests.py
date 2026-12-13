@@ -120,6 +120,8 @@ def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
         AuditStore(db_target, migrate=True).close()
     report = preflight.inspect_database(db_target, expected=preflight.SETS["engine"]).fields()
     assert not report["ok"] and report["stores"][0]["missing"] == (f"index decisions.{AGENT}",)
+    assert report["stores"][1]["action"] == "absent"
+    assert report["blockers"] == ["layout:mendari-engine"]
     execute(db_target, INDEXES[1].replace("pending'", "resolved'"))
     for reading in (False, True):
         with pytest.raises(MendariError, match=f"changed.*{AGENT}"):
@@ -143,8 +145,13 @@ def test_a_separate_serving_schema_cannot_inherit_the_direct_targets_indexes() -
         prepare(direct)
         with pytest.raises(MendariError, match="layout"):
             AuditStore(served, migrate_url=direct).close()
+        with pytest.raises(MendariError, match="layout"):
+            AuditStore(direct, migrate_url=served).close()
         with AuditStore(direct + "&application_name=queue_trial", migrate_url=direct) as same:
             assert same._db.layout_revision == 1 and same.verify()["ok"]
+        execute(direct, f"DROP INDEX {AGENT}")
+        with pytest.raises(MendariError, match=f"missing.*{AGENT}"):
+            AuditStore(direct, migrate_url=served).close()
 
 
 @pytest.mark.parametrize("fault", ["missing", "modified", "inconsistent", "addition"])
