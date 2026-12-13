@@ -1372,3 +1372,25 @@ variants reproduced 3,169. This path keeps progress, its paid pause, usage
 and the caller's receipt together. The measured bound now includes this
 case. The statement count stayed at one, the parameter count at 36 and
 the locked opening at seven rows. No other site changed in the capture.
+
+### Interrupted job saves and caller recovery
+
+At `07bd5d4d`, a confirmed rollback clears the writer's submission evidence
+before the next retry wait. A read batch advances once after a successful
+retry. In the compound SQLite checks a source erased during backoff left
+the original three calls counted, and the attempted batch sequence
+`1, 1, 2, 3` produced one receipt per source. An uncertain submission
+continues to block a second write.
+
+Independent review also distinguished a metered 429 from a paid call when
+the input audit write fails. At `b10934b1` all twelve controls in the
+[usage handoff tests](../../tests/test_job_usage_handoff.py) passed on
+SQLite and direct Postgres. A first refused send stayed counted with
+zero priced calls, no quota consumed and no payment warning. Losing an earlier completed case or a paid
+draw still required consent. SQLite refused the actual COMMIT. The
+Postgres control stopped the writer before submission. An in-memory
+meter lost before any durable record cannot be recovered by these checks.
+
+The [transport matrix](e4-transport-matrix.md) keeps interrupted responses
+separate from database outcomes and from a fresh authorization to perform
+an effect.

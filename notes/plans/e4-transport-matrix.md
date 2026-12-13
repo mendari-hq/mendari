@@ -97,6 +97,41 @@ to the caller. The 16 MiB cap and total deadline still apply. A retry after
 an interrupted answer must preserve the request bytes and operation key.
 A complete reply retains its original JSON bytes for receipt checks.
 
+### Recovering an answer and running an effect
+
+At `6f46ad2b` a 25-file run passed 1,811 SDK, application and database
+checks. Independent review identified a gap outside the scripted response
+matrix. With signing off, an old release could be returned after a hold
+took effect. An effect could also run when a new client had exhausted all
+its attempts to recover a fresh release. No prior token was needed to
+reproduce either finding.
+
+At `292b71ba` the runner requires a current judgment. An unsigned caller
+can still request history with its original key. A fresh ask shares the
+first ask's deadline. Zero retry time permits a single bounded attempt.
+The response reader accounts for the time between the last byte and EOF,
+including an empty response. A separate selection passed 1,135 checks
+with four skips using the two database backends and the pooler fixture.
+It covered the lost-response and hold ordering, repeated historical
+replies on first use, elapsed bounds, and the original transport matrix.
+These runs overlap. The transport cases do not establish atomicity of
+an external effect. The runner still needs its own deduplication by
+`effect_key`.
+
+The action checks in [the SDK contract](../../tests/test_client_contract.py)
+insert a hold after the server releases the action and before the client
+recovers its reply. The effect count must stay at zero. The [deadline tests](../../tests/test_keyed_json_replies.py)
+use one controlled clock for the client and transport. Reproduce the
+selection with the project's isolated direct and pooled test fixtures.
+
+```sh
+uv run --offline --frozen pytest -n0 tests/test_client_contract.py \
+  tests/test_keyed_json_replies.py tests/test_retry_transport_matrix.py \
+  tests/test_retry_contract.py tests/test_client_bounds.py
+```
+
+### Additional operation evidence
+
 For every method, independently verify current authorization, conflicting inputs,
 concurrent owners, a later state change, cuts on either side of the business commit
 and durable rows, audit events, usage and upstream calls. Exercise joining without
