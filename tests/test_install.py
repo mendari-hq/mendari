@@ -173,7 +173,15 @@ def test_the_first_commands_are_the_ones_a_new_developer_types() -> None:
 def test_the_commands_run_as_on_a_new_machine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("MENDARI_AGENTS_PATH", "MENDARI_AGENT_URL", "LLM_API_KEY", "PYTHONPATH"):
+    for name in (
+        "MENDARI_AGENTS_PATH",
+        "MENDARI_AGENT_URL",
+        "LLM_API_KEY",
+        "PYTHONPATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONPYCACHEPREFIX",
+        "PYTHONWARNINGS",
+    ):
         monkeypatch.setenv(name, "set")
     monkeypatch.setenv("VIRTUAL_ENV", str(ROOT / ".venv"))
     monkeypatch.setenv("PATH", "/usr/bin")
