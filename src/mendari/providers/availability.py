@@ -110,6 +110,11 @@ class Permit:
 
     @contextmanager
     def transport(self) -> Iterator[None]:
+        """Enter at the logical send, after preflight and quota admission.
+
+        A local pool refusal can count as a metered send without starting
+        an attempt clock. It is inconclusive for remote availability.
+        """
         if self._done or self._taken:
             raise RuntimeError("provider permit has already been used")
         self._taken = True
@@ -182,11 +187,11 @@ class Window:
                 call._done = True
             if grant.entry is None:
                 continue
-            sent = [
-                call.exchange for call in grant.calls if call.exchange and call.exchange.started
-            ]
-            valid = any(call.valid for call in grant.calls)
-            failed = bool(sent) and all(reply.full_timeout for reply in sent)
+            sent = [call for call in grant.calls if call._taken]
+            valid = any(call.valid for call in sent)
+            failed = bool(sent) and all(
+                call.exchange is not None and call.exchange.full_timeout for call in sent
+            )
             event = self._table._finish(grant, self._decision, bool(sent), valid, failed)
             if event:
                 self.events[event] += 1
@@ -289,7 +294,7 @@ class CircuitTable:
             if valid:
                 entry.failures.clear()
             elif failed:
-                entry.failures = {k: at for k, at in entry.failures.items() if now - at < _WINDOW}
+                entry.failures = {k: at for k, at in entry.failures.items() if now < at + _WINDOW}
                 entry.failures.setdefault(decision, now)
                 if len(entry.failures) == _THRESHOLD:
                     entry.failures.clear()
