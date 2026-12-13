@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import astuple, replace
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -23,7 +23,17 @@ class Stub:
     def dispatch(self, offer: Offer) -> Observation:
         self.calls += 1
         self.history[offer.operation] += 1
-        observed = Observation(*astuple(offer), 10 * self.calls, 10 * self.calls + 5, 200, True)
+        observed = Observation(
+            offer.minute,
+            offer.slot,
+            offer.due_ns,
+            offer.operation,
+            offer.owner,
+            10 * self.calls,
+            10 * self.calls + 5,
+            200,
+            True,
+        )
         if self.calls == 2 and self.fault:
             wrong: dict[str, Any] = {
                 "owner": 100,
