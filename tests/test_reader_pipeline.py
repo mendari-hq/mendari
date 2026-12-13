@@ -53,6 +53,8 @@ def test_one_read_rejects_row_locks_and_leaves_writes_in_their_own_sessions(
         read = store._db.select
         with pytest.raises(ValueError, match="lock"):
             read(Read("SELECT name FROM settings", lock=True))
+        with pytest.raises(ValueError, match="SELECT"):
+            read(Read("WITH src AS (SELECT 1) DELETE FROM settings WHERE 0 = 1"))
         assert read(Read("SELECT ? AS n", (17,))) == [{"n": 17}]
         assert read(Read("SELECT name FROM settings WHERE name = ?", ("absent",))) == []
 
@@ -121,8 +123,9 @@ def test_watchdog_race_drops_an_answer_even_after_success(
 
 
 @pytest.mark.parametrize("advance", ["checkout", "return"])
+@pytest.mark.parametrize("subject", ["key", "approval"])
 def test_expiry_is_checked_across_the_reader_turn(
-    target: str, monkeypatch: pytest.MonkeyPatch, advance: str
+    target: str, monkeypatch: pytest.MonkeyPatch, advance: str, subject: str
 ) -> None:
     now = datetime(2026, 12, 1, tzinfo=UTC)
     later = now + timedelta(days=1)
@@ -130,6 +133,15 @@ def test_expiry_is_checked_across_the_reader_turn(
         key = store.create_api_key(
             name="test", role="viewer", org="test", created_by="fixture", days=1
         )
+        store.approve_automation(
+            agent_id="test/reader",
+            agent_digest="v1",
+            risk_level=2,
+            approver="fixture",
+            reference="example",
+            expires_at=key["expires_at"],
+        )
+        assert store.active_approval("test/reader", "v1")
         original = db._pipelined
 
         def returned(*args: Any, **kwargs: Any) -> Any:
@@ -146,4 +158,24 @@ def test_expiry_is_checked_across_the_reader_turn(
 
         monkeypatch.setattr(db, "_pipelined", returned)
         with failpoints.install({"db.session.open": checked}):
-            assert store.api_key(key["key"]) is None
+            if subject == "key":
+                assert store.api_key(key["key"]) is None
+            else:
+                assert store.active_approval("test/reader", "v1") is None
+
+
+def test_failpoints_surround_one_whole_reader_pipeline(target: str) -> None:
+    reached: list[str] = []
+
+    def seen(name: str, context: Any) -> None:
+        reached.append(name)
+
+    with AuditStore(target) as store, failpoints.install({}, every=seen):
+        assert store._db.select(Read("SELECT 1 AS n")) == [{"n": 1}]
+    assert reached == [
+        "db.session.open",
+        "db.statement.before",
+        "db.commit.before",
+        "db.statement.after",
+        "db.commit.after",
+    ]
