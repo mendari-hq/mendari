@@ -28,6 +28,7 @@ from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
+from tests import test_data_lifetime_grading as grading
 from tests import test_data_lifetime_text as prose
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
 from tests.support import data_lifetime as lifetime
@@ -415,6 +416,17 @@ def test_covered_grading(tmp_path: Path, operation: str) -> None:
             assert len(rows) == 2 and all(r["body"] is None and r["erased_at"] for r in rows)
         assert store.verify(notes=True)["ok"]
         assert not inspect_store(path, store.phi, markers)
+    with encrypted_store(path) as reopened:
+        assert not inspect_store(path, reopened.phi, markers)
+        reopened_rounds = WrittenStore(reopened)
+        assert reopened_rounds.progress(made["round"], org=ORG_A)["erased"] == 2
+        (listed,) = reopened_rounds.rounds(ORG_A)
+        assert listed["id"] == made["round"]
+        if operation == "close":
+            assert listed["state"] == "closed" and listed["report"] == report
+        else:
+            assert listed["state"] == "open" and listed["report"] is None
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_covered_limiter(tmp_path: Path) -> None:
@@ -649,6 +661,24 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "registry_approvals.registry",
             "decisions.record",
             "audit_events.payload",
+        },
+        grading.test_retained_grade_history.__name__: {
+            "written_rounds.id",
+            "written_rounds.header",
+            "written_rounds.ledger",
+            "written_items.id",
+            "written_items.round_id",
+            "written_items.item",
+            "written_assignments.id",
+            "written_assignments.round_id",
+            "written_assignments.item_id",
+            "written_assignments.user_id",
+            "written_assignments.grades",
+            "audit_events.payload",
+        },
+        grading.test_retained_open_assignment.__name__: {
+            "written_assignments.id",
+            "written_assignments.user_id",
         },
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
