@@ -10,7 +10,7 @@ import json
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from mendari.cli import main
+from mendari.core import clock
 from mendari.core.agent import agent_digest, load_agent
 from mendari.core.agent_store import PURGE_BATCH, AgentStore, StoreError
 from mendari.core.audit import AuditStore
@@ -221,6 +222,28 @@ def test_a_version_of_one_organization_is_not_loaded_for_another(
     assert agents.versions(ORG_B) == []
     with pytest.raises(StoreError):
         agents.withdraw(ORG_B, stored.digest, by="user-9")
+
+
+@pytest.mark.parametrize("microsecond", [0, 123_000, 999_000])
+def test_withdrawal_grace_is_strict_at_the_same_instant_in_any_offset(
+    agents: AgentStore, tmp_path: Path, microsecond: int
+) -> None:
+    withdrawn = datetime(2026, 1, 19, 12, 0, 0, microsecond, tzinfo=UTC)
+    files = files_of(renamed(tmp_path))
+    with clock.override(utc=lambda: withdrawn):
+        version = agents.put(ORG_A, files, by="author", source="upload")
+        grant = agents.withdraw(ORG_A, version.digest, by="author")
+    assert datetime.fromisoformat(grant["state_at"]) == withdrawn
+    cutoff = withdrawn + timedelta(days=30)
+    for offset in (0, 5, -4):
+        at = cutoff.astimezone(timezone(timedelta(hours=offset)))
+        assert agents.purge(now=at - timedelta(microseconds=1)) == 0
+        assert agents.purge(now=at) == 0
+    assert agents.files(ORG_A, version.digest) == files
+    after = (cutoff + timedelta(microseconds=1)).astimezone(timezone(timedelta(hours=-4)))
+    assert agents.purge(now=after) == len({hashlib.sha256(raw).digest() for raw in files.values()})
+    assert agents.purge(now=after) == 0
+    assert agents.verify()["ok"] and agents.store.verify()["ok"]
 
 
 def test_the_same_file_is_kept_once_and_removed_with_its_last_version(
