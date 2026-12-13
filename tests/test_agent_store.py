@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
@@ -230,7 +231,7 @@ def test_withdrawal_grace_is_strict_at_the_same_instant_in_any_offset(
 ) -> None:
     withdrawn = datetime(2026, 1, 19, 12, 0, 0, microsecond, tzinfo=UTC)
     files = files_of(renamed(tmp_path))
-    with clock.override(utc=lambda: withdrawn):
+    with clock.override(utc=lambda: withdrawn, monotonic=time.monotonic, chain_uses_clock=True):
         version = agents.put(ORG_A, files, by="author", source="upload")
         grant = agents.withdraw(ORG_A, version.digest, by="author")
     assert datetime.fromisoformat(grant["state_at"]) == withdrawn
