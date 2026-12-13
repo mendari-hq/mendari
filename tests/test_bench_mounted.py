@@ -65,6 +65,44 @@ def report(tmp_path_factory: pytest.TempPathFactory) -> bench.JSON:
     return data
 
 
+def test_cross_backend_summary_requires_two_matching_complete_cuts(
+    report: bench.JSON, tmp_path: Path
+) -> None:
+    from tests.support.mounted_pair import compare, read
+
+    # Arithmetic control only. The runner, separately, must provide two genuine reports.
+    sqlite = copy.deepcopy(report)
+    sqlite["machine"]["dirty"] = False
+    pg = copy.deepcopy(sqlite)
+    pg["backend"] = "postgres"
+    pg["image"] = json.loads((bench.ROOT / "tests/baselines/postgres.json").read_bytes())["image"]
+    for stage in pg["measurements"].values():
+        stage["backend"] = "postgres"
+    good = compare(sqlite, pg)
+    assert good["qualifying"] is False
+    assert good["fixture_sha256"] == report["fixture"]["sha256"]
+    assert good["observations"]["sqlite"]["engine"]["events"] == 200
+    assert good["observations"]["postgres"]["registry"]["leaves"] == 202
+    assert "checkpoint" not in good and "head" not in good
+    for left, right in ((sqlite, sqlite), (pg, pg), (pg, sqlite)):
+        with pytest.raises(ValueError):
+            compare(left, right)
+    for key, replacement in (("dirty", True), ("commit", "3" * 40)):
+        with pytest.raises(ValueError):
+            compare(sqlite, {**pg, "machine": {**pg["machine"], key: replacement}})
+    with pytest.raises(ValueError):
+        compare(sqlite, {**pg, "failed": ["verify"]})
+    with pytest.raises(ValueError):
+        compare(sqlite, {**pg, "measurements": {}})
+    file = tmp_path / "record.json"
+    for wrong in (b'{"recipe":1,"recipe":2}', b"[]", b"{}" + b" " * bench.MAX_BYTES):
+        file.write_bytes(wrong)
+        with pytest.raises(ValueError):
+            read(file)
+    file.write_bytes(bench.encoded(sqlite))
+    assert read(file) == sqlite
+
+
 def test_real_mounted_cut_is_reproducible_in_both_opening_orders(report: bench.JSON) -> None:
     from tests.support import bench_mounted as mounted
     from tests.support.bench_data_fixture import Scenario
