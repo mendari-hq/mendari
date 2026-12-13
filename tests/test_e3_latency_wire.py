@@ -581,7 +581,8 @@ def test_wire_cli_is_explicit_and_keeps_the_basic_meter_available(
     assert all(t.observe for t in trials) and [t.wire for t in trials] == [False, True]
 
 
-def test_keyed_success_must_include_its_actual_lookup_and_reservation_turns() -> None:
+@pytest.mark.parametrize("missing", ["retirement", "approval", None])
+def test_success_needs_all_its_actual_reader_and_reservation_turns(missing: str | None) -> None:
     from tests.support import e3_latency_wire as wire
     from tests.support import load_diagnostics as diag
     from tests.support import load_job as job
@@ -590,7 +591,8 @@ def test_keyed_success_must_include_its_actual_lookup_and_reservation_turns() ->
     header, took = sample()
     a = job.Answer(job.ORG_B, 0, 0, took, 200, timing=header)
     trial = Trial("balanced", observe=True, wire=True)
-    assert diag.observation(a, trial) is not None
+    # This sample doesn't attribute either of the two mandatory reads.
+    assert diag.observation(a, trial) is None
     a.keyed = True
     assert diag.observation(a, trial) is None
     clock = Clock()
@@ -599,15 +601,25 @@ def test_keyed_success_must_include_its_actual_lookup_and_reservation_turns() ->
     with meter.section("auth"):
         clock.session(meter, CREDENTIAL)
     meter.guard_ns = clock.now()
-    clock.session(meter, "mendari.core.idempotency:IdempotencyKeys.look_up")
-    clock.session(meter, "mendari.core.idempotency:IdempotencyKeys.reserve", combined=True)
+    for site, label in (
+        ("mendari.core.audit._base:_Base.ready_to_keep", "retirement"),
+        ("mendari.core.audit._governance:_Governance.active_approval", "approval"),
+    ):
+        clock.session(meter, "unattributed" if missing == label else site)
     meter.begin("provider")
     clock.advance(1)
     meter.end("provider")
     clock.session(meter, RECORD, combined=True)
     a.timing = meter.header()
     a.took = 0.2
-    assert diag.observation(a, trial) is not None
+    assert diag.observation(a, trial) is None
+    a.keyed = False
+    assert (diag.observation(a, trial) is not None) == (missing is None)
+    clock.session(meter, "mendari.core.idempotency:IdempotencyKeys.look_up")
+    clock.session(meter, "mendari.core.idempotency:IdempotencyKeys.reserve", combined=True)
+    a.timing = meter.header()
+    a.keyed = True
+    assert (diag.observation(a, trial) is not None) == (missing is None)
     a.keyed = False
     assert diag.observation(a, trial) is None
     a.timing = json.dumps(["admitted", "other", 0, 0, *[0 for _ in spy.PARTS]])

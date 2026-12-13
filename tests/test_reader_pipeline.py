@@ -97,8 +97,9 @@ def test_failed_pipeline_cannot_return_an_answer_or_start_a_writer(
         assert read(Read("SELECT 2 AS n")) == [{"n": 2}]
 
 
+@pytest.mark.parametrize("disconnect", [False, True])
 def test_watchdog_race_drops_an_answer_even_after_success(
-    target: str, monkeypatch: pytest.MonkeyPatch
+    target: str, monkeypatch: pytest.MonkeyPatch, disconnect: bool
 ) -> None:
     with AuditStore(target) as store:
         read = store._db.select
@@ -109,6 +110,8 @@ def test_watchdog_race_drops_an_answer_even_after_success(
         def send(*args: Any, **kwargs: Any) -> Any:
             nonlocal sent
             sent = True
+            if disconnect:
+                db._shut(args[0])
             return original(*args, **kwargs)
 
         def fired(armed: Any) -> bool:
@@ -117,8 +120,9 @@ def test_watchdog_race_drops_an_answer_even_after_success(
         with monkeypatch.context() as patch:
             patch.setattr(db, "_pipelined", send)
             patch.setattr(db._WATCHDOG, "disarm", fired)
-            with pytest.raises(StoreBusy):
+            with db.within(clock.monotonic() + 5.0, own=True), pytest.raises(StoreBusy) as busy:
                 read(Read("SELECT 1 AS n"))
+            assert type(busy.value) is StoreBusy and busy.value.wait == "statement"
         assert sent and read(Read("SELECT 2 AS n")) == [{"n": 2}]
 
 
@@ -146,22 +150,57 @@ def test_expiry_is_checked_across_the_reader_turn(
 
         def returned(*args: Any, **kwargs: Any) -> Any:
             nonlocal now
+            if subject == "key":
+                (_, _, bound) = args[1][-2]
+                assert bound[-1] == clock.utc_iso()
             rows = original(*args, **kwargs)
             if advance == "return":
                 now = later
             return rows
 
-        def checked(*args: Any, **kwargs: Any) -> None:
+        assert isinstance(store._db, db.PostgresBackend)
+        checkout = store._db._readers.getconn
+
+        def checked(*args: Any, **kwargs: Any) -> Any:
             nonlocal now
+            connection = checkout(*args, **kwargs)
             if advance == "checkout":
                 now = later
+            return connection
 
         monkeypatch.setattr(db, "_pipelined", returned)
-        with failpoints.install({"db.session.open": checked}):
-            if subject == "key":
-                assert store.api_key(key["key"]) is None
-            else:
-                assert store.active_approval("test/reader", "v1") is None
+        monkeypatch.setattr(store._db._readers, "getconn", checked)
+        if subject == "key":
+            assert store.api_key(key["key"]) is None
+        else:
+            assert store.active_approval("test/reader", "v1") is None
+        assert now == later
+
+
+@pytest.mark.parametrize(
+    "expires",
+    [
+        "2026-12-01T12:30:00Z",
+        "2026-12-01T13:30:00+01:00",
+        "2026-12-01T07:30:00-05:00",
+        "2026-12-01T12:30:00",
+    ],
+)
+def test_approval_expiry_follows_the_record_writers_instant(db_target: str, expires: str) -> None:
+    expiry = datetime(2026, 12, 1, 12, 30, tzinfo=UTC)
+    now = expiry - timedelta(milliseconds=1)
+    with clock.override(utc=lambda: now, monotonic=lambda: 0.0), AuditStore(db_target) as store:
+        store.approve_automation(
+            agent_id="test/reader",
+            agent_digest="v1",
+            risk_level=2,
+            approver="test",
+            reference="test",
+            expires_at=expires,
+        )
+        assert store.active_approval("test/reader", "v1")
+        now = expiry
+        assert store.active_approval("test/reader", "v1") is None
 
 
 def test_failpoints_surround_one_whole_reader_pipeline(target: str) -> None:
