@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from mendari.core import db as database
 from mendari.core import failpoints
 from mendari.core.agent_store import StoreError
 from mendari.core.audit import _decisions
@@ -161,3 +162,79 @@ def test_a_displaced_claim_cannot_write_its_usage_again_when_reading_progress_fa
     refused = advance(site, ident, key, who=sample.headers)
     assert refused.status_code == 409 and stored(site, ident)["claim"] == "other"
     check(sample, before, calls, 2)
+
+
+def refuse_sqlite_commit(session: Any, commit: Any, writes: Any, returning: str) -> None:
+    """Force SQLite itself to refuse COMMIT after receiving the whole write."""
+    connection = session.connection
+    connection.execute("CREATE TEMP TABLE busy_row(n INTEGER)")
+    open_rows = connection.execute("INSERT INTO busy_row VALUES (1), (2) RETURNING n")
+    try:
+        commit(session, writes, returning)
+    except StoreBusy as error:
+        assert session.commit_started and not session.committed and connection.in_transaction
+        assert getattr(error.__context__, "sqlite_errorname", None) == "SQLITE_BUSY"
+        raise
+    else:
+        pytest.fail("expected SQLite to refuse the commit")
+    finally:
+        open_rows.close()
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+@pytest.mark.parametrize("point", ["read", "erasure", "cancel"])
+def test_a_real_rollback_does_not_own_usage_or_count_a_read_twice(
+    sample: Sample, monkeypatch: pytest.MonkeyPatch, key: str | None, point: str
+) -> None:
+    site = sample.world
+    if site.db.backend != "sqlite":
+        pytest.skip("SQLite local commit refusal")
+    ident = sample.create().json()["id"]
+    before = reads(sample)
+    calls = bill(monkeypatch, 0)
+    commit = database.SqliteSession.commit_with
+    visits: list[int] = []
+    changed: list[str] = []
+
+    def refuse(self: Any, writes: Any, returning: str) -> Any:
+        staged = self.staged.get("audit_events")
+        if point == "read":
+            if not staged or staged[2][0]["event"] != "input.read":
+                return commit(self, writes, returning)
+            visits.append(sample.cases[::-1].index(staged[2][0]["decision_id"]) + 1)
+        else:
+            tables = {w.table for w in getattr(writes, "writes", writes)}
+            if not {"store_jobs", "usage_ledger"} <= tables:
+                return commit(self, writes, returning)
+            visits.append(0)
+        if len(visits) == 1:
+            return refuse_sqlite_commit(self, commit, writes, returning)
+        result = commit(self, writes, returning)
+        if point == "read" and visits == [1, 1, 2]:
+            assert self.committed
+            raise RuntimeError("synthetic post-commit interruption")
+        return result
+
+    def backoff(_: float) -> float:
+        if point != "read" and visits == [0] and not changed:
+            assert not usage(site) and stored(site, ident)["done"] == 0
+            changed.append(point)
+            if point == "erasure":
+                sample.erase()
+            else:
+                raise RuntimeError("synthetic interrupted backoff")
+        return 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_decisions, "_APPEND_BATCH", 1)
+        patch.setattr(database.ids, "jitter", backoff)
+        patch.setattr(database.SqliteSession, "commit_with", refuse)
+        if point == "erasure":
+            result = advance(site, ident, key, who=sample.headers)
+            assert result.status_code == 200 and result.json()["state"] == "failed"
+        else:
+            with pytest.raises(InternalError, match="RuntimeError"):
+                advance(site, ident, key, who=sample.headers)
+    assert visits == ([1, 1, 2, 3] if point == "read" else [0])
+    assert stored(site, ident)["done"] == 0 and not reports(site)
+    check(sample, before, calls, 3)
