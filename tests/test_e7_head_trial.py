@@ -21,6 +21,24 @@ from tests.support import round_trips
 
 # Deliberately independent of the marks that the trial's writers read from the stores.
 MARK = {"engine": 5, "registry": 4}
+
+
+def _publication(name: str, version: str) -> trial.Event:
+    subject = f"a/{name}@{version}"
+    sample = subject.encode()
+    return (
+        subject,
+        "agent.published",
+        {
+            "agent": f"a/{name}",
+            "version": version,
+            "digest": "sha256:" + hashlib.sha256(b"agent:" + sample).hexdigest(),
+            "archive_sha256": hashlib.sha256(b"archive:" + sample).hexdigest(),
+            "source_sha256": hashlib.sha256(b"row:" + sample).hexdigest(),
+        },
+    )
+
+
 BATCH: dict[str, list[trial.Event]] = {
     "engine": [
         ("keys", "input_hash.epoch", {"key_id": "synthetic"}),
@@ -28,8 +46,8 @@ BATCH: dict[str, list[trial.Event]] = {
     ],
     "registry": [
         ("namespace:a", "namespace.approved", {"org": "a", "namespace": "a"}),
-        ("a/first", "agent.published", {"agent": "a/first", "version": "1"}),
-        ("a/second", "agent.published", {"agent": "a/second", "version": "2"}),
+        _publication("first", "1.0.0"),
+        _publication("second", "2.0.0"),
     ],
 }
 OTHER: dict[str, list[trial.Event]] = {

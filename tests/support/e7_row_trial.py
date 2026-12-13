@@ -52,6 +52,16 @@ class Connection:
         strict = "" if self.pg else " STRICT"
         self.execute(f"CREATE TABLE e7_{name} ({columns}){strict}")
 
+    def retain_id(self, table: str) -> None:
+        """Keep a progress or erasure record while its payload changes or is cleared.
+
+        These three projections have no operation that drops a historical
+        identity. SQLite REPLACE fires DELETE only with recursive triggers.
+        """
+        rule = f"{table}_identity"
+        self.forbid(table, rule, "NEW.id <> OLD.id", when="BEFORE")
+        self.forbid(table, rule, "TRUE", event="DELETE", when="BEFORE")
+
     def forbid(
         self, table: str, rule: str, condition: str, *, event: str = "UPDATE", when: str = "AFTER"
     ) -> None:
@@ -332,3 +342,5 @@ def create(db: Connection) -> None:
     _jobs_and_usage(db)
     _keys(db)
     _versions(db)
+    for table in ("round", "item", "job"):
+        db.retain_id(table)
