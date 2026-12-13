@@ -73,7 +73,9 @@ cell's page size, all 680 audited reads and the deep offset of 7,950.
 The slowest revised sample still took 955.81 ms for a small organization's
 filtered viewer request. These shared-host samples do not establish a
 latency bound. The [interrupted million-event result](engine-1m-41-sqlite-queue-failure.json)
-remains a failed run and recorded no underlying exception.
+remains a failed run and recorded no underlying exception. A subsequent
+[isolated queue check](queue-recovery.md) verified the returned pages and
+exposed slow reads for small and empty organizations.
 
 ## Why the database plan matters
 
