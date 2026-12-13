@@ -129,6 +129,24 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
     )
 
 
+def test_provider_experiments_are_documented_but_left_off_in_each_example() -> None:
+    for path, separator in (
+        (SITE / "docker-compose.yml", "="),
+        (DEPLOY / "onprem" / ".env.example", "="),
+        (DEPLOY / "kubernetes" / "mendari.yaml", ":"),
+    ):
+        text = path.read_text()
+        for name, default in (
+            ("MENDARI_PROVIDER_DRAW_WIDTH", "1"),
+            ("MENDARI_PROVIDER_BREAKER", "off"),
+        ):
+            (line,) = [s.strip() for s in text.splitlines() if name in s]
+            assert line.startswith("#"), (path, name)
+            value = line.split(name, 1)[1].strip()
+            assert value.startswith(separator)
+            assert value[1:].strip().split()[0].strip('"') == default
+
+
 def bounded_settings() -> dict[str, str]:
     """Service bounds and their defaults from the settings the deployment reads."""
     bounds = Bounds()
