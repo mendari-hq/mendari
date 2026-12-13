@@ -14,7 +14,9 @@ from mendari.client import OPERATIONS
 from tests.conftest import POSTGRES_URL
 from tests.support.retry_effects import CASES, inventory
 from tests.support.retry_outcomes import SCENARIOS, Evidence, check_evidence, exercise
+from tests.support.round_trips import RoundTrips
 from tests.test_idempotency import POOLER_URL
+from tests.test_round_trips import trips as trips
 
 FULL = os.environ.get("MENDARI_RETRY_EFFECTS") == "all"
 BACKEND = os.environ.get("MENDARI_RETRY_BACKEND", "postgres")
@@ -41,6 +43,22 @@ def test_a_disconnected_request_needs_an_independent_transaction_observation() -
     check_evidence(unknown, "hold", "postgres", "unknown-abort")
     with pytest.raises(AssertionError):
         check_evidence(unknown, "hold", "postgres", "unknown-commit")
+
+
+def test_the_commit_fault_never_adds_work_to_the_measured_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trips: RoundTrips
+) -> None:
+    if not POSTGRES_URL:
+        pytest.skip("requires the disposable Postgres fixture")
+    with trips.measure() as measured:
+        event = exercise(inventory(CASES)["hold"], "aborted", tmp_path, monkeypatch, "postgres")
+    check_evidence(event, "hold", "postgres", "aborted")
+    writes = [
+        session.statements
+        for session in measured.exclusive
+        if session.site.endswith(":_Governance.hold_automation") and session.statements
+    ]
+    assert len(writes) >= 2 and set(writes) == {1}
 
 
 @pytest.fixture(scope="module", autouse=True)
