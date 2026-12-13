@@ -404,10 +404,13 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
 tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/5`;
-0.4.0 to 0.4.2 wrote `/4`), and so does the registry (`hub_meta` row `schema`: `mendari-registry/3` since 0.4.0). Every start,
-and every command that opens the database, read-only ones included, reads the mark before
-anything else. The engine and the registry may share one database, as the hosted deployment's
-do: each checks only its own tables and mark.
+0.4.0 to 0.4.2 wrote `/4`). The registry uses the `schema` row in `hub_meta`.
+Its current mark is `mendari-registry/4`. Releases 0.4.0 through 0.5.0 wrote
+`mendari-registry/3`. Every open checks the writer and catalog. The engine and
+registry can share one database and migrate in separate transactions. After a
+failed or interrupted migration, keep admission closed and verify both marks.
+If the registry has signed a head or signing is uncertain, preserve the history
+and repair forward. See [Upgrades](upgrades.md#from-050-to-051).
 
 - **"This database was made by a pre-release version of Mendari and cannot be read or
   migrated."** The tables are there without the mark: a version from before the first release

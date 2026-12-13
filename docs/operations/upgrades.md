@@ -229,12 +229,19 @@ pair. It migrates only what is left and keeps the first backup. It will refuse t
 or switch releases while the upgrade is pending. See
 [Install at your site](../guides/install-at-your-site.md#upgrades) for recovery steps.
 
-**Kubernetes and on-premises** ([`deploy/`](https://github.com/mendari-hq/mendari/tree/main/deploy)):
-the same four steps, by hand. On Kubernetes, the Deployment and its CronJob are stopped, the
-database backed up, the Job in `deploy/kubernetes/migrate.yaml` migrates it with the new image,
-then the new release is applied; on-premises, `docker compose stop engine jobs`, a backup,
-`docker compose run --rm migrate` with the new `MENDARI_IMAGE`, then `docker compose up -d`,
-whose `migrate` step the engine and the jobs wait for. Each template's header has the commands.
+**Kubernetes and on-premises** use the [deployment templates](https://github.com/mendari-hq/mendari/tree/main/deploy).
+On Kubernetes, suspend the CronJob and stop the Deployment. [Suspension
+leaves existing Jobs running](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#schedule-suspension).
+Check Job and Pod ownership, including workers created before the current labels
+were installed. Wait for every writer to exit before the backup. The Job in
+`deploy/kubernetes/migrate.yaml` runs the migration with the new image. Keep
+schedules and admission paused until both stores have been checked. A failed
+Job may have committed one or both stores.
+
+On premises, run `docker compose stop engine jobs`, verify the backup,
+then run `docker compose run --rm migrate` with the new `MENDARI_IMAGE`.
+Verify the result before `docker compose up -d`. Each template's header
+has the commands.
 
 **The hosted deployment** (Vercel) migrates its environment's database when a new release
 starts there only where `MENDARI_MIGRATE=on` is set, as every other start: set it for
@@ -263,9 +270,13 @@ older retry code can release a newer worker's reservation.
    explains their roles. A copied preview database must never sign with the live key.
 3. Pause admission, queued retries and schedules. Stop all old writers and reconcile
    unanswered requests, paid jobs and unfinished uploads before resuming them.
-   Take and verify the final backup and signed checkpoint. For a paired installation
-   run migration preflight against the direct database target and compare both stores
-   with the intended plan before applying it. Keep the backup through the independent
+   Take and verify the final backup and signed checkpoint. For a paired Postgres
+   deployment, run `mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both --check-direct`
+   with the **serving** URL and `DATABASE_URL_UNPOOLED` set to the direct URL.
+   Recheck the saved plan with `--expected-plan` after draining. This dry run does
+   not attest to a drain or an unchanged chain. Independently verify the final
+   checkpoint and use the verified direct target for the named migration.
+   Keep the backup through the independent
    checks below. After the registry signs a
    head, restoring this backup could fork the log. Keep the history and repair
    forward. Run the new release's `mendari migrate` with the deployment's settings.
