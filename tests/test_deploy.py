@@ -2027,6 +2027,8 @@ if ARGS[0] == "compose":
             done(out=f"c-{service}\n")
     elif verb == "up":
         state["running"] = sorted(set(state["running"]) | set(named or SERVICES))
+        if "engine" in (named or SERVICES):
+            state["serving_image"] = state.get("started_image", image)
     elif verb == "stop":
         state["running"] = [s for s in state["running"] if s not in (named or SERVICES)]
         state["running"].extend(state.get("survivors", []))
@@ -2034,11 +2036,16 @@ if ARGS[0] == "compose":
         while rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
         service, asked = rest[0], " ".join(rest[1:])
+        if service == "engine" and "api/health/ready" in asked:
+            done(out=state.get("readiness", "ready") + "\n")
+        if service == "jobs" and asked.startswith("check-stopped "):
+            done(out=state["database_id"] + "\n")
         if service == "jobs" and (asked.endswith("backup") or asked.startswith("upgrade-backup ")):
-            if asked.startswith("upgrade-backup ") and rest[-1] != state["database_id"]:
+            if asked.startswith("upgrade-backup ") and rest[2] != state["database_id"]:
                 done(status=1)
             state["backups"] += 1
-            name = f"mendari-20261128T{state['backups']:06d}Z.dump"
+            suffix = "-after-0.5.0" if rest[-1] == "rollback" else ""
+            name = f"mendari-20261128T{state['backups']:06d}Z{suffix}.dump"
             (SITE / "backups" / name).write_text("a dump")
             state["copies"][name] = state["marks"]
             done(out=f"{name}\n" if asked.startswith("upgrade-backup ") else f"backup: {name}\n")
@@ -2185,6 +2192,9 @@ if ARGS[0] == "compose":
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":
+    if ARGS[-2] == "{{.Image}}":
+        ref = state.get("serving_image", settings()["MENDARI_IMAGE"])
+        done(out=state.get("ids", {}).get(ref, ref.split("@")[-1]) + "\n")
     if ARGS[-2] == "{{.State.Status}}":
         service = ARGS[-1][2:]
         status = "running" if service in state["running"] else "exited"
@@ -2221,6 +2231,7 @@ elif ARGS[0] == "run":
         if new != now:
             values["MENDARI_IMAGE"], values["MENDARI_IMAGE_PREVIOUS"] = new, now
             (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+            state["marks"] = state.get("marks_at_switch", state["marks"])
         done(out=f"image: {new}\n")
     if installer[0] == "added":  # what a release after the install brought (the log's)
         values = settings()

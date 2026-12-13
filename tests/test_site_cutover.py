@@ -440,3 +440,124 @@ def test_a_registry_signing_during_drain_stops_rollback_before_staging(tmp_path:
     assert site.running() == ["postgres"]
     assert not [line for line in site.lines() if "restore-into" in line or SWITCH in line]
     assert site.run("start").returncode == 1
+
+
+def test_an_ordinary_restore_cannot_give_the_newer_rollback_copy_to_the_old_engine(
+    tmp_path: Path,
+) -> None:
+    site = engine_only(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    original = site.note()["backup"]
+    rolled = site.run("rollback", "--restore", original, "--yes")
+    assert rolled.returncode == 0, rolled.stderr
+    # The first audit head shown by a restore must belong to the restored copy.
+    assert rolled.stdout.count('"head":') == 1
+    (safety,) = [name for name in site.made() if name != original]
+    assert safety.endswith("-after-0.5.0.dump")
+    site_state(site, calls=[])
+    refused = site.run("restore", safety, "--yes")
+    assert refused.returncode == 1 and "retry" in refused.stderr.lower()
+    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+    no_switch(site)
+
+
+def test_a_rollback_dump_keeps_its_release_warning_outside_the_site(tmp_path: Path) -> None:
+    from tests.test_deploy import Jobs
+
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "psql.rows").write_text("123-42\n")
+    result = jobs.run("upgrade-backup", "123-42", "rollback")
+    assert result.returncode == 0
+    assert jobs.dumps() == [result.stdout.strip()] == ["mendari-20261128T000000Z-after-0.5.0.dump"]
+
+
+def test_the_running_engine_must_be_the_release_that_preflight_checked(tmp_path: Path) -> None:
+    # Two current releases in the settings would normally switch in place.
+    site = Site(tmp_path, image=OTHER, marks="5.0", writers=WRITERS, serving_image=PREVIOUS)
+    for command in ((*FORWARD, "--check"), FORWARD):
+        refused = site.run(*command)
+        assert refused.returncode == 1 and "running" in refused.stderr
+        no_switch(site)
+        assert not site.made()
+
+
+@pytest.mark.parametrize("fault", ["wrong-image", "unready"])
+def test_after_possible_admission_a_bad_start_can_only_point_forward(
+    tmp_path: Path, fault: str
+) -> None:
+    options = {"started_image": PREVIOUS} if fault == "wrong-image" else {"readiness": "unready"}
+    site = engine_only(tmp_path, **options)
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and "admission" in failed.stderr.lower()
+    assert "repair forward" in failed.stderr
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert len([line for line in site.lines() if re.search(STARTS, line)]) == 1
+    assert not [line for line in site.lines() if "jobs restore-into" in line or "--back" in line]
+
+
+def test_an_image_write_reply_must_not_hide_a_change_to_the_store_pair(tmp_path: Path) -> None:
+    site = engine_only(tmp_path, marks_at_switch="5.4")
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and "upgrade --resume" in failed.stderr
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT and site.running() == ["postgres"]
+    assert site.run("start").returncode == 1
+    assert site.run(*RESUME).returncode == 1
+
+
+def test_a_verified_signature_during_the_drain_can_be_preserved_for_forward_repair(
+    tmp_path: Path,
+) -> None:
+    site = site_at(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    original = site.note()
+    site_state(site, calls=[], history_stopped="signed")
+    cut = site.run("rollback", "--restore", original["backup"], "--yes")
+    assert cut.returncode == 1 and site.run("start").returncode == 1
+    pending = site.backups / ".restore-pending"
+    evidence = pending.read_bytes()
+    # An uncertain history or changed installation cannot authorize clearing the intent.
+    site_state(site, calls=[], history_stopped="unknown")
+    assert site.run("restore", "--resume").returncode == 1
+    assert pending.read_bytes() == evidence
+    site_state(site, history_stopped="signed", database_id="123-43")
+    assert site.run("restore", "--resume").returncode == 1
+    assert pending.read_bytes() == evidence
+    site_state(site, database_id="123-42")
+    refused = site.run("restore", "--resume")
+    assert refused.returncode == 1 and "repair forward" in refused.stderr
+    assert not pending.exists() and site.note() == original
+    assert site.running() == ["postgres"] and site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert any(path.read_bytes() == evidence for path in site.backups.glob(".restore-declined-*"))
+    no_switch(site)
+
+
+def test_a_recorded_dump_cannot_hide_other_database_clients_on_resume(tmp_path: Path) -> None:
+    site = engine_only(tmp_path, rules=[{"when": SWITCH, "status": 1}])
+    assert site.run(*FORWARD).returncode == 1
+    original = site.note()
+    for rule in ({"status": 1}, {"out": ""}, {"out": "123-43\n"}):
+        site_state(site, calls=[], rules=[{"when": "jobs check-stopped", **rule}])
+        for args in ((*RESUME, "--check"), RESUME):
+            assert site.run(*args).returncode == 1
+            assert site.note() == original and site.running() == ["postgres"]
+            no_switch(site)
+
+
+def test_rechecking_the_stopped_database_is_read_only_and_needs_a_positive_result(
+    tmp_path: Path,
+) -> None:
+    from tests.test_deploy import Jobs
+
+    jobs = Jobs(tmp_path)
+    for result in ("", "123-43\n", "123-42\n123-42\n", "123-42\n"):
+        (jobs.answers / "psql.rows").write_text(result)
+        checked = jobs.run("check-stopped", "123-42")
+        assert (checked.returncode == 0) == (result == "123-42\n")
+        assert checked.stdout == (result if checked.returncode == 0 else "")
+        assert not jobs.dumps()
+        (query,) = jobs.asked()
+        assert (
+            "BEGIN READ ONLY" in query
+            and "pg_stat_activity" in query
+            and "pg_prepared_xacts" in query
+        )
