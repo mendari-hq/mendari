@@ -23,6 +23,8 @@ import {
 
 import { RegistryUnavailablePage } from "@/app/registry-unavailable";
 
+import { Icon } from "@/app/icons";
+import { SectionLinks } from "@/app/section-links";
 import { CopyCommand } from "./copy-command";
 import { PublishedEvaluationsSection } from "./evaluations";
 import { EvidenceGroupView } from "./forest";
@@ -90,10 +92,10 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
   const anySiteDiff = versionGroups.some((group) =>
     group.figures.some((fig) => fig.homogeneity?.differ === true),
   );
-  const siteSummary = totalSites
+  const siteSummary = evidenceError ? "Unavailable" : totalSites
     ? `${totalSites} ${totalSites === 1 ? "site" : "sites"} · ${totalSiteCases.toLocaleString()} cases`
     : "None yet";
-  const siteFoot = totalSites
+  const siteFoot = evidenceError ? "Retry to check site reports" : totalSites
     ? anySiteDiff
       ? "Site differences noted — inspect below"
       : "Signed zero-PHI hospital counts"
@@ -105,6 +107,12 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
         : "Starter template"
       : null;
   const { checked, claimed } = latest;
+  const agentHref = `/agents/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+  const links: [string, string][] = [
+    ["checked-heading", "Registry checks"], ["claimed-heading", "Publisher claims"],
+    ["published-evaluations-heading", "Evaluations"], ["evidence-heading", "Site evidence"],
+    ["decision-card-heading", "Decision Card"], ["versions-heading", "Versions"], ["use-heading", "Local testing"],
+  ];
   const risk = claimed.risk;
   const publisherBadgeClass =
     checked.publisher_type && PUBLISHER_BADGE.has(checked.publisher_type)
@@ -149,18 +157,29 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
         </div>
         <h1>{latest.agent_name}</h1>
         <p className="lead">{latest.summary}</p>
-        <p className="notice"><strong>{checked.status_label ?? "Not clinically reviewed."}</strong></p>
+        <p className="notice" role="note"><strong>{checked.status_label ?? "Not clinically reviewed."}</strong></p>
+        {!checked.signature.verified && (
+          <p className="notice notice-danger" role="alert">Signature not verified. Do not use this release.</p>
+        )}
+        {recalled.length > 0 && (
+          <p className="notice notice-danger">
+            <a href="#recalled-heading">Review {recalled.length} recalled {recalled.length === 1 ? "version" : "versions"}</a> before selecting a release.
+          </p>
+        )}
         {latest.standards.length ? (
           <div className="agent-hero-standards row">
             {latest.standards.map((standard) => <span className="chip" key={standard}>{standard}</span>)}
           </div>
         ) : null}
+        <div className="hero-actions">
+          <Link href={agentHref + "/evaluation"}>View evaluation <Icon name="arrow" /></Link>
+        </div>
       </header>
 
       <ul className="trust-strip" aria-label="Verification summary">
-        <li className="trust-pill trust-pill-ok">
+        <li className={checked.signature.verified ? "trust-pill trust-pill-ok" : "trust-pill trust-pill-warn"}>
           <span className="trust-k">Signature</span>
-          <span className="trust-v">{checked.signature.algorithm} verified</span>
+          <span className="trust-v">{checked.signature.algorithm} {checked.signature.verified ? "verified" : "not verified"}</span>
         </li>
         <li className={`trust-pill trust-pill-${reviewPill.tone}`}>
           <span className="trust-k">Registry review</span>
@@ -176,6 +195,8 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
         </li>
       </ul>
 
+      <SectionLinks items={links} />
+
       <section className="facts" aria-label="At a glance">
         <Fact
           label="Latest version"
@@ -186,29 +207,18 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
         <Fact label="Hospital site evals" value={siteSummary} foot={siteFoot} />
       </section>
 
-      <section className="install-card" aria-labelledby="use-heading">
-        <div className="install-head">
-          <h2 id="use-heading">Try &amp; shadow-test this agent</h2>
-          <span className="install-tag mono">Signature &amp; digest verified on pull</span>
-        </div>
-        <CopyCommand command={`pip install mendari && mendari pull ${detail.id}`} />
-        <p className="install-note">
-          Pulls verify the signed archive (<span className="mono">{checked.signature.key_id}</span>) and digest{" "}
-          <span className="mono">{checked.digest.slice(0, 19)}…</span>, then cache it for local shadow evaluation with{" "}
-          <code>mendari eval {detail.id} --dataset your-cases.jsonl</code> — add <code>--share</code> to publish zero-PHI site counts back to the Hub.
-        </p>
-      </section>
-
       <div className="trust-grid">
         <section className="group checked" aria-labelledby="checked-heading">
           <div className="group-head">
             <h2 id="checked-heading">Checked by the registry</h2>
-            <span className="group-tag group-tag-ok">Verified at publish</span>
+            <span className={checked.signature.verified ? "group-tag group-tag-ok" : "group-tag group-tag-danger"}>
+              {checked.signature.verified ? "Verified at publish" : "Signature not verified"}
+            </span>
           </div>
           <dl>
             <Item term="Signature">
               {checked.signature.algorithm}, key <span className="mono">{checked.signature.key_id}</span> of this
-              namespace, verified at publish
+              namespace, {checked.signature.verified ? "verified at publish" : "not verified"}
             </Item>
             <Item term="Publisher type">
               {checked.publisher_type ?? "Not set"}: set by the registry&apos;s reviewers for this namespace (as it stands now)
@@ -260,28 +270,45 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
 
       <SiteEvidenceSection evidence={evidence} evidenceError={evidenceError} version={latest.version} agentId={detail.id} />
 
-      <section className="panel versions-panel" aria-labelledby="versions-heading">
-        <div className="group-head">
-          <h2 id="versions-heading">Versions</h2>
-          <span className="muted small-meta">{detail.versions.length} available</span>
-        </div>
-        <div className="row">{detail.versions.map((version) => <span key={version} className="chip mono">{version}</span>)}</div>
-      </section>
-
-      <Recalls recalled={recalled} />
-
       <section className="card-doc" aria-labelledby="decision-card-heading">
         <div className="card-doc-head">
           <h2 id="decision-card-heading">Decision Card</h2>
           <p className="muted">Rendered by the registry from the agent&apos;s own files. What it says is the publisher&apos;s.</p>
         </div>
-        <article className="markdown">
+        <article className="markdown" tabIndex={0} aria-label="Decision Card contents">
           {/* Publisher text: no raw HTML, and only safe link schemes (react-markdown's default). */}
           <Markdown components={CARD_ELEMENTS} remarkPlugins={[remarkGfm]} skipHtml>
             {latest.card_markdown}
           </Markdown>
         </article>
       </section>
+
+      <section className="panel versions-panel" aria-labelledby="versions-heading">
+        <div className="group-head">
+          <h2 id="versions-heading">Versions</h2>
+          <span className="muted small-meta">{detail.versions.length} available</span>
+        </div>
+        <p className="muted group-sub">Choose a version to check its published evaluation.</p>
+        <div className="row">{detail.versions.map((version) => <Link key={version} href={`${agentHref}/evaluation?version=${encodeURIComponent(version)}`} className="chip mono">{version}</Link>)}</div>
+      </section>
+
+      <Recalls recalled={recalled} />
+
+      <section className="install-card" aria-labelledby="use-heading">
+        <div className="install-head">
+          <h2 id="use-heading">Try &amp; shadow-test this agent</h2>
+          <span className="install-tag mono">Signature &amp; digest verified on pull</span>
+        </div>
+        {checked.signature.verified ? (
+          <CopyCommand command={`pip install mendari && mendari pull ${detail.id}`} />
+        ) : <p className="notice notice-danger">Resolve the signature issue before pulling this version.</p>}
+        <p className="install-note">
+          Pulls verify the signed archive (<span className="mono">{checked.signature.key_id}</span>) and digest{" "}
+          <span className="mono">{checked.digest.slice(0, 19)}…</span>, then cache it for local shadow evaluation with{" "}
+          <code>mendari eval {detail.id} --dataset your-cases.jsonl</code> — add <code>--share</code> to publish zero-PHI site counts back to the Hub.
+        </p>
+      </section>
+      <a className="back-top" href="#content">Back to overview ↑</a>
     </div>
   );
 }
@@ -315,9 +342,9 @@ function SiteEvidenceSection({
         binds a dataset before its run, not how its cases were chosen.
       </p>
       {evidenceError ? (
-        <p className="muted">Site evidence is temporarily unavailable. Reload in a moment to check again.</p>
+        <p className="notice" role="alert">Site evidence is temporarily unavailable. Reload in a moment to check again.</p>
       ) : groups.length ? (
-        groups.map((group) => <EvidenceGroupView key={`${group.digest}:${JSON.stringify(group.configuration)}:${group.remote_consent}`} group={group} />)
+        groups.map((group) => <EvidenceGroupView alpha={evidence?.alpha} key={`${group.digest}:${JSON.stringify(group.configuration)}:${group.remote_consent}`} group={group} />)
       ) : (
         <p className="evidence-empty">
           No site has shared signed counts for version {version} yet. A verified site shares how this agent did on its

@@ -6,8 +6,8 @@ import { shown } from "@/lib/figures";
 import type { EvidenceFigure, EvidenceGroup } from "@/lib/registry";
 
 const WIDTH = 640;
-const LABEL = 200; // the left column, for the sites' names
-const ROW = 22;
+const LABEL = 232; // the left column, for the sites' names
+const ROW = 28;
 const PAD = 8;
 const PAD_RIGHT = 24; // keeps the "100" tick label inside the viewBox
 
@@ -44,7 +44,7 @@ export function Forest({ figure }: { figure: EvidenceFigure }) {
   const height = axisBottom + 36;
   const label = `${figure.label}: ${figure.sites.length} sites; pooled ${pooledWords(figure)}`;
   return (
-    <div className="forest-frame">
+    <div className="forest-frame" tabIndex={0} role="group" aria-label={figure.label + " plot"}>
       <svg className="forest" viewBox={`0 0 ${WIDTH} ${height}`} role="img" aria-label={label} width="100%">
         {[0, 0.25, 0.5, 0.75, 1].map((tick) => (
           <g key={tick}>
@@ -152,7 +152,7 @@ export function EvidenceTable({ figure }: { figure: EvidenceFigure }) {
   );
 }
 
-export function EvidenceGroupView({ group }: { group: EvidenceGroup }) {
+export function EvidenceGroupView({ group, alpha }: { group: EvidenceGroup; alpha?: number }) {
   const configuration = Object.entries(group.configuration)
     .map(([slot, variant]) => `${slot}=${variant}`)
     .join(", ");
@@ -167,7 +167,7 @@ export function EvidenceGroupView({ group }: { group: EvidenceGroup }) {
           Configuration <span className="mono">{configuration}</span>. {group.unreported_tickets} unreported{" "}
           {group.unreported_tickets === 1 ? "ticket" : "tickets"}, {group.withdrawn_tickets} withdrawn,{" "}
           {group.superseded_reports} superseded {group.superseded_reports === 1 ? "report" : "reports"}.{" "}
-          {group.tests_run} homogeneity {group.tests_run === 1 ? "test" : "tests"} run, each at 0.05.
+          {group.tests_run} homogeneity {group.tests_run === 1 ? "test" : "tests"} run{alpha != null ? `, each at ${alpha}` : ""}.
         </p>
       </div>
       {group.left_out.length ? (
