@@ -342,6 +342,25 @@
     }
   },
   "mendari-engine/5": {
+    "additions": [
+      {
+        "postgres": {
+          "definitions": {
+            "index decisions.decisions_pending_org": "17b1e97b0c1613cd18dbbbf513060b0b77597dc1f40248ed6e17956f922fb706",
+            "index decisions.decisions_pending_org_agent": "469d8e2ca9289bc62d1ccc94bcca8a14646a338a9bbddd6dd46ff3b99e94772e"
+          },
+          "sha256": "2f566ea3347bc164fdae3dd68b9b7ba6d5b59cd5d2b19f551e43cac2222b93e7"
+        },
+        "revision": 1,
+        "sqlite": {
+          "definitions": {
+            "index decisions.decisions_pending_org": "89799bd0f12283bc2f019fc0297ba900e25510ea9003496bf038bf1b75d70980",
+            "index decisions.decisions_pending_org_agent": "0869845a55c3ef7a1228f4831efad3c02d5bbb8ade4505e3962ecb619fa93a67"
+          },
+          "sha256": "c35ddc6033ffd13298faadc1d1c3f6f21a391df3841f7cb294cf989ef80f864f"
+        }
+      }
+    ],
     "postgres": {
       "definitions": {
         "constraint log_heads.log_heads_pkey": "550b7e36a369c11ab1ce7cc5b272fa97da8ffd1275dd5f4dca3e6bcc2bf45697",

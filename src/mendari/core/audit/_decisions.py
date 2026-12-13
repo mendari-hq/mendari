@@ -672,13 +672,17 @@ class _Decisions(_Replays):
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         scope, scoped = _scope()
+        by_org = bool(scoped) and review_status == "pending" and self._db.layout_revision == 1
         clauses, params = [scope], list(scoped)
         for column, value in (
             ("agent_id", agent_id),
             ("outcome", outcome),
             ("review_status", review_status),
         ):
-            if value is not None:
+            if column == "review_status" and by_org:
+                # Both backends must see the partial index predicate when planning.
+                clauses.append("review_status = 'pending'")
+            elif value is not None:
                 clauses.append(f"{column} = ?")
                 params.append(value)
         where = f"WHERE {' AND '.join(clauses)}"
@@ -687,15 +691,28 @@ class _Decisions(_Replays):
             if review_status == "pending"
             else "created_at DESC, id DESC"
         )
-        if self._db.kind == "sqlite" and review_status == "pending" and 0 < limit <= 500:
+        if (
+            not by_org
+            and self._db.kind == "sqlite"
+            and review_status == "pending"
+            and 0 < limit <= 500
+        ):
             with self._db.snapshot() as db:
                 rows = _pending_page(
                     db, where, params, limit, offset, order, filtered=agent_id is not None
                 )
         else:
+            source = _WITH_RATINGS
+            if by_org and self._db.kind == "sqlite":
+                index = (
+                    "decisions_pending_org_agent"
+                    if agent_id is not None
+                    else "decisions_pending_org"
+                )
+                source += f" INDEXED BY {index}"
             with self._db.session(exclusive=False) as db:
                 rows = db.all(
-                    f"{_WITH_RATINGS} {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                    f"{source} {where} ORDER BY {order} LIMIT ? OFFSET ?",
                     (*params, limit, offset),
                 )
         return [_row(row) for row in rows]

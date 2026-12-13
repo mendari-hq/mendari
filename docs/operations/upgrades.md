@@ -43,6 +43,13 @@ agree. The check includes columns, indexes and the trigger that enforces the
 writer mark. A mounted engine and registry share a rate table but have separate
 marks.
 
+New stores and ordinary upgrades use layout zero. The engine also recognizes
+one exact layout at `mendari-engine/5`, revision 1, with two additional
+indexes for an organization's pending queue. It can read a prepared catalog
+on SQLite or Postgres. It never adds those indexes or changes a layout
+marker on startup or during ordinary migration. Expansion requires a
+separate release and compatibility checks.
+
 An equal mark with a missing index or a changed trigger now stops the open.
 The check does not rebuild objects as a side effect. Use `mendari migrate
 --check` with both stores in scope and compare the reported discrepancy

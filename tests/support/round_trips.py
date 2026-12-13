@@ -30,7 +30,7 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
   trip another of them counted; `held_trips`).
 
 An open has no context manager of the backend's to mark its parts, so they are read from its
-shape: its statements start with `check_baseline`, the first thing an open runs once it has its
+shape: its statements start with `_verified_baseline`, the first thing an open runs once it has its
 transaction (and, writing, the lock: on Postgres its opening, which also read the mark and the
 catalog, so an open of a current schema runs none), and its last round trip is its `COMMIT` (or
 `ROLLBACK`):
@@ -40,7 +40,7 @@ threads of its own. That holds whatever else the open runs, or is told, in betwe
 Each session names its **site**: the function that opened it, as `module:qualified name`, never
 a line. Nothing here reads the audit store (`core/audit/`) or depends on where a function lives
 in it: the database layer is wrapped (`core/db.py`: the backend's four entry points and
-`check_baseline`), and the site is whatever function called it.
+`_verified_baseline`), and the site is whatever function called it.
 
 A round trip belongs to the session of the thread that made it: the one whose connection
 carried it, or, before the session has its connection, the one that thread is opening. A
@@ -775,7 +775,7 @@ def _wrap_backend(counter: RoundTrips) -> None:
     unchained = PostgresBackend.unchained
     ping = PostgresBackend.ping
     open_backend = PostgresBackend.__init__
-    check_baseline = db_module.check_baseline
+    _verified_baseline = db_module._verified_baseline
     roll_back = db_module._roll_back
 
     def counted_rollback(connection: Any) -> None:
@@ -852,7 +852,7 @@ def _wrap_backend(counter: RoundTrips) -> None:
         opening = getattr(counter._local, "opening", None)
         if opening is not None and opening.kind == OPEN and opening._phase == _OPENING:
             counter._enter(opening)
-        return check_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
+        return _verified_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
     _replace(db_module, "_roll_back", counted_rollback)
@@ -860,4 +860,4 @@ def _wrap_backend(counter: RoundTrips) -> None:
     _replace(PostgresBackend, "unchained", counted_unchained)
     _replace(PostgresBackend, "ping", counted_ping)
     _replace(PostgresBackend, "__init__", counted_open)
-    _replace(db_module, "check_baseline", counted_check)
+    _replace(db_module, "_verified_baseline", counted_check)

@@ -19,7 +19,7 @@ from types import MappingProxyType
 
 from mendari.errors import MendariError
 
-_FILE_SHA256 = "1cff0c827e5e9b93eb0805209d3420caf64ab4120a53bf7de54798f857ea9218"
+_FILE_SHA256 = "75b2b6024e96031607708720d734d4045dc0ed99cd4ea69916ee53159f610909"
 _REVISION = re.compile(r"0|[1-9][0-9]{0,8}")
 Key = tuple[str, str, int]  # backend, full writer mark, layout
 
@@ -80,6 +80,19 @@ def manifests() -> Mapping[Key, Manifest]:
             if manifest.digest != spec[backend]["sha256"]:
                 raise LayoutError("An installed database layout has an invalid catalog digest.")
             known[backend, mark, manifest.revision] = manifest
+            # Revisions extend only this writer. A later writer's layout zero
+            # inherits the previous zero, never these optional objects.
+            for addition in spec.get("additions", ()):
+                data = addition[backend]
+                try:
+                    manifest = manifest.extended(data["definitions"])
+                except ValueError:
+                    raise LayoutError(
+                        "An installed database layout has invalid additions."
+                    ) from None
+                if manifest.revision != addition["revision"] or manifest.digest != data["sha256"]:
+                    raise LayoutError("An installed database layout has an invalid successor.")
+                known[backend, mark, manifest.revision] = manifest
     return MappingProxyType(known)
 
 
@@ -142,10 +155,15 @@ def check_absent(
         _compare(current, {k: v for k, v in expected.items() if _shared(k)}, shared)
 
 
+def declared(backend: str, mark: str, marker: str | None) -> Manifest | None:
+    """The catalog to compare, never evidence that the store matches it."""
+    value = "0" if marker is None else marker
+    return manifests().get((backend, mark, int(value))) if _REVISION.fullmatch(value) else None
+
+
 def recognize(backend: str, mark: str, marker: str | None, catalog: Mapping[str, str]) -> Manifest:
     """Infer zero only after exact verification. Never guess a revision from a partial match."""
-    value = "0" if marker is None else marker
-    manifest = manifests().get((backend, mark, int(value))) if _REVISION.fullmatch(value) else None
+    manifest = declared(backend, mark, marker)
     if manifest is None:
         raise LayoutError(f"{mark} layout is unknown or malformed.")
     _compare(mark, manifest.objects, _project(mark.partition("/")[0], catalog))

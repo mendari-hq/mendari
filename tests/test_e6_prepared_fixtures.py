@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -214,8 +215,10 @@ def test_catching_a_wrong_open_cannot_consume_the_fixture_on_another_attempt(
 
 def test_changed_layout_evidence_cannot_be_selected_by_the_template(tmp_path: Path) -> None:
     original = seed(tmp_path / "seed.db", "registry", 1)
+    with pytest.raises(ValueError, match="unexpected fixture catalog"):
+        replace(original, revision=0).file(tmp_path / "copy.db")
     with pytest.raises(ValueError, match="unrecognized"):
-        original.file(tmp_path / "copy.db")
+        replace(original, revision=2).file(tmp_path / "copy.db")
     assert not (tmp_path / "copy.db").exists()
     with pytest.raises(ValueError), prepared.reader(2):
         pytest.fail("unsupported reader was activated")

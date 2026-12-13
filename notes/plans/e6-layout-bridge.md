@@ -6,7 +6,7 @@ in `83075b28` and the additional manifest corruption control in `2a1fc5b6`.
 
 ## Scope
 
-Engine `/5` and registry `/4` remain the writers. Only layout zero ships. An absent layout
+Engine `/5` and registry `/4` remain the writers. New stores use layout zero. An absent layout
 row and a canonical explicit `0` both require the exact catalog of the claimed writer.
 The bridge never writes a layout row. It introduces no expansion, activation, producer,
 policy change, new wire format, deployment change, pin update or baseline update.
@@ -26,8 +26,9 @@ an absent store. The two actual migrations retain their separate transactions an
 
 ## Catalog evidence
 
-The installed `src/mendari/core/layouts.json` has SHA-256
+The first reader's `src/mendari/core/layouts.json` had SHA-256
 `1cff0c827e5e9b93eb0805209d3420caf64ab4120a53bf7de54798f857ea9218`.
+The [reader with the queue indexes](#queue-layout-recognition) keeps each of those 18 catalogs.
 Each writer entry stores changed or additional object hashes from the preceding writer
 in that family. The complete map is hashed as sorted compact JSON. The reader checks
 the file hash and every reconstructed digest, then exposes immutable mappings. No runtime
@@ -190,3 +191,35 @@ uv run --offline --frozen pytest -n0 tests/test_migrate.py tests/test_schema_bas
 This evidence covers the phase 1 reader. The full default and predecessor
 source suites, an actual expansion, activation, rollback, recovery, production readiness
 and release gates remain separate work. No live deployment was contacted or changed.
+
+## Queue layout recognition
+
+The compiled catalog now has SHA-256
+`75b2b6024e96031607708720d734d4045dc0ed99cd4ea69916ee53159f610909`.
+It adds a single accepted revision of engine `/5` for each backend.
+SQLite has 93 objects and Postgres 216. The [two index
+definitions](../../tests/support/queue_layout.py) exist only in disposable
+fixtures. The runtime knows the independent fingerprints. It verifies the
+complete catalog, including the old writer fence, before selecting a query.
+A separate Postgres serving connection must see the same catalog as the
+direct opening before this path can run.
+
+Initial creation and named writer migration leave layout zero. A preflight
+on either recognized current layout preserves it, including in a paired
+plan. A changed layout invalidates the previous plan. No open creates an
+index, installs an expansion marker or activates a later writer. No registry
+catalog changes. Existing SQLite readers that opened before the indexes were
+present can continue with their original query.
+
+The [queue tests](../../tests/test_queue_pages.py) compare complete ordered
+pages with feedback, tied priorities, multiple owners, outcomes and offsets.
+Only an explicitly scoped pending query on revision one uses the new path.
+An empty organization with a common agent now needs one ordered index seek
+before and after SQLite statistics collection. The old mark, missing or
+altered index and incompatible required-column controls remain separate.
+
+The six [released-writer cases](../../tests/test_layout_releases.py) passed
+on synthetic SQLite and Postgres. The real 0.5.0 writer could insert a
+decision into a prepared template. Adding a required column prevented it.
+This is a focused compatibility check. Shipping an expansion still needs the
+released bridge's own fixture suite, write overhead and rollback checks.

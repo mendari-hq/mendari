@@ -255,8 +255,9 @@ def _check_store(
         raise
     except MendariError:
         problems.append(f"layout:{name}")
-        stamp = read.metadata.get(baseline.table, {}).get("schema", "")
-        expected = layout.manifests().get((db.kind, stamp, 0))
+        metadata = read.metadata.get(baseline.table, {})
+        stamp = metadata.get("schema", "")
+        expected = layout.declared(db.kind, stamp, metadata.get("layout"))
         if not expected or expected.writer.partition("/")[0] != name:
             return StoreCheck(name, None, target, "blocked")
         objects = layout._project(name, read.objects)
@@ -273,6 +274,9 @@ def _check_store(
     if actual is None:
         return StoreCheck(name, None, target, "absent")
     observed = _catalog(actual)
+    if actual.writer == baseline.mark:
+        # An ordinary migration never removes or installs a reviewed expansion.
+        target = observed
     try:
         identity = _identity(db, baseline, actual, require_signers=require_signers)
     except Unavailable:

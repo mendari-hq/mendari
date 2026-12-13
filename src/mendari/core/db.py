@@ -1464,9 +1464,16 @@ def _checked_layout(backend: str, baseline: Baseline, read: SchemaRead) -> layou
     return layout.recognize(backend, marked, metadata.get("layout"), read.objects)
 
 
+def _verified_baseline(
+    db: Session, baseline: Baseline, read: SchemaRead | None = None
+) -> layout.Manifest | None:
+    """Retain the exact catalog established in the opening snapshot or schema lock."""
+    return _checked_layout(db.kind, baseline, read or _read_schema(db, [baseline]))
+
+
 def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = None) -> int | None:
     """The verified writer version, or None if this database holds no such store."""
-    manifest = _checked_layout(db.kind, baseline, read or _read_schema(db, [baseline]))
+    manifest = _verified_baseline(db, baseline, read)
     return manifest.version if manifest is not None else None
 
 
@@ -1595,10 +1602,11 @@ def _open_schema(
     first_rows: FirstRows = lambda db, found, initial: (),
     bound_waits: Callable[[], None] = lambda: None,
     read: SchemaRead | None = None,
-) -> tuple[int | None, WritesRefused | None]:
+) -> tuple[int | None, WritesRefused | None, int]:
     """What a writable open does in the schema lock: read the mark, then make the schema (an
     empty database), migrate it (an older one, told to), or leave it as it is (an older one,
-    not told to: the refusal every write will get). Returns the version found and the refusal.
+    not told to: the refusal every write will get). Returns the version found, the refusal
+    and the verified layout revision after opening.
     `bound_waits` runs before a migration's first statement: from there on, a wait for a table
     another transaction holds that runs out is the migration's (`migration_waited`). `read`:
     the mark and the catalog as the open's opening read them (Postgres, `_schema_opening`), so
@@ -1607,14 +1615,15 @@ def _open_schema(
     A verified current schema never runs DDL. Only a named migration from an exact
     historical catalog uses `_missing` to select the additions in the released upgrade."""
     read = read or _read_schema(db, [baseline])
-    found = check_baseline(db, baseline, read)
-    if found == baseline.version:
-        return found, None
+    manifest = _verified_baseline(db, baseline, read)
+    found = manifest.version if manifest is not None else None
+    if manifest is not None and found == baseline.version:
+        return found, None, manifest.revision
     initial = read.initial
     after = None
-    if found is not None:
+    if manifest is not None and found is not None:
         if not migrate:
-            return found, NotMigrated(baseline.name, found, baseline.version)
+            return found, NotMigrated(baseline.name, found, baseline.version), manifest.revision
         bound_waits()
         after = migration(db, found)
         statements = _missing(statements, read)
@@ -1633,7 +1642,7 @@ def _open_schema(
     if after is None:
         run_ddl([*_fence_statements(kind, baseline), *first_rows(db, found, initial)])
     _mark(db, baseline, found)
-    return found, None
+    return found, None, 0
 
 
 def _statements(script: str) -> list[str]:
@@ -2783,6 +2792,8 @@ def _inside(
 class Backend(ABC):
     kind: str
     read_only: bool = False
+    # Derived from the verified catalog, never just a settings value.
+    layout_revision: int = 0
     # Why this process writes nothing to the store (ADR-0028), None while it may: set at open
     # for an older store not told to migrate (`NotMigrated`), and when the database first
     # refuses a chained write of this release (`WriterFenced`). From then on an exclusive
@@ -3314,8 +3325,10 @@ class SqliteBackend(Backend):
         self._pool: _SqlitePool | None = None
         if read_only:
             self._memory = None
-            if found_version(path, baseline, self.bounds) is None:
+            manifest = _found_layout(path, baseline, self.bounds)
+            if manifest is None:
                 raise MendariError(baseline.missing)
+            self.layout_revision = manifest.revision
             return
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -3359,7 +3372,7 @@ class SqliteBackend(Backend):
                     for statement in statements:
                         db.all(statement)
 
-                found, self.refusal = _open_schema(
+                found, self.refusal, self.layout_revision = _open_schema(
                     db,
                     self.kind,
                     baseline,
@@ -3921,8 +3934,10 @@ class PostgresBackend(Backend):
             # the pool's timeout. The mark is read there, in one snapshot (REPEATABLE READ): a
             # schema and its mark commit together, so the snapshot holds both or neither. No
             # lock is taken: a reader never waits for a writer, even one in its own process.
-            if found_version(url, baseline, bounds) is None:
+            manifest = _found_layout(url, baseline, bounds)
+            if manifest is None:
                 raise MendariError(baseline.missing)
+            self.layout_revision = manifest.revision
         else:
             # Schema setup goes over the direct (unpooled) connection when one is given, as Neon
             # recommends for DDL; the advisory lock serialises concurrent cold starts, and the
@@ -3998,7 +4013,7 @@ class PostgresBackend(Backend):
                             stage[0] = "migration"
                             change()
 
-                        found, self.refusal = _open_schema(
+                        found, self.refusal, self.layout_revision = _open_schema(
                             db,
                             self.kind,
                             baseline,
@@ -4037,6 +4052,12 @@ class PostgresBackend(Backend):
                 raise busy from None
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)
+            if self.layout_revision and migrate_url and migrate_url != url:
+                # An optional index seen on a separate DDL connection may
+                # only select a query plan for an identical serving catalog.
+                serving = _found_layout(url, baseline, bounds)
+                if serving != layout.manifests()[self.kind, baseline.mark, self.layout_revision]:
+                    raise layout.LayoutError("The direct and serving layouts must agree.")
 
         def pool(size: int, name: str, connect_s: float | None = None, *, least: int = 1) -> Any:
             # Autocommit: each transaction begins with its own statement (`Bounds.begin`).
@@ -4560,9 +4581,14 @@ def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
 
 def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None) -> int | None:
     """Read and verify one store's writer and catalog in one read-only snapshot."""
+    manifest = _found_layout(target, baseline, bounds)
+    return manifest.version if manifest is not None else None
+
+
+def _found_layout(target: str, baseline: Baseline, bounds: Bounds | None) -> layout.Manifest | None:
     with schema_snapshot(target, bounds) as db:
         try:
-            return check_baseline(db, baseline)
+            return _verified_baseline(db, baseline)
         except layout.UnownedCatalog:
             # There is no writer to report. Preserve the read-only command's
             # missing-store diagnostic. Creation still requires an empty or

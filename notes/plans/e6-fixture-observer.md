@@ -111,7 +111,14 @@ connections before the first opening read. The first file accepts an
 engine hold and a registry claim. The child sees two engine events and
 four registry events. The second file and freshly seeded memory stores
 start with the original counts. Both chains verify and the source file
-keeps its digest. The production reader rejects the added index.
+keeps its digest. The reader at that pin rejected the extra index.
+
+The newer fixture at `a32d6e76` now uses both scoped queue indexes instead
+of installing a substitute manifest. Its four cases pass on the candidate
+with the [compiled layout](e6-layout-bridge.md#queue-layout-recognition).
+They cover 36 opens, including 12 in memory, and recheck each file with a
+read-only application open. The unrecognized revision and the same bytes
+declared as layout zero are both refused.
 
 This checks preloading in the synthetic cases only. The compatible
 predecessor must still own the fixture inventory, reader and hooks.
