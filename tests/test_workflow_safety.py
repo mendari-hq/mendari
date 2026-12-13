@@ -327,7 +327,7 @@ def test_the_release_ends_by_checking_what_it_published_with_no_credential() -> 
     assert check is job["steps"][-1] and check["env"] == {"TAG": "${{ github.ref_name }}"}
     assert check["run"] == (
         'python3 scripts/verify_release.py --version "${TAG#v}" --repository "$GITHUB_REPOSITORY" '
-        "--dist dist --require-signatures --attempts 11 --wait 30"
+        '--dist dist --require-signatures --expected-commit "$GITHUB_SHA" --attempts 11 --wait 30'
     )
     assert job["timeout-minutes"] == 30  # the waits are five minutes at most; the rest is work
     # No other job waits for it, and a rehearsal on TestPyPI keeps its own check.
