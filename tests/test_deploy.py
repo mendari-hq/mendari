@@ -2046,7 +2046,7 @@ if ARGS[0] == "compose":
             state["backups"] += 1
             suffix = "-after-0.5.0" if rest[-1] == "rollback" else ""
             name = f"mendari-20261128T{state['backups']:06d}Z{suffix}.dump"
-            (SITE / "backups" / name).write_text("a dump")
+            (SITE / "backups" / name).write_text(f"synthetic dump {state['backups']}")
             state["copies"][name] = state["marks"]
             done(out=f"{name}\n" if asked.startswith("upgrade-backup ") else f"backup: {name}\n")
         if service == "jobs" and asked.startswith("restore-into "):

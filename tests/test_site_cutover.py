@@ -455,10 +455,13 @@ def test_an_ordinary_restore_cannot_give_the_newer_rollback_copy_to_the_old_engi
     (safety,) = [name for name in site.made() if name != original]
     assert safety.endswith("-after-0.5.0.dump")
     site_state(site, calls=[])
-    refused = site.run("restore", safety, "--yes")
-    assert refused.returncode == 1 and "retry" in refused.stderr.lower()
-    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
-    no_switch(site)
+    renamed = "mendari-20261213T000000Z.dump"
+    (site.backups / renamed).write_bytes((site.backups / safety).read_bytes())
+    for name in (safety, renamed):
+        refused = site.run("restore", name, "--yes")
+        assert refused.returncode == 1 and "retry" in refused.stderr.lower()
+        assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+        no_switch(site)
 
 
 def test_a_rollback_dump_keeps_its_release_warning_outside_the_site(tmp_path: Path) -> None:
