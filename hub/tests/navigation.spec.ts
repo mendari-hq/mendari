@@ -56,3 +56,22 @@ test("developer instructions use the selected agent without executing it", async
   await expect(section.getByRole("button", { name: "Copy digest" })).toBeVisible();
   await expect(section.getByRole("button", { name: "Copy evaluation command" })).toBeVisible();
 });
+
+test("display choices persist across navigation and reset to system", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: "Display settings" });
+  await trigger.click();
+  const modal = page.getByRole("dialog");
+  await modal.getByLabel("Dark").check();
+  await modal.getByLabel("Compact").check();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
+  await trigger.click();
+  await expect(modal.getByLabel("Dark")).toBeChecked();
+  await modal.getByLabel("System").check();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light dark");
+});

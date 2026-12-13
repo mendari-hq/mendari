@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Preferences } from "./preferences";
 import { Icon } from "./icons";
 
 const pages = [
@@ -14,6 +15,7 @@ const pages = [
 export function Navigation() {
   const path = usePathname();
   const dialog = useRef<HTMLDialogElement>(null);
+  const preferences = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
 
@@ -56,15 +58,20 @@ export function Navigation() {
       <div className="tools">
         <button type="button" aria-label="Search and commands" aria-keyshortcuts="Meta+k Control+k"
           className="palette-trigger" onClick={openSearch}>
-          <Icon name="search" /><span>Search</span><kbd>⌘ K</kbd>
+          <Icon name="search" /><span>Search</span><kbd>⌘ / Ctrl K</kbd>
+        </button>
+        <button type="button" title="Display settings" aria-label="Display settings" className="icon-button"
+          onClick={() => preferences.current?.showModal()}>
+          <Icon name="settings" size={21} />
         </button>
       </div>
+      <Preferences dialog={preferences} />
       <dialog ref={dialog} aria-labelledby="commands-title" onKeyDown={move}>
         <div className="dialog-head">
           <h2 id="commands-title">Search and commands</h2>
           <button className="icon-button" aria-label="Close" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
         </div>
-        <form action="/" className="command-bar">
+        <form action="/" className="command-bar" onSubmit={() => dialog.current?.close()}>
           <input ref={field} type="search" name="q" aria-label="Search the registry or filter commands"
             value={query} onChange={e => setQuery(e.target.value)} autoComplete="off" placeholder="Agent name, task or command" />
           <button className="command" type="submit">
@@ -76,6 +83,14 @@ export function Navigation() {
             <Icon name={page.icon} />{page.label}
           </Link>
         ))}
+        {"display settings appearance density theme".includes(text.toLowerCase()) && (
+          <button type="button" className="command" onClick={() => {
+            dialog.current?.close();
+            preferences.current?.showModal();
+          }}>
+            <Icon name="settings" />Display settings
+          </button>
+        )}
         <p className="dialog-hint">Use ↑ ↓ to move, Enter to select and Esc to close. Only enter public search terms.</p>
       </dialog>
     </>
