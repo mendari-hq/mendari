@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import "@/app/detail.css";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -130,7 +131,9 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
         }
       : { tone: "neutral", text: "Unreviewed" };
   const regressionPill =
-    checked.regression?.status === "measured"
+    checked.regression?.status === "failed"
+      ? { tone: "warn", text: "Regression check failed" }
+      : checked.regression?.status === "measured"
       ? checked.regression.regressions?.length
         ? { tone: "warn", text: `${checked.regression.regressions.length} regression(s) flagged` }
         : { tone: "ok", text: "Regression check passed" }
@@ -290,7 +293,13 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
           <span className="muted small-meta">{detail.versions.length} available</span>
         </div>
         <p className="muted group-sub">Choose a version to check its published evaluation.</p>
-        <div className="row">{detail.versions.map((version) => <Link key={version} href={`${agentHref}/evaluation?version=${encodeURIComponent(version)}`} className="chip mono">{version}</Link>)}</div>
+        <div className="row">
+          {detail.versions.map(version => (
+            <Link key={version} href={`${agentHref}/evaluation?version=${encodeURIComponent(version)}`} className="chip mono">
+              {version}
+            </Link>
+          ))}
+        </div>
       </section>
 
       <Recalls recalled={recalled} />
@@ -298,7 +307,7 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
       <section className="install-card" aria-labelledby="use-heading">
         <div className="install-head">
           <h2 id="use-heading">Try &amp; shadow-test this agent</h2>
-          <span className="install-tag mono">Signature &amp; digest verified on pull</span>
+          <span className="install-tag mono">Check signature and digest on pull</span>
         </div>
         <p className="install-note">
           These commands run in your terminal. Review the Decision Card, providers and data handling first.

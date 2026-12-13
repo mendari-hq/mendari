@@ -163,6 +163,16 @@ createServer((request, response) => {
   if (pathname.startsWith("/v1/namespaces/")) return send(publisher(pathname.slice("/v1/namespaces/".length)));
   const [, root, resource, namespace, name, ...parts] = pathname.split("/");
   const id = namespace + "/" + name;
+  if (namespace === "sample" && ["recalled", "partial", "unsigned"].includes(name)) {
+    const item = catalog[1];
+    if (parts.length) return send(null, 500);
+    if (name === "recalled") return send({ id, latest: null, versions: [], recalled: [recall] });
+    const checked = { ...item.checked, signature: { ...item.checked.signature, verified: name !== "unsigned" } };
+    return send({
+      id, versions: [item.version], recalled: [],
+      latest: { ...item, name, id, namespace, checked, card_markdown: decisionCard(item) },
+    });
+  }
   const item = catalog.find((entry) => entry.id === id);
   if (root !== "v1" || resource !== "agents" || !item) return send(null);
   const fixture = id === demoId ? demo : hostile;

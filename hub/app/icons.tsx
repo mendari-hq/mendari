@@ -10,9 +10,7 @@ const strokes = {
   check: "m5 12 4 4L19 6",
   list: "M8 5h13M8 12h13M8 19h13M3 5h1m-1 7h1m-1 7h1",
   shield: "m12 2 8 3v6q0 7-8 11-8-4-8-11V5l8-3Zm-4 9 3 3 5-5",
-  code: "m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18",
   message: "M3 6q0-2 2-2h14q2 0 2 2v10q0 2-2 2H9l-5 4v-4q-1 0-1-2V6Zm5 3h8m-8 4h5",
-  chart: "M4 4v16h17M9 16v-5m5 5V5m5 11v-8",
 };
 
 export function Icon({ name, size = 18 }: { name: keyof typeof strokes; size?: number }) {

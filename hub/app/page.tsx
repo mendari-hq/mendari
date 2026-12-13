@@ -4,7 +4,7 @@ import { RegistryUnavailable, RISK_WORDS, search, type AgentSummary } from "@/li
 
 import { Icon } from "./icons";
 import "./catalog.css";
-import { SearchBar } from "./search-bar";
+import { LayoutSwitch, SearchBar } from "./search-bar";
 
 export const dynamic = "force-dynamic";
 
@@ -27,11 +27,13 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
   };
   let agents: AgentSummary[] = [];
   let unavailable = false;
+  let denied = false;
   try {
     agents = await search(filters);
   } catch (error) {
-    if (error instanceof RegistryUnavailable) unavailable = true;
-    else throw error;
+    if (!(error instanceof RegistryUnavailable)) throw error;
+    unavailable = true;
+    denied = /HTTP (401|403)\./.test(error.message);
   }
   const filtered = Boolean(filters.q || filters.risk || filters.standard || filters.publisher_type);
   const filterKey = `${filters.q ?? ""}|${filters.risk ?? ""}|${filters.standard ?? ""}|${filters.publisher_type ?? ""}`;
@@ -67,15 +69,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
             <span className="result-count" role="status">{agents.length}<span className="sr-only"> agents found</span></span>
           )}</h2>
           {!!agents.length && (
-            <div className="view-switch" role="group" aria-label="Catalog layout">
-              <label title="Grid view"><input type="radio" aria-label="Grid view" name="layout" defaultChecked /><Icon name="grid" /></label>
-              <label title="List view"><input type="radio" aria-label="List view" name="layout" /><Icon name="list" /></label>
-            </div>
+            <LayoutSwitch />
           )}
         </div>
         {unavailable ? (
           <div className="empty-state" role="alert">
-            <strong>Registry temporarily unreachable</strong>
+            <strong>{denied ? "Access denied by the registry" : "Registry temporarily unreachable"}</strong>
             <p>The catalog could not load. <a href={`/?${query}`}>Try again</a> or <Link href="/">clear the search</Link>.</p>
           </div>
         ) : agents.length ? (
@@ -124,7 +123,7 @@ function AgentCard({ item }: { item: AgentSummary }) {
         <div>
           <h3><Link prefetch={false} href={href}>{item.agent_name}</Link></h3>
           <div className="byline">
-            <Link prefetch={false} href={`/publishers/${encodeURIComponent(item.namespace)}`}>{item.namespace}</Link>
+            <a href={`/publishers/${encodeURIComponent(item.namespace)}`}>{item.namespace}</a>
             <span className="package-id mono">{item.id}</span>
             {publisher && <span className={PUBLISHER_BADGE.has(publisher) ? "badge " + publisher : "badge"}>
               {publisher === "verified" && <Icon name="check" size={14} />}{publisher}
@@ -145,7 +144,7 @@ function AgentCard({ item }: { item: AgentSummary }) {
       </div>
       <div className="card-bottom">
         <span>{item.standards.join(" · ")}{item.primary && <> {item.standards.length ? "· " : ""}Output <code>{item.primary}</code></>}</span>
-        <Link prefetch={false} href={href + "/evaluation"} aria-label={`Evaluation for ${item.id}`}>Evaluation <Icon name="arrow" size={16} /></Link>
+        <a href={href + "/evaluation"} aria-label={`Evaluation for ${item.id}`}>Evaluation <Icon name="arrow" size={16} /></a>
       </div>
     </li>
   );

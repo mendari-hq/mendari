@@ -8,6 +8,7 @@
 // (lib/evaluation.ts) and prints the figures (lib/figures.ts). A record that does not verify is
 // listed as such, with none of its numbers. Publisher text (who labelled the cases, an agent's
 // name) is rendered as text.
+import "@/app/evaluation.css";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
@@ -113,7 +114,7 @@ export default async function EvaluationPage({
   }[evaluation.state];
   const links: [string, string][] = [["what-heading", "Dataset and sources"]];
   evaluation.datasets.forEach((dataset, index) => {
-    links.push([`compare-${index}`, evaluation.datasets.length > 1 ? `Compare · ${dataset.name}` : "Compare configurations"]);
+    links.push([`dataset-${index}`, evaluation.datasets.length > 1 ? `Compare · ${dataset.name}` : "Compare configurations"]);
   });
   if (evaluation.not_shown.length || evaluation.datasets.some(item => item.configurations.length)) {
     links.push(["signature-heading", "Signatures"]);
@@ -164,7 +165,9 @@ export default async function EvaluationPage({
           <WhatWasEvaluated evaluation={evaluation} namespace={namespace} />
           {evaluation.datasets.map((dataset, index) => (
             <Compared
-              heading={`compare-${index}`}
+              heading={`dataset-${index}`}
+              legacyAnchor={evaluation.datasets.findIndex(item => item.name === dataset.name) === index
+                ? `compare-${dataset.name}` : undefined}
               key={`${dataset.name}:${dataset.sha256}`}
               dataset={dataset}
               synthetic={agent.synthetic}
@@ -368,7 +371,7 @@ function WhatWasEvaluated({ evaluation, namespace }: { evaluation: AgentEvaluati
   );
 }
 
-function Compared({ dataset, synthetic, several, heading }: { heading: string; dataset: EvaluatedDataset; synthetic: boolean; several: boolean }) {
+function Compared({ dataset, synthetic, several, heading, legacyAnchor }: { legacyAnchor?: string; heading: string; dataset: EvaluatedDataset; synthetic: boolean; several: boolean }) {
   const words = comparisonWords(dataset);
   const comparison = dataset.comparison;
   const named = dataset.critical.length !== 1;
@@ -385,7 +388,7 @@ function Compared({ dataset, synthetic, several, heading }: { heading: string; d
   ];
   const mobileLabels = measures.map(measure => `${measure.name} · ${measure.better}`);
   return (
-    <section className="group eval-compare" aria-labelledby={heading}>
+    <section id={legacyAnchor} className="group eval-compare" aria-labelledby={heading}>
       <div className="group-head">
         <h2 id={heading}>How the configurations compare{several ? ` on ${dataset.name}` : ""}</h2>
         <span className="group-tag group-tag-warn">Publisher signed</span>

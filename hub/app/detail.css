@@ -1,0 +1,306 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* At-a-glance Facts Strip ---------------------------------------------------------------------- */
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5);
+  margin-block: var(--space-5);
+}
+.fact { min-width: 0; }
+.fact-label, .trust-k { font-size: var(--text-sm); color: var(--color-muted); }
+.fact-value { font-size: 1.375rem; font-weight: 600; letter-spacing: -.025em; }
+.fact-foot { font-size: var(--text-sm); }
+
+/* Install / CLI Card --------------------------------------------------------------------------- */
+
+.install-card {
+  margin: var(--space-4) 0;
+  padding: var(--space-5);
+  border-radius: var(--radius-lg);
+  background: var(--color-band);
+  color: var(--color-band-text);
+  border: 1px solid var(--color-band-line);
+  box-shadow: var(--shadow);
+}
+
+.install-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.install-card h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  color: #ffffff;
+}
+
+.install-tag {
+  font-size: var(--text-xs);
+  color: var(--color-terminal-accent);
+}
+
+.install-note { font-size: var(--text-sm); color: var(--color-band-muted); }
+.release-details { margin-top: var(--space-4); font-size: var(--text-sm); }
+.release-details summary { font-weight: 600; padding-block: 10px; }
+.release-details :focus-visible, .install-card:focus-within .release-details summary:focus-visible { outline-color: var(--color-terminal-accent); }
+.release-details dl { border-bottom: 1px solid var(--color-band-line); }
+.release-details dl div { display: grid; grid-template-columns: 7rem 1fr; padding: 10px 0; border-top: 1px solid var(--color-band-line); }
+.release-details dd { margin: 0; font-size: 1em; }
+.release-details dt { color: var(--color-band-muted); }
+.release-details h3 { margin-top: 24px; }
+.release-details pre { white-space: pre-wrap; font-size: var(--text-md); padding: var(--space-3); background: var(--color-terminal); }
+.release-details button { color: var(--color-text); }
+
+.published-evals th[scope="row"] .eval-sub,
+.published-evals .eval-line {
+  display: block;
+}
+
+.published-evals th,
+.published-evals td {
+  white-space: normal;
+  vertical-align: top;
+}
+
+.published-evals th[scope="row"] {
+  min-width: 14rem;
+}
+
+.published-evals .eval-status {
+  min-width: 11rem;
+}
+
+.published-evals .eval-interval {
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+.published-evals .eval-h3 { margin-top: 24px; }
+.published-evals .eval-sub {
+  margin-top: 4px;
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.eval-more {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-sm);
+}
+
+/* Site Evidence & Forest Plot ------------------------------------------------------------------ */
+
+.evidence-group {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.evidence-group-head h3 {
+  font-family: var(--font-sans);
+  font-size: 1.2rem;
+  margin: 0 0 4px;
+}
+
+.evidence-meta {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.evidence-left-out {
+  margin: 0 0 var(--space-3);
+  padding-left: 1.25rem;
+  font-size: var(--text-sm);
+}
+
+.evidence-empty {
+  margin: 0;
+  padding: var(--space-4);
+  background: var(--color-sunken);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+
+.evidence-figure {
+  margin: var(--space-4) 0 0;
+}
+
+.evidence-figure figcaption {
+  font-weight: 600;
+  font-size: var(--text-md);
+  margin-bottom: var(--space-2);
+}
+
+.forest-frame {
+  overflow: auto;
+  background: var(--color-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  margin: var(--space-3) 0;
+}
+
+.forest {
+  display: block;
+  min-width: 640px;
+  max-width: 840px;
+  margin: auto;
+  height: auto;
+}
+
+.forest-label,
+.forest-axis {
+  font-size: 13px;
+  fill: var(--color-text);
+}
+
+.forest-label-strong {
+  font-weight: 600;
+}
+
+.forest-axis {
+  fill: var(--color-muted);
+  font-family: var(--font-mono);
+}
+
+.forest-grid {
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.forest-interval {
+  stroke: var(--color-text);
+  stroke-width: 1.75;
+}
+
+.forest-point {
+  fill: var(--color-accent);
+}
+
+.forest-pooled {
+  fill: var(--color-accent-soft);
+  stroke: var(--color-accent);
+  stroke-width: 1.75;
+}
+
+.forest-random {
+  fill: var(--color-surface);
+  stroke: var(--color-accent);
+  stroke-width: 2;
+}
+
+/* Decision Card Markdown Document -------------------------------------------------------------- */
+
+.card-doc {
+  margin-top: var(--space-6);
+}
+
+.card-doc-head {
+  margin-bottom: var(--space-3);
+}
+
+.card-doc-head h2 {
+  margin-bottom: 4px;
+}
+
+.card-doc-head p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.markdown {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: var(--space-5) var(--space-6);
+  overflow-x: auto;
+  max-width: 100%;
+  line-height: 1.65;
+  color: var(--color-ink-2);
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  color: var(--color-text);
+  margin: 1.5rem 0 0.6rem;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown h3 {
+  font-family: var(--font-sans);
+  font-size: 1.35rem;
+}
+
+.markdown h4 {
+  font-size: 1.05rem;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol {
+  margin: 0 0 0.9rem;
+}
+
+.markdown code {
+  background: var(--color-sunken);
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--color-text);
+}
+
+.markdown pre {
+  white-space: pre-wrap;
+  background: var(--color-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  overflow-x: auto;
+}
+
+.markdown pre code {
+  background: none;
+  padding: 0;
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  margin: var(--space-5) 0;
+}
+
+.markdown table {
+  margin: var(--space-4) 0;
+  font-size: var(--text-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.markdown th,
+.markdown td {
+  white-space: normal;
+  vertical-align: top;
+}
+
+@media (max-width: 760px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .markdown {
+    padding: var(--space-4);
+  }
+  .install-card { padding: var(--space-4); }
+}

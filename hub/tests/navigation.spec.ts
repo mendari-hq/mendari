@@ -36,7 +36,7 @@ test("open a version from the agent and jump to its results by keyboard", async 
   await version.press("Enter");
   await expect(page).toHaveURL(url => url.searchParams.get("version") === value);
   await page.getByRole("link", { name: "Compare configurations" }).press("Enter");
-  await expect(page.locator("#compare-0")).toBeInViewport();
+  await expect(page.locator("#dataset-0")).toBeInViewport();
 });
 
 test("evaluation retry preserves the requested version", async ({ page }) => {

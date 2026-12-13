@@ -2,7 +2,7 @@
 "use client";
 
 import Link from "next/link";
-import { type ChangeEvent, useEffect, useState } from "react";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
 
 type SearchBarProps = {
@@ -72,5 +72,37 @@ export function SearchBar({ filterKey, q, risk, standard, publisherType, filtere
         {filtered ? <Link href="/" className="clear-filters">Clear</Link> : null}
       </div>
     </form>
+  );
+}
+
+export function LayoutSwitch() {
+  const list = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("hub.layout") === "list" && list.current) list.current.checked = true;
+    } catch {
+      // The native radio group still works without browser storage.
+    }
+  }, []);
+
+  function remember(event: React.SyntheticEvent<HTMLInputElement>) {
+    try {
+      localStorage.setItem("hub.layout", event.currentTarget.value);
+    } catch {
+      // The layout remains selected on this page.
+    }
+  }
+
+  return (
+    <div className="view-switch" role="group" aria-label="Catalog layout">
+      <label title="Grid view">
+        <input type="radio" aria-label="Grid view" name="layout" value="grid" defaultChecked onInput={remember} />
+        <Icon name="grid" />
+      </label>
+      <label title="List view">
+        <input ref={list} type="radio" aria-label="List view" name="layout" value="list" onInput={remember} />
+        <Icon name="list" />
+      </label>
+    </div>
   );
 }
