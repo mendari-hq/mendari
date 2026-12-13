@@ -283,3 +283,31 @@ def test_unreviewed_revisions_are_rejected_before_running_pytest(tmp_path: Path)
     with pytest.raises(ValueError):
         cli.capture(tmp_path / "unsupported", sample=True, revision=2)
     assert not list(tmp_path.iterdir())
+
+
+def test_successful_runner_sessions_are_not_interchangeable_across_launches(pair: Path) -> None:
+    reference, ordinary, prepared = evidence(pair)
+    assert ordinary["session"]["reports"] == prepared["session"]["reports"]
+    prepared["session"] = ordinary["session"]
+    with pytest.raises(ValueError, match="witness"):
+        cli.compare(reference, ordinary, prepared)
+
+
+def test_same_fixture_name_with_a_new_setup_dependency_is_not_silently_accepted(pair: Path) -> None:
+    reference, ordinary, prepared = evidence(pair)
+    prepared["worker"]["report"]["nodes"][REGISTRY]["fixtures"].remove("registry")
+    with pytest.raises(ValueError):
+        cli.compare(reference, ordinary, prepared)
+
+
+def test_the_same_registry_fixture_can_serve_an_ordinary_or_a_historical_test() -> None:
+    reviewed = {row.node: row for row in inventory.REVIEW}
+    base = (
+        "tests/test_registry_migration.py::"
+        "test_an_altered_source_never_becomes_a_public_statement[sqlite-wrong-kind-"
+    )
+    profile = {"registry": ["tests.conftest", "registry", "function"]}
+    old, current = base + "migrate]", base + "approve]"
+    assert inventory.classify(old, profile, reviewed.get(old)) == "historical"
+    assert inventory.classify(current, profile, reviewed.get(current)) == "ordinary"
+    assert base + "later]" not in reviewed
