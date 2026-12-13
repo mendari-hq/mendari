@@ -321,12 +321,16 @@ def in_order(text: str, *words: str) -> bool:
 
 
 def test_an_upgrade_on_kubernetes_migrates_with_a_job_between_the_old_and_the_new() -> None:
-    """A pod of the new release on a database nobody migrated is never ready (ADR-0028), and the
-    pods of the older release answer every write with an error once it is migrated under them:
-    the Deployment is stopped, the database backed up, a Job of the new release migrates it, and
-    only then is the new release rolled out."""
+    """An unchanged engine mark does not fence old jobs. Include those from the old template."""
     manifests = list(yaml.safe_load_all((DEPLOY / "kubernetes" / "mendari.yaml").read_text()))
     (deployment,) = [m for m in manifests if m["kind"] == "Deployment"]
+    (cron,) = [m for m in manifests if m["kind"] == "CronJob"]
+    (service,) = [m for m in manifests if m["kind"] == "Service"]
+    daily = cron["spec"]["jobTemplate"]
+    for template in (daily, daily["spec"]["template"]):
+        labels = template["metadata"]["labels"]
+        assert labels["app.kubernetes.io/component"] == "mendari-daily"
+        assert not service["spec"]["selector"].items() <= labels.items()
     (engine,) = deployment["spec"]["template"]["spec"]["containers"]
     text = (DEPLOY / "kubernetes" / "migrate.yaml").read_text()
     (job,) = yaml.safe_load_all(text)
@@ -345,8 +349,10 @@ def test_an_upgrade_on_kubernetes_migrates_with_a_job_between_the_old_and_the_ne
     assert spec["template"]["spec"]["securityContext"] == {"runAsNonRoot": True, "runAsUser": 10001}
     # The order, where the Job is applied and where the templates are introduced.
     steps = (
-        "kubectl scale deployment/mendari --replicas=0",
         "kubectl patch cronjob mendari-daily",
+        "kubectl scale deployment/mendari --replicas=0",
+        "kubectl get jobs",
+        "kubectl get pods",
         "pg_dump",
         "kubectl apply -f migrate.yaml",
         "kubectl wait --for=condition=complete job/mendari-migrate",
@@ -355,6 +361,14 @@ def test_an_upgrade_on_kubernetes_migrates_with_a_job_between_the_old_and_the_ne
     readme = (DEPLOY / "README.md").read_text()
     for where in (text, readme):
         assert in_order(where, *steps), where[:200]
+        assert "ownerReferences" in where and "both marks" in where
+        assert "repair forward" in where and "start the older release again" not in where
+    assert in_order(
+        text,
+        "kubectl apply -f mendari.yaml",
+        "kubectl rollout status",
+        "kubectl patch cronjob mendari-daily",
+    )
     assert in_order(readme, *ORDER)
     assert "migrate.yaml" in (DEPLOY / "kubernetes" / "mendari.yaml").read_text()
 
