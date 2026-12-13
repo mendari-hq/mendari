@@ -167,11 +167,28 @@ def _engine(case: Case, world: World, store: AuditStore) -> Application:
 
 
 @contextmanager
-def application(case: Case, path: Path, patch: pytest.MonkeyPatch) -> Iterator[Application]:
+def _database(backend: str, path: Path) -> Iterator[str]:
+    from tests.conftest import POSTGRES_URL, postgres_target
+    from tests.test_idempotency import POOLER_URL, pooled_database
+
+    if backend == "sqlite":
+        yield str(path / "effect.db")
+        return
+    if backend not in ("postgres", "pooler") or not POSTGRES_URL:
+        raise ValueError("the requested application trial needs a disposable Postgres fixture")
+    if backend == "pooler" and not POOLER_URL:
+        raise ValueError("the requested application trial needs a transaction pooler")
+    with pooled_database() if backend == "pooler" else postgres_target() as target:
+        yield target
+
+
+@contextmanager
+def application(
+    case: Case, path: Path, patch: pytest.MonkeyPatch, target: str
+) -> Iterator[Application]:
     patch.setattr(socket, "create_connection", _offline)
     patch.setattr(socket, "getaddrinfo", _offline)
     patch.setattr(httpx.HTTPTransport, "handle_request", _offline)
-    target = str(path / "effect.db")
     if case.registry:
         sign_in_on(patch)
         patch.setenv("MENDARI_REGISTRY", "on")
@@ -211,7 +228,10 @@ def application(case: Case, path: Path, patch: pytest.MonkeyPatch) -> Iterator[A
                 return mock_service(provider, request)
 
             patch.setattr(contract_world, "replayed", counted)
-        with World("memberships", path, patch) as world, encrypted_store(world.db) as store:
+        with (
+            World("memberships", path, patch, target=target) as world,
+            encrypted_store(world.db) as store,
+        ):
             app = _engine(case, world, store)
             world.ehr.requests.clear()
             app.ehr_reads, app.service_keys = world.ehr.requests, service_keys
@@ -430,8 +450,9 @@ def exercise(
     patch: pytest.MonkeyPatch,
     *,
     partial_hook: bool = False,
+    backend: str = "sqlite",
 ) -> Result:
-    with application(case, path, patch) as app:
+    with _database(backend, path) as target, application(case, path, patch, target) as app:
         relay = Relay(case, app)
         secret = derived_key(app.store.phi.hash_key)
         with app.store._db.snapshot() as db:
@@ -460,7 +481,7 @@ def exercise(
                 assert owner["state"] == "partial" and owner["generation"] == 0
                 assert partial_card["uuid"] == prefix.parts[0]["id"]
             first = None
-            with interrupt(session, case, point, secret) as hits:
+            with interrupt(session, case, point, secret, backend=backend) as hits:
                 try:
                     first = send()
                 except CutReply as lost:

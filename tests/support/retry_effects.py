@@ -188,14 +188,20 @@ class Observation:
     counts: tuple[int, ...] | None
     expected: tuple[int, ...]
     hashes: tuple[str, ...] = field(default=(), repr=False)
+    backend: str = "sqlite"
 
 
-def check_cut(point: str, hits: Sequence[Observation]) -> None:
+def check_cut(point: str, hits: Sequence[Observation], *, backend: str = "sqlite") -> None:
     assert point in (BEFORE, AFTER)
     assert len(hits) == 1, f"expected one {point} interruption, got {len(hits)}"
     hit = hits[0]
     assert hit.point == point and hit.committed == (point == AFTER), hit
-    assert not hit.fenced and any(hit.expected) and hit.counts == hit.expected, hit
+    assert hit.backend == backend and backend in ("sqlite", "postgres", "pooler")
+    assert not hit.fenced and any(hit.expected), hit
+    if point == BEFORE and backend != "sqlite":
+        assert hit.counts is None, hit
+    else:
+        assert hit.counts == hit.expected, hit
 
 
 @dataclass(frozen=True)
@@ -208,7 +214,7 @@ class Result:
     hit: Observation | None
 
 
-def problems(results: Sequence[Result]) -> dict[tuple[str, str], str]:
+def problems(results: Sequence[Result], *, backend: str = "sqlite") -> dict[tuple[str, str], str]:
     """An absent, duplicated or inconclusive observation gives no credit to that cell."""
     expected = {(name, point) for name in OPERATIONS.values() for point in (BEFORE, AFTER)}
     seen: set[tuple[str, str]] = set()
@@ -225,7 +231,7 @@ def problems(results: Sequence[Result]) -> dict[tuple[str, str], str]:
             errors[cell] = "wrong route"
         else:
             try:
-                check_cut(result.point, [result.hit])
+                check_cut(result.point, [result.hit], backend=backend)
             except AssertionError:
                 errors[cell] = "inconclusive"
         seen.add(cell)
@@ -304,12 +310,13 @@ class CutReply(Exception):
 
 @contextmanager
 def interrupt(
-    session: type[Session], case: Case, point: str, secret: bytes
+    session: type[Session], case: Case, point: str, secret: bytes, *, backend: str = "sqlite"
 ) -> Iterator[list[Observation]]:
     """Install the fail point inside the one matching commit_with, on its own context.
 
     SQLite runs the statements first. A before-cut rolls those statements back.
-    Check the judged counts before and after COMMIT. This is SQLite-only evidence.
+    Postgres sends the guarded statement and COMMIT together, so the
+    before-cut precedes both, and only the after-cut can have counts.
     """
     original = session.commit_with
     hits: list[Observation] = []
@@ -344,7 +351,8 @@ def interrupt(
             return rows
 
         def stop(name: str, context: Mapping[str, Any]) -> None:
-            assert db.kind == "sqlite" and db.commit_started == (name == AFTER)
+            assert db.kind == ("sqlite" if backend == "sqlite" else "postgres")
+            assert db.commit_started == (name == AFTER)
             counts = None if db.counts is None else tuple(db.counts)
             expected = tuple(w.count for w in plan.writes)
             hashes = tuple(
@@ -353,7 +361,9 @@ def interrupt(
                 if w.table == case.chain
                 for _, _, fields in w.pinned()
             )
-            hits.append(Observation(name, db.committed, db.fenced, counts, expected, hashes))
+            hits.append(
+                Observation(name, db.committed, db.fenced, counts, expected, hashes, backend)
+            )
             if case.name == "advance_job" and name == BEFORE:
                 # The local slice can retry its save after a *known* rollback. A killed
                 # worker's payment marker is a different protocol requiring consent.
@@ -367,6 +377,6 @@ def interrupt(
         patch.setattr(session, "commit_with", guarded)
         yield hits
     assert hits, f"missed effect cut for {case.name} at {point} {seen}"
-    check_cut(point, hits)
+    check_cut(point, hits, backend=backend)
     if case.name == "advance_job" and point == BEFORE:
         assert len(saves) == 2
