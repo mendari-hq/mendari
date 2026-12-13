@@ -383,7 +383,7 @@ def test_a_version_made_after_the_purge_read_its_candidates_keeps_its_files(
     candidates = agents._purge_candidates
     made: list[str] = []
 
-    def then_a_version(cutoff: str, orphans: bool) -> tuple[list[str], int]:
+    def then_a_version(cutoff: datetime, orphans: bool) -> tuple[list[str], int]:
         found = candidates(cutoff, orphans)
         made.append(agents.put(ORG_A, files, by="user-1", source="upload").digest)
         return found
