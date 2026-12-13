@@ -559,7 +559,7 @@ def test_every_other_route_has_an_explicit_policy_and_caller_boundary() -> None:
 def test_the_api_guide_accounts_for_every_operation_outside_keyed_replay() -> None:
     guide = (Path(__file__).resolve().parents[1] / "docs/guides/api.md").read_text()
     section = guide.partition("### Operations without keyed replay\n")[2].split("\n##", 1)[0]
-    documented = []
+    documented: list[tuple[str, str, str]] = []
     for line in section.splitlines():
         if line.startswith(("| Natural |", "| Excluded |")):
             _, policy, routes, advice, _ = (cell.strip() for cell in line.split("|"))
