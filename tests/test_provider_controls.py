@@ -160,6 +160,55 @@ def test_apps_own_their_history_and_replays_do_not_observe_or_send(
         assert audit.verify(notes=True)["ok"]
 
 
+@pytest.mark.parametrize("width", ["1", "2"])
+def test_a_local_header_refusal_leaves_the_next_probe_available(
+    tmp_path: Path,
+    tick: Time,
+    monkeypatch: pytest.MonkeyPatch,
+    observed: list[tuple[CircuitTable, str, Window]],
+    width: str,
+) -> None:
+    from mendari.providers.agent import TOKEN_ENV
+
+    built = configured(tmp_path)
+    path = tmp_path / "trial.db"
+    monkeypatch.setenv("MENDARI_AGENT_URL", AGENT_URL)
+    monkeypatch.setenv("MENDARI_PROVIDER_DRAW_WIDTH", width)
+    monkeypatch.setenv(SWITCH, "on")
+    sends = 0
+
+    def fake(request: httpx.Request) -> httpx.Response:
+        nonlocal sends
+        sends += 1
+        if sends <= 6:
+            return httpx.Response(200, stream=Body(tick, 1))
+        return httpx.Response(200, json=answer())
+
+    with httpx.Client(transport=httpx.MockTransport(fake)) as remote:
+        monkeypatch.setattr(http, "_shared_client", lambda: remote)
+        app = server.create_app(
+            db_path=path, agents_paths=[built.root.parent], budget_limits={"agent": 20}
+        )
+        with TestClient(app) as client:
+            for _ in range(3):
+                assert set(client.post(DECIDE, json=REFILL).json()["errors"].values()) == {
+                    "timeout"
+                }
+            assert observed[-1][2].events == {"open": 1}
+            tick.wait(10)
+            with monkeypatch.context() as local:
+                local.setenv(TOKEN_ENV, "not a header")
+                assert client.post(DECIDE, json=REFILL).json()["errors"]
+            assert sends == 6 and observed[-1][2].events == {"probe": 1}
+            # Retry immediately. Only one draw may probe even at width two.
+            assert client.post(DECIDE, json=REFILL).status_code == 200
+            assert sends == 7 and observed[-1][2].events == {"probe": 1, "close": 1}
+    with AuditStore(path) as store:
+        # The local refusal retains historical budget and ledger accounting.
+        assert store.usage("agent") == sum(row["calls"] for row in store.usage_ledger()) == 8
+        assert store.verify()["ok"]
+
+
 @pytest.mark.parametrize("excluded", ["default", "shadow", "status", "evaluation", "connection"])
 def test_no_table_or_helper_access_outside_an_eligible_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, excluded: str
