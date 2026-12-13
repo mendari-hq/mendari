@@ -311,3 +311,30 @@ def test_the_same_registry_fixture_can_serve_an_ordinary_or_a_historical_test() 
     assert inventory.classify(old, profile, reviewed.get(old)) == "historical"
     assert inventory.classify(current, profile, reviewed.get(current)) == "ordinary"
     assert base + "later]" not in reviewed
+
+
+def test_check_refuses_extra_artifacts_and_duplicate_evidence_fields(
+    pair: Path, tmp_path: Path
+) -> None:
+    for path in pair.iterdir():
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    extra = tmp_path / "another-worker.json"
+    extra.write_text("{}")
+    with pytest.raises(ValueError):
+        cli.check(tmp_path)
+    extra.unlink()
+    (tmp_path / "summary.json").write_text('{"scope":"sample","scope":"sample"}')
+    with pytest.raises(ValueError, match="duplicate"):
+        cli.check(tmp_path)
+
+
+def test_direct_references_are_review_leads_and_never_grant_coverage() -> None:
+    def example() -> None:
+        import sqlite3
+        import subprocess
+
+        assert sqlite3 and subprocess
+
+    names = inventory.references(example)
+    assert names == ["sqlite3", "subprocess"]
+    assert inventory.classify("tests/test_future.py::test_future", {}, None) == "unclassified"
