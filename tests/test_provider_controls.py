@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari import AuditStore, CallBudget, Decision, settings
+from mendari import Agent, AuditStore, CallBudget, Decision, settings
 from mendari.core import telemetry, tenancy
 from mendari.errors import MendariError
 from mendari.providers import availability, http, upstream
@@ -360,7 +360,7 @@ def test_draws_attempts_and_transitions_are_distinct_closed_measurements(
         "probe",
         "close",
     ]
-    assert captured.problems(SPAN_ATTRIBUTES, METRIC_ATTRIBUTES) == []
+    assert captured.problems(frozenset(SPAN_ATTRIBUTES), frozenset(METRIC_ATTRIBUTES)) == []
     assert CANARY not in captured.text()
     for sent in requests:
         assert sent not in captured.text()
@@ -390,7 +390,7 @@ def test_smart_enters_only_for_the_decision_and_never_on_replay(
 
 
 def test_untracked_batch_still_counts_one_attempt_and_a_cached_share(
-    triage_agent: Any,
+    triage_agent: Agent,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.test_provider_accounting import reply
@@ -421,3 +421,98 @@ def test_unknown_metric_values_never_leave_the_closed_vocabulary() -> None:
         telemetry.count_breaker("private-upstream")
         telemetry.count_provider_draw("a/b", "reader", "remote", "private-error", 1)
     assert "private-" not in captured.text()
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_measurement_entered_within_a_served_slot_cannot_borrow_its_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: bool
+) -> None:
+    """The connection check can use the exact same leaf as the served decision."""
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("measurement touched a serving control")
+
+    def fake(request: httpx.Request) -> httpx.Response:
+        assert availability.observing() is None
+        return httpx.Response(200, json=answer())
+
+    table = Watched()
+    pool = Dispatcher(1, status_org=None)
+    monkeypatch.setenv("MENDARI_AGENT_URL", AGENT_URL)
+    monkeypatch.setattr(pool, "pair", forbidden)
+    monkeypatch.setattr(table, "subject", forbidden)
+    engine = Decision(configured(tmp_path), _draws=pool, _circuits=table)
+    [leaf] = engine.agent_providers()
+    ask = leaf.answer
+
+    def measured(inputs: Any) -> Any:
+        with measuring(waits=waits):
+            return ask(inputs)
+
+    monkeypatch.setattr(leaf, "answer", measured)
+    try:
+        with httpx.Client(transport=httpx.MockTransport(fake)) as remote:
+            leaf._client = remote
+            result = engine(REFILL)
+            assert not result.errors and not table.events
+            assert table.ids == [result.id] and len(table) == 0
+    finally:
+        pool.close()
+
+
+def test_deadline_expiring_at_admission_precedes_the_daily_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tick: Time
+) -> None:
+    take = Window.admit
+
+    def delayed(window: Window, key: bytes) -> availability.Permit | None:
+        result = take(window, key)
+        tick.wait(1)
+        return result
+
+    monkeypatch.setattr(Window, "admit", delayed)
+    monkeypatch.setenv("MENDARI_AGENT_URL", AGENT_URL)
+    with AuditStore(":memory:") as store:
+        budget = CallBudget(store, {"agent": 10}, org_limits={"agent": 10})
+        engine = Decision(
+            configured(tmp_path), budget=budget, deadline_s=1, _circuits=CircuitTable()
+        )
+        result = engine(REFILL)
+        assert set(result.errors.values()) == {"timeout"} and not result.usage
+        assert store.usage("agent") == store.org_usage("default").get("agent", 0) == 0
+
+
+def test_nested_standalone_http_and_library_calls_cannot_feed_a_serving_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = configured(tmp_path)
+    monkeypatch.setenv("MENDARI_AGENT_URL", AGENT_URL)
+    table = Watched()
+    captured = Capture()
+    nested = Decision(built)
+    direct = []
+
+    def inside(request: httpx.Request) -> httpx.Response:
+        direct.append(request.url)
+        return httpx.Response(200, json=answer())
+
+    def outer(request: httpx.Request) -> httpx.Response:
+        assert availability.observing() is not None
+        with upstream.scoped("nested"):
+            assert nested(REFILL).usage["agent"].calls == 2
+        assert http.post_json(inner, AGENT_URL, {}, headers={}, timeout_s=2) == answer()
+        return httpx.Response(200, json=answer())
+
+    with (
+        telemetry.override(meter_provider=captured.meter_provider),
+        httpx.Client(transport=httpx.MockTransport(inside)) as inner,
+        httpx.Client(transport=httpx.MockTransport(outer)) as remote,
+    ):
+        engine = Decision(built, _circuits=table)
+        nested.agent_providers()[0]._client = inner
+        engine.agent_providers()[0]._client = remote
+        result = engine(REFILL)
+    assert len(direct) == 6 and table.ids == [result.id]
+    assert captured.total("mendari.provider.draws") == 2
+    assert captured.total("mendari.provider.attempts") == 2
+    assert availability.observing() is None

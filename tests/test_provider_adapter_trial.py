@@ -548,3 +548,40 @@ def test_llm_uses_the_endpoint_of_its_credential_and_the_model_requested_on_the_
         (one + "/chat/completions", "ask-2"),
         (one + "/chat/completions", "ask-1"),
     ]
+
+
+@pytest.mark.parametrize("same_code", [False, True])
+def test_a_replacement_error_above_the_transport_is_inconclusive(
+    tmp_path: Path,
+    tick: Time,
+    monkeypatch: pytest.MonkeyPatch,
+    same_code: bool,
+) -> None:
+    from mendari.errors import ProviderError
+    from mendari.providers import agent
+
+    original = agent.post_json
+    table = Watched()
+
+    def replaced(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return original(*args, **kwargs)
+        except ProviderError as error:
+            assert error.code == "timeout"
+            raise ProviderError("timeout" if same_code else "provider_unavailable") from None
+
+    monkeypatch.setattr(agent, "post_json", replaced)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=Body(tick, 1)))
+    ) as client:
+        engine = Decision(
+            configured(tmp_path), _circuits=table, connection_source=lambda _: Connection(AGENT_URL)
+        )
+        [leaf] = engine.agent_providers()
+        leaf._client = client
+        for _ in range(4):
+            result = engine(REFILL)
+            assert result.usage["agent"].calls == 2 and not table.events
+            assert set(result.errors.values()) == {
+                "timeout" if same_code else "provider_unavailable"
+            }
