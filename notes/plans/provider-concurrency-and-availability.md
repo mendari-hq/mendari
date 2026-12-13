@@ -347,10 +347,44 @@ real adapter must supply these after connection resolution. It must also
 settle every helper and account for shared-batch results before closing a
 decision window.
 
-Real admission, membership and connection changes, counters, disclosure
-and cost limits, adapter validation, metrics and operational recovery need
-separate proof before wiring this into a service. These tests authorize
-no speculative checker, provider call or change in service behavior.
+### Adapter trial on synthetic HTTP
+
+The [adapter tests](../../tests/test_provider_adapter_trial.py) connect
+the experiment to the actual service and LLM providers within a single
+test. The process has no operational switch. The first eight SQLite
+cases failed without those bindings at `a8f567a9`. At `874b3cfd`, the
+adapter, transport and circuit selection passed 136 checks, including
+18 adapter cases on each of SQLite and direct Postgres.
+
+- Three two-draw timeouts on distinct decisions produced six metered
+  calls. The next request on the same origin consumed no quota. Changing
+  origin allowed both draws. A single successful probe recovered the first
+  service, and its refused sibling kept that decision from automating.
+- The checker remained idle when the primary was refused. A refused
+  checker kept the primary answer and prevented automation. Serial and
+  paired draws produced the same counts and final ledger totals.
+- A probe stopped by the organization quota left the next probe available.
+  Retrying a 429 or 529 used one draw key and one charge. A metered pool
+  failure or malformed answer restarted cooldown. A second organization
+  and both measured-run modes left the first organization's probe intact.
+- One valid answer in a shared LLM batch closed the circuit. An entirely
+  invalid batch reopened it. Both probes recorded one priced call.
+
+Review found that a close timeout could replace an unrelated read error.
+Selecting one of several connection failures could also assign it the time
+of a later attempt. At `0acbf8d8` an instrumented transport requires the
+original timed operation and the matching terminal exception. HTTP Core
+closes a failed TLS handshake before translating its error. The observer
+treats that ambiguous interval as neutral. An unsent probe is available
+again immediately, with the idle eviction interval starting at the later
+of cooldown expiry and last activity. Seventeen cases failed before these
+corrections. All 117 timing and circuit checks passed afterward.
+
+These trials explicitly choose an eligible decision and use a fixed LLM
+endpoint during each call. They bind the window around a test invocation
+and do not exercise production admission, session changes, accounting
+under lost database replies, telemetry or live service behavior. The
+server still creates no table. Speculation and circuit breaking remain off.
 
 ### Integration requirements
 
