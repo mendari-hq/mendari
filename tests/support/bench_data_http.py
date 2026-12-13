@@ -61,7 +61,7 @@ def _serve(app: FastAPI) -> Iterator[str]:
             require(not thread.is_alive(), "server did not stop")
 
 
-def _person(store: AuditStore, org: str, role: str) -> dict[str, str]:
+def _person(store: AuditStore, org: str, role: str) -> tuple[dict[str, str], str]:
     """The synthetic claims-mode session used by tests.conftest.signed_in, at our cut."""
     sid = secrets.token_urlsafe(32)
     actor = f"{role}@{org}.example.org"
@@ -78,7 +78,8 @@ def _person(store: AuditStore, org: str, role: str) -> dict[str, str]:
         sessions.Lifetime(),
     )
     store.smart_put(sid, "user", row, expiry)
-    return {"cookie": f"{sessions.cookie_name(sessions.SESSION, HOST)}={sid}", OWN_REQUEST: "1"}
+    cookie = f"{sessions.cookie_name(sessions.SESSION, HOST)}={sid}"
+    return {"cookie": cookie, OWN_REQUEST: "1"}, actor
 
 
 def _check_page(page: list[JSON], expected: list[JSON], readable: bool) -> None:
@@ -116,22 +117,29 @@ def _check_page(page: list[JSON], expected: list[JSON], readable: bool) -> None:
         )
 
 
-def _postgres(counter: Any) -> JSON:
+def _postgres(samples: list[JSON]) -> JSON:
     """As in bench_chain, the client-side lock wait includes the opening round trip."""
-    if counter is None:
+    if not samples:
         return {}
-    data = counter.take()
-    require(data["round_trips"] and data["sessions"], "missing Postgres measurements")
+    require(
+        all(s["round_trips"] and s["sessions"] for s in samples), "missing Postgres measurements"
+    )
+
+    def milliseconds(key: str) -> float:
+        return 1000 * sum(value for sample in samples for value in sample[key])
+
     return {
         "postgres": {
-            "round_trips": data["round_trips"],
-            "sessions": data["sessions"],
-            "connections_opened": data["connections"],
-            "locks": len(data["held"]),
-            "max_statements_under_lock": max(data["statements"], default=0),
-            "pool_wait_ms": 1000 * sum(data["queued"]),
-            "lock_wait_ms": 1000 * sum(data["lock_wait"]),
-            "lock_held_ms": 1000 * sum(data["held"]),
+            "round_trips": sum(s["round_trips"] for s in samples),
+            "sessions": sum(s["sessions"] for s in samples),
+            "connections_opened": sum(s["connections"] for s in samples),
+            "locks": sum(len(s["held"]) for s in samples),
+            "max_statements_under_lock": max(
+                (n for s in samples for n in s["statements"]), default=0
+            ),
+            "pool_wait_ms": milliseconds("queued"),
+            "lock_wait_ms": milliseconds("lock_wait"),
+            "lock_held_ms": milliseconds("held"),
         }
     }
 
@@ -172,45 +180,125 @@ class _ExpectedQueue:
                 yield line.rstrip(b"\n")
 
 
+def _expected_reads(store: AuditStore, page: list[JSON], reader: str) -> dict[str, JSON]:
+    """The witness names actions and drafts. Their original events commit to the note IDs."""
+    noted = [row["id"] for row in page if row["actions"] or row["outputs"]]
+    sources = store.decision_events(noted) if noted else {}
+    expected: dict[str, JSON] = {}
+    for row in page:
+        decision = row["id"]
+        actions, outputs, notes = [], [], []
+        for event in sources.get(decision, []):  # chain order within each decision
+            payload = event["payload"]
+            if event["event"] == "action.proposed":
+                actions.append(payload["action_id"])
+            elif event["event"] == "output.held":
+                outputs.append(payload["output"])
+            else:
+                continue  # feedback notes and earlier reads are not queue disclosures
+            ref = payload.get("note_ref")
+            require(
+                payload.get("org") == row["org"]
+                and isinstance(ref, dict)
+                and isinstance(ref.get("id"), str)
+                and ref["id"],
+                "wrong queue note source",
+            )
+            notes.append(ref["id"])
+        require(
+            actions == row["actions"]
+            and outputs == row["outputs"]
+            and len(set(notes)) == len(notes),
+            "wrong queue note source",
+        )
+        expected[decision] = {
+            "reader": reader,
+            "org": row["org"],
+            **({"notes": notes} if notes else {}),
+        }
+    require(len(expected) == len(page), "duplicate queue decision")
+    return expected
+
+
+class _QueueAudit:
+    """One caller on a private copy. No setup or other request may supply a missing read."""
+
+    def __init__(self, store: AuditStore) -> None:
+        self.store = store
+        self.last = self._head()
+        self.count = 0
+
+    def _head(self) -> int:
+        with self.store._db.snapshot() as db:
+            return int(db.one("SELECT COALESCE(MAX(seq), 0) AS last FROM audit_events")["last"])
+
+    @contextmanager
+    def request(self, expected: dict[str, JSON] | None = None) -> Iterator[None]:
+        require(self._head() == self.last, "wrong audited reads")
+        yield
+        # The first snapshot after the reply closes this interval. One extra row is a failure.
+        remaining = dict(expected or {})
+        with self.store._db.snapshot() as db:
+            events = db.all(
+                "SELECT seq, event, decision_id, payload FROM audit_events "
+                "WHERE seq > ? ORDER BY seq LIMIT ?",
+                (self.last, len(remaining) + 1),
+            )
+        require(len(events) == len(remaining), "wrong audited reads")
+        for event in events:  # decision order can differ between backends
+            decision = event["decision_id"]
+            require(
+                event["event"] == "input.read"
+                and decision in remaining
+                and json.loads(event["payload"]) == remaining.pop(decision),
+                "wrong audited reads",
+            )
+            self.last = event["seq"]
+        self.count += len(events)
+
+
 def _queue(
     store: AuditStore, client: httpx.Client, fixture: JSON, witness: Path, counter: Any
 ) -> JSON:
     pending = _ExpectedQueue(witness, fixture)
-    with store._db.snapshot() as db:
-        before = db.one("SELECT MAX(seq) AS last FROM audit_events")["last"]
-    reads: Counter[str] = Counter()
+    audit = _QueueAudit(store)
     total_ms = 0.0
     cells = {}
     for label, org in (("hot", HOT), ("small", SMALL), ("empty", EMPTY)):
         for role in ("viewer", "reviewer"):
-            headers = _person(store, org, role)
+            headers, actor = _person(store, org, role)
             for match, agent in (("all", None), ("many", PRIMARY), ("missing", "e7-00/no-hits")):
                 wanted = pending.first[org, agent][:50]
                 params = {"limit": "50", **({"agent_id": agent} if agent else {})}
+                expected = _expected_reads(store, wanted, actor) if role == "reviewer" else {}
                 timings = []
-                if counter is not None:
-                    counter.take()
+                samples = []
                 for _ in range(1 if fixture["events"] == 200 else 5):
-                    start = time.perf_counter_ns()
-                    reply = client.get("/api/review", params=params, headers=headers)
-                    timings.append(elapsed(start))
+                    with audit.request(expected):
+                        if counter is not None:
+                            counter.take()  # discard setup and evidence traffic
+                        start = time.perf_counter_ns()
+                        reply = client.get("/api/review", params=params, headers=headers)
+                        timings.append(elapsed(start))
+                        if counter is not None:
+                            samples.append(counter.take())
                     require(reply.status_code == 200, "queue refused")
                     _check_page(reply.json(), wanted, role == "reviewer")
-                    if role == "reviewer":
-                        reads.update(r["id"] for r in wanted)
                 total_ms += sum(timings)
                 cells[f"{label}/{role}/{match}"] = {
                     **latencies(timings),
                     "values_ms": timings,
                     "returned": len(wanted),
-                    **_postgres(counter),
+                    **_postgres(samples),
                 }
             if label == "hot" and role == "viewer":
                 for params, limit in (({}, 100), ({"limit": "501"}, 500)):
-                    answer = client.get("/api/review", params=params, headers=headers)
+                    with audit.request():
+                        answer = client.get("/api/review", params=params, headers=headers)
                     require(answer.status_code == 200, "queue limit refused")
                     _check_page(answer.json(), pending.first[org, None][:limit], False)
-                summary = client.get("/api/review/summary", headers=headers)
+                with audit.request():
+                    summary = client.get("/api/review/summary", headers=headers)
                 require(summary.status_code == 200, "queue summary refused")
                 listed = summary.json()
                 require(
@@ -219,10 +307,8 @@ def _queue(
                 )
                 for item in listed:
                     totals = pending.summary[item["agent_id"]]
-                    require(
-                        all(item[p] == totals[p] for p in ("pending", "stat", "asap", "urgent")),
-                        "wrong summary",
-                    )
+                    counts = {p: totals[p] for p in ("pending", "stat", "asap", "urgent")}
+                    require(item == {"agent_id": item["agent_id"], **counts}, "wrong summary")
         if org == HOT:
             offset = pending.offset
             with tenancy.acting_for(org):
@@ -233,15 +319,10 @@ def _queue(
                     [r["id"] for r in deep] == list(pending.last)[-(pending.hot - offset) :],
                     "wrong deep page",
                 )
-    with store._db.snapshot() as db:
-        events = db.all(
-            "SELECT decision_id FROM audit_events WHERE seq > ? AND event = 'input.read'", (before,)
-        )
-    require(reads == Counter(r["decision_id"] for r in events), "wrong audited reads")
     return {
         "elapsed_ms": total_ms,
         "cells": cells,
-        "audited_reads": len(events),
+        "audited_reads": audit.count,
         "deep_offset": offset,
         "deep_ms": deep_ms,
     }
@@ -303,7 +384,7 @@ def _benchmark(
         send(routine, "linked", **{"X-Mendari-After": parent})
         send(heavy, "heavy")
     took = elapsed(start)
-    trips = _postgres(counter)
+    trips = _postgres([counter.take()] if counter is not None else [])
     with store._db.snapshot() as db:
         rows = db.all("SELECT id FROM decisions WHERE org = ? AND agent_id = ?", (HOT, chain.AGENT))
         require(

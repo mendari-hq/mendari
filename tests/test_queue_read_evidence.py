@@ -260,6 +260,7 @@ def test_only_gets_count_even_when_evidence_and_setup_cost_more_than_requests(
     monkeypatch.setattr(http, "time", meter)
     monkeypatch.setattr(http, "elapsed", lambda start: (meter.perf_counter_ns() - start) / 1e6)
     monkeypatch.setattr(store._db, "snapshot", charge_for(store._db.snapshot))
+    monkeypatch.setattr(store, "decision_events", charge_for(store.decision_events))
     monkeypatch.setattr(store, "smart_put", charge_for(store.smart_put))
     monkeypatch.setattr(client, "get", measured)
     # Exercise five repeats with the same tiny store.
