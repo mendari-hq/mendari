@@ -112,6 +112,19 @@ class Examples:
                 self.db.execute("ROLLBACK")
             assert self.rows(table) == before
 
+    def retained(self, table: str, rule: str, previous: Row) -> None:
+        """A lifecycle needs a stable identity, even when its old values still fit the table."""
+        self.reject(table, rule, f"DELETE FROM e7_{table} WHERE id = ?", (previous["id"],))
+        self.reject(
+            table,
+            rule,
+            f"UPDATE e7_{table} SET id = ? WHERE id = ?",
+            ("replacement", previous["id"]),
+        )
+        if not self.db.pg:
+            sql, params = insert(table, previous)
+            self.reject(table, rule, sql.replace("INSERT", "INSERT OR REPLACE"), params)
+
     def example(self, table: str, good: Row, *faults: tuple[str, Row], key: str = "id") -> None:
         """Break a new row and a previously good one. Roll back the staged insert too."""
         if table == "decision":
@@ -538,6 +551,7 @@ def test_grading_may_pause_while_closing_but_never_restore_a_body(cases: Example
     cases.reject("round", "closed_body", finish, args, stage=(erase, (NOW, A)))
     assert cases.rows("item") == kept
     db.execute(erase, (NOW, A))  # One item already expired before the close.
+    cases.retained("item", "item_identity", item | {"round_state": written.CLOSING})
     cases.reject(
         "item",
         "erased_body",
@@ -563,6 +577,8 @@ def test_grading_may_pause_while_closing_but_never_restore_a_body(cases: Example
         "item", "closed_body", *insert("item", item | {"id": C, "round_state": written.CLOSED})
     )
     cases.example("round", opened | {"id": C})
+    db.execute("UPDATE e7_round SET state = ? WHERE id = ?", (written.CLOSING, C))
+    cases.retained("round", "round_identity", opened | {"id": C})
 
 
 def test_job_in_progress_at_total_then_terminal(cases: Examples) -> None:
@@ -606,6 +622,7 @@ def test_job_in_progress_at_total_then_terminal(cases: Examples) -> None:
         "UPDATE e7_job SET state = ?, report_id = ?, finished_at = ? WHERE id = ?",
         (store_jobs.DONE, C, NOW, A),
     )
+    cases.retained("job", "job_identity", active)
     cases.reject(
         "job",
         "job_step",

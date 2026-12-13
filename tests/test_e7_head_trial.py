@@ -14,6 +14,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from mendari.hub import publications
 from mendari.log_format import event_hash
 from tests.support import e7_head_trial as trial
 from tests.support import round_trips
@@ -37,6 +38,15 @@ OTHER: dict[str, list[trial.Event]] = {
 }
 History = list[tuple[str, list[trial.Event]]]
 Clients = tuple[trial.Writer, trial.Writer, trial.Writer]
+
+
+def test_head_trial_uses_valid_public_statement_shapes() -> None:
+    approval, *statements = BATCH["registry"]
+    assert approval[1] == "namespace.approved" and len(statements) == 2
+    for subject, kind, body in statements:
+        assert kind == "agent.published"
+        publications.check_event(kind, subject, body, None)
+        assert subject.startswith(f"{approval[2]['namespace']}/")
 
 
 @pytest.fixture
