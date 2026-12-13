@@ -28,6 +28,7 @@ from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
+from tests import test_data_lifetime_text as prose
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
 from tests.support import data_lifetime as lifetime
 from tests.support import data_lifetime_scan
@@ -619,6 +620,36 @@ def test_observations_name_only_exercised_dispositions() -> None:
         },
         test_retained_younger_note.__name__: {"notes.sealed"},
         test_retained_action_note.__name__: {"notes.sealed"},
+        prose.test_covered_attachment.__name__: {
+            "decision_inputs.ciphertext",
+            "decision_inputs.decision_id",
+        },
+        prose.test_retained_verdict.__name__: {"notes.sealed", "audit_events.payload"},
+        prose.test_covered_held_erasure.__name__: {"notes.sealed"},
+        prose.test_covered_hash_outputs.__name__: {"notes.sealed"},
+        prose.test_retained_feedback.__name__: {
+            "feedback.id",
+            "feedback.decision_id",
+            "feedback.rating",
+            "feedback.reporter",
+            "feedback.expected_question",
+            "feedback.expected_label",
+            "feedback.superseded_by",
+            "decisions.reviewer",
+            "decisions.final_label",
+            "notes.id",
+            "notes.decision_id",
+            "notes.event",
+            "audit_events.payload",
+        },
+        prose.test_retained_governance.__name__: {
+            "automation_holds.reason",
+            "governance_approvals.reference",
+            "registry_approvals.reference",
+            "registry_approvals.registry",
+            "decisions.record",
+            "audit_events.payload",
+        },
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
 
