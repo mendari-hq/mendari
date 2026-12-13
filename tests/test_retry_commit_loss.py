@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Lose a real Postgres pipeline reply for a selected business commit, never a setup write."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from mendari.client import OPERATIONS
+from tests.conftest import POSTGRES_URL
+from tests.support.retry_effects import (
+    CASES,
+    SENT,
+    Observation,
+    Result,
+    check_cut,
+    inventory,
+    problems,
+)
+from tests.support.retry_effects_app import exercise
+from tests.test_idempotency import POOLER_URL
+
+FULL = os.environ.get("MENDARI_RETRY_EFFECTS") == "all"
+TARGET = os.environ.get("MENDARI_RETRY_BACKEND", "postgres")
+METHODS = tuple(OPERATIONS.values()) if FULL else ("decide", "advance_job", "claim_namespace")
+
+
+def test_lost_reply_evidence_requires_an_observed_postgres_commit_and_a_real_cut() -> None:
+    sent = Observation(SENT, True, False, None, (1, 2), backend="postgres", cut=True)
+    check_cut(SENT, [sent], backend="postgres")
+    for invalid in (
+        replace(sent, committed=False),
+        replace(sent, cut=False),
+        replace(sent, counts=sent.expected),
+        replace(sent, backend="sqlite"),
+        replace(sent, fenced=True),
+    ):
+        with pytest.raises(AssertionError):
+            check_cut(SENT, [invalid], backend=invalid.backend)
+    assert len(problems([], backend="postgres", points=(SENT,))) == len(OPERATIONS)
+
+
+@pytest.fixture(scope="module")
+def recorded() -> Iterator[list[Result]]:
+    observations: list[Result] = []
+    yield observations
+    if FULL:
+        assert not problems(observations, backend=TARGET, points=(SENT,))
+
+
+@pytest.mark.parametrize("name", METHODS)
+def test_recover_the_actual_operation_without_its_write_counts(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: list[Result]
+) -> None:
+    if TARGET not in ("postgres", "pooler") or not POSTGRES_URL or (
+        TARGET == "pooler" and not POOLER_URL
+    ):
+        if FULL:
+            pytest.fail("the full lost-reply matrix requires a disposable Postgres fixture")
+        pytest.skip("select direct or pooled Postgres to exercise a lost pipeline reply")
+    case = inventory(CASES)[name]
+    recorded.append(Result(name, case.call.route, SENT, None))
+    recorded[-1] = exercise(case, SENT, tmp_path, monkeypatch, backend=TARGET)
