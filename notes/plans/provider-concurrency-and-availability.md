@@ -449,6 +449,17 @@ PgBouncer, real sockets, the large quota matrix, process loss, multi-replica
 load and live service behavior remain outside this result. No live trial,
 deployment or release ran.
 
+### Integrated provider checks
+
+In the follow-up at `10d24667`, a credential that could not be encoded
+locally still kept the previous serial usage accounting but did not start
+a transport attempt. The next eligible request could probe immediately
+after the credential was corrected. Tests at widths one and two first
+reproduced the unwanted cooldown, then passed with the correction. The
+focused run passed 259 tests. These used synthetic providers. Keep
+`MENDARI_PROVIDER_DRAW_WIDTH=1` and `MENDARI_PROVIDER_BREAKER=off`
+until the live comparison meets the acceptance conditions below.
+
 ### Integration requirements
 
 1. **Classify time at its source.** Add an optional internal observer to

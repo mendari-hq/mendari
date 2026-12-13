@@ -1,8 +1,8 @@
 # E3 · Adaptive admission on the disposable worker
 
-One synthetic control for the single-worker installation at `ceac2e53`.
-[Row 5](../../../docs/engineering-standard.md) stays open. No service trial or
-latency score accompanies this change. The [earlier analysis](next-latency.md)
+The single-worker trial at `6e6f1e59` missed the sparse latency target
+on both database paths. [Row 5](../../../docs/engineering-standard.md)
+stays open. The [earlier analysis](next-latency.md)
 found substantial costs outside checkout and a loss of busy keyed work at a
 fixed share of two. This experiment asks whether allowing more work between
 overlaps can recover useful completions without losing sparse latency.
@@ -100,3 +100,44 @@ Local time also includes dispatch and other non-provider work. Slow starts can
 precede the first pressure signal, returning provider calls can exceed the soft
 target, and a peer's last vote can restrict work briefly after it leaves. There
 is no guarantee across workers or of a slot for every third caller.
+
+## Measured outcomes on December 13
+
+The [thirteen local observations](results/reader-pressure-2026-12-13.jsonl)
+include the source revision, offer accounting, worker settings, whole-report
+SHA-256, host load at either end, phase counts and failure flags. The
+pre-pipeline comparison with different driver and checkout revisions was
+excluded. Each observation used natural routing, one worker, lightweight
+wire instrumentation, the installation shape and no added network delay.
+Organization A sent the busy stream. Organization B sent the sparse stream. Times below
+are milliseconds. The A columns count successful completions inside the
+15-second overlap, separately for keyed and ordinary work.
+
+| Path and arm, in execution order | A keyed | A ordinary | B solo p99 | B limit | B first | B p99 | B p99 after subtracting reader and counter waits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct control | 557 | 593 | 78.37 | 94.05 | 157.27 | 414.00 | 207.11 |
+| Direct pressure | 777 | 714 | 61.01 | 73.21 | 159.18 | 252.52 | 137.51 |
+| Pooled pressure | 603 | 598 | 69.91 | 83.89 | 17.50 | 401.23 | 201.95 |
+| Pooled control | 520 | 505 | 90.48 | 108.57 | 25.81 | 672.30 | 328.38 |
+
+All four arms confirmed the planned offers and the stop. No B refusal was
+observed. Each chain verified with zero missing records. The pressure
+adapter refused 2,810 provisional reservations on direct Postgres and
+1,447 on PgBouncer. Even subtracting all reader and counter waits from
+each B response, holding the other durations fixed, leaves the 99th
+percentile above the limit. A fairer handoff alone cannot close that gap
+under this assumption.
+
+At `ccb23c3e`, a fixed share of two met the B limits in both observations,
+but direct A keyed completions fell from 693 at the default to 509, while
+ordinary completions rose from 700 to 1,110. A share of three missed the
+B p99 on both paths. At `ceac2e53` a repeat of three passed on the pooler
+and refused two B requests on the direct path. Never average those away.
+
+These comparisons used a shared development host with changing load,
+including a serial compatibility run during the pressure measurements.
+They do not establish a causal latency improvement or a stable throughput
+floor. Keep the shipping defaults. The next measurement needs an isolated
+host, matched busy completions by key class, and deliberate variation of
+arrival order before choosing a local concurrency limit. Keep the original
+offers and 1.20× target throughout.
