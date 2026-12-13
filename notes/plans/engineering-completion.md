@@ -1,6 +1,6 @@
 # Engineering program status
 
-Updated 2026-12-12. The [engineering standard](../../docs/engineering-standard.md)
+Updated 2026-12-13 UTC. The [engineering standard](../../docs/engineering-standard.md)
 lists the acceptance checks. A release proves only the work its checks cover.
 
 ## Released
@@ -28,14 +28,53 @@ Production remains on 0.5.0. The candidate keeps engine `/5`, registry
 service or change of serving defaults is part of the local work. A production
 maintenance window and release require a separate decision.
 
+The local branch is `eng/program-integration`. The build from `e8107052`
+includes the implementation and deployment guidance. The separate draft
+for the registry does not include the later integrated work. This remains
+a research preview. Five of the fifteen engineering statements have no
+remaining item in the standard. Statements 2, 4–11 and 14 remain open.
+
 | Work | What has been exercised locally | Evidence still needed |
 |---|---|---|
-| E3 | All 30 prior organization trials missed isolation. The [routing experiment](e3-trials/routing-experiment.md) checks planned offers, all sparse statuses, observed worker placement and unrounded waits. | Matched service trials at useful throughput, including the single-worker shape. Keep the 1.20× limit. |
-| E4 | [The integrated routes](e4-replay-completion.md) cover 68 keyed operations, 15 natural operations and 22 exclusions. The client inventory agrees. A job claim protects possible paid work from the outset, including on an unkeyed call. | The full integrated retry matrix, compatibility and measured lock checks. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
+| E3 | All 30 earlier trials missed isolation. The [first two-worker pair](e3-trials/routing-experiment.md#first-direct-pair) also missed the 1.20× limit. Transport errors and different useful rates prevented attribution. | Matched service trials at useful throughput, including the single-worker shape. Keep the 1.20× limit. |
+| E4 | [Application checks](e4-effect-matrix.md) exercised both sides of the business commit for 68 keyed operations on SQLite, Postgres and PgBouncer. Across two instances, 12,008 requests included 1,175 dropped requests or answers and five simulated crashes. No duplicate decisions or repeated effects were observed. The [transport checks](e4-transport-matrix.md) cover 59 JSON methods, nine empty responses and the 37 exceptions to keyed replay. | Uncertain transport outcomes across the inventory, real worker loss and mixed-writer rollout. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
 | E5 | [Signed registry](e5-log.md) migration, withdrawals, first-pull checks and [archive recovery](e5-hosted-archive.md) on synthetic data. Both verifiers accepted an offline million-event archive. | Independent deployed trust, scheduled heartbeat, external retention, access isolation and the measured gap to external coverage. |
-| E6 | [Reader and catalog bridge](e6-layout-bridge.md), [ordinary predecessor fixtures](e6-previous-suite.md), [explicit child observation](e6-fixture-observer.md) and [offline activation controller](e6-activation-authority.md). | A released bridge, predecessor-owned coverage on the expanded layout and independently enforced deployment fencing. The first incompatible write stays disabled. |
-| E7 | [Column and content inventory](e7-data-lifetime.md), source checks, [read-only survey](e7-rotation-survey.md), [disposable chain-head](e7-head-trial.md) and [row trials](e7-row-trial.md) on both databases, and [four matching engine builds](e7-trials/engineering-100k.md). | Database-enforced ownership, valid row domains, managed keys, cleanup of retained copies, large-scale and sustained operation. |
-| Provider work | [Accounting](provider-accounting.md) and [paired repeat measurements](provider-concurrency-and-availability.md#repeat-only-rest-trial) used simulated calls. The default is serial. | Sustained measurement, timeout evidence and independent approval before any live trial. No speculative checks or circuit breaking are active. |
+| E6 | The [bridge](e6-layout-bridge.md) matched the tagged source and wheel observations with the declared field changes. [Offline replay](e6-replay-trial.md) matched 144 detached historical judgments. All 24 stored `/5` cases stayed legacy. [Private SQLite fixtures](e6-fixture-observer.md#prepared-sqlite-trial) and the [activation controller](e6-activation-authority.md) remain isolated tests. | The [stricter predecessor collector](e6-previous-suite.md#ordinary-predecessor-observations) still needs two clean runs. A released bridge, complete expanded-layout coverage and independent deployment fencing must precede any `/6` write. |
+| E7 | [26 observations](e7-data-lifetime.md) directly examine 79 of 592 fields. The [survey](e7-rotation-survey.md), [head](e7-head-trial.md) and [row trials](e7-row-trial.md) use synthetic data. [Six 100,000-event builds](e7-trials/engineering-100k.md) agreed on the same logical fixture. | Database-enforced ownership, valid row domains, managed keys, cleanup of retained copies, large-scale and sustained operation. A blocked read can still leave a sealed copy. |
+| Providers | [Accounting](provider-accounting.md) and [paired repeats](provider-concurrency-and-availability.md#repeat-only-rest-trial) used simulated calls. With three primary and three checker draws at 20 ms of delay each, increasing the width to two raised p95 from 216.91 to 288.33 ms. Serving remains serial by default. | Sustained measurement and independent approval before a live trial. Speculative checks and circuit breaking remain disabled. |
+
+## Local build checks
+
+- A source archive and wheel each contained the expected 379 files.
+  Rebuilding from `e8107052` with different paths, source timestamps,
+  locale, time zone and file permissions produced identical bytes.
+  These packages have no release signature or publication provenance.
+- The wheel's own verifier reproduced the documented
+  [registry trust entry](../../docs/operations/registry.md#checking-a-version-against-the-signed-log).
+  The pinned log origin is `openhealth-hub-gray.vercel.app/mendari/registry-log`.
+  The existing acceptance identity is unchanged.
+- [The contract check](../../tests/contracts/README.md) matched the tag,
+  two wheel observations, two selected SQLite tests and an incompatible
+  control. Eight changes to descriptions of retry exceptions are bound
+  to their exact values. No released observation was rewritten.
+- Earlier integration checks passed 581 browser tests at `bb8831fd`
+  and 123 older-release tests at `acc95e88` with one skip. The latter
+  covered the 12 cached published versions through 0.5.0. These are
+  results at those revisions. No dashboard files changed after that
+  browser run.
+- The [separate million-event check](e7-trials/queue-recovery.md) verified
+  the expected queue results, 1,000 input reads and 396,130 notes. A
+  request for an empty organization took 20.75 seconds on the loaded host.
+  A [disposable SQL comparison](e7-trials/queue-recovery.md#private-index-comparison)
+  matched all 12 pages. Adding an agent filter to the second index kept
+  a missing-agent lookup fast. The full trial remains incomplete.
+- Strict documentation, exclusions and notices passed for 78 pages.
+  Ruff and all nine import contracts passed. Mypy checked 949 files.
+
+| Local validation artifact | SHA-256 at `e8107052` |
+|---|---|
+| `mendari-0.5.1.tar.gz` | `170dbfadf2a2b93a6833c7ea3bb170f69128f2d363edc176cb4eccc933e62519` |
+| `mendari-0.5.1-py3-none-any.whl` | `5132187859304b0f0dfd781a507cca18e7eb15120a55262326913b00dfe914d9` |
 
 ## Remaining acceptance work
 
@@ -52,8 +91,8 @@ maintenance window and release require a separate decision.
   in a separate account with six-year compliance retention. Neon remains the
   application database. Keep live infrastructure evidence distinct from local tests.
 - [ ] E3 and E4 follow-up. Close the tenant latency gap, measure the outstanding
-  workload shapes and finish recovery and compatibility checks across the integrated routes. The build
-  dependency pins and reproducibility check merged in #476 (`079ed81f`).
+  workload shapes and verify uncertain commits, restarts and mixed writers.
+  The build dependency pins and reproducibility check merged in #476 (`079ed81f`).
 - [ ] E6. Persist replay inputs and release corpora, check versioned contracts,
   drill upgrades and rollback, retain the recovery journal off the database and
   measure actual recovery time and data loss.
