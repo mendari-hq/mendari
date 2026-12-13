@@ -64,6 +64,7 @@ data:
   #                                      # store, opened only while in use
   # MENDARI_THREADS: "40"                # the engine's thread pool
   # MENDARI_PROVIDER_DRAW_WIDTH: "1"     # serial repeats, keep at 1 for ordinary service
+  # MENDARI_PROVIDER_BREAKER: "off"      # opt in only for an approved provider trial
   # MENDARI_MAX_DECISIONS: "32"          # work that calls a model at once (threads less 8 at most)
   # MENDARI_MAX_DECISIONS_PER_ORG: "16"  # one organization's share of it (half, unless set)
   # MENDARI_DRAIN_S: "30"                # a stop; terminationGracePeriodSeconds (below) is the
