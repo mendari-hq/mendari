@@ -97,6 +97,25 @@ origins checked. Reports from trusted scratch programs provide no independent
 attestation against forged evidence. No concurrent, multi-worker or PostgreSQL
 behavior is established.
 
+## Prepared SQLite trial
+
+At `cdac80df`, [four cases](../../tests/test_e6_prepared_fixtures.py)
+cross the two store creation orders with the current layout and a
+test-only engine layout containing one additional index. Each case
+checks six opens in the worker and three in an explicitly observed child.
+The writer versions stay at engine `/5` and registry `/4`.
+
+The [template helper](../../tests/support/e6_prepared.py) verifies the
+closed source and copies it into two private files and fresh memory
+connections before the first opening read. The first file accepts an
+engine hold and a registry claim. The child sees two engine events and
+four registry events. The second file and freshly seeded memory stores
+start with the original counts. Both chains verify and the source file
+keeps its digest. The production reader rejects the added index.
+
+This checks preloading in the synthetic cases only. The compatible
+predecessor must still own the fixture inventory, reader and hooks.
+
 ## Next integration steps
 
 1. Ship the inert observer API, approved fixture inventory and child entry points

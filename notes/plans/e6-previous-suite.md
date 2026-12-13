@@ -108,6 +108,21 @@ credentials and pin-writing controls. The operator provides network isolation.
   normally creates. The real expansion, its negative control, rollback and
   separate older-release, browser, slow and site runs still need their own evidence.
 
+## Ordinary predecessor observations
+
+Two runs of the actual `v0.5.0` source with direct Postgres enabled
+reported 16,177 passes, 288 skips, 658 deselections and no warnings
+each. The earlier observer recorded the same result digest twice,
+`e27f6187cf9438f8ec9f799afea15236d9276f4c5a4dd865b3e908aeee9f1f7b`.
+It did not independently capture the final worker process status.
+
+The stricter collector refused a later run. One worker returned −9 at
+the process boundary even though its pytest command reported zero.
+The following attempt stopped after collection. No completed pair
+meets the stricter evidence requirement yet. The ordinary runs use
+registry `/3`. The [prepared SQLite cases](e6-fixture-observer.md#prepared-sqlite-trial)
+exercise a separate development reader at registry `/4`.
+
 ## Focused checks
 
 The dependency merge is `67a9e537`. Test-first commit `c3276b09` failed collection
