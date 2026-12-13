@@ -258,3 +258,27 @@ turn and one commit with zero statements between them. Connection setup
 is separate. Only the two current-store opening row ceilings move from
 314 to 316. The schema-changing ceilings and all ordinary request,
 statement, parameter and byte ceilings stay unchanged.
+
+### Complete startup over separate URLs
+
+The [eight cold opens](e6-trials/cold-mount.json) at `a92963cb` used the
+synthetic engine and registry in a disposable Postgres 16.16 database.
+Each combination of layout zero or one, direct or PgBouncer serving URL
+and startup migration off or on ran once. A second URL went straight to
+Postgres. Both stores were already current. The measurement spans
+`create_app` with the three synthetic agents from `tests.support.log_http.minis`,
+registry enabled and pool size one. It excludes lifespan, live credentials
+and deployment setup. Each URL went through a separate local counting
+proxy without an added delay. Authentication messages are counted separately.
+
+| Startup migration | Serving exchanges | Direct exchanges | Serving connections accepted | Direct connections accepted |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 14 | 4 | 8 | 2 |
+| On | 19 | 9 | 9 | 3 |
+
+All four observations for each row had the same exchange counts. With
+migration on, the additional five exchanges per path include the paired
+target witness and checks before either store opens. The store constructors
+then verify their own snapshots under their schema locks. The observed
+times on a shared machine ranged from 596 to 2,381 ms. These are individual
+local observations. They cannot establish a bound on hosted cold starts.
