@@ -171,7 +171,7 @@ def test_parallel_provisional_grants_kept_hooks_and_hard_limits(tick: Any) -> No
 
     with ThreadPoolExecutor(4) as pool:
         results = [f.result() for f in [pool.submit(reserve) for _ in range(4)]]
-    assert results.count("org_pressure") == 3
+    assert sum(r == "org_pressure" for r in results) == 3
     (winner,) = [r for r in results if isinstance(r, Reserved)]
     assert work._pending == {"x": 1}
     extra = work.claim(winner, "x")
@@ -243,6 +243,7 @@ def test_trial_samples_only_common_guard_sites_and_wraps_each_attempt(
     calls: list[int] = []
 
     def post() -> None:
+        assert isinstance(work, p.Adaptive)
         calls.append(work.held())
         assert not work.active and not work.local
         tick.now += 1
@@ -255,7 +256,7 @@ def test_trial_samples_only_common_guard_sites_and_wraps_each_attempt(
     p.install("wire", counter, limits, monkeypatch.setattr)
     work = app.ModelWork(32, per_org=16)
     assert isinstance(work, p.Adaptive)
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(model_work=work)))
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(model_work=work)))
     request.state = SimpleNamespace()
 
     def admit_fake(req: Any) -> None:
@@ -285,3 +286,158 @@ def test_trial_samples_only_common_guard_sites_and_wraps_each_attempt(
     assert calls == [1] and stats["providers"] == 1
     assert stats["readers"] == stats["counters"] == 1
     assert stats["slow"] == 0
+
+
+def test_guard_replay_limit_and_pressure_never_double_charge_or_read_a_refused_body(
+    tick: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from fastapi import FastAPI
+
+    from mendari.server import security_log
+    from mendari.server.auth import Principal
+    from mendari.server.limits import RateLimited
+    from tests.support import e3_latency_wire as wire
+    from tests.support import load_observer
+
+    path = "/api/agents/unit/test/decide"
+    server = FastAPI()
+    checks: list[str] = []
+    reasons: list[str] = []
+    limiter = Mock(on=True)
+    limiter.check.return_value = None
+
+    def authenticated(_: Any, request: Any) -> None:
+        checks.append("auth")
+        request.state.principal = Principal("key", "unit", id="key:u", actor="unit", org="x")
+
+    def log(name: str, **fields: Any) -> None:
+        if name == "decide.shed":
+            reasons.append(fields["reason"])
+
+    async def route(scope: Any, receive: Any, send: Any) -> None:
+        checks.append("route")
+        await send({"type": "http.response.start", "status": 204})
+
+    async def run(_: Any, scope: Any, receive: Any, send: Any) -> None:
+        handle: Any = server.user_middleware[0].kwargs["handle"]
+        await handle(route, scope, receive, send)
+
+    monkeypatch.setattr(guard.Auth, "check", authenticated)
+    monkeypatch.setattr(security_log, "event", log)
+    monkeypatch.setattr(security_log.RequestLog, "__call__", run)
+    monkeypatch.setenv("MENDARI_TEST_E3_PRESSURE", "1")
+    counter = RoundTrips(lightweight=True)
+    wire.install(path, counter, monkeypatch.setattr)
+    p.install("wire", counter, {}, monkeypatch.setattr)
+    work = server.state.model_work = app.ModelWork(32, per_org=16)
+    assert isinstance(work, p.Adaptive)
+    auth = Mock()
+    auth.check.side_effect = lambda req: guard.Auth.check(auth, req)
+    guard.add_guard(
+        server,
+        auth,
+        Mock(writes_refused=None),
+        origins=Mock(),
+        limiter=limiter,
+        cap=None,
+        acknowledgement="off",
+        acknowledged=set(),
+        work=work,
+        threads=40,
+        keyed=lambda req: True if req.headers.get("idempotency-key") == "replay" else None,
+    )
+
+    async def offer(key: bytes, credential: bytes = b"ohk_seen") -> dict[str, Any]:
+        headers = [(b"authorization", b"Bearer " + credential)]
+        if key:
+            headers.append((b"idempotency-key", key))
+        scope = dict(
+            type="http", path=path, method="POST", app=server, headers=headers, query_string=b""
+        )
+        messages = []
+
+        async def capture(message: Any) -> None:
+            messages.append(message)
+
+        call: Any = security_log.RequestLog.__call__
+        await call(None, scope, Mock(side_effect=AssertionError("read body")), capture)
+        return messages[0]
+
+    async def exercise() -> None:
+        assert (await offer(b""))["status"] == 204  # the real Seen now holds the hint
+        assert (await offer(b"replay"))["status"] == 204
+        assert limiter.check.call_count == 1
+        limiter.check.return_value = RateLimited("unit", 1)
+        assert (await offer(b""))["status"] == 429
+        assert work.stats["confirmed"] == 1
+        drain(work)
+        busy, peer = mixed(work, tick, p.Signal(counter_s=0.020))
+        checks.clear()
+        for credential, key, stage in (
+            (b"ohk_seen", b"", "pre_auth"),
+            (b"ohk_seen", b"fresh", "pre_auth"),
+            (b"ohk_unknown", b"", "post_auth"),
+        ):
+            message = await offer(key, credential)
+            headers = dict(message["headers"])
+            assert message["status"] == 503
+            assert headers[b"cache-control"] == b"no-store"
+            assert int(headers[b"retry-after"]) in (1, 2, 3)
+            sample = wire.decode(headers[load_observer.HEADER.encode()].decode(), 10)
+            assert sample and (sample["stage"], sample["reason"]) == (stage, "other")
+        assert reasons == ["org_pressure"] * 3
+        assert checks == ["auth"] and limiter.check.call_count == 2
+        drain(work, *busy, peer)
+
+    asyncio.run(exercise())
+
+
+def test_cancellation_waits_for_the_running_provider_and_keeps_the_hard_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anyio.to_thread import run_sync
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        entered, finish = asyncio.Event(), threading.Event()
+
+        def post() -> None:
+            loop.call_soon_threadsafe(entered.set)
+            assert finish.wait(timeout=5)
+
+        monkeypatch.setattr(http, "_post_once", post)
+        monkeypatch.setenv("MENDARI_TEST_E3_PRESSURE", "1")
+        p.install("wire", RoundTrips(lightweight=True), {}, monkeypatch.setattr)
+        work = app.ModelWork(12, per_org=1, several=True)
+        assert isinstance(work, p.Adaptive)
+        request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(model_work=work)))
+        request.state = SimpleNamespace()
+
+        def accept(req: Any) -> None:
+            req.state.model_slot = work.take("x", kind="work")
+
+        async def run() -> None:
+            try:
+                await guard.run_in_threadpool(accept, request)
+                attempt: Any = http._post_once
+                await run_sync(attempt)
+            finally:
+                assert work.active == {"x": 1}
+                guard.give_slot_back(request, work)
+
+        task = asyncio.create_task(guard.to_its_threads_end(run))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            task.cancel()
+            await asyncio.sleep(0)  # deliver cancellation while the provider is still running
+            assert not task.done() and work.held() == 1 and not work.local
+            assert work.reserve("work", "x") == "org_share"
+        finally:
+            finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        drain(work)
+
+    asyncio.run(exercise())
