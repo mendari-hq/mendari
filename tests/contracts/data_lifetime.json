@@ -286,6 +286,36 @@
       "status": "covered",
       "fields": ["store_files.data", "hub_archives.data", "store_upload_parts.data"],
       "scope": "One two-part compressed archive and corresponding file. Upload completion and each orphan sweep remove only the relevant staging bytes"
+    },
+    "attachment": {
+      "status": "covered",
+      "fields": ["decision_inputs.decision_id", "decision_inputs.ciphertext"],
+      "scope": "Encrypted chart decision erased by id. The FHIR mapper kept decoded inline text. A direct chart kept base64 JSON with an escaped marker inside. Neither input row survived erasure or reopening. The input hash remained"
+    },
+    "verdict": {
+      "status": "retained",
+      "fields": ["notes.sealed", "audit_events.payload"],
+      "scope": "After a split review and reopening, one released output, one withheld output and the denied agent proposal's arguments still opened in both plain and encrypted trials. The five original note commitments stayed on the events"
+    },
+    "held_erasure": {
+      "status": "covered",
+      "fields": ["notes.sealed"],
+      "scope": "An individual erase cleared only the withheld draft and salt. Decision erasure cleared the other draft, three proposal bodies and the review note with their salts in plain and encrypted trials. The verdicts and commitments remained"
+    },
+    "hash_outputs": {
+      "status": "covered",
+      "fields": ["notes.sealed"],
+      "scope": "Both hash policies omitted the two drafts and three agent proposals' arguments. Deployment hash also refused review and feedback notes. With agent hash alone both human notes were stored and erasable without a separate input"
+    },
+    "feedback": {
+      "status": "retained",
+      "fields": ["feedback.id", "feedback.decision_id", "feedback.rating", "feedback.reporter", "feedback.expected_question", "feedback.expected_label", "feedback.superseded_by", "decisions.reviewer", "decisions.final_label", "notes.id", "notes.decision_id", "notes.event", "audit_events.payload"],
+      "scope": "One reporter replaced an up rating with a corrected down rating. The export showed only the replacement. Both rating rows, correction, replacement link, reviewer, final label and three note references persisted after erasing the input, review and both feedback bodies. A fresh export skipped the decision"
+    },
+    "governance": {
+      "status": "retained",
+      "fields": ["automation_holds.reason", "governance_approvals.reference", "registry_approvals.reference", "registry_approvals.registry", "decisions.record", "audit_events.payload"],
+      "scope": "After lift, both revocations and decision erasure, operator prose remained in the hold, risk and local registry approval rows and their events. The tested decision retained the risk reference and used the hold id. No registry connection"
     }
   },
   "tables": {
@@ -476,7 +506,7 @@
         "payload": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["proposal"],
+          "proofs": ["proposal", "verdict", "feedback", "governance"],
           "encoding": "JSON",
           "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -563,15 +593,25 @@
       "readers": "Relevant policy evaluators and authorized operators",
       "lifetime": "history",
       "copies": ["audit_events.payload", "decisions.record", "@api"],
-      "unknowns": "Lifting a hold does not remove the reason or past copies",
+      "unknowns": "The serving decision used a hold id. Historical callers and other hold sources can differ",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {
+          "sql": "TEXT",
+          "check": "scalar",
+          "copies": ["audit_events.decision_id", "audit_events.payload", "decisions.record", "@api"],
+          "references": {
+            "audit_events.decision_id": "Hold subject on creation and lift",
+            "audit_events.payload": "Id in the original hold and lift",
+            "decisions.record": "Serving uses the hold id in the reason for a capped decision"
+          }
+        },
         "org": {"sql": "TEXT", "check": "identity"},
         "agent_id": {"sql": "TEXT", "check": "scalar"},
         "agent_digest": {"sql": "TEXT", "check": "scalar"},
         "reason": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["governance"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -638,12 +678,12 @@
       "copies": ["store_datasets.data", "@api", "@export", "@provider"],
       "unknowns": "Erasing this row does not erase pre-existing derivatives, newer notes or recipients",
       "columns": {
-        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["attachment"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "ciphertext": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff", "omission"],
+          "proofs": ["source", "cutoff", "omission", "attachment"],
           "encoding": "AES-GCM over JSON",
           "key": "Input seal bound to decision id",
           "max_bytes": "Part of core.db._record_bytes, no independent field limit",
@@ -697,7 +737,7 @@
         "record": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["omission", "immutable_input", "legacy"],
+          "proofs": ["omission", "immutable_input", "legacy", "governance"],
           "encoding": "JSON",
           "key": "No record seal. Input commitment uses the configured hash policy. Chain commits to original bytes",
           "max_bytes": "Part of core.db._record_bytes, no independent field limit",
@@ -709,9 +749,9 @@
           "copies": ["audit_events.payload", "notes.sealed", "store_datasets.data", "@api", "@fhir", "@export", "@receipt"]
         },
         "review_status": {"sql": "TEXT", "check": "scalar"},
-        "final_label": {"sql": "TEXT", "check": "scalar"},
+        "final_label": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "human_override": {"sql": "INTEGER", "check": "number"},
-        "reviewer": {"sql": "TEXT", "check": "identity"},
+        "reviewer": {"sql": "TEXT", "check": "identity", "proofs": ["feedback"]},
         "resolved_at": {"sql": "TEXT", "check": "scalar"},
         "org": {"sql": "TEXT", "check": "identity"},
         "refused": {"sql": "INTEGER", "check": "number"},
@@ -817,17 +857,27 @@
       "readers": "Scoped feedback readers and correction builders",
       "lifetime": "history",
       "copies": ["audit_events.payload", "notes.sealed", "store_datasets.data", "@api", "@export"],
-      "unknowns": "Replaced labels and derived corrections can remain",
+      "unknowns": "Replaced labels remain. Copies already exported to a recipient are outside this inspection",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
-        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "id": {
+          "sql": "TEXT",
+          "check": "scalar",
+          "proofs": ["feedback"],
+          "copies": ["audit_events.payload", "feedback.superseded_by", "notes.id", "@api"],
+          "references": {
+            "audit_events.payload": "Feedback id and replacement link. Optional note reference uses the feedback id",
+            "feedback.superseded_by": "New rating id on the earlier row",
+            "notes.id": "A feedback note uses the rating id"
+          }
+        },
+        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "agent_id": {"sql": "TEXT", "check": "scalar"},
-        "rating": {"sql": "TEXT", "check": "scalar"},
-        "reporter": {"sql": "TEXT", "check": "identity"},
-        "expected_question": {"sql": "TEXT", "check": "scalar"},
-        "expected_label": {"sql": "TEXT", "check": "scalar"},
-        "superseded_by": {"sql": "TEXT", "check": "scalar"}
+        "rating": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
+        "reporter": {"sql": "TEXT", "check": "identity", "proofs": ["feedback"]},
+        "expected_question": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
+        "expected_label": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
+        "superseded_by": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]}
       }
     },
     "governance_approvals": {
@@ -850,6 +900,7 @@
         "reference": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["governance"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1993,17 +2044,17 @@
       "readers": "Input reader or decision reader for plaintext mode",
       "lifetime": "history",
       "copies": ["audit_events.payload", "@api", "@export"],
-      "unknowns": "Held output and action release, former plain notes and prior recipients are separate cases",
+      "unknowns": "Other verdict combinations, historical formats and earlier recipients remain unmeasured",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
-        "decision_id": {"sql": "TEXT", "check": "scalar"},
-        "event": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
+        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
+        "event": {"sql": "TEXT", "check": "scalar", "proofs": ["feedback"]},
         "org": {"sql": "TEXT", "check": "identity"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "sealed": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff", "younger_note", "action_note"],
+          "proofs": ["source", "cutoff", "younger_note", "action_note", "verdict", "held_erasure", "hash_outputs"],
           "encoding": "Clear JSON or an AES-GCM envelope, nullable",
           "key": "Note seal bound to note and decision ids under encrypt. Off stores plain JSON. Chain keeps a salted commitment",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -2214,6 +2265,7 @@
         "registry": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["governance"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -2223,6 +2275,7 @@
         "reference": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["governance"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
