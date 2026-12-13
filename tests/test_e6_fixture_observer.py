@@ -409,6 +409,28 @@ with observe_child():
         )
 
 
+@pytest.mark.parametrize("role", ["worker", "child"])
+def test_failed_fixture_reports_the_process_node_phase_and_status_only(
+    tmp_path: Path, role: str
+) -> None:
+    fail = "raise AssertionError('private details must stay local')"
+    if role == "child":
+        sample = PROBE_CHILD
+        child = (
+            "from tests.support.e6_fixture_observer import observe_child\n"
+            f"with observe_child():\n    {fail}"
+        )
+    else:
+        sample = "def test_probe():\n    " + fail
+        child = ""
+    run = proof.capture(tmp_path, sample, child=child)
+    with pytest.raises(ValueError) as refused:
+        proof.reconcile(run, {PROBE: ()}, no_db=(PROBE,), exceptions=())
+    message = str(refused.value)
+    assert all(item in message for item in (role, PROBE, "call", "returncode=1"))
+    assert "private details" not in message
+
+
 def test_successful_child_scope_followed_by_an_abrupt_zero_exit_is_incomplete(
     tmp_path: Path,
 ) -> None:

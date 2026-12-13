@@ -109,7 +109,9 @@ def test_candidate_alone_reaches_the_saved_traversal_even_on_one_interpreter(
         assert probe["runtime_differences"] == (trial.AUTO_ABSTAIN if i == crossing else [])
 
 
-@pytest.mark.parametrize("fault", ["omit", "substitute", "swap", "relabel", "drift"])
+@pytest.mark.parametrize(
+    "fault", ["omit", "substitute", "swap", "whole", "stored_reasons", "relabel", "drift"]
+)
 def test_no_filtered_or_misclassified_corpus_can_pass(
     cases: dict[str, trial.Case], fault: str
 ) -> None:
@@ -123,6 +125,12 @@ def test_no_filtered_or_misclassified_corpus_can_pass(
         # Two genuine /5 rows with the same outcome but different shadow evaluations.
         changed["stacked"] = replace(cases["stacked"], stored=cases["shadow"].stored)
         changed["shadow"] = replace(cases["shadow"], stored=cases["stacked"].stored)
+    elif fault == "whole":
+        changed["stacked"], changed["shadow"] = cases["shadow"], cases["stacked"]
+    elif fault == "stored_reasons":
+        row = json.loads(first.stored)
+        row["reasons"] = ["replacement"]
+        changed["filled"] = replace(first, stored=trial.encode(row))
     elif fault == "relabel":
         changed["filled"] = replace(first, stored=first.member)
     else:
