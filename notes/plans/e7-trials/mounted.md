@@ -114,3 +114,31 @@ Only the 200-event SQLite control was exercised here. Direct PostgreSQL,
 transaction pooling, larger cuts, HTTP load, independent export checks,
 retention under load and soak remain open. The fixture changes no runtime,
 database layout, writer mark, baseline or release decision.
+
+## Cross-backend development run
+
+At `d446223b` both SQLite and a disposable local Postgres 16.16 container
+produced the [same mounted fixture](mounted-pair-200.json). The two profiles
+used seeds 41 and 4101. The limits were 1,024 MiB sampled worker RSS,
+2,048 MiB scratch, 24,576 MiB free reserve and 300 seconds per worker.
+Both opening orders, their independent rebuilds and the final private copy
+verified. Each engine and registry reported exactly 200 events and 202
+signed leaves. All 60 engine notes were checked, with none erased or
+unchecked. The two engines agreed on every logical row digest. The two
+registries and the shared rate table agreed too.
+
+The [report comparator](../../../tests/support/mounted_pair.py) checks
+the two bounded JSON files against their source fingerprints, checks
+every job and verifies exact equality of the recipe and fixture. It
+rejects a dirty checkout in either report, two reports for the same
+backend, missing observations and inconsistent revisions. To check a fresh
+pair from a single clean source revision, keep the original reports and run
+
+```sh
+python -m tests.support.mounted_pair sqlite.json postgres.json
+```
+
+The output contains the SHA-256 of each complete canonical report for
+independent retention. Size and timing are observations on this development
+host. A small paired fixture supplies neither a soak result nor a sustainable
+serving capacity.
