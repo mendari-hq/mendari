@@ -461,7 +461,7 @@ class AgentProvider(Provider):
                     # Historically this refusal occurred inside sending().
                     # Preserve its unpriced attempt and a measured run's
                     # cut_counted marker, without starting a transport.
-                    with self.sending(), availability.transport(permit):
+                    with self.sending():
                         raise account_refused(unsendable, TOKEN_ENV) from None
             headers["authorization"] = f"Bearer {token}"
 
