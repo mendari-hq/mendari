@@ -8,6 +8,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+## 0.5.1
+
+- **Upgrade order.** Stop all old writers, including engine jobs and scheduled
+  work. Reconcile unanswered requests and temporary uploads. The hosted
+  registry must serve a verified signed history before the new client ships.
+  The [upgrade guide](docs/operations/upgrades.md#from-050-to-051) includes
+  the preflight, independent pull and scheduled heartbeat checks.
 - **Agent store retention.** File cleanup now compares withdrawal instants
   across timestamp precisions and UTC offsets. Files remain eligible for
   removal only after the full 30-day grace period has elapsed.
@@ -40,8 +47,19 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   lost response, including a cut during the body. See [Retrying a FHIR decision](docs/guides/api.md#retrying-a-fhir-decision)
   for missing work items, privacy omissions and reconciliation.
 
-## 0.5.1
-
+- **Store jobs and evaluations.** A request key identifies one job advance.
+  The client preserves payment confirmation for the displayed pause. A completed
+  evaluation can replay its report. Work interrupted after a remote send may
+  still incur a second charge when the provider cannot deduplicate it.
+- **Reviewed datasets.** Evaluation jobs and comparisons recheck source
+  availability. Removing source input can block access to a reviewed dataset
+  while its sealed copy still exists. Older writers cannot enforce these checks.
+- **Database reads.** Short Postgres lookups for credentials, request keys,
+  retirement and approval now send one bounded read transaction after checkout
+  validation. Verification reads decisions and notes in batches.
+- **Provider controls.** Repeat draws can use two workers for eligible requests,
+  and a service can opt into a timeout circuit breaker. The defaults remain
+  serial execution and an inactive breaker.
 - **Scoped retries.** The store checks the current organization when rebuilding
   a decision, action, effect receipt or hold from its ID. A replay can use only
   notes that belong to the requested decision.
@@ -54,7 +72,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   public log root and requires its signed history on the first pull. For registries
   without a shipped root, it warns until it accepts the first signed head.
 - **Registry migration required.** The registry moves to `mendari-registry/4` and keeps
-  its original chain. Stop older registry writers and back up the database first. See
+  its original chain. Stop older writers and verify the backup first. See
   [Upgrading](docs/operations/upgrades.md#from-050-to-051) and the
   [registry signing instructions](docs/operations/registry.md#checking-a-version-against-the-signed-log).
   The engine remains on `mendari-engine/5`. The hosted log job runs every half hour.
