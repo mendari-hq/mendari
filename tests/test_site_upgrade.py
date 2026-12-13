@@ -75,7 +75,7 @@ def test_a_probe_failure_is_never_permission_to_switch(
     elif reason == "malformed":
         rule.update(out="mendari-engine: /5, up to date\n")
     elif reason == "duplicate":
-        rule.update(out="site/2 123-42 5 0 5 3 keep -.- - unsigned\n" * 2)
+        rule.update(out="site/3 123-42 5 0 5 3 keep -.- - unsigned 0.5.0 -\n" * 2)
     elif reason == "ps":
         rule = {"when": "ps -a -q postgres", "status": 1}
     if operation == "upgrade":
@@ -212,16 +212,16 @@ def test_a_misleading_success_line_cannot_substitute_for_the_committed_marks(
     assert "--resume" in ran.stderr
 
 
-def test_same_mark_return_preserves_work_and_skips_a_missing_registry(tmp_path: Path) -> None:
-    site = Site(tmp_path, image=PREVIOUS, marks="5.0", writers=WRITERS)
+def test_same_release_return_preserves_work_and_skips_a_missing_registry(tmp_path: Path) -> None:
+    site = Site(tmp_path, image=OTHER, marks="5.0", writers=WRITERS)
     up = site.run("upgrade", "--image", CURRENT)
     assert up.returncode == 0, up.stderr
     back = site.run("rollback")
     assert back.returncode == 0, back.stderr
     assert not [line for line in site.lines() if line.startswith("stop") or "restore-into" in line]
-    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+    assert site.settings()["MENDARI_IMAGE"] == OTHER
     assert not (site.backups / ".upgrade").exists()
-    assert [c for c in site.called() if c["image"] == PREVIOUS and "upgrade.py probe" in c["line"]]
+    assert [c for c in site.called() if c["image"] == OTHER and "upgrade.py probe" in c["line"]]
 
 
 def test_offline_backup_returns_its_own_name_and_never_replaces_a_dump(tmp_path: Path) -> None:
@@ -271,7 +271,8 @@ def test_previous_image_must_open_the_registry_in_the_staged_copy(tmp_path: Path
     site_state(site, calls=[], copy_marks="5.4")
     before = (site.site / ".env").read_bytes()
     ran = site.run("rollback", "--restore", site.note()["backup"], "--yes")
-    assert ran.returncode == 1 and site.running() == sorted(LONG_RUNNING)
+    assert ran.returncode == 1 and site.running() == ["postgres"]
+    assert "restore --resume" in ran.stderr
     assert (site.site / ".env").read_bytes() == before
     assert not [line for line in site.lines() if "jobs swap" in line or "install image" in line]
     checked = [c for c in site.called() if "upgrade.py probe mendari_restore_" in c["line"]]
@@ -374,14 +375,18 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
 
         before = snapshot(target)
         source = probe(release.python)
+        from mendari import __version__
+
         config = ["keep", "-.-", "-", "unsigned"]
-        assert source[:1] == ["site/2"] and source[2:] == ["5", "3", "5", "3", *config]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", "5", "4", *config]
+        old = ["5", "3", *config, "0.5.0", "-"]
+        new = ["5", "4", *config, __version__, "-"]
+        assert source[:1] == ["site/3"] and source[2:] == ["5", "3", *old]
+        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", *new]
         assert snapshot(target) == before
         assert [s.migrated for s in migrate_database(target)] == [False, True]
         after = snapshot(target)
-        assert probe(release.python) == [*source[:2], "5", "4", "5", "3", *config]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", "5", "4", *config]
+        assert probe(release.python) == [*source[:2], "5", "4", *old]
+        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", *new]
         assert snapshot(target) == after
 
 

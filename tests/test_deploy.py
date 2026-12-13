@@ -1994,6 +1994,12 @@ state["calls"].append(
 if command.endswith("-T migrate"):
     note = SITE / "backups" / ".upgrade"
     state["note_at_migration"] = note.read_text() if note.exists() else None
+if command.startswith("stop ") or "jobs upgrade-backup " in command:
+    stage = "stop" if command.startswith("stop ") else "backup"
+    state[f"running_at_{stage}"] = state["running"]
+    state[f"pending_at_{stage}"] = {
+        f.name: f.read_text() for f in (SITE / "backups").glob(".*-pending")
+    }
 if "jobs swap " in command:
     pending = SITE / "backups" / ".restore-pending"
     state["intent_at_swap"] = pending.read_text() if pending.exists() else None
@@ -2015,12 +2021,15 @@ if ARGS[0] == "compose":
         service = named[-1]
         if "-a" in rest and service == "postgres" and state["database"]:
             done(out="c-postgres\n")
-        if "-a" not in rest and service in state["running"]:
+        if service in state["running"] or (
+            "-a" in rest and service in state.get("nonrunning", {})
+        ):
             done(out=f"c-{service}\n")
     elif verb == "up":
         state["running"] = sorted(set(state["running"]) | set(named or SERVICES))
     elif verb == "stop":
         state["running"] = [s for s in state["running"] if s not in (named or SERVICES)]
+        state["running"].extend(state.get("survivors", []))
     elif verb in ("run", "exec"):
         while rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
@@ -2154,6 +2163,15 @@ if ARGS[0] == "compose":
             fresh = "fresh" if state["opens_log"] and not marks.startswith(writer[0]) else "keep"
             if image in state.get("logless", []):
                 fresh = "none"
+            if "request_identity" in probe:
+                # The installed release comes from the image, independent
+                # of the reference and the two marks in the database.
+                version = state.get("versions", {}).get(image)
+                if version is None:
+                    version = {"5 3": "0.5.0", "5 4": "0.5.1"}.get(writer, "0.4.2")
+                request = probe["request_identity"](settings())
+                done(out=f"site/3 {database} {marks.replace('.', ' ')} {writer} {fresh} "
+                     f"{identities} {history} {version} {request}\n")
             done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} "
                  f"{identities} {history}\n")
         if "audit verify" in asked:
@@ -2170,6 +2188,10 @@ if ARGS[0] == "compose":
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":
+    if ARGS[-2] == "{{.State.Status}}":
+        service = ARGS[-1][2:]
+        status = "running" if service in state["running"] else "exited"
+        done(out=state.get("nonrunning", {}).get(service, status) + "\n")
     done(out="healthy\n" if ARGS[-1][2:] in state["running"] else "exited\n")
 elif ARGS[:2] == ["image", "inspect"]:
     ref = ARGS[-1]
@@ -2283,7 +2305,13 @@ class Site(Script):
         (self.site / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items() if v))
 
     def run(self, *command: str, stdin: str = "", **more: str) -> subprocess.CompletedProcess[str]:
-        return super().run(*command, stdin=stdin, DOCKER_STATE=str(self.state), **more)
+        return super().run(
+            *command,
+            stdin=stdin,
+            DOCKER_STATE=str(self.state),
+            PYTHONPATH=str(ROOT / "src"),
+            **more,
+        )
 
     def called(self) -> list[dict[str, str]]:
         found: list[dict[str, str]] = json.loads(self.state.read_text())["calls"]
