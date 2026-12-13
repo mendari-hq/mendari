@@ -69,7 +69,7 @@ def test_success_cannot_hide_a_missed_effect(
 ) -> None:
     # A real request and a real key. The selected event is deliberately absent.
     target = replace(inventory(CASES)["decide"], events=("automation.held",))
-    with pytest.raises(AssertionError, match="missed.*decide"):
+    with pytest.raises(AssertionError, match=r"missed.*decide"):
         exercise(target, BEFORE, tmp_path, monkeypatch)
 
 
@@ -79,6 +79,7 @@ def test_selected_effect(
     name: str, point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exercise(inventory(CASES)[name], point, tmp_path, monkeypatch)
+
 
 def test_consistently_wrong_replay_cannot_pass_on_status_and_row_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -112,4 +113,6 @@ def test_nonfinal_child_commit_leaves_the_hook_resumable(
 def test_already_acknowledged_notice_commits_only_the_key(
     point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    exercise(replace(inventory(CASES)["acknowledge_notice"], events=()), point, tmp_path, monkeypatch)
+    exercise(
+        replace(inventory(CASES)["acknowledge_notice"], events=()), point, tmp_path, monkeypatch
+    )
