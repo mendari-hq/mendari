@@ -18,7 +18,9 @@ from tests.test_idempotency import POOLER_URL
 
 FULL = os.environ.get("MENDARI_RETRY_EFFECTS") == "all"
 BACKEND = os.environ.get("MENDARI_RETRY_BACKEND", "postgres")
-METHODS = tuple(OPERATIONS.values()) if FULL else ("hold", "decide", "claim_namespace")
+METHODS = (
+    tuple(OPERATIONS.values()) if FULL else ("hold", "decide", "claim_namespace", "advance_job")
+)
 
 
 def test_a_disconnected_request_needs_an_independent_transaction_observation() -> None:

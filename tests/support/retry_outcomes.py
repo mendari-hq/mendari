@@ -14,7 +14,7 @@ import httpx
 import psycopg
 import pytest
 
-from mendari.client import Client
+from mendari.client import Answer, Client
 from mendari.core import failpoints
 from mendari.core.db import PostgresSession, Write, Writes
 from mendari.core.idempotency import derived_key
@@ -129,7 +129,7 @@ def exercise(
 
         with Client(APP, transport=httpx.MockTransport(relay), **app.auth) as client:
 
-            def send() -> Any:
+            def send() -> Answer:
                 return case.call.method(client, key=KEY, **app.args)
 
             first = None
@@ -157,10 +157,26 @@ def exercise(
                 assert current.count == start.count + int(case.part is not None)
                 if current.keys and current.keys[0]["state"] == "reserved":
                     _expire(case, app, current, send)
+            # Only the operation lease expired. The job's original slice
+            # is still held and can have paid for a model response. A new
+            # owner may observe that hold, never dispatch a second slice.
+            observing = case.name == "advance_job" and not completed
+            if observing:
+                _replay_only(patch)
             answer = send()
             assert answer.replayed == completed
             final = snapshot(case, app)
-            check_progress(case, start, final, total, attempts=1 + int(not completed))
+            if observing:
+                (job,) = current.business
+                assert job["id"] == app.args["job_id"] and job["claim"]
+                assert answer.body["id"] == job["id"]
+                assert answer.body["lost"] == answer.body["done"] == job["done"] == 0
+                assert answer.body["held_s"] > 0 and answer.body["state"] == "running"
+                assert current.business == final.business
+                assert current.usage == final.usage and current.hashes == final.hashes
+                assert final.count == start.count and final.keys[0]["state"] == "committed"
+            else:
+                check_progress(case, start, final, total, attempts=1 + int(not completed))
             (key,) = final.keys
             if current.keys:
                 previous = current.keys[0]
@@ -173,11 +189,15 @@ def exercise(
                 assert current == final
                 if first is not None:
                     check_reply(case, app, key, first, answer)
-            else:
+            elif not observing:
                 _replay_only(patch)
             again = send()
             assert again.replayed and snapshot(case, app) == final
-            check_reply(case, app, key, answer, again)
+            if observing:
+                assert again.key == answer.key == KEY
+                assert {k: v for k, v in again.body.items() if k != "replay"} == answer.body
+            else:
+                check_reply(case, app, key, answer, again)
             assert app.store.verify()["ok"]
             if app.registry:
                 assert app.registry.verify()["ok"]
