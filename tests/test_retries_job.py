@@ -6,6 +6,7 @@ never happened each fails it. Every message is synthetic."""
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -16,6 +17,24 @@ from tests.conftest import ROOT
 from tests.support import retries_job
 
 AGENT = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
+
+
+def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery() -> None:
+    path = ROOT / "notes/plans/e4-trials/integration.json"
+    runs = json.loads(path.read_bytes())
+    assert runs["agent"] == AGENT.relative_to(ROOT).as_posix()
+    assert runs["seed"] == 4 and runs["drop"] == 0.1
+    for backend, requests, kills in (("sqlite", 10_000, 3), ("postgres", 2_000, 2)):
+        report = runs[backend]
+        assert retries_job.failures(report) == []
+        assert report["requests"] >= requests
+        assert report["decisions"] == report["decide_calls"] > 0
+        assert report["starts"] == report["receipts"] > 0
+        assert report["kills_asked"] == len(report["recovery_s"]) == kills
+        assert all(0 < seconds for seconds in report["recovery_s"])
+        assert report["drops"]["before"] > 0 and report["drops"]["after"] > 0
+        assert report["tokens"] is (backend == "postgres")
+        assert (report["tokens_checked"] > 0) is report["tokens"]
 
 
 def small(target: str, **overrides: Any) -> dict[str, Any]:

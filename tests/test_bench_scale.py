@@ -64,6 +64,25 @@ def test_saved_plan_comparison_uses_the_same_sample_and_coverage() -> None:
                 assert query["rows_touched"] == 1_000
 
 
+def test_queue_comparison_keeps_the_same_fixture_and_all_page_checks() -> None:
+    folder = Path(__file__).resolve().parents[1] / "notes/plans/e7-trials"
+    before, after = (
+        json.loads((folder / f"engine-100k-41-sqlite{suffix}.json").read_bytes())
+        for suffix in ("", "-queue")
+    )
+    for report in (before, after):
+        bench.validate_report(report)
+    assert before["fixture"] == after["fixture"]
+    left, right = before["measurements"], after["measurements"]
+    assert left["export"]["sha256"] == right["export"]["sha256"]
+    assert left["queue"]["audited_reads"] == right["queue"]["audited_reads"] == 680
+    assert left["queue"]["deep_offset"] == right["queue"]["deep_offset"]
+    for label, previous in left["queue"]["cells"].items():
+        current = right["queue"]["cells"][label]
+        assert previous["samples"] == current["samples"] == 5
+        assert previous["returned"] == current["returned"]
+
+
 @pytest.fixture
 def clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for key in list(os.environ):
