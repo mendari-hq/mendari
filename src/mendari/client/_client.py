@@ -44,6 +44,7 @@ from mendari.retrying import (
     HEADER,
     JOB_STEP,
     KEYED_DEADLINE_S,
+    KEYED_EMPTY,
     KEYED_UNTIL,
     MAX_ANSWER_BYTES,
     READ_KEYED_BYTES,
@@ -418,7 +419,17 @@ class Client(RegistryClient):
         if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
             raise ValueError("registry administration requires a session and its organization")
         method, path = registry_path(operation, params)
-        return self._ok(operation, self._send(method, path, json=body, key=key, keyed=True))
+        return self._ok(
+            operation,
+            self._send(
+                method,
+                path,
+                json=body,
+                key=key,
+                keyed=True,
+                empty=operation == "revoke_publisher_token",
+            ),
+        )
 
     def _send(
         self,
@@ -429,6 +440,7 @@ class Client(RegistryClient):
         content: bytes | None = None,
         key: str | None = None,
         keyed: bool,
+        empty: bool = False,
         fhir_headers: Mapping[str, str] | None = None,
         cds_assertion: Callable[[], str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
@@ -455,6 +467,7 @@ class Client(RegistryClient):
             # All keyed SDK calls expect a JSON object or an empty 204.
             # Read it before leaving the bounded retry loop, even on replay.
             extensions[READ_KEYED_BYTES] = MAX_ANSWER_BYTES
+            extensions[KEYED_EMPTY] = empty
             if keyed_until is not None:
                 extensions[KEYED_UNTIL] = keyed_until
         if evaluation or job_step:
@@ -1063,23 +1076,33 @@ class Client(RegistryClient):
 
     def clear_connection(self, agent_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/connections/{self._agent(agent_id)}"
-        return self._ok("clear_connection", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "clear_connection", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def revoke_api_key(self, key_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/keys/{quote(key_id, safe='')}"
-        return self._ok("revoke_api_key", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "revoke_api_key", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def revoke_invitation(self, invitation_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/invitations/{quote(invitation_id, safe='')}"
-        return self._ok("revoke_invitation", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "revoke_invitation", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def revoke_client(self, client_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/clients/{quote(client_id, safe='')}"
-        return self._ok("revoke_client", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "revoke_client", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def remove_membership(self, membership_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/auth/members/{quote(membership_id, safe='')}"
-        return self._ok("remove_membership", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "remove_membership", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def request_access(self, org: str, *, key: str | None = None) -> Answer:
         """Ask once. The acknowledgement reveals nothing about the organization."""
@@ -1205,7 +1228,9 @@ class Client(RegistryClient):
 
     def revoke_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/governance/{quote(approval_id, safe='')}"
-        return self._ok("revoke_approval", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "revoke_approval", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def approve_registry_agent(
         self,
@@ -1229,7 +1254,9 @@ class Client(RegistryClient):
 
     def revoke_registry_approval(self, approval_id: str, *, key: str | None = None) -> Answer:
         path = f"/api/registry-approvals/{quote(approval_id, safe='')}"
-        return self._ok("revoke_registry_approval", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok(
+            "revoke_registry_approval", self._send("DELETE", path, key=key, keyed=True, empty=True)
+        )
 
     def review(
         self,
@@ -1345,7 +1372,7 @@ class Client(RegistryClient):
         """A hold lifted (`DELETE /api/holds/{hold_id}`), keyed: a resend is answered as the
         first lift, not `404`."""
         path = f"/api/holds/{quote(hold_id, safe='')}"
-        return self._ok("lift", self._send("DELETE", path, key=key, keyed=True))
+        return self._ok("lift", self._send("DELETE", path, key=key, keyed=True, empty=True))
 
     # -- running an action -------------------------------------------------------------------
 

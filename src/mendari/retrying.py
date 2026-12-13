@@ -99,6 +99,8 @@ READ_WITHIN = "mendari.read_within_s"
 # Opt in to receiving a complete, bounded JSON object (or HTTP 204) inside
 # a keyed try. Streaming callers without this limit keep the normal contract.
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
+# An SDK operation declares whether success is an empty 204 or a JSON object.
+KEYED_EMPTY = "mendari.keyed_empty"
 # A synchronous evaluation or job step can need time for a lease to lapse and recovery.
 KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
 # A later action judgment can need a new key within the original time limit.
@@ -248,7 +250,9 @@ class Retrying(httpx.BaseTransport):
                     and response.headers.get("Mendari-Job-Step") == "settled"
                 )
                 if limit is not None and (response.is_success or settled):
-                    return _received(response, reading, int(limit))
+                    return _received(
+                        response, reading, int(limit), request.extensions.get(KEYED_EMPTY)
+                    )
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
                 attempt += 1
@@ -256,6 +260,11 @@ class Retrying(httpx.BaseTransport):
                     raise
                 _pause(wait)
                 continue
+            # httpx can hand us a fully buffered refusal. It need never
+            # enter the response stream, and it still owes the same deadline.
+            if limit is not None and reading.monotonic() > reading.until:
+                response.close()
+                raise reading.late()
             if once or settled:
                 return response
             wait_s = keyed_wait_s(response)
@@ -268,7 +277,9 @@ class Retrying(httpx.BaseTransport):
         self._transport.close()
 
 
-def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.Response:
+def _received(
+    response: httpx.Response, reading: _Reading, limit: int, empty: bool | None
+) -> httpx.Response:
     """Consume a bounded success or final step refusal while a cut is retryable.
 
     Keep the original status and media type. httpx has already decoded these bytes,
@@ -288,6 +299,10 @@ def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.
             raise reading.late()
     finally:
         response.close()
+    # Preserve the size and time ceilings even for a mismatched success.
+    # An oversized body is terminal, so it cannot trigger another large read.
+    if response.is_success and empty is not None and empty != (response.status_code == 204):
+        raise httpx.RemoteProtocolError("wrong response kind for this operation")
     headers = httpx.Headers(response.headers)
     declared = headers.get("content-length")
     if (
