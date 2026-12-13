@@ -11,10 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import tomllib
 import warnings
-from collections.abc import Generator, Mapping
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,7 @@ class Observer:
         self.collection: Document | None = None
         self.reports: Document = {}
         self.workers: Document = {}
+        self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.warnings: list[list[str]] = []
         self.local = "local"
         self.exitstatus: int | None = None
@@ -174,6 +176,19 @@ class Observer:
         )
 
     @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: Any) -> None:
+        """Retain each local xdist process until its OS exit can be checked.
+
+        The locked execnet transport exposes the Popen object on the
+        controller. Unsupported transports cannot provide this evidence.
+        """
+        name = node.workerinput["workerid"]
+        process = getattr(getattr(node.gateway, "_io", None), "popen", None)
+        if name in self.processes or not isinstance(process, subprocess.Popen):
+            raise ValueError("expected one local process per predecessor worker")
+        self.processes[name] = process
+
+    @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: Any) -> None:
         name = node.workerinput["workerid"]
         result = getattr(node, "workeroutput", {}).get("previous_suite")
@@ -201,6 +216,9 @@ class Observer:
             "collection": self.collection,
             "reports": self.reports,
             "workers": self.workers,
+            "worker_process_returncodes": {
+                name: process.wait(timeout=30) for name, process in self.processes.items()
+            },
             "warnings": sorted(self.warnings),
             "exitstatus": self.exitstatus,
         }
@@ -209,22 +227,38 @@ class Observer:
 OBSERVER = Observer()
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_cmdline_main(config: pytest.Config) -> Generator[None, Any, Any]:
-    """Record the command result after pytest has unwound session-finish wrappers.
+def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
+    """Capture the completed command after *all* pluggy wrappers return.
 
-    Xdist can send its workeroutput before a wrapper changes the exit status.
-    Each local worker therefore leaves its own result alongside this private
-    copy of the observer. A worker that never returns cannot produce one.
+    A tryfirst wrapper can itself be wrapped by a later conftest. Observe
+    the hook result instead, including an exception after session finish.
+    Check session completion independently. A later command wrapper can
+    return success after a failed session, and an OS exit code can truncate
+    a command result. Neither can replace earlier evidence.
     """
-    result = yield
-    if hasattr(config, "workerinput"):
-        worker = config.workerinput["workerid"]
-        if not re.fullmatch(r"gw[0-9]+", worker) or type(result) not in (int, pytest.ExitCode):
-            raise ValueError("unexpected predecessor worker return")
-        with Path(__file__).with_name(f"return-{worker}.json").open("x") as stream:
-            json.dump(int(result), stream)
-    return result
+
+    def completed(outcome: Any, name: str, implementations: Any, kwargs: Any) -> None:
+        if name == "pytest_sessionfinish":
+            session = kwargs["session"]
+            if session.config is not early_config:
+                return
+            phase = "session"
+            result = session.exitstatus if outcome.exception is None else None
+        elif name == "pytest_cmdline_main" and kwargs.get("config") is early_config:
+            phase = "return"
+            result = outcome.get_result() if outcome.exception is None else None
+        else:
+            return
+        worker = getattr(early_config, "workerinput", {}).get("workerid", "controller")
+        if not re.fullmatch(r"gw[0-9]+|controller", worker):
+            raise ValueError("unexpected predecessor worker name")
+        code = (
+            int(result) if result is not None and type(result) in (int, pytest.ExitCode) else None
+        )
+        with Path(__file__).with_name(f"{phase}-{worker}.json").open("x") as stream:
+            json.dump(code, stream)
+
+    early_config.pluginmanager.add_hookcall_monitoring(lambda *args: None, completed)
 
 
 def pytest_configure(config: pytest.Config) -> None:

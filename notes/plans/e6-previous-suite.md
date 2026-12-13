@@ -75,11 +75,17 @@ credentials and pin-writing controls. The operator provides network isolation.
 - `run-1.json` and `run-2.json` record all phases by worker and node. Each local
   xdist worker confirms its imports, full collection digest, own results digest
   and status at session finish. The controller checks the union against the inventory.
-  Xdist can send that status before all session-finish hooks return. Each local
-  worker also records its final pytest command return in a separate file in
-  the same temporary directory. The driver retains the worker codes and the
-  controller process return code in each observation, including failed runs.
-  A missing or contradictory final code invalidates the evidence.
+  Xdist can send that status before all session-finish hooks return. A pluggy
+  hook-call monitor captures both the final session status and the command
+  result after the respective wrappers unwind. The controller and each
+  local worker write both results to separate temporary files. A command
+  returning zero cannot mask a session failure. A missing or out-of-range
+  command result cannot be excused by a successful process exit.
+  Separately, the controller retains the local execnet process handle and
+  reads its exit code after pytest finishes. The driver records the controller
+  process exit. Every command and process must report a successful exit.
+  The local process handle depends on the locked execnet transport. A
+  different transport with no observable return cannot qualify.
   A missing worker, duplicate node, missing phase, failure, unexpected xfail,
   no passes or nonzero exit prevents a summary. An interrupted run may leave
   diagnostic files. Never reuse their directory.

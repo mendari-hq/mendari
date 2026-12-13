@@ -161,18 +161,27 @@ def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, 
 def _check_session(session: Document) -> None:
     if any(
         type(session.get(key)) is not int or session[key] != 0
-        for key in ("exitstatus", "controller_returncode")
+        for key in ("exitstatus", "controller_returncode", "controller_command")
     ):
         raise ValueError("failed or unfinished predecessor session")
     returns = session.get("worker_returncodes")
+    processes = session.get("worker_process_returncodes")
     workers = session.get("workers")
+    final = session.get("final_sessions")
     if (
         not isinstance(returns, dict)
+        or not isinstance(processes, dict)
         or not isinstance(workers, dict)
+        or not isinstance(final, dict)
+        or set(final) != {"controller", *workers}
+        or any(type(value) is not int or value != 0 for value in final.values())
         or returns.keys() != workers.keys()
+        or processes.keys() != workers.keys()
         or any(
             type(code) is not int
             or code != 0
+            or type(processes[name]) is not int
+            or processes[name] != 0
             or not isinstance(workers[name], dict)
             or type(workers[name].get("exitstatus")) is not int
             or workers[name]["exitstatus"] != code
@@ -281,7 +290,10 @@ def compare(reference: Document, runs: list[Document], *, workers: int) -> Docum
         "workers": workers,
         "repetitions": len(runs),
         "controller_returncodes": [run["controller_returncode"] for run in runs],
+        "controller_commands": [run["controller_command"] for run in runs],
+        "final_sessions": [run["final_sessions"] for run in runs],
         "worker_returncodes": [run["worker_returncodes"] for run in runs],
+        "worker_process_returncodes": [run["worker_process_returncodes"] for run in runs],
         "selected": len(first),
         "deselected": len(inventory["deselected"]),
         "passed": passed,
@@ -296,6 +308,15 @@ def compare(reference: Document, runs: list[Document], *, workers: int) -> Docum
 def _write(path: Path, data: Document) -> None:
     with path.open("xb") as handle:
         handle.write(contract_snapshot.encode(data))
+
+
+def _codes(folder: Path, phase: str) -> Document:
+    codes = {}
+    for result in folder.glob(f"{phase}-*.json"):
+        if result.is_symlink() or not result.is_file() or result.stat().st_size > 32:
+            raise ValueError("invalid pytest status record")
+        codes[result.stem.removeprefix(f"{phase}-")] = json.loads(result.read_bytes())
+    return codes
 
 
 def _run(root: Path, out: Path, workers: int, *, postgres: bool, collect: bool = False) -> Document:
@@ -318,11 +339,9 @@ def _run(root: Path, out: Path, workers: int, *, postgres: bool, collect: bool =
             raise ValueError("missing or oversized pytest observation")
         data: Document = json.loads(path.read_bytes())
         data["controller_returncode"] = done.returncode
-        returns = {}
-        for result in folder.glob("return-*.json"):
-            if result.is_symlink() or not result.is_file() or result.stat().st_size > 32:
-                raise ValueError("invalid worker return record")
-            returns[result.stem.removeprefix("return-")] = json.loads(result.read_bytes())
+        data["final_sessions"] = _codes(folder, "session")
+        returns = _codes(folder, "return")
+        data["controller_command"] = returns.pop("controller", None)
         data["worker_returncodes"] = returns
         _write(out, data)
         _check_session(data)
