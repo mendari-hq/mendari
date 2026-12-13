@@ -326,6 +326,26 @@
       "status": "retained",
       "fields": ["written_assignments.id", "written_assignments.user_id"],
       "scope": "A zero-day scheduled purge hid an encrypted draft and left both previously read assignments open. After reopening, the first grader could submit by assignment id. Subsequent close counted it and refused the other grader"
+    },
+    "rejected_upload": {
+      "status": "covered",
+      "fields": ["store_uploads.id", "store_uploads.sha256", "store_uploads.size", "store_upload_parts.upload_id", "store_upload_parts.n", "store_upload_parts.data"],
+      "scope": "After a terminal dataset schema refusal, explicit finish or the next begin removed that upload's parent and both indexed parts. A sibling upload was readable. The refusal still named the upload internally"
+    },
+    "uploaded_cases": {
+      "status": "retained",
+      "fields": ["store_datasets.id", "store_datasets.data", "store_datasets.name", "store_datasets.sha256", "store_datasets.report", "audit_events.payload", "audit_events.decision_id", "idempotency_keys.principal"],
+      "scope": "After finishing a two-part upload, plain and sealed datasets returned the exact cases with nested attachments. Duplicate input ids were visible in the check report alongside the name and digest. Creation history referenced the dataset and the internal consumption record still named the upload"
+    },
+    "withdrawal": {
+      "status": "retained",
+      "fields": ["store_files.data", "store_files.sha256", "store_versions.id", "store_versions.digest", "store_versions.files", "audit_events.decision_id", "audit_events.payload"],
+      "scope": "After withdrawing a signed upload, a purge at day 29 kept its bytes. At day 31 it removed the private file and manifest. The file shared with a second owner, both version file lists, withdrawn id, digest, filenames and withdrawal reason remained"
+    },
+    "registry_deletion": {
+      "status": "retained",
+      "fields": ["hub_versions.metadata", "hub_versions.archive_sha256", "hub_reviews.id", "hub_reviews.note", "hub_reviews.reviewer", "hub_events.subject", "hub_events.payload"],
+      "scope": "A listed registry version lost its signed archive and an archive-only marker on deletion. Its original metadata, summary, archive digest, reviewer note, attribution, review id and version event subject remained. The deletion created a tombstone and event with the operator's reason"
     }
   },
   "tables": {
@@ -511,12 +531,12 @@
       "unknowns": "Subject mapping, prose and identity inside old events. Pin paths do not prove safe values",
       "columns": {
         "seq": {"sql": "INTEGER", "check": "number"},
-        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal"]},
+        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal", "uploaded_cases", "withdrawal"]},
         "event": {"sql": "TEXT", "check": "scalar"},
         "payload": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["proposal", "verdict", "feedback", "governance", "grade_history"],
+          "proofs": ["proposal", "verdict", "feedback", "governance", "grade_history", "uploaded_cases", "withdrawal"],
           "encoding": "JSON",
           "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1098,12 +1118,12 @@
       "unknowns": "Registry-private entries, public projections and old reason strings require independent checks",
       "columns": {
         "seq": {"sql": "INTEGER", "check": "number"},
-        "subject": {"sql": "TEXT", "check": "scalar"},
+        "subject": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_deletion"]},
         "event": {"sql": "TEXT", "check": "scalar"},
         "payload": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["registry"],
+          "proofs": ["registry", "registry_deletion"],
           "encoding": "JSON",
           "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1488,16 +1508,17 @@
       "copies": ["hub_events.payload", "@registry", "@api"],
       "unknowns": "Note prose, reviewer identity and prior public views",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_deletion"]},
         "namespace": {"sql": "TEXT", "check": "scalar"},
         "name": {"sql": "TEXT", "check": "scalar"},
         "version": {"sql": "TEXT", "check": "scalar"},
         "digest": {"sql": "TEXT", "check": "scalar"},
         "risk_level": {"sql": "INTEGER", "check": "number"},
-        "reviewer": {"sql": "TEXT", "check": "identity"},
+        "reviewer": {"sql": "TEXT", "check": "identity", "proofs": ["registry_deletion"]},
         "note": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["registry_deletion"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1726,10 +1747,11 @@
         "name": {"sql": "TEXT", "check": "scalar"},
         "version": {"sql": "TEXT", "check": "scalar"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "archive_sha256": {"sql": "TEXT", "check": "scalar"},
+        "archive_sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["registry_deletion"]},
         "metadata": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["registry_deletion"],
           "encoding": "JSON",
           "key": "Committed by registry event. Not a cell seal",
           "max_bytes": "Card component up to 1000000 UTF-8 bytes, entire document maximum unknown",
@@ -1776,7 +1798,7 @@
       "unknowns": "Route-specific references, interrupted generations and cleanup scheduling",
       "columns": {
         "org": {"sql": "TEXT", "check": "identity"},
-        "principal": {"sql": "TEXT", "check": "identity"},
+        "principal": {"sql": "TEXT", "check": "identity", "proofs": ["uploaded_cases"]},
         "key_hash": {
           "sql": "TEXT",
           "check": "identity",
@@ -2405,7 +2427,7 @@
         "id": {
           "sql": "TEXT",
           "check": "scalar",
-          "proofs": ["proposal"],
+          "proofs": ["proposal", "uploaded_cases"],
           "copies": ["audit_events.decision_id", "audit_events.payload", "store_jobs.dataset", "store_proposals.dataset_id", "@worker", "@api", "@export"],
           "references": {
             "audit_events.decision_id": "The creation and proposal events use store_dataset:<id> as the subject",
@@ -2418,6 +2440,7 @@
         "name": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["uploaded_cases"],
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "63 ASCII bytes on admission",
@@ -2425,12 +2448,12 @@
         },
         "agent_id": {"sql": "TEXT", "check": "scalar"},
         "digest": {"sql": "TEXT", "check": "scalar"},
-        "sha256": {"sql": "TEXT", "check": "scalar"},
+        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["uploaded_cases"]},
         "cases": {"sql": "INTEGER", "check": "number"},
         "data": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["improvement"],
+          "proofs": ["improvement", "uploaded_cases"],
           "encoding": "UTF-8 JSON Lines or AES-GCM envelope",
           "key": "Dataset seal bound to dataset id when encrypted. Otherwise clear",
           "max_bytes": "core.db._dataset_bytes applies to admitted and stored bodies, four times the configured request limit",
@@ -2450,6 +2473,7 @@
         "report": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["uploaded_cases"],
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -2475,7 +2499,7 @@
       "copies": ["store_versions.files", "@scratch", "@export", "@registry"],
       "unknowns": "Only one unreferenced file observed here. Older or shared versions, cross-owner cleanup and caches remain open",
       "columns": {
-        "sha256": {"sql": "TEXT", "check": "scalar"},
+        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["withdrawal"]},
         "size": {"sql": "INTEGER", "check": "number"},
         "data": {
           "sql": "BLOB",
@@ -2488,7 +2512,7 @@
             "data": "Synthetic examples, fixtures, tests and datasets",
             "other": "Cards, documentation and other admitted file types"
           },
-          "proofs": ["staging"]
+          "proofs": ["staging", "withdrawal"]
         }
       }
     },
@@ -2757,8 +2781,8 @@
       "copies": ["store_files.data", "store_datasets.data", "@worker", "@scratch"],
       "unknowns": "Only one complete two-part synthetic archive observed. Abandonment, rejection and lease interruption remain open",
       "columns": {
-        "upload_id": {"sql": "TEXT", "check": "scalar"},
-        "n": {"sql": "INTEGER", "check": "number"},
+        "upload_id": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
+        "n": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload"]},
         "data": {
           "sql": "BLOB",
           "check": "content",
@@ -2769,7 +2793,7 @@
             "archive": "May split compressed archive entries across parts",
             "dataset": "May split JSON Lines and encoded characters across parts"
           },
-          "proofs": ["staging"]
+          "proofs": ["staging", "rejected_upload"]
         }
       }
     },
@@ -2784,11 +2808,11 @@
       "copies": ["store_upload_parts.upload_id", "idempotency_keys.ids", "@api", "@worker"],
       "unknowns": "Consumption cleanup and old staged uploads after interrupted requests",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
         "org": {"sql": "TEXT", "check": "identity"},
         "created_by": {"sql": "TEXT", "check": "identity"},
-        "size": {"sql": "INTEGER", "check": "number"},
-        "sha256": {"sql": "TEXT", "check": "scalar"},
+        "size": {"sql": "INTEGER", "check": "number", "proofs": ["rejected_upload"]},
+        "sha256": {"sql": "TEXT", "check": "scalar", "proofs": ["rejected_upload"]},
         "created_at": {"sql": "TEXT", "check": "scalar"}
       }
     },
@@ -2830,14 +2854,15 @@
       ],
       "unknowns": "Paths, card content, validation details and old pull metadata",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["withdrawal"]},
         "org": {"sql": "TEXT", "check": "identity"},
-        "digest": {"sql": "TEXT", "check": "scalar"},
+        "digest": {"sql": "TEXT", "check": "scalar", "proofs": ["withdrawal"]},
         "agent_id": {"sql": "TEXT", "check": "scalar"},
         "version": {"sql": "TEXT", "check": "scalar"},
         "files": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["withdrawal"],
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",

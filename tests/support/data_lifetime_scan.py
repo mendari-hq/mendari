@@ -206,6 +206,8 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
                 raise ValueError
             return body
         text = phi.open("dataset", value, row["id"])[0] if row["sealed"] else value
+        if not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != row["sha256"]:
+            raise ValueError
         cases = _json_lines(text)
         if row["kind"] not in {"improvement", "upload"} or len(cases) != row["cases"]:
             raise ValueError
