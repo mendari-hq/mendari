@@ -4,13 +4,12 @@ import { RegistryUnavailable, RISK_WORDS, search, type AgentSummary } from "@/li
 
 import { Icon } from "./icons";
 import "./catalog.css";
-import { LayoutSwitch, SearchBar } from "./search-bar";
+import { CatalogResults } from "./catalog-results";
+import { SearchBar } from "./search-bar";
 
 export const dynamic = "force-dynamic";
 
 type Params = { q?: string; risk?: string; standard?: string; publisher_type?: string };
-
-const PUBLISHER_BADGE = new Set(["verified", "institutional", "community"]);
 
 // A risk level is a whole number. Anything else in the address (a hand-edited or stale link, or
 // the parameter given twice) is left out of the search: the registry refuses it, and its refusal
@@ -49,46 +48,32 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
   return (
     <div className="wrap catalog">
       <header className="catalog-intro">
-        <p className="kicker"><Icon name="shield" /> Signed registry</p>
         <h1>Healthcare AI Agents</h1>
-        <p className="lead">Find an agent, check its evidence and plan a local evaluation.</p>
-        {!unavailable && (
-          <p className="catalog-metrics">
-            <span><b>{agents.length}</b> {filtered ? "matching" : "published"} {agents.length === 1 ? "agent" : "agents"}</span>
-            <span><b>{verifiedPublishers}</b> verified {verifiedPublishers === 1 ? "publisher" : "publishers"}</span>
-            <span><b>{standardsCount}</b> {standardsCount === 1 ? "standard" : "standards"}</span>
-          </p>
-        )}
+        <p>Browse signed agents and review the evidence behind each release.</p>
       </header>
       <SearchBar filterKey={filterKey} q={filters.q} risk={filters.risk} standard={filters.standard}
         publisherType={filters.publisher_type} filtered={filtered} />
 
-      <section aria-labelledby="agents-title">
-        <div className="catalog-bar">
-          <h2 id="agents-title">{filtered ? "Search results" : "All agents"} {!unavailable && (
-            <span className="result-count" role="status">{agents.length}<span className="sr-only"> agents found</span></span>
-          )}</h2>
-          {!!agents.length && (
-            <LayoutSwitch />
-          )}
+      {unavailable ? (
+        <div className="empty-state" role="alert">
+          <strong>{denied ? "Access denied by the registry" : "Registry temporarily unreachable"}</strong>
+          <p>The catalog could not load. <a href={`/?${query}`}>Try again</a> or <Link href="/">clear the search</Link>.</p>
         </div>
-        {unavailable ? (
-          <div className="empty-state" role="alert">
-            <strong>{denied ? "Access denied by the registry" : "Registry temporarily unreachable"}</strong>
-            <p>The catalog could not load. <a href={`/?${query}`}>Try again</a> or <Link href="/">clear the search</Link>.</p>
-          </div>
-        ) : agents.length ? (
-          <ul className="results" aria-label="Agents">
-            {agents.map(item => <AgentCard key={item.id} item={item} />)}
-          </ul>
-        ) : (
-          <div className="empty-state" role="status">
-            <Icon name="search" size={28} />
-            {filtered ? <><strong>No agent matches these filters.</strong><Link href="/">Clear filters</Link></>
-              : <strong>No agents are published yet.</strong>}
-          </div>
-        )}
-      </section>
+      ) : agents.length ? (
+        <CatalogResults key={filterKey} filtered={filtered} publishers={verifiedPublishers} standards={standardsCount}
+          agents={agents.map(({ id, agent_name, name, namespace, summary, version, primary, standards, checked, claimed }) => ({
+            id, title: agent_name, name, namespace, summary, version, primary, standards,
+            publisher: checked.publisher_type, signature: checked.signature.verified,
+            status: checked.status_label, risk: claimed.risk.level, category: RISK_WORDS[claimed.risk.level],
+            review: checked.review.status === "reviewed" ? checked.review.risk_level : null,
+          }))} />
+      ) : (
+        <div className="empty-state" role="status">
+          <Icon name="search" size={28} />
+          {filtered ? <><strong>No agent matches these filters.</strong><Link href="/">Clear filters</Link></>
+            : <strong>No agents are published yet.</strong>}
+        </div>
+      )}
       <section className="quick-start" aria-labelledby="quick-start">
         <h2 id="quick-start">Work with the registry</h2>
         <div>
@@ -108,44 +93,5 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
         </div>
       </section>
     </div>
-  );
-}
-
-function AgentCard({ item }: { item: AgentSummary }) {
-  const href = `/agents/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.name)}`;
-  const { review, publisher_type: publisher } = item.checked;
-  const level = item.claimed.risk.level;
-  const demo = item.namespace === "mendari" && item.name === "portal-message-agent";
-  return (
-    <li className="card">
-      <div className="card-top">
-        <span className="tile"><Icon name={demo ? "message" : "starter"} size={23} /></span>
-        <div>
-          <h3><Link prefetch={false} href={href}>{item.agent_name}</Link></h3>
-          <div className="byline">
-            <a href={`/publishers/${encodeURIComponent(item.namespace)}`}>{item.namespace}</a>
-            <span className="package-id mono">{item.id}</span>
-            {publisher && <span className={PUBLISHER_BADGE.has(publisher) ? "badge " + publisher : "badge"}>
-              {publisher === "verified" && <Icon name="check" size={14} />}{publisher}
-            </span>}
-          </div>
-        </div>
-        <span className="mono release">v{item.version}</span>
-      </div>
-      <p className="card-summary">{item.summary}</p>
-      <div className="card-labels">
-        <span className={`badge risk-${level}`} title={RISK_WORDS[level]}>Risk {level} (declared)</span>
-        {review.status === "reviewed" ? (
-          <span className={review.matches_declared === false ? "badge severity-medium" : "badge"}>
-            Registry review · Risk {review.risk_level}
-          </span>
-        ) : <span className="badge">Unreviewed</span>}
-        {item.namespace === "mendari" && <span className="badge demo-tag">{demo ? "Demo agent" : "Starter template"}</span>}
-      </div>
-      <div className="card-bottom">
-        <span>{item.standards.join(" · ")}{item.primary && <> {item.standards.length ? "· " : ""}Output <code>{item.primary}</code></>}</span>
-        <a href={href + "/evaluation"} aria-label={`Evaluation for ${item.id}`}>Evaluation <Icon name="arrow" size={16} /></a>
-      </div>
-    </li>
   );
 }

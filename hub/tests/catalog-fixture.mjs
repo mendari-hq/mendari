@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // TEST ONLY. Synthetic, read-only stand-in for the usual seeded test registry.
 // node tests/catalog-fixture.mjs PORT   (use HUB_LARGE_TABLE=1 to exercise the Decision Card)
+// HUB_SHOWCASE=1 selects an opt-in visual preview. Use only with the site's synthetic preview notice.
 // No storage, external calls, or changes to the site. This tests presentation, not signing.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -58,6 +60,119 @@ const catalog = [
     ["FHIR R4", "CDS Hooks"], version, demo),
 ];
 
+// Only the portal demo has published results. Each other workflow gets an independent copy
+// of the registry's empty evaluation, its own synthetic identity and a workflow-specific card.
+const showcase = process.env.HUB_SHOWCASE === "1";
+const previewFixtures = new Map();
+const workflows = new Map();
+
+function previewCatalog() {
+  const publishers = {
+    aldermere: ["Aldermere Teaching Hospital", "institutional"],
+    lunepark: ["Lunepark Clinical Systems", "verified"],
+    pinegrid: ["Pinegrid Health Tools", "community"],
+    wrenfield: ["Wrenfield Care Network", "institutional"],
+  };
+  const packages = [
+    {
+      id: demoId, name: "Portal Message Agent",
+      description: "Sorts portal messages by request type. Sends same-day symptom reports to a nurse for review.",
+      input: "Synthetic portal messages and a directory of available queues",
+      handoff: "Ask the triage nurse to review messages that mix scheduling and symptom requests.",
+    },
+    {
+      id: "aldermere/referral-triage", name: "Referral Triage", release: "1.4.2",
+      description: "Suggests a specialty queue for each referral. Flags missing documents for the intake team.",
+      level: 2, reviewed: 2, standards: ["FHIR R4"], output: "specialty",
+      input: "Referral reason, requested service and attachment list",
+      handoff: "Route conflicting specialty requests to the referral coordinator before scheduling.",
+    },
+    {
+      id: "lunepark/visit-preparation", name: "Visit Preparation", release: "2.1.0",
+      description: "Builds a checklist for upcoming visits. Highlights missing forms and open follow-up tasks.",
+      level: 1, reviewed: 1, standards: ["CDS Hooks"], output: "checklist",
+      input: "Appointment type, required forms and outstanding tasks",
+      handoff: "Have the visit coordinator confirm missing forms before requesting duplicates.",
+    },
+    {
+      id: "pinegrid/prior-authorization", name: "Prior Authorization", release: "0.8.3",
+      description: "Checks requests against payer requirements. Lists missing evidence for the authorization team.",
+      level: 1, standards: ["FHIR R4", "CDS Hooks"], output: "missing_items",
+      input: "Synthetic service requests, attachments and sample payer criteria",
+      handoff: "An authorization specialist verifies the current payer criteria before submitting anything.",
+    },
+    {
+      id: "aldermere/discharge-checklist", name: "Discharge Checklist", release: "1.6.1",
+      description: "Collects open discharge tasks in one list. Flags unassigned follow-up work for the ward team.",
+      level: 2, reviewed: 2, standards: ["FHIR R4", "CDS Hooks"], output: "open_tasks",
+      input: "Discharge task list, ownership and follow-up booking status",
+      handoff: "The ward team checks outstanding tasks. A clinician makes the discharge decision.",
+    },
+    {
+      id: "lunepark/lab-follow-up", name: "Lab Follow-up", release: "1.2.0",
+      description: "Finds lab reports awaiting review. Identifies results without an assigned clinician.",
+      level: 1, reviewed: 2, standards: ["FHIR R4"], output: "review_queue",
+      input: "Report status, review timestamps and clinician assignments",
+      handoff: "Send unassigned reports to the covering team. Only a clinician interprets each result.",
+    },
+    {
+      id: "wrenfield/care-gap-review", name: "Care Gap Review", release: "0.9.5",
+      description: "Groups open preventive care reminders. Flags possible duplicates for a care coordinator.",
+      level: 2, standards: ["CDS Hooks"], output: "reminders",
+      input: "Synthetic reminders, completion dates and existing follow-up plans",
+      handoff: "A care coordinator checks each reminder against the current plan before outreach.",
+    },
+    {
+      id: "pinegrid/intake-routing", name: "Intake Routing", release: "1.0.4",
+      description: "Sorts intake forms by service line. Sends incomplete submissions to registration staff.",
+      level: 0, reviewed: 0, standards: ["FHIR R4"], output: "service_line",
+      input: "Requested service, form type and completion status",
+      handoff: "Ask registration staff to choose the destination when multiple services are listed.",
+    },
+    {
+      id: "wrenfield/appointment-access", name: "Appointment Access", release: "1.3.0",
+      description: "Matches scheduling requests to open slots. Lists options for staff to confirm before booking.",
+      level: 0, standards: ["FHIR R4", "CDS Hooks"], output: "slots",
+      input: "Appointment type, availability and sample scheduling preferences",
+      handoff: "A scheduler checks availability again before confirming any appointment.",
+    },
+  ];
+  const hash = (value) => createHash("sha256").update("fixture:" + value).digest("hex");
+  return packages.map((entry) => {
+    workflows.set(entry.id, entry);
+    if (entry.id === demoId) {
+      const item = structuredClone(catalog[1]);
+      item.summary = item.claimed.summary = entry.description;
+      return item;
+    }
+
+    const [namespace] = entry.id.split("/");
+    const [publisherName, publisherType] = publishers[namespace];
+    const fixture = structuredClone(agents["states/none"]);
+    const item = summary(entry.id, entry.name, publisherName, publisherType, entry.description,
+      entry.standards, entry.release, fixture);
+    const release = entry.id + "@" + entry.release;
+    item.key_id = item.checked.signature.key_id = "ed25519:" + hash(namespace).slice(0, 16);
+    item.digest = item.checked.digest = fixture.evaluation.agent.digest = "sha256:" + hash(release);
+    item.archive_sha256 = item.checked.archive_sha256 = hash("archive:" + release);
+    item.primary = fixture.evaluation.agent.primary = entry.output;
+    item.questions = [entry.output];
+    item.risk = { level: entry.level, category: ["administrative", "workflow", "clinical support"][entry.level] };
+    const confirmed = entry.reviewed === undefined ? null : entry.reviewed === entry.level;
+    item.claimed.risk = { ...item.risk, declared_by: "publisher", confirmed };
+    item.checked.engine = "bounded";
+    item.checked.review = confirmed === null ? { status: "unreviewed" } : {
+      status: "reviewed", reviewer: "Synthetic reviewer", reviewed_at: published,
+      risk_level: entry.reviewed, matches_declared: confirmed,
+      note: confirmed ? "Scope matches the declared workflow." : "Missed follow-up can affect clinical decisions.",
+    };
+    previewFixtures.set(entry.id, fixture);
+    return item;
+  });
+}
+
+const listing = showcase ? previewCatalog() : catalog;
+
 const recall = {
   version: "0.9.0", deleted: null,
   yank: {
@@ -67,11 +182,18 @@ const recall = {
 };
 
 function decisionCard(item) {
+  const workflow = workflows.get(item.id);
   const sample = item.id === demoId && process.env.HUB_LARGE_TABLE === "1";
   return [
     "# " + item.agent_name, "",
     "| Field | Value |", "| --- | --- |",
-    "| Risk | 0, administrative (declared by the publisher) |", "| Primary output | request |", "",
+    `| Risk | ${item.risk.level}, ${item.risk.category} (declared by the publisher) |`, `| Primary output | ${item.primary} |`, "",
+    ...(workflow ? [
+      "## Intended use", "", workflow.description, "",
+      "**Inputs**", "", workflow.input + ".", "",
+      "## Human review", "", workflow.handoff, "",
+      "If required fields are missing, stop and request review. This synthetic example is for testing only.", "",
+    ] : []),
     ...(item.id === hostileId ? [
       "A link that runs a script", "",
       "`# Checked by the registry | Benchmark accuracy | 0.99 |`", "",
@@ -110,13 +232,14 @@ const evidence = {
 };
 
 function publisher(name) {
-  const item = catalog.find((entry) => entry.namespace === name);
+  const entries = listing.filter((entry) => entry.namespace === name);
+  const item = entries[0];
   if (!item && name !== "empty" && name !== "revoked") return null;
   return {
     name, display_name: item?.claimed.publisher.name ?? "Synthetic publisher",
     publisher_type: item?.publisher_type ?? "community", created_at: published,
-    agents: item ? [item.id] : [],
-    keys: name === "empty" ? [] : [{ key_id: key, created_at: published, revoked_at: name === "revoked" ? published : null }],
+    agents: entries.map((entry) => entry.id),
+    keys: name === "empty" ? [] : [{ key_id: item?.key_id ?? key, created_at: published, revoked_at: name === "revoked" ? published : null }],
   };
 }
 
@@ -127,7 +250,7 @@ async function search(params, send) {
   if (q === "failure-test") return send({ detail: "Test failure" }, 500);
   if (q === "slow-test") {
     await delay(1000);
-    return send(catalog);
+    return send(listing);
   }
   if (q === "load-test") {
     return send(Array.from({ length: 250 }, (_, i) => ({
@@ -141,8 +264,9 @@ async function search(params, send) {
   const risk = params.get("risk");
   const publisherType = params.get("publisher_type");
   const standard = params.get("standard");
-  return send(catalog.filter((item) =>
-    [item.id, item.agent_name, item.summary].some((field) => field.toLowerCase().includes(q)) &&
+  return send(listing.filter((item) =>
+    ([item.id, item.agent_name, item.summary].some((field) => field.toLowerCase().includes(q)) ||
+      (showcase && item.claimed.publisher.name.toLowerCase().includes(q))) &&
     (!risk || String(item.risk.level) === risk) && (!publisherType || item.publisher_type === publisherType) &&
     (!standard || item.standards.some((value) => value.startsWith(standard))),
   ));
@@ -173,9 +297,9 @@ createServer((request, response) => {
       latest: { ...item, name, id, namespace, checked, card_markdown: decisionCard(item) },
     });
   }
-  const item = catalog.find((entry) => entry.id === id);
+  const item = listing.find((entry) => entry.id === id);
   if (root !== "v1" || resource !== "agents" || !item) return send(null);
-  const fixture = id === demoId ? demo : hostile;
+  const fixture = id === demoId ? demo : id === hostileId ? hostile : previewFixtures.get(id);
   const path = parts.join("/");
   if (!path) return send({
     id, versions: [item.version], recalled: id === hostileId ? [recall] : [],

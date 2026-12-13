@@ -24,7 +24,9 @@ import {
 
 import { RegistryUnavailablePage } from "@/app/registry-unavailable";
 
+import { formName } from "@/app/form-name";
 import { Icon } from "@/app/icons";
+import { Bookmark } from "@/app/bookmarks";
 import { SectionLinks } from "@/app/section-links";
 import { CopyButton, CopyCommand } from "./copy-command";
 import { PublishedEvaluationsSection } from "./evaluations";
@@ -93,14 +95,14 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
   const anySiteDiff = versionGroups.some((group) =>
     group.figures.some((fig) => fig.homogeneity?.differ === true),
   );
-  const siteSummary = evidenceError ? "Unavailable" : totalSites
+  const siteSummary = evidenceError ? "Unavailable" : !evidence ? "Not listed" : totalSites
     ? `${totalSites} ${totalSites === 1 ? "site" : "sites"} · ${totalSiteCases.toLocaleString()} cases`
     : "None yet";
-  const siteFoot = evidenceError ? "Retry to check site reports" : totalSites
+  const siteFoot = evidenceError ? "Check site report status" : !evidence ? "No site evidence endpoint" : totalSites
     ? anySiteDiff
       ? "Site differences noted — inspect below"
-      : "Signed zero-PHI hospital counts"
-    : "Publish with mendari eval --share";
+      : "Signed hospital counts"
+    : "How to publish site counts";
   const starterLabel =
     namespace === "mendari"
       ? name === "portal-message-agent"
@@ -147,17 +149,9 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
       </nav>
 
       <header className="agent-hero">
+        <div className={`art agent-symbol ${formName(name)}`} aria-hidden="true" />
         <div className="agent-hero-meta row">
           <span className="mono agent-id-pill">{detail.id}@{latest.version}</span>
-          {starterLabel ? <span className="badge demo-tag">{starterLabel}</span> : null}
-          {checked.publisher_type ? (
-            <span className={publisherBadgeClass ? `badge ${publisherBadgeClass}` : "badge"}>
-              {checked.publisher_type} publisher
-            </span>
-          ) : null}
-          <span className={`badge risk-${risk.level}`} title="Declared by the publisher">
-            Risk {risk.level} (declared): {RISK_WORDS[risk.level]}
-          </span>
         </div>
         <h1>{latest.agent_name}</h1>
         <p className="lead">{latest.summary}</p>
@@ -170,12 +164,20 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
             <a href="#recalled-heading">Review {recalled.length} recalled {recalled.length === 1 ? "version" : "versions"}</a> before selecting a release.
           </p>
         )}
-        {latest.standards.length ? (
-          <div className="agent-hero-standards row">
-            {latest.standards.map((standard) => <span className="chip" key={standard}>{standard}</span>)}
-          </div>
-        ) : null}
+        <div className="agent-hero-standards row">
+          {starterLabel ? <span className="badge demo-tag">{starterLabel}</span> : null}
+          {checked.publisher_type ? (
+            <span className={publisherBadgeClass ? `badge ${publisherBadgeClass}` : "badge"}>
+              {checked.publisher_type} publisher
+            </span>
+          ) : null}
+          <span className={`badge risk-${risk.level}`} title="Declared by the publisher">
+            Risk {risk.level} (declared): {RISK_WORDS[risk.level]}
+          </span>
+          {latest.standards.map(standard => <span className="chip" key={standard}>{standard}</span>)}
+        </div>
         <div className="hero-actions">
+          <Bookmark entry={{ id: detail.id, title: latest.agent_name }} />
           <Link href={agentHref + "/evaluation"}>View evaluation <Icon name="arrow" /></Link>
         </div>
       </header>
@@ -201,22 +203,12 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
 
       <SectionLinks items={links} />
 
-      <section className="facts" aria-label="At a glance">
-        <Fact
-          label="Latest version"
-          value={latest.version}
-          foot={`${detail.versions.length} ${detail.versions.length === 1 ? "version" : "versions"} published`}
-        />
-        <Fact label="Agent output" value={latest.primary} foot={`${latest.questions.length} governed questions`} />
-        <Fact label="Hospital site evals" value={siteSummary} foot={siteFoot} />
-      </section>
-
-      <div className="trust-grid">
+      <div className="trust-grid agent-review">
         <section className="group checked" aria-labelledby="checked-heading">
           <div className="group-head">
             <h2 id="checked-heading">Checked by the registry</h2>
             <span className={checked.signature.verified ? "group-tag group-tag-ok" : "group-tag group-tag-danger"}>
-              {checked.signature.verified ? "Verified at publish" : "Signature not verified"}
+              {checked.signature.verified ? "Signature verified" : "Signature not verified"}
             </span>
           </div>
           <dl>
@@ -248,21 +240,40 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
           </dl>
         </section>
 
-        <section className="group claimed" aria-labelledby="claimed-heading">
-          <div className="group-head">
-            <h2 id="claimed-heading">Claimed by the publisher</h2>
-            <span className="group-tag group-tag-warn">Publisher declared</span>
-          </div>
-          <p className="muted group-sub">What the publisher says about the agent. The registry has not checked it.</p>
-          <dl>
-            {claimed.publisher ? (
-              <Item term="Publisher">{claimed.publisher.name} ({claimed.publisher.type}, self-declared)</Item>
-            ) : null}
-            <Item term="Risk level">{risk.level}, {risk.category}: {riskWords(risk, checked.review)}</Item>
-            <Item term="Licence">{claimed.license}</Item>
-            <Item term="Summary">{claimed.summary}</Item>
-          </dl>
-        </section>
+        <div className="review-context">
+          <section className="facts" aria-label="At a glance">
+            <Fact
+              href="#versions-heading"
+              label="Latest version"
+              value={latest.version}
+              foot={`${detail.versions.length} ${detail.versions.length === 1 ? "version" : "versions"} published`}
+            />
+            <Fact
+              href="#decision-card-heading"
+              label="Agent output"
+              value={latest.primary}
+              foot={`${latest.questions.length} governed ${latest.questions.length === 1 ? "question" : "questions"}`}
+            />
+            <Fact href="#evidence-heading" label="Site evidence" value={siteSummary} foot={siteFoot} />
+          </section>
+          <section className="group claimed" aria-labelledby="claimed-heading">
+            <div className="group-head">
+              <h2 id="claimed-heading">Claimed by the publisher</h2>
+            </div>
+            <p className="muted group-sub">The publisher supplies these details. Check the registry review for any difference in risk level.</p>
+            <dl>
+              {claimed.publisher ? (
+                <Item term="Publisher">{claimed.publisher.name} ({claimed.publisher.type}, self-declared)</Item>
+              ) : null}
+              <Item term="Risk level">{risk.level}, {risk.category}: {riskWords(risk, checked.review)}</Item>
+              <Item term="Licence">{claimed.license || "Not specified"}</Item>
+              <Item term="Summary">{claimed.summary || "Not provided"}</Item>
+            </dl>
+            <Link className="detail-link" href={`/publishers/${encodeURIComponent(namespace)}`}>
+              View publisher and signing keys <Icon name="arrow" size={16} />
+            </Link>
+          </section>
+        </div>
       </div>
 
       <PublishedEvaluationsSection
@@ -274,7 +285,7 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
 
       <SiteEvidenceSection evidence={evidence} evidenceError={evidenceError} version={latest.version} agentId={detail.id} />
 
-      <section className="card-doc" aria-labelledby="decision-card-heading">
+      <section className="panel card-doc" aria-labelledby="decision-card-heading">
         <div className="card-doc-head">
           <h2 id="decision-card-heading">Decision Card</h2>
           <p className="muted">Rendered by the registry from the agent&apos;s own files. What it says is the publisher&apos;s.</p>
@@ -304,32 +315,36 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
 
       <Recalls recalled={recalled} />
 
-      <section className="install-card" aria-labelledby="use-heading">
+      <section className="panel install-card" aria-labelledby="use-heading">
         <div className="install-head">
           <h2 id="use-heading">Try &amp; shadow-test this agent</h2>
-          <span className="install-tag mono">Check signature and digest on pull</span>
+          <span className="muted small-meta">Local terminal</span>
         </div>
         <p className="install-note">
-          These commands run in your terminal. Review the Decision Card, providers and data handling first.
+          Review the <a href="#decision-card-heading">Decision Card</a>, providers and data handling before running commands. The Hub does not run them for you.
         </p>
         {checked.signature.verified ? (
           <CopyCommand command={`pip install mendari && mendari pull ${detail.id}`} />
         ) : <p className="notice notice-danger">Resolve the signature issue before pulling this version.</p>}
         <details className="release-details">
           <summary>Check the release and prepare an evaluation</summary>
-          <p>The pull command fetches the latest available release. Check the downloaded digest against the version shown here before running anything.</p>
-          <dl>
-            <div><dt>Version</dt><dd className="mono">{latest.version}</dd></div>
-            <div><dt>Signing key</dt><dd className="mono">{checked.signature.key_id}</dd></div>
-            <div><dt>Digest</dt><dd className="mono">{checked.digest}</dd></div>
-          </dl>
-          <CopyButton label="Copy digest" command={checked.digest} />
+          <p>Pull fetches the latest available release. Check its signature and match the downloaded digest to this version before testing.</p>
+          <div className="release-check">
+            <dl>
+              <div><dt>Version</dt><dd className="mono">{latest.version}</dd></div>
+              <div><dt>Signing key</dt><dd className="mono">{checked.signature.key_id}</dd></div>
+              <div><dt>Digest</dt><dd className="mono">{checked.digest}</dd></div>
+            </dl>
+            <CopyButton label="Copy digest" command={checked.digest} />
+          </div>
           {checked.signature.verified && (
             <>
               <h3>Evaluate on synthetic cases</h3>
               <p>Replace the example filename with a synthetic dataset. Check whether providers contact an external service. Adding <code>--share</code> publishes site counts.</p>
-              <pre><code>{evalCommand}</code></pre>
-              <CopyButton label="Copy evaluation command" command={evalCommand} />
+              <div className="copy-cmd">
+                <pre className="cmd-shell"><code>{evalCommand}</code></pre>
+                <CopyButton label="Copy evaluation command" command={evalCommand} />
+              </div>
             </>
           )}
         </details>
@@ -361,7 +376,7 @@ function SiteEvidenceSection({
         <h2 id="evidence-heading">
           Site evidence{groups.length ? `: ${sites} ${sites === 1 ? "site" : "sites"}, ${cases} cases` : ""}
         </h2>
-        <span className="group-tag group-tag-accent">Zero-PHI counts</span>
+        {groups.length > 0 && <span className="muted small-meta">Signed counts only</span>}
       </div>
       <p className="muted group-sub">
         These are sites&apos; own data, shared as signed counts. They are not part of any rank. A ticket
@@ -369,12 +384,14 @@ function SiteEvidenceSection({
       </p>
       {evidenceError ? (
         <p className="notice" role="alert">Site evidence is temporarily unavailable. Reload in a moment to check again.</p>
+      ) : !evidence ? (
+        <p className="evidence-empty">This registry does not list site evidence.</p>
       ) : groups.length ? (
         groups.map((group) => <EvidenceGroupView alpha={evidence?.alpha} key={`${group.digest}:${JSON.stringify(group.configuration)}:${group.remote_consent}`} group={group} />)
       ) : (
         <p className="evidence-empty">
           No site has shared signed counts for version {version} yet. A verified site shares how this agent did on its
-          own data with <code>mendari eval {agentId} --dataset … --share</code>; no case leaves the site.
+          own data with <code>mendari eval {agentId} --dataset … --share</code>. This publishes counts only.
         </p>
       )}
     </section>
@@ -412,13 +429,14 @@ function Recalls({ recalled }: { recalled: Recalled[] }) {
   );
 }
 
-function Fact({ label, value, foot }: { label: string; value: string; foot?: string }) {
+function Fact({ href, label, value, foot }: { href: string; label: string; value: string; foot: string }) {
   return (
-    <div className="fact">
-      <div className="fact-label">{label}</div>
-      <div className="fact-value">{value}</div>
-      {foot ? <div className="fact-foot muted">{foot}</div> : null}
-    </div>
+    <a href={href} className="fact">
+      <span className="fact-label">{label}</span>
+      <strong className="fact-value">{value}</strong>
+      <span className="fact-foot">{foot}</span>
+      <Icon name="arrow" size={16} />
+    </a>
   );
 }
 

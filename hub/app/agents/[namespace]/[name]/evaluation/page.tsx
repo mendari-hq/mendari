@@ -14,6 +14,8 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { formName } from "@/app/form-name";
+import { Icon } from "@/app/icons";
 import { SectionLinks } from "@/app/section-links";
 import { RegistryUnavailablePage } from "@/app/registry-unavailable";
 import {
@@ -112,10 +114,11 @@ export default async function EvaluationPage({
     evaluated: "Results published", none: "No published results",
     not_verified: "Verification failed", recalled: "Recalled",
   }[evaluation.state];
-  const links: [string, string][] = [["what-heading", "Dataset and sources"]];
+  const links: [string, string][] = [];
   evaluation.datasets.forEach((dataset, index) => {
     links.push([`dataset-${index}`, evaluation.datasets.length > 1 ? `Compare · ${dataset.name}` : "Compare configurations"]);
   });
+  links.push(["what-heading", "Dataset and sources"]);
   if (evaluation.not_shown.length || evaluation.datasets.some(item => item.configurations.length)) {
     links.push(["signature-heading", "Signatures"]);
   }
@@ -132,6 +135,7 @@ export default async function EvaluationPage({
       </nav>
 
       <header className={[HERO, evaluation.state === "recalled" ? HERO_DANGER : ""].join(" ").trim()}>
+        <div className={`art agent-symbol ${formName(name)}`} aria-hidden="true" />
         <div className="agent-hero-meta row">
           <span className="mono agent-id-pill">
             {evaluation.id}
@@ -146,7 +150,7 @@ export default async function EvaluationPage({
         <h1>Evaluation of {title}</h1>
         <p className="lead">{summaryWords(evaluation)}</p>
         {agent?.status_label ? (
-          <p className="notice">
+          <p className="notice" role="note">
             <strong>{agent.status_label}</strong>
           </p>
         ) : null}
@@ -162,7 +166,12 @@ export default async function EvaluationPage({
         <>
           <AtAGlance evaluation={evaluation} />
           <SectionLinks items={links} />
-          <WhatWasEvaluated evaluation={evaluation} namespace={namespace} />
+          {evaluation.not_shown.length > 0 && (
+            <p className="eval-exclusions" role="note">
+              Some records failed verification and are excluded from the results.{" "}
+              <a href="#signature-heading">Review excluded signatures</a>
+            </p>
+          )}
           {evaluation.datasets.map((dataset, index) => (
             <Compared
               heading={`dataset-${index}`}
@@ -174,6 +183,7 @@ export default async function EvaluationPage({
               several={evaluation.datasets.length > 1}
             />
           ))}
+          <WhatWasEvaluated evaluation={evaluation} namespace={namespace} />
         </>
       ) : (
         <Nothing evaluation={evaluation} here={here} agentHref={agentHref} />
@@ -189,17 +199,16 @@ export default async function EvaluationPage({
         <h2 id="next-heading">Read next</h2>
         <ul className="eval-links">
           <li>
-            <Link href={`${agentHref}#decision-card-heading`}>The agent&apos;s Decision Card</Link>See what it is for, who
-            it is for, its risk level, its policy and its known failure modes, rendered by the registry from the
-            agent&apos;s own files.
+            <Link href={`${agentHref}#decision-card-heading`}>The agent&apos;s Decision Card <Icon name="arrow" size={16} /></Link>
+            Review intended use, risk level, policy and known failure modes in the card the registry rendered from the agent&apos;s files.
           </li>
           <li>
-            <Link href={agentHref}>The agent&apos;s page</Link>Check what the registry verified, what other sites
-            measured on their own cases, and how to pull the agent.
+            <Link href={agentHref}>The agent&apos;s page <Icon name="arrow" size={16} /></Link>
+            Check registry findings, site evidence and local pull instructions.
           </li>
           <li>
-            <Link href={`/publishers/${encodeURIComponent(namespace)}`}>The publisher&apos;s page</Link>Inspect signing
-            keys, and whether the registry has checked who it is.
+            <Link href={`/publishers/${encodeURIComponent(namespace)}`}>The publisher&apos;s page <Icon name="arrow" size={16} /></Link>
+            Inspect signing keys and the registry&apos;s assessment of the publisher&apos;s identity.
           </li>
         </ul>
       </section>
@@ -221,7 +230,7 @@ export default async function EvaluationPage({
           />
           {markdown ? (
             <>
-              <p className="muted eval-badge-how">Markdown for a README, linked to this page:</p>
+              <p className="muted eval-badge-how">Copy the linked Markdown into your README.</p>
               <CopyCommand command={markdown} prompt={false} />
             </>
           ) : null}
@@ -285,7 +294,8 @@ function AtAGlance({ evaluation }: { evaluation: AgentEvaluation }) {
     (most, configuration) => (most && most.critical_automated >= configuration.critical_automated ? most : configuration),
     null,
   );
-  const sameDenominator = critical.every(item => item.critical_cases === worst?.critical_cases);
+  const sameDenominator = !critical.length || (critical.length === configurations.length &&
+    critical.every(item => item.critical_cases === worst?.critical_cases));
   const least = Math.min(...critical.map((configuration) => configuration.critical_automated));
   const rerun = configurations.filter((configuration) => configuration.rerun === "matched").length;
   return (
@@ -299,7 +309,7 @@ function AtAGlance({ evaluation }: { evaluation: AgentEvaluation }) {
       <Pill tone={evaluation.datasets.length > 1 || !sameDenominator ? "neutral" : worst && worst.critical_automated > 0 ? "warn" : worst ? "ok" : "neutral"} term="Critical cases automated">
         {!sameDenominator || evaluation.datasets.length > 1 ? "See each dataset below" : worst
           ? `${least < worst.critical_automated ? `${least} to ` : ""}${worst.critical_automated} of ${worst.critical_cases}`
-          : "No critical label named"}
+          : only?.critical.length ? "No critical cases recorded" : "No critical label named"}
       </Pill>
       <Pill tone={rerun === configurations.length ? "ok" : "neutral"} term="Re-run by the registry">
         {rerun} of {counted(configurations.length, "configuration")}
@@ -391,13 +401,11 @@ function Compared({ dataset, synthetic, several, heading, legacyAnchor }: { lega
     <section id={legacyAnchor} className="group eval-compare" aria-labelledby={heading}>
       <div className="group-head">
         <h2 id={heading}>How the configurations compare{several ? ` on ${dataset.name}` : ""}</h2>
-        <span className="group-tag group-tag-warn">Publisher signed</span>
+        <a className="eval-source-link" href="#what-heading">Check the source <Icon name="arrow" size={16} /></a>
       </div>
       <p className="muted group-sub">
-        A configuration is one way of running the agent: which model or which rules answer its questions. Every row
-        below is the same {casesWords(dataset, synthetic)}, so the rows can be compared. Each figure is a count of
-        cases; the range in brackets is where the true rate plausibly lies (a 95% interval), and it is wide when the
-        cases are few.
+        Every row below is the same {casesWords(dataset, synthetic)}, so the rows can be compared.
+        The publisher signed these results for <span className="mono">{dataset.name}</span>.
       </p>
 
       <div className={`eval-verdict eval-verdict-${words.tone}`} role="note" aria-label="What the comparison shows">
@@ -421,7 +429,12 @@ function Compared({ dataset, synthetic, several, heading, legacyAnchor }: { lega
         </ul>
       ) : null}
 
-      {/* On a phone each row stacks, each figure under its column's name (globals.css
+      <h3 className="eval-h3">Results by configuration</h3>
+      <p className="muted group-sub">
+        Each configuration specifies the model or rules that answer the agent&apos;s questions. The brackets after
+        each count show the plausible range for the true rate (a 95% interval). Fewer cases make this range wider.
+      </p>
+      {/* On a phone each row stacks, each figure under its column's name (evaluation.css
           .eval-stack); the roles keep it a table to a screen reader either way. */}
       <div className="table-wrap" tabIndex={0} role="group" aria-label="Configuration comparison">
         <table className="eval-stack" role="table">
@@ -534,7 +547,7 @@ function Compared({ dataset, synthetic, several, heading, legacyAnchor }: { lega
             <strong>{label}</strong>: {meaning}.{" "}
           </span>
         ))}
-        The share decided automatically is the automation rate.
+        <span>The share decided automatically is the automation rate.</span>
       </p>
 
       <h3 className="eval-h3">Speed, cost and failures, as the publisher measured them</h3>
@@ -567,7 +580,7 @@ function Nothing({ evaluation, here, agentHref }: { evaluation: AgentEvaluation;
           <h2 id="none-heading">Recalled</h2>
           <span className="group-tag group-tag-danger">Do not automate</span>
         </div>
-        <p className="notice notice-danger">
+        <p className="notice notice-danger" role="alert">
           <strong>This version is recalled. Do not use it.</strong>
         </p>
         <p className="eval-after">
@@ -587,7 +600,7 @@ function Nothing({ evaluation, here, agentHref }: { evaluation: AgentEvaluation;
         </span>
       </div>
       {evaluation.state === "not_verified" ? (
-        <p className="evidence-empty">
+        <p className="evidence-empty eval-exclusions" role="alert">
           An evaluation of version {agent.version} was published, but the registry cannot verify any of it today, so
           this page shows none of its numbers. What was found is listed under Signatures, below.
         </p>
@@ -674,7 +687,7 @@ function Limits({ evaluation, agentHref }: { evaluation: AgentEvaluation; agentH
     <section className="group claimed" aria-labelledby="limits-heading">
       <div className="group-head">
         <h2 id="limits-heading">What these numbers do not show</h2>
-        <span className="group-tag group-tag-warn">Read before relying on them</span>
+        <span className="muted small-meta">Read before relying on them</span>
       </div>
       <ul className="eval-limits">
         <li>

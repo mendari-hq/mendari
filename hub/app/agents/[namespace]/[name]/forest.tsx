@@ -119,13 +119,13 @@ export function Forest({ figure }: { figure: EvidenceFigure }) {
 
 export function EvidenceTable({ figure }: { figure: EvidenceFigure }) {
   return (
-    <div className="table-wrap" tabIndex={0} role="group" aria-label="Site estimates">
+    <div className="table-wrap" tabIndex={0} role="group" aria-label={`Site estimates for ${figure.label}`}>
       <table>
         <caption className="sr-only">{figure.label}</caption>
         <thead>
           <tr>
             <th scope="col">Site</th>
-            <th scope="col" className="num">Cases</th>
+            <th scope="col" className="num">Estimate and interval</th>
           </tr>
         </thead>
         <tbody>
@@ -181,7 +181,12 @@ export function EvidenceGroupView({ group, alpha }: { group: EvidenceGroup; alph
       ) : null}
       {group.figures.map((figure) => (
         <figure key={figure.figure} className="evidence-figure">
-          <figcaption>{figure.label}</figcaption>
+          <figcaption>
+            {figure.label}
+            <span className="muted small-meta">
+              {figure.sites_pooled} {figure.sites_pooled === 1 ? "site" : "sites"} · {figure.cases_pooled} cases pooled
+            </span>
+          </figcaption>
           {figure.warning ? <p className="notice">{figure.warning}</p> : null}
           <Forest figure={figure} />
           <EvidenceTable figure={figure} />

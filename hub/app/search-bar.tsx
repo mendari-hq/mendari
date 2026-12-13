@@ -29,48 +29,46 @@ export function SearchBar({ filterKey, q, risk, standard, publisherType, filtere
 
   return (
     <form key={filterKey} className="search" role="search" action="/" onSubmit={() => setPending(true)}>
-      <label className="search-input">
-        <Icon name="search" size={21} />
-        <span className="sr-only">Search agents</span>
-        <input
-          name="q"
-          type="search"
-          defaultValue={q ?? ""}
-          placeholder="Search by name or task"
-          autoComplete="off"
-        />
-      </label>
-      <p className="filter-note" id="filter-note">Filters apply immediately. Use public search terms only.</p>
-      <label>
-        Risk level
-        <select aria-describedby="filter-note" name="risk" defaultValue={risk ?? ""} onChange={submitOnSelect}>
-          <option value="">Any</option>
-          {[0, 1, 2, 3, 4].map((level) => (
-            <option key={level} value={level}>{level}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Standard
-        <select aria-describedby="filter-note" name="standard" defaultValue={standard ?? ""} onChange={submitOnSelect}>
-          <option value="">Any</option>
-          <option value="FHIR">FHIR R4</option>
-          <option value="CDS Hooks">CDS Hooks</option>
-        </select>
-      </label>
-      <label>
-        Publisher
-        <select aria-describedby="filter-note" name="publisher_type" defaultValue={publisherType ?? ""} onChange={submitOnSelect}>
-          <option value="">Any</option>
-          <option value="verified">Verified</option>
-          <option value="institutional">Institutional</option>
-          <option value="community">Community</option>
-        </select>
-      </label>
-      <div className="search-actions">
-        <button className="primary" type="submit" aria-live="polite">{pending ? "Searching…" : "Search"}</button>
-        {filtered ? <Link href="/" className="clear-filters">Clear</Link> : null}
+      <div className="query-field">
+        <label className="search-input">
+          <Icon name="search" size={19} />
+          <span className="sr-only">Search agents</span>
+          <input name="q" type="search" defaultValue={q ?? ""} placeholder="Search agents"
+            aria-describedby="filter-note" autoComplete="off" />
+        </label>
+        <button type="submit" className="primary" aria-live="polite">{pending ? "Searching…" : "Search"}</button>
       </div>
+      <div className="filters">
+        <label className="filter">
+          <span className="sr-only">Risk level</span>
+          <select aria-describedby="filter-note" name="risk" defaultValue={risk ?? ""} onChange={submitOnSelect}>
+            <option value="">Risk level</option>
+            {[0, 1, 2, 3, 4].map(level => <option key={level} value={level}>Risk {level}</option>)}
+          </select>
+          <Icon name="down" size={15} />
+        </label>
+        <label className="filter">
+          <span className="sr-only">Standard</span>
+          <select aria-describedby="filter-note" name="standard" defaultValue={standard ?? ""} onChange={submitOnSelect}>
+            <option value="">Standard</option>
+            <option value="FHIR">FHIR R4</option>
+            <option value="CDS Hooks">CDS Hooks</option>
+          </select>
+          <Icon name="down" size={15} />
+        </label>
+        <label className="filter">
+          <span className="sr-only">Publisher</span>
+          <select aria-describedby="filter-note" name="publisher_type" defaultValue={publisherType ?? ""} onChange={submitOnSelect}>
+            <option value="">Publisher</option>
+            <option value="verified">Verified</option>
+            <option value="institutional">Institutional</option>
+            <option value="community">Community</option>
+          </select>
+          <Icon name="down" size={15} />
+        </label>
+      </div>
+      <p className="filter-note sr-only" id="filter-note">Filters apply immediately. Use public search terms only.</p>
+      {filtered ? <Link href="/" className="clear-filters"><Icon name="close" size={14} />Clear</Link> : null}
     </form>
   );
 }

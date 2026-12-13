@@ -23,25 +23,24 @@
 
 :root {
   color-scheme: light dark;
-  --color-bg: light-dark(#f4f8f8, #0c191d);
-  --color-surface: light-dark(#ffffff, #13252a);
-  --color-sunken: light-dark(#edf3f3, #1b3238);
-  --color-text: light-dark(#152d32, #edf7f6);
-  --color-ink-2: light-dark(#304b52, #d4e6e7);
-  --color-muted: light-dark(#465e65, #afc7c8);
-  --color-border: light-dark(#d3e1e0, #345057);
-  --color-border-strong: light-dark(#688286, #819fa4);
-  --color-accent: light-dark(#00645e, #63e0cd);
-  --color-accent-hover: light-dark(#004d48, #a2f1e5);
-  --color-on-accent: light-dark(#ffffff, #062622);
-  --color-accent-soft: light-dark(#daf5ef, #133f3d);
-  --color-ok: light-dark(#116444, #7ae2a6);
-  --color-ok-soft: light-dark(#def5e8, #103d2a);
-  --color-warning: light-dark(#804104, #ffd185);
-  --color-warning-soft: light-dark(#fff1d7, #443114);
-  --color-danger: light-dark(#a1292e, #ffafa9);
-  --color-danger-soft: light-dark(#ffe9e6, #502227);
-
+  --color-bg: light-dark(#ffffff, #0e1012);
+  --color-surface: light-dark(#ffffff, #181b1e);
+  --color-sunken: light-dark(#f2f4f3, #212629);
+  --color-text: light-dark(#171d1b, #f4f5f4);
+  --color-ink-2: light-dark(#39433f, #d0d6d4);
+  --color-muted: light-dark(#58645f, #aab5b1);
+  --color-border: light-dark(#dfe5e1, #32393a);
+  --color-border-strong: light-dark(#79847f, #83938c);
+  --color-accent: light-dark(#08684f, #77dfb8);
+  --color-accent-hover: light-dark(#04513e, #9ee8ca);
+  --color-on-accent: light-dark(#ffffff, #08291c);
+  --color-accent-soft: light-dark(#dff1e9, #16392e);
+  --color-ok: light-dark(#086648, #7be0ac);
+  --color-ok-soft: light-dark(#e6f6ee, #16362b);
+  --color-warning: light-dark(#874509, #ffd185);
+  --color-warning-soft: light-dark(#fff3de, #3f2c17);
+  --color-danger: light-dark(#a42c26, #ffa69a);
+  --color-danger-soft: light-dark(#fff0ed, #472322);
   --color-accent-text: var(--color-accent);
   --color-neutral-text: var(--color-ink-2);
   --color-neutral-soft: var(--color-sunken);
@@ -74,15 +73,15 @@
   --space-5: 24px;
   --space-6: 32px;
   --space-7: 48px;
-  --gutter: clamp(16px, 4vw, 40px);
+  --gutter: clamp(18px, 3.4vw, 58px);
   --radius-sm: 6px;
-  --radius: 10px;
+  --radius: 9px;
   --radius-lg: 16px;
   --radius-pill: 99px;
-  --shadow: 0 2px 4px #082b3110;
+  --shadow: 0 1px 2px #111b1410;
   --shadow-lg: 0 16px 48px #061e2833;
   --speed: 140ms;
-  --content: 1248px;
+  --content: 1416px;
 }
 
 :root[data-theme="light"] { color-scheme: light; }
@@ -176,7 +175,7 @@ h3 {
 h1 {
   font-family: var(--font-sans);
   font-size: var(--text-title);
-  font-weight: 700;
+  font-weight: 650;
   line-height: 1.13;
   letter-spacing: -0.045em;
   margin: 0 0 var(--space-3);
@@ -324,13 +323,14 @@ h3 {
 }
 
 .agent-hero {
-  padding-block: var(--space-3) var(--space-4);
+  padding-block: var(--space-3) var(--space-5);
   display: flow-root;
 }
 .agent-hero:has(.hero-actions) { position: relative; }
-.hero-actions { position: absolute; right: 0; top: 10px; }
-.agent-hero:has(.hero-actions) :is(.agent-hero-meta, h1, .lead) { max-width: min(78ch, calc(100% - 210px)); }
+.hero-actions { display: flex; gap: 10px; align-items: center; position: absolute; right: 0; top: 10px; }
+.agent-hero:has(.hero-actions) :is(.agent-hero-meta, h1) { max-width: calc(100% - 250px); }
 .hero-actions a {
+  font-size: var(--text-sm);
   display: inline-flex;
   align-items: center;
   gap: 14px;
@@ -343,13 +343,15 @@ h3 {
   border-radius: var(--radius);
 }
 .hero-actions a:hover { background: var(--color-accent-hover); }
-.agent-hero h1 { margin: var(--space-4) 0 var(--space-2); font-size: clamp(1.8rem, 3.2vw, 2.5rem); }
-.agent-hero .lead { max-width: 78ch; }
+.agent-hero h1 { margin: var(--space-2) 0 var(--space-2); font-size: clamp(1.8rem, 3.2vw, 2.5rem); }
+.agent-hero .lead { padding-top: 6px; clear: both; max-width: 78ch; }
 .agent-hero-standards { margin-top: var(--space-3); }
+.hero-actions .bookmark button { border: 1px solid var(--color-border); min-height: 46px; width: 46px; }
 .agent-id-pill { font-size: var(--text-sm); color: var(--color-muted); margin-right: 6px; }
 .notice + .notice { margin-top: 8px; }
 .notice a { color: inherit; }
 .section-links {
+  background: var(--color-bg);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -372,7 +374,7 @@ h3 {
 .versions-panel .group-sub { margin-top: var(--space-2); }
 @media (max-width: 760px) {
   .agent-hero:has(.hero-actions) :is(.agent-hero-meta, h1, .lead) { max-width: 100%; }
-  .agent-hero:has(.hero-actions) { display: flex; flex-direction: column; }
+  .agent-hero:has(.hero-actions) { display: flow-root; }
   .hero-actions { position: static; margin: 16px 0 0; }
   .section-links { gap: 2px 4px; }
   .section-links a { padding-inline: 6px; }
@@ -382,7 +384,7 @@ h3 {
   margin: 0;
   background: var(--color-warning-soft);
   color: var(--color-warning-text);
-  border-left: 4px solid var(--color-warning);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 18%, transparent);
   border-radius: var(--radius-sm);
   padding: var(--space-3) var(--space-4);
   font-size: var(--text-sm);
@@ -391,7 +393,7 @@ h3 {
 .notice-danger {
   background: var(--color-danger-soft);
   color: var(--color-danger-text);
-  border-left-color: var(--color-danger);
+  border-color: var(--color-danger);
 }
 
 .copy-cmd {
@@ -433,7 +435,7 @@ h3 {
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: var(--space-5);
-  margin: var(--space-4) 0;
+  margin: var(--space-5) 0;
 }
 
 .trust-grid .group {
@@ -531,14 +533,15 @@ h3 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
-  background: var(--color-surface);
+  background: var(--side);
   margin: 0 0 var(--space-4);
   padding: var(--space-4) 0;
   list-style: none;
 }
 .trust-pill { padding-inline: var(--space-4); display: grid; align-content: start; gap: 4px; }
 .trust-pill + .trust-pill { border-left: 1px solid var(--color-border); }
-.trust-v { font-weight: 600; }
+.trust-v { font-weight: 600; letter-spacing: -.012em; }
+.trust-k { color: var(--color-muted); font-size: var(--text-sm); }
 .trust-pill-ok .trust-v { color: var(--color-ok); }
 .trust-pill-warn .trust-v { color: var(--color-warning); }
 @media (max-width: 850px) {
@@ -699,4 +702,9 @@ tr:last-child th {
   .tools, .topbar-nav button, .filter-note, .copy-cmd button, .release-details button, .key-list button {
     display: none;
   }
+}
+
+@media (min-width: 1140px) and (min-height: 660px) {
+  .section-links { position: sticky; top: 0; z-index: 3; padding-top: 8px; }
+  .page-body :is(:target, :focus) { scroll-margin-block: 112px; }
 }

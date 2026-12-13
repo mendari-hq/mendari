@@ -4,6 +4,7 @@
 // share is k of n with its exact interval, as the registry worked it out from the counts; no row
 // is ranked or marked best. Latency, cost and models are the publisher's own word, labelled so.
 import Link from "next/link";
+import { Icon } from "@/app/icons";
 
 import { type Figure, shown } from "@/lib/figures";
 import type { PublisherEvaluation, PublisherEvaluations } from "@/lib/registry";
@@ -50,19 +51,19 @@ function criticalLabel(item: { question: string; label: string }): string {
 }
 
 // With one critical label (the usual case) its name is in the column's header, not in each cell.
-function Row({ evaluation, named }: { evaluation: PublisherEvaluation; named: boolean }) {
+function Row({ evaluation, named, labels }: { evaluation: PublisherEvaluation; named: boolean; labels: string[] }) {
   const figures = evaluation.figures;
   return (
-    <tr>
-      <th scope="row">
+    <tr role="row">
+      <th scope="row" role="rowheader">
         <span className="mono">{configurationWords(evaluation.configuration)}</span>
         <span className="eval-sub muted">
           {evaluation.models.length ? `Models: ${evaluation.models.join(", ")}` : "No model reported"}
         </span>
         <span className="eval-sub muted">As reported by the publisher: {claimedWords(evaluation.claimed)}</span>
       </th>
-      <td className="eval-status">{STATUS[evaluation.rerun] ?? evaluation.rerun_words}</td>
-      <td className="num">
+      <td className="eval-status" role="cell" data-label="Status">{STATUS[evaluation.rerun] ?? evaluation.rerun_words}</td>
+      <td role="cell" className="num" data-label={labels[0]}>
         {figures?.critical.length
           ? figures.critical.map((item) => (
               <span className="eval-line" key={criticalLabel(item)}>
@@ -73,7 +74,7 @@ function Row({ evaluation, named }: { evaluation: PublisherEvaluation; named: bo
             ))
           : "No critical label"}
       </td>
-      <td className="num">
+      <td role="cell" className="num" data-label={labels[1]}>
         {figures?.critical.length
           ? figures.critical.map((item) => (
               <span className="eval-line" key={criticalLabel(item)}>
@@ -83,10 +84,10 @@ function Row({ evaluation, named }: { evaluation: PublisherEvaluation; named: bo
             ))
           : "n/a"}
       </td>
-      <td className="num">
+      <td role="cell" className="num" data-label={labels[2]}>
         <Shown figure={figures?.accuracy} />
       </td>
-      <td className="num">
+      <td role="cell" className="num" data-label={labels[3]}>
         <Shown figure={figures?.false_automation} />
       </td>
     </tr>
@@ -117,27 +118,30 @@ function ConfigurationTable({ rows, version, index }: { rows: PublisherEvaluatio
   const critical = figures?.critical ?? [];
   const only = critical.length === 1 ? critical[0] : undefined;
   const criticalHead = only ? ` (${criticalLabel(only)})` : "";
+  const labels = [
+    `Critical detection${criticalHead}`,
+    `Automated misses${criticalHead}`,
+    primary ? `Accuracy (${primary})` : "Accuracy",
+    "False automation",
+  ];
   const digest = dataset.sha256 ? ` · sha256 ${dataset.sha256.slice(0, 16)}…` : "";
   const label = index === undefined ? "Published configurations" : `${index + 1}. ${dataset.name} (${dataset.n} cases)${digest}`;
   return (
     <>
       {index !== undefined ? <h3 className="eval-h3">{label}</h3> : null}
       <div className="table-wrap" tabIndex={0} role="group" aria-label={label}>
-        <table>
+        <table role="table">
           <caption className="sr-only">{label} for version {version}, one row per configuration</caption>
-          <thead>
-            <tr>
-              <th scope="col">Configuration (latency and cost as reported by the publisher)</th>
-              <th scope="col">Status</th>
-              <th scope="col" className="num">Critical detection{criticalHead}</th>
-              <th scope="col" className="num">Automated misses{criticalHead}</th>
-              <th scope="col" className="num">Accuracy{primary ? ` (${primary})` : ""}</th>
-              <th scope="col" className="num">False automation</th>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Configuration (latency and cost as reported by the publisher)</th>
+              <th scope="col" role="columnheader">Status</th>
+              {labels.map(text => <th key={text} scope="col" role="columnheader" className="num">{text}</th>)}
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {rows.map((evaluation) => (
-              <Row key={evaluation.id} evaluation={evaluation} named={critical.length !== 1} />
+              <Row key={evaluation.id} evaluation={evaluation} named={critical.length !== 1} labels={labels} />
             ))}
           </tbody>
         </table>
@@ -176,7 +180,7 @@ export function PublishedEvaluationsSection({
         <span className={unavailable || excluded.length ? "group-tag group-tag-warn" : "group-tag"}>{status}</span>
       </div>
       {unavailable ? (
-        <p role="alert">Published evaluations are temporarily unavailable. Reload in a moment to check again.</p>
+        <p className="notice" role="alert">Published evaluations are temporarily unavailable. Reload in a moment to check again.</p>
       ) : evaluations === null ? (
         <p className="evidence-empty">This registry does not list publisher evaluations.</p>
       ) : compared.length ? (
@@ -216,8 +220,8 @@ export function PublishedEvaluationsSection({
       ) : null}
       {unavailable || evaluations === null ? null : (
         <p className="eval-more">
-          <Link href={evaluationHref}>Read the evaluation page</Link>: what was evaluated and on what data, how the
-          configurations compare, whose key signed each result, and what the numbers do not show.
+          <Link className="detail-link" href={evaluationHref}>Read the evaluation page <Icon name="arrow" size={16} /></Link>
+          <span className="muted">Check the data, configuration comparisons, signing keys and limits of the results.</span>
         </p>
       )}
     </section>

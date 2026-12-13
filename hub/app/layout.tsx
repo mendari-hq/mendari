@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
 import "./shell.css";
+import "./forms.css";
 import { Navigation } from "./navigation";
 
 export const metadata: Metadata = {
@@ -11,17 +12,23 @@ export const metadata: Metadata = {
     "Browse signed healthcare AI agents, check publisher claims and explore evaluation results and site evidence.",
 };
 
-function BrandMark() {
+function Brand() {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
-      <path fill="#008379" d="M12 2h7a5 5 0 0 1 5 5v5H12V2Zm12 10h10v7a5 5 0 0 1-5 5h-5V12Z"/>
-      <path fill="#11b6a0" d="M24 34h-7a5 5 0 0 1-5-5v-5h12v10ZM12 24H2v-7a5 5 0 0 1 5-5h5v12Z"/>
-      <path fill="#00645e" d="m12 12 12 12V12Z"/>
-    </svg>
+    <Link href="/" className="brand" aria-label="Mendari home">
+      <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <g transform="translate(18 18) rotate(30)">
+          <rect x="-16" y="-6.3" width="32" height="8" rx="4" fill="#159776" transform="rotate(-90) translate(0 -8)"/>
+          <rect x="-18" y="-4" width="36" height="8" rx="4" fill="#087359" transform="rotate(-90)"/>
+          <rect x="-16" y="-1.7" width="32" height="8" rx="4" fill="#19ad88" transform="rotate(-90) translate(0 8)"/>
+        </g>
+      </svg>
+      Mendari
+    </Link>
   );
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const notice = <p className="preview-notice" role="note">Research preview. Not a medical device. Not for emergencies: patients should call 911.</p>;
   return (
     <html lang="en">
       <head>
@@ -29,22 +36,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <a className="skip-link" href="#content">Skip to content</a>
-        {/* The notice (src/mendari/notices.py NOTICE; tests/test_notice.py holds them equal). */}
-        <p className="preview-notice" role="note">Research preview. Not a medical device. Not for emergencies: patients should call 911.</p>
-        <header className="topbar">
-          <div className="wrap topbar-inner">
-            <Link href="/" className="brand">
-              <BrandMark />
-              <span className="brand-wordmark">Mendari</span>
-              <span className="brand-sub">Agent Hub</span>
-            </Link>
-            <Navigation />
-          </div>
-        </header>
+        <Navigation brand={<Brand />} notice={notice} synthetic={process.env.HUB_SHOWCASE === "1"} />
+        {/* Keep the research notice verbatim across layouts. */}
+        {notice}
         <main id="content" tabIndex={-1} className="site-main">{children}</main>
         <footer className="site-footer">
           <div className="wrap foot-inner">
-            <span>Apache-2.0 · Research preview · Synthetic data only</span>
+            <span>Mendari Agent Hub · Apache-2.0</span>
             <nav aria-label="Registry">
               <Link href="/">Browse agents</Link>
               <Link href="/publishers/mendari">Starter demos</Link>
