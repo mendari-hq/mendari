@@ -586,6 +586,33 @@ def test_recovered_queue_validates_one_million_event_cut_only() -> None:
         bench.validate_report(result)
 
 
+def test_private_queue_plans_cover_the_same_pages_as_the_http_fixture() -> None:
+    path = Path(__file__).resolve().parents[1] / "notes/plans/e7-trials"
+    http = json.loads((path / "engine-1m-41-sqlite-queue.json").read_bytes())
+    plans = json.loads((path / "queue-index-diagnostic.json").read_bytes())
+    assert plans["source"] == http["source"] and plans["queue_sha256"] == http["queue_sha256"]
+    assert plans["completed"] and not plans["qualifying"]
+    assert plans["matched_pages"] == 12
+    expected = {
+        label.replace("/viewer/", "/"): cell["returned"]
+        for label, cell in http["queue"]["cells"].items()
+        if "/viewer/" in label
+    }
+    expected.update({"hot/default": 100, "hot/cap": 500, "hot/deep": 50})
+    assert set(plans["arms"]) == {"existing", "owner", "owner_and_agent"}
+    for name, group in plans["arms"].items():
+        assert {key: row["returned"] for key, row in group.items()} == expected
+        for key, row in group.items():
+            assert row["ms"] > 0 and row["statements"] > 0
+            if name == "existing":
+                continue
+            filtered = key.endswith(("/many", "/missing"))
+            index = "trial_owner_agent" if name == "owner_and_agent" and filtered else "trial_owner"
+            assert any(f"USING INDEX {index} (" in text for text in row["plan"])
+            assert not row["sort"]
+            assert plans["indexes"][index]["live_bytes_added"] > 0
+
+
 def test_a_failed_worker_reports_only_a_closed_location_and_class(clean: Path) -> None:
     from tests.support.bench_scale_limits import Guard, Limits
 
