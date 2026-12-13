@@ -272,3 +272,14 @@ def test_the_cli_rechecks_evidence_and_never_reuses_an_output_folder(pair: Path)
         cli.capture(pair, sample=True)
     with pytest.raises(ValueError):
         cli.compare(*reversed(evidence(pair)))
+
+
+def test_an_ordinary_template_cannot_stand_in_for_the_reviewed_addition(pair: Path) -> None:
+    with pytest.raises(ValueError):
+        cli.compare(*evidence(pair), revision=1)
+
+
+def test_unreviewed_revisions_are_rejected_before_running_pytest(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        cli.capture(tmp_path / "unsupported", sample=True, revision=2)
+    assert not list(tmp_path.iterdir())
