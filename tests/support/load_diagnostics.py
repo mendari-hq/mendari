@@ -97,6 +97,24 @@ def _wait_ns(sample: dict[str, Any]) -> int:
     )
 
 
+def _checkout_floor(rows: Sequence[_Row]) -> dict[str, int] | None:
+    """Optimistic diagnostic only. Freeze every cost except reader and counter checkout.
+
+    Even this removes waits that an arriving tenant cannot preempt. A result
+    below the target does not predict that fair handoff can meet it.
+    """
+    residuals: list[int] = []
+    for row in rows:
+        if not row.useful or row.sample is None:
+            return None
+        ms = row.sample["ms"]
+        wait = round(ms["readers"] * 1e6) + round(ms["counters"] * 1e6)
+        residuals.append(max(0, round(row.answer.took * 1e9) - wait))
+    if not residuals:
+        return None
+    return {"first": residuals[0], "p99": int(job.percentile(residuals, 0.99))}
+
+
 def _timing(rows: Sequence[_Row], detailed: bool = False) -> dict[str, Any]:
     """Marginal percentiles and, separately, means on the SAME slow responses."""
     measured = [(r.answer, r.sample) for r in rows if r.sample is not None]
@@ -217,6 +235,7 @@ def _outcomes(
         "scored_p99_ms": p99_s * 1000 if math.isfinite(p99_s) else None,
         "scored_p99_ns": round(p99_s * 1e9) if math.isfinite(p99_s) else None,
         "invalid_samples": sum(r.sample is None for r in rows) if metered else 0,
+        "checkout_floor_ns": _checkout_floor(rows) if metered else None,
         "timing": _timing(
             [r for r in rows if r.useful or (org == job.STRANGERS and r.answer.status == 401)],
             detailed,
