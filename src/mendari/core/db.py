@@ -4253,10 +4253,9 @@ class PostgresBackend(Backend):
             failpoints.hit("db.statement.before", sql=read.sql)
         if failpoints.ENABLED:
             failpoints.hit("db.commit.before")
-        try:
-            rows = _pipelined(session.connection, statements, session.client_s)
-        except StoreBusy as error:
-            raise _ran_out(error, session.timed) from None
+        # Only the server can classify a statement timeout against the
+        # caller's budget. A client watchdog failure is always StoreBusy.
+        rows = _pipelined(session.connection, statements, session.client_s)
         session.committed = True
         session.found = [rows[-2]]
         if failpoints.ENABLED:

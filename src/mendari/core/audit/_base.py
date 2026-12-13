@@ -9,7 +9,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,12 @@ from mendari.errors import MendariError, WriterFenced, WritesRefused
 
 def _now() -> str:
     return clock.utc_iso()
+
+
+def _instant(stored: str) -> datetime:
+    """Compare approval times as instants. Historical offsetless approvals use UTC."""
+    instant = datetime.fromisoformat(stored)
+    return instant if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
 
 
 def break_glass_reason(reason: str) -> str:

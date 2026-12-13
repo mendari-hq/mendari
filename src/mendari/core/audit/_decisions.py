@@ -8,13 +8,12 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari import log_format
 from mendari.core import actions, clock, idempotency, tenancy
 from mendari.core import ids as engine_ids
-from mendari.core.audit._base import _canonical, _now, _record, _scope, _sha_of_canonical
+from mendari.core.audit._base import _canonical, _instant, _now, _record, _scope, _sha_of_canonical
 from mendari.core.audit._chain import _chainable, _hashed, _held
 from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import (
@@ -847,12 +846,6 @@ def _stops_moved(opened: Mapping[str, Any], stops: Stops, created_at: str) -> St
         approval_moved=approval_moved,
         approval_id=approval_id,
     )
-
-
-def _instant(stored: str) -> datetime:
-    """A stored time as an instant; one with no offset is UTC (an approval's expiry as given)."""
-    instant = datetime.fromisoformat(stored)
-    return instant if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
 
 
 def _decision(db: _Session, decision_id: str) -> dict[str, Any] | None:

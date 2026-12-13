@@ -317,8 +317,10 @@ with its ordered parts, encryption key retirement and the current automation
 approval. Each reads a separate snapshot. The transaction sends its
 read-only `BEGIN`, enabled time limits, parameterized `SELECT` and `COMMIT`
 in one pipeline. A failed or late pipeline returns no rows to the caller.
-The two expiry checks sample the application clock after checkout and
-again at receipt. The key reservation keeps the database clock.
+Credential expiry uses the application clock after checkout and again
+at receipt. Approval expiry checks the same row and timestamp offsets as
+the writer, using the application clock when the result arrives. The
+request key reservation keeps the database clock.
 
 The wire proxy measured two round trips per lookup on direct Postgres
 16.16 and through transaction-pooled PgBouncer. Previously each used

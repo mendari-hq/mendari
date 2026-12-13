@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from mendari.core import ids, tenancy
-from mendari.core.audit._base import _now
+from mendari.core.audit._base import _instant, _now
 from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import NOTICE_EVENT
 from mendari.core.db import GUARD, Insert, Read, Update, read_back, unique_violation, wrote
@@ -380,14 +380,17 @@ class _Governance(_Replays):
         (`_write.Stops`, ADR-0037)."""
         org = tenancy.current() or tenancy.DEFAULT_ORG
         rows = self._db.select(
-            lambda: Read(
+            Read(
                 "SELECT * FROM governance_approvals WHERE org = ? AND agent_id = ? "
-                "AND agent_digest = ? AND revoked_at IS NULL AND expires_at > ? "
+                "AND agent_digest = ? AND revoked_at IS NULL "
                 "ORDER BY expires_at DESC, id LIMIT 1",
-                (org, agent_id, agent_digest, _now()),
+                (org, agent_id, agent_digest),
             )
         )
-        return rows[0] if rows and rows[0]["expires_at"] > _now() else None
+        # Select exactly the row that stop_reads will check at publication.
+        # Text order against a UTC cutoff can reject a still-current offset
+        # time or admit its equivalent once it has already expired.
+        return rows[0] if rows and _instant(rows[0]["expires_at"]) > _instant(_now()) else None
 
     def governance_approval(self, approval_id: str) -> dict[str, Any] | None:
         """One of this request's organization's risk approvals, by its id, in force or not: what

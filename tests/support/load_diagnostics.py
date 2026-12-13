@@ -285,7 +285,7 @@ def observation(a: job.Answer, trial: Trial | None) -> dict[str, Any] | None:
         if a.status in (200, 401) and not sites.get("credential", {}).get("trips"):
             return None
         if a.status == 200 and (
-            not sites.get("record", {}).get("trips")
+            any(not sites.get(k, {}).get("trips") for k in ("record", "retirement", "approval"))
             or not sample["wire"]["provider_attempts"]
             or any(
                 bool(sites.get(k, {}).get("trips")) != a.keyed for k in ("lookup", "reservation")
