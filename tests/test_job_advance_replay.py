@@ -303,7 +303,12 @@ def test_a_refusal_belongs_to_the_step_that_was_cut(
     assert not first.json().get("paid_again")
     assert stored(world, ident)["done"] == int(why != "waiting")
     assert _run(world, ident)["state"] == "done"
-    same(first, advance(world, ident), status)
+    replay = advance(world, ident)
+    same(first, replay, status)
+    assert first.headers["Mendari-Job-Step"] == replay.headers["Mendari-Job-Step"] == "settled"
+    if why == "waiting":
+        assert first.json()["error"] == "JobWaiting"
+        assert int(first.headers["Retry-After"]) == first.json()["retry_after"]
     assert usage(world) == int(why != "waiting")
 
 
