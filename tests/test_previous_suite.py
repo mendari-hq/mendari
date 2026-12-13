@@ -57,6 +57,8 @@ def session(*, collect: bool = False, distributed: bool = False) -> Document:
             "warnings": [] if collect else [WARNING],
             "exitstatus": 0,
             "controller_returncode": 0,
+            "controller_command": 0,
+            "final_sessions": dict.fromkeys(["controller", *workers], 0),
             "worker_returncodes": dict.fromkeys(workers, 0),
             "worker_process_returncodes": dict.fromkeys(workers, 0),
         }
@@ -111,6 +113,15 @@ def test_worker_success_cannot_substitute_for_an_unknown_controller_return(code:
     run["controller_returncode"] = code
     with pytest.raises(ValueError):
         compare(run, copy.deepcopy(run))
+
+
+@pytest.mark.parametrize("field", ["controller", "gw0", "gw1"])
+@pytest.mark.parametrize("code", [None, False, 1, 256])
+def test_a_successful_command_cannot_mask_a_failed_final_session(field: str, code: Any) -> None:
+    run = session(distributed=True)
+    run["final_sessions"][field] = code
+    with pytest.raises(ValueError):
+        compare(run, copy.deepcopy(run), workers=2)
 
 
 @pytest.mark.parametrize(
@@ -439,6 +450,11 @@ def test_driver_invokes_only_the_tagged_python_and_never_confirms_partial_output
         report = observer.with_name("report.json")
         result = session(collect=collect, distributed=not collect)
         result.pop("controller_returncode")
+        observer.with_name("return-controller.json").write_text(
+            str(result.pop("controller_command"))
+        )
+        for name, code in result.pop("final_sessions").items():
+            observer.with_name(f"session-{name}.json").write_text(json.dumps(code))
         for name, code in result.pop("worker_returncodes").items():
             observer.with_name(f"return-{name}.json").write_text(json.dumps(code))
         if change == "different" and len(calls) == 3:
@@ -527,6 +543,8 @@ def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
     run = controller.report()
     run.update(
         controller_returncode=0,
+        controller_command=0,
+        final_sessions={"controller": 0, "gw0": 0},
         worker_returncodes={"gw0": 0},
         worker_process_returncodes={"gw0": 0},
     )
@@ -536,7 +554,20 @@ def test_pytest_reports_survive_the_worker_handoff_without_a_second_process(
 
 
 @pytest.mark.parametrize(
-    "late", ["worker", "controller", "neither", "command", "exception", "shutdown"]
+    "late",
+    [
+        "worker",
+        "controller",
+        "neither",
+        "command",
+        "exception",
+        "shutdown",
+        "masked-worker",
+        "masked-controller",
+        "no-code",
+        "truncated",
+        "failed-command",
+    ],
 )
 def test_final_command_status_includes_late_session_finish_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: str
@@ -554,12 +585,20 @@ def test_final_command_status_includes_late_session_finish_failures(
         "def pytest_sessionfinish(session):\n"
         "    yield\n"
         "    role = 'worker' if hasattr(session.config, 'workerinput') else 'controller'\n"
-        f"    if role == {late!r}: session.exitstatus = pytest.ExitCode.TESTS_FAILED\n"
+        f"    if {late!r} in (role, 'masked-' + role): session.exitstatus = pytest.ExitCode.TESTS_FAILED\n"
         "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
         "def pytest_cmdline_main(config):\n"
         "    code = yield\n"
-        "    if hasattr(config, 'workerinput'):\n"
-        f"        late = {late!r}\n"
+        f"    late = {late!r}\n"
+        "    if late.startswith('masked-'): return pytest.ExitCode.OK\n"
+        "    if not hasattr(config, 'workerinput'):\n"
+        "        if late == 'no-code': return None\n"
+        "        if late == 'truncated': return 256\n"
+        "        if late == 'failed-command':\n"
+        "            import atexit, os\n"
+        "            atexit.register(os._exit, 0)\n"
+        "            return pytest.ExitCode.TESTS_FAILED\n"
+        "    else:\n"
         "        if late == 'command': return pytest.ExitCode.TESTS_FAILED\n"
         "        if late == 'exception': raise RuntimeError('late worker error')\n"
         "        if late == 'shutdown':\n"
@@ -587,6 +626,16 @@ def test_final_command_status_includes_late_session_finish_failures(
     assert observed["worker_returncodes"] == {"gw0": int(late in ("worker", "command"))}
     assert observed["controller_returncode"] == int(late == "controller")
     assert observed["worker_process_returncodes"] == {"gw0": 17 if late == "shutdown" else 0}
+    assert observed["controller_command"] == {
+        "controller": 1,
+        "no-code": None,
+        "truncated": 256,
+        "failed-command": 1,
+    }.get(late, 0)
+    assert observed["final_sessions"] == {
+        "controller": int(late in ("controller", "masked-controller")),
+        "gw0": int(late in ("worker", "masked-worker")),
+    }
 
 
 def test_the_observer_checks_the_default_options_interpreter_and_locked_runner(
