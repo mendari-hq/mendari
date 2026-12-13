@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,12 +18,17 @@ from scripts import check_registry_upgrade as check
 
 from mendari import log_format as fmt
 from mendari.core.log.heads import verifier_key
+from mendari.core.log.tiles import recall_document
 from mendari.errors import HubError
 from mendari.hub import acceptance
 from mendari.hub.client import Fetched, RegistryClient, agents_cache, config_dir
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
+from mendari.server.app import create_app
 from tests.conftest import Registry
+from tests.conftest import hosted as as_hosted
+from tests.support.log_http import minis
+from tests.test_log_scheduled import CRON, SECRET
 from tests.test_registry_acceptance import _client
 from tests.test_registry_log import ORIGIN, SUBJECT, manual_turns, signing  # noqa: F401
 from tests.test_registry_migration import as_released
@@ -101,6 +108,159 @@ def test_compare_a_checkpoint_to_the_migrated_tree_and_pull_in_memory(
                 check.verify(client, ref=SUBJECT, checkpoint=data)
         assert not agents_cache().exists()
         assert {p for p in config_dir().rglob("*")} == before
+
+
+@pytest.mark.usefixtures("manual_turns")
+def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
+    registry: Registry,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert registry.publish().status_code == 201
+    metadata = registry.client.get("/v1/agents/" + SUBJECT.replace("@", "/")).json()
+    accepted = tmp_path / "accepted.json"
+    accepted.write_text(json.dumps(metadata["checked"]["accepted"]))
+    public = registry.client.get("/v1/registry-key").json()
+    as_released(registry.operator, db_target)
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps(registry.operator.checkpoint()))
+    with RegistryStore(db_target, migrate=True) as store:
+        key = RegistryLog(store).config.key
+        assert key
+        root = {"origin": ORIGIN, "keys": [fmt.key_text(verifier_key(ORIGIN, key))]}
+        listing = {"format": "mendari.registry-keys/2", "keys": [{**public, "log": root}]}
+        path = tmp_path / "keys.json"
+        path.write_text(json.dumps(listing))
+        monkeypatch.setattr(acceptance, "KEYS_FILE", path)
+    as_hosted(monkeypatch)
+    monkeypatch.setenv("CRON_SECRET", CRON)
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    app = create_app(db_path=db_target, agents_paths=minis(tmp_path))
+    url = "https://registry.example/registry"
+    previous = tmp_path / "previous.json"
+    scheduled = tmp_path / "scheduled.json"
+    try:
+        with (
+            TestClient(app) as http,
+            _client(replace(registry, client=http), url=url) as client,
+        ):
+            assert http.get("/api/internal/log").status_code == 401
+            first = http.get("/api/internal/log", headers=SECRET)
+            assert first.status_code == 200 and first.json()["registry"]["leaves"] > 0
+            with pytest.raises(check.CheckFailed, match="acceptance"):
+                check.verify(client, ref=SUBJECT, checkpoint=checkpoint, release=True)
+            monkeypatch.setattr(check, "RegistryClient", lambda _: nullcontext(client))
+            command = [
+                "check_registry_upgrade.py",
+                "--release",
+                "--registry",
+                url,
+                "--ref",
+                SUBJECT,
+                "--checkpoint",
+                str(checkpoint),
+                "--accepted",
+                str(accepted),
+            ]
+            monkeypatch.setattr(sys, "argv", command)
+            assert check.main() == 0
+            original = json.loads(capsys.readouterr().out)
+            assert original["progress"] == "initial" and original["compared_archive"]
+            previous.write_text(json.dumps(original))
+            options = ["--previous", str(previous), "--scheduled", str(scheduled), "--idle"]
+
+            def fails(args: list[str]) -> None:
+                monkeypatch.setattr(sys, "argv", command + args)
+                assert check.main() == 1
+                captured = capsys.readouterr()
+                assert not captured.out and "failed" in captured.err and CRON not in captured.err
+
+            scheduled.write_bytes(first.content)
+            fails(options)  # no second signature
+            beat = http.get("/api/internal/log", headers=SECRET)
+            assert beat.status_code == 200
+            turn = beat.json()["registry"]
+            assert turn["signed"] and turn["leaves"] == 0
+            fails(options[:2])  # an extension or uncorrelated heartbeat cannot release
+            fails([*options[:2], "--idle"])
+            fails(options[:-1])
+            fails(options)  # a stale response cannot be rebound to this newer signature
+            scheduled.write_bytes(beat.content)
+            monkeypatch.setattr(sys, "argv", command + options)
+            assert check.main() == 0
+            current = json.loads(capsys.readouterr().out)
+            assert current["progress"] == "heartbeat"
+            assert current["signed_ms"] > original["signed_ms"]
+            assert current["log_size"] == original["log_size"]
+            assert hashlib.sha256(current["note"].encode()).hexdigest() == turn["head_sha256"]
+            assert current["scheduled_heartbeat"] is True
+            for name, value in (
+                ("origin", "other"),
+                ("root", "0" * 64),
+                ("bridge", "1" * 64),
+                ("archive_sha256", "2" * 64),
+                ("ref", "another/name@1.0.0"),
+                ("compared_archive", 1),
+                ("compared_archive", False),
+                ("signed_ms", 1),
+                ("log_size", True),
+                ("accepted_sha256", "3" * 64),
+                ("checkpoint_sha256", "4" * 64),
+                ("progress", "extension"),
+            ):
+                previous.write_text(json.dumps({**original, name: value}))
+                fails(options)
+            previous.write_text(json.dumps(original))
+            for change in (
+                {"more": True},
+                {"signed": False},
+                {"signed": 1},
+                {"alert": "log.failed"},
+                {"leaves": 1},
+                {"leaves": False},
+                {"head_sha256": "5" * 64},
+            ):
+                scheduled.write_text(json.dumps({**beat.json(), "registry": {**turn, **change}}))
+                fails(options)
+            for change in ({"more": True}, {"alert": "failed"}, {"registry": None}):
+                scheduled.write_text(json.dumps({**beat.json(), **change}))
+                fails(options)
+            scheduled.write_bytes(beat.content)
+            app.state.registry_store.create_namespace("growth", "community", "Another")
+            grown = http.get("/api/internal/log", headers=SECRET)
+            assert grown.status_code == 200
+            assert grown.json()["registry"]["leaves"] > 0
+            scheduled.write_bytes(grown.content)
+            fails(options)
+    finally:
+        app.state.registry_store.close()
+
+
+def test_a_growing_tree_must_still_honor_every_earlier_withdrawal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recall = fmt.Recall(SUBJECT, 1, "a" * 64)
+    old = fmt.Head(ORIGIN, 2, bytes(32), 100, fmt.recalls_hash([recall]))
+    with RegistryClient("https://registry.example") as client:
+
+        def read(route: str, cap: int, **params: int) -> tuple[int, bytes]:
+            assert (route, cap, params) == ("recalls", fmt.MAX_RECALLS_BYTES, {"size": 2})
+            return 200, recall_document(ORIGIN, 2, [recall])
+
+        monkeypatch.setattr(client, "log_read", read)
+        current = {SUBJECT: recall.event_hash, "mendari-test/later@1.0.0": "b" * 64}
+        check._withdrawals(client, old, current)
+        for changed in ({}, {SUBJECT: "c" * 64}):
+            with pytest.raises(check.CheckFailed, match="withdrawal"):
+                check._withdrawals(client, old, changed)
+        for other in (replace(old, origin="other"), replace(old, recalls=fmt.recalls_hash([]))):
+            with pytest.raises(check.CheckFailed, match="withdrawal"):
+                check._withdrawals(client, other, current)
+        monkeypatch.setattr(client, "log_read", lambda *_args, **_kwargs: (503, b""))
+        with pytest.raises(check.CheckFailed, match="unavailable"):
+            check._withdrawals(client, old, current)
 
 
 def _require_the_same_counter_signature(
