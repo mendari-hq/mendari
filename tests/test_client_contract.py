@@ -298,7 +298,32 @@ def test_a_keyed_write_cut_at_its_commit_is_done_once(
     """The server's own commit cut once: before it (nothing kept, `503`, asked again) or after
     it (kept, its answer lost inside the server: looked up, or replayed when asked again)."""
     app, store = served
-    client = Client(URL, transport=Dropping(app))
+    reserved: list[str] = []
+
+    class AcrossLease(Dropping):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            reply = super().handle_request(request)
+            if reply.status_code == 409:
+                # A cut after the reservation leaves its lease live. The test
+                # skips sleeps, so advance that lease after verifying the
+                # actual pending response instead of polling for minutes.
+                assert operation == "decide" and point == "db.commit.after"
+                assert not reserved and int(reply.headers["Retry-After"]) > 0
+                assert reply.json()["error"] == "KeyConflict"
+                with store._db.session(exclusive=False, counter=True) as db:
+                    (owner,) = db.all(
+                        "SELECT ids, generation, lease_until FROM idempotency_keys "
+                        "WHERE state='reserved' AND result_kind='decision'"
+                    )
+                    assert owner["generation"] == 0 and owner["lease_until"] > 0
+                    reserved.append(owner["ids"].split(" ")[0])
+                    db.all(
+                        "UPDATE idempotency_keys SET lease_until=0 "
+                        "WHERE state='reserved' AND result_kind='decision'"
+                    )
+            return reply
+
+    client = Client(URL, transport=AcrossLease(app))
     decided = client.decide(AGENT, message(REFILL)).body
     contact = next(a for a in decided["actions"] if a["name"] == "send_template")
     cut: list[str] = []
@@ -330,6 +355,8 @@ def test_a_keyed_write_cut_at_its_commit_is_done_once(
     # texts it holds), an action's proposal, a start, a hold.
     if operation == "decide":
         assert count(store, "SELECT COUNT(*) AS n FROM decisions") == 2
+        if reserved:
+            assert reserved == [answer.body["id"]]
     else:
         assert added == 1, (operation, point, added)
     assert store.verify()["ok"] is True
