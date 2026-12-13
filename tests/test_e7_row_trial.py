@@ -14,13 +14,16 @@ from typing import Any, get_args
 import psycopg
 import pytest
 
-from mendari.core import idempotency, workflow_runs, written
-from mendari.core.audit import Rating, _usage, _verify
+from mendari import Agent
+from mendari.core import accounts, idempotency, workflow_runs, written
+from mendari.core.audit import Rating, _feedback, _usage, _verify
+from mendari.core.policy import apply_policy
 from mendari.core.spec import Outcome, Priority
 from mendari.evals import store_jobs
 from mendari.hub import publications, registry
 from mendari.providers.base import Metered
 from tests.support import e7_row_trial as trial
+from tests.test_policy import SCREENED, routine
 
 Row = dict[str, Any]
 Statement = tuple[str, tuple[Any, ...]]
@@ -37,14 +40,17 @@ def insert(table: str, row: Row) -> Statement:
     return f"INSERT INTO e7_{table} ({', '.join(row)}) VALUES ({marks})", tuple(row.values())
 
 
-def refusal(error: sqlite3.IntegrityError | psycopg.Error, rule: str) -> None:
+def refusal(error: Exception, rule: str) -> None:
     """Check the specific invariant, including failures before CHECK evaluation."""
+    assert isinstance(error, sqlite3.IntegrityError | psycopg.Error)
     if isinstance(error, sqlite3.IntegrityError):
         if rule.startswith("null "):
             assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_NOTNULL
             assert str(error).endswith("." + rule.split()[1])
         elif rule == "datatype":
             assert error.sqlite_errorcode == 3091  # SQLITE_CONSTRAINT_DATATYPE
+        elif rule == "duplicate_version":
+            assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY
         elif rule.startswith("fk_"):
             assert error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
         elif error.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_TRIGGER:
@@ -56,6 +62,8 @@ def refusal(error: sqlite3.IntegrityError | psycopg.Error, rule: str) -> None:
         assert error.sqlstate == "23502" and error.diag.column_name == rule.split()[1]
     elif rule == "datatype":
         assert error.sqlstate == "22P02"
+    elif rule == "duplicate_version":
+        assert error.sqlstate == "23505" and error.diag.constraint_name == "e7_version_pkey"
     else:
         assert error.sqlstate == ("23503" if rule.startswith("fk_") else "23514")
         assert error.diag.constraint_name == rule
@@ -108,6 +116,7 @@ class Examples:
         """Break a new row and a previously good one. Roll back the staged insert too."""
         if table == "decision":
             assert workflow_runs.DECISION_ID.fullmatch(good["id"])
+            assert accounts.is_org_id(good["org"])
             Outcome(good["outcome"])
             Priority(good["priority"])
         seed = insert(table, good)
@@ -150,7 +159,7 @@ def decision(**fields: Any) -> Row:
         "cost_usd": None,
         "refused": 0,
         "provider_errors": 0,
-        "recommendation": "billing",
+        "recommendation": "front_desk",
         "review_status": "not_required",
         "final_label": None,
         "human_override": None,
@@ -161,10 +170,17 @@ def decision(**fields: Any) -> Row:
     }
 
 
-def test_outcomes_measures_and_sql_types(cases: Examples) -> None:
+def test_outcomes_measures_and_sql_types(cases: Examples, triage_agent: Agent) -> None:
     db = cases.db
-    auto = decision(observed_label="front_desk")
-    assert _verify._settled_as_chained(auto, False, "front_desk")
+    auto = decision(observed_label="billing")
+    # The frozen inbox-router uses the triage manifest under a different id.
+    result = apply_policy(triage_agent.manifest, routine("front_desk", 1.0), {}, variants=SCREENED)
+    assert (result.outcome, result.recommendation, result.priority) == (
+        auto["outcome"],
+        auto["recommendation"],
+        auto["priority"],
+    )
+    assert _verify._settled_as_chained(auto, False, "billing")
     cases.example(
         "decision",
         auto,
@@ -172,10 +188,13 @@ def test_outcomes_measures_and_sql_types(cases: Examples) -> None:
         ("decision_id", {"id": ""}),
         ("decision_id", {"id": A + "0"}),
         ("decision_id", {"id": "é" * 36}),
+        ("decision_id", {"id": A.replace("-4", "-1")}),
+        ("decision_id", {"id": A.upper()}),
         ("null org", {"org": None}),
         ("decision_org", {"org": " "}),
         ("decision_org", {"org": "a/b"}),
         ("decision_org", {"org": "a" * 64}),
+        ("shadow", {"shadow": -1}),
         ("outcome", {"outcome": "AUTOMATIC"}),
         ("null outcome", {"outcome": None}),
         ("priority", {"priority": "high"}),
@@ -185,7 +204,7 @@ def test_outcomes_measures_and_sql_types(cases: Examples) -> None:
             "review_state",
             dict(
                 review_status="resolved",
-                final_label="billing",
+                final_label="front_desk",
                 human_override=0,
                 reviewer="bea",
                 resolved_at=NOW,
@@ -205,12 +224,17 @@ def test_outcomes_measures_and_sql_types(cases: Examples) -> None:
         ("decision_cost", {"cost_usd": -1.0}),
     )
     cases.reject("decision", "decision_owner", "UPDATE e7_decision SET org = 'clinic-b'")
+    cases.reject("decision", "decision_result", "UPDATE e7_decision SET outcome = 'BLOCK'")
     if db.pg:
         cases.reject(
             "decision", "confidence", "UPDATE e7_decision SET confidence = ?", (float("nan"),)
         )
+        # PostgreSQL rounds a numeric expression assigned to an integer column.
+        db.execute("UPDATE e7_decision SET provider_errors = 1.5")
+        assert cases.observer.execute("SELECT provider_errors FROM e7_decision").fetchone() == (2,)
     else:
         cases.reject("decision", "datatype", "UPDATE e7_decision SET id = ?", (A.encode(),))
+        cases.reject("decision", "datatype", "UPDATE e7_decision SET provider_errors = 1.5")
         # SQLite binds NaN as NULL. A nullable REAL cannot refuse it at this boundary.
         db.execute("UPDATE e7_decision SET confidence = ?", (float("nan"),))
         assert cases.observer.execute("SELECT confidence FROM e7_decision").fetchone() == (None,)
@@ -254,7 +278,13 @@ def test_review_resolution_and_downstream_correction(cases: Examples) -> None:
             ("resolution", {"human_override": 0}),
             ("resolution", {"human_override": 1 if override is None else None}),
         )
-    pending = decision(seq=3, outcome="HUMAN_REVIEW", priority="urgent", review_status="pending")
+    pending = decision(
+        seq=3,
+        outcome="HUMAN_REVIEW",
+        priority="urgent",
+        review_status="pending",
+        recommendation="billing",
+    )
     assert _verify._settled_as_chained(pending, False, None)
     cases.example(
         "decision",
@@ -276,6 +306,12 @@ def test_review_resolution_and_downstream_correction(cases: Examples) -> None:
     )
     cases.reject(
         "decision", "review_final", "UPDATE e7_decision SET reviewer = 'ada' WHERE id = ?", (A,)
+    )
+    cases.reject(
+        "decision",
+        "review_final",
+        "UPDATE e7_decision SET final_label = 'front_desk', human_override = 1 WHERE id = ?",
+        (A,),
     )
     cases.reject(
         "decision",
@@ -303,21 +339,43 @@ def test_review_resolution_and_downstream_correction(cases: Examples) -> None:
         confidence=None,
     )
     cases.example("decision", waiting, ("recommendation", {"recommendation": "billing"}))
-    assert set(cases.observer.execute("SELECT DISTINCT outcome FROM e7_decision").fetchall()) == {
-        (Outcome.ABSTAIN,),
-        (Outcome.HUMAN_REVIEW,),
+    # A rule may also send a decision with no primary answer to a person.
+    unlabelled = pending | {
+        "id": C,
+        "seq": 5,
+        "run_id": C,
+        "recommendation": None,
+        "confidence": None,
+        "refused": None,
+        "provider_errors": None,
     }
+    cases.example("decision", unlabelled)
+    db.execute(
+        "UPDATE e7_decision SET review_status = 'resolved', final_label = 'billing', "
+        "reviewer = 'bea', resolved_at = ? WHERE id = ?",
+        (NOW, C),
+    )
+    assert cases.observer.execute(
+        "SELECT review_status, human_override FROM e7_decision WHERE id = ?", (C,)
+    ).fetchone() == ("resolved", None)
 
 
-def test_feedback_has_an_owner_and_an_optional_pair(cases: Examples) -> None:
-    cases.example("decision", decision())
+def test_feedback_has_an_owner_and_an_optional_pair(cases: Examples, triage_agent: Agent) -> None:
+    auto = decision()
+    cases.example("decision", auto)
+    question = triage_agent.manifest.policy.primary
+    scores = {k: float(k == auto["recommendation"]) for k in triage_agent.manifest.labels(question)}
+    correction = _feedback._right_answer(
+        {"answers": {question: {"label": auto["recommendation"], "probabilities": scores}}},
+        {"question": question, "label": "billing"},
+    )
     down = dict(
         id=B,
         org=ORG,
         decision_id=A,
         rating="down",
-        expected_question="route",
-        expected_label="billing",
+        expected_question=correction["question"],
+        expected_label=correction["label"],
     )
     cases.example(
         "feedback",
@@ -325,34 +383,63 @@ def test_feedback_has_an_owner_and_an_optional_pair(cases: Examples) -> None:
         ("fk_feedback", {"org": "clinic-b"}),
         ("fk_feedback", {"decision_id": C}),
         ("null decision_id", {"decision_id": None}),
-        ("rating", {"rating": "maybe"}),
         ("expected_pair", {"expected_question": None}),
         ("expected_pair", {"expected_label": None}),
         ("expected_pair", {"rating": "up"}),
     )
-    cases.example("feedback", dict(id=C, org=ORG, decision_id=A, rating="up"))
+    cases.example(
+        "feedback", dict(id=C, org=ORG, decision_id=A, rating="up"), ("rating", {"rating": "maybe"})
+    )
     assert {r[3] for r in cases.rows("feedback")} == set(get_args(Rating))
 
 
-def test_workflow_follows_creation_order_across_versions(cases: Examples) -> None:
-    # The same timestamp and descending UUIDs cannot tell which decision came first.
+@pytest.mark.parametrize("shadow", [False, True], ids=["live", "shadow"])
+def test_workflow_follows_creation_order_across_versions(
+    cases: Examples, shadow: bool, triage_agent: Agent
+) -> None:
+    # The UUIDs sort in reverse of creation order. The root is held only in shadow mode.
     root = workflow_runs.RunRow(
-        C, NOW, Outcome.AUTO, "not_required", "sha256:" + "a" * 64, (), None
+        C,
+        NOW,
+        Outcome.HUMAN_REVIEW if shadow else Outcome.AUTO,
+        "pending" if shadow else "not_required",
+        "sha256:" + "a" * 64,
+        (),
+        Outcome.AUTO if shadow else None,
     )
     linked = workflow_runs.link(
-        workflow_runs.named([C]), C, [root], digest="sha256:" + "b" * 64, shadow=False
+        workflow_runs.named([C]), C, [root], digest="sha256:" + "b" * 64, shadow=shadow
     )
+    assert linked.upstream[0].state == workflow_runs.SETTLED
     assert linked.upstream[0].version == workflow_runs.OTHER
-    assert workflow_runs.caps(linked)
-    cases.example("decision", decision(id=C, run_id=C, seq=7))
+    capped = apply_policy(
+        triage_agent.manifest,
+        routine("front_desk", 1.0),
+        {},
+        variants=SCREENED,
+        workflow_run=workflow_runs.caps(linked),
+    )
+    assert capped.outcome is Outcome.HUMAN_REVIEW
+    cases.example(
+        "decision",
+        decision(
+            id=C,
+            run_id=C,
+            seq=7,
+            shadow=int(shadow),
+            outcome=root.outcome.value,
+            review_status=root.review_status,
+        ),
+    )
     cases.example(
         "decision",
         decision(
             id=B,
             run_id=linked.id,
             seq=10,
+            shadow=int(shadow),
             agent_version="2.0.0",
-            outcome="HUMAN_REVIEW",
+            outcome=capped.outcome.value,
             review_status="pending",
         ),
     )
@@ -360,7 +447,7 @@ def test_workflow_follows_creation_order_across_versions(cases: Examples) -> Non
         org=ORG,
         agent_id=AGENT,
         run_id=linked.id,
-        shadow=0,
+        shadow=int(shadow),
         child=B,
         child_seq=10,
         parent=linked.after[0],
@@ -382,18 +469,30 @@ def test_workflow_follows_creation_order_across_versions(cases: Examples) -> Non
         ("org", "clinic-b"),
         ("agent_id", "clinic-a/other"),
         ("run_id", A),
-        ("shadow", 1),
+        ("shadow", int(not shadow)),
     ):
-        older = decision(id=A, run_id=C, seq=4)
+        older = decision(
+            id=A,
+            run_id=C,
+            seq=8,
+            shadow=int(shadow),
+            outcome="HUMAN_REVIEW",
+            review_status="pending",
+        )
         older[field] = value
         cases.example("decision", older)
-        cases.reject("link", "fk_parent", *insert("link", edge | {"parent": A, "parent_seq": 4}))
+        cases.reject("link", "fk_parent", *insert("link", edge | {"parent": A, "parent_seq": 8}))
         cases.db.execute("DELETE FROM e7_decision WHERE id = ?", (A,))
     cases.reject("decision", "fk_parent", "DELETE FROM e7_decision WHERE id = ?", (C,))
     cases.example(
         "decision",
         decision(
-            seq=12, run_id=C, agent_version="2.0.0", outcome="HUMAN_REVIEW", review_status="pending"
+            seq=12,
+            run_id=C,
+            agent_version="2.0.0",
+            shadow=int(shadow),
+            outcome="HUMAN_REVIEW",
+            review_status="pending",
         ),
     )
     cases.example(
@@ -422,34 +521,46 @@ def test_grading_may_pause_while_closing_but_never_restore_a_body(cases: Example
         ("item_body", {"erased_at": NOW}),
         ("item_body", {"body": None}),
     )
+    cases.example("item", item | {"id": B})
     db = cases.db
     closing_sql = "UPDATE e7_round SET state = ?"
     finish = "UPDATE e7_round SET state = ?, closed_at = ?, report = ?"
     args = (written.CLOSED, closed["closed_at"], '{"graded":1}')
     cases.reject("round", "round_step", finish, args)
     db.execute(closing_sql, (written.CLOSING,))
-    assert cases.observer.execute("SELECT round_state, body FROM e7_item").fetchone() == (
-        written.CLOSING,
-        "synthetic",
+    assert (
+        cases.observer.execute("SELECT round_state, body FROM e7_item").fetchall()
+        == [(written.CLOSING, "synthetic")] * 2
     )
     cases.reject("round", "round_step", closing_sql, (written.OPEN,))
-    cases.reject("round", "closed_body", finish, args)
-    assert cases.observer.execute("SELECT round_state FROM e7_item").fetchone() == (
-        written.CLOSING,
+    erase = "UPDATE e7_item SET body = NULL, erased_at = ? WHERE id = ?"
+    kept = cases.rows("item")
+    cases.reject("round", "closed_body", finish, args, stage=(erase, (NOW, A)))
+    assert cases.rows("item") == kept
+    db.execute(erase, (NOW, A))  # One item already expired before the close.
+    cases.reject(
+        "item",
+        "erased_body",
+        "UPDATE e7_item SET body = 'again', erased_at = NULL WHERE id = ?",
+        (A,),
     )
-    db.execute("UPDATE e7_item SET body = NULL, erased_at = ?", (NOW,))
-    cases.reject("item", "erased_body", "UPDATE e7_item SET body = 'again', erased_at = NULL")
+    partial = cases.rows("item")
     for report in (None, "{", "[]"):
-        cases.reject("round", "round_report", finish, (*args[:2], report))
+        cases.reject("round", "round_report", finish, (*args[:2], report), stage=(erase, (NOW, B)))
+        assert cases.rows("item") == partial
+    db.execute("BEGIN")
+    db.execute(erase, (NOW, B))
     db.execute(finish, args)
-    assert cases.observer.execute(
-        "SELECT round_state, body, erased_at FROM e7_item"
-    ).fetchone() == (written.CLOSED, None, NOW)
+    db.execute("COMMIT")
+    assert (
+        cases.observer.execute("SELECT round_state, body, erased_at FROM e7_item").fetchall()
+        == [(written.CLOSED, None, NOW)] * 2
+    )
     cases.reject(
         "round", "round_step", "UPDATE e7_round SET state='open', closed_at=NULL, report=NULL"
     )
     cases.reject(
-        "item", "closed_body", *insert("item", item | {"id": B, "round_state": written.CLOSED})
+        "item", "closed_body", *insert("item", item | {"id": C, "round_state": written.CLOSED})
     )
     cases.example("round", opened | {"id": C})
 
@@ -481,7 +592,12 @@ def test_job_in_progress_at_total_then_terminal(cases: Examples) -> None:
         ("job_result", {"finished_at": NOW}),
     )
     cases.reject("job", "job_step", "UPDATE e7_job SET done = 0 WHERE id = ?", (A,))
+    cases.reject("job", "job_step", "UPDATE e7_job SET total = 3 WHERE id = ?", (A,))
     db = cases.db
+    db.execute("UPDATE e7_job SET state = ? WHERE id = ?", (store_jobs.RUNNING, queued["id"]))
+    cases.reject(
+        "job", "job_step", "UPDATE e7_job SET state = 'queued' WHERE id = ?", (queued["id"],)
+    )
     db.execute("UPDATE e7_job SET done = total WHERE id = ?", (A,))
     assert cases.observer.execute(
         "SELECT state, done, total FROM e7_job WHERE id = ?", (A,)
@@ -511,9 +627,9 @@ def test_metered_totals_and_the_conflict_update(cases: Examples) -> None:
         "usage",
         ledger("decision", metered),
         ("purpose", {"purpose": "preview"}),
-        ("calls", {"calls": -1, "priced_calls": 0}),
-        ("priced", {"priced_calls": -1}),
-        ("priced", {"priced_calls": 3}),
+        ("call_counts", {"calls": -1}),
+        ("call_counts", {"priced_calls": -1}),
+        ("call_counts", {"priced_calls": 3}),
         ("tokens", {"input_tokens": -1}),
         ("tokens", {"output_tokens": -1}),
         ("cost", {"cost_usd": -0.01}),
@@ -527,7 +643,7 @@ def test_metered_totals_and_the_conflict_update(cases: Examples) -> None:
     # A valid candidate hits the existing row. Only the UPDATE arm is invalid.
     cases.reject(
         "usage",
-        "priced",
+        "call_counts",
         sql + " ON CONFLICT (day, org, provider_type, purpose) "
         "DO UPDATE SET priced_calls = e7_usage.calls + 1",
         args,
@@ -542,7 +658,9 @@ def test_metered_totals_and_the_conflict_update(cases: Examples) -> None:
 def test_generation_zero_parts_and_takeover(cases: Examples) -> None:
     # No key material. The scope and owner markers stand only for row identity.
     scope = dict(org=ORG, principal="worker", key_hash="0" * 64)
-    reserved = scope | dict(state="reserved", generation=0, claim="first", parts=2, status=None)
+    reserved: Row = scope | dict(
+        state="reserved", generation=0, claim="first", parts=2, status=None
+    )
     cases.example(
         "key",
         reserved,
@@ -562,7 +680,6 @@ def test_generation_zero_parts_and_takeover(cases: Examples) -> None:
         ("ordinal", {"part": 2}),
         ("null part", {"part": None}),
         ("fk_key", {"parts": 3}),
-        ("ordinal", {"parts": 1}),
         ("fk_key", {"principal": "other"}),
         ("fk_key", {"org": "clinic-b"}),
         ("fk_key", {"key_hash": "1" * 64}),
@@ -572,8 +689,10 @@ def test_generation_zero_parts_and_takeover(cases: Examples) -> None:
     db = cases.db
     db.execute("UPDATE e7_part SET state = 'committed' WHERE part = 0")
     db.execute("UPDATE e7_key SET state = 'partial'")
+    partial = cases.observer.execute(f"SELECT {', '.join(reserved)} FROM e7_key").fetchone()
+    stored: Row = dict(zip(reserved, partial, strict=True))
     row = idempotency.KeyRow(
-        **(reserved | {"state": "partial"}),
+        **stored,
         fingerprint="1" * 64,
         route="synthetic",
         ids=(A, B),
@@ -586,7 +705,7 @@ def test_generation_zero_parts_and_takeover(cases: Examples) -> None:
             n: (value, state) for n, value, state in db.execute("SELECT part,id,state FROM e7_part")
         },
     )
-    assert not row.live and row.uncommitted_parts() == {1: B}
+    assert row.state == "partial" and not row.live and row.uncommitted_parts() == {1: B}
     db.execute("UPDATE e7_key SET generation = generation + 1, claim = 'next', state = 'reserved'")
     cases.reject("key", "key_step", "UPDATE e7_key SET generation = 0")
     settle = (
@@ -609,14 +728,20 @@ def test_generation_zero_parts_and_takeover(cases: Examples) -> None:
     ).fetchone() == (2,)
     cases.reject("key", "key_step", "UPDATE e7_key SET state='reserved', status=NULL")
     for n, state in ((0, "reserved"), (1, "released")):
-        cases.example(
-            "key",
-            reserved | {"parts": n, "state": state, "key_hash": str(n + 1) * 64},
-            key="key_hash",
-        )
+        other = reserved | {"parts": n, "state": state, "key_hash": str(n + 1) * 64}
+        cases.example("key", other, key="key_hash")
+        stray = part | {"key_hash": other["key_hash"], "parts": n}
+        cases.reject("part", "ordinal", *insert("part", stray))
+    db.execute(
+        "UPDATE e7_key SET generation = 1, claim = 'new', state = 'reserved' "
+        "WHERE state = 'released'"
+    )
+    assert cases.observer.execute(
+        "SELECT state, generation FROM e7_key WHERE parts = 1"
+    ).fetchone() == ("reserved", 1)
 
 
-def test_registry_private_transitions_preserve_recall_then_deletion(cases: Examples) -> None:
+def test_registry_private_transitions_allow_recall_then_deletion(cases: Examples) -> None:
     versions = cases.frozen("hub_versions", hub=True)
     (deleted,) = cases.frozen("hub_deletions", hub=True)
     key = {k: deleted[k] for k in ("namespace", "name", "version")}
@@ -640,15 +765,22 @@ def test_registry_private_transitions_preserve_recall_then_deletion(cases: Examp
     cases.reject(
         "version",
         "version_step",
+        "UPDATE e7_version SET version = '1.0.4', last_event = 'agent.recalled'",
+    )
+    cases.reject(
+        "version",
+        "version_step",
         *insert("version", key | {"version": "1.0.5", "last_event": recalled}),
     )
     db.execute(step, (recalled, version))
+    assert cases.rows("version") == [(*key.values(), recalled)]
     for kind in (submitted, recalled):
         cases.reject("version", "version_step", step, (kind, version))
     db.execute(step, (removed, version))
     for kind in (recalled, removed, submitted):
         cases.reject("version", "version_step", step, (kind, version))
     sql, args = insert("version", key | {"last_event": submitted})
+    cases.reject("version", "duplicate_version", sql, args)
     cases.reject(
         "version",
         "version_step",
@@ -657,6 +789,8 @@ def test_registry_private_transitions_preserve_recall_then_deletion(cases: Examp
         args,
     )
     cases.reject("version", "version_step", "DELETE FROM e7_version")
+    if not db.pg:
+        cases.reject("version", "version_step", sql.replace("INSERT", "INSERT OR REPLACE"), args)
     # A second version can be deleted directly without first being recalled.
     publications.require_version(key["namespace"], key["name"], "1.0.4")
     cases.example("version", key | {"version": "1.0.4", "last_event": submitted}, key="version")
