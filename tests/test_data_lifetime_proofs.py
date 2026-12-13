@@ -30,6 +30,7 @@ from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
 from tests import test_data_lifetime_grading as grading
 from tests import test_data_lifetime_text as prose
+from tests import test_data_lifetime_uploads as uploads
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
 from tests.support import data_lifetime as lifetime
 from tests.support import data_lifetime_scan
@@ -593,6 +594,9 @@ def test_covered_staging(tmp_path: Path) -> None:
             for table in ("store_uploads", "store_upload_parts", "store_files", "hub_archives"):
                 assert not db.all(f"SELECT * FROM {table}")
         assert store.verify(notes=True)["ok"] and registry.verify()["ok"]
+    with AuditStore(path) as reopened, RegistryStore(str(path)) as registry:
+        assert not inspect_store(path, reopened.phi, {"member": marker})
+        assert reopened.verify(notes=True)["ok"] and registry.verify()["ok"]
 
 
 def test_observations_name_only_exercised_dispositions() -> None:
@@ -679,6 +683,42 @@ def test_observations_name_only_exercised_dispositions() -> None:
         grading.test_retained_open_assignment.__name__: {
             "written_assignments.id",
             "written_assignments.user_id",
+        },
+        uploads.test_covered_rejected_upload.__name__: {
+            "store_uploads.id",
+            "store_uploads.sha256",
+            "store_uploads.size",
+            "store_upload_parts.upload_id",
+            "store_upload_parts.n",
+            "store_upload_parts.data",
+        },
+        uploads.test_retained_uploaded_cases.__name__: {
+            "store_datasets.id",
+            "store_datasets.data",
+            "store_datasets.name",
+            "store_datasets.sha256",
+            "store_datasets.report",
+            "audit_events.payload",
+            "audit_events.decision_id",
+            "idempotency_keys.principal",
+        },
+        uploads.test_retained_withdrawal.__name__: {
+            "store_files.data",
+            "store_files.sha256",
+            "store_versions.id",
+            "store_versions.digest",
+            "store_versions.files",
+            "audit_events.decision_id",
+            "audit_events.payload",
+        },
+        uploads.test_retained_registry_deletion.__name__: {
+            "hub_versions.metadata",
+            "hub_versions.archive_sha256",
+            "hub_reviews.id",
+            "hub_reviews.note",
+            "hub_reviews.reviewer",
+            "hub_events.subject",
+            "hub_events.payload",
         },
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
