@@ -379,13 +379,15 @@ class _Governance(_Replays):
         two, the one that expires last, as a decision's write reads it under the chain's lock
         (`_write.Stops`, ADR-0037)."""
         org = tenancy.current() or tenancy.DEFAULT_ORG
-        with self._db.session(exclusive=False) as db:
-            return db.one(
+        rows = self._db.select(
+            lambda: Read(
                 "SELECT * FROM governance_approvals WHERE org = ? AND agent_id = ? "
                 "AND agent_digest = ? AND revoked_at IS NULL AND expires_at > ? "
                 "ORDER BY expires_at DESC, id LIMIT 1",
                 (org, agent_id, agent_digest, _now()),
             )
+        )
+        return rows[0] if rows and rows[0]["expires_at"] > _now() else None
 
     def governance_approval(self, approval_id: str) -> dict[str, Any] | None:
         """One of this request's organization's risk approvals, by its id, in force or not: what

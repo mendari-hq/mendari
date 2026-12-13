@@ -786,12 +786,12 @@ class IdempotencyKeys:
     def _now(self) -> str:
         return _NOW_MS[self._db.kind]
 
-    def _read(self, db: _Session, scope: KeyScope, hashed: str) -> KeyRow | None:
+    def _lookup_read(self, scope: KeyScope, hashed: str) -> Read:
         keys, parts = self.tables
         # A single snapshot even on READ COMMITTED. Return the (potentially
         # long) vector of references just once, and detect stray single parts.
         columns = ", ".join(f"k.{name}" for name in KEY_COLUMNS if name != "ids")
-        found = db.all(
+        return Read(
             f"SELECT {columns}, CASE WHEN p.part > 0 THEN NULL ELSE k.ids END AS ids, "
             f"{self._now} AS now, p.part, p.id, p.state AS part_state FROM {keys} k "
             f"LEFT JOIN {parts} p ON p.org = k.org AND p.principal = k.principal "
@@ -799,6 +799,9 @@ class IdempotencyKeys:
             "AND k.key_hash = ? ORDER BY p.part",
             (scope.org, scope.principal, hashed),
         )
+
+    @staticmethod
+    def _joined(found: list[dict[str, Any]]) -> KeyRow | None:
         if not found:
             return None
         children = [
@@ -808,10 +811,13 @@ class IdempotencyKeys:
         ]
         return _row(found[0], children)
 
+    def _read(self, db: _Session, scope: KeyScope, hashed: str) -> KeyRow | None:
+        read = self._lookup_read(scope, hashed)
+        return self._joined(db.all(read.sql, read.params))
+
     def look_up(self, scope: KeyScope, hashed: str) -> KeyRow | None:
         """The key's row as it stands, on the readers' pool; an expired one is none."""
-        with self._db.session(exclusive=False) as db:
-            found = self._read(db, scope, hashed)
+        found = self._joined(self._db.select(self._lookup_read(scope, hashed)))
         return None if found is None or found.expired else found
 
     def bind_decision(self, row: KeyRow, kind: str, references: tuple[str, str]) -> bool:

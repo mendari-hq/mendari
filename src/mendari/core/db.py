@@ -1087,7 +1087,15 @@ def _pipelined(
                 cursor = connection.cursor()
                 cursor.execute(_pg_sql(sql, bool(params)), params or None)
                 cursors.append(cursor)
-        return [list(cursor.fetchall()) if cursor.description else [] for cursor in cursors]
+        rows = [list(cursor.fetchall()) if cursor.description else [] for cursor in cursors]
+        if armed is not None and statements and statements[-1][0] == "read_commit":
+            # Sync can finish while the client deadline fires. This read
+            # is safe to repeat, but its late result cannot be returned.
+            fired = _WATCHDOG.disarm(armed)
+            armed = None
+            if fired:
+                raise StoreBusy("statement")
+        return rows
     except psycopg.Error as error:
         if armed is not None and _WATCHDOG.disarm(armed):
             raise StoreBusy("statement") from None  # the server stopped answering
@@ -2264,6 +2272,14 @@ class Read:
         return f"{self.sql} FOR UPDATE NOWAIT" if nowait else f"{self.sql} FOR UPDATE"
 
 
+def _single_read(query: Read | Callable[[], Read]) -> Read:
+    """Bind time-sensitive parameters only after a checked-out connection is ready."""
+    read = query() if callable(query) else query
+    if read.lock:
+        raise ValueError("a read-only transaction cannot lock rows")
+    return read
+
+
 @dataclass(frozen=True)
 class LockExemption:
     """A site let hold the chain's lock for more than one statement, or for more bytes than one
@@ -2840,6 +2856,13 @@ class Backend(ABC):
                     self.on_fenced(self.refusal)
             raise self.refusal
         raise MendariError(f"the {self.baseline.name} schema mark is not one this release reads")
+
+    def select(self, query: Read | Callable[[], Read]) -> list[dict[str, Any]]:
+        """A single bounded lookup. No dependent statement and no writes in this transaction."""
+        with self.session(exclusive=False) as db:
+            read = _single_read(query)
+            rows: list[dict[str, Any]] = db.all(read.sql, read.params)
+            return rows
 
     @abstractmethod
     def session(
@@ -4084,6 +4107,7 @@ class PostgresBackend(Backend):
         connect_s: float | None = None,
         alone: tuple[int, int] | None = None,
         waits: int = 1,
+        query: Read | Callable[[], Read] | None = None,
     ) -> Iterator[PostgresSession]:
         """A session on a connection of `pool` (waited for the connection's bound at most, or
         `connect_s` where given: 0 is off, a counter's is shorter, ADR-0036), in a
@@ -4115,6 +4139,7 @@ class PostgresBackend(Backend):
             if _instant_bounds(left, own_s):
                 timed = frozenset({"connection"})
             with _handed_within(waited), pool.connection(timeout=waited) as connection:
+                selection = _single_read(query) if query is not None else None
                 left = _left()
                 timed |= {
                     wait
@@ -4160,7 +4185,9 @@ class PostgresBackend(Backend):
                     try:
                         refused_at: dict[str, Any] = {}  # a row refused: the lock's stamps
                         try:
-                            if statements:
+                            if selection is not None:
+                                self._select(session, begin, selection)
+                            elif statements:
                                 found = _pipelined(connection, statements, opening_s, refused_at)
                             else:
                                 opened = PostgresSession(
@@ -4210,6 +4237,28 @@ class PostgresBackend(Backend):
             if busy is None:
                 raise
             raise _ran_out(busy, timed) from None
+
+    @staticmethod
+    def _select(session: PostgresSession, begin: str, read: Read) -> None:
+        """ADR-0038 D5. The validation turn stays separate. This entire transaction
+        uses one Sync. No rows escape if a command or the pipeline itself fails."""
+        statements: list[tuple[str, str, tuple[Any, ...]]] = [
+            ("begin", sql, ()) for sql in begin.split("; ")
+        ]
+        statements.append(("read", read.sql, read.params))
+        statements.append(("read_commit", "COMMIT", ()))
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.before", sql=read.sql)
+            failpoints.hit("db.commit.before")
+        try:
+            rows = _pipelined(session.connection, statements, session.client_s)
+        except StoreBusy as error:
+            raise _ran_out(error, session.timed) from None
+        session.committed = True
+        session.found = [rows[-2]]
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.after", sql=read.sql)
+            failpoints.hit("db.commit.after")
 
     def _lock_timed(
         self, session: PostgresSession, asked: float, answered: float, *, took: bool
@@ -4272,6 +4321,11 @@ class PostgresBackend(Backend):
             # which the write may have been (`tests/test_unavailable.py`, `BOUNDARIES`).
             return None
 
+    def select(self, query: Read | Callable[[], Read]) -> list[dict[str, Any]]:
+        """Retain the ordinary read session's telemetry, pool check and rollback handling."""
+        with self.session(exclusive=False, query=query) as db:
+            return db.found[0]
+
     @_observed
     @contextmanager
     def session(
@@ -4281,7 +4335,10 @@ class PostgresBackend(Backend):
         long: bool = False,
         reads: str | Sequence[Read] | None = None,
         counter: bool = False,
+        query: Read | Callable[[], Read] | None = None,
     ) -> Iterator[Session]:
+        if query is not None and (exclusive or counter or reads is not None):
+            raise ValueError("a complete read must use a reader session on its own")
         if reads is not None and not isinstance(reads, str):
             reads = tuple(reads)
         stamped = counter and not exclusive and isinstance(reads, tuple)  # sent with COMMIT
@@ -4306,7 +4363,7 @@ class PostgresBackend(Backend):
         else:
             pool, lock_key = self._readers, None
             reads = None if stamped and not reads else reads
-        level = self._level()
+        level = self._level() if query is None else "READ COMMITTED, READ ONLY"
         with self._transaction(
             pool,
             level,
@@ -4315,6 +4372,7 @@ class PostgresBackend(Backend):
             exclusive=exclusive,
             reads=reads,
             connect_s=connect_s,
+            query=query,
         ) as db:
             yield db
 

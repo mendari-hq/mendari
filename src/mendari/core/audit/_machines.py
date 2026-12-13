@@ -247,12 +247,16 @@ class _Machines(_Replays):
     def api_key(self, secret: str) -> dict[str, Any] | None:
         """The key a secret belongs to, unless it was revoked or has expired (one query; a key
         without an expiry is refused too)."""
-        with self._db.session(exclusive=False) as db:
-            return db.one(
+        rows = self._db.select(
+            lambda: Read(
                 "SELECT id, name, role, org, scopes AS scope, expires_at, replaced_by "
                 "FROM api_keys WHERE key_sha256 = ? AND revoked_at IS NULL AND expires_at > ?",
                 (_key(secret), _now()),
             )
+        )
+        # The database checked the expiry at dispatch. Do not admit a
+        # result that expired while the server was returning it.
+        return rows[0] if rows and rows[0]["expires_at"] > _now() else None
 
     def revoke_api_key(
         self, key_id: str, org: str | None = None, *, revoked_by: str, reason: str | None = None

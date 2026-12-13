@@ -77,7 +77,7 @@ def test_failed_pipeline_cannot_return_an_answer_or_start_a_writer(
     with AuditStore(target) as store:
         read = store._db.select
         before = db._pipelined
-        seen = []
+        seen: list[str] = []
 
         def lost(conn: Any, statements: Any, *args: Any, **kwargs: Any) -> Any:
             seen.extend(sql for _, sql, _ in statements)
