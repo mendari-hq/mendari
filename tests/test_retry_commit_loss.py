@@ -56,8 +56,10 @@ def recorded() -> Iterator[list[Result]]:
 def test_recover_the_actual_operation_without_its_write_counts(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: list[Result]
 ) -> None:
-    if TARGET not in ("postgres", "pooler") or not POSTGRES_URL or (
-        TARGET == "pooler" and not POOLER_URL
+    if (
+        TARGET not in ("postgres", "pooler")
+        or not POSTGRES_URL
+        or (TARGET == "pooler" and not POOLER_URL)
     ):
         if FULL:
             pytest.fail("the full lost-reply matrix requires a disposable Postgres fixture")

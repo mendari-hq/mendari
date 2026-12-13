@@ -5,14 +5,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
 
 from mendari.client import OPERATIONS, Client
 from mendari.core import failpoints
-from mendari.core.db import GUARD, Insert, Session, Update, Write, Writes
+from mendari.core.db import GUARD, Insert, PostgresSession, Session, Update, Write, Writes
 from mendari.core.idempotency import ENGINE_TABLES, REGISTRY_TABLES, key_hash
 from mendari.errors import StoreBusy
 from mendari.server.idempotency import ROUTES
@@ -22,6 +22,7 @@ from tests.test_registry_retries import CASES as REGISTRY
 _CALLS = {call.name: call for call in CALLS}
 KEY = "synthetic-effect-cuts"
 BEFORE = "db.commit.before"
+SENT = "db.commit.sent"
 AFTER = "db.commit.after"
 
 
@@ -189,16 +190,20 @@ class Observation:
     expected: tuple[int, ...]
     hashes: tuple[str, ...] = field(default=(), repr=False)
     backend: str = "sqlite"
+    cut: bool = False
 
 
 def check_cut(point: str, hits: Sequence[Observation], *, backend: str = "sqlite") -> None:
-    assert point in (BEFORE, AFTER)
+    assert point in (BEFORE, SENT, AFTER)
     assert len(hits) == 1, f"expected one {point} interruption, got {len(hits)}"
     hit = hits[0]
-    assert hit.point == point and hit.committed == (point == AFTER), hit
+    assert hit.point == point and hit.committed == (point != BEFORE), hit
     assert hit.backend == backend and backend in ("sqlite", "postgres", "pooler")
     assert not hit.fenced and any(hit.expected), hit
-    if point == BEFORE and backend != "sqlite":
+    assert hit.cut == (point == SENT)
+    if point == SENT:
+        assert backend in ("postgres", "pooler") and hit.counts is None, hit
+    elif point == BEFORE and backend != "sqlite":
         assert hit.counts is None, hit
     else:
         assert hit.counts == hit.expected, hit
@@ -214,9 +219,11 @@ class Result:
     hit: Observation | None
 
 
-def problems(results: Sequence[Result], *, backend: str = "sqlite") -> dict[tuple[str, str], str]:
+def problems(
+    results: Sequence[Result], *, backend: str = "sqlite", points: tuple[str, ...] = (BEFORE, AFTER)
+) -> dict[tuple[str, str], str]:
     """An absent, duplicated or inconclusive observation gives no credit to that cell."""
-    expected = {(name, point) for name in OPERATIONS.values() for point in (BEFORE, AFTER)}
+    expected = {(name, point) for name in OPERATIONS.values() for point in points}
     seen: set[tuple[str, str]] = set()
     errors = {}
     for result in results:
@@ -310,7 +317,13 @@ class CutReply(Exception):
 
 @contextmanager
 def interrupt(
-    session: type[Session], case: Case, point: str, secret: bytes, *, backend: str = "sqlite"
+    session: type[Session],
+    case: Case,
+    point: str,
+    secret: bytes,
+    *,
+    backend: str = "sqlite",
+    target: str | None = None,
 ) -> Iterator[list[Observation]]:
     """Install the fail point inside the one matching commit_with, on its own context.
 
@@ -352,7 +365,7 @@ def interrupt(
 
         def stop(name: str, context: Mapping[str, Any]) -> None:
             assert db.kind == ("sqlite" if backend == "sqlite" else "postgres")
-            assert db.commit_started == (name == AFTER)
+            assert db.commit_started == (name != BEFORE)
             counts = None if db.counts is None else tuple(db.counts)
             expected = tuple(w.count for w in plan.writes)
             hashes = tuple(
@@ -364,6 +377,15 @@ def interrupt(
             hits.append(
                 Observation(name, db.committed, db.fenced, counts, expected, hashes, backend)
             )
+            if name == SENT:
+                from tests.test_record_write import cut
+
+                assert target and isinstance(db, PostgresSession) and context["session"] is db
+                assert not db.committed and not db.cut and counts is None
+                # Have an independent connection see this exact transaction commit.
+                # Lose the reply, then let the unmodified driver settle the outcome.
+                cut(completed=True, url=target)(name, context)
+                return
             if case.name == "advance_job" and name == BEFORE:
                 # The local slice can retry its save after a *known* rollback. A killed
                 # worker's payment marker is a different protocol requiring consent.
@@ -371,7 +393,13 @@ def interrupt(
             raise CutReply(name)
 
         with failpoints.install({point: stop}):
-            return original(db, inserts, returning)
+            result = original(db, inserts, returning)
+        if point == SENT:
+            assert isinstance(db, PostgresSession)
+            (hit,) = hits
+            assert db.counts is None and db.cut and db.committed and not db.fenced
+            hits[0] = replace(hit, cut=db.cut, committed=db.committed, fenced=db.fenced)
+        return result
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(session, "commit_with", guarded)

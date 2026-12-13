@@ -33,7 +33,7 @@ from tests.conftest import Registry, encrypted_store, message
 from tests.support import contract_world
 from tests.support.chart_fixture import ORDERS_SERVICE, order_sign
 from tests.support.contract_world import APP, ORG, RECIPES, TRIAGE, World, small_copy
-from tests.support.retry_effects import AFTER, BEFORE, KEY, Case, CutReply, Result, interrupt
+from tests.support.retry_effects import BEFORE, KEY, SENT, Case, CutReply, Result, interrupt
 from tests.support.retry_effects_replies import check_reply
 from tests.test_backend_services import EC_KEY, RSA_KEY
 from tests.test_cds_decision_replay import orders
@@ -481,7 +481,7 @@ def exercise(
                 assert owner["state"] == "partial" and owner["generation"] == 0
                 assert partial_card["uuid"] == prefix.parts[0]["id"]
             first = None
-            with interrupt(session, case, point, secret, backend=backend) as hits:
+            with interrupt(session, case, point, secret, backend=backend, target=target) as hits:
                 try:
                     first = send()
                 except CutReply as lost:
@@ -491,10 +491,12 @@ def exercise(
             (hit,) = hits
             assert len(relay.sent) == 1 + int(partial_hook)
             total = 2 if case.part is not None else 1
-            progress = (case.part or 0) + int(point == AFTER)
+            progress = (case.part or 0) + int(point != BEFORE)
             if case.name == "advance_job" and point == BEFORE:
                 assert first and first.body["done"] == 1
                 progress = 1
+            elif point == SENT:
+                assert first is not None
             else:
                 assert first is None
             cut = snapshot(case, app)
@@ -555,7 +557,7 @@ def exercise(
                 assert sum(row["calls"] for row in cut.usage) == 1
                 assert sum(row["calls"] for row in final.usage) == attempts
             if first is not None:
-                assert not first.replayed
+                assert not first.replayed or point == SENT
                 check_reply(case, app, key, first, again)
             assert app.store.verify()["ok"]
             if app.registry:
