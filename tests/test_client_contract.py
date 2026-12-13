@@ -833,16 +833,25 @@ def test_an_answer_past_its_cap_is_refused_as_it_comes_never_held_whole() -> Non
     assert client_module.MAX_ANSWER_BYTES == 16 * 2**20
 
 
+@pytest.mark.parametrize(("budget", "tries"), [(60, 1), (130, 2)])
 def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, budget: int, tries: int
 ) -> None:
     """httpx's timeout bounds each read, never the whole answer: an engine (or what answers at
     its address) that sends a byte a little inside it is cut off once the body has taken longer
     than the client's timeout (60 s) in all. On the client's clock moved by hand, a byte every
-    5 s: the answer of 100 bytes would take 500 s; it ends at the 13th."""
+    5 s: the answer of 100 bytes would take 500 s. Each try ends at the 13th byte.
+    A second try must fit the caller's total budget and keep the same request key."""
     now = [0.0]
     sent: list[int] = []
+    keys: list[str] = []
     monkeypatch.setattr(client_module, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+
+    def wait(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(retrying, "_pause", wait)
 
     def trickle() -> Iterator[bytes]:
         for byte in b"{}".ljust(100):
@@ -851,14 +860,16 @@ def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
             yield bytes([byte])
 
     def slow(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["idempotency-key"])
         return httpx.Response(200, content=trickle())
 
     with (
-        Client(URL, transport=httpx.MockTransport(slow)) as client,
+        Client(URL, transport=httpx.MockTransport(slow), deadline_s=budget) as client,
         pytest.raises(httpx.ReadTimeout, match="took longer than 60 s"),
     ):
         client.lift("h-1")
-    assert len(sent) == 13
+    assert len(sent) == 13 * tries
+    assert len(keys) == tries and len(set(keys)) == 1
 
 
 @pytest.mark.parametrize("lost", DROPS)
