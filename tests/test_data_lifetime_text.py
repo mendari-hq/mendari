@@ -215,9 +215,13 @@ def test_covered_held_erasure(tmp_path: Path, mode: str) -> None:
         assert not inspect_store(path, policy, markers)
         assert _refs(current, case.id) == refs
         shown = drafts.shown(current, case.id, reader="reviewer")
+        assert shown["record"]["input"] == (message(drafts.LETTER) if mode == "off" else None)
         assert {o["name"]: o["state"] for o in shown["outputs"]} == OUTPUTS
         assert all(o["text_status"] == "erased" and "text" not in o for o in shown["outputs"])
-        assert all(a["arguments_status"] == "erased" for a in shown["actions"])
+        assert len(shown["actions"]) == 3
+        assert all(
+            a["arguments_status"] == "erased" and a["arguments"] is None for a in shown["actions"]
+        )
         with current._db.snapshot() as db:
             rows = db.all("SELECT id, sealed, erased_at, erased_by FROM notes")
         assert {r["id"] for r in rows} == refs.keys()
@@ -344,6 +348,10 @@ def test_retained_feedback(tmp_path: Path, triage_agent: Agent) -> None:
             **attributed,
             **{key: ["notes.sealed"] for key in bodies},
         }
+    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+        history(store)
+        shown = drafts.shown(store, case.id, reader="reader")
+        assert [e["note"] for e in shown["events"] if e.get("note")] == [REVIEW, first, second]
         removed = store.erase_input(case.id, erased_by="operator", reason="request")
         assert removed["input"] and set(removed["notes"]) == refs.keys()
         erased(store)

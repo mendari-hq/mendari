@@ -91,14 +91,17 @@ def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
         }
         with tenancy.acting_for(ORG_A):
             store.erase_note(rating["note_ref"]["id"], erased_by="operator", reason="request")
-            assert inspect_store(path, store.phi, MARKERS) == {
-                name: fields for name, fields in before.items() if name != "rating"
-            }
-            erased = store.erase_input(case, erased_by="operator", reason="request")
-            assert erased["input"] and not erased["still_in_chain"]
-            assert erased["notes"] == [review["note_ref"]["id"]]
-            with pytest.raises(NoteError, match="keeps no input or note"):
-                store.erase_input(case, erased_by="operator", reason="request")
+            interim = {name: fields for name, fields in before.items() if name != "rating"}
+            assert inspect_store(path, store.phi, MARKERS) == interim
+    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+        assert inspect_store(path, store.phi, MARKERS) == interim
+        assert store.verify(notes=True)["notes"] == {"checked": 1, "erased": 1, "unchecked": 0}
+        erased = store.erase_input(case, erased_by="operator", reason="request")
+        assert erased["input"] and not erased["still_in_chain"]
+        assert erased["notes"] == [review["note_ref"]["id"]]
+        assert inspect_store(path, store.phi, MARKERS) == {"other": ["decision_inputs.ciphertext"]}
+        with pytest.raises(NoteError, match="keeps no input or note"):
+            store.erase_input(case, erased_by="operator", reason="request")
 
     with encrypted_store(path) as reopened:
         assert inspect_store(path, reopened.phi, MARKERS) == {
@@ -162,6 +165,9 @@ def test_covered_cutoff(
         assert (result["inputs"], result["notes"]) == (2, 1)
         assert not inspect_store(path, store.phi, markers)
         assert store.verify(notes=True)["ok"]
+    with encrypted_store(path) as reopened:
+        assert not inspect_store(path, reopened.phi, markers)
+        assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("deployment", ["hash", "encrypt", "off"])
@@ -183,6 +189,9 @@ def test_covered_omission(tmp_path: Path, triage_agent: Agent, deployment: str) 
             assert not db.all("SELECT * FROM decision_inputs")
         assert not inspect_store(path, store.phi, MARKERS)
         assert store.verify(notes=True)["ok"]
+    with AuditStore(path, phi=store.phi) as reopened:
+        assert not inspect_store(path, reopened.phi, MARKERS)
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_unsupported_immutable_input(tmp_path: Path, triage_agent: Agent) -> None:
@@ -195,6 +204,9 @@ def test_unsupported_immutable_input(tmp_path: Path, triage_agent: Agent) -> Non
             store.erase_input(case, erased_by="operator", reason="request")
         assert inspect_store(path, store.phi, MARKERS) == expected
         assert store.verify(notes=True)["ok"]
+    with AuditStore(path, phi=PhiPolicy()) as reopened:
+        assert inspect_store(path, reopened.phi, MARKERS) == expected
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_retained_legacy(tmp_path: Path, triage_agent: Agent) -> None:
@@ -472,9 +484,17 @@ def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
         assert read and read["record"]["input"] is None
         assert any(INPUT in (event.get("note") or "") for event in read["events"])
         assert store.verify(notes=True)["ok"]
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        encrypted_store(path) as store,
+    ):
+        assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
         now += timedelta(days=2)
         assert store.purge(1, source="schedule")["notes"] == 1
         assert not inspect_store(path, store.phi, MARKERS)
+    with encrypted_store(path) as reopened:
+        assert not inspect_store(path, reopened.phi, MARKERS)
+        assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
@@ -509,10 +529,19 @@ def test_retained_action_note(tmp_path: Path, mode: str, marker: str) -> None:
         survivors = [] if encrypted else [source]
         assert inspect_store(path, store.phi, markers) == {"echo": [*survivors, "notes.sealed"]}
         assert before == {"echo": [source, "notes.sealed"]}
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        AuditStore(path, phi=store.phi) as later,
+    ):
+        assert inspect_store(path, later.phi, markers) == {"echo": [*survivors, "notes.sealed"]}
         now += timedelta(days=2)
-        assert store.purge(1, source="schedule")["notes"] == 1
-        assert inspect_store(path, store.phi, markers) == ({} if encrypted else {"echo": [source]})
-        assert store.verify(notes=True)["ok"]
+        assert later.purge(1, source="schedule")["notes"] == 1
+        remaining = {} if encrypted else {"echo": [source]}
+        assert inspect_store(path, later.phi, markers) == remaining
+        assert later.verify(notes=True)["ok"]
+    with AuditStore(path, phi=store.phi) as reopened:
+        assert inspect_store(path, reopened.phi, markers) == remaining
+        assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
