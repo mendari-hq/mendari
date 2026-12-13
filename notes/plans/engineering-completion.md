@@ -76,6 +76,48 @@ remaining item in the standard. Statements 2, 4–11 and 14 remain open.
 | `mendari-0.5.1.tar.gz` | `170dbfadf2a2b93a6833c7ea3bb170f69128f2d363edc176cb4eccc933e62519` |
 | `mendari-0.5.1-py3-none-any.whl` | `5132187859304b0f0dfd781a507cca18e7eb15120a55262326913b00dfe914d9` |
 
+## Integrated verification on 2026-12-13 UTC
+
+The original Python 3.12 run at `32054a08` used six workers, SQLite,
+isolated Postgres 16.16 and PgBouncer. **23,375 passed, 94 skipped and
+five failed** out of 23,474 collected cases. The lock check observed 99
+exclusive sites. Reopening the log reached 11 statements. The ordinary
+guarded business commits retained their one-statement boundary.
+
+All five failures passed in a focused run at `41321608`. It included
+the test files assigned to the worker whose paths showed gaps in the
+coverage report, the affected checks and new controls. **5,079 passed,
+22 skipped and zero failed**. The runs overlap. The entire suite ran
+once, followed by the focused check. Each failed node ID was matched
+to its passing result.
+
+- The deployment inventory now checks the serial repeat default in
+  the operations guide, Compose, the on-premises example and Kubernetes.
+- Two inventory checks now recognize the offline circuit table's local
+  salt. The job check follows a measured slice through its caller to
+  the publisher that handles a cut.
+- A pooled rollback check compared rows returned in different orders.
+  Restoring identical rows in reverse insertion order reproduced it on
+  SQLite. The test now reads every table by its primary key. Its new
+  control also checks that a real append changes the snapshot. Both
+  cases passed on SQLite, direct Postgres and PgBouncer.
+
+The combined report measured **97.29% of statements** (63,134 of 64,894)
+and **93.95% of branches** (19,896 of 21,178). Changed-code coverage was
+96.62% against `5a76ab65` and 96.80% against `079ed81f`. Between the
+two measurements only API help and retry explanations changed in the
+package. The coverage tool raised 20 floors at `3ecebb9a`. Both base
+comparisons passed and all 229 coverage-rule tests passed.
+
+The fresh mutation run at `32054a08` passed **6,244 of 6,244** counted
+mutants. The checker confirmed the 17 existing equivalences separately.
+The six measured modules are unchanged in the final candidate.
+
+The independent follow-up reviews of combined retry effects, queue
+retention and prepared replay fixtures did not complete. The local
+verification above covers those areas without independent sign-off.
+None of these runs proves hosted behavior or constitutes release approval.
+
 ## Remaining acceptance work
 
 - [ ] E5 phases 4 and 5. Verify migration from earlier registry versions, signed
