@@ -17,6 +17,8 @@ from typing import Any
 from mendari.core import actions
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError
+from mendari.evals.ledger import Ledger
+from mendari.evals.written import WrittenLedger
 from mendari.hub import archive
 from tests.support import data_lifetime as lifetime
 from tests.support import writer_pin
@@ -26,7 +28,9 @@ _CELL = 2 * 1024 * 1024
 
 
 def _json_lines(text: str) -> list[Any]:
-    rows = [lifetime.parse(line) for line in text.splitlines()]
+    # Match the dataset loader's LF delimiter. splitlines() can cut a JSON string
+    # in half at a valid U+2028, U+2029 or U+0085 inside authored text.
+    rows = [lifetime.parse(line) for line in text.split("\n") if line.strip()]
     if not rows or any(not isinstance(row, dict) for row in rows):
         raise ValueError("missing or invalid JSON Lines")
     return rows
@@ -87,6 +91,15 @@ def _strings(value: Any, depth: int = 0) -> Iterable[str]:
     if isinstance(value, str):
         yield unicodedata.normalize("NFC", value)
     elif isinstance(value, dict):
+        # Bare "data" is also an ordinary application key. An inline attachment
+        # without its type, however, must not pass as an opaque base64 string.
+        attachment = value.get("attachment")
+        if (
+            isinstance(attachment, dict)
+            and "data" in attachment
+            and "contentType" not in attachment
+        ):
+            raise ValueError("missing fixture attachment type")
         if "contentType" in value and "data" in value:
             if value["contentType"] not in ("text/plain", "application/json"):
                 raise ValueError("unsupported fixture attachment type")
@@ -139,6 +152,10 @@ def locations(
     return {name: sorted(fields) for name, fields in hits.items()}
 
 
+def _valid_salt(value: Any) -> bool:
+    return isinstance(value, str) and len(base64.b64decode(value, validate=True)) == 32
+
+
 def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     """Use stored format indicators, never infer absence from the current deployment mode."""
     if field == "decision_inputs.ciphertext":
@@ -157,8 +174,7 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
             not isinstance(note, dict)
             or set(note) != {"text", "salt"}
             or not isinstance(note["text"], str)
-            or not isinstance(note["salt"], str)
-            or len(base64.b64decode(note["salt"], validate=True)) != 32
+            or not _valid_salt(note["salt"])
         ):
             raise ValueError
         # Both proposal writers serialize the name and arguments inside the note's
@@ -184,16 +200,32 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
             body = (
                 phi.open("written", value, row["id"])[0] if row["sealed"] else lifetime.parse(value)
             )
-            if set(body) != {"written", "context"}:
+            if (
+                not isinstance(body, dict)
+                or set(body) != {"written", "context"}
+                or not isinstance(body["written"], str)
+                or not isinstance(body["context"], dict)
+            ):
                 raise ValueError
             return body
         text = phi.open("dataset", value, row["id"])[0] if row["sealed"] else value
+        if not isinstance(text, str) or hashlib.sha256(text.encode()).hexdigest() != row["sha256"]:
+            raise ValueError
         cases = _json_lines(text)
         if row["kind"] not in {"improvement", "upload"} or len(cases) != row["cases"]:
             raise ValueError
         return cases
     if field in {"eval_reports.ledger", "written_rounds.ledger"}:
+        if not isinstance(value, str):
+            raise ValueError
+        # A syntactically valid prefix can be missing the very cases we are seeking.
+        reader = WrittenLedger if field == "written_rounds.ledger" else Ledger
+        reader.loads(value.encode())
         return _json_lines(value)
+    if field == "store_files.data" and (
+        len(value) != row["size"] or hashlib.sha256(value).hexdigest() != row["sha256"]
+    ):
+        raise ValueError
     if field == "hub_archives.data":
         if hashlib.sha256(value).hexdigest() != row["archive_sha256"]:
             raise ValueError
@@ -201,8 +233,29 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     return value
 
 
+def _check_erasure(table: str, row: sqlite3.Row) -> None:
+    """Check nullable bodies before skipping SQL NULL. Verification checks the chain separately."""
+    column = "sealed" if table == "notes" else "body"
+    stamps = ("erased_at", "erased_by") if table == "notes" else ("erased_at",)
+    if row[column] is None:
+        consistent = all(isinstance(row[key], str) and row[key].strip() for key in stamps)
+    else:
+        consistent = all(row[key] is None for key in stamps)
+    if not consistent:
+        raise ValueError(f"unreadable erasure state in {table}.{column}")
+
+
 def check_document(rule: lifetime.Rule, field: str, variant: str, document: Any) -> None:
     """Use the pin's path notation on actual values. This is an allowlist, not a schema."""
+    if field == "written_assignments.grades" and (
+        not isinstance(document, dict)
+        or set(document) != {"salt", "values"}
+        or not _valid_salt(document["salt"])
+        or not isinstance(document["values"], dict)
+        or not document["values"]
+        or not all(isinstance(level, str) and level for level in document["values"].values())
+    ):
+        raise ValueError("invalid grade")
     if field in lifetime.EVENTS.values():
         keys = writer_pin.keys_of(document)
     else:
@@ -228,6 +281,13 @@ def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dic
         for table in sorted({t for t, _ in catalog}):
             # Table names already matched the closed inventory and pin above.
             for row in db.execute(f'SELECT * FROM "{table}"'):
+                if table in {"notes", "written_items"}:
+                    _check_erasure(table, row)
+                if table == "written_assignments" and (
+                    (row["grades"] is None) != (row["graded_at"] is None)
+                    or (row["grades"] is not None and row["ended_at"] is None)
+                ):
+                    raise ValueError("unreadable submission in written_assignments.grades")
                 if table in {"settings", "hub_meta", "smart_sessions"}:
                     tag = {"settings": "name", "hub_meta": "key", "smart_sessions": "kind"}[table]
                     case = lifetime.variant(rules, table, row[tag])

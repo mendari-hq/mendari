@@ -231,6 +231,42 @@ def test_each_path_and_physical_field_resolves_to_a_content_or_storage_rule() ->
     assert rules["written_items", "id"].retention != rules["written_items", "body"].retention
 
 
+def test_evidence_counts_distinguish_observations_links_and_distinct_fields() -> None:
+    data = lifetime.read()
+    rules = lifetime.checked(data)
+    observed = {key: rule for key, rule in rules.items() if rule.evidence}
+    assert (len(observed), len(rules) - len(observed)) == (79, 513)
+    assert len({table for table, _ in observed}) == 27
+    assert Counter(r.check for r in observed.values()) == {
+        "content": 32,
+        "identity": 7,
+        "scalar": 36,
+        "number": 4,
+    }
+    assert Counter(tuple(r.stores) for r in observed.values()) == {
+        ("engine",): 66,
+        ("registry",): 10,
+        ("engine", "registry"): 3,
+    }
+    # A field can have several observations under one status and several statuses.
+    assert Counter(o["status"] for o in data["observations"].values()) == {
+        "covered": 10,
+        "retained": 15,
+        "unsupported": 1,
+    }
+    assert Counter(o.status for r in observed.values() for o in r.evidence) == {
+        "covered": 26,
+        "retained": 81,
+        "unsupported": 1,
+    }
+    assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
+        ("covered",): 15,
+        ("retained",): 61,
+        ("covered", "retained"): 2,
+        ("covered", "retained", "unsupported"): 1,
+    }
+
+
 def test_the_record_writer_is_listed_for_every_table_it_inserts_into() -> None:
     rules = lifetime.checked(lifetime.read())
     assert {
@@ -255,7 +291,7 @@ def test_input_echoes_and_improvement_case_references_have_distinct_destinations
     assert "notes.sealed" in rules["decisions", "record"].copies  # Off/full source
     assert "audit_events.payload" in rules["notes", "sealed"].column.references
     body = rules["store_datasets", "data"]
-    references = {"store_proposals.case_id", "audit_events.payload"}
+    references = {"store_proposals.case_id", "audit_events.payload", "store_datasets.report"}
     assert references <= set(body.copies)
     assert body.column.references.keys() == references
     dataset_id = rules["store_datasets", "id"]
@@ -268,6 +304,31 @@ def test_input_echoes_and_improvement_case_references_have_distinct_destinations
     } == dataset_id.column.references.keys()
     assert "store_proposals.dataset_id" not in body.copies
     assert "audit_events.decision_id" not in body.copies
+
+
+def test_uploaded_text_and_identifiers_have_separate_copy_paths() -> None:
+    rules = lifetime.checked(lifetime.read())
+    upload = rules["store_uploads", "id"]
+    assert {"store_upload_parts.upload_id", "idempotency_keys.principal"} <= set(
+        upload.column.references
+    )
+    assert "idempotency_keys.principal" not in rules["store_upload_parts", "data"].copies
+    body = rules["store_datasets", "data"]
+    # A group value can become report text as a JSON key. The check report lists case ids.
+    for target in ("eval_reports.report", "eval_reports.ledger"):
+        assert target in body.copies and target not in body.column.references
+    assert "store_datasets.report" in body.column.references
+    assert {"store_datasets.report", "store_jobs.header", "eval_reports.dataset"} <= set(
+        rules["store_datasets", "name"].copies
+    )
+    assert "store_versions.files" in rules["store_files", "sha256"].column.references
+    assert "audit_events.decision_id" in rules["store_versions", "id"].column.references
+    assert "feedback.superseded_by" in rules["feedback", "id"].column.references
+    assert "notes.id" in rules["feedback", "id"].column.references
+    assert "written_assignments.item_id" in rules["written_items", "id"].column.references
+    assert "written_assignments.item_id" not in rules["written_items", "item"].copies
+    assert "written_rounds.ledger" in rules["written_items", "item"].column.references
+    assert "audit_events.payload" in rules["written_assignments", "grades"].column.references
 
 
 def test_a_reference_must_describe_a_listed_destination() -> None:

@@ -28,6 +28,9 @@ from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
+from tests import test_data_lifetime_grading as grading
+from tests import test_data_lifetime_text as prose
+from tests import test_data_lifetime_uploads as uploads
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
 from tests.support import data_lifetime as lifetime
 from tests.support import data_lifetime_scan
@@ -88,14 +91,17 @@ def test_covered_source(tmp_path: Path, triage_agent: Agent) -> None:
         }
         with tenancy.acting_for(ORG_A):
             store.erase_note(rating["note_ref"]["id"], erased_by="operator", reason="request")
-            assert inspect_store(path, store.phi, MARKERS) == {
-                name: fields for name, fields in before.items() if name != "rating"
-            }
-            erased = store.erase_input(case, erased_by="operator", reason="request")
-            assert erased["input"] and not erased["still_in_chain"]
-            assert erased["notes"] == [review["note_ref"]["id"]]
-            with pytest.raises(NoteError, match="keeps no input or note"):
-                store.erase_input(case, erased_by="operator", reason="request")
+            interim = {name: fields for name, fields in before.items() if name != "rating"}
+            assert inspect_store(path, store.phi, MARKERS) == interim
+    with encrypted_store(path) as store, tenancy.acting_for(ORG_A):
+        assert inspect_store(path, store.phi, MARKERS) == interim
+        assert store.verify(notes=True)["notes"] == {"checked": 1, "erased": 1, "unchecked": 0}
+        erased = store.erase_input(case, erased_by="operator", reason="request")
+        assert erased["input"] and not erased["still_in_chain"]
+        assert erased["notes"] == [review["note_ref"]["id"]]
+        assert inspect_store(path, store.phi, MARKERS) == {"other": ["decision_inputs.ciphertext"]}
+        with pytest.raises(NoteError, match="keeps no input or note"):
+            store.erase_input(case, erased_by="operator", reason="request")
 
     with encrypted_store(path) as reopened:
         assert inspect_store(path, reopened.phi, MARKERS) == {
@@ -159,6 +165,9 @@ def test_covered_cutoff(
         assert (result["inputs"], result["notes"]) == (2, 1)
         assert not inspect_store(path, store.phi, markers)
         assert store.verify(notes=True)["ok"]
+    with encrypted_store(path) as reopened:
+        assert not inspect_store(path, reopened.phi, markers)
+        assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("deployment", ["hash", "encrypt", "off"])
@@ -180,6 +189,9 @@ def test_covered_omission(tmp_path: Path, triage_agent: Agent, deployment: str) 
             assert not db.all("SELECT * FROM decision_inputs")
         assert not inspect_store(path, store.phi, MARKERS)
         assert store.verify(notes=True)["ok"]
+    with AuditStore(path, phi=store.phi) as reopened:
+        assert not inspect_store(path, reopened.phi, MARKERS)
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_unsupported_immutable_input(tmp_path: Path, triage_agent: Agent) -> None:
@@ -192,6 +204,9 @@ def test_unsupported_immutable_input(tmp_path: Path, triage_agent: Agent) -> Non
             store.erase_input(case, erased_by="operator", reason="request")
         assert inspect_store(path, store.phi, MARKERS) == expected
         assert store.verify(notes=True)["ok"]
+    with AuditStore(path, phi=PhiPolicy()) as reopened:
+        assert inspect_store(path, reopened.phi, MARKERS) == expected
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_retained_legacy(tmp_path: Path, triage_agent: Agent) -> None:
@@ -414,6 +429,17 @@ def test_covered_grading(tmp_path: Path, operation: str) -> None:
             assert len(rows) == 2 and all(r["body"] is None and r["erased_at"] for r in rows)
         assert store.verify(notes=True)["ok"]
         assert not inspect_store(path, store.phi, markers)
+    with encrypted_store(path) as reopened:
+        assert not inspect_store(path, reopened.phi, markers)
+        reopened_rounds = WrittenStore(reopened)
+        assert reopened_rounds.progress(made["round"], org=ORG_A)["erased"] == 2
+        (listed,) = reopened_rounds.rounds(ORG_A)
+        assert listed["id"] == made["round"]
+        if operation == "close":
+            assert listed["state"] == "closed" and listed["report"] == report
+        else:
+            assert listed["state"] == "open" and listed["report"] is None
+        assert reopened.verify(notes=True)["ok"]
 
 
 def test_covered_limiter(tmp_path: Path) -> None:
@@ -454,13 +480,24 @@ def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
         result = store.purge(1, source="schedule")
         assert (result["inputs"], result["notes"]) == (1, 0)
         assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
+        # No encrypted input is left to fail first. The surviving note needs its own key.
+        with pytest.raises(ValueError, match=r"unreadable.*notes\.sealed"):
+            inspect_store(path, PhiPolicy(), MARKERS)
         read = store.get(case.id, reader="reviewer")
         assert read and read["record"]["input"] is None
         assert any(INPUT in (event.get("note") or "") for event in read["events"])
         assert store.verify(notes=True)["ok"]
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        encrypted_store(path) as store,
+    ):
+        assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
         now += timedelta(days=2)
         assert store.purge(1, source="schedule")["notes"] == 1
         assert not inspect_store(path, store.phi, MARKERS)
+    with encrypted_store(path) as reopened:
+        assert not inspect_store(path, reopened.phi, MARKERS)
+        assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
@@ -495,10 +532,19 @@ def test_retained_action_note(tmp_path: Path, mode: str, marker: str) -> None:
         survivors = [] if encrypted else [source]
         assert inspect_store(path, store.phi, markers) == {"echo": [*survivors, "notes.sealed"]}
         assert before == {"echo": [source, "notes.sealed"]}
+    with (
+        clock.override(utc=lambda: now, monotonic=time.monotonic, chain_uses_clock=True),
+        AuditStore(path, phi=store.phi) as later,
+    ):
+        assert inspect_store(path, later.phi, markers) == {"echo": [*survivors, "notes.sealed"]}
         now += timedelta(days=2)
-        assert store.purge(1, source="schedule")["notes"] == 1
-        assert inspect_store(path, store.phi, markers) == ({} if encrypted else {"echo": [source]})
-        assert store.verify(notes=True)["ok"]
+        assert later.purge(1, source="schedule")["notes"] == 1
+        remaining = {} if encrypted else {"echo": [source]}
+        assert inspect_store(path, later.phi, markers) == remaining
+        assert later.verify(notes=True)["ok"]
+    with AuditStore(path, phi=store.phi) as reopened:
+        assert inspect_store(path, reopened.phi, markers) == remaining
+        assert reopened.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
@@ -580,6 +626,9 @@ def test_covered_staging(tmp_path: Path) -> None:
             for table in ("store_uploads", "store_upload_parts", "store_files", "hub_archives"):
                 assert not db.all(f"SELECT * FROM {table}")
         assert store.verify(notes=True)["ok"] and registry.verify()["ok"]
+    with AuditStore(path) as reopened, RegistryStore(str(path)) as registry:
+        assert not inspect_store(path, reopened.phi, {"member": marker})
+        assert reopened.verify(notes=True)["ok"] and registry.verify()["ok"]
 
 
 def test_observations_name_only_exercised_dispositions() -> None:
@@ -619,6 +668,104 @@ def test_observations_name_only_exercised_dispositions() -> None:
         },
         test_retained_younger_note.__name__: {"notes.sealed"},
         test_retained_action_note.__name__: {"notes.sealed"},
+        prose.test_covered_attachment.__name__: {
+            "decision_inputs.ciphertext",
+            "decision_inputs.decision_id",
+        },
+        prose.test_retained_verdict.__name__: {"notes.sealed", "audit_events.payload"},
+        prose.test_covered_held_erasure.__name__: {"notes.sealed"},
+        prose.test_covered_hash_outputs.__name__: {"notes.sealed"},
+        prose.test_retained_feedback.__name__: {
+            "feedback.id",
+            "feedback.decision_id",
+            "feedback.rating",
+            "feedback.reporter",
+            "feedback.expected_question",
+            "feedback.expected_label",
+            "feedback.superseded_by",
+            "decisions.reviewer",
+            "decisions.final_label",
+            "notes.id",
+            "notes.decision_id",
+            "notes.event",
+            "audit_events.payload",
+        },
+        prose.test_retained_governance.__name__: {
+            "automation_holds.reason",
+            "governance_approvals.reference",
+            "registry_approvals.reference",
+            "registry_approvals.registry",
+            "decisions.record",
+            "audit_events.payload",
+        },
+        grading.test_retained_grade_history.__name__: {
+            "written_rounds.id",
+            "written_rounds.header",
+            "written_rounds.ledger",
+            "written_items.id",
+            "written_items.round_id",
+            "written_items.item",
+            "written_assignments.id",
+            "written_assignments.round_id",
+            "written_assignments.item_id",
+            "written_assignments.user_id",
+            "written_assignments.grades",
+            "audit_events.payload",
+        },
+        grading.test_retained_open_assignment.__name__: {
+            "written_assignments.id",
+            "written_assignments.user_id",
+        },
+        uploads.test_covered_rejected_upload.__name__: {
+            "store_uploads.id",
+            "store_uploads.sha256",
+            "store_uploads.size",
+            "store_upload_parts.upload_id",
+            "store_upload_parts.n",
+            "store_upload_parts.data",
+        },
+        uploads.test_retained_uploaded_cases.__name__: {
+            "store_datasets.id",
+            "store_datasets.data",
+            "store_datasets.name",
+            "store_datasets.sha256",
+            "store_datasets.report",
+            "audit_events.payload",
+            "audit_events.decision_id",
+            "idempotency_keys.principal",
+        },
+        uploads.test_retained_subgroup.__name__: {
+            "store_jobs.id",
+            "store_jobs.target",
+            "store_jobs.dataset",
+            "store_jobs.dataset_sha256",
+            "store_jobs.header",
+            "store_jobs.report_id",
+            "eval_reports.id",
+            "eval_reports.dataset",
+            "eval_reports.ledger",
+            "eval_reports.report",
+            "store_datasets.data",
+        },
+        uploads.test_retained_withdrawal.__name__: {
+            "store_files.data",
+            "store_files.sha256",
+            "store_versions.id",
+            "store_versions.digest",
+            "store_versions.files",
+            "store_versions.state_at",
+            "audit_events.decision_id",
+            "audit_events.payload",
+        },
+        uploads.test_retained_registry_deletion.__name__: {
+            "hub_versions.metadata",
+            "hub_versions.archive_sha256",
+            "hub_reviews.id",
+            "hub_reviews.note",
+            "hub_reviews.reviewer",
+            "hub_events.subject",
+            "hub_events.payload",
+        },
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
 
