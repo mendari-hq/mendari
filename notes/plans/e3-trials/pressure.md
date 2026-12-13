@@ -9,17 +9,9 @@ overlaps can recover useful completions without losing sparse latency.
 
 ## Integration for the trial owner
 
-In [the trial server](../../../tests/support/e3_latency_server.py), inside
-`install`, extend the existing import to
-`from tests.support import e3_pressure, round_trips`. Immediately after the
-`limits` dictionary and before `async def routed`, add one line.
-
-```python
-    e3_pressure.install(meter, counter, limits, patch)
-```
-
-This hook is intentionally left to the owner. It runs after the wire meter and
-before the worker constructs its app. Keep it out of the product. The adapter
+The [trial server](../../../tests/support/e3_latency_server.py) runs the
+hook after the wire meter and before the worker constructs its app. The
+product imports none of the trial code. The adapter
 does nothing without the explicit setting. The driver strips inherited
 `MENDARI_` variables, so pass the setting through the driver's `--setting`.
 Use the existing synthetic database procedure and a fresh output file per run.

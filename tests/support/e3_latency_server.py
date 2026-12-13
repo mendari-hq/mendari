@@ -13,10 +13,10 @@ from unittest.mock import patch as replace
 def install(
     path: str, worker: int, meter: str, patch: Callable[[Any, str, Any], None] = setattr
 ) -> dict[str, Any]:
-    """Read the app's actual slot state without modifying admission or opening a session."""
+    """Read actual slot state. Only an explicit fixture setting changes admission."""
     from mendari import settings
     from mendari.server import security_log
-    from tests.support import round_trips
+    from tests.support import e3_pressure, round_trips
     from tests.support.e3_latency_routing import ROUTE_HEADER
 
     counter = round_trips.installed()
@@ -43,6 +43,7 @@ def install(
         "total": total,
         "per_org": settings.max_decisions_per_org(total, threads),
     }
+    e3_pressure.install(meter, counter, limits, patch)
 
     async def routed(self: Any, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http" or scope["path"] != path or scope["method"] != "POST":
