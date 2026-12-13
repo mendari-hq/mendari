@@ -8,6 +8,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Action recovery.** After a lost reply, `Client.run_action` requires a
+  current release before invoking an effect, including on unsigned deployments.
+  Rechecking a historical release shares the original retry deadline.
+
 - **Python client retries.** All keyed writes now recover a cut or incomplete
   JSON success within the call's retry deadline. Omit `key=` for an automatic
   key or supply a nonblank key to [recover across calls](docs/guides/api.md#running-actions-from-python-mendariclient).
