@@ -524,3 +524,58 @@ def test_only_the_complete_historical_org_walk_diagnostic_can_be_classified() ->
             bench._engine_job(
                 recipe, "tail", fixture, {**job, "failure": {**historical, **change}}, False
             )
+
+
+def test_an_incomplete_million_event_screen_cannot_count_as_a_pass() -> None:
+    path = Path(__file__).resolve().parents[1] / "notes/plans/e7-trials"
+    report = json.loads((path / "engine-1m-41-sqlite-queue-failure.json").read_bytes())
+    assert report["failed"] == ["queue"] and report["reason"] == "worker-failed"
+    assert not report["qualifying"]
+    completed = report["completed"]
+    assert set(completed) == {"seed", "rebuild", "verify", "purge", "tail", "export"}
+    assert completed["verify"]["verified_events"] == 1_000_000
+    assert (
+        completed["export"]["verified_leaves"]
+        == completed["export"]["typescript_leaves"]
+        == 1_000_002
+    )
+    assert completed["purge"]["application_readable"] == 0
+    assert completed["purge"]["remaining_copies"] == 2
+    with pytest.raises(ValueError):
+        bench.validate_report(report)
+
+
+def test_a_failed_worker_reports_only_a_closed_location_and_class(clean: Path) -> None:
+    from tests.support.bench_scale_limits import Guard, Limits
+
+    # No database exists at this path. The worker must name the location
+    # in the harness that failed, never its file name or the exception text.
+    name = "synthetic-failure-must-stay-local"
+    request = bench.ScaleRecipe("engine", 100_000, 41)
+    guard = Guard(clean, Limits(rss_mib=1024, scratch_mib=256, reserve_mib=1, worker_seconds=90))
+    with pytest.raises(bench.WorkerFailure) as failed:
+        bench._child(
+            request, "queue", str(clean / name / "absent.db"), clean / "job", {}, guard=guard
+        )
+    report = bench._failure("queue", {"measurements": {}}, guard, failed.value)
+    assert report["failed"] == ["queue"] and report["reason"] == "worker-failed"
+    assert set(report["diagnostic"]) == {"module", "line", "kind"}
+    assert report["diagnostic"]["module"] == "bench_data_fixture"
+    assert type(report["diagnostic"]["line"]) is int and report["diagnostic"]["line"] > 0
+    assert name not in json.dumps(report) and str(clean) not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    ("key", "replacement"),
+    [
+        ("module", "not-a-harness-file"),
+        ("kind", "message"),
+        ("line", True),
+        ("line", 0),
+        ("extra", 1),
+    ],
+)
+def test_invalid_failure_details_never_escape(key: str, replacement: object) -> None:
+    fields = {"module": "bench_data_http", "kind": "timeout", "line": 21}
+    with pytest.raises(ValueError, match="diagnostic"):
+        bench.WorkerFailure({**fields, key: replacement})
