@@ -17,7 +17,7 @@ set to its least (`MENDARI_DECISION_DEADLINE_S=10`), so a lease is 27 s. Each on
 that ran is asked to run once more, which must not run it. With `--tokens` the deployment signs
 release tokens (`MENDARI_RELEASE_KEY`), and the client checks one on every released answer.
 
-It reports, as JSON, and fails unless each of the first three is 0, every kill asked for
+It reports, as JSON, and fails unless each of the first four is 0, every kill asked for
 happened (`kills` is `kills_asked`), and, with `--tokens`, a token was checked:
 
 - `duplicates`: an online action's effect run twice (by `effect_key`: asked to run again, it
@@ -28,6 +28,8 @@ happened (`kills` is `kills_asked`), and, with `--tokens`, a token was checked:
   (`check_stop_order`);
 - `trace_refused`: the chain's events that the protocol model does not allow
   (`tests/sim/protocol_model.py`, `check_trace`);
+- `receipt_mismatches`: online starts without exactly one matching durable receipt,
+  or receipts and runner results without the corresponding earlier start;
 - the requests sent, decisions, releases, starts, receipts, tokens checked, drops and kills, the
   time each killed key took to recover (from the kill to its answer), and the run's minutes.
 
@@ -185,6 +187,7 @@ def _run(
     hold_side = make()
     effects: Counter[str] = Counter()
     counts: Counter[str] = Counter()
+    reported: list[tuple[str, str, str, str]] = []
     recovery_s: list[float] = []
     hold_id: str | None = None
 
@@ -233,8 +236,9 @@ def _run(
             for proposed in answer.body.get("actions") or ():
                 ran = client.run_action(answer.body, str(proposed["name"]), effect)
                 counts["releases"] += ran.disposition == "released"
-                counts["starts"] += ran.start_id is not None
-                counts["receipts"] += ran.outcome is not None and ran.start_id is not None
+                if ran.start_id is not None:
+                    assert ran.outcome is not None and ran.action_id is not None and ran.ran
+                    reported.append((answer.body["id"], ran.action_id, ran.start_id, ran.outcome))
                 if ran.ran and ran.check == "online":
                     online.add(str(ran.action_id))
                     again = client.run_action(answer.body, str(proposed["name"]), effect)
@@ -267,8 +271,7 @@ def _run(
         "decide_calls": counts["decisions"],
         "decisions": len(rows),
         "releases": counts["releases"],
-        "starts": counts["starts"],
-        "receipts": counts["receipts"],
+        **_receipts(events, reported),
         "ran_again": counts["ran_again"],
         "tokens": tokens,
         "tokens_checked": counts["tokens_checked"],
@@ -281,6 +284,42 @@ def _run(
         "trace_refused": len(check_trace(events, rows)),
         "minutes": round((time.monotonic() - started) / 60, 2),
         "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
+    }
+
+
+def _receipts(
+    events: list[dict[str, Any]], reported: list[tuple[str, str, str, str]]
+) -> dict[str, int]:
+    """Compare each actual start with one later receipt and the runner's own observation."""
+    starts: Counter[tuple[str, str, str]] = Counter()
+    receipts: Counter[tuple[str, str, str, str]] = Counter()
+    bad: set[str] = set()
+    for event in events:
+        if event["event"] not in ("action.started", "action.effected"):
+            continue
+        body = event["payload"]
+        start = body["start_id"]
+        identity = (event["decision_id"], body["action_id"], start)
+        if event["event"] == "action.started":
+            starts[identity] += 1
+        else:
+            if starts[identity] != 1:
+                bad.add(start)
+            receipts[(*identity, body["outcome"])] += 1
+    expected = Counter(reported)
+    for row in receipts.keys() | expected.keys():
+        if expected[row] != 1 or receipts[row] != 1 or starts[row[:3]] != 1:
+            bad.add(row[2])
+    started = Counter(start for _, _, start in starts.elements())
+    finished = Counter(start for _, _, start, _ in receipts.elements())
+    for start in started.keys() | finished.keys():
+        if started[start] != 1 or finished[start] != 1:
+            bad.add(start)
+    return {
+        "starts": starts.total(),
+        "receipts": receipts.total(),
+        "acknowledgements": len(reported),
+        "receipt_mismatches": len(bad),
     }
 
 
@@ -342,6 +381,14 @@ def main(argv: list[str] | None = None) -> int:
 def failures(report: Mapping[str, Any]) -> list[str]:
     """What fails the run, by name: none for a run that holds."""
     found = [name for name in ("duplicates", "after_stop", "trace_refused") if report[name]]
+    counts = [report.get(name) for name in ("starts", "receipts", "acknowledgements")]
+    if (
+        type(report.get("receipt_mismatches")) is not int
+        or report["receipt_mismatches"] != 0
+        or any(type(n) is not int or n < 0 for n in counts)
+        or len(set(counts)) != 1
+    ):
+        found.append("receipt_mismatches")
     if report["kills"] != report["kills_asked"]:
         found.append("kills")  # a kill asked for that never happened proves nothing
     if report["ran_again"]:
