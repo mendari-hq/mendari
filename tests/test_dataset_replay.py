@@ -15,7 +15,7 @@ from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
 from mendari.server.auth import Principal
 from tests.support.registry import HTTPS
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_store_admin_retry import COMPLETE, HEADER, KEY, REPLAY
@@ -115,15 +115,17 @@ def test_an_erasure_between_selection_and_publication_does_not_shorten_the_datas
     assert refused.status_code == 409 and counts(sample.world)[:2] == before[:2]
 
 
+@pytest.mark.parametrize("cut", JSON_DROPS)
 def test_the_python_client_recovers_the_original_dataset_after_a_lost_response(
     sample: Sample,
+    cut: str,
 ) -> None:
-    transport = Dropping(sample.world.client, {("POST", BUILD): ["after"]})
+    transport = Dropping(sample.world.client, {("POST", BUILD): [cut]})
     with Client(
         HTTPS, session_cookie=sample.headers["cookie"], organization=ORG_A, transport=transport
     ) as client:
         result = client.build_improvement(AGENT, sample.version, key=KEY)
-    assert result.replayed and result.body["skipped"] == 0
+    assert result.replayed == (cut != "before") and result.body["skipped"] == 0
     assert len(transport.sent) == 2
     with sample.world.db._db.session(exclusive=False) as db:
         db.all("UPDATE store_datasets SET cases=cases+1 WHERE id=?", (result.body["id"],))

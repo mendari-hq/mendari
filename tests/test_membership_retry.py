@@ -12,14 +12,14 @@ from mendari import AuditStore
 from mendari.client import Client
 from tests.test_admin_retry import ORG
 from tests.test_admin_retry import admin as admin
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_written_routes import HTTPS, IDP
 
 ACCESS = "/api/auth/access-requests"
 MEMBERS = "/api/auth/members"
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", JSON_DROPS)
 @pytest.mark.parametrize("granted", [True, False])
 def test_access_handled_once_even_when_the_new_membership_ends(
     admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str, granted: bool
@@ -35,7 +35,7 @@ def test_access_handled_once_even_when_the_new_membership_ends(
         HTTPS, session_cookie=who["cookie"], organization=ORG, transport=transport
     ) as client:
         answer = client.handle_access_request(request["id"], outcome, roles=role, key="grant")
-        assert answer.status == 200 and answer.replayed == (cut == "after")
+        assert answer.status == 200 and answer.replayed == (cut != "before")
         assert answer.body["outcome"] == outcome
         initial = answer.body["membership"]
         if granted:
@@ -61,7 +61,7 @@ def test_access_handled_once_even_when_the_new_membership_ends(
     assert store.verify()["ok"]
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", JSON_DROPS)
 def test_role_retries_keep_the_first_choice_and_do_not_expand_personal_data(
     admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str
 ) -> None:
@@ -74,7 +74,7 @@ def test_role_retries_keep_the_first_choice_and_do_not_expand_personal_data(
         HTTPS, session_cookie=who["cookie"], organization=ORG, transport=transport
     ) as client:
         answer = client.set_membership_roles(ident, ["reviewer"], key="change")
-        assert answer.status == 200 and answer.replayed == (cut == "after")
+        assert answer.status == 200 and answer.replayed == (cut != "before")
         assert answer.body["pending_email"] == email and answer.body["user_id"] is None
         store.set_membership_roles(ident, ["viewer"], org=ORG, changed_by="ops")
         again = client.set_membership_roles(ident, ["reviewer"], key="change")

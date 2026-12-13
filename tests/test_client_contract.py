@@ -55,6 +55,7 @@ REFILL = "Could you refill my lisinopril?"  # AUTO: `send_template` (online) and
 VISIT = "I need to move my appointment."  # HUMAN_REVIEW: its contact waits for a person
 ISSUER = "https://mendari.test"
 URL = "http://testserver"
+JSON_DROPS = ("before", "after", "middle", "eof")
 
 
 # -- the transport that drops answers --------------------------------------------------------------
@@ -63,8 +64,9 @@ URL = "http://testserver"
 @dataclass
 class Dropping(httpx.BaseTransport):
     """The app behind `app`, each request's answer dropped as `plan` says, once for each of its
-    entries: `before` (the connection cut before it reaches the server) or `after` (the server
-    did its work, and its answer was lost). `sent` is every send, with its key."""
+    entries: `before` the server receives the request, `after` the server answers, or inside
+    a successful JSON reply with a read error (`middle`) or a short stream (`eof`).
+    `sent` is every send, with its key."""
 
     app: TestClient
     plan: dict[tuple[str, str], list[str]] = field(default_factory=dict)
@@ -81,6 +83,18 @@ class Dropping(httpx.BaseTransport):
         served.read()
         if drop == "after":
             raise httpx.ReadTimeout("the answer was lost", request=request)
+        if drop in ("middle", "eof"):
+            assert served.is_success and len(served.content) > 1
+            headers = httpx.Headers(served.headers)
+            if drop == "eof":
+                headers.pop("content-length", None)
+
+            def prefix() -> Iterator[bytes]:
+                yield served.content[: len(served.content) // 2]
+                if drop == "middle":
+                    raise httpx.ReadError("the answer stopped midstream", request=request)
+
+            return httpx.Response(served.status_code, headers=headers, content=prefix())
         return httpx.Response(served.status_code, headers=served.headers, content=served.content)
 
 
@@ -199,7 +213,7 @@ def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
         assert any(p["name"] == "Idempotency-Key" for p in op.get("parameters", [])), template
 
 
-DROPS = ["before", "after", "before,after,after"]
+DROPS = [*JSON_DROPS, "before,after,after", "middle,eof"]
 
 
 @pytest.mark.parametrize("drops", DROPS)
@@ -217,11 +231,18 @@ def test_a_decision_whose_answers_are_lost_is_one_decision(
     assert len(sends) == len(drops.split(",")) + 1
     assert {key for _, _, key in sends} == {"synthetic-decide-lost"}  # one key, every try
     # Whatever answer came last, a replay or the first, it is the decision's.
-    assert answer.replayed is ("after" in drops)
+    assert answer.replayed is (drops != "before")
 
 
-@pytest.mark.parametrize("operation", ["ask_action", "start", "receipt", "hold", "lift"])
-@pytest.mark.parametrize("drops", DROPS)
+@pytest.mark.parametrize(
+    ("operation", "drops"),
+    [
+        (op, drops)
+        for op in ("ask_action", "start", "receipt", "hold", "lift")
+        for drops in DROPS
+        if op != "lift" or ("middle" not in drops and "eof" not in drops)
+    ],
+)
 def test_each_keyed_write_whose_answers_are_lost_is_done_once(
     served: tuple[TestClient, AuditStore], operation: str, drops: str
 ) -> None:
@@ -931,7 +952,7 @@ def test_retries_an_erasure_with_one_original_verdict(
         decision = client.decide(AGENT, message(VISIT)).body["id"]
         client.feedback(decision, "down", reporter="staff", note="first note")
         first = client.erase(decision, reason="request", key="first-erasure")
-        assert first.replayed == ("after" in lost)
+        assert first.replayed == (lost != "before")
         assert first.body["notes"] and first.body["still_in_chain"]
         client.feedback(decision, "up", reporter="staff", note="second note")
         again = client.erase(decision, reason="request", key="first-erasure")
@@ -959,7 +980,7 @@ def test_feedback_and_review_retry_lost_responses_with_one_verdict(
         )
         assert rating.body["replaces"] == prior.body["id"]
         reviewed = client.review(decision, "appointment", reviewer="staff", key="verdict")
-        assert reviewed.replayed == ("after" in lost)
+        assert reviewed.replayed == (lost != "before")
         assert len(reviewed.body["actions"]) >= 1
         again = client.review(decision, "appointment", reviewer="staff", key="verdict")
         assert again.replayed and again.body["actions"] == reviewed.body["actions"]

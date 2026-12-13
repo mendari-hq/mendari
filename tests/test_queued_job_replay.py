@@ -17,7 +17,7 @@ from mendari.errors import StoreBusy
 from mendari.evals.store_jobs import JobStore
 from mendari.server.auth import Principal
 from tests.support.registry import HTTPS
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_store_admin_retry import COMPLETE, HEADER, KEY, REPLAY
@@ -154,13 +154,14 @@ def test_two_concurrent_creations_keep_one_quota_unit(world: Store) -> None:
     assert queued(world) == [{"id": reply.json()["id"], "state": "queued", "done": 0}]
 
 
-def test_a_python_client_recovers_after_an_unread_queue_receipt(world: Store) -> None:
-    transport = Dropping(world.client, {("POST", JOBS): ["after"]})
+@pytest.mark.parametrize("cut", JSON_DROPS)
+def test_a_python_client_recovers_after_an_unread_queue_receipt(world: Store, cut: str) -> None:
+    transport = Dropping(world.client, {("POST", JOBS): [cut]})
     with Client(
         HTTPS, session_cookie=_author(world)["cookie"], organization=ORG_A, transport=transport
     ) as client:
         answer = client.create_job({"name": "test"}, agent=SERVED, key=KEY)
-    assert answer.replayed and answer.body["state"] == "queued"
+    assert answer.replayed == (cut != "before") and answer.body["state"] == "queued"
     assert len(queued(world)) == 1
 
 
