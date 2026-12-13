@@ -401,7 +401,7 @@ function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; 
 
       {/* On a phone each row stacks, each figure under its column's name (globals.css
           .eval-stack); the roles keep it a table to a screen reader either way. */}
-      <div className="table-wrap">
+      <div className="table-wrap" tabIndex={0} role="group" aria-label="Configuration comparison">
         <table className="eval-stack" role="table">
           <caption className="sr-only">
             Each configuration on the {dataset.n} cases of {dataset.name}, in the comparison&apos;s order
@@ -475,7 +475,7 @@ function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; 
       </div>
 
       <h3 className="eval-h3">What happened to the {dataset.n} cases</h3>
-      <div className="table-wrap">
+      <div className="table-wrap" tabIndex={0} role="group" aria-label="Outcomes by configuration">
         <table className="eval-stack" role="table">
           <caption className="sr-only">What the engine did with the {dataset.n} cases, by configuration</caption>
           <thead role="rowgroup">

@@ -131,7 +131,7 @@ export function PublishedEvaluationsSection({
       ) : evaluations === null ? (
         <p className="evidence-empty">This registry does not list publisher evaluations.</p>
       ) : compared.length ? (
-        <div className="table-wrap">
+        <div className="table-wrap" tabIndex={0} role="group" aria-label="Published configurations">
           <table>
             <caption className="sr-only">Published evaluations of version {version}, one row per configuration</caption>
             <thead>

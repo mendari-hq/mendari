@@ -72,7 +72,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
                 <span>Pull to shadow-test · or publish yours</span>
                 <span>Ed25519 verified</span>
               </p>
-              <pre>
+              <pre tabIndex={0}>
                 <code>
                   <span className="note" data-note="# Hospital IT: pull & shadow-test locally" />{"\n"}
                   mendari pull mendari/portal-message-agent{"\n"}
@@ -151,7 +151,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
               <span>Publish local site eval</span>
               <span>No PHI leaves site</span>
             </p>
-            <pre>
+            <pre tabIndex={0}>
               <code>
                 mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share
               </code>

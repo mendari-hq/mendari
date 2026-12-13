@@ -119,7 +119,7 @@ export function Forest({ figure }: { figure: EvidenceFigure }) {
 
 export function EvidenceTable({ figure }: { figure: EvidenceFigure }) {
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" tabIndex={0} role="group" aria-label="Site estimates">
       <table>
         <caption className="sr-only">{figure.label}</caption>
         <thead>

@@ -21,6 +21,7 @@ export function CopyCommand({ command, prompt = true }: { command: string; promp
       setStatus("copied");
     } catch {
       setStatus("failed");
+      return;
     }
     timerRef.current = setTimeout(() => setStatus("idle"), 1800);
   }
