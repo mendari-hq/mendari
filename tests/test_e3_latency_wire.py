@@ -102,10 +102,13 @@ def test_a_read_only_opening_with_commit_is_one_complete_read_turn() -> None:
     import base64
 
     from tests.support import e3_latency_wire as wire
+    from tests.support import load_diagnostics as diag
+    from tests.support import load_job as job
 
     c = trips.RoundTrips()
     clock = Clock()
     meter = wire.Meter(clock.now)
+    meter.stage = "admitted"
     c.listen_wire(meter.trip)
     c.listen(meter.session)
     conn = object()
@@ -135,15 +138,21 @@ def test_a_read_only_opening_with_commit_is_one_complete_read_turn() -> None:
             c._leave(session)
         c._done(session)
         assert session.round_trips == 2
+    meter.begin("provider")
+    clock.advance(1)
+    meter.end("provider")
     clock.session(meter, RECORD, combined=True)
     header = meter.header()
-    assert len(header.encode("ascii")) <= spy.MAX_HEADER
+    assert len(header.encode("ascii")) == spy.MAX_HEADER
     took = clock.now() / 1e9
     raw = base64.b64decode(header)
     assert raw[0] == 2
     assert wire.decode(base64.b64encode(raw[:-1]).decode(), took) is None
+    assert wire.decode(base64.b64encode(raw[:-1] + b"\x01").decode(), took) is None
     assert wire.decode(base64.b64encode(b"\x02\xff" + raw[2:]).decode(), took) is None
-    sample = wire.decode(header, took)
+    answer = job.Answer(job.ORG_B, 0, 0, took, 200, timing=header)
+    trial = job.Trial("natural", observe=True, wire=True, score=True)
+    sample = diag.observation(answer, trial)
     assert sample is not None
     sites = sample["wire"]["sites"]
     for name in ("credential", "retirement", "approval"):

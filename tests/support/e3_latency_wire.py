@@ -47,6 +47,7 @@ TRANSACTION = ("transaction", "chain_wait", "chain_held")
 # Exactly 384 bytes before base64. struct.pack rejects out-of-range fields instead of clipping.
 _PREFIX = f"!BBBII{len(spy.PARTS)}Q"
 _HEADER = _PREFIX + "BB6I" * len(SITES) + "B4I"
+_SIZE = struct.calcsize(_HEADER)
 
 
 @lru_cache(maxsize=128)
@@ -55,7 +56,11 @@ def _layout(masks: bytes) -> tuple[str, tuple[tuple[str, ...], ...]]:
     durations, so even a site with both kinds of combined turn keeps them separate."""
     if not masks:
         return _HEADER, (COSTS[:-1],) * len(SITES)
-    if len(masks) != len(SITES) or any(mask >> len(COSTS) for mask in masks):
+    if (
+        len(masks) != len(SITES)
+        or any(mask >> len(COSTS) for mask in masks)
+        or not any(mask & (1 << COSTS.index("read_transaction")) for mask in masks)
+    ):
         raise ValueError("invalid site masks")
     labels = tuple(tuple(k for i, k in enumerate(COSTS) if mask & (1 << i)) for mask in masks)
     return _PREFIX + "".join(f"BB{len(row)}I" for row in labels) + "B4I", labels
@@ -136,8 +141,11 @@ class Meter(spy.Meter):
             [self.providers, *(self.extra[p] // 1000 for p in EXTRA), self.cpu_ns // 1000]
         )
         try:
-            packed = struct.pack(layout, *values)
-            encoded = base64.b64encode(packed[:1] + masks + packed[1:])
+            raw = struct.pack(layout, *values)
+            if masks:
+                # Keep response sizes equal between controls and D5. Never truncate.
+                raw = (raw[:1] + masks + raw[1:]).ljust(_SIZE, b"\0")
+            encoded = base64.b64encode(raw)
         except struct.error:
             return "invalid"
         return encoded.decode("ascii") if len(encoded) <= spy.MAX_HEADER else "invalid"
@@ -148,11 +156,15 @@ def decode(header: str | None, took: float) -> dict[str, Any] | None:
         return None
     try:
         raw = base64.b64decode(header, validate=True)
+        if len(raw) != _SIZE:
+            return None
         masks = raw[1 : 1 + len(SITES)] if raw[0] == 2 else b""
         layout, labels = _layout(masks)
-        version, stage, reason, guard, auth, *values = struct.unpack(
-            layout, raw[:1] + raw[1 + len(masks) :]
-        )
+        if masks:
+            raw = raw[:1] + raw[1 + len(masks) :]
+            if any(raw[struct.calcsize(layout) :]):
+                return None
+        version, stage, reason, guard, auth, *values = struct.unpack_from(layout, raw)
         base = [spy.STAGES[stage], spy.REASONS[reason], guard * 1000, auth * 1000]
     except (ValueError, binascii.Error, struct.error, IndexError):
         return None
@@ -171,7 +183,7 @@ def decode(header: str | None, took: float) -> dict[str, Any] | None:
         attempts, turns, *times = values[offset : offset + width]
         offset += width
         if not attempts:
-            if turns or any(times):
+            if turns or any(times) or (masks and keys):
                 return None
             continue
         costs = dict.fromkeys(COSTS if masks else keys, 0)
