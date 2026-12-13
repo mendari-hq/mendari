@@ -3,7 +3,6 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Bookmark } from "./bookmarks";
 import { formName } from "./form-name";
 import { Icon } from "./icons";
 import { LayoutSwitch } from "./search-bar";
@@ -51,7 +50,6 @@ function Card({ agent, preview }: { agent: Listing; preview: () => void }) {
     <li className={"card " + formName(agent.name)}>
       <div className="art" aria-hidden="true" />
       <span className="release mono">v{agent.version}</span>
-      <Bookmark entry={{ id: agent.id, title: agent.title }} />
       <div className="card-heading">
         <h3><Link href={href} prefetch={false}>{agent.title}</Link></h3>
         <Publisher agent={agent} />
@@ -88,7 +86,6 @@ function Preview({ agent }: { agent: Listing }) {
       <div className="preview-body">
         <div className="preview-name">
           <h2 id="preview-title" aria-live="polite">{agent.title}</h2>
-          <Bookmark entry={{ id: agent.id, title: agent.title }} />
         </div>
         <Publisher agent={agent} />
         <p>{agent.summary}</p>
@@ -134,13 +131,13 @@ export function CatalogResults({ agents, filtered, publishers, standards }: {
   }
 
   return (
-    <section aria-labelledby="agents-title">
+    <section aria-labelledby="agents-title" className={agents.length === 1 ? "single-agent" : undefined}>
       <div className="catalog-bar">
         <h2 id="agents-title"><span role="status">
           {agents.length} {filtered ? "matching " : ""}{agents.length === 1 ? "agent" : "agents"}
         </span></h2>
         <span className="catalog-metrics">{publishers} verified {publishers === 1 ? "publisher" : "publishers"} · {standards} {standards === 1 ? "standard" : "standards"}</span>
-        <label className="sort">
+        {agents.length > 1 && <label className="sort">
           <Icon name="sliders" size={16} />
           <select aria-label="Sort agents" value={sort} onChange={event => setSort(event.target.value)}>
             <option value="registry">Registry order</option>
@@ -148,8 +145,8 @@ export function CatalogResults({ agents, filtered, publishers, standards }: {
             <option value="risk">Risk low–high</option>
           </select>
           <Icon name="down" size={14} />
-        </label>
-        <LayoutSwitch />
+        </label>}
+        {agents.length > 1 && <LayoutSwitch />}
       </div>
       <ul className="results" aria-label="Agents">
         {ordered.map((agent, position) => (

@@ -3,40 +3,37 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Guide } from "./guide";
 import { Preferences } from "./preferences";
 import { Icon } from "./icons";
-import { SavedAgents, useBookmarks } from "./bookmarks";
 
 const pages = [
   { href: "/", label: "Agent catalog", icon: "grid" },
-  { href: "/publishers/mendari", label: "Starter demos", icon: "starter" },
+  { href: "/publishers/mendari", label: "Publisher profile", icon: "starter" },
   { href: "/#quick-start", label: "CLI reference", icon: "terminal" },
 ] as const;
 
-export function Navigation({ brand, synthetic, notice }: { brand: ReactNode; notice: ReactNode; synthetic: boolean }) {
+export function Navigation({ brand, notice, website }: { brand: ReactNode; notice: ReactNode; website: string }) {
   const path = usePathname();
   const dialog = useRef<HTMLDialogElement>(null);
   const guide = useRef<HTMLDialogElement>(null);
   const preferences = useRef<HTMLDialogElement>(null);
-  const saved = useRef<HTMLDialogElement>(null);
   const menu = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [collapsed, collapse] = useState(false);
   const [sections, setSections] = useState<{ label: string; hash: string }[]>([]);
-  const bookmarks = useBookmarks();
 
   function openSearch() {
     setQuery("");
-    setSections(Array.from(document.querySelectorAll<HTMLAnchorElement>(".section-links a"), a =>
+    setSections(Array.from(document.querySelectorAll<HTMLAnchorElement>(".section-links a, .single-evaluation a[href^='#']"), a =>
       ({ hash: a.hash, label: a.innerText })));
     dialog.current?.showModal();
     field.current?.focus();
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function shortcut(event: globalThis.KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !event.isComposing) {
         event.preventDefault();
@@ -58,7 +55,6 @@ export function Navigation({ brand, synthetic, notice }: { brand: ReactNode; not
   const text = query.trim();
   const matches = (label: string) => label.toLowerCase().includes(text.toLowerCase());
   const actions = [
-    { id: "saved", label: "Saved agents", icon: "bookmark", keywords: "bookmarks" },
     { id: "guide", label: "Getting started", icon: "book", keywords: "guide clinical staff hospital IT developers" },
     { id: "preferences", label: "Display settings", icon: "settings", keywords: "appearance dark light density theme" },
   ] as const;
@@ -71,19 +67,19 @@ export function Navigation({ brand, synthetic, notice }: { brand: ReactNode; not
       <Link href="/" onClick={() => menu.current?.close()} aria-current={path === "/" ? "page" : undefined}>
         <Icon name="grid" />Agent catalog
       </Link>
-      <button type="button" onClick={() => { menu.current?.close(); saved.current?.showModal(); }}>
-        <Icon name="bookmark" />Saved agents <span className="save-count">{bookmarks.length}</span>
-      </button>
       <Link href="/publishers/mendari" onClick={() => menu.current?.close()}
         aria-current={path === "/publishers/mendari" ? "page" : undefined}>
-        <Icon name="starter" />Starter demos
+        <Icon name="starter" />Publisher profile
+      </Link>
+      <Link href="/publishers/mendari#signing-keys-heading" onClick={() => menu.current?.close()}>
+        <Icon name="shield" />Signing keys
       </Link>
       <span className="rail-label">Resources</span>
       <button type="button" onClick={() => { menu.current?.close(); guide.current?.showModal(); }}>
         <Icon name="book" />Getting started
       </button>
       <Link href="/#quick-start" onClick={() => menu.current?.close()}><Icon name="terminal" />CLI reference</Link>
-      <a href="https://mendari.co" rel="noopener noreferrer"><Icon name="external" />Mendari.co</a>
+      <a href={website} rel="noopener noreferrer"><Icon name="external" />Mendari.co</a>
     </nav>
   );
 
@@ -111,7 +107,6 @@ export function Navigation({ brand, synthetic, notice }: { brand: ReactNode; not
           <Icon name="next" size={14} />
           <span>{title}</span>
         </div>
-        {synthetic && <span className="fixture-label"><Icon name="flask" size={15} />Synthetic demo</span>}
         <div className="tools">
           <button className="icon-button mobile-tool" onClick={openSearch} aria-label="Search and commands"><Icon name="search" /></button>
           <button className="icon-button mobile-tool" onClick={() => guide.current?.showModal()} aria-label="Getting started"><Icon name="help" /></button>
@@ -129,7 +124,6 @@ export function Navigation({ brand, synthetic, notice }: { brand: ReactNode; not
         {links}
       </dialog>
       <Guide dialog={guide} />
-      <SavedAgents dialog={saved} />
       <Preferences dialog={preferences} />
       <dialog ref={dialog} aria-labelledby="commands-title" onKeyDown={move}>
         <div className="dialog-head">
@@ -156,7 +150,7 @@ export function Navigation({ brand, synthetic, notice }: { brand: ReactNode; not
         {actions.filter(action => matches(action.label + " " + action.keywords)).map(action => (
           <button key={action.label} className="command" onClick={() => {
             dialog.current?.close();
-            const target = { saved, guide, preferences }[action.id];
+            const target = { guide, preferences }[action.id];
             target.current?.showModal();
           }}>
             <Icon name={action.icon} />{action.label}

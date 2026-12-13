@@ -11,7 +11,7 @@ const screens: Record<string, string> = {
   comparison: agent + "/evaluation#dataset-0", local: agent + "#use-heading",
   evidence: agent + "#evidence-heading", revoked: "/publishers/revoked", unlisted: "/publishers/empty", empty: "/?risk=4", failure: "/?q=failure-test", missing: "/agents/example/missing",
   list: "/", denied: "/?q=denied-test", partial: "/agents/sample/partial",
-  preview: "/", saved: "/", palette: "/", preferences: "/", guide: "/", shell: "/",
+  single: "/?q=portal", preview: "/", charts: agent + "/evaluation#results", palette: "/", preferences: "/", guide: "/", shell: "/",
 };
 const stage = process.env.HUB_REVIEW;
 if (stage === "before" || stage === "after") {
@@ -32,11 +32,6 @@ if (stage === "before" || stage === "after") {
           await page.goto(path);
           if (screen === "list") await page.getByRole("radio", { name: "List view" }).check();
           if (screen === "preview") await page.getByRole("button", { name: "Preview Portal Message Agent" }).click();
-          if (screen === "saved") {
-            await page.getByRole("button", { name: "Save agent · Portal Message Agent" }).click();
-            if (width <= 980) await page.getByRole("button", { name: "Open navigation" }).click();
-            await page.getByRole("button", { name: /^Saved agents/ }).click();
-          }
           if (screen === "palette") await page.getByRole("button", { name: "Search and commands" }).click();
           if (screen === "preferences") await page.getByRole("button", { name: "Display settings" }).click();
           if (screen === "guide") await page.getByRole("button", { name: "Getting started" }).click();
@@ -44,7 +39,7 @@ if (stage === "before" || stage === "after") {
           if (screen === "local") await page.locator(".release-details summary").click();
           if (path.includes("#")) await page.locator("#" + path.split("#")[1]).scrollIntoViewIfNeeded();
           const key = [screen, device, colorScheme].join("-");
-          await page.screenshot({ path: dir + "/" + key + ".jpg", quality: 84, animations: "disabled" });
+          await page.screenshot({ path: dir + "/" + key + ".png", animations: "disabled" });
           await page.evaluate(axe.source);
           const results = await page.evaluate(async () => {
             const result = await (window as unknown as { axe: typeof axe }).axe.run(document, {

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 const strokes = {
-  bookmark: "M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z",
   external: "M6 18 18 6M7 6h11v11",
   terminal: "m4 6 6 6-6 6m8 0h8",
   flask: "M9 3h6m-5 0v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8",

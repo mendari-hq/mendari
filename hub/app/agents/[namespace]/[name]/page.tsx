@@ -26,7 +26,6 @@ import { RegistryUnavailablePage } from "@/app/registry-unavailable";
 
 import { formName } from "@/app/form-name";
 import { Icon } from "@/app/icons";
-import { Bookmark } from "@/app/bookmarks";
 import { SectionLinks } from "@/app/section-links";
 import { CopyButton, CopyCommand } from "./copy-command";
 import { PublishedEvaluationsSection } from "./evaluations";
@@ -177,7 +176,6 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
           {latest.standards.map(standard => <span className="chip" key={standard}>{standard}</span>)}
         </div>
         <div className="hero-actions">
-          <Bookmark entry={{ id: detail.id, title: latest.agent_name }} />
           <Link href={agentHref + "/evaluation"}>View evaluation <Icon name="arrow" /></Link>
         </div>
       </header>

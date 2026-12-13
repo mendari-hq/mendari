@@ -47,6 +47,7 @@ import {
   RegistryUnavailable,
 } from "@/lib/registry";
 
+import { EvaluationCharts } from "@/app/evaluation-charts";
 import { CopyCommand } from "../copy-command";
 
 export const dynamic = "force-dynamic";
@@ -114,7 +115,7 @@ export default async function EvaluationPage({
     evaluated: "Results published", none: "No published results",
     not_verified: "Verification failed", recalled: "Recalled",
   }[evaluation.state];
-  const links: [string, string][] = [];
+  const links: [string, string][] = evaluation.datasets.length ? [["results", "Results explorer"]] : [];
   evaluation.datasets.forEach((dataset, index) => {
     links.push([`dataset-${index}`, evaluation.datasets.length > 1 ? `Compare · ${dataset.name}` : "Compare configurations"]);
   });
@@ -172,6 +173,7 @@ export default async function EvaluationPage({
               <a href="#signature-heading">Review excluded signatures</a>
             </p>
           )}
+          <EvaluationCharts evaluation={evaluation} />
           {evaluation.datasets.map((dataset, index) => (
             <Compared
               heading={`dataset-${index}`}
@@ -429,7 +431,7 @@ function Compared({ dataset, synthetic, several, heading, legacyAnchor }: { lega
         </ul>
       ) : null}
 
-      <h3 className="eval-h3">Results by configuration</h3>
+      <h3 id={heading.replace("dataset-", "counts-")} className="eval-h3">Results by configuration</h3>
       <p className="muted group-sub">
         Each configuration specifies the model or rules that answer the agent&apos;s questions. The brackets after
         each count show the plausible range for the true rate (a 95% interval). Fewer cases make this range wider.

@@ -11,7 +11,11 @@ test("keyboard navigation exposes landmarks and named evidence controls", async 
   await page.keyboard.press("Tab");
   await expect(page.getByRole("searchbox")).toBeFocused();
   await page.keyboard.type("portal");
-  await page.keyboard.press("Enter");
+  await Promise.all([
+    page.waitForURL(url => url.searchParams.get("q") === "portal", { waitUntil: "load" }),
+    page.keyboard.press("Enter"),
+  ]);
+  await expect(page.getByRole("searchbox")).toHaveValue("portal");
   await expect(page.getByRole("list", { name: "Agents" })).toBeVisible();
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog")).toMatchAriaSnapshot(`

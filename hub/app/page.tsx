@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import Link from "next/link";
-import { RegistryUnavailable, RISK_WORDS, search, type AgentSummary } from "@/lib/registry";
+import { Suspense } from "react";
+import { agentEvaluation, RegistryUnavailable, RISK_WORDS, search, type AgentSummary } from "@/lib/registry";
 
+import { EvaluationCharts } from "./evaluation-charts";
 import { Icon } from "./icons";
 import "./catalog.css";
 import { CatalogResults } from "./catalog-results";
@@ -74,6 +76,11 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
             : <strong>No agents are published yet.</strong>}
         </div>
       )}
+      {agents.length === 1 && agents[0] && (
+        <Suspense fallback={<p className="reading" role="status">Checking the published evaluation…</p>}>
+          <ReleaseResults entry={agents[0]} />
+        </Suspense>
+      )}
       <section className="quick-start" aria-labelledby="quick-start">
         <h2 id="quick-start">Work with the registry</h2>
         <div>
@@ -92,6 +99,33 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
           <pre><code>mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share</code></pre>
         </div>
       </section>
+    </div>
+  );
+}
+
+// With a single result, use its exact version. Never attach another release's evidence.
+async function ReleaseResults({ entry }: { entry: AgentSummary }) {
+  const href = `/agents/${encodeURIComponent(entry.namespace)}/${encodeURIComponent(entry.name)}/evaluation?version=${encodeURIComponent(entry.version)}`;
+  let result;
+  try {
+    result = await agentEvaluation(entry.namespace, entry.name, entry.version);
+  } catch (error) {
+    if (!(error instanceof RegistryUnavailable)) throw error;
+    return <p role="alert" className="notice">Evaluation unavailable. <a href={href}>Try the evaluation page</a>.</p>;
+  }
+  if (!result || result.state === "none") return <p className="reading">No published results for this release.</p>;
+  if (result.state !== "evaluated" || !result.agent || result.id !== entry.id || !entry.checked.signature.verified ||
+      result.agent.version !== entry.version || !result.agent.digest || result.agent.digest !== entry.checked.digest) {
+    return <p role="alert" className="notice">Results unavailable for this release. <a href={href}>Check evaluation status</a>.</p>;
+  }
+  return (
+    <div className="single-evaluation">
+      <div className="notice release-warning">
+        <span>{result.agent.status_label || "Check the evaluation limits before relying on these results."}</span>
+        <a href="#results">View charts <Icon name="down" size={14} /></a>
+      </div>
+      {result.not_shown.length > 0 && <p className="notice notice-danger">Some records are excluded. <a href={href + "#signature-heading"}>Check signatures</a>.</p>}
+      <EvaluationCharts evaluation={result} href={href} />
     </div>
   );
 }

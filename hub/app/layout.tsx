@@ -28,6 +28,10 @@ function Brand() {
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  // The local website preview can link back to this build. Public builds keep the canonical URL.
+  const previewPort = Number(process.env.MENDARI_SITE_PREVIEW_PORT);
+  const website = Number.isInteger(previewPort) && previewPort > 0 && previewPort <= 65535
+    ? `http://127.0.0.1:${previewPort}/` : "https://mendari.co";
   const notice = <p className="preview-notice" role="note">Research preview. Not a medical device. Not for emergencies: patients should call 911.</p>;
   return (
     <html lang="en">
@@ -36,7 +40,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <a className="skip-link" href="#content">Skip to content</a>
-        <Navigation brand={<Brand />} notice={notice} synthetic={process.env.HUB_SHOWCASE === "1"} />
+        <Navigation website={website} brand={<Brand />} notice={notice} />
         {/* Keep the research notice verbatim across layouts. */}
         {notice}
         <main id="content" tabIndex={-1} className="site-main">{children}</main>
@@ -45,8 +49,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <span>Mendari Agent Hub · Apache-2.0</span>
             <nav aria-label="Registry">
               <Link href="/">Browse agents</Link>
-              <Link href="/publishers/mendari">Starter demos</Link>
-              <a href="https://mendari.co" rel="noopener noreferrer">mendari.co ↗</a>
+              <Link href="/publishers/mendari">Mendari releases</Link>
+              <a href={website} rel="noopener noreferrer">mendari.co ↗</a>
             </nav>
           </div>
         </footer>

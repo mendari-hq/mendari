@@ -21,32 +21,25 @@ test("preview cycles results with keyboard and restores the trigger", async ({ p
   await expect(page).toHaveURL("/");
 });
 
-test("save from the catalog and remove from the record after a refresh", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Save agent · Portal Message Agent" }).click();
-  await page.reload();
-  await page.getByRole("button", { name: /Saved agents 1/ }).click();
-  await page.getByRole("dialog").getByRole("link", { name: /Portal Message Agent/ }).click();
-  await expect(page).toHaveURL(agent);
-  await page.getByRole("button", { name: "Remove from saved agents · Portal Message Agent" }).click();
-  await page.getByRole("button", { name: /Saved agents 0/ }).click();
-  await expect(page.getByRole("dialog")).toContainText("Choose the bookmark");
+test("the single-result view exposes a versioned evaluation and no account shortcuts", async ({ page }) => {
+  await page.goto("/?q=portal");
+  await expect(page.getByRole("button", { name: /Saved agents/ })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Exact counts" })).toHaveAttribute("href",
+    /portal-message-agent\/evaluation\?version=[^#]+#counts-0$/);
+  await page.getByRole("link", { name: "Exact counts" }).click();
+  await expect(page.locator("#counts-0")).toBeInViewport();
 });
 
-test("mobile navigation opens a saved record and respects storage denial", async ({ page }) => {
+test("mobile navigation reaches signing keys and still works without storage", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Save agent · Portal Message Agent" }).click();
-  await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("button", { name: /Saved agents 1/ }).click();
-  await page.getByRole("dialog").getByRole("link", { name: /Portal Message Agent/ }).click();
-  await expect(page).toHaveURL(agent);
   await page.addInitScript(() => {
     Object.defineProperty(window, "localStorage", { get() { throw new Error("Storage blocked"); } });
   });
-  await page.reload();
-  await page.getByRole("button", { name: "Save agent · Portal Message Agent" }).click();
-  await expect(page.getByText(/Could not save/)).toBeVisible();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("link", { name: "Signing keys", exact: true }).click();
+  await expect(page.locator("#signing-keys-heading")).toBeInViewport();
+  await expect(page.getByRole("dialog")).toBeHidden();
 });
 
 test("the command palette links to the current evidence sections", async ({ page }) => {

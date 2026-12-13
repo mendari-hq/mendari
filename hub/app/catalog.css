@@ -94,9 +94,6 @@
 .card:hover, .card:focus-within { border-color: var(--color-border-strong); box-shadow: 0 5px 18px #0e2f2110; }
 .card .art { margin: 0 calc(-1 * var(--pad)); border-radius: 14px 14px 0 0; overflow: hidden; }
 .card:has(.preview:hover, .preview:focus-visible) .art::before { transform: scale(1.06) rotate(-3deg); }
-.card > .bookmark { position: absolute; right: 9px; top: 9px; z-index: 1; }
-.card > .bookmark button { color: color-mix(in srgb, var(--ink) 30%, var(--color-text)); }
-.card > .bookmark button:hover, .card > .bookmark button[aria-pressed="true"] { color: var(--color-accent); background: var(--color-surface); }
 .release { position: absolute; top: 18px; left: var(--pad); font-size: var(--text-xs); color: color-mix(in srgb, var(--ink) 32%, var(--color-ink-2)); pointer-events: none; }
 .card-heading { margin-top: var(--pad); }
 .card h3 { font-size: clamp(1.125rem, 1.45vw, 1.275rem); font-weight: 650; line-height: 1.25; letter-spacing: -.031em; margin: 0 0 6px; }
@@ -146,7 +143,6 @@
 .catalog:has(input[value="list"]:checked) .preview::before { display: none; }
 .catalog:has(input[value="list"]:checked) .review-line { display: grid; }
 .catalog:has(input[value="list"]:checked) .review-line span::before { display: none; }
-.catalog:has(input[value="list"]:checked) .card > .bookmark { right: 0; }
 .preview-panel {
   inset: 0 0 0 auto;
   margin: 0;
@@ -238,3 +234,37 @@
   .view-switch label:has(:checked) { outline: 2px solid Highlight; }
   .art::before { background: CanvasText; }
 }
+
+/* The only result is a complete release summary, never padded with recommendations. */
+.single-agent .results { grid-template-columns: minmax(0,1fr); }
+.single-agent .card {
+  display: grid;
+  grid-template-columns: minmax(220px, 29%) minmax(0, 1fr);
+  align-items: center;
+  padding-left: 0;
+  column-gap: var(--space-5);
+}
+.single-agent .card .art { grid-area: 1 / 1 / 6; align-self: stretch; height: 100%; margin: 0; border-radius: 14px 0 0 14px; }
+.single-agent .card .art::before { mask-size: contain; }
+.single-agent .card-heading, .single-agent .card-summary, .single-agent .review-line, .single-agent .card-foot { grid-column: 2; }
+.single-agent .card .preview::before { inset: 0 auto 0 0; width: 28%; height: auto; }
+.single-agent .card h3 { font-size: 1.45rem; }
+.single-agent .card .card-summary { margin-block: 10px; max-width: 72ch; }
+.single-agent .card .eval-link { font-size: var(--text-sm); font-weight: 600; color: var(--color-accent); }
+.single-agent .card .card-foot { gap: 18px; }
+.single-agent .card .standards { flex: 1; }
+.single-evaluation { margin-top: var(--space-4); }
+.reading { color: var(--color-muted); padding-block: var(--space-4); }
+@container catalog (max-width: 700px) {
+  .single-agent .card { display: flex; padding-inline: var(--pad); align-items: stretch; }
+  .single-agent .card .art { height: var(--height); margin-inline: calc(-1 * var(--pad)); border-radius: 14px 14px 0 0; }
+  .single-agent .card .preview::before { width: 100%; height: var(--height); }
+  .single-agent .card .card-foot { gap: 6px 18px; }
+  .single-agent .card .standards { flex-basis: 100%; }
+  .single-agent .card .eval-link { margin-left: 0; }
+  .single-agent .card .preview { margin-left: auto; }
+  .single-agent .card .eval-link .label { display: inline; }
+  .single-agent .card .eval-link .chart-icon { display: none; }
+}
+.release-warning { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.release-warning a { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
