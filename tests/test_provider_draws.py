@@ -898,6 +898,32 @@ def test_the_permit_follows_a_cancelled_queue_item_until_the_worker_takes_it(
     pool._free.release()
 
 
+def test_a_retired_workers_refusal_does_not_mark_the_thread_that_closed_the_pool(
+    pool: Dispatcher, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from concurrent.futures import Future
+
+    queued: Future[None] = Future()
+    sent: list[str] = []
+
+    def answer_and_retire(k: str) -> dict[str, Any]:
+        sent.append(k)
+        # The executor can cancel queued work from an unrelated thread's
+        # context. The original live decision owns this refusal.
+        with measuring() as unrelated:
+            assert queued.cancel()
+            assert unrelated.cut_short() is None
+        return answer()
+
+    monkeypatch.setattr(pool._workers, "submit", lambda *args: queued)
+    fake(monkeypatch, answer_and_retire)
+    engine = Decision(load_agent(subject(tmp_path, 2)), _draws=pool)
+    with upstream.scoped("test-case"):
+        result = engine(REFILL)
+    assert sent == [key(1)]
+    assert result.usage["agent"].calls == 1 and result.outcome != "AUTO"
+
+
 def test_legacy_llm_body_override_stays_callable_on_both_widths(
     pool: Dispatcher, agent_copy: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
