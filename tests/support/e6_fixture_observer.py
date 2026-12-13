@@ -42,6 +42,7 @@ class Open:
     phase: str = "call"
     read_only: bool = False
     memory: bool = False
+    engine_layout: int = 0
 
 
 @dataclass(frozen=True)
@@ -59,13 +60,21 @@ def _catalog(objects: Mapping[str, str], marks: Mapping[str, str | None]) -> Doc
     }
 
 
-def _installed(stores: set[str]) -> Document:
+def _installed(stores: set[str], engine_layout: int = 0) -> Document:
     from mendari.core.layout import manifests
 
+    if type(engine_layout) is not int or (engine_layout and "engine" not in stores):
+        raise ValueError("unexpected engine layout")
     objects: dict[str, str] = {}
+    marks = {}
     for store in sorted(stores):
-        objects.update(manifests()["sqlite", WRITERS[store], 0].objects)
-    return _catalog(objects, {WRITERS[store]: None for store in stores})
+        revision = engine_layout if store == "engine" else 0
+        manifest = manifests().get(("sqlite", WRITERS[store], revision))
+        if manifest is None:
+            raise ValueError("unrecognized fixture layout")
+        objects.update(manifest.objects)
+        marks[WRITERS[store]] = str(revision) if revision else None
+    return _catalog(objects, marks)
 
 
 def _file_id(path: Path) -> str:
@@ -363,13 +372,13 @@ def _check_open(
         "store": expected.store,
         "target": expected.target,
         "memory": expected.memory,
-        "existed": bool(before),
+        "existed": bool(before) and not expected.memory,
         "file_id": identity,
         "phase": expected.phase,
         "read_only": expected.read_only,
         "opened": True,
-        "before": _installed(before),
-        "after": _installed(before | {expected.store}),
+        "before": _installed(before, expected.engine_layout),
+        "after": _installed(before | {expected.store}, expected.engine_layout),
     }
     module = "mendari.core.audit" if expected.store == "engine" else "mendari.hub.registry"
     if module not in process["imports"] or digest(actual) != digest(wanted):

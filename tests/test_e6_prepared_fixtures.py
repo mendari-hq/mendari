@@ -56,6 +56,8 @@ def engine(path, previous, add=False):
             store.hold_automation(org="fixture", agent_id=None, agent_digest=None,
                                   reason="private", set_by="owner")
         assert store.verify()["ok"]
+        with store._db.snapshot() as session:
+            assert session.one("SELECT COUNT(*) AS n FROM audit_events")["n"] == previous + int(add)
 
 def registry(path, previous, add=False):
     with RegistryStore(path) as store:
@@ -64,6 +66,9 @@ def registry(path, previous, add=False):
         if add:
             store.claim("private", org="fixture", by="author")
         assert store.verify()["ok"]
+        with store._db.snapshot() as session:
+            count = session.one("SELECT COUNT(*) AS n FROM hub_events")["n"]
+            assert count == previous + 2 * int(add)
 """
 
 PARENT = """
@@ -139,6 +144,8 @@ def test_the_first_open_sees_the_prepared_layout_in_every_process(
 
         with pytest.raises(MendariError, match="layout"):
             AuditStore(str(tmp_path / "trial/a.db")).close()
+        with pytest.raises(ValueError, match="layout"):
+            proof.reconcile(run, {NODE: steps}, no_db=(), exceptions=())
 
 
 @pytest.mark.parametrize(
@@ -196,3 +203,24 @@ def test_each_memory_template_has_one_intended_owner_and_cannot_be_silently_unus
     assert target.read_bytes() == b"previous"
     with AuditStore(":memory:") as fresh, fresh._db.snapshot() as opened:
         assert opened.one("SELECT COUNT(*) AS n FROM audit_events") == {"n": 0}
+
+
+def test_catching_a_wrong_open_cannot_consume_the_fixture_on_another_attempt(
+    tmp_path: Path,
+) -> None:
+    original = seed(tmp_path / "seed.db", "engine", 0)
+    with pytest.raises(ValueError), original.memory("engine"):
+        with pytest.raises(ValueError):
+            RegistryStore(":memory:").close()
+        AuditStore(":memory:").close()
+
+
+def test_changed_layout_evidence_cannot_be_selected_by_the_template(tmp_path: Path) -> None:
+    original = seed(tmp_path / "seed.db", "registry", 1)
+    with pytest.raises(ValueError, match="unrecognized"):
+        original.file(tmp_path / "copy.db")
+    assert not (tmp_path / "copy.db").exists()
+    with pytest.raises(ValueError), prepared.reader(2):
+        pytest.fail("unsupported reader was activated")
+    with pytest.raises(ValueError), original.memory("other"):
+        pytest.fail("unknown store")
