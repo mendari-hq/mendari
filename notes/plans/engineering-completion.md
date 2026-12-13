@@ -23,14 +23,16 @@ lists the acceptance checks. A release proves only the work its checks cover.
 
 ## Local integration
 
-Production remains on 0.5.0. The candidate keeps engine `/5`, registry
-`/4` and layout zero. No hosted migration, archive account, new managed
-service or change of serving defaults is part of the local work. Publication follows the release checks and a separately scheduled
-maintenance window for the signed registry transition.
+The production baseline remains 0.5.0. The compatible reader keeps
+engine `/5` and accepts registry `/4`. New stores and ordinary upgrades
+use layout zero. A separately prepared engine may also have the two
+exact [queue indexes](e6-layout-bridge.md#queue-layout-recognition).
+There is no automatic expansion, activation or hosted migration here.
 
-The local branch is `eng/program-integration`. The build from `e8107052`
-includes the implementation and deployment guidance. The separate draft
-for the registry does not include the later integrated work. This remains
+[Draft #478](https://github.com/mendari-hq/mendari/pull/478) on
+`eng/program-integration` builds on [the registry
+draft](https://github.com/mendari-hq/mendari/pull/477). Keep previews
+independent of the production database and signing identity. This remains
 a research preview. Five of the fifteen engineering statements have no
 remaining item in the standard. Statements 2, 4–11 and 14 remain open.
 
@@ -59,9 +61,9 @@ remaining item in the standard. Statements 2, 4–11 and 14 remain open.
   to their exact values. No released observation was rewritten.
 - Earlier integration checks passed 581 browser tests at `bb8831fd`
   and 123 older-release tests at `acc95e88` with one skip. The latter
-  covered the 12 cached published versions through 0.5.0. These are
-  results at those revisions. No dashboard files changed after that
-  browser run.
+  covered the 12 cached published versions through 0.5.0. The integrated
+  browser run at `4555347f` passed all 581 checks.
+  The earlier evidence applies to its recorded revision.
 - The [separate million-event check](e7-trials/queue-recovery.md) verified
   the expected queue results, 1,000 input reads and 396,130 notes. A
   request for an empty organization took 20.75 seconds on the loaded host.
@@ -119,6 +121,41 @@ row digest and the named synthetic input. The queue and retention review
 confirmed the tested semantics and found remaining work on organization
 indexing, reader attribution and diagnostic reproducibility.
 None of these runs proves hosted behavior or constitutes release approval.
+
+### Follow-up evidence for the compatible reader
+
+The [release check](../../scripts/check_registry_upgrade.py) now needs the
+original acceptance, final signed checkpoint, an independent listed pull
+and a later idle signature tied to the authenticated scheduler response.
+Retain every intermediate observation across growth. A larger consistent
+tree must preserve every previously observed withdrawal. Capture the
+acceptance before migration. Its timestamp alone cannot prove the order
+of observations on the same UTC day.
+
+Real 0.5.0 inserts and a deliberately incompatible required column were
+checked on both database engines. The [two-URL startup measurement](e6-layout-bridge.md#complete-startup-over-separate-urls)
+recorded the serving snapshot separately. Each new queue index adds
+one catalog row on open. A long Postgres agent ID still receives a full
+equality check after an indexed prefix lookup. [Kubernetes upgrades](../../deploy/kubernetes/migrate.yaml)
+must drain earlier Jobs and check both stores after interrupted migration.
+
+At `a2163f75` the wheel and source archive each installed in a fresh
+environment and ran the eleven synthetic triage checks. The two builds
+matched byte for byte. An independent comparison of the installed 0.5.0
+wheel and both candidate packages found the same 600 outcomes,
+recommendations, priorities, reasons, answers and usage. All three runs
+automated 326 synthetic cases, including nine wrong automations. The
+[regression](../../tests/test_demo_release.py) also compares the other
+stable decision fields. A later build still needs its own artifact checks.
+
+CI run 49153327278 exposed a test-only cost increase from setting up
+a rollback inside a business transaction. [Moving that setup](e4-effect-matrix.md#losing-the-database-reply)
+kept the one-statement limit. The independent lock check passed on the
+revised sample. Two of three coverage jobs reached the 30-minute limit at
+95% and 94%. The new six-part split assigns every file to one half of its
+previous partition. The saved 23,856 selected nodes partitioned into
+3,034, 3,337, 5,078, 4,014, 3,654 and 4,739. The test population, per-job
+timeout, coverage floors and lock checks remain in force.
 
 ## Remaining acceptance work
 
