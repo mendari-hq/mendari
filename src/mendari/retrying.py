@@ -299,7 +299,10 @@ def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.
     # A streamed reply can end cleanly before the last JSON token without
     # providing a declared length. A transport success alone proves nothing
     # about the body. Keep this check inside the same keyed deadline.
-    if response.status_code != 204:
+    if response.status_code == 204:
+        if data:
+            raise httpx.RemoteProtocolError("a 204 answer must be empty")
+    else:
         try:
             complete = isinstance(json.loads(data), dict)
         except (ValueError, RecursionError):
@@ -471,6 +474,10 @@ class _Within(httpx.SyncByteStream):
             try:
                 part = next(parts)
             except StopIteration:
+                # A terminal refusal is streamed to the caller. Its last
+                # read can exceed the same bound without yielding a block.
+                if self._reading.monotonic() > self._reading.until:
+                    raise self._reading.late() from None
                 return
             finally:
                 _READING.reset(token)
