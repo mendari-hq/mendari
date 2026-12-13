@@ -87,6 +87,15 @@ def _strings(value: Any, depth: int = 0) -> Iterable[str]:
     if isinstance(value, str):
         yield unicodedata.normalize("NFC", value)
     elif isinstance(value, dict):
+        # Bare "data" is also an ordinary application key. An inline attachment
+        # without its type, however, must not pass as an opaque base64 string.
+        attachment = value.get("attachment")
+        if (
+            isinstance(attachment, dict)
+            and "data" in attachment
+            and "contentType" not in attachment
+        ):
+            raise ValueError("missing fixture attachment type")
         if "contentType" in value and "data" in value:
             if value["contentType"] not in ("text/plain", "application/json"):
                 raise ValueError("unsupported fixture attachment type")
@@ -184,7 +193,12 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
             body = (
                 phi.open("written", value, row["id"])[0] if row["sealed"] else lifetime.parse(value)
             )
-            if set(body) != {"written", "context"}:
+            if (
+                not isinstance(body, dict)
+                or set(body) != {"written", "context"}
+                or not isinstance(body["written"], str)
+                or not isinstance(body["context"], dict)
+            ):
                 raise ValueError
             return body
         text = phi.open("dataset", value, row["id"])[0] if row["sealed"] else value
@@ -194,11 +208,27 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
         return cases
     if field in {"eval_reports.ledger", "written_rounds.ledger"}:
         return _json_lines(value)
+    if field == "store_files.data" and (
+        len(value) != row["size"] or hashlib.sha256(value).hexdigest() != row["sha256"]
+    ):
+        raise ValueError
     if field == "hub_archives.data":
         if hashlib.sha256(value).hexdigest() != row["archive_sha256"]:
             raise ValueError
         return _archive(value)
     return value
+
+
+def _check_erasure(table: str, row: sqlite3.Row) -> None:
+    """Check nullable bodies before skipping SQL NULL. Verification checks the chain separately."""
+    column = "sealed" if table == "notes" else "body"
+    stamps = ("erased_at", "erased_by") if table == "notes" else ("erased_at",)
+    if row[column] is None:
+        consistent = all(isinstance(row[key], str) and row[key].strip() for key in stamps)
+    else:
+        consistent = all(row[key] is None for key in stamps)
+    if not consistent:
+        raise ValueError(f"unreadable erasure state in {table}.{column}")
 
 
 def check_document(rule: lifetime.Rule, field: str, variant: str, document: Any) -> None:
@@ -228,6 +258,8 @@ def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dic
         for table in sorted({t for t, _ in catalog}):
             # Table names already matched the closed inventory and pin above.
             for row in db.execute(f'SELECT * FROM "{table}"'):
+                if table in {"notes", "written_items"}:
+                    _check_erasure(table, row)
                 if table in {"settings", "hub_meta", "smart_sessions"}:
                     tag = {"settings": "name", "hub_meta": "key", "smart_sessions": "kind"}[table]
                     case = lifetime.variant(rules, table, row[tag])
