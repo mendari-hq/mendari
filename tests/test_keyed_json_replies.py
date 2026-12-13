@@ -3,16 +3,149 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import httpx
 import pytest
 
 from mendari import retrying
-from mendari.client import Client
+from mendari.client import Answer, Client, ReleaseRefused
+from mendari.client import _client as client_module
 from mendari.server.sessions import cookie_name
 
 BASE = "https://engine.example"
 AGENT = "mendari-test/triage"
 KEY = "synthetic-operation"
+
+
+@pytest.fixture
+def timer(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    now = [5.0]
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+    monkeypatch.setattr(client_module, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(retrying, "_pause", lambda _: pytest.fail("retry budget exhausted"))
+    return now
+
+
+@pytest.mark.parametrize("status", [200, 204])
+def test_eof_must_arrive_within_the_call_budget_even_without_a_final_block(
+    timer: list[float], status: int
+) -> None:
+    closed: list[bool] = []
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            if status == 200:
+                yield b'{"ok":true}'
+            timer[0] += 1.25
+
+        def close(self) -> None:
+            closed.append(True)
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(status, stream=Body()))
+    with (
+        Client(BASE, transport=transport, deadline_s=1) as client,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        if status == 204:
+            client.lift("one")
+        else:
+            client.hold("a drill", agent_id=AGENT)
+    assert closed == [True]
+
+
+def test_fresh_action_judgments_share_the_initial_budget(timer: list[float]) -> None:
+    keys: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["idempotency-key"])
+        if len(keys) == 1:
+            timer[0] += 0.75
+            return httpx.Response(
+                200,
+                json={
+                    "disposition": "released",
+                    "replay": {"unavailable": {"release": "not_replayed"}},
+                },
+                headers={"Idempotent-Replayed": "true"},
+            )
+        timer[0] += 0.80
+        return httpx.Response(200, json={"disposition": "released", "check": "offline"})
+
+    with (
+        Client(BASE, transport=httpx.MockTransport(answer), deadline_s=1) as client,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        client.ask_action(AGENT, "decision", "test", key=KEY)
+    assert len(keys) == 2 and keys[0] == KEY != keys[1]
+
+
+@pytest.mark.parametrize("marker", ["header", "body"])
+def test_an_explicit_historical_answer_is_never_executable(
+    monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    item: dict[str, object] = {"id": "action", "disposition": "released", "check": "offline"}
+    if marker == "body":
+        item["replay"] = {}
+    history = Answer(200, item, KEY, replayed=marker == "header")
+    with Client(
+        BASE, transport=httpx.MockTransport(lambda _: pytest.fail("unexpected send"))
+    ) as client:
+        monkeypatch.setattr(client, "ask_action", lambda *args: history)
+        with pytest.raises(ReleaseRefused) as refused:
+            client.run_action(
+                {"id": "decision", "agent_id": AGENT},
+                "test",
+                lambda **kw: pytest.fail("effect"),
+                arguments={},
+            )
+    assert refused.value.code == "replayed"
+
+
+def test_a_one_try_runner_does_not_ask_again_when_the_first_answer_was_historical(
+    timer: list[float],
+) -> None:
+    keys: list[str] = []
+
+    def historical(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["idempotency-key"])
+        return httpx.Response(
+            200, json={"disposition": "released"}, headers={"Idempotent-Replayed": "true"}
+        )
+
+    with (
+        Client(BASE, transport=httpx.MockTransport(historical), deadline_s=0) as client,
+        pytest.raises(ReleaseRefused) as refused,
+    ):
+        client.ask_action(AGENT, "decision", "test")
+    assert refused.value.code == "replayed" and len(keys) == 1
+
+
+@pytest.mark.parametrize("status", [200, 204, 503, None])
+def test_zero_retry_budget_allows_one_bounded_try(timer: list[float], status: int | None) -> None:
+    requests: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request.headers["idempotency-key"])
+        timer[0] += 0.1
+        if status is None:
+            raise httpx.ReadTimeout("no answer", request=request)
+        if status == 204:
+            return httpx.Response(204)
+        return httpx.Response(status, headers={"Retry-After": "0"}, json={"ok": True})
+
+    with Client(BASE, transport=httpx.MockTransport(answer), deadline_s=0) as client:
+        if status == 204:
+            assert client.lift("one", key=KEY).status == 204
+        elif status is None:
+            with pytest.raises(httpx.ReadTimeout):
+                client.hold("a drill", key=KEY)
+        elif status == 503:
+            response = client.start("action", decision_id="decision", key=KEY)
+            assert response.status == 503
+        else:
+            assert client.hold("a drill", key=KEY).body == {"ok": True}
+    assert requests == [KEY]
 
 
 @pytest.mark.parametrize("operation", ["smart", "evaluation", "store", "connection"])

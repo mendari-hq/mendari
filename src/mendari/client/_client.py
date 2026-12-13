@@ -44,6 +44,7 @@ from mendari.retrying import (
     HEADER,
     JOB_STEP,
     KEYED_DEADLINE_S,
+    KEYED_UNTIL,
     MAX_ANSWER_BYTES,
     READ_KEYED_BYTES,
     AnswerTooLarge,
@@ -122,7 +123,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
 KEY_SET_PATH = "/.well-known/mendari-release-keys"
 REPLAYED_HEADER = "idempotent-replayed"
 OUTCOMES = ("done", "failed", "unknown")
-# Fresh asks after a replay (`not_replayed`) before a released answer without a token is refused.
+# Fresh judgments allowed when the runner received only historical releases.
 FRESH_ASKS = 5
 # The log's routes a client reads (docs/spec/log.md section 9), and the files of an export it
 # reads, `checkpoint` first: `log-keys.json` only grows and is written before the checkpoint it
@@ -220,6 +221,13 @@ class Answer:
     # the server's full delay, even when it exceeds the automatic deadline.
     job_step_settled: bool = False
     retry_after_s: int | None = None
+
+    @property
+    def _historical(self) -> bool:
+        """Either the HTTP header or the action replay metadata identifies history."""
+        return self.replayed or (
+            isinstance(self.body, dict) and self.body.get("replay") is not None
+        )
 
     def _subject(self, route: str) -> str | None:
         body = self.body
@@ -369,15 +377,16 @@ class Client(RegistryClient):
         if token:
             headers["authorization"] = f"Bearer {token}"
         # Every answer read within the timeout in all, not each read (`read_within`).
+        self._retrying = Retrying(
+            transport, deadline_s=DEADLINE_S if deadline_s is None else deadline_s
+        )
         self._http = read_within(
             httpx.Client(
                 base_url=str(url).rstrip("/"),
                 headers=headers,
                 timeout=timeout_s,
                 follow_redirects=False,
-                transport=Retrying(
-                    transport, deadline_s=DEADLINE_S if deadline_s is None else deadline_s
-                ),
+                transport=self._retrying,
             ),
             timeout_s,
             _monotonic_now,
@@ -426,6 +435,7 @@ class Client(RegistryClient):
         evaluation: bool = False,
         job_step: bool = False,
         job_pause: str | None = None,
+        keyed_until: float | None = None,
     ) -> Answer:
         if self._joining_only and OPERATIONS.get((method, path)) not in (
             "request_access",
@@ -445,6 +455,8 @@ class Client(RegistryClient):
             # All keyed SDK calls expect a JSON object or an empty 204.
             # Read it before leaving the bounded retry loop, even on replay.
             extensions[READ_KEYED_BYTES] = MAX_ANSWER_BYTES
+            if keyed_until is not None:
+                extensions[KEYED_UNTIL] = keyed_until
         if evaluation or job_step:
             extensions[KEYED_DEADLINE_S] = self._evaluation_deadline_s
         if job_step:
@@ -704,33 +716,47 @@ class Client(RegistryClient):
         *,
         key: str | None = None,
     ) -> Answer:
-        """Mendari's word on action `name` with `arguments` for decision `decision_id`
-        (`POST /api/agents/{agent}/actions`), keyed, the stops judged now. A released answer's
-        token is checked (`claims`) against the arguments asked with here, never against what
-        the answer echoes (an echo of others is refused, `other_arguments`); a replay, which
-        carries none (`not_replayed`), is followed by a fresh ask under a new key (again, up to
-        `FRESH_ASKS` times, when that ask's own resend is a replay): the same
-        action asked again is judged again and given a fresh token. Any other released answer
-        without a token, once tokens were seen or a key was pinned, is refused
-        (`ReleaseDowngraded`), whatever else it carries."""
+        """Ask for an action judgment. Check any release token against the caller's arguments.
+
+        An explicit key can retrieve an unsigned historical answer. Without a caller key,
+        a historical release requires a fresh judgment. A withheld token also requires
+        a new judgment. All asks share one deadline and at most `FRESH_ASKS` new keys.
+        Use `run_action` to check a release and invoke an effect.
+        """
         path = f"/api/agents/{self._agent(agent_id)}/actions"
         asked: dict[str, Any] = dict(arguments or {})
         body = {"decision_id": decision_id, "name": name, "arguments": asked}
-        answer = self._ok("ask_action", self._send("POST", path, json=body, key=key, keyed=True))
-        item = answer.body if isinstance(answer.body, dict) else {}
-        if item.get("disposition") != "released":
-            return answer
-        token = item.get("release")
-        # A fresh ask's own answer can be lost and its resend replayed (`not_replayed` again):
-        # ask afresh under another key, a bounded number of times, then refuse as below.
-        for _ in range(FRESH_ASKS):
-            if token is not None or answer.unavailable.get("release") != "not_replayed":
-                break
-            answer = self._ok("ask_action", self._send("POST", path, json=body, keyed=True))
+        until = self._retrying.keyed_deadline()
+        for index in range(1 + (FRESH_ASKS if until is not None else 0)):
+            answer = self._ok(
+                "ask_action",
+                self._send(
+                    "POST",
+                    path,
+                    json=body,
+                    key=key if index == 0 else None,
+                    keyed=True,
+                    keyed_until=until,
+                ),
+            )
             item = answer.body if isinstance(answer.body, dict) else {}
             if item.get("disposition") != "released":
                 return answer
-            token = item.get("release")
+            if not answer._historical:
+                break
+            # An explicit key can retrieve the original unsigned judgment
+            # as history. The runner always starts without a caller key.
+            if (
+                index == 0
+                and key is not None
+                and answer.unavailable.get("release") != "not_replayed"
+            ):
+                self.releases.missing()
+                return answer
+        else:
+            self.releases.missing()
+            raise ReleaseRefused("replayed", "no current action judgment was received")
+        token = item.get("release")
         if token is None:
             self.releases.missing()  # tokens off here, unless they were seen: then refused
             return answer
@@ -1363,6 +1389,8 @@ class Client(RegistryClient):
         check = item.get("check")
         if disposition != "released":
             return Ran(action_id, disposition, reason, ran=False, check=check)
+        if asked._historical:
+            raise ReleaseRefused("replayed", "an earlier judgment cannot authorize this effect")
         token = item.get("release")
         if asked.claims is not None:
             if check != asked.claims["chk"]:

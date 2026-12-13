@@ -980,6 +980,13 @@ the token and omitting it are distinct requests.
     again with a fresh key. That ask is today's natural repeat (the same name and arguments),
     which judges the stops now and, if still `released`, gives a fresh token (section 1,
     point 6).
+- **Recovering a release.** The action runner requires a current judgment
+  even when release signing is disabled. Both the replay header and the
+  replay metadata identify historical answers. If the server keeps returning
+  historical releases, the runner may make up to five new asks within the
+  initial retry deadline. Exhaustion prevents the effect, including on the
+  first use of a client. An explicit key can still recover an unsigned
+  judgment for inspection.
 - **Running an action.** `run_action(decision, action, effect)` does the whole sequence:
   1. authorize (a keyed ask, which judges the stops now);
   2. check the token, where tokens are on;

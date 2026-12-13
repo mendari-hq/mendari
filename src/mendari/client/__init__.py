@@ -30,7 +30,8 @@
   deployment's published key set, pinned on first use; a key it does not know is accepted only
   through introductions from one it pins. Once tokens were seen, a released answer without one is
   refused (`ReleaseDowngraded`); a replay's `not_replayed` token is followed by a fresh ask.
-- **`run_action`** authorizes, checks the token, takes an online action's start, calls the
+- **`run_action`** requires a fresh release even on an unsigned deployment. It checks
+  any release token, takes an online action's start, calls the
   runner's own `effect(effect_key=<action id>)` and sends the receipt. The client calls only that
   callable, in the runner's process: Mendari's server runs no effect (ADR-0023).
 

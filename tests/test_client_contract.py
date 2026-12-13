@@ -744,6 +744,77 @@ def test_an_offline_action_is_not_run_once_its_token_is_older_than_its_lifetime(
 # -- running an action -----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("drop", ["after", "middle", "eof"])
+def test_a_recovered_release_requires_a_new_judgment_after_a_hold(
+    served: tuple[TestClient, AuditStore], drop: str
+) -> None:
+    app, store = served
+    effects: list[str] = []
+    holds: list[str] = []
+
+    def effect(effect_key: str) -> None:
+        effects.append(effect_key)
+
+    class HoldAfterFirst(Dropping):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            try:
+                return super().handle_request(request)
+            finally:
+                if not holds and request.url.path.endswith("/actions"):
+                    with Client(URL, transport=Dropping(app)) as owner:
+                        holds.append(owner.hold("a drill", agent_id=AGENT).body["id"])
+
+    route = ("POST", "/api/agents/{namespace}/{name}/actions")
+    transport = HoldAfterFirst(app, {route: [drop]})
+    with Client(URL, transport=transport) as client:
+        decided = client.decide(AGENT, message(REFILL)).body
+        result = client.run_action(decided, "assign_queue", effect, arguments={"queue": "refill"})
+    assert not effects and not result.ran
+    assert (result.disposition, result.reason) == ("blocked", "not_automated")
+    keys = [key for _, path, key in transport.sent if path.endswith("/actions")]
+    assert len(keys) == 3 and keys[0] == keys[1] != keys[2]
+    assert len(holds) == 1 and store.verify()["ok"]
+
+
+def test_a_first_use_runner_never_executes_an_exhausted_series_of_replayed_releases(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    app, store = served
+    attempts = client_module.FRESH_ASKS + 1
+    client, transport = through(app, ask_action=["after", "pass"] * attempts)
+    effects: list[str] = []
+
+    def effect(effect_key: str) -> None:
+        effects.append(effect_key)
+
+    with client:
+        decided = client.decide(AGENT, message(REFILL)).body
+        with pytest.raises(ReleaseRefused) as refused:
+            client.run_action(decided, "assign_queue", effect, arguments={"queue": "refill"})
+    assert refused.value.code == "replayed" and not effects
+    keys = [key for _, path, key in transport.sent if path.endswith("/actions")]
+    assert len(keys) == 2 * attempts and len(set(keys)) == attempts
+    assert keys[::2] == keys[1::2]
+    assert store.verify()["ok"]
+
+
+def test_a_caller_can_still_read_an_explicit_historical_unsigned_action(
+    db_target: str, tmp_path: Path
+) -> None:
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=agents(tmp_path))) as app,
+        Client(URL, transport=Dropping(app)) as client,
+    ):
+        decision = client.decide(AGENT, message(REFILL)).body
+        args = {"queue": "refill"}
+        first = client.ask_action(AGENT, decision["id"], "assign_queue", args, key="history")
+        client.hold("a drill", agent_id=AGENT)
+        history = client.ask_action(AGENT, decision["id"], "assign_queue", args, key="history")
+        assert history.replayed and history.key == first.key and not history.claims
+        assert history.body["disposition"] == first.body["disposition"] == "released"
+        assert history.body["id"] == first.body["id"]
+
+
 def test_run_action_runs_each_action_once_an_online_one_under_its_start_with_its_receipt(
     served: tuple[TestClient, AuditStore],
 ) -> None:

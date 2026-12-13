@@ -606,6 +606,7 @@ section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
 - **Busy replies.** An unsettled `503`, `429` or `409` with a numeric `Retry-After`
   allows another attempt within the deadline. The default is 300 seconds,
   or 600 seconds for synchronous evaluations, version tests and job advances.
+  Set `deadline_s=0` for one attempt bounded by the ordinary request timeout.
   A settled job refusal gives the wait for the next step. Only confirm another
   payment against the specific pause you reviewed.
 - **Replays.** `Answer.replayed` tells you that the server returned the earlier
@@ -621,6 +622,12 @@ section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
   new key, which judges the stops as they stand and gives a fresh token. A first answer whose
   tokens could not be signed (the database busy once the decision was recorded) is not held
   back: each released action's `release` is `null`, and asking for the action again gives one.
+- **Historical judgments.** On a deployment without signing, an explicit
+  `ask_action(..., key=...)` may return the original release for inspection.
+  A hold can have taken effect since then. Use `run_action` to act. It requires
+  a fresh judgment even when signing is off. If it receives only historical
+  releases, it makes up to five new asks within the original deadline, then
+  refuses to call the effect. Each ask checks the holds in force at that time.
 - **`run_action(decision, name, effect)`** asks for the action (the stops judged now), checks
   its token, takes an online action's start (`POST /api/actions/{id}/start`; a `contact` or an
   `order`, whose answer says `check: online`), calls your `effect(effect_key=<the action's id>)`,
