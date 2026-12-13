@@ -232,7 +232,9 @@ MENDARI_RETRY_EFFECTS=all MENDARI_RETRY_BACKEND=pooler python -m pytest -n0 \
 ## Limits
 
 The original before and after cuts unwind in the same interpreter.
-Only the separate process cases exercise a real worker exit. A known busy save
+The [SQLite process matrix](e4-process-loss.md) separately interrupts
+every one of the 68 methods before and after the selected commit by
+exiting the writer process. A known busy save
 does not test the consent needed after losing a worker that might have
 spent money. The lease adjustment tests takeover without timing a real wait.
 A rolled-back request can repeat preparatory work such as audited input
