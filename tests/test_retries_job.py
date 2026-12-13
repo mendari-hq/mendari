@@ -20,15 +20,20 @@ from tests.support import retries_job
 AGENT = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
 
 
-def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery() -> None:
-    path = ROOT / "notes/plans/e4-trials/integration.json"
+@pytest.mark.parametrize("evidence", ["integration", "receipts"])
+def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery(evidence: str) -> None:
+    path = ROOT / "notes/plans/e4-trials" / f"{evidence}.json"
     runs = json.loads(path.read_bytes())
     assert runs["agent"] == AGENT.relative_to(ROOT).as_posix()
     assert runs["seed"] == 4 and runs["drop"] == 0.1
     for backend, requests, kills in (("sqlite", 10_000, 3), ("postgres", 2_000, 2)):
         report = runs[backend]
-        # The archived first run only counted what the client acknowledged.
-        assert retries_job.failures(report) == ["receipt_mismatches"]
+        if evidence == "integration":
+            # The archived first run only counted what the client acknowledged.
+            assert retries_job.failures(report) == ["receipt_mismatches"]
+        else:
+            assert retries_job.failures(report) == []
+            assert report["receipts"] == report["acknowledgements"] > 0
         assert report["requests"] >= requests
         assert report["decisions"] == report["decide_calls"] > 0
         assert report["starts"] == report["receipts"] > 0
