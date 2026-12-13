@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from mendari.client import Client
 from mendari.server import idempotency as served_keys
 from tests.conftest import ROOT
 from tests.support import retries_job
@@ -56,10 +57,23 @@ def test_a_small_run_holds_and_checks_tokens(db_target: str) -> None:
     assert retries_job.failures(report) == []
     assert report["decisions"] == report["decide_calls"] > 0
     assert report["tokens_checked"] > 0 and report["starts"] > 0
+    assert report["receipts"] == report["starts"] == report["acknowledgements"]
+    assert report["receipt_mismatches"] == 0
     assert report["drops"].get("before") and report["drops"].get("after")
     # What the run set for itself is put back.
     assert served_keys._Keyed.given_back is before
     assert "MENDARI_RELEASE_KEY" not in os.environ
+
+
+def test_an_acknowledgement_without_a_durable_receipt_fails_the_job(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The runner gets an apparent success without any receipt reaching the store.
+    monkeypatch.setattr(Client, "receipt", lambda *args, **kwargs: None)
+    report = small(db_target, requests=25, drop=0.0)
+    assert report["starts"] > 0 and report["receipts"] == 0
+    assert report["receipt_mismatches"] == report["starts"]
+    assert "receipt_mismatches" in retries_job.failures(report)
 
 
 def test_the_job_fails_a_report_that_does_not_hold() -> None:

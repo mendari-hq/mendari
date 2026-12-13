@@ -80,6 +80,65 @@ def test_fresh_action_judgments_share_the_initial_budget(timer: list[float]) -> 
     assert len(keys) == 2 and keys[0] == KEY != keys[1]
 
 
+@pytest.mark.parametrize("status", [403, 409, 429, 503])
+@pytest.mark.parametrize("delay", ["headers", "eof"])
+def test_final_refusal_must_finish_within_the_original_deadline(
+    timer: list[float], status: int, delay: str
+) -> None:
+    sends: list[int] = []
+    closed: list[bool] = []
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"try later"
+            if delay == "eof":
+                timer[0] += 1.25
+
+        def close(self) -> None:
+            closed.append(True)
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        sends.append(status)
+        if delay == "headers":
+            timer[0] += 1.25
+        return httpx.Response(status, stream=Body(), headers={"Retry-After": "20"})
+
+    with (
+        Client(BASE, transport=httpx.MockTransport(refused), deadline_s=1) as client,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        client.start("action", decision_id="decision", key=KEY)
+    assert sends == [status] and closed == [True]
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_204_with_bytes_must_recover_an_empty_reply_with_the_original_key(
+    streamed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys: list[str] = []
+    monkeypatch.setattr(retrying, "_pause", lambda _: None)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["idempotency-key"])
+        if len(keys) == 1:
+            bad = b'{"ok":true}'
+            return httpx.Response(204, content=iter([bad]) if streamed else bad)
+        return httpx.Response(204, headers={"Idempotent-Replayed": "true"})
+
+    with Client(BASE, transport=httpx.MockTransport(answer), deadline_s=3) as client:
+        found = client.lift("one", key=KEY)
+    assert keys == [KEY, KEY] and found.replayed and found.content == b""
+
+
+def test_a_terminal_non_json_error_stays_terminal(timer: list[float]) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, content=iter([b"not available"]))
+
+    with Client(BASE, transport=httpx.MockTransport(answer), deadline_s=1) as client:
+        refusal = client.start("action", decision_id="decision", key=KEY)
+    assert refusal.status == 403 and refusal.content == b"not available"
+
+
 @pytest.mark.parametrize("marker", ["header", "body"])
 def test_an_explicit_historical_answer_is_never_executable(
     monkeypatch: pytest.MonkeyPatch, marker: str
