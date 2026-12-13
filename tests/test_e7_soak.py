@@ -39,6 +39,7 @@ def sampled(m: Minute, rss: tuple[int, ...] = (100 * MIB,)) -> Sample:
         backlog=2,
         leaked_connections=0,
         abandoned_leases=0,
+        fault_pending=0 if m.mode == "recovery" else None,
     )
 
 
@@ -190,9 +191,11 @@ def test_one_five_minute_dip_cannot_hide_in_a_longer_average() -> None:
     plan = Plan(THOUSAND, control_minutes=10)
     targets = [o.slot for o in plan.offers(0) if o.owner == 0 and o.operation == "decision"]
     for n in (1, 2):
-        result = control(
-            plan, lambda o, n=n: refused(o) if o.minute == 0 and o.slot in targets[:n] else o
-        )
+
+        def change(o: Observation, n: int = n) -> Observation:
+            return refused(o) if o.minute == 0 and o.slot in targets[:n] else o
+
+        result = control(plan, change)
         assert result["totals"]["work"]["useful"] == 2000 - n
         assert result["checks_ok"] == (n == 1)
         assert ("steady_success" in result["windows"][0]["failures"]) == (n == 2)
@@ -382,3 +385,127 @@ def test_sparse_comparison_distinguishes_stall_and_preserves_open_e3_gap() -> No
     assert result["isolation"]["stalled_over_bound"]
     assert result["isolation"]["qualified"] is False
     assert "stalled" in result["failures"]
+
+
+def test_independent_denominator_catches_an_issuer_that_understates_the_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minute = Plan.minute
+
+    def understated(plan: Plan, i: int) -> Minute:
+        m = minute(plan, i)
+        return replace(m, workload=m.workload - 1) if i == 1 else m
+
+    monkeypatch.setattr(Plan, "minute", understated)
+    result = control(Plan(SMALL, control_minutes=5))
+    assert {"schedule", "missing"} <= set(result["failures"])
+    assert result["totals"]["work"]["scheduled"] == 100
+    assert result["totals"]["work"]["missing"] == 1
+
+
+def test_surplus_slots_are_counted_even_with_every_planned_offer_present() -> None:
+    plan = Plan(SMALL, control_minutes=5)
+    score = Scorer(plan)
+    for i in range(5):
+        for o in plan.offers(i):
+            score.observe(observed(o))
+        if i == 2:
+            for slot in (20, 21, -1, True):
+                score.observe(replace(observed(next(plan.offers(i))), slot=slot))
+        score.close_minute(sampled(plan.minute(i)))
+    report = score.finish()
+    assert report["failures"] == ["unexpected"]
+    assert report["invalid"]["unexpected"] == 4
+    assert report["minutes"][2]["unexpected"] == 4
+    assert report["totals"]["work"]["useful"] == 100
+
+
+@pytest.mark.parametrize("pending", [1, None])
+def test_same_queue_size_does_not_prove_the_new_backlog_drained(pending: int | None) -> None:
+    result = control(
+        Plan(SMALL, control_minutes=25),
+        health=lambda s: replace(s, fault_pending=pending) if 16 <= s.minute <= 20 else s,
+    )
+    assert "recovery" in result["failures"]
+    assert not result["recovery"][0]["drained"]
+
+
+def test_recovery_must_be_witnessed_by_the_five_minute_deadline() -> None:
+    plan = Plan(SMALL, control_minutes=25)
+    for late in (0, 1):
+
+        def health(s: Sample, late: int = late) -> Sample:
+            if 16 <= s.minute < 20:
+                return replace(s, fault_pending=1)
+            if s.minute == 20:
+                return replace(s, at_ns=s.at_ns + late)
+            return s
+
+        result = control(plan, health=health)
+        assert result["checks_ok"] == (not late)
+        if not late:
+            assert result["recovery"][0]["drain_ns"] == 300 * 10**9
+
+
+def test_only_the_designated_dropped_reply_can_be_an_expected_transport_loss() -> None:
+    plan = Plan(SMALL, control_minutes=140)
+    score = Scorer(plan)
+    for _ in range(134):
+        score.close_minute(None)
+    for i in (134, 135, 136):
+        seen = 0
+        for offer in plan.offers(i):
+            row = observed(offer)
+            if offer.operation == "decision" and offer.owner == 0:
+                seen += 1
+                if seen == 1:
+                    row = replace(row, status=0, useful=False)
+            score.observe(row)
+        score.close_minute(sampled(plan.minute(i)))
+    minutes = score.finish()["minutes"]
+    assert "outcome" in minutes[134]["failures"] and "outcome" in minutes[136]["failures"]
+    assert minutes[135]["failures"] == [] and minutes[135]["cells"]["work"]["dropped"] == 1
+
+    def wrong_slot(o: Observation) -> Observation:
+        if o.minute == 135 and o.owner == 0 and o.operation == "decision" and o.slot >= 10:
+            return replace(o, status=0, useful=False) if o.slot == target else o
+        return o
+
+    target = next(
+        o.slot
+        for o in plan.offers(135)
+        if o.owner == 0 and o.operation == "decision" and o.slot >= 10
+    )
+    assert "outcome" in control(plan, wrong_slot)["minutes"][135]["failures"]
+
+
+def test_warmup_is_separate_even_when_a_reply_crosses_the_cut() -> None:
+    plan = Plan(SMALL, start_ns=2**57 + 41)
+    score = Scorer(plan)
+    for i in range(16):
+        for offer in plan.offers(i):
+            latency = 4 * 10**9 if i == 14 and offer.slot == 19 else 10 * MS
+            score.observe(observed(offer, latency))
+        score.close_minute(sampled(plan.minute(i)))
+    result = score.finish()
+    assert result["modes"]["warmup"]["work"]["useful"] == 300
+    assert result["measured"]["work"]["useful"] == 20
+    assert result["minutes"][15]["p99_ns"]["decision"] == 10 * MS
+    assert not result["windows"][2]["failures"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"processes": 0},
+        {"processes": True},
+        {"processes": 65},
+        {"deadline_ns": -1},
+        {"deadline_ns": 60 * 10**9 + 1},
+        {"alone_p99_ns": 0},
+        {"alone_p99_ns": 1.0},
+    ],
+)
+def test_reject_unsupported_observation_bounds(options: REPORT) -> None:
+    with pytest.raises(ValueError):
+        Scorer(Plan(SMALL), **options)
