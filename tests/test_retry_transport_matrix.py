@@ -15,23 +15,31 @@ from jsonschema import Draft202012Validator
 
 from mendari import log_format, retrying
 from mendari.client import OPERATIONS, Answer, CallFailed, Client
+from mendari.core.log import export as log_export
+from mendari.errors import HubError
+from mendari.hub.client import RegistryClient
 from mendari.server import api_docs, fhir_contract, registry_contract
 from mendari.server.auth import PEOPLE_ONLY, permission_for
-from mendari.server.idempotency import ROUTES
+from mendari.server.idempotency import READS_THAT_CHAIN, ROUTES
 from mendari.server.shared import DecisionAnswer
 from mendari.server.written_routes import LabelRecorded
 from tests.support.retry_transport_matrix import (
     CALLS,
     CDS,
+    DATA,
+    DECISION,
     FHIR,
     JUDGMENT,
     LAUNCH,
     ORG,
     PAUSE,
+    PEM,
+    PUBLISH,
     REGISTRY,
     SALT,
     SESSION,
     STORE,
+    SUBJECT,
     URL,
     Call,
 )
@@ -417,3 +425,191 @@ def test_settled_step_wait_or_payment_is_for_another_call(paid: bool, pauses: li
     assert len(pauses) == 1 and answer.key == KEY and answer.status == status
     assert answer.job_step_settled and answer.replayed and answer.body == body
     assert answer.retry_after_s == (None if paid else 75)
+
+
+# The remaining routes are outside Client.OPERATIONS. Check the method, template and
+# guard classification independently. "public" in the engine does not waive another
+# protocol's authentication, including cron, registry or SMART.
+NATURAL = {
+    ("POST", "/api/internal/backup"): "public",
+    ("GET", "/api/internal/checkpoint"): "public",
+    ("GET", "/api/internal/retention"): "public",
+    ("GET", "/api/internal/monitor"): "public",
+    ("GET", "/api/internal/log"): "public",
+    ("POST", "/api/internal/log/export"): "public",
+    ("GET", "/api/agents/{namespace}/{name}"): "read",
+    ("GET", "/fhir/metadata"): "public",
+}
+AUDITED_READS = {
+    ("GET", "/api/audit/{decision_id}"): "read",
+    ("GET", "/api/review"): "read",
+    ("GET", "/api/feedback"): "read",
+    ("GET", "/api/agents/{namespace}/{name}/feedback/export"): "admin",
+    ("GET", "/api/store/comparisons"): "author",
+    ("GET", "/api/store/versions/{digest}/proposed-tests"): "author",
+}
+EXCLUDED = {
+    **AUDITED_READS,
+    ("POST", "/fhir/AuditEvent/_search"): "read",
+    ("POST", "/fhir/CodeSystem/_search"): "read",
+    ("POST", "/fhir/Provenance/_search"): "read",
+    ("POST", "/fhir/Task/_search"): "read",
+    ("POST", "/api/connections/{namespace}/{name}/check"): "keys",
+    ("POST", "/api/system/audit/verify"): "operate",
+    ("POST", "/api/system/alerts/test"): "operate",
+    ("POST", "/api/system/ehr-check"): "operate",
+    ("POST", "/api/auth/organization"): "person",
+    ("POST", "/auth/logout"): "public",
+    ("POST", "/api/smart/logout"): "public",
+    ("POST", "/auth/token"): "public",
+    ("GET", "/auth/login"): "public",
+    ("GET", "/auth/callback"): "public",
+    ("GET", "/smart/launch"): "public",
+    ("GET", "/smart/callback"): "public",
+}
+HUB_VERSION = "/registry/v1/agents/{namespace}/{name}/{version}"
+TICKET = "/registry/v1/tickets"
+HUB = {
+    ("PUT", HUB_VERSION): PUBLISH,
+    ("POST", HUB_VERSION + "/evaluations"): {"id": "evaluation-1", "status": "live"},
+    ("POST", HUB_VERSION + "/reports"): {"id": "report-1", "ticket": "ticket-1", "verified": True},
+    ("POST", HUB_VERSION + "/yank"): {**PUBLISH, "yank": {"reason": "withdrawn"}},
+    ("POST", "/registry/v1/namespaces/{namespace}/keys"): {"namespace": "acme", "key_id": "key-1"},
+    ("POST", TICKET): {"ticket": {"id": "ticket-1"}, "submit_secret": "first-only-example"},
+    ("POST", TICKET + "/{ticket_id}/withdraw"): {"id": "ticket-1", "status": "withdrawn"},
+}
+
+
+def test_every_other_route_has_an_explicit_policy_and_caller_boundary() -> None:
+    natural = NATURAL | dict.fromkeys(HUB, "public")
+    assert {route for route, rule in ROUTES.items() if rule.policy == "natural"} == natural.keys()
+    assert {route for route, rule in ROUTES.items() if rule.policy == "excluded"} == EXCLUDED.keys()
+    assert {("GET", path) for path in READS_THAT_CHAIN} == AUDITED_READS.keys()
+    assert len(natural) == 15 and len(EXCLUDED) == 22
+    assert ROUTES.keys() == OPERATIONS.keys() | natural.keys() | EXCLUDED.keys()
+    for route, expected in (natural | EXCLUDED).items():
+        assert route not in OPERATIONS and ROUTES[route].reason.strip(), route
+        assert permission_for(*route) == expected, route
+
+
+def registry_call(client: RegistryClient, method: str, path: str) -> Any:
+    """Exercise the real registry transport even for records requiring a separate signer.
+
+    Ticket issue and key addition have public calls that need no signing setup. For the other
+    five, start at the registry client's HTTP boundary with synthetic bytes. No signed record
+    is made or validated here. A withdrawal has no public method on this client.
+    """
+    if path == "/v1/tickets":
+        return client.request_ticket({"nonce": "synthetic"})
+    if path.endswith("/keys"):
+        return client.add_key("acme", PEM.encode())
+    if method == "PUT":
+        response = client._http.put(
+            path, content=DATA, headers={"Content-Type": "application/octet-stream"}
+        )
+    else:
+        record = {"nonce": "synthetic", "signature": "placeholder"}
+        response = client._http.post(
+            path, json={"record": record} if path.endswith(("/yank", "/withdraw")) else record
+        )
+    return client._json(response)
+
+
+@pytest.mark.parametrize("mount", ["", "/registry"], ids=["standalone", "mounted"])
+@pytest.mark.parametrize("at", ["before", "after", "middle"])
+@pytest.mark.parametrize("route", HUB, ids=lambda route: " ".join(route))
+def test_natural_registry_write_policy(
+    route: tuple[str, str], at: str, mount: str, pauses: list[float]
+) -> None:
+    method, template = route
+    path = template.removeprefix("/registry").format(**SUBJECT, ticket_id="ticket-1")
+    ticket = template == TICKET
+    status = 200 if path.endswith("/withdraw") else 201
+    # A refusal after a lost answer leaves the outcome unknown. It is not proof of a
+    # successful earlier write. The ticket's one-time output cannot be requested again.
+    steps: list[Step] = [interrupt(at, httpx.Response(status, json=HUB[route]))]
+    if not ticket and at == "before":
+        steps.append(httpx.Response(status, json=HUB[route]))
+    if not ticket and at == "after":
+        steps.append(httpx.Response(409, json={"detail": "conflict"}))
+    wire = Wire(*steps)
+    token = "synthetic-publisher"
+    if path.endswith("/reports"):
+        token = "synthetic-submission"
+    with RegistryClient(
+        URL + mount,
+        token=None if template.startswith(TICKET) else token,
+        transport=httpx.MockTransport(wire),
+    ) as hub:
+        if at == "middle":
+            with pytest.raises(httpx.ReadError, match="cut during response"):
+                registry_call(hub, method, path)
+        elif ticket:
+            with pytest.raises(httpx.ConnectError if at == "before" else httpx.ReadTimeout):
+                registry_call(hub, method, path)
+        elif at == "after":
+            with pytest.raises(HubError, match="may already be done"):
+                registry_call(hub, method, path)
+        else:
+            result = registry_call(hub, method, path)
+            assert result == ("key-1" if path.endswith("/keys") else HUB[route])
+    first = wire.sent[0]
+    assert first.method == method and str(first.url) == URL + mount + path
+    assert wire.sent == [first] * len(steps) and len(pauses) == len(steps) - 1
+    assert first.headers.get("authorization") == (
+        None if template.startswith(TICKET) else "Bearer " + token
+    )
+    if ticket:
+        assert "idempotency-key" not in first.headers
+    else:
+        assert UUID(first.headers["idempotency-key"]).version == 4
+
+
+@pytest.mark.parametrize("route", NATURAL | EXCLUDED, ids=lambda route: " ".join(route))
+def test_unkeyed_transport_does_not_resend_after_loss(
+    route: tuple[str, str], pauses: list[float]
+) -> None:
+    """A transport control, not a browser, scheduled job, guard or route execution."""
+    method, template = route
+    path = template.format(**SUBJECT, decision_id=DECISION, digest=PUBLISH["digest"])
+
+    def lost(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    wire = Wire(lost)
+    with (
+        httpx.Client(transport=retrying.Retrying(httpx.MockTransport(wire))) as client,
+        pytest.raises(httpx.ReadTimeout, match="no answer"),
+    ):
+        client.request(method, URL + path)
+    (sent,) = wire.sent
+    assert "idempotency-key" not in sent.headers and not pauses
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_unkeyed_exports_preserve_non_json_and_propagate_stream_cuts(
+    cut: bool, pauses: list[float]
+) -> None:
+    # The export builder for an empty log needs no database. This short tar stays in memory.
+    with log_export._alone(log_export.NONE).archive as archive:
+        tar = archive.read()
+    for method, path, media, data in (
+        ("POST", "/api/internal/log/export", "application/x-tar", tar),
+        (
+            "GET",
+            "/api/agents/acme/inbox/feedback/export",
+            "application/x-ndjson",
+            b'{"id":"first"}\n{"id":"second"}\n',
+        ),
+    ):
+        response = httpx.Response(200, headers={"Content-Type": media}, content=data)
+        wire = Wire(interrupt("middle", response) if cut else response)
+        with httpx.Client(transport=retrying.Retrying(httpx.MockTransport(wire))) as client:
+            if cut:
+                with pytest.raises(httpx.ReadError, match="cut during response"):
+                    client.request(method, URL + path)
+            else:
+                received = client.request(method, URL + path)
+                assert received.content == data and received.headers["content-type"] == media
+        (sent,) = wire.sent
+        assert "idempotency-key" not in sent.headers and not pauses
