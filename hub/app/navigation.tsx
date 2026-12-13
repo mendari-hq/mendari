@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Guide } from "./guide";
 import { Preferences } from "./preferences";
 import { Icon } from "./icons";
 
@@ -15,6 +16,7 @@ const pages = [
 export function Navigation() {
   const path = usePathname();
   const dialog = useRef<HTMLDialogElement>(null);
+  const guide = useRef<HTMLDialogElement>(null);
   const preferences = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -54,7 +56,11 @@ export function Navigation() {
             <Icon name={page.icon} />{page.label}
           </Link>
         ))}
+        <button type="button" onClick={() => guide.current?.showModal()} aria-label="Getting started">
+          <Icon name="book" /><span>Getting started</span>
+        </button>
       </nav>
+      <Guide dialog={guide} />
       <div className="tools">
         <button type="button" aria-label="Search and commands" aria-keyshortcuts="Meta+k Control+k"
           className="palette-trigger" onClick={openSearch}>
@@ -83,6 +89,14 @@ export function Navigation() {
             <Icon name={page.icon} />{page.label}
           </Link>
         ))}
+        {"getting started guide clinical staff hospital it developers".includes(text.toLowerCase()) && (
+          <button type="button" className="command" onClick={() => {
+            dialog.current?.close();
+            guide.current?.showModal();
+          }}>
+            <Icon name="book" />Getting started
+          </button>
+        )}
         {"display settings appearance density theme".includes(text.toLowerCase()) && (
           <button type="button" className="command" onClick={() => {
             dialog.current?.close();

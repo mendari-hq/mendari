@@ -75,3 +75,16 @@ test("display choices persist across navigation and reset to system", async ({ p
   await modal.getByLabel("System").check();
   await expect(page.locator("html")).toHaveCSS("color-scheme", "light dark");
 });
+
+test("the guide changes tasks without changing access", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Getting started" }).click();
+  const guide = page.getByRole("dialog");
+  await expect(guide.getByRole("heading", { name: "Review an agent" })).toBeVisible();
+  await guide.getByLabel("Hospital IT").check();
+  await expect(guide.getByRole("link")).toHaveAttribute("href", "/publishers/mendari");
+  await guide.getByLabel("Developers").check();
+  await guide.getByRole("link").press("Enter");
+  await expect(page.locator("#quick-start")).toBeInViewport();
+  await expect(guide).toBeHidden();
+});
