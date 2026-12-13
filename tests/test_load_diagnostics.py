@@ -81,6 +81,33 @@ def test_trial_checks_b_without_changing_the_jobs_isolation_policy() -> None:
     assert any("1.20" in failure for failure in report["failures"])
 
 
+def test_the_optimistic_checkout_bound_preserves_each_responses_other_costs() -> None:
+    rows = streams()
+    first, second = rows[B][40:42]
+    first.took = 0.100
+    first.timing = timing(readers=14, counters=51, later_thread=2, writers=18, check=5)
+    second.took = 0.081
+    second.timing = timing(readers=1, counters=1, guard_thread=35, writers=29)
+    report = score(rows)
+    result = report["phases"]["beside"][B]
+    # The tail changes hands. Neither dispatch nor connection checks disappear.
+    assert result["checkout_floor_ns"] == {"first": 35_000_000, "p99": 79_000_000}
+    assert result["scored_p99_ns"] == 100_000_000
+    assert not report["isolation"]["p99_held"]
+
+
+@pytest.mark.parametrize("missing", ["record", "timing", "answer"])
+def test_incomplete_checkout_bounds_never_count_as_isolation_evidence(missing: str) -> None:
+    rows = streams()
+    first = rows[B][40]
+    if missing == "timing":
+        first.timing = None
+    if missing == "answer":
+        first.status = 503
+    report = score(rows, missing=first.decision if missing == "record" else None)
+    assert report["phases"]["beside"][B]["checkout_floor_ns"] is None
+
+
 @pytest.mark.parametrize(
     ("phase", "org"),
     [
