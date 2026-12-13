@@ -89,6 +89,7 @@ from mendari.providers import (
     Answer,
     Provider,
     ProviderInfo,
+    availability,
     build_provider,
     deadline,
     draws,
@@ -524,6 +525,8 @@ class Decision:
         canned_cap: bool = False,
         connection_source: ConnectionSource | None = None,
         _draws: draws.Dispatcher | None = None,
+        _circuits: availability.CircuitTable | None = None,
+        _caller: Callable[[], bool] | None = None,
     ):
         """`governance` fixes an override for every decision; `governance_source` looks one up
         for each decision instead (a deployment's recorded approvals, per organization), as an
@@ -571,6 +574,8 @@ class Decision:
         self.fhir_validation = fhir_validation
         self.deadline_s = deadline_s if deadline_s is not None else decision_deadline_s()
         self._draws = _draws
+        self._circuits = _circuits
+        self._caller = _caller
         self.site_codes = site_codes
         # An agent store's version is served under its promotion (LP-20h), named on each record.
         self.promotion = promotion
@@ -1199,10 +1204,16 @@ class Decision:
                             due_at = record_until = due(self.deadline_s)
                         if claim is not None:
                             claim.upstream = True  # its row is given back, never forgotten
+                        # Only the deployment supplies these controls. Settle all upstreams
+                        # together after the last joined draw, before any policy or record retry.
+                        serving = live and not shadow and (self._caller is None or self._caller())
                         with (
                             deadline_until(due_at),
                             batching(self.providers.values()),
                             upstream.scoped(decision_id, inner=True),  # an eval case's, if any
+                            availability.decision(
+                                self._circuits if serving else None, decision_id
+                            ) as window,
                         ):
                             for slot, provider in self.providers.items():
                                 try:
@@ -1213,8 +1224,9 @@ class Decision:
                                         # nothing more: not its store, nor a provider.
                                         refuse_if_cut()
                                         provider.preflight()
-                                        with draws.slot(
-                                            self._draws if live and not shadow else None, provider
+                                        with (
+                                            draws.slot(self._draws if serving else None, provider),
+                                            availability.slot(window, provider),
                                         ):
                                             output = provider.answer(inputs)
                                 except ProviderError as error:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Opt-in evidence for an individual provider transport (proposed ADR-0032).
+"""Opt-in serving circuits and evidence for an individual provider transport (ADR-0032).
 
 The serving path never creates an observation by default. The observer
 sees only clock readings and classifications, never request or reply data.
@@ -13,14 +13,17 @@ import math
 import threading
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal
+from weakref import ReferenceType, ref
 
-from mendari.core import clock, ids
+from mendari.core import clock, ids, telemetry, tenancy
+from mendari.errors import ProviderError
 from mendari.providers import deadline
-from mendari.providers.base import RUN
+from mendari.providers.base import RUN, Provider
+from mendari.standards.fhir_client import origin_of
 
 
 @dataclass
@@ -30,6 +33,10 @@ class Exchange:
     attempts: int = 0
     started: bool = False
     full_timeout: bool = False
+    _in_attempt: bool = field(default=False, init=False, repr=False)
+    # A cleanup error can supersede the HTTP failure before the send returns. A weak
+    # reference proves identity during unwinding without keeping a traceback alive.
+    _failure: ReferenceType[ProviderError] | None = field(default=None, init=False, repr=False)
 
     def finish(
         self,
@@ -37,7 +44,10 @@ class Exchange:
         timeout_s: float,
         bound: float | None,
         timed_out_at: float | None,
+        failure: ProviderError | None = None,
     ) -> None:
+        self._in_attempt = False
+        self._failure = None
         self.attempts += 1
         self.full_timeout = False
         if began is None:
@@ -53,6 +63,8 @@ class Exchange:
             and (bound is None or end < bound)
             and (stop is None or end < stop)
         )
+        if self.full_timeout and failure is not None:
+            self._failure = ref(failure)
 
 
 _EXCHANGE: ContextVar[Exchange | None] = ContextVar("provider_attempts", default=None)
@@ -66,6 +78,7 @@ def observe() -> Iterator[Exchange]:
     try:
         yield seen
     finally:
+        seen._failure = None
         _EXCHANGE.reset(token)
 
 
@@ -75,7 +88,16 @@ def observing() -> Exchange | None:
     return active if active is not None and RUN.get() is None else None
 
 
-# Offline policy experiment. No serving entry point constructs a table.
+def starting_attempt() -> Exchange | None:
+    """A nested standalone HTTP request is not an attempt of its caller's transport."""
+    seen = observing()
+    if seen is None or seen._in_attempt:
+        return None
+    seen._in_attempt = True
+    return seen
+
+
+# Fixed trial limits. No manifest or request can change them.
 _LIMIT = 1024
 _WINDOW = 60.0
 _COOLDOWN = 10.0
@@ -109,6 +131,7 @@ class Permit:
     _taken: bool = field(default=False, init=False)
     _returned: bool = field(default=False, init=False)
     _done: bool = field(default=False, init=False)
+    _serving: bool = field(default=False, init=False, repr=False)
 
     @contextmanager
     def transport(self) -> Iterator[None]:
@@ -120,10 +143,22 @@ class Permit:
         if self._done or self._taken:
             raise RuntimeError("provider permit has already been used")
         self._taken = True
-        if self.tracked:
+        # A full table skips learning for an untracked key. Its serving draw still
+        # reports the number of attempts and the result.
+        if self.tracked or self._serving:
             with observe() as evidence:
                 self.exchange = evidence
-                yield
+                try:
+                    yield
+                except BaseException as error:
+                    if evidence._failure is None or evidence._failure() is not error:
+                        evidence.full_timeout = False
+                    raise
+                if self._serving and evidence.full_timeout:
+                    # The adapter returned something after a failed final HTTP attempt.
+                    # Neither a timeout nor a successful reply was established.
+                    evidence.full_timeout = False
+                    return
         else:
             yield
         self._returned = True
@@ -142,6 +177,16 @@ class Permit:
             raise RuntimeError("no completed provider response to accept")
         self.valid = True
 
+    def outcome(self) -> str:
+        """The logical draw. Even a metered send can have no HTTP attempt."""
+        if not self._taken:
+            return "unsent"
+        if self.valid:
+            return "ok"
+        if self.exchange is not None and self.exchange.full_timeout:
+            return "timeout"
+        return "inconclusive"
+
 
 @dataclass
 class _Grant:
@@ -158,6 +203,7 @@ class Window:
         self._table = table
         self._decision = decision
         self._grants: dict[bytes, _Grant] = {}
+        self._draws: list[tuple[tuple[str, str, str], Permit | str]] = []
         self.events: Counter[str] = Counter()
         self._closed = False
 
@@ -198,10 +244,22 @@ class Window:
             if event:
                 self.events[event] += 1
         self._grants.clear()
+        # The coordinator has joined the helpers and released every grant before reporting.
+        # Offline state-machine callers never registered a serving draw.
+        if self._draws:
+            for names, draw in self._draws:
+                if isinstance(draw, Permit):
+                    attempts = draw.exchange.attempts if draw.exchange is not None else 0
+                    telemetry.count_provider_draw(*names, draw.outcome(), attempts)
+                else:
+                    telemetry.count_provider_draw(*names, draw, 0)
+            self._draws.clear()
+            for event in self.events.elements():
+                telemetry.count_breaker(event)
 
 
 class CircuitTable:
-    """One process's bounded trial table. All stored identities are opaque."""
+    """One serving application's bounded table. All stored identities are opaque."""
 
     def __init__(self, *, limit: int = _LIMIT) -> None:
         if type(limit) is not int or not 1 <= limit <= _LIMIT:
@@ -304,3 +362,103 @@ class CircuitTable:
                     entry.until = now + _COOLDOWN
                     return "open"
             return None
+
+
+@dataclass(frozen=True, repr=False)
+class _Slot:
+    """Only this decision's current leaves may obtain a permit on the coordinator."""
+
+    window: Window
+    leaves: tuple[Provider, ...]
+    names: tuple[str, str, str]
+
+
+_SLOT: ContextVar[_Slot | None] = ContextVar("provider_circuit_slot", default=None)
+
+
+@contextmanager
+def decision(table: CircuitTable | None, identifier: str) -> Iterator[Window | None]:
+    """One window for the whole provider loop. An inactive nested decision masks its parent."""
+    outer = _SLOT.set(None)
+    exchange = _EXCHANGE.set(None)
+    try:
+        if table is None or RUN.get() is not None:
+            yield None
+        else:
+            with table.decision(identifier) as window:
+                yield window
+    finally:
+        _EXCHANGE.reset(exchange)
+        _SLOT.reset(outer)
+
+
+@contextmanager
+def slot(window: Window | None, provider: Provider) -> Iterator[None]:
+    if window is None:
+        yield
+        return
+    names = (provider.agent.id, provider.info.slot, provider.info.variant)
+    token = _SLOT.set(_Slot(window, tuple(provider.leaves()), names))
+    try:
+        yield
+    finally:
+        _SLOT.reset(token)
+
+
+def _active(leaf: Provider) -> _Slot | None:
+    active = _SLOT.get()
+    if active is None or RUN.get() is not None or _EXCHANGE.get() is not None:
+        return None
+    return active if leaf in active.leaves else None
+
+
+def cached(leaf: Provider) -> None:
+    """An already answered share or shared failure is a draw but never another send."""
+    if (active := _active(leaf)) is not None:
+        active.window._draws.append((active.names, "cached"))
+
+
+def admit(
+    leaf: Provider,
+    kind: Literal["agent", "llm"],
+    endpoint: str,
+    identity: tuple[str, ...],
+    timeout_s: float,
+) -> Permit | None:
+    """After destination checks and resolution, immediately before the ordinary daily count."""
+    active = _active(leaf)
+    if active is None:
+        return None
+    from mendari.providers.http import buildable
+
+    # A malformed address must keep its own failure even when a sibling's origin is open.
+    buildable(endpoint)
+    origin = origin_of(endpoint)
+    if not origin:
+        raise ProviderError("invalid_endpoint", "its address is not one a request can be made to")
+    table = active.window._table
+    assert table is not None
+    key = table.subject(tenancy.current() or tenancy.DEFAULT_ORG, kind, origin, identity, timeout_s)
+    permit = active.window.admit(key)
+    active.window._draws.append((active.names, permit if permit is not None else "refused"))
+    if permit is None:
+        raise ProviderError("provider_unavailable")
+    permit._serving = True
+    deadline.refuse_if_past()  # resolution or contention must not spend an expired count
+    return permit
+
+
+def transport(permit: Permit | None) -> AbstractContextManager[None]:
+    """Enter with the provider's logical send, including all of its HTTP attempts."""
+    return permit.transport() if permit is not None else nullcontext()
+
+
+def accepted(permit: Permit | None) -> None:
+    """A validated reply without evidence of a transport is inconclusive."""
+    if (
+        permit is not None
+        and permit._returned
+        and permit.exchange is not None
+        and permit.exchange.started
+    ):
+        permit.accept()

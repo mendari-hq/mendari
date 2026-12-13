@@ -46,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from mendari.core.agent import Agent
 from mendari.core.spec import Question, deployment_env_problem
 from mendari.errors import AgentValidationError, ProviderError
-from mendari.providers import deadline
+from mendari.providers import availability, deadline
 from mendari.providers.base import (
     MAX_CALL_COST_USD,
     MAX_CALL_TOKENS,
@@ -299,24 +299,38 @@ class LlmProvider(Provider):
         if len(json.dumps(body)) > MAX_REQUEST_CHARS:
             raise ProviderError("invalid_input", "request exceeds the size limit")
         deadline.refuse_if_past()
+        endpoint = f"{base_url}/chat/completions"
+        timeout_s = self.settings.timeout_ms / 1000
+        # A request_body override can select a different alias. Use the request we built,
+        # never a fresh read of the endpoint or a model id reported by its response.
+        requested = body.get("model")
+        alias = requested if isinstance(requested, str) and requested else model
+        permit = availability.admit(self, "llm", endpoint, (alias,), timeout_s)
         counted = self.charge()  # once it can be made: a call that cannot uses no budget
         deadline.refuse_if_past()  # the budget's count can take the rest of it
         headers = {"authorization": f"Bearer {token}"} if token else {}
 
         def send() -> Any:
-            with self.sending():
+            with self.sending(), availability.transport(permit):
                 return post_json(
                     self._client,
-                    f"{base_url}/chat/completions",
+                    endpoint,
                     body,
                     headers=headers,
-                    timeout_s=self.settings.timeout_ms / 1000,
+                    timeout_s=timeout_s,
                     retries=1,
                     account=account,
                     counted=counted,
                 )
 
-        return Prepared(send, lambda raw: self._finish_batch(batch, model, questions, raw))
+        def finish(raw: Any) -> list[ProviderOutput | ProviderError]:
+            results = self._finish_batch(batch, model, questions, raw)
+            # Even an unconsumed valid share proves the service answered this one call.
+            if permit is not None and any(isinstance(item, ProviderOutput) for item in results):
+                availability.accepted(permit)
+            return results
+
+        return Prepared(send, finish)
 
     def _finish_batch(
         self, batch: list[LlmProvider], model: str, questions: Mapping[str, Question], raw: Any

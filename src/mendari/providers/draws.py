@@ -258,7 +258,8 @@ def ordered(
 ) -> Iterator[_Answer]:
     """Yield in run order. Only serial slots can stop early on a canned answer."""
     active, owner = _ACTIVE.get(), METER.get()
-    pool = active[0] if active is not None and provider in active[1] else None
+    # A connection check can borrow the same leaf after its serving slot was entered.
+    pool = active[0] if active is not None and RUN.get() is None and provider in active[1] else None
     index = 0
     while index < runs:
         if pool is not None and prepare is not None and owner is not None:

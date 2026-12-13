@@ -45,12 +45,14 @@ from mendari.errors import (
 )
 from mendari.evals import declared_dataset, load_dataset
 from mendari.evals.harness import Dataset
-from mendari.providers import draws, slots_without_model
+from mendari.providers import availability, draws, slots_without_model
 from mendari.providers.agent import AgentProvider, Connection
+from mendari.server import security_log
 from mendari.server.auth import AuthSettings
 from mendari.server.cds_clients import CdsRegistry
 from mendari.server.readiness import Readiness, agents_state
 from mendari.server.recalls import RecallWatch
+from mendari.server.shared import DECIDES
 from mendari.settings import FhirValidation, applies_to, providers_for
 from mendari.standards.ehr_declarations import EhrDeclarations, ehr_declarations
 from mendari.standards.smart import Registration
@@ -254,6 +256,8 @@ def start_serving(
     connection_for: Callable[[str], Connection | None],
     recall_background: bool = True,
     draw_pool: draws.Dispatcher | None = None,
+    circuits: availability.CircuitTable | None = None,
+    status_org: str | None = None,
 ) -> Serving:
     """Find the agents and build each one's Decision, once, at start-up. `agents_paths`,
     `providers`, `default_providers` and `datasets_dir` are `create_app`'s own; the rest is
@@ -430,6 +434,15 @@ def start_serving(
         level = logging.INFO if phi.mode == "off" else logging.WARNING
         providers_logger.log(level, "the provider defaults run %s", ", ".join(sorted(filled)))
 
+    def caller() -> bool:
+        # A work slot also admits evaluations, draft tests and connection checks. Only
+        # matched caller routes can use these controls, including each order of a hook.
+        return security_log.request_route() in DECIDES and (
+            status_org is None or (tenancy.current() or tenancy.DEFAULT_ORG) != status_org
+        )
+
+    is_caller = caller if draw_pool is not None or circuits is not None else None
+
     def build(agent: Agent) -> Decision:
         """The agent bound to the providers the deployment chose for it (at start-up only)."""
         chosen, skipped = variants_for(agent)
@@ -451,6 +464,8 @@ def start_serving(
                 canned_cap=sign_in is not None,  # canned answers never automate with sign-in
                 connection_source=connection_for,
                 _draws=draw_pool,
+                _circuits=circuits,
+                _caller=is_caller,
             )
         except MendariError:
             raise
@@ -504,6 +519,8 @@ def start_serving(
                             canned_cap=sign_in is not None,
                             connection_source=connection_for,
                             _draws=draw_pool,
+                            _circuits=circuits,
+                            _caller=is_caller,
                         )
                     except MendariError:
                         raise

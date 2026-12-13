@@ -836,11 +836,12 @@ def _post_once(
     allowed = deadline.clamp(timeout_s)
     timeout = httpx.Timeout(allowed, pool=0.0)
     own = _Attempt(timeout_s)
-    observation = availability.observing()
+    observation = availability.starting_attempt()
     limit = deadline.bound() if observation is not None else None
     entered = False
     failure_at: tuple[Exception, float] | None = None
     timed_out_at = None
+    reported = None
     asked = clock.monotonic()
     attempt = _ATTEMPT.set(own)
     try:
@@ -894,6 +895,7 @@ def _post_once(
     except ProviderError as error:
         if failure_at is not None and error is failure_at[0]:
             timed_out_at = failure_at[1]
+            reported = error
         raise
     except httpx.HTTPError as error:
         if not entered and observation is not None:
@@ -908,6 +910,7 @@ def _post_once(
                 timed_out_at = failure_at[1]
             elif own.wire_timeout is not None and error.__cause__ is own.wire_timeout[0]:
                 timed_out_at = own.wire_timeout[1]
+            reported = failure
         raise failure from None
     except UnicodeEncodeError:
         # A header HTTP cannot carry (a key or token that is not ASCII): every one is checked
@@ -918,7 +921,7 @@ def _post_once(
         own.wire_timeout = None
         failure_at = None
         if observation is not None:
-            observation.finish(own.began, timeout_s, limit, timed_out_at)
+            observation.finish(own.began, timeout_s, limit, timed_out_at, reported)
     try:
         # Half a character in an answer (a text cut mid-emoji) is read as U+FFFD: every
         # provider's answer is text a record can keep and a response can carry.

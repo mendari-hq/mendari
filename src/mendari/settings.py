@@ -199,6 +199,14 @@ def provider_draw_width() -> int:
     return _count("MENDARI_PROVIDER_DRAW_WIDTH", 1, least=1, most=2)
 
 
+def provider_breaker() -> bool:
+    """Opt in to the process-local provider circuit for served decisions (ADR-0032)."""
+    raw = os.environ.get("MENDARI_PROVIDER_BREAKER", "").strip().lower()
+    if raw in ("", "off", "on"):
+        return raw == "on"
+    raise MendariError("MENDARI_PROVIDER_BREAKER is on or off")
+
+
 def threads() -> int:
     """The size of the server's thread pool ($MENDARI_THREADS; 40), which runs every route and
     the admission check before each: set, not inherited. At least the threads kept for work

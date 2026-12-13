@@ -59,7 +59,7 @@ from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
-from mendari.providers import draws, provider_allow_list
+from mendari.providers import availability, draws, provider_allow_list
 from mendari.providers import http as provider_http
 from mendari.server import api_docs, evaluation_replay, security_log, sessions, store_tests
 from mendari.server.action_routes import add_action_routes
@@ -361,6 +361,7 @@ def create_app(
     # Each pool the remote calls go out through holds one connection for every call the slots
     # admit at once, so that no call waits for one: a wait there is the deployment's (ADR-0029).
     width = settings.provider_draw_width()
+    breaker = settings.provider_breaker()
     provider_http.size_pools(most_calls(most_work, threads, width))
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
     stop = Stop(settings.drain_s())  # likewise
@@ -541,6 +542,8 @@ def create_app(
         deadline_s=deadline_s,
         connection_for=connection_for,
         draw_pool=draw_pool,
+        circuits=availability.CircuitTable() if breaker else None,
+        status_org=status_org,
     )
     agents, served_here = serving.agents, serving.served_here
     agent_or_404, decision_for = serving.agent_or_404, serving.decision_for

@@ -50,7 +50,7 @@ from mendari.core.spec import (
 )
 from mendari.core.text import well_formed
 from mendari.errors import AgentValidationError, MendariError, ProviderError, Unavailable
-from mendari.providers import agent_calibration, deadline, fixture, reach
+from mendari.providers import agent_calibration, availability, deadline, fixture, reach
 from mendari.providers.base import (
     MAX_CALL_COST_USD,
     MAX_CALL_TOKENS,
@@ -435,6 +435,14 @@ class AgentProvider(Provider):
             raise ProviderError("invalid_input", "request exceeds the agent size limit")
 
         deadline.refuse_if_past()
+        service = self.settings.service_id
+        identity = (
+            (self.agent.id, service)
+            if service
+            else (self.agent.id, self.info.slot, self.info.variant)
+        )
+        timeout_s = self.settings.timeout_seconds
+        permit = availability.admit(self, "agent", live.url, identity, timeout_s)
         self.charge()
         deadline.refuse_if_past()
         # Derived from the decision, the slot and the run (ADR-0037, section 3): the same call
@@ -453,18 +461,18 @@ class AgentProvider(Provider):
                     # Historically this refusal occurred inside sending().
                     # Preserve its unpriced attempt and a measured run's
                     # cut_counted marker, without starting a transport.
-                    with self.sending():
+                    with self.sending(), availability.transport(permit):
                         raise account_refused(unsendable, TOKEN_ENV) from None
             headers["authorization"] = f"Bearer {token}"
 
         def send() -> Any:
-            with self.sending():
+            with self.sending(), availability.transport(permit):
                 return post_json(
                     client,
                     live.url,
                     body,
                     headers=headers,
-                    timeout_s=self.settings.timeout_seconds,
+                    timeout_s=timeout_s,
                     max_bytes=MAX_RESPONSE_BYTES,
                     retries=1,
                     # Off the deployment's list and allowed by an operator: `_secure` just read the
@@ -472,7 +480,12 @@ class AgentProvider(Provider):
                     allowed=live.source == "organization" and live.allowed,
                 )
 
-        return Prepared(send, self._finish)
+        def finish(raw: Any) -> ProviderOutput:
+            result = self._finish(raw)
+            availability.accepted(permit)
+            return result
+
+        return Prepared(send, finish)
 
     def _finish(self, raw: Any) -> ProviderOutput:
         parsed = validate_response(raw, self.questions, actions=self.proposes, outputs=self.outputs)
