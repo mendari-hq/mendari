@@ -272,6 +272,9 @@ def _run(
         "decisions": len(rows),
         "releases": counts["releases"],
         **_receipts(events, reported),
+        "callback_mismatches": sum(
+            effects[action] != 1 for action in online | started_twice.keys()
+        ),
         "ran_again": counts["ran_again"],
         "tokens": tokens,
         "tokens_checked": counts["tokens_checked"],
@@ -393,6 +396,8 @@ def failures(report: Mapping[str, Any]) -> list[str]:
         found.append("kills")  # a kill asked for that never happened proves nothing
     if report["ran_again"]:
         found.append("ran_again")
+    if type(report.get("callback_mismatches")) is not int or report["callback_mismatches"] != 0:
+        found.append("callback_mismatches")
     if report["tokens"] and report["releases"] and not report["tokens_checked"]:
         found.append("tokens_checked")
     return found

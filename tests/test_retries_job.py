@@ -30,7 +30,9 @@ def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery(evid
         report = runs[backend]
         if evidence == "integration":
             # The archived first run only counted what the client acknowledged.
-            assert retries_job.failures(report) == ["receipt_mismatches"]
+            assert retries_job.failures(report) == ["receipt_mismatches", "callback_mismatches"]
+        elif evidence == "receipts":
+            assert retries_job.failures(report) == ["callback_mismatches"]
         else:
             assert retries_job.failures(report) == []
             assert report["receipts"] == report["acknowledgements"] > 0
@@ -112,6 +114,7 @@ def test_the_job_fails_a_report_that_does_not_hold() -> None:
         "receipts": 3,
         "acknowledgements": 3,
         "receipt_mismatches": 0,
+        "callback_mismatches": 0,
     }
     assert retries_job.failures(held) == []
     assert retries_job.failures({**held, "duplicates": 1}) == ["duplicates"]
