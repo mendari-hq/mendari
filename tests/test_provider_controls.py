@@ -516,3 +516,51 @@ def test_nested_standalone_http_and_library_calls_cannot_feed_a_serving_attempt(
     assert captured.total("mendari.provider.draws") == 2
     assert captured.total("mendari.provider.attempts") == 2
     assert availability.observing() is None
+
+
+def test_open_circuit_does_not_filter_a_real_evaluation_or_connection_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tick: Time,
+    observed: list[tuple[CircuitTable, str, Window]],
+) -> None:
+    from mendari.providers.base import RUN
+
+    built = configured(tmp_path)
+    monkeypatch.setenv(SWITCH, "on")
+    monkeypatch.setenv("MENDARI_PROVIDER_DRAW_WIDTH", "2")
+    monkeypatch.setenv("MENDARI_AGENT_URL", AGENT_URL)
+    runs: list[bool | None] = []
+
+    def fake(request: httpx.Request) -> httpx.Response:
+        run = RUN.get()
+        runs.append(None if run is None else run.waits)
+        if run is None:
+            return httpx.Response(200, stream=Body(tick, 1))
+        assert availability.observing() is None
+        return httpx.Response(200, json=answer())
+
+    target = tmp_path / "checks.db"
+    with httpx.Client(transport=httpx.MockTransport(fake)) as remote:
+        monkeypatch.setattr(http, "_shared_client", lambda: remote)
+        app = server.create_app(
+            db_path=target, agents_paths=[built.root.parent], budget_limits={"agent": 20}
+        )
+        with TestClient(app) as api:
+            for _ in range(3):
+                assert api.post(DECIDE, json=REFILL).status_code == 200
+            assert observed[-1][2].events == {"open": 1}
+            check = api.post("/api/connections/clinic/agent/check")
+            assert check.status_code == 200 and check.json()["ok"]
+            measured = api.post(
+                "/api/agents/clinic/agent/evals", json={"dataset": "examples", "limit": 1}
+            )
+            assert measured.status_code == 200
+            assert len(observed) == 3
+            blocked = api.post(DECIDE, json=REFILL)
+            assert set(blocked.json()["errors"].values()) == {"provider_unavailable"}
+            assert observed[-1][2].events == {"refused": 1}
+    assert runs == [None] * 6 + [False, False, True, True]
+    with AuditStore(target) as store:
+        assert store.usage("agent") == 10
+        assert store.verify(notes=True)["ok"]

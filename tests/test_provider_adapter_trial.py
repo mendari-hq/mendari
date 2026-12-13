@@ -532,9 +532,12 @@ def test_llm_uses_the_endpoint_of_its_credential_and_the_model_requested_on_the_
     assert table.events == {"open": 1}
     assert engine(REFILL).usage["llm"].calls == 1  # new origin
     monkeypatch.setenv("LLM_BASE_URL", one)
-    leaf.model = "ask-2"
-    assert engine(REFILL).usage["llm"].calls == 1  # new alias
-    leaf.model = "ask-1"
+    body = leaf.request_body
+    with monkeypatch.context() as override:
+        # A compatible request-body override changes the requested alias, even when
+        # the model seen before the credential lookup is unchanged.
+        override.setattr(leaf, "request_body", lambda q, s: {**body(q, s), "model": "ask-2"})
+        assert engine(REFILL).usage["llm"].calls == 1
     leaf.settings = leaf.settings.model_copy(update={"timeout_ms": 2000})
     monkeypatch.setenv("LLM_BASE_URL", one)
     assert engine(REFILL).usage["llm"].calls == 1  # a different attempt budget
@@ -550,12 +553,12 @@ def test_llm_uses_the_endpoint_of_its_credential_and_the_model_requested_on_the_
     ]
 
 
-@pytest.mark.parametrize("same_code", [False, True])
-def test_a_replacement_error_above_the_transport_is_inconclusive(
+@pytest.mark.parametrize("replacement", ["timeout", "provider_unavailable", "fallback"])
+def test_a_replaced_failure_above_the_transport_is_inconclusive(
     tmp_path: Path,
     tick: Time,
     monkeypatch: pytest.MonkeyPatch,
-    same_code: bool,
+    replacement: str,
 ) -> None:
     from mendari.errors import ProviderError
     from mendari.providers import agent
@@ -568,7 +571,11 @@ def test_a_replacement_error_above_the_transport_is_inconclusive(
             return original(*args, **kwargs)
         except ProviderError as error:
             assert error.code == "timeout"
-            raise ProviderError("timeout" if same_code else "provider_unavailable") from None
+            if replacement == "fallback":
+                return answer()
+            raise ProviderError(
+                "timeout" if replacement == "timeout" else "provider_unavailable"
+            ) from None
 
     monkeypatch.setattr(agent, "post_json", replaced)
     with httpx.Client(
@@ -582,6 +589,63 @@ def test_a_replacement_error_above_the_transport_is_inconclusive(
         for _ in range(4):
             result = engine(REFILL)
             assert result.usage["agent"].calls == 2 and not table.events
-            assert set(result.errors.values()) == {
-                "timeout" if same_code else "provider_unavailable"
-            }
+            assert set(result.errors.values()) == (
+                set() if replacement == "fallback" else {replacement}
+            )
+
+
+def test_one_resolved_service_across_slots_has_one_streak_and_one_probe(
+    triage_agent: Agent,
+    tick: Time,
+) -> None:
+    from tests.conftest import CALM_ANSWERS
+
+    table = Watched()
+    calls: list[str] = []
+
+    def fake(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body["slot"])
+        if len(calls) == 6 or len(calls) > 12:
+            answers = {q["key"]: CALM_ANSWERS[q["key"]] for q in body["questions"]}
+            return httpx.Response(200, json={"answers": answers})
+        return httpx.Response(200, stream=Body(tick, 1))
+
+    with httpx.Client(transport=httpx.MockTransport(fake)) as client:
+        engine = Decision(
+            triage_agent,
+            providers={"router": "agent", "screen": "agent"},
+            connection_source=lambda _: Connection(AGENT_URL),
+            _circuits=table,
+        )
+        for leaf in engine.agent_providers():
+            leaf.settings = leaf.settings.model_copy(
+                update={"timeout_seconds": 1, "service_id": "one"}
+            )
+            leaf._client = client
+        for _ in range(5):
+            assert engine(REFILL).usage["agent"].calls == 2
+            assert not table.events
+        assert engine(REFILL).usage["agent"].calls == 2
+        assert table.events == {"open": 1} and len(table) == 1
+        assert not engine(REFILL).usage and table.events == {"refused": 1}
+        tick.wait(10)
+        probe = engine(REFILL)
+        assert probe.answers and probe.errors and probe.usage["agent"].calls == 1
+        assert table.events == {"probe": 1, "close": 1}
+        assert calls == ["router", "screen"] * 6 + ["router"]
+
+
+@pytest.mark.parametrize("url", ["https://agent.test:bad/service", "https://agent.test:70000/v1"])
+def test_an_unusable_endpoint_neither_charges_nor_observes(
+    tmp_path: Path, store: AuditStore, url: str
+) -> None:
+    table = Watched()
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: pytest.fail("invalid address"))
+    ) as client:
+        engine = backed(configured(tmp_path), store, None, client, lambda _: Connection(url), table)
+        result = engine(REFILL)
+    assert set(result.errors.values()) == {"invalid_endpoint"}
+    assert not result.usage and not table.events
+    assert len(table) == store.usage("agent") == 0
