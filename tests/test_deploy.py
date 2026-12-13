@@ -130,10 +130,7 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
 
 
 def bounded_settings() -> dict[str, str]:
-    """ADR-0029's ten settings, ADR-0036's pool of counters and ADR-0038's unchained pool, and the
-    default of each, from the
-    code that reads them: a wait in seconds, a size, a count; the share of the work at once is
-    half of it."""
+    """Service bounds and their defaults from the settings the deployment reads."""
     bounds = Bounds()
     return {
         "MENDARI_DB_LOCK_WAIT_S": f"{bounds.lock_s:g}",
@@ -147,40 +144,35 @@ def bounded_settings() -> dict[str, str]:
         "MENDARI_THREADS": str(settings.DEFAULT_THREADS),
         "MENDARI_MAX_DECISIONS": str(settings.DEFAULT_MAX_DECISIONS),
         "MENDARI_MAX_DECISIONS_PER_ORG": str(settings.DEFAULT_MAX_DECISIONS // 2),
+        "MENDARI_PROVIDER_DRAW_WIDTH": str(settings.provider_draw_width()),
         "MENDARI_DRAIN_S": f"{settings.DEFAULT_DRAIN_S:g}",
     }
 
 
 def shown_defaults(text: str) -> dict[str, str]:
-    """Each of the ten a deployment's file shows, and the value it shows: a line that sets it
-    (`NAME: "30"`, `NAME=30`) or, commented out, says what it is unless set."""
+    """Service settings and defaults, including examples left commented out."""
     found = re.findall(r'(?m)^[ \t]*#?[ \t]*(MENDARI_[A-Z_]+)[:=][ \t]*"?([0-9.]+)"?', text)
     return {name: value for name, value in found if name in bounded_settings()}
 
 
 def guide_rows() -> dict[str, str]:
-    """The operations guide's table of the ten ("Limits and quotas", "Every wait is bounded"):
-    each setting and its default as the table gives it."""
+    """Read the defaults in the operations guide's service bounds table."""
     guide = (ROOT / "docs" / "deploying-with-phi.md").read_text()
     table = guide.split("**Every wait is bounded**", 1)[1].split("How to choose them:", 1)[0]
     return dict(re.findall(r"(?m)^\| `(MENDARI_[A-Z_]+)` \| ([^|]+) \|", table))
 
 
 def test_each_deployment_and_the_guide_show_every_bound_its_default_and_how_to_choose_it() -> None:
-    """ADR-0029's ten settings, each with its default and where to read how to choose it, in
-    every deployment's files (the one-machine install's compose file, the on-premises one's
-    settings, the Kubernetes example's) and in the operations guide, whose table names exactly
-    these ten and whose "How to choose them" names each. A setting added to the guide's table, or
-    a default changed in the code, fails here until every deployment says it too."""
-    ten = bounded_settings()
+    """Each deployment and the operations guide must agree on every service bound."""
+    defaults = bounded_settings()
     guide = guide_rows()
-    assert set(guide) == set(ten)
-    for name, default in ten.items():
+    assert set(guide) == set(defaults)
+    for name, default in defaults.items():
         said = guide[name].strip()
         assert said.startswith("half" if name.endswith("_PER_ORG") else default), (name, said)
     text = (ROOT / "docs" / "deploying-with-phi.md").read_text()
     choose = text.split("How to choose them:", 1)[1].split("\n\n**", 1)[0]
-    assert [name for name in ten if f"`{name}`" not in choose] == []
+    assert [name for name in defaults if f"`{name}`" not in choose] == []
     files = {
         "site": SITE / "docker-compose.yml",
         "onprem": DEPLOY / "onprem" / ".env.example",
@@ -188,7 +180,7 @@ def test_each_deployment_and_the_guide_show_every_bound_its_default_and_how_to_c
     }
     for where, path in files.items():
         text = path.read_text()
-        assert shown_defaults(text) == ten, where
+        assert shown_defaults(text) == defaults, where
         assert "deploying-with-phi.md" in text and "Limits and quotas" in text, where
 
 
