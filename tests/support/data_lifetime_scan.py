@@ -17,6 +17,7 @@ from typing import Any
 from mendari.core import actions
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError
+from mendari.evals.ledger import Ledger
 from mendari.evals.written import WrittenLedger
 from mendari.hub import archive
 from tests.support import data_lifetime as lifetime
@@ -215,9 +216,9 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     if field in {"eval_reports.ledger", "written_rounds.ledger"}:
         if not isinstance(value, str):
             raise ValueError
-        if field == "written_rounds.ledger":
-            # A syntactically valid prefix can be missing the very cases we are seeking.
-            WrittenLedger.loads(value.encode())
+        # A syntactically valid prefix can be missing the very cases we are seeking.
+        reader = WrittenLedger if field == "written_rounds.ledger" else Ledger
+        reader.loads(value.encode())
         return _json_lines(value)
     if field == "store_files.data" and (
         len(value) != row["size"] or hashlib.sha256(value).hexdigest() != row["sha256"]
