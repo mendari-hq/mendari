@@ -7,12 +7,14 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
 
 from mendari.client import OPERATIONS
 from mendari.server.idempotency import ROUTES
 from tests.support.retry_effects import CASES, Observation, check_cut, inventory
 from tests.support.retry_effects_app import exercise
+from tests.test_client_contract import Dropping
 
 BEFORE = "db.commit.before"
 AFTER = "db.commit.after"
@@ -77,3 +79,37 @@ def test_selected_effect(
     name: str, point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exercise(inventory(CASES)[name], point, tmp_path, monkeypatch)
+
+def test_consistently_wrong_replay_cannot_pass_on_status_and_row_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = Dropping.handle_request
+    changed: list[int] = []
+
+    def corrupt(self: Dropping, request: httpx.Request) -> httpx.Response:
+        answer = original(self, request)
+        if "idempotent-replayed" in answer.headers:
+            body = answer.json()
+            changed.append(answer.status_code)
+            body["id"] = "00000000-0000-4000-8000-000000000000"
+            return httpx.Response(answer.status_code, json=body, headers=answer.headers)
+        return answer
+
+    monkeypatch.setattr(Dropping, "handle_request", corrupt)
+    with pytest.raises(AssertionError, match="decision identity"):
+        exercise(inventory(CASES)["decide"], AFTER, tmp_path, monkeypatch)
+    assert changed
+
+
+@pytest.mark.parametrize("point", [BEFORE, AFTER])
+def test_nonfinal_child_commit_leaves_the_hook_resumable(
+    point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exercise(replace(inventory(CASES)["cds_invoke"], part=0), point, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("point", [BEFORE, AFTER])
+def test_already_acknowledged_notice_commits_only_the_key(
+    point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exercise(replace(inventory(CASES)["acknowledge_notice"], events=()), point, tmp_path, monkeypatch)
