@@ -41,6 +41,24 @@ def drain(work: p.Adaptive, *slots: Slot) -> None:
     assert not work.local and not work.active and not work.confirmed and not work.grants
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_only_an_explicit_worker_trial_installs_the_admission_experiment(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    from tests.support import e3_latency_server, e3_latency_wire, round_trips
+
+    counter = RoundTrips(lightweight=True)
+    monkeypatch.setattr(round_trips, "installed", lambda: counter)
+    monkeypatch.setattr(e3_latency_wire, "install", lambda *args: None)
+    monkeypatch.delenv("MENDARI_TEST_E3_PRESSURE", raising=False)
+    if enabled:
+        monkeypatch.setenv("MENDARI_TEST_E3_PRESSURE", "1")
+    limits = e3_latency_server.install("/unit", 0, "wire", monkeypatch.setattr)
+    candidate = app.ModelWork(32, per_org=16)
+    assert isinstance(candidate, p.Adaptive) is enabled
+    assert ("pressure" in limits) is enabled
+
+
 def mixed(work: p.Adaptive, tick: Any, signal: p.Signal) -> tuple[list[Slot], Slot]:
     busy = [admit(work, "x") for _ in range(3)]
     work.release(admit(work, "y", signal))
