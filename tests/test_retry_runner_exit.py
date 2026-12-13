@@ -64,12 +64,17 @@ def test_a_dead_decision_keeps_its_id_and_draw_keys(
         (before,) = rows(store)
         assert before["state"] == "reserved" and before["generation"] == 0 and before["claim"]
         assert before["result_kind"] == "decision" and before["lease_until"] > 0
+        assert (
+            before["status"] is None
+            and before["route"] == "POST /api/agents/{namespace}/{name}/decide"
+        )
         decision = before["ids"]
         assert decision and " " not in decision
         draws = [derive(decision, "reader", "answer", run, 0) for run in range(3)]
         assert len(set(draws)) == 3
         sent = draws if stage == "metered" else []
         assert peer.calls("agent") == sent
+        assert peer.calls("reserved") == ([] if sent else [decision])
         assert peer.calls("metered") == ([decision] if sent else [])
         assert charged(store, "agent") == len(sent)
         assert not store.usage_ledger()
@@ -82,7 +87,7 @@ def test_a_dead_decision_keeps_its_id_and_draw_keys(
             assert not live.json().get("paid_again")
             assert rows(store) == [before] and peer.calls("agent") == sent
             set_row(store, "lease_until=0")
-            with Client(app.base_url, transport=Dropping(app)) as client:
+            with Client(str(app.base_url), transport=Dropping(app)) as client:
                 made = client.decide(AGENT, worker.CASE, key=worker.KEY)
                 assert not made.replayed and made.body["id"] == decision
                 assert made.body["outcome"] == "AUTO"
@@ -91,7 +96,9 @@ def test_a_dead_decision_keeps_its_id_and_draw_keys(
         (after,) = rows(store)
         assert after["generation"] == 1 and after["claim"] != before["claim"]
         assert after["state"] == "committed" and after["ids"] == decision
-        assert after["key_hash"] == before["key_hash"]
+        assert after["status"] == 200
+        for field in ("key_hash", "fingerprint", "org", "principal", "route"):
+            assert after[field] == before[field]
         assert peer.calls("agent") == sent + draws
         assert charged(store, "agent") == len(sent) + 3
         # The first process's meter never reached the record transaction.
@@ -116,20 +123,29 @@ def test_an_interrupted_paid_job_needs_fresh_consent(
     with encrypted_store(target) as store:
         (step,) = rows(store)
         assert step["state"] == "reserved" and step["generation"] == 0
+        assert step["org"] == ORG_A and step["status"] is None
+        assert step["result_kind"] == "store_job.advance/1"
+        # Phase, job, offset, size, case source and the original lack of consent.
+        assert step["ids"].split()[1:7] == ["working", job, "0", "1", "ordinary", "0"]
         with store._db.snapshot() as db:
             (row,) = db.all("SELECT * FROM store_jobs WHERE id=?", (job,))
+            assert not db.all("SELECT id FROM eval_reports")
         assert row["state"] == "running" and row["claim"].startswith("step:")
+        assert peer.calls("claim") == [row["claim"]]
         assert row["claimed_until"] and row["done"] == 0 and not row["report_id"]
         (request,) = peer.calls("model")
         assert peer.calls("job") == [job] and charged(store, "llm") == 1
         assert not store.usage_ledger() and events_of(store, "eval.recorded") == 0
-        with TestClient(create_app(db_path=target), base_url=HTTPS) as app:
+        with TestClient(
+            create_app(db_path=target, budget_limits={"llm": 200}), base_url=HTTPS
+        ) as app:
             live = app.post(
                 f"/api/store/jobs/{job}/advance",
                 headers={"cookie": cookie, "x-mendari-request": "1", "Idempotency-Key": worker.KEY},
                 json={},
             )
             assert live.status_code == 409 and "retry-after" in live.headers
+            assert rows(store) == [step] and peer.calls("model") == [request]
             set_row(store, "lease_until=0")
             with store._db.session(exclusive=False) as db:
                 db.all(
@@ -139,13 +155,16 @@ def test_an_interrupted_paid_job_needs_fresh_consent(
             with Client(
                 HTTPS, session_cookie=cookie, organization=ORG_A, transport=Dropping(app)
             ) as client:
+                pauses = []
                 for key in (worker.KEY, "check-again"):
                     with pytest.raises(CallFailed) as refused:
                         client.advance_job(job, key=key)
                     answer = refused.value.answer
                     assert answer.status == 503 and answer.body["paid_again"] is True
                     assert answer.retry_after_s is None
-                pause = answer.body["pause"]
+                    pauses.append(answer.body["pause"])
+                pause = pauses[0]
+                assert pause and pauses == [pause, pause]
                 with pytest.raises(CallFailed) as changed:
                     client.advance_job(job, key="stale", pay_again=True, pause="0" * 64)
                 assert changed.value.answer.status == 409
@@ -156,6 +175,12 @@ def test_an_interrupted_paid_job_needs_fresh_consent(
                 again = client.advance_job(job, key="confirmed", pay_again=True, pause=pause)
                 assert again.replayed and again.body["report_id"] == done.body["report_id"]
         assert peer.calls("model") == [request, request] and charged(store, "llm") == 2
+        with store._db.snapshot() as db:
+            assert db.all("SELECT id FROM eval_reports") == [{"id": done.body["report_id"]}]
+            quotas = db.all(
+                "SELECT count FROM org_usage WHERE org=? AND metric='eval_llm'", (ORG_A,)
+            )
+        assert sum(row["count"] for row in quotas) == 2
         (usage,) = store.usage_ledger()
         assert (usage["purpose"], usage["calls"], usage["priced_calls"]) == ("evaluation", 1, 1)
         assert events_of(store, "eval.recorded") == 1 and store.verify(notes=True)["ok"]
@@ -189,6 +214,8 @@ def test_the_runner_cannot_start_again_and_only_reports_known_work(
         assert (
             action and start and contact["state"] == ("done" if stage == "receipt" else "started")
         )
+        (start_key,) = peer.calls("start")
+        assert len(peer.calls("receipt")) == int(stage == "receipt")
         executed = [] if stage == "start" else [action]
         assert peer.calls("effect") == peer.effects() == executed
         expected = ["done"] if stage == "receipt" else []
@@ -201,10 +228,12 @@ def test_the_runner_cannot_start_again_and_only_reports_known_work(
 
         with (
             worker.application(target, peer, monkeypatch) as app,
-            Client(app.base_url, transport=Dropping(app)) as client,
+            Client(str(app.base_url), transport=Dropping(app)) as client,
         ):
             replay = client.decide(AGENT, worker.CASE, key=worker.KEY)
             assert replay.replayed and replay.body["id"] == decision
+            original = client.start(action, decision_id=decision, key=start_key)
+            assert original.replayed and original.body["start_id"] == start
             refused = client.run_action(
                 replay.body, "send_template", peer.effect, arguments={"template": "received"}
             )

@@ -9,18 +9,23 @@ import os
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari import AuditStore
 from mendari.client import Client
+from mendari.core.decision import DecisionResult
+from mendari.core.idempotency import IdempotencyKeys
+from mendari.evals.store_jobs import JobStore
 from mendari.providers.agent import AgentProvider
+from mendari.providers.base import Metered
 from mendari.server.app import create_app
 from tests.conftest import HASH_KEY_B64, PHI_KEY_B64, ROOT, message
 from tests.support.confidence_agents import AGENT_URL, edit_manifest, variant
@@ -28,7 +33,7 @@ from tests.support.registry import HTTPS
 from tests.test_client_contract import Dropping
 from tests.test_effect_receipts import AGENT, REFILL, agents
 from tests.test_store_uploads import ORG_A, _env
-from tests.test_usage_ledger import completion, even, gateway
+from tests.test_usage_ledger import CALL_USD, INPUT_TOKENS, OUTPUT_TOKENS, completion, even, gateway
 
 KEY = "synthetic-exit"
 CASE = message(REFILL)
@@ -146,15 +151,78 @@ def exit_at(stage: str, target: str, peer: Peer, **job: str) -> None:
     assert result.returncode == EXIT[stage], (stage, result.returncode, result.stderr)
 
 
+def arm(stage: str, peer: Peer, patch: pytest.MonkeyPatch) -> None:
+    """Stop only after seeing the actual reservation or a complete, priced result."""
+    reserve = IdempotencyKeys.reserve
+
+    def reserved(*args: Any, **kwargs: Any) -> NoReturn:
+        row, ours = reserve(*args, **kwargs)
+        assert ours and row.live and row.result_kind == "decision"
+        peer.record("reserved", row.ids[0])
+        os._exit(EXIT["reserved"])
+
+    def metered(store: AuditStore, result: DecisionResult, *a: Any, **kw: Any) -> NoReturn:
+        assert result.usage == {"agent": Metered(3, 3, 21, 9, 0.375)}
+        peer.record("metered", result.id)
+        os._exit(EXIT["metered"])
+
+    def unsaved(
+        store: JobStore,
+        org: str,
+        job: str,
+        claim: str,
+        done: int,
+        whole: Any,
+        usage: Mapping[str, Metered],
+        **kw: Any,
+    ) -> NoReturn:
+        assert org == ORG_A and done == 0 and len(whole.lines) == 1
+        assert usage == {"llm": Metered(1, 1, INPUT_TOKENS, OUTPUT_TOKENS, CALL_USD)}
+        peer.record("job", job)
+        peer.record("claim", claim)
+        os._exit(EXIT["job"])
+
+    if stage == "reserved":
+        patch.setattr(IdempotencyKeys, "reserve", reserved)
+    elif stage == "metered":
+        patch.setattr(AuditStore, "record", metered)
+    elif stage == "job":
+        patch.setattr(JobStore, "_keep", unsaved)
+
+
+def runner(stage: str, peer: Peer, app: TestClient) -> httpx.MockTransport:
+    """At a successful start or receipt response, or before sending a done receipt."""
+    transport = Dropping(app)
+
+    def send(request: httpx.Request) -> httpx.Response:
+        operation = request.url.path.rsplit("/", 1)[-1]
+        if operation == "receipt":
+            assert json.loads(request.content)["outcome"] == "done"
+            if stage == "effect":
+                os._exit(EXIT["effect"])
+        answer = transport.handle_request(request)
+        if operation in ("start", "receipt"):
+            assert answer.status_code == 200
+            peer.record(operation, request.headers["idempotency-key"])
+            if stage == operation:
+                os._exit(EXIT[operation])
+        return answer
+
+    return httpx.MockTransport(send)
+
+
 def run(stage: str, target: str, peer: Peer, data: dict[str, str]) -> None:
     with pytest.MonkeyPatch.context() as patch:
+        arm(stage, peer, patch)
         if stage == "job":
             _env(patch)
             patch.setenv("MENDARI_PHI_KEY", data["phi"])
             patch.setenv("MENDARI_INPUT_HASH_KEY", data["hashing"])
             model(peer, patch)
             with (
-                TestClient(create_app(db_path=target), base_url=HTTPS) as app,
+                TestClient(
+                    create_app(db_path=target, budget_limits={"llm": 200}), base_url=HTTPS
+                ) as app,
                 Client(
                     HTTPS,
                     session_cookie=data["cookie"],
@@ -166,7 +234,7 @@ def run(stage: str, target: str, peer: Peer, data: dict[str, str]) -> None:
         else:
             with (
                 application(target, peer, patch) as app,
-                Client(app.base_url, transport=Dropping(app)) as client,
+                Client(str(app.base_url), transport=runner(stage, peer, app)) as client,
             ):
                 made = client.decide(AGENT, CASE, key=KEY)
                 if stage in ("start", "effect", "receipt"):
