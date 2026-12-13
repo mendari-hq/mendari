@@ -44,7 +44,7 @@ def test_lost_reply_evidence_requires_an_observed_postgres_commit_and_a_real_cut
     assert len(problems([], backend="postgres", points=(SENT,))) == len(OPERATIONS)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="module", autouse=True)
 def recorded() -> Iterator[list[Result]]:
     observations: list[Result] = []
     yield observations

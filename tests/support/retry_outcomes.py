@@ -17,7 +17,7 @@ import pytest
 from mendari.client import Answer, Client
 from mendari.core import failpoints
 from mendari.core.db import PostgresSession, Write, Writes
-from mendari.core.idempotency import derived_key
+from mendari.core.idempotency import derived_key, key_hash
 from mendari.server.security_log import InternalError
 from tests.support.contract_world import APP
 from tests.support.retry_effects import KEY, SENT, Case, selected
@@ -144,6 +144,9 @@ def exercise(
             assert len(relay.sent) == 1 and relay.route == case.call.route
             current = snapshot(case, app)
             completed = bool(current.keys and current.keys[0]["state"] == "committed")
+            if case.name == "smart_decide":
+                assert app.ehr_reads and len(app.service_keys) == 1
+                assert sum(row["calls"] for row in current.usage) == int(completed)
             if scenario == "unknown-commit":
                 assert completed
             if scenario == "unknown-abort":
@@ -178,6 +181,7 @@ def exercise(
             else:
                 check_progress(case, start, final, total, attempts=1 + int(not completed))
             (key,) = final.keys
+            assert key["key_hash"] == key_hash(secret, key["org"], key["principal"], KEY)
             if current.keys:
                 previous = current.keys[0]
                 assert previous["fingerprint"] == key["fingerprint"]
@@ -198,6 +202,12 @@ def exercise(
                 assert {k: v for k, v in again.body.items() if k != "replay"} == answer.body
             else:
                 check_reply(case, app, key, answer, again)
+            if case.name == "smart_decide":
+                # Losing a provider result with the aborted application write
+                # can lose its usage. Reuse the same draw identity on takeover.
+                assert len(set(app.service_keys)) == 1
+                assert len(app.service_keys) == (1 if completed else 2)
+                assert sum(row["calls"] for row in final.usage) == 1
             assert app.store.verify()["ok"]
             if app.registry:
                 assert app.registry.verify()["ok"]

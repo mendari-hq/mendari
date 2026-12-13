@@ -24,6 +24,7 @@ METHODS = (
 
 
 def test_a_disconnected_request_needs_an_independent_transaction_observation() -> None:
+    assert SCENARIOS == ("aborted", "unknown-commit", "unknown-abort")
     actual = Evidence("hold", "postgres", "aborted", "aborted", True)
     check_evidence(actual, "hold", "postgres", "aborted")
     for bad in (
