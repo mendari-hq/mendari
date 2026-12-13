@@ -8,6 +8,10 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Agent store retention.** File cleanup now compares withdrawal instants
+  across timestamp precisions and UTC offsets. Files remain eligible for
+  removal only after the full 30-day grace period has elapsed.
+
 - **Action recovery.** After a lost reply, `Client.run_action` requires a
   current release before invoking an effect, including on unsigned deployments.
   Rechecking a historical release shares the original retry deadline.

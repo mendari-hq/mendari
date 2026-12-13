@@ -50,7 +50,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -1054,7 +1054,10 @@ class AgentStore:
         still kept, and the files of every version made since the scan (each version chains
         `store_version.created`, so they are the versions those events past that `seq` name); a
         file one of them holds stays. Each part is one write sent with its COMMIT."""
-        cutoff = ((now or clock.utc_now()) - timedelta(days=PURGE_AFTER_DAYS)).isoformat()
+        moment = now or clock.utc_now()
+        if moment.utcoffset() is None:
+            moment = moment.replace(tzinfo=UTC)
+        cutoff = moment.astimezone(UTC) - timedelta(days=PURGE_AFTER_DAYS)
         candidates, seen = self._purge_candidates(cutoff, orphans)
         removed = 0
         for start in range(0, len(candidates), PURGE_BATCH):
@@ -1077,7 +1080,7 @@ class AgentStore:
             removed += len(gone)
         return removed
 
-    def _purge_candidates(self, cutoff: str, orphans: bool) -> tuple[list[str], int]:
+    def _purge_candidates(self, cutoff: datetime, orphans: bool) -> tuple[list[str], int]:
         """The files `purge` would remove, read on a reader in one snapshot, sorted, with the
         chain's last `seq` in that snapshot: a version made after it chains its event past that
         `seq` (the chain's lock orders them), which each part's opening reads."""
@@ -1085,7 +1088,11 @@ class AgentStore:
             seen = db.one("SELECT COALESCE(MAX(seq), 0) AS seq FROM audit_events")
             needed: set[str] = set()
             for row in db.all("SELECT files, state, state_at FROM store_versions"):
-                if not orphans and row["state"] == WITHDRAWN and str(row["state_at"]) < cutoff:
+                if (
+                    not orphans
+                    and row["state"] == WITHDRAWN
+                    and clock.before(row["state_at"], cutoff)
+                ):
                     continue
                 needed.update(item["sha256"] for item in json.loads(row["files"]))
             gone = sorted(

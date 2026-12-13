@@ -233,6 +233,7 @@ def test_withdrawal_grace_is_strict_at_the_same_instant_in_any_offset(
     files = files_of(renamed(tmp_path))
     with clock.override(utc=lambda: withdrawn, monotonic=time.monotonic, chain_uses_clock=True):
         version = agents.put(ORG_A, files, by="author", source="upload")
+        kept = agents.files(ORG_A, version.digest)
         grant = agents.withdraw(ORG_A, version.digest, by="author")
     assert datetime.fromisoformat(grant["state_at"]) == withdrawn
     cutoff = withdrawn + timedelta(days=30)
@@ -240,11 +241,25 @@ def test_withdrawal_grace_is_strict_at_the_same_instant_in_any_offset(
         at = cutoff.astimezone(timezone(timedelta(hours=offset)))
         assert agents.purge(now=at - timedelta(microseconds=1)) == 0
         assert agents.purge(now=at) == 0
-    assert agents.files(ORG_A, version.digest) == files
+    assert kept and agents.files(ORG_A, version.digest) == kept
     after = (cutoff + timedelta(microseconds=1)).astimezone(timezone(timedelta(hours=-4)))
-    assert agents.purge(now=after) == len({hashlib.sha256(raw).digest() for raw in files.values()})
+    assert agents.purge(now=after) == len(set(kept.values()))
     assert agents.purge(now=after) == 0
     assert agents.verify()["ok"] and agents.store.verify()["ok"]
+
+
+@pytest.mark.parametrize("stamp", ["", "2000-01-01T00:00:00"])
+def test_an_unknown_withdrawal_instant_never_justifies_removing_the_files(
+    agents: AgentStore, tmp_path: Path, stamp: str
+) -> None:
+    files = files_of(renamed(tmp_path))
+    version = agents.put(ORG_A, files, by="author", source="upload")
+    kept = agents.files(ORG_A, version.digest)
+    agents.withdraw(ORG_A, version.digest, by="author")
+    with agents.store._db.session(exclusive=True) as db:
+        db.all("UPDATE store_versions SET state_at = ? WHERE digest = ?", (stamp, version.digest))
+    assert agents.purge(now=datetime(2030, 1, 1)) == 0
+    assert kept and agents.files(ORG_A, version.digest) == kept
 
 
 def test_the_same_file_is_kept_once_and_removed_with_its_last_version(

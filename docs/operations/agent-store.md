@@ -221,10 +221,11 @@ describe that earlier run even when a source can no longer be used.
 | `MENDARI_STORE_MAX_ARCHIVE_BYTES` | 32 MiB | An archive, sent in parts each under `MENDARI_MAX_BODY_BYTES` |
 
 Past a day's quota a version or a dataset is refused with `429` (the quota is checked before the
-archive or the dataset is loaded and checked, and again as it is written); past the bytes, with
-`413`. A version has at most 2,000 files of at most 50 MB each, an archive's own limits. A withdrawn
-version's files are freed 30 days after it was withdrawn (`mendari store purge`); its row and
-events stay.
+archive or the dataset is loaded and checked, and again as it is written). The response for
+exceeding the byte limit is `413`. A version has at most 2,000 files of at most 50 MB each.
+`mendari store purge` can free a withdrawn version's files once **more than 30 days** have
+elapsed. At exactly 30 days the files stay. A file shared with a version that still needs it
+stays as well. Purging files preserves the version row and events.
 
 **`MENDARI_STORE_ORG_BYTES` can be passed by an organization's own uploads and datasets at
 once.** A version's files are written before the chain's lock, once the quotas, the version's

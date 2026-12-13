@@ -150,6 +150,17 @@ def _instant(stored: str) -> datetime:
     return instant
 
 
+def before(stored: str, cutoff: datetime) -> bool:
+    """A known instant strictly earlier than the cutoff, regardless of fractional precision.
+
+    A missing time or offset cannot establish that a retention period has elapsed.
+    """
+    try:
+        return _instant(stored) < cutoff
+    except UncomparableTime:
+        return False
+
+
 def zone() -> ZoneInfo:
     return display_timezone()
 

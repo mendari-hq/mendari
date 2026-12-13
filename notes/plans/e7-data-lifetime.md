@@ -24,9 +24,10 @@ Four additional findings matter for a cleanup design.
 - **A verdict left the draft readable.** A reviewer could still open the
   released draft, the withheld draft and the denied agent proposal's arguments.
   Note and decision erasure cleared the corresponding bodies and salts.
-- **File purge treated equal ages differently.** At exactly 30 days after
-  withdrawal, a version stamped at `.000` kept its private files. One stamped
-  at `.123` lost them. This is a separate clock from the decision purge.
+- **The earlier file purge treated equal ages differently.** At exactly
+  30 days after withdrawal, a version stamped at `.000` kept its private
+  files. One stamped at `.123` lost them. The integrated fix compares
+  instants. This grace period is separate from the decision purge.
 
 ## Census
 
@@ -222,14 +223,21 @@ reopening the store. Inspections run through a separate read-only connection.
 The withdrawal trial passed a fixed UTC time to
 [`AgentStore.purge`](../../src/mendari/core/agent_store.py#L1040). At 29 days
 and one millisecond before 30 days, both trials retained both private files.
-At equality the `.000` trial removed zero and the `.123` trial removed two.
+At equality on `731ee77a`, the `.000` trial removed zero and the `.123` trial removed two.
 Reopening confirmed both outcomes. One millisecond later neither trial
 had private bytes left. A 31-day sweep removed nothing further.
-The [comparison](../../src/mendari/core/agent_store.py#L1088) orders timestamp
-strings. The writer keeps three fractional digits. At equality the cutoff
-omits the fraction for a whole second and uses six digits for `.123000`.
-These are two measured examples of the existing behavior. The test makes
-no change to the retention rule.
+The earlier implementation ordered timestamp strings. The writer keeps
+three fractional digits. At equality the cutoff omitted the fraction for
+a whole second and used six digits for `.123000`.
+
+The [current purge](../../src/mendari/core/agent_store.py#L1040) compares
+the actual instants. It keeps both private files at equality and removes
+them on the next millisecond while retaining the other owner's shared
+file and the historical metadata. In the [store tests](../../tests/test_agent_store.py),
+SQLite and direct Postgres retain each file through the exact boundary
+in UTC and two other offsets. A cutoff one microsecond later permits
+removal. A withdrawal timestamp whose instant cannot be established
+does not establish expiry. No stored timestamp or event was rewritten.
 
 ## Reproduce locally
 
