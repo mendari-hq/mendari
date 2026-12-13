@@ -1364,3 +1364,11 @@ in `tests/test_job_payment_recovery.py` interrupt the ledger, quota return,
 source validation and save, including after a confirmed commit. A process
 killed before writing can still lose its in-memory usage. The surviving
 marker can prevent automatic repayment but cannot reconstruct a lost meter.
+
+On `bf56b657` the interrupted-save fixture at `tests/test_job_payment_recovery.py`
+recorded 3,169 parameter bytes for `JobStore._keep` on Postgres, 94 more
+than the earlier fixture. An isolated second capture of the three post-commit
+variants reproduced 3,169. This path keeps progress, its paid pause, usage
+and the caller's receipt together. The measured bound now includes this
+case. The statement count stayed at one, the parameter count at 36 and
+the locked opening at seven rows. No other site changed in the capture.
