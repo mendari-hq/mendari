@@ -2,9 +2,10 @@
 
 Build plan for [proposed ADR-0032](../../docs/decisions/ADR-0032-provider-concurrency-and-availability.md),
 2026-12-12. The baseline is `49da95b1`. Section 1 records the offline measurements.
-The [repeat-only implementation and REST measurements](#repeat-only-rest-trial)
-cover the local experiment. Live trials, speculation and breaker activation
-remain open. This leaves
+The [repeat-only REST trial](#repeat-only-rest-trial) and
+[serving circuit integration](#serving-circuit-integration) use synthetic
+transports. Width one and a disabled circuit remain the defaults. No live
+trial, checker speculation or activation is authorized. This leaves
 Mendari in research preview. See [the program](../engineering.md), [the remaining work](engineering-completion.md)
 and [the engineering standard](../../docs/engineering-standard.md).
 
@@ -227,10 +228,12 @@ one. Keep existing serial assertions, including the one-call failed-primary test
 
 ## 4. Add one live execution scope and a bounded dispatcher
 
-**Wire the boundary before changing timing.** Read proposed deployment settings once in
-`settings.py` and `server/app.py`. Start with `MENDARI_PROVIDER_DRAW_WIDTH` (1 or 2,
-default 1), `MENDARI_PROVIDER_OVERLAP_CHECK` and `MENDARI_PROVIDER_BREAKER` (both off).
-Reject malformed settings and overlap with width one at startup. Pass a provider-owned
+**Wire the boundary before changing timing.** Read deployment settings once in
+`settings.py` and `server/app.py`. The local candidate supports
+`MENDARI_PROVIDER_DRAW_WIDTH` (1 or 2, default 1) and
+`MENDARI_PROVIDER_BREAKER` (on or off, default off). Reject malformed values at
+startup. The proposed `MENDARI_PROVIDER_OVERLAP_CHECK` has no implementation.
+The checker still waits for the primary at either width. Pass a provider-owned
 controller to `server/serving.py`'s `build` and `store_decision` only. In `Decision.decide`
 bind a fresh scope with the actual decision id around the slot loop, after validation,
 inside `deadline_until`, `batching` and `upstream.scoped(..., inner=True)`. Reset it on
@@ -319,8 +322,8 @@ attained the expected bounds. A load test is still required.
 
 ### Offline state machine
 
-The local implementation in [availability.py](../../src/mendari/providers/availability.py)
-has no serving constructor or enablement setting. An explicit test caller
+The first experiment in [availability.py](../../src/mendari/providers/availability.py)
+had no serving constructor or enablement setting. An explicit test caller
 constructs the table, obtains a permit before a simulated charge, enters
 `Permit.transport` at the logical send and calls `accept` only on a validated
 response. Unsent quota refusals never enter the transport. A metered call
@@ -349,9 +352,9 @@ decision window.
 
 ### Adapter trial on synthetic HTTP
 
-The [adapter tests](../../tests/test_provider_adapter_trial.py) connect
-the experiment to the actual service and LLM providers within a single
-test. The process has no operational switch. The first eight SQLite
+The first [adapter tests](../../tests/test_provider_adapter_trial.py) connected
+the experiment to the actual service and LLM providers by replacing their
+preparation methods in the test. There was no operational switch. The first eight SQLite
 cases failed without those bindings at `a8f567a9`. At `874b3cfd`, the
 adapter, transport and circuit selection passed 136 checks, including
 18 adapter cases on each of SQLite and direct Postgres.
@@ -380,11 +383,71 @@ again immediately, with the idle eviction interval starting at the later
 of cooldown expiry and last activity. Seventeen cases failed before these
 corrections. All 117 timing and circuit checks passed afterward.
 
-These trials explicitly choose an eligible decision and use a fixed LLM
-endpoint during each call. They bind the window around a test invocation
-and do not exercise production admission, session changes, accounting
-under lost database replies, telemetry or live service behavior. The
-server still creates no table. Speculation and circuit breaking remain off.
+These trials chose an eligible decision and used a fixed LLM endpoint.
+They did not exercise server admission or telemetry.
+
+### Serving circuit integration
+
+The candidate at `7cb6a372` builds on `7de5180d`. The
+[operations guide](../../docs/deploying-with-phi.md) describes the independent
+switches and rollback. The server creates one bounded table per application
+only with `MENDARI_PROVIDER_BREAKER=on`. It checks the matched method and
+route template against `DECIDES` for installed and promoted agents. No
+request header, manifest or provider response selects a circuit policy.
+Each eligible decision binds its own window under the original deadline
+and upstream scope. A reused provider holds no request or circuit state.
+
+The adapters now admit the resolved destination before charging. They
+keep the endpoint, credential and timeout together through dispatch. The
+LLM key uses the alias in the prepared request and the agent key uses
+the configured service id or the slot and variant under the agent id.
+The coordinator settles each key once after the last helper joins and
+the replies are validated, before a record can be retried. A timed-out
+operation whose failure was replaced on the way out is inconclusive,
+even if the replacement also says `timeout`.
+
+The [control tests](../../tests/test_provider_controls.py) and adapter
+tests exercise the production bindings with HTTPX mocks and synthetic
+time. Removing the test bindings first left 18 SQLite adapter cases failing.
+The final four-file selection below passed 171 tests locally on Python
+3.12.12 with HTTPX 0.28.1, one pytest worker and socket connections blocked.
+
+- At each width, three two-draw failures used six calls. Three committed
+  replays and a blocked decision added zero calls. A shadow decision,
+  direct use of the borrowed engine and a second application stayed
+  independent. The first eligible request after 10 seconds made one call.
+- An actual connection check and a one-case evaluation each sent two
+  draws during cooldown. The deployment budget counted all ten calls.
+  The next caller was still refused. Three CDS orders had three distinct
+  windows, and replay entered none. FHIR, `$decide` and SMART used the
+  recorded decision id.
+- Two slots naming one service shared one streak. A probe remained
+  exclusive while validation waited. Expiry during admission cost no
+  count. Expiry after the count kept it without metering a send. One
+  valid LLM batch share closed a probe with one charge, even when the
+  first share was invalid.
+- In each PHI mode the same five decisions had five slot counts, ten
+  draws and eight HTTP attempts, including one retry. The seven distinct
+  service keys and the test marker were absent from telemetry. A full
+  table still counted one HTTP attempt and one cached share for a batch,
+  with one `untracked` event.
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" UV_PYTHON_DOWNLOADS=never \
+  uv run --offline --frozen pytest -n0 -p no:cacheprovider -k 'not postgres' \
+  tests/test_provider_availability.py tests/test_provider_circuits.py \
+  tests/test_provider_adapter_trial.py tests/test_provider_controls.py
+```
+
+The extended offline selection passed 471 tests, including the four
+files above, provider accounting, draw and settlement cases, mock Agent
+and LLM calls, deadlines, signal combination, selected telemetry canaries
+and service-level checks. The repository's changed-line calculation
+against `7de5180d` found 195 of 195 statements and 54 of 54 branches
+covered. The complete suite and its package coverage floors, PostgreSQL,
+PgBouncer, real sockets, the large quota matrix, process loss, multi-replica
+load and live service behavior remain outside this result. No live trial,
+deployment or release ran.
 
 ### Integration requirements
 

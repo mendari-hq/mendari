@@ -1055,6 +1055,35 @@ nothing else. Windows is no server platform of Mendari's: there the client canno
 connection's socket (psycopg's is a Windows handle), so a database that stops answering is
 waited for as long as the driver waits.
 
+**Provider timeouts.** Leave `MENDARI_PROVIDER_BREAKER` unset or `off` for
+ordinary service. For an approved synthetic trial, set it to `on` and
+restart the workers. It works at width `1` or `2`. An unrecognized value
+stops startup. The switch applies only to live caller decisions on
+installed or promoted agents, including each order in a CDS hook. Shadow
+decisions, the status organization, evaluations, jobs, connection checks,
+tests, probes, CLI, MCP and direct library calls do not consult or update it.
+
+Three distinct decisions within 60 seconds open a circuit for 10 seconds
+when every send to that upstream ended in a full final-attempt timeout.
+A valid reply clears the streak. Short deadlines, a drain that cuts a call
+short, rate limits and malformed answers cannot build a streak. While open,
+the call fails with `provider_unavailable` before any provider budget or
+quota charge. The decision itself still counts. A refused repeat or checker
+can prevent automation, and a recovered service can be skipped during cooldown.
+
+The next eligible request after cooldown supplies one ordinary call with
+its usual retry policy. No background check runs. A valid answer closes the
+circuit, including a valid share of a batch. A failed or inconclusive send
+restarts cooldown. A refusal before sending leaves the next request eligible.
+The checker still waits for the primary.
+
+Each worker keeps up to 1,024 entries per application, separated by
+organization, provider type, resolved origin, attempt timeout and configured
+model or service identity. At capacity, new upstreams keep ordinary service
+and limits until an idle entry expires. Workers can recover independently.
+To disable, set `MENDARI_PROVIDER_BREAKER=off`, drain the old workers and
+restart. This clears history and leaves the draw width unchanged.
+
 **A decision that was paid for is not thrown away.** A decision's record that meets a busy
 database is tried again, after a wait drawn at random, for as long as its own deadline allows. If
 it still cannot be recorded, the answer is a `503` that says so (`DecisionUnrecorded`: nothing of
@@ -1403,8 +1432,14 @@ the process's before the server starts, as your SDK's documentation says
   count the decisions the trail holds and never an evaluation's cases, and as `error` each
   that raised instead: a failure of the engine's or its refusal of what it was asked, which a
   span's `mendari.error.type` and the request's status tell apart;
-  `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code, an
-  evaluation's calls included);
+  `mendari.provider.calls` (one per slot asked, by agent, slot, variant and
+  `ok` or the failure's code, evaluations included). The optional circuit also
+  counts `mendari.provider.draws` at admission or a batch cache hit (`ok`,
+  `timeout`, `inconclusive`, `unsent`, `refused`, `cached`) and
+  `mendari.provider.attempts` for HTTP attempts including retries, both by
+  agent, slot and variant. `mendari.provider.breaker` counts events only
+  (`open`, `refused`, `probe`, `reopen`, `close`, `untracked`). Several
+  refused draws on one upstream can share a single refusal event.
   `mendari.db.sessions` and `mendari.store.busy` (the waits on the database that ran out, by
   the wait); `mendari.db.lock_held_ms` (how long each exclusive session of the audit store held
   the audit chain's lock, by the database's kind: the server's own times where a decision's
@@ -1494,6 +1529,7 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`, `MENDARI_DB_COUNTERS`, `MENDARI_DB_UNCHAINED`, `MENDARI_DB_CONNECT_WAIT_S` | 4, 2, 2, 2 and 30 s (0: off) | The connections a process keeps for each store, for reads, for writes to the chain, for counters and for unchained writes kept together, and how long it waits for one (a counter: the lock's bound at most) | 4 |
 | `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS`, `MENDARI_MAX_DECISIONS_PER_ORG` | 40, 32 (at most the threads less 8; 0: off) and half of it (0: off; with the work at once off, none unless set) | The thread pool, the work that calls a model at once (four slots kept for CDS Hooks), and one organization's share where there are several; one more is refused at once with a `503` | 4 |
 | `MENDARI_PROVIDER_DRAW_WIDTH` | 1 | Serial by default. Width 2 allows pairs within eligible repeated calls and keeps primary and checker in separate phases. | 4 |
+| `MENDARI_PROVIDER_BREAKER` | `off` | `on` enables the experimental per-worker circuit for repeated full provider timeouts on served caller decisions. Independent of draw width. | 4 |
 | `MENDARI_DRAIN_S` | 30 s (0: as long as it takes) | A stop: the server takes no new connection and each decision in flight ends by then; at least the longest call an agent here may make and the longest wait on the database, which `mendari serve` checks; give the container ten seconds more | 4 |
 | `MENDARI_NOTICE_ACKNOWLEDGEMENT` | `required` | `required`: a signed-in person who may decide or review acknowledges the notice (research preview, synthetic data only) once per version when the dashboard opens, chained as `notice.acknowledged`; until then deciding, reviewing, feedback and minting an API key or client are refused (`403`, header `Mendari-Notice-Required`); `off`: a site whose own agreements replace it. Keys, clients, EHR launches and open mode are never asked | 4 |
 | `MENDARI_ORG_DAILY_LIMITS` | unset: none | Per-organization daily quotas: `decisions=…,llm=…`, and its evaluations' calls `eval_llm=…` | 4 |
