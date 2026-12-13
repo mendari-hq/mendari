@@ -16,7 +16,10 @@ the constraints and running the workflow in both live and shadow modes,
 **10 SQLite tests passed**. At integration commit `acc95e88` all ten
 scenarios passed on each database, including PostgreSQL 16.16, alongside
 all 16 chain-head tests. Each used a fresh SQLite file or Postgres schema
-with a writer and an independent observer. A second single-process run of
+with a writer and an independent observer. Independent review then found
+that keeping only an update trigger let a replacement restore an erased
+item or reopen a job. The direct delete controls failed on both databases.
+At `85ea269f` 37 checks passed across the two trials. A separate run of
 the 20 row tests counted the completed examples and refusals below.
 The largest populated SQLite table held five rows.
 
@@ -24,23 +27,23 @@ The largest populated SQLite table held five rows.
 | --- | ---: | ---: | ---: | ---: |
 | Decisions and feedback | 24 | 58 | 125 | 124 |
 | Workflow links | 4 | 12 | 32 | 32 |
-| Grading rounds and items | 4 | 7 | 23 | 23 |
-| Evaluation jobs | 4 | 14 | 32 | 32 |
+| Grading rounds and items | 4 | 7 | 29 | 27 |
+| Evaluation jobs | 4 | 14 | 35 | 34 |
 | Daily usage | 2 | 10 | 21 | 21 |
 | Retry keys and parts | 5 | 14 | 32 | 32 |
 | Registry versions | 2 | 1 | 13 | 12 |
-| Total | 45 | 116 | 278 | 276 |
+| Total | 45 | 116 | 287 | 282 |
 
 Counts group calls to `Examples.example` and `Examples.reject` by target
 table. Accepted inserts include setup rows. Each bad row example runs as
 an insert and as an update of a good row staged in the same transaction.
-The remaining 46 SQLite and 44 Postgres probes cover transitions,
-relationships, conflicts and type conversions. Both ran 129 inserts, three
-deletes and two conflict updates. SQLite also tried 143 updates and one
-replacement, Postgres 142 updates. Repeating each probe twice produced
-**556 checked SQLite refusals and rollbacks and 552 on Postgres**.
-The observer compared rows
-after rollback and read back successful work on the same writer. The counts
+The remaining 55 SQLite and 50 Postgres probes cover transitions,
+relationships, conflicts and type conversions. Both ran 129 inserts, six
+deletes and two conflict updates. SQLite also tried 146 updates and four
+replacements. Postgres ran 145 updates. Running each probe twice produced
+**574 checked SQLite refusals and rollbacks and 564 on Postgres**.
+The observer compared rows after rollback and read back successful work
+on the same writer. The counts
 include repetitions across scenarios. They do not count distinct rules.
 
 ## What the examples establish
@@ -107,6 +110,13 @@ and SQLite's conversion of nullable NaN show why a stored-value constraint
 alone cannot validate the original input. Validate before conversion too.
 The direct trial checked SQLSTATE and constraint or column names where
 applicable, including failures inside triggers.
+
+For rounds, items and jobs, this experiment preserves the row identifier
+and permits content changes such as clearing an item's body. The earlier
+278 SQLite and 276 Postgres probes at `acc95e88` covered no attempt to
+delete or rename any of those three rows. The new tests check both,
+plus SQLite replacement. Production retention and any later removal of
+an identifier need their own lifecycle design.
 
 The existing `db_target` supplies a disposable schema in
 the configured test database. Use only an isolated Mendari test database

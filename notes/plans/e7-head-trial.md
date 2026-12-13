@@ -29,8 +29,17 @@ Each head stores only the store, last actual sequence, digest, timestamp
 and count. The triggers check consecutive links and increasing ids, allow
 equal timestamps and compare only the fixture's fixed UTC millisecond form.
 The staged rows arrive backwards. Removing `ORDER BY pos` in a local control
-caused both multi-row inserts to fail on the first link. With ordering,
-`RETURNING seq` matched the independently read rows.
+caused both multi-row inserts to fail on the first link. Sorting the ids
+from `RETURNING seq` gave exactly the new ids on the independent reader.
+That checks membership. The fold below verifies **stored order**. No
+ordering of the SQL result rows is required or established.
+
+The two original publication examples were ordering placeholders and
+failed the registry's version grammar. At `85ea269f` the interleaved
+trial uses two synthetic public statements that pass
+`publications.check_event`. The 16 database cases and one grammar check
+passed. Those digests are example values. A full approval, its source
+rows, signatures and authority remain outside this trial.
 
 The observer folds the intended inputs in order, using the assigned ids
 and timestamps. It compares canonical JSON and SHA-256 over the five fields
