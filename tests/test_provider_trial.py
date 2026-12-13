@@ -127,6 +127,45 @@ def test_a_retry_consumes_another_full_reservation_but_no_second_charge() -> Non
     assert budget.used == trial.Limits(1, 2, 20, 10, 2_000)
 
 
+@pytest.mark.parametrize(
+    "field", ["charges", "attempts", "input_tokens", "output_tokens", "microusd"]
+)
+def test_admission_also_checks_each_remaining_limit(field: str) -> None:
+    two = trial.Limits(2, 2, 20, 10, 2_000)
+    envelope = trial.Envelope(replace(two, **{field: getattr(two, field) - 1}), ATTEMPT)
+    envelope.admit("first")
+    with pytest.raises(ValueError, match=field):
+        envelope.admit("second")
+    assert envelope.used == trial.Limits(1, 1, 10, 5, 1_000)
+
+
+def test_a_wire_price_just_above_the_limit_must_not_round_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = httpx.MockTransport.handle_request
+    first = True
+
+    def over(self: httpx.MockTransport, request: httpx.Request) -> httpx.Response:
+        nonlocal first
+        response = original(self, request)
+        if not first:
+            return response
+        first = False
+        value = response.content.replace(b"0.001", b"0.001000000000000000001")
+        assert value != response.content
+        return httpx.Response(200, content=value)
+
+    monkeypatch.setattr(httpx.MockTransport, "handle_request", over)
+    with pytest.raises(ValueError, match="price"):
+        trial.run(LIMITS, attempt=ATTEMPT)
+
+
+def test_a_duplicate_identity_is_not_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(trial.upstream, "derive", lambda *args: "same-draw")
+    with pytest.raises(ValueError, match="identity"):
+        trial.run(LIMITS, attempt=ATTEMPT)
+
+
 def test_matched_decisions_retry_outage_probe_and_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket.socket, "__init__", forbidden)
     monkeypatch.setattr(socket, "getaddrinfo", forbidden)
@@ -135,7 +174,7 @@ def test_matched_decisions_retry_outage_probe_and_recovery(monkeypatch: pytest.M
     keys: set[str] = set()
     original = trial.TestClient.post
 
-    def watch(client: Any, path: str, **kwargs: Any) -> httpx.Response:
+    def watch(client: Any, path: str, **kwargs: Any) -> Any:
         assert path == "/api/agents/clinic/repeat-trial/decide"
         assert kwargs["headers"]["Idempotency-Key"] not in keys
         keys.add(kwargs["headers"]["Idempotency-Key"])
@@ -182,6 +221,7 @@ def test_matched_decisions_retry_outage_probe_and_recovery(monkeypatch: pytest.M
         assert arm["wrong_per_labelled"] == arm["wrong_automated"] / 10
         assert arm["wrong_per_automated"] == arm["wrong_automated"] / arm["automated"]
         assert arm["critical_automated"] == (0 if breaker else 1)
+        assert arm["critical_labelled"] == 2
         assert arm["review"] == (2 if breaker else 1)
         assert arm["abstain"] == (4 if breaker else 3)
         assert arm["provider_errors"] == 2 * arm["abstain"]
