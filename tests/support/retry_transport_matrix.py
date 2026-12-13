@@ -29,7 +29,7 @@ SALT = "A" * 43
 PAUSE = "2" * 64
 FHIR = "application/fhir+json"
 CDS = {"cds_invoke", "card_feedback"}
-LINKS = ("previous-2", "previous-1")
+LINKS = ("11111111-2222-4000-8000-000000000005", "11111111-2222-4000-8000-000000000004")
 AT = "2026-10-15T00:00:00Z"
 LATER = "2026-10-22T00:00:00Z"
 DIGEST = "sha256:" + "a" * 64
@@ -88,7 +88,7 @@ class Call:
     @property
     def query(self) -> str:
         if self.name in {"decide_fhir", "fhir_decide"}:
-            return "?after=previous-2&after=previous-1&shadow=true"
+            return f"?after={LINKS[0]}&after={LINKS[1]}&shadow=true"
         return ""
 
     def client(self, transport: httpx.MockTransport) -> Client:
@@ -131,8 +131,9 @@ class Call:
             if self.name in {"ask_action", "receipt"}:
                 body["repeated"] = True
             for path in self.unavailable:
-                if path == "proposed.cases":
-                    del body["proposed"]["cases"]
+                parent, dot, field_name = path.partition(".")
+                if dot:
+                    del body[parent][field_name]
                 else:
                     del body[path]
             body["replay"] = {"complete": not self.unavailable, "unavailable": self.unavailable}
@@ -143,7 +144,7 @@ class Call:
         )
 
 
-# JSON decisions, FHIR, SMART and CDS. The last two protocols below have no JSON replay member.
+# JSON decisions, FHIR, SMART and CDS. Only $decide and the CDS replies omit the replay member.
 def decision(ident: str) -> Object:
     return {
         "id": DECISION,
@@ -271,7 +272,9 @@ CONNECTION = {
     "set_by": "operator",
     "token": "none",
     "token_set_at": None,
+    "token_set_by": None,
     "origin_allowed_at": AT,
+    "origin_allowed_by": "operator",
 }
 
 ENGINE = [
@@ -355,7 +358,8 @@ ENGINE = [
          None, params={"approval_id": "approval-2"}),
     Call(Client.set_connection, "PUT /api/connections/{namespace}/{name}", 200,
          {"agent_id": SERVICE, "connection": CONNECTION},
-         {"endpoint": CONNECTION["endpoint"], "token": None, "allow_origin": True}, agent(SERVICE)),
+         {"endpoint": CONNECTION["endpoint"], "token": None, "allow_origin": True}, agent(SERVICE),
+         unavailable={"connection.endpoint": "not_kept"}),
     Call(Client.clear_connection, "DELETE /api/connections/{namespace}/{name}", 204, None,
          params=agent(SERVICE)),
 ]  # fmt: skip
@@ -383,7 +387,7 @@ MEMBER = {
     "created_by": "administrator",
 }
 JWKS = {"keys": [{"kid": "signer-1", "kty": "RSA", "alg": "RS384", "e": "AQAB", "n": "synthetic"}]}
-SUMMARY = [{"kid": "signer-1", "thumbprint": SHA}]
+SUMMARY = [{"kid": "signer-1", "kty": "RSA", "thumbprint": SHA}]
 ACCOUNTS = [
     Call(Client.request_access, "POST /api/auth/access-requests", 202,
          {"org": ORG, "requested": True}, {"org": ORG}),
@@ -417,9 +421,11 @@ ACCOUNTS = [
          {"client_id": "client-1", "name": "reader", "role": "service", "keys": SUMMARY,
           "created_at": AT, "created_by": "admin", "org": ORG, "scope": "system/*.rs",
           "token_endpoint": URL + "/auth/token"},
-         {"name": "reader", "role": "service", "jwks": JWKS, "scope": "system/*.rs"}),
+         {"name": "reader", "role": "service", "jwks": JWKS, "scope": "system/*.rs"},
+         unavailable={"token_endpoint": "not_kept"}),
     Call(Client.replace_client_keys, "POST /api/auth/clients/{client_id}/keys", 200,
-         {"client_id": "client-1", "keys": SUMMARY, "tokens_dropped": 2, "replaced_at": AT,
+         {"client_id": "client-1", "keys": SUMMARY, "keys_before": SUMMARY,
+          "tokens_dropped": 2, "replaced_at": AT,
           "replaced_by": "admin", "org": ORG}, {"jwks": JWKS}, {"client_id": "client-1"}),
     Call(Client.revoke_client, "DELETE /api/auth/clients/{client_id}", 204,
          None, params={"client_id": "client-1"}),
@@ -540,7 +546,7 @@ STORE = [
     Call(Client.complete_upload, "POST /api/store/uploads/{upload_id}/complete", 201, DRAFT,
          params={"upload_id": "upload-1"}),
     Call(Client.upload_part, "PUT /api/store/uploads/{upload_id}/parts/{n}", 200,
-         {"upload": "upload-1", "part": 0, "received": 1},
+         {"upload": "upload-1", "part": 0, "received": len(DATA)},
          DATA, {"upload_id": "upload-1", "n": 0}, {"upload_id": "upload-1", "n": 0, "data": DATA}),
     Call(Client.upload_archive, "POST /api/store/versions", 201, DRAFT, DATA,
          arguments={"archive": DATA}),

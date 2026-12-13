@@ -12,14 +12,17 @@ from uuid import UUID
 import httpx
 import pytest
 from jsonschema import Draft202012Validator
+from pydantic import BaseModel
 
 from mendari import log_format, retrying
 from mendari.client import OPERATIONS, Answer, CallFailed, Client
+from mendari.core import workflow_runs
 from mendari.core.log import export as log_export
 from mendari.errors import HubError
 from mendari.hub.client import RegistryClient
 from mendari.server import api_docs, fhir_contract, registry_contract
 from mendari.server.auth import PEOPLE_ONLY, permission_for
+from mendari.server.feedback_routes import OutcomeRecorded
 from mendari.server.idempotency import READS_THAT_CHAIN, ROUTES
 from mendari.server.shared import DecisionAnswer
 from mendari.server.written_routes import LabelRecorded
@@ -31,6 +34,7 @@ from tests.support.retry_transport_matrix import (
     FHIR,
     JUDGMENT,
     LAUNCH,
+    LINKS,
     ORG,
     PAUSE,
     PEM,
@@ -94,6 +98,11 @@ def test_the_public_calls_cover_exactly_the_keyed_routes() -> None:
 
 def test_scripted_replies_fit_the_existing_response_models() -> None:
     """Check the examples themselves without building an app or using a deployment."""
+    models: dict[str, type[BaseModel]] = {
+        "decide": DecisionAnswer,
+        "grade": LabelRecorded,
+        "outcome": OutcomeRecorded,
+    }
     for case in WITH_BODY:
         first = case.response(False).json()
         replay = case.response(True).json()
@@ -104,10 +113,9 @@ def test_scripted_replies_fit_the_existing_response_models() -> None:
             fhir_contract.FhirParameters.model_validate(case.body)
             fhir_contract.FhirCollection.model_validate(first)
             fhir_contract.FhirCollection.model_validate(replay)
-        elif case.name in {"decide", "grade"}:
-            model = DecisionAnswer if case.name == "decide" else LabelRecorded
-            model.model_validate(first)
-            model.model_validate(replay)
+        elif case.name in models:
+            models[case.name].model_validate(first)
+            models[case.name].model_validate(replay)
         else:
             # These contract builders supply the JSON schema for an otherwise free-form
             # success. Reuse them instead of copying the schema into this test.
@@ -129,6 +137,30 @@ def test_scripted_replies_fit_the_existing_response_models() -> None:
             validator = Draft202012Validator(media["schema"])
             validator.validate(first)
             validator.validate(replay)
+
+
+def test_representative_inputs_and_withheld_fields() -> None:
+    """Catch invalid examples and accidentally weakened replays, independently of Call.response."""
+    assert workflow_runs.named(LINKS) == LINKS
+    calls = {case.name: case for case in CALLS}
+    part = calls["upload_part"]
+    assert part.first and part.first["received"] == len(DATA)
+    assert {
+        case.name: field
+        for case in CALLS
+        for field, reason in case.unavailable.items()
+        if reason == "shown_once"
+    } == {
+        "create_api_key": "key",
+        "rotate_api_key": "key",
+        "create_invitation": "link",
+        "mint_publisher_token": "token",
+    }
+    assert "selected" not in calls["accept_invitation"].response(True).json()
+    assert "endpoint" not in calls["set_connection"].response(True).json()["connection"]
+    assert "token_endpoint" not in calls["register_client"].response(True).json()
+    counts = calls["test_version"].response(True).json()
+    assert "cases" not in counts and "cases" not in counts["proposed"]
 
 
 @dataclass(frozen=True)
@@ -218,7 +250,8 @@ class Wire:
         wants_receipt = case.name in {"decide_fhir", "smart_decide"}
         assert headers.get("mendari-answer-salt") == (SALT if wants_receipt else None)
         assert headers.get("prefer") == ("wait=2" if wants_receipt else None)
-        assert headers.get("x-mendari-job-pause") == (PAUSE if case.name == "advance_job" else None)
+        consent = case.name == "advance_job" and case.body == {"pay_again": True}
+        assert headers.get("x-mendari-job-pause") == (PAUSE if consent else None)
 
 
 def interrupt(at: str, original: httpx.Response) -> Callable[[httpx.Request], httpx.Response]:
@@ -425,6 +458,23 @@ def test_settled_step_wait_or_payment_is_for_another_call(paid: bool, pauses: li
     assert len(pauses) == 1 and answer.key == KEY and answer.status == status
     assert answer.job_step_settled and answer.replayed and answer.body == body
     assert answer.retry_after_s == (None if paid else 75)
+
+
+def test_a_new_job_step_gets_a_new_key_and_no_implicit_consent(pauses: list[float]) -> None:
+    paid = next(call for call in STORE if call.name == "advance_job")
+    plain = replace(paid, arguments={}, body={})
+    saved = plain.response(True)
+    wire = Wire(interrupt("after", plain.response(False)), saved, plain.response(False))
+    with plain.client(httpx.MockTransport(wire)) as client:
+        recovered = plain.invoke(client, None)
+        later = plain.invoke(client, None)
+    first, retry, next_step = wire.sent
+    assert first == retry and first.headers["idempotency-key"] == recovered.key
+    assert next_step.headers["idempotency-key"] == later.key != recovered.key
+    assert first.body == next_step.body == b"{}"
+    assert all("x-mendari-job-pause" not in sent.headers for sent in wire.sent)
+    check_answer(plain, recovered, saved, replayed=True)
+    assert not later.replayed and len(pauses) == 1
 
 
 # The remaining routes are outside Client.OPERATIONS. Check the method, template and
