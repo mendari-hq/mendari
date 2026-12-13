@@ -411,6 +411,32 @@ def test_observed_composition_cannot_be_copied_from_requested_placement() -> Non
     assert schedule["expected_by_worker"]["0"]["keyed"] == 54
 
 
+def test_lost_responses_are_failed_offers_without_inventing_placement_or_exposing_errors() -> None:
+    rows = experiment()
+    for n, error, band in ((0, "private-error", "private-age"), (100, "timeout", "ge_5s")):
+        lost = rows[B][n]
+        lost.status, lost.decision = 0, None
+        lost.confirmed_worker = lost.confirmed_keyed = lost.mixed = None
+        lost.error, lost.idle_band = error, band
+    result = report_for(rows)
+    assert result["failures"] and not result["isolation"]["zero_refusals"]
+    schedule = result["schedule"][B]
+    assert schedule["planned"] - schedule["confirmed"] == 2 and not schedule["missing"]
+    assert not any(schedule.get(k) for k in ("wrong_worker", "wrong_key", "unprimed"))
+    assert schedule["transport"]["errors"] == {"other": 1, "timeout": 1}
+    assert schedule["outside_transport"]["errors_by_idle"] == {"unknown": {"other": 1}}
+    group = result["phases"]["beside"][B]
+    assert group["statuses"]["error"] == 1 and group["scored_p99_ns"] is None
+    assert group["transport"]["errors_by_idle"] == {"ge_5s": {"timeout": 1}}
+    assert group["first"]["worker"] is group["first"]["keyed"] is None
+    rows[B][101].confirmed_worker = 1
+    rows[B][101].confirmed_keyed = True
+    rows[B].append(rows[B][100])  # a duplicate cannot erase a genuine mismatch
+    mismatch = report_for(rows)["schedule"][B]
+    assert mismatch["duplicates"] == 1
+    assert mismatch["wrong_worker"] == mismatch["wrong_key"] == 1
+
+
 def test_dropped_offer_is_visible_in_its_exact_planned_cell() -> None:
     rows = experiment()
     del rows[A][0]

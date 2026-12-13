@@ -40,6 +40,38 @@ class _Row:
     useful: bool
 
 
+def _transport(answers: Sequence[job.Answer]) -> dict[str, Any]:
+    """Aggregate only closed labels, including failed sends with no routing header."""
+    ages: Counter[str] = Counter()
+    errors: Counter[str] = Counter()
+    by_idle: dict[str, Counter[str]] = {}
+    for a in answers:
+        band = a.idle_band if a.idle_band == "new" or a.idle_band in job.IDLE_BANDS else "unknown"
+        ages[band] += 1
+        if not a.status:
+            code = a.error if a.error and a.error in job.TRANSPORT_ERRORS.values() else "other"
+            errors[code] += 1
+            by_idle.setdefault(band, Counter())[code] += 1
+    return {"idle_bands": dict(ages), "errors": dict(errors), "errors_by_idle": by_idle}
+
+
+def _unanswered(
+    summary: dict[str, Any], rows: list[job.Answer], unique: set[int], trial: Trial, org: str
+) -> None:
+    """The delivery audit treats absent echoes as mismatches. A transport failure stays
+    unconfirmed and fails that audit, but proves nothing about the answering worker."""
+    workers = len(summary["observed_by_worker"])
+    lost = {id(a): a for a in rows if not a.status and id(a) in unique}
+    for a in lost.values():
+        planned = intended_worker(trial, org, a.ordinal)
+        if a.confirmed_worker is None and 0 <= a.worker < workers and planned in (None, a.worker):
+            summary["wrong_worker"] -= 1
+        if a.confirmed_keyed is None and a.keyed == (a.ordinal % job.KEYED_EVERY == 0):
+            summary["wrong_key"] -= 1
+        if a.mixed is None and trial.controlled:
+            summary["unprimed"] -= 1
+
+
 def _counts(rows: Sequence[_Row], end: float) -> dict[str, Any]:
     useful = [row.answer for row in rows if row.useful]
     return {
@@ -199,6 +231,7 @@ def _outcomes(
     }
     if detailed:
         result.update(
+            transport=_transport(sent),
             carry_in=sum(a.intended < start for a in sent),
             sent_after=sum(a.sent >= end for a in due),
             in_flight_at_start=sum(a.sent < start < a.sent + a.took for a in stream),
@@ -444,12 +477,16 @@ def assess(
             summary, unique = audit_stream(org, plans[org], audited, intervals, trial, failures)
             if workers == 1:
                 del summary["observed_by_worker"]["1"]
+            summary["transport"] = _transport(rows)
+            if summary["transport"]["errors"]:
+                _unanswered(summary, audited, unique, trial, org)
             if rate != plans[org].rate:
                 failures.append(f"{org} harness: different offered rate")
             outside = [
                 a for a in rows if not any(lo <= a.sent < hi for lo, hi in intervals.values())
             ]
             summary["outside_statuses"] = job.statuses(outside)
+            summary["outside_transport"] = _transport(outside)
             if org == job.ORG_B and any(a.status != 200 for a in outside):
                 failures.append(f"{org} refused outside the phases")
             invalid = sum(observation(a, trial) is None for a in outside) if trial.observe else 0

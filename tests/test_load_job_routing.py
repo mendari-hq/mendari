@@ -166,6 +166,76 @@ def test_a_long_uptime_cannot_change_the_measured_full_read_by_one_nanosecond(
     assert a.sent == start / 1e9 and round(a.took * 1e9) == 14_400_001
 
 
+def test_transport_errors_keep_every_offer_once_and_age_each_callers_own_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.support import load_diagnostics as diag
+
+    class Connection(FakeConnection):
+        sock = object()
+
+        def read(self) -> bytes:
+            data = super().read()
+            if len(self.calls) == 5:
+                raise job.http.client.RemoteDisconnected("private-message")
+            if len(self.calls) == 7:
+                raise BrokenPipeError("private-message")
+            return data
+
+    Connection.calls.clear()
+    starts_ms = [0, 110, 200, 211, 5120, 5140, 5220, 5232, 6150]
+    times = iter((t + offset) * 1_000_000 for t in starts_ms for offset in (0, 10))
+    monkeypatch.setattr(job, "time", SimpleNamespace(perf_counter_ns=lambda: next(times)))
+    monkeypatch.setattr(job.http.client, "HTTPConnection", Connection)
+    stream = job._Stream([10, 11], "private-key", B, b"{}", trial=Trial("balanced"))
+    for n, start in enumerate(starts_ms):
+        stream._due.put((start / 1000, n))
+    stream._due.put(None)
+    stream._caller(0)
+    rows = [job.Answer(*astuple(a)) for a in stream.answers]
+    assert [a.ordinal for a in rows] == list(range(len(starts_ms)))
+    assert [w for w, _, _ in Connection.calls] == [10, 10, 11, 11, 10, 10, 11, 11, 10]
+    assert [a.error for a in rows if a.status == 0] == ["remote_disconnected", "broken_pipe"]
+    assert all(a.took == 0.01 for a in rows)
+    assert [a.idle_band for a in rows] == [
+        "new",
+        "100ms_to_1s",
+        "new",
+        "lt_100ms",
+        "ge_5s",
+        "new",
+        "4s_to_5s",
+        "new",
+        "1s_to_4s",
+    ]
+    counts = diag._transport(rows)
+    assert counts["errors_by_idle"] == {
+        "ge_5s": {"remote_disconnected": 1},
+        "4s_to_5s": {"broken_pipe": 1},
+    }
+    assert counts["idle_bands"]["new"] == 4
+    assert "private" not in json.dumps(counts)
+
+
+def test_a_malformed_success_does_not_drop_the_next_offer(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Malformed(FakeConnection):
+        def read(self) -> bytes:
+            data = super().read()
+            return b"[]" if len(self.calls) == 1 else data
+
+    Malformed.calls.clear()
+    monkeypatch.setattr(job.http.client, "HTTPConnection", Malformed)
+    stream = job._Stream([10], "", B, b"{}", trial=Trial("natural"))
+    stream._due.put((0, 0))
+    stream._due.put((1, 1))
+    stream._due.put(None)
+    stream._caller(0)
+    first, second = stream.answers
+    assert first.status == 200 and first.decision is None
+    assert first.error == "invalid_response" and second.decision == "private-2"
+    assert len(Malformed.calls) == 2
+
+
 def test_fixture_echoes_what_the_process_saw_and_snapshots_real_share_only_on_prime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

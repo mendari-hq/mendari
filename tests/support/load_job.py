@@ -73,6 +73,7 @@ import sys
 import tempfile
 import threading
 import time
+from bisect import bisect_right
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import astuple, dataclass, field
@@ -173,6 +174,21 @@ LOAD_ORG, ORG_A, ORG_B, PROBES_ORG = "default", "org-a", "org-b", "probes"
 # key never made.
 STRANGERS = "strangers"
 
+# Check specific subclasses before their parents (RemoteDisconnected is also a reset).
+TRANSPORT_ERRORS = {
+    http.client.RemoteDisconnected: "remote_disconnected",
+    http.client.IncompleteRead: "incomplete_read",
+    TimeoutError: "timeout",
+    BrokenPipeError: "broken_pipe",
+    ConnectionResetError: "reset",
+    ConnectionRefusedError: "refused",
+    http.client.HTTPException: "http",
+    OSError: "os",
+    ValueError: "invalid_response",
+}
+IDLE_BANDS = ("lt_100ms", "100ms_to_1s", "1s_to_4s", "4s_to_5s", "ge_5s")
+_IDLE_NS = (100_000_000, 1_000_000_000, 4_000_000_000, 5_000_000_000)
+
 
 @dataclass(frozen=True)
 class ShapeRow:
@@ -236,6 +252,7 @@ class Answer:
     confirmed_worker: int | None = None  # observed at the server, not the requested port
     confirmed_keyed: bool | None = None
     mixed: bool | None = None
+    idle_band: str = "unknown"
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -666,6 +683,7 @@ class _Stream:
 
         worker = index % len(self.ports)
         connections: dict[int, http.client.HTTPConnection] = {}
+        last_read: dict[int, int] = {}  # this caller's last full read on each connection
         # No timeout: the stream puts one `None` for each caller when its schedule ends, however
         # long before its first decision a caller starts.
         while (item := self._due.get()) is not None:
@@ -680,6 +698,11 @@ class _Stream:
                     "127.0.0.1", self.ports[worker], timeout=60
                 )
             connection = connections[worker]
+            previous = (
+                last_read.get(worker)
+                if self.trial and getattr(connection, "sock", None) is not None
+                else None
+            )
             key = f"ohk_{secrets.token_urlsafe(30)}" if self.strangers else self.key
             headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
             if keyed:
@@ -702,21 +725,44 @@ class _Stream:
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
                 read = got.read()
-                answer.took = (time.perf_counter_ns() - sent_ns) / 1e9
+                finished = time.perf_counter_ns()
+                answer.took = (finished - sent_ns) / 1e9
                 answer.status = got.status
                 answer.retry_after = got.getheader("retry-after")
                 if self.trial:
+                    last_read[worker] = finished
                     confirm(answer, got.getheader(ROUTE_HEADER))
                 if metered:
                     timing = got.getheader(HEADER)
                     if timing and len(timing) <= MAX_HEADER:
                         answer.timing = timing
                 if got.status == 200:
-                    answer.decision = json.loads(read).get("id")
+                    body = json.loads(read)
+                    if self.trial and (
+                        not isinstance(body, dict) or not isinstance(body.get("id"), str)
+                    ):
+                        raise ValueError("invalid decision response")
+                    answer.decision = body.get("id")
             except (OSError, http.client.HTTPException, ValueError) as error:
-                answer.took = (time.perf_counter_ns() - sent_ns) / 1e9
-                answer.error = f"{type(error).__name__}: {error}"[:200]
-                connections.pop(worker).close()
+                if not self.trial or not answer.status:  # preserve an already timed full read
+                    answer.took = (time.perf_counter_ns() - sent_ns) / 1e9
+                if self.trial:
+                    answer.error = next(
+                        (code for cls, code in TRANSPORT_ERRORS.items() if isinstance(error, cls)),
+                        "other",
+                    )
+                    last_read.pop(worker, None)
+                    with contextlib.suppress(OSError):
+                        connections.pop(worker).close()
+                else:
+                    answer.error = f"{type(error).__name__}: {error}"[:200]
+                    connections.pop(worker).close()
+            if self.trial:
+                answer.idle_band = (
+                    "new"
+                    if previous is None
+                    else IDLE_BANDS[bisect_right(_IDLE_NS, sent_ns - previous)]
+                )
             with self._guard:
                 self.answers.append(answer)
         for connection in connections.values():
