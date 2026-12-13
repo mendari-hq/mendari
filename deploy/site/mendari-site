@@ -1322,12 +1322,7 @@ cmd_restore() {
         registry_identity=$registry_log
     fi
     require_unsigned_registry
-    case $retries-$name in
-    legacy-*-after-0.5.0.dump)
-        die "this backup may contain newer retry records. Never restore it under the older image."
-        ;;
-    esac
-    answer=$(restore_file backup "$name") || die "could not verify the backup file."
+    answer=$(restore_file backup "$name" "$retries") || die "could not verify the backup file."
     read -r tag checksum suffix <<EOF
 $answer
 EOF

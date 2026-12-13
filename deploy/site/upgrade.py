@@ -133,6 +133,7 @@ def check_log(db: Any, *, registry: bool) -> None:
             raise Refused("registry signing keys differ from the stored commitments")
     if head is None:
         return
+    assert root is not None  # The paired presence check above already refused a missing root.
     rows = db.all(
         f"SELECT leaf, introduction FROM {log}_leaves WHERE seq IS NULL AND leaf > 0 "
         "ORDER BY leaf LIMIT ?",

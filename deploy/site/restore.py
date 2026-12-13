@@ -595,18 +595,28 @@ def inspect(plan: Plan) -> str:
     return f"site-state/1 swap {marks} {plan.audit} {plan.registry} -"
 
 
+def backup_digest(name: str, reader: str) -> str:
+    """Even a renamed rollback copy can carry retry records an older reader misreads."""
+    checked(reader, "legacy|current")
+    refusal = "this backup may contain newer retry records. Use the newer image."
+    if reader == "legacy":
+        require(not re.fullmatch(SAFETY, name), refusal)
+    checksum = site.digest(site.BACKUPS / checked(name, BACKUP), saving=True)
+    if reader == "legacy":
+        for receipt in site.BACKUPS.glob(".restore-*.json"):
+            if re.fullmatch(r"\.restore-[0-9]{20}\.json", receipt.name):
+                plan = json.loads(site.read_record(receipt))["plan"]
+                require(plan.get("safety_sha256") != checksum, refusal)
+    return checksum
+
+
 def main(action: str, *args: str) -> None:
     if action == "cut":
         print(capture(*args))
     elif action == "inspect":
         print(inspect(Plan.parse(*args)))
     elif action == "backup":
-        (name,) = args
-        print(
-            "site-backup/1",
-            site.digest(site.BACKUPS / checked(name, BACKUP), saving=True),
-            f"{secrets.randbelow(10**6):06d}",
-        )
+        print("site-backup/1", backup_digest(*args), f"{secrets.randbelow(10**6):06d}")
     elif action == "load":
         plan, _ = load()
         if not isinstance(plan, Rollback):

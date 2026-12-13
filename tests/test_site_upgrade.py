@@ -349,6 +349,7 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
     import subprocess
     import sys
 
+    from mendari import __version__
     from mendari.core.migration import migrate_database
     from tests.conftest import postgres_target
     from tests.support.older import older_engine, snapshot
@@ -375,18 +376,16 @@ def test_site_probe_on_the_released_registry_before_and_after_migration(tmp_path
 
         before = snapshot(target)
         source = probe(release.python)
-        from mendari import __version__
-
         config = ["keep", "-.-", "-", "unsigned"]
-        old = ["5", "3", *config, "0.5.0", "-"]
-        new = ["5", "4", *config, __version__, "-"]
-        assert source[:1] == ["site/3"] and source[2:] == ["5", "3", *old]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", *new]
+        previous = ["5", "3", *config, "0.5.0", "-"]
+        candidate = ["5", "4", *config, __version__, "-"]
+        assert source[:1] == ["site/3"] and source[2:] == ["5", "3", *previous]
+        assert probe(Path(sys.executable)) == [*source[:2], "5", "3", *candidate]
         assert snapshot(target) == before
         assert [s.migrated for s in migrate_database(target)] == [False, True]
         after = snapshot(target)
-        assert probe(release.python) == [*source[:2], "5", "4", *old]
-        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", *new]
+        assert probe(release.python) == [*source[:2], "5", "4", *previous]
+        assert probe(Path(sys.executable)) == [*source[:2], "5", "4", *candidate]
         assert snapshot(target) == after
 
 
