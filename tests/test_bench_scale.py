@@ -564,6 +564,28 @@ def test_an_incomplete_million_event_screen_cannot_count_as_a_pass() -> None:
         bench.validate_report(report)
 
 
+def test_recovered_queue_validates_one_million_event_cut_only() -> None:
+    path = Path(__file__).resolve().parents[1] / "notes/plans/e7-trials"
+    result = json.loads((path / "engine-1m-41-sqlite-queue.json").read_bytes())
+    recipe = bench.ScaleRecipe(**result["recipe"])
+    assert recipe == bench.ScaleRecipe("engine", 1_000_000, 41)
+    assert result["scope"] == "recovered SQLite queue only" and result["qualifying"] is False
+    assert result["pending"] == 100_000 and result["checkpoint_events"] == 429_246
+    assert result["initial_leaves"] == 1_000_002
+    assert sum(result["starting_cut"]["by_event"].values()) == recipe.events
+    assert result["starting_cut"]["rows"]["notes"] == result["initial_notes"] == 396_130
+    job = result["queue"]
+    bench._check_job(recipe, "queue", result["starting_cut"], job, False)
+    assert job["audited_reads"] == 1_000 and job["verified_events"] == 1_001_000
+    assert job["deep_offset"] == 79_950
+    assert sum(c["samples"] for c in job["cells"].values()) == 90
+    assert sum(sum(c["values_ms"]) for c in job["cells"].values()) == pytest.approx(
+        job["elapsed_ms"]
+    )
+    with pytest.raises(ValueError):
+        bench.validate_report(result)
+
+
 def test_a_failed_worker_reports_only_a_closed_location_and_class(clean: Path) -> None:
     from tests.support.bench_scale_limits import Guard, Limits
 
