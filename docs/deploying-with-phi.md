@@ -988,7 +988,7 @@ How to choose them:
   fails the call as this deployment's own, never the agent's. A name's lookup is held to its
   call's time, and one this server's resolver does not answer in time is the name's: a resolver
   outage shows as `timeout` on every agent at once, where one agent's service would show alone.
-- **Repeated calls**. Keep `MENDARI_PROVIDER_DRAW_WIDTH=1` for ordinary service.
+- **Repeated calls.** Keep `MENDARI_PROVIDER_DRAW_WIDTH` at `1` for ordinary service.
   In an isolated trial, setting it to `2` allows pairs within an eligible
   repeated agent service or LLM. At most one helper runs per decision,
   up to 32 per process at the defaults. A busy helper pool leaves the pair
