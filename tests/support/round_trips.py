@@ -379,7 +379,8 @@ class Measured:
 class RoundTrips:
     """The counter. One is installed for the process (`install`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, lightweight: bool = False) -> None:
+        self.lightweight = lightweight
         self._guard = threading.Lock()
         self._local = threading.local()
         # The session each thread's connection carries: (thread, connection) -> session.
@@ -531,8 +532,16 @@ class RoundTrips:
             phase = ("entry", "statement", "finish")[session._phase]
             if ends:
                 phase = "write_commit" if ran else "finish"
+                if session._phase == _OPENING and not session.exclusive and _read_only(queued):
+                    phase = "read_transaction"
             self._wire(phase, sent, answered)
         if session._phase == _OPENING:
+            # With pipeline timing enabled, the lock's opening ends at Sync, not at
+            # the preceding checkout check. Leave uninstrumented consumers alone.
+            if sent is not None:
+                if not session.opening:
+                    session.first_sent = sent
+                session.lock_sent, session.lock_answered = sent, answered
             session.opening += ran + ends
         else:
             session.statements += ran
@@ -590,6 +599,18 @@ def _ends(statement: str) -> bool:
     return statement.strip().rstrip(";").strip().upper() in ("COMMIT", "ROLLBACK")
 
 
+def _read_only(queued: list[str]) -> bool:
+    """D5 sends its entire bounded read, including COMMIT, before the session yields."""
+    begin = queued[0].strip().rstrip(";").upper()
+    return (
+        len(queued) >= 3
+        and begin.startswith("BEGIN ")
+        and begin.endswith("READ ONLY")
+        and queued[-2].lstrip()[:6].upper() == "SELECT"
+        and queued[-1].strip().rstrip(";").upper() == "COMMIT"
+    )
+
+
 # The stores' migrations (`_open_schema`'s `migration`): a statement one sends belongs to an open
 # that migrates its schema, `[open: schema]`, whatever its shape, even where it refuses before any
 # DDL (the engine's read, from `/4`, of what the log could not hold).
@@ -630,13 +651,17 @@ def installed() -> RoundTrips | None:
     return _installed
 
 
-def install() -> RoundTrips:
+def install(*, lightweight: bool = False) -> RoundTrips:
     """Put the counter in place for this process and return it; one already there is shared
-    (each `install` is paired with an `uninstall`)."""
+    (each `install` is paired with an `uninstall`). Only disposable load servers may
+    opt out of statement shapes, parameters and fetch counts. Never downgrade a
+    shared counter, or pass a timing-only one to a full measurement."""
     global _installed, _depth
+    if _installed is not None and _installed.lightweight != lightweight:
+        raise RuntimeError("cannot mix full and lightweight round-trip counters")
     _depth += 1
     if _installed is None:
-        _installed = RoundTrips()
+        _installed = RoundTrips(lightweight=lightweight)
         _wrap_wire(_installed)
         _wrap_backend(_installed)
     return _installed
@@ -702,7 +727,7 @@ def _wrap_wire(counter: RoundTrips) -> None:
     @contextmanager
     def counted_pipeline(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
         connection = self.pgconn
-        sent = time.perf_counter() if counter._wire is not None else None
+        sent = time.perf_counter() if counter._wire is not None or counter.lightweight else None
         try:
             with pipeline(self, *args, **kwargs) as made:
                 yield made
@@ -712,11 +737,15 @@ def _wrap_wire(counter: RoundTrips) -> None:
     execute = vars(psycopg.Cursor)["execute"]
 
     def counted_execute(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        pipelined = self._conn._pipeline is not None
+        if counter.lightweight and not pipelined:
+            return execute(self, query, *args, **kwargs)
         text = query.decode() if isinstance(query, bytes) else str(query)
-        if self._conn._pipeline is not None:
+        if pipelined:
             counter._pipelined(self._conn.pgconn, text)
-        params = args[0] if args else kwargs.get("params")
-        counter._executed(self._conn.pgconn, self, text, params)
+        if not counter.lightweight:
+            params = args[0] if args else kwargs.get("params")
+            counter._executed(self._conn.pgconn, self, text, params)
         return execute(self, query, *args, **kwargs)
 
     def fetched(name: str, rows_of: Callable[[Any], int]) -> None:
@@ -732,9 +761,10 @@ def _wrap_wire(counter: RoundTrips) -> None:
 
     _replace(psycopg.Connection, "pipeline", counted_pipeline)
     _replace(psycopg.Cursor, "execute", counted_execute)
-    fetched("fetchall", len)
-    fetched("fetchmany", len)
-    fetched("fetchone", lambda row: 0 if row is None else 1)
+    if not counter.lightweight:
+        fetched("fetchall", len)
+        fetched("fetchmany", len)
+        fetched("fetchone", lambda row: 0 if row is None else 1)
 
 
 def _wrap_backend(counter: RoundTrips) -> None:

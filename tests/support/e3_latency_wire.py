@@ -18,6 +18,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
+from functools import lru_cache
 from typing import Any
 
 from tests.support import load_observer as spy
@@ -36,7 +37,7 @@ _CALLERS = {
     "mendari.core.audit._decisions:_Decisions.record": "record",
 }
 SITES = (*dict.fromkeys(_CALLERS.values()), "other")
-TURNS = ("entry", "statement", "finish", "write_commit")
+TURNS = ("entry", "statement", "finish", "write_commit", "read_transaction")
 COSTS = ("pool", "check", *TURNS)
 EXTRA = ("provider", "preparation", "thread_return")
 TRANSACTION = ("transaction", "chain_wait", "chain_held")
@@ -44,7 +45,20 @@ TRANSACTION = ("transaction", "chain_wait", "chain_held")
 # v1, stage, reason, inclusive guard/auth (us), the original disjoint clocks (ns), then
 # attempts, turns and six durations (us) per site, provider attempts, extra times and CPU (us).
 # Exactly 384 bytes before base64. struct.pack rejects out-of-range fields instead of clipping.
-_HEADER = f"!BBBII{len(spy.PARTS)}Q" + "BB6I" * len(SITES) + "B4I"
+_PREFIX = f"!BBBII{len(spy.PARTS)}Q"
+_HEADER = _PREFIX + "BB6I" * len(SITES) + "B4I"
+
+
+@lru_cache(maxsize=128)
+def _layout(masks: bytes) -> tuple[str, tuple[tuple[str, ...], ...]]:
+    """v2 follows the version with one presence byte per site. Omit only zero
+    durations, so even a site with both kinds of combined turn keeps them separate."""
+    if not masks:
+        return _HEADER, (COSTS[:-1],) * len(SITES)
+    if len(masks) != len(SITES) or any(mask >> len(COSTS) for mask in masks):
+        raise ValueError("invalid site masks")
+    labels = tuple(tuple(k for i, k in enumerate(COSTS) if mask & (1 << i)) for mask in masks)
+    return _PREFIX + "".join(f"BB{len(row)}I" for row in labels) + "B4I", labels
 
 
 class Meter(spy.Meter):
@@ -102,22 +116,28 @@ class Meter(spy.Meter):
     def header(self) -> str:
         if super().header() == "invalid" or self.pending or self.previous != self._totals():
             return "invalid"
+        empty: Counter[str] = Counter()
+        rows = [self.sites.get(site, empty) for site in SITES]
+        masks = b""
+        if any(row["read_transaction"] for row in self.sites.values()):
+            masks = bytes(sum(1 << i for i, k in enumerate(COSTS) if row[k]) for row in rows)
+        layout, labels = _layout(masks)
         values = [
-            1,
+            2 if masks else 1,
             spy.STAGES.index(self.stage),
             spy.REASONS.index(self.reason),
             self.guard_ns // 1000,
             self.auth_ns // 1000,
             *(self.ns[p] for p in spy.PARTS),
         ]
-        for site in SITES:
-            row = self.sites.get(site, Counter())
-            values.extend([row["attempts"], row["trips"], *(row[p] // 1000 for p in COSTS)])
+        for row, keys in zip(rows, labels, strict=True):
+            values.extend([row["attempts"], row["trips"], *(row[p] // 1000 for p in keys)])
         values.extend(
             [self.providers, *(self.extra[p] // 1000 for p in EXTRA), self.cpu_ns // 1000]
         )
         try:
-            encoded = base64.b64encode(struct.pack(_HEADER, *values))
+            packed = struct.pack(layout, *values)
+            encoded = base64.b64encode(packed[:1] + masks + packed[1:])
         except struct.error:
             return "invalid"
         return encoded.decode("ascii") if len(encoded) <= spy.MAX_HEADER else "invalid"
@@ -127,13 +147,16 @@ def decode(header: str | None, took: float) -> dict[str, Any] | None:
     if not header or len(header) > spy.MAX_HEADER or not math.isfinite(took):
         return None
     try:
+        raw = base64.b64decode(header, validate=True)
+        masks = raw[1 : 1 + len(SITES)] if raw[0] == 2 else b""
+        layout, labels = _layout(masks)
         version, stage, reason, guard, auth, *values = struct.unpack(
-            _HEADER, base64.b64decode(header, validate=True)
+            layout, raw[:1] + raw[1 + len(masks) :]
         )
         base = [spy.STAGES[stage], spy.REASONS[reason], guard * 1000, auth * 1000]
     except (ValueError, binascii.Error, struct.error, IndexError):
         return None
-    if version != 1:
+    if version not in (1, 2):
         return None
     clocks = values[: len(spy.PARTS)]
     data = spy.decode(json.dumps([*base, *clocks]), took)
@@ -143,16 +166,17 @@ def decode(header: str | None, took: float) -> dict[str, Any] | None:
     offset = len(spy.PARTS)
     sites = {}
     used: Counter[str] = Counter()
-    for site in SITES:
-        width = 2 + len(COSTS)
+    for site, keys in zip(SITES, labels, strict=True):
+        width = 2 + len(keys)
         attempts, turns, *times = values[offset : offset + width]
         offset += width
         if not attempts:
             if turns or any(times):
                 return None
             continue
-        costs = dict(zip(COSTS, times, strict=True))
-        if not turns and any(costs[k] for k in TURNS):
+        costs = dict.fromkeys(COSTS if masks else keys, 0)
+        costs.update(zip(keys, times, strict=True))
+        if not turns and any(costs.get(k) for k in TURNS):
             return None
         used.update(costs)
         sites[site] = {
@@ -287,7 +311,9 @@ def summarize(samples: list[dict[str, Any]], tail: list[dict[str, Any]]) -> dict
             "attempts": sum(s["attempts"] for s in active),
             "trips": sum(s["trips"] for s in active),
             "tail_responses": len(slow),
-            "tail_mean_ms": {k: round(sum(s["ms"][k] for s in slow) / len(tail), 4) for k in COSTS},
+            "tail_mean_ms": {
+                k: round(sum(s["ms"].get(k, 0) for s in slow) / len(tail), 4) for k in COSTS
+            },
         }
     return {
         "sites": sites,

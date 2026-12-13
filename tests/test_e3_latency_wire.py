@@ -15,6 +15,164 @@ CREDENTIAL = "mendari.core.audit._machines:_Machines.api_key"
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
 
 
+def test_counter_mode_is_explicit_and_does_not_change_under_a_shared_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The suite's own ratchet may already be installed. Exercise an isolated registry.
+    monkeypatch.setattr(trips, "_installed", None)
+    monkeypatch.setattr(trips, "_depth", 0)
+    monkeypatch.setattr(trips, "_undo", [])
+    monkeypatch.setattr(trips, "_wrap_wire", lambda _: None)
+    monkeypatch.setattr(trips, "_wrap_backend", lambda _: None)
+    for light in (False, True):
+        counter = trips.install(lightweight=True) if light else trips.install()
+        assert counter.lightweight is light
+        assert trips.install(lightweight=light) is counter
+        with pytest.raises(RuntimeError, match="lightweight"):
+            trips.install(lightweight=not light)
+        trips.uninstall()
+        assert trips.installed() is counter
+        trips.uninstall()
+        assert trips.installed() is None
+
+
+@pytest.mark.parametrize("lightweight", [False, True])
+def test_pipeline_turns_and_lock_times_do_not_need_cursor_analysis(
+    monkeypatch: pytest.MonkeyPatch, lightweight: bool
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import psycopg
+
+    from tests.support.load_server import Sessions
+
+    class Cursor:
+        _conn = SimpleNamespace(pgconn=object(), _pipeline=True)
+
+    cursor = Cursor()
+    conn = cursor._conn
+    times = iter([1, 4, 6, 7, 9, 10])
+    monkeypatch.setattr(trips, "time", SimpleNamespace(perf_counter=lambda: next(times)))
+    monkeypatch.setattr(trips, "_replace", monkeypatch.setattr)
+    monkeypatch.setattr(psycopg.Connection, "pipeline", lambda _: nullcontext())
+    monkeypatch.setattr(psycopg.Cursor, "execute", lambda *_: None)
+    monkeypatch.setattr(psycopg.Cursor, "fetchone", lambda _: (1,))
+    if lightweight:
+        for fn in ("parameters_of", "shape", "written"):
+            monkeypatch.setattr(trips, fn, lambda *_: pytest.fail("unexpected cursor analysis"))
+    counter = trips.RoundTrips(lightweight=True) if lightweight else trips.RoundTrips()
+    trips._wrap_wire(counter)
+    sessions = Sessions(counter)
+    events: list[tuple[str, float, float]] = []
+    counter.listen_wire(lambda kind, sent, answered: events.append((kind, sent, answered)))
+    execute: Any = psycopg.Cursor.execute
+    fetch: Any = psycopg.Cursor.fetchone
+    with counter.measure() as measured:
+        s = counter._ask(trips.EXCLUSIVE, exclusive=True)
+        counter._trip(conn.pgconn, 2, 3)  # checkout validation
+        with psycopg.Connection.pipeline(conn):  # type: ignore[arg-type]
+            execute(cursor, "BEGIN")
+            execute(cursor, "SELECT 1")
+        fetch(cursor)
+        counter._enter(s, conn.pgconn)
+        with psycopg.Connection.pipeline(conn):  # type: ignore[arg-type]
+            execute(cursor, "INSERT INTO t VALUES (%s)", ("abc",))
+            execute(Cursor(), "COMMIT")
+        fetch(cursor)
+        counter._leave(s)
+        counter._done(s)
+    assert events == [("entry", 2, 3), ("entry", 4, 6), ("write_commit", 7, 9)]
+    assert measured.round_trips == s.round_trips == 3 and measured.under_lock == [1]
+    assert (s.asked, s.done, s.lock_wait_s, s.held_s) == (1, 10, 2, 3)
+    assert sessions.take() == {"queued": [1], "held": [(6, 9, s.site)]}
+    assert s.shapes == ({} if lightweight else {"INSERT t": 1})
+    assert (s.parameters, s.param_bytes, s.rows_under_lock) == (
+        (0, 0, 0) if lightweight else (1, 3, 2)
+    )
+
+
+def test_a_read_only_opening_with_commit_is_one_complete_read_turn() -> None:
+    import base64
+
+    from tests.support import e3_latency_wire as wire
+
+    c = trips.RoundTrips()
+    clock = Clock()
+    meter = wire.Meter(clock.now)
+    c.listen_wire(meter.trip)
+    c.listen(meter.session)
+    conn = object()
+    for site in (
+        CREDENTIAL,
+        "mendari.core.audit._base:_Base.ready_to_keep",
+        "mendari.core.audit._governance:_Governance.active_approval",
+    ):
+        session = c._ask(trips.SHARED, exclusive=False)
+        session.site = site
+        with meter.section("transaction"):
+            with meter.section("readers"), meter.section("check"):
+                clock.advance(1)
+                c._trip(conn, clock.now() / 1e9 - 0.001, clock.now() / 1e9)
+            for sql in (
+                "BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY",
+                "SET LOCAL lock_timeout = 3000",
+                "SET LOCAL statement_timeout = 5000",
+                "SELECT value FROM t WHERE id = %s",
+                "COMMIT",
+            ):
+                c._pipelined(conn, sql)
+            sent = clock.now() / 1e9
+            clock.advance(5)
+            c._pipeline_trip(conn, clock.now() / 1e9, sent=sent)
+            c._enter(session, conn)
+            c._leave(session)
+        c._done(session)
+        assert session.round_trips == 2
+    clock.session(meter, RECORD, combined=True)
+    header = meter.header()
+    assert len(header.encode("ascii")) <= spy.MAX_HEADER
+    took = clock.now() / 1e9
+    raw = base64.b64decode(header)
+    assert raw[0] == 2
+    assert wire.decode(base64.b64encode(raw[:-1]).decode(), took) is None
+    assert wire.decode(base64.b64encode(b"\x02\xff" + raw[2:]).decode(), took) is None
+    sample = wire.decode(header, took)
+    assert sample is not None
+    sites = sample["wire"]["sites"]
+    for name in ("credential", "retirement", "approval"):
+        row = sites[name]
+        assert row["trips"] == 2 and row["attempts"] == 1
+        assert row["ms"]["read_transaction"] == 5 and row["ms"]["check"] == 1
+        assert row["ms"]["write_commit"] == 0 and sum(row["ms"].values()) == 6
+    assert sites["record"]["ms"]["write_commit"] == 6
+    assert sample["ms"]["chain_held"] == 4
+    summary = wire.summarize([sample["wire"]], [sample["wire"]])
+    assert summary["sites"]["credential"]["tail_mean_ms"]["read_transaction"] == 5
+
+
+def test_mixed_turns_fit_one_site_but_a_header_that_would_overflow_is_invalid() -> None:
+    from tests.support import e3_latency_wire as wire
+
+    clock = Clock()
+    meter = wire.Meter(clock.now)
+    for site in (*wire._CALLERS, "unknown"):
+        with meter.section("transaction"):
+            with meter.section("readers"):
+                clock.advance(1)
+                with meter.section("check"):
+                    clock.trip(meter, "entry", 1)
+            for name in wire.TURNS:
+                clock.trip(meter, name, 2)
+        meter.session(trips.SessionTrips("unit", site, False, opening=1 + len(wire.TURNS)))
+        if site == CREDENTIAL:
+            sample = wire.decode(meter.header(), clock.now() / 1e9)
+            assert sample is not None
+            times = sample["wire"]["sites"]["credential"]["ms"]
+            assert times["write_commit"] == times["read_transaction"] == 2
+    assert meter.header() == "invalid"
+
+
 def test_rollback_of_an_unentered_session_is_a_finish_even_after_a_failed_opening(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
