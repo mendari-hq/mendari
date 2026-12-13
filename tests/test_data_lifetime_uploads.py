@@ -12,11 +12,14 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from mendari import AuditStore, load_agent
+from mendari import AuditStore, Decision, load_agent
+from mendari.core import tenancy
 from mendari.core.agent_store import AgentStore, StoreError
 from mendari.core.phi import PhiPolicy
 from mendari.errors import HubError
+from mendari.evals import ledger
 from mendari.evals.corrections import jsonl
+from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from tests.conftest import encrypted_store, message
@@ -30,6 +33,8 @@ NAME = "synthetic-lavender-53"
 TEXT = "synthetic-pêche-28"
 ATTACHED = "synthetic-thé-79"
 IDS = ["synthetic-id-amethyst", "synthetic-id-topaz"]
+GROUP = "synthetic-échantillon-".ljust(64, "x")
+TAIL = "-synthetic-tail"
 
 
 def _version(agents: AgentStore, base: Path) -> str:
@@ -196,6 +201,133 @@ def test_retained_uploaded_cases(tmp_path: Path, mode: str) -> None:
         cleaned(store)
     with AuditStore(path, phi=policy) as reopened:
         cleaned(reopened)
+
+
+def _jobs(agents: AgentStore) -> JobStore:
+    return JobStore(
+        agents,
+        served=dict,
+        decision_for=lambda agent, variants: Decision(agent, providers=dict(variants)),
+    )
+
+
+def _evaluate(agents: AgentStore, base: Path) -> tuple[str, str, str, bytes]:
+    """Evaluate an uploaded dataset with the fixture's declared channel subgroup, offline."""
+    version = _version(agents, base)
+    raw = jsonl(
+        [
+            {
+                "id": IDS[0],
+                "input": message(TEXT),
+                "labels": {"destination": "nurse"},
+                "attributes": {"channel": GROUP + TAIL},
+            },
+            {
+                "id": IDS[1],
+                "input": message("synthetic sibling"),
+                "attributes": {"channel": "portal"},
+            },
+        ]
+    )
+    upload = _stage(agents, raw, len(raw) // 2)
+    lease = agents.claim_upload(ORG_A, upload, None)
+    made = agents.add_dataset(
+        ORG_A, agents.uploaded(ORG_A, upload), by=AUTHOR, name=NAME, digest=version, lease=lease
+    )
+    agents.finish_upload(ORG_A, upload)
+    assert made["sealed"] and agents.dataset_bytes(ORG_A, made["id"]) == (raw, NAME)
+    jobs = _jobs(agents)
+    state = jobs.create(ORG_A, by=AUTHOR, digest=version, dataset={"id": made["id"]})
+    assert state["state"] == "queued"
+    for _ in range(2):
+        state = jobs.advance(ORG_A, state["id"], reader="reader")
+        if state["state"] == "done":
+            break
+    assert state["state"] == "done" and state["done"] == 2 and state["report_id"]
+    return version, made["id"], state["id"], raw
+
+
+def test_retained_subgroup(tmp_path: Path) -> None:
+    """A subgroup is copied to plain JSON, including a dynamic report key."""
+    path = tmp_path / "evaluation.sqlite"
+
+    def history(current: AuditStore) -> None:
+        agents = AgentStore(current, scratch=tmp_path / "read")
+        job = _jobs(agents).job(ORG_A, job_id)
+        assert job["id"] == job_id and job["digest"] == version
+        assert job["dataset"] == {"id": dataset} and job["dataset_sha256"] == digest
+        assert job["report_id"] == saved["id"]
+        with current._db.snapshot() as db:
+            assert db.all("SELECT id, dataset, report, ledger FROM eval_reports") == [saved]
+            (row,) = db.all("SELECT header FROM store_jobs WHERE id = ?", (job_id,))
+        header = lifetime.parse(row["header"])
+        assert header["dataset"]["name"] == NAME and header["dataset"]["sha256"] == digest
+        with tenancy.acting_for(ORG_B):
+            assert not current.reports()
+        with tenancy.acting_for(ORG_A):
+            (report,) = current.reports()
+        assert saved["dataset"] == NAME and lifetime.parse(saved["report"]) == report
+        assert report["run"]["id"] == saved["id"] and report["run"]["job"] == job_id
+        assert report["subgroups"]["channel"][GROUP]["n"] == 1
+        assert [miss["case"] for miss in report["misclassified"]] == [hashed]
+        kept = ledger.Ledger.loads(saved["ledger"].encode())
+        assert kept.cases[0]["c"] == hashed and kept.cases[0]["a"] == {"channel": GROUP}
+        assert report["ledger"]["id"] == kept.id
+        assert inspect_store(path, current.phi, markers) == {
+            "prefix": ["eval_reports.ledger", "eval_reports.report", "store_datasets.data"],
+            "suffix": ["store_datasets.data"],
+            "input": ["store_datasets.data"],
+            "id": ["store_datasets.data"],
+            "hashed": ["eval_reports.ledger", "eval_reports.report"],
+            "name": [
+                "eval_reports.dataset",
+                "eval_reports.ledger",
+                "eval_reports.report",
+                "store_datasets.name",
+                "store_datasets.report",
+                "store_jobs.header",
+            ],
+        }
+        assert current.verify(notes=True)["ok"]
+
+    with encrypted_store(path) as store:
+        agents = AgentStore(store, scratch=tmp_path / "scratch")
+        version, dataset, job_id, raw = _evaluate(agents, tmp_path)
+        digest = hashlib.sha256(raw).hexdigest()
+        hashed = ledger.case_hash(ledger.case_key(raw), IDS[0])
+        markers = {
+            "prefix": GROUP,
+            "suffix": TAIL,
+            "input": TEXT,
+            "id": IDS[0],
+            "hashed": hashed,
+            "name": NAME,
+        }
+        with store._db.snapshot() as db:
+            (saved,) = db.all("SELECT id, dataset, report, ledger FROM eval_reports")
+        history(store)
+        withdrawn = agents.withdraw(ORG_A, version, by="author")
+        assert (
+            agents.purge(now=datetime.fromisoformat(withdrawn["state_at"]) + timedelta(days=31)) > 0
+        )
+        assert agents.verify()["files"] == 0
+        history(store)
+    with encrypted_store(path) as reopened:
+        assert AgentStore(reopened, scratch=tmp_path / "read").verify()["files"] == 0
+        history(reopened)
+
+
+def test_a_truncated_evaluation_ledger_cannot_pass_as_clear(tmp_path: Path) -> None:
+    path = tmp_path / "damaged-ledger.sqlite"
+    with encrypted_store(path) as store:
+        agents = AgentStore(store, scratch=tmp_path / "scratch")
+        _evaluate(agents, tmp_path)
+        assert "eval_reports.ledger" in inspect_store(path, store.phi, {"prefix": GROUP})["prefix"]
+        with store._db.session(exclusive=True) as db:
+            (row,) = db.all("SELECT ledger FROM eval_reports")
+            db.all("UPDATE eval_reports SET ledger = ?", (row["ledger"].splitlines()[0],))
+        with pytest.raises(ValueError, match=r"unreadable.*eval_reports\.ledger"):
+            inspect_store(path, store.phi, {"prefix": GROUP})
 
 
 @pytest.mark.parametrize("mode", ["off", "encrypt"])
