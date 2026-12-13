@@ -12,14 +12,14 @@ import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar, copy_context
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from mendari.core import patterns, tenancy
-from mendari.errors import ProviderError
+from mendari.errors import OutOfResources, ProviderError
 from mendari.providers import deadline
-from mendari.providers.base import METER, RUN, Meter, Provider, ProviderOutput
+from mendari.providers.base import METER, RUN, Meter, Provider, ProviderOutput, not_made
 from mendari.providers.batch import shared
 from mendari.providers.upstream import running
 
@@ -183,7 +183,11 @@ class Dispatcher:
             # A sibling submission may have retired the pool while this
             # request was still queued. Wake its owner without a second send.
             if work.cancelled() and done.set_running_or_notify_cancel():
-                first.error = ProviderError("unavailable", "the repeat worker did not start")
+                # An executor callback can run in another caller's context.
+                # Live draws have no measured run to mark.
+                first.error = Context().run(
+                    not_made, OutOfResources(), "the repeat worker did not start"
+                )
                 done.set_result(None)
 
         second = None
