@@ -509,3 +509,73 @@ def test_warmup_is_separate_even_when_a_reply_crosses_the_cut() -> None:
 def test_reject_unsupported_observation_bounds(options: REPORT) -> None:
     with pytest.raises(ValueError):
         Scorer(Plan(SMALL), **options)
+
+
+def test_issuer_cannot_relabel_a_steady_minute_to_skip_the_service_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minute = Plan.minute
+
+    def relabel(plan: Plan, i: int) -> Minute:
+        m = minute(plan, i)
+        return replace(m, mode="fault", fault="cache_expiry", jobs=()) if i == 2 else m
+
+    monkeypatch.setattr(Plan, "minute", relabel)
+    result = control(
+        Plan(SMALL, control_minutes=5), lambda o: refused(o) if o.minute == 2 and o.slot == 0 else o
+    )
+    assert {"schedule", "steady_success", "fault", "jobs"} <= set(result["failures"])
+    assert result["minutes"][2]["mode"] == "steady"
+
+
+def test_one_probe_refusal_fails_even_when_p99_is_fast_and_the_rate_is_met() -> None:
+    plan = Plan(SMALL, control_minutes=35)
+    score = Scorer(plan)
+    for _ in range(30):
+        score.close_minute(None)
+    m = plan.minute(30)
+    for offer in plan.offers(30):
+        row = observed(offer)
+        score.observe(refused(row) if row.slot == m.workload else row)
+    score.observe(replace(observed(next(plan.offers(30))), slot=m.count))
+    score.close_minute(sampled(m))
+    minute = score.finish()["minutes"][30]
+    assert minute["p99_ns"]["live"] == 10 * MS
+    assert minute["cells"]["live"]["refused"] == 1
+    assert minute["failures"] == ["probe_refusal", "unexpected"]
+    with pytest.raises(ValueError, match="finished"):
+        score.finish()
+
+
+def test_no_observations_or_tail_samples_survive_a_minute_seal() -> None:
+    import weakref
+
+    class Ephemeral(Observation):
+        pass
+
+    plan = Plan(THOUSAND, control_minutes=5)
+    score = Scorer(plan)
+    for i in range(5):
+        for o in plan.offers(i):
+            item = Ephemeral(
+                o.minute,
+                o.slot,
+                o.due_ns,
+                o.operation,
+                o.owner,
+                o.due_ns,
+                o.due_ns + o.slot,
+                200,
+                True,
+            )
+            ref = weakref.ref(item)
+            score.observe(item)
+            del item
+            assert ref() is None
+        interval = score._open[i]
+        assert len(interval.seen) == 25  # one bit per slot, no status or timing rows
+        for key, tail in interval.tails.items():
+            assert len(tail) <= interval.cells[key]["scheduled"] // 100 + 1
+        score.close_minute(sampled(plan.minute(i)))
+        assert not score._open
+    assert score.finish()["checks_ok"]
