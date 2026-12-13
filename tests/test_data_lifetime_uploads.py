@@ -6,14 +6,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from datetime import datetime, timedelta
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import AuditStore, Decision, load_agent
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.core.agent_store import AgentStore, StoreError
 from mendari.core.phi import PhiPolicy
 from mendari.errors import HubError
@@ -367,7 +368,8 @@ def test_a_substituted_dataset_is_not_proof_of_absence(tmp_path: Path, mode: str
             inspect_store(path, policy, {"text": TEXT})
 
 
-def test_retained_withdrawal(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("millisecond", "removed_at_equality"), [(0, 0), (123, 2)])
+def test_retained_withdrawal(tmp_path: Path, millisecond: int, removed_at_equality: int) -> None:
     """An admitted archive becomes files. Another owner still needs one of those files."""
     path = tmp_path / "version.sqlite"
     root = renamed(tmp_path)
@@ -394,10 +396,24 @@ def test_retained_withdrawal(tmp_path: Path) -> None:
     def history(reader: AgentStore) -> None:
         version = reader.version(ORG_A, made.digest)
         assert version["state"] == "withdrawn" and version["id"] == made.id
+        assert version["state_at"] == stamp.isoformat(timespec="milliseconds")
         assert version["digest"] == made.digest and version["files"] == made.row["files"]
         (withdrawn,) = of(reader.store, f"store_version:{made.id}", "store_version.withdrawn")
         assert withdrawn["payload"]["reason"] == reason
         assert withdrawn["payload"]["digest"] == made.digest
+
+    def at_boundary(current: AuditStore) -> None:
+        if removed_at_equality:
+            purged(current)
+        else:
+            reader = AgentStore(current, scratch=tmp_path / "read")
+            history(reader)
+            assert reader.files(ORG_A, made.digest)[filename] == private.encode()
+            assert inspect_store(path, current.phi, marks) == {
+                **before,
+                "reason": ["audit_events.payload"],
+            }
+            assert current.verify(notes=True)["ok"] and reader.verify()["ok"]
 
     def purged(current: AuditStore) -> None:
         reader = AgentStore(current, scratch=tmp_path / "read")
@@ -423,7 +439,11 @@ def test_retained_withdrawal(tmp_path: Path) -> None:
         assert verified["ok"] and verified["freed"] == verified["versions"] == 1
         assert current.verify(notes=True)["ok"]
 
-    with encrypted_store(path) as store:
+    stamp = datetime(2026, 7, 10, 12, 0, 0, millisecond * 1000, UTC)
+    with (
+        clock.override(utc=lambda: stamp, monotonic=time.monotonic, chain_uses_clock=True),
+        encrypted_store(path) as store,
+    ):
         agents = AgentStore(store, scratch=tmp_path / "scratch")
         agents.add_key(ORG_A, archive.public_pem(key.public_key()).decode(), by=AUTHOR)
         upload = _stage(agents, raw, len(raw) // 2)
@@ -459,13 +479,25 @@ def test_retained_withdrawal(tmp_path: Path) -> None:
         answer = agents.withdraw(ORG_A, made.digest, by="operator", reason=reason)
         history(agents)
         at = datetime.fromisoformat(answer["state_at"])
+        assert at == stamp
         assert agents.purge(now=at + timedelta(days=29)) == 0
+        boundary = at + timedelta(days=30)
+        assert agents.purge(now=boundary - timedelta(milliseconds=1)) == 0
         assert inspect_store(path, store.phi, marks) == {
             **before,
             "reason": ["audit_events.payload"],
         }
-        assert agents.purge(now=at + timedelta(days=31)) == 2  # manifest and private file
-        purged(store)
+        # A gap in the current writer. The stored timestamp has three decimal
+        # places. At equality the cutoff has none or six and is compared as text.
+        assert agents.purge(now=boundary) == removed_at_equality
+        at_boundary(store)
+    with encrypted_store(path) as later:
+        at_boundary(later)
+        agents = AgentStore(later, scratch=tmp_path / "read")
+        # By the following tick both the private file and manifest have gone.
+        assert agents.purge(now=boundary + timedelta(milliseconds=1)) == 2 - removed_at_equality
+        purged(later)
+        assert agents.purge(now=at + timedelta(days=31)) == 0
     with encrypted_store(path) as reopened:
         purged(reopened)
 

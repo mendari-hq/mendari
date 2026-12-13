@@ -753,6 +753,7 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "store_versions.id",
             "store_versions.digest",
             "store_versions.files",
+            "store_versions.state_at",
             "audit_events.decision_id",
             "audit_events.payload",
         },

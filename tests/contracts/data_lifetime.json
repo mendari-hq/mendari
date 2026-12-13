@@ -339,8 +339,8 @@
     },
     "withdrawal": {
       "status": "retained",
-      "fields": ["store_files.data", "store_files.sha256", "store_versions.id", "store_versions.digest", "store_versions.files", "audit_events.decision_id", "audit_events.payload"],
-      "scope": "After withdrawing a signed upload, a purge at day 29 kept its bytes. At day 31 it removed the private file and manifest. The file shared with a second owner, both version file lists, withdrawn id, digest, filenames and withdrawal reason remained"
+      "fields": ["store_files.data", "store_files.sha256", "store_versions.id", "store_versions.digest", "store_versions.files", "store_versions.state_at", "audit_events.decision_id", "audit_events.payload"],
+      "scope": "At exactly 30 days after withdrawal, the private member and manifest survived at .000 but were removed at .123. Both were gone one millisecond later. The shared file, version id, timestamp, digest, file list and withdrawal reason remained"
     },
     "registry_deletion": {
       "status": "retained",
@@ -2939,7 +2939,7 @@
         "created_by": {"sql": "TEXT", "check": "identity"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "state": {"sql": "TEXT", "check": "scalar"},
-        "state_at": {"sql": "TEXT", "check": "scalar"},
+        "state_at": {"sql": "TEXT", "check": "scalar", "proofs": ["withdrawal"]},
         "pulled": {
           "sql": "TEXT",
           "check": "content",
