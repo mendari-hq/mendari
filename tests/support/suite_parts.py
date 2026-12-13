@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The suite in parts, run side by side: `pytest --suite-part 2/3` runs the second of three.
+"""The suite in parts, run side by side: `pytest --suite-part 2/6` runs the second of six.
 
 CI's job `coverage-run` runs the default suite under coverage.py, on Python 3.12, on SQLite and
 Postgres, as the job `test` runs it plain: the tracer makes each test about 1.8 times slower
