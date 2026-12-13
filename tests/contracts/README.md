@@ -91,6 +91,11 @@ or removal. The groups explain the replay fix, registry migration, new log
 routes, revised withdrawal descriptions, administrative archive lookup and
 the original per-route retry operation and response. The four new dispatch
 attributes are included for every observed route, even when inactive.
+Eight explanation-only changes describe repeat behavior for scheduled
+work, checks, publisher keys and immutable publications. Each entry pins
+the exact old and new `reason`. The policy stays the same. The
+[API guide](../../docs/guides/api.md#operations-without-keyed-replay)
+lists every operation outside keyed replay.
 The engine /5 pin's metadata also lists five interval fields already
 understood by 0.5.0. The observation requires their exact declaration and
 the revised pin digest. The physical catalog, event payloads and value sets

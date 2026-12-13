@@ -8405,5 +8405,90 @@
       }
     ],
     "reason": "ADR-0037 documents the replay header on existing keyed decisions, holds and action routes, including the immutable judgment of a repeated action request. Synchronous evaluations now reserve the run and return the saved report."
+  },
+  {
+    "fields": [
+      {
+        "after": "a new purge checks remaining work and can record another summary",
+        "before": "natural: retention again purges nothing more",
+        "path": [
+          "http",
+          "retry",
+          "GET /api/internal/retention",
+          "reason"
+        ]
+      },
+      {
+        "after": "a backup report updates the last recorded status",
+        "before": "natural: a backup of the day; again writes the same day's",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/internal/backup",
+          "reason"
+        ]
+      },
+      {
+        "after": "the export starts at the supplied head and can include later activity",
+        "before": "natural: it reads; asked again with the same last head, the same answer",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/internal/log/export",
+          "reason"
+        ]
+      },
+      {
+        "after": "each test attempts another delivery and can record its result",
+        "before": "a test post that records nothing: again is a second test, its purpose",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/system/alerts/test",
+          "reason"
+        ]
+      },
+      {
+        "after": "a fresh check of the chain",
+        "before": "a read of the chain",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/system/audit/verify",
+          "reason"
+        ]
+      },
+      {
+        "after": "a fresh check of EHR configuration",
+        "before": "it reads the EHR and records nothing",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/system/ehr-check",
+          "reason"
+        ]
+      },
+      {
+        "after": "publisher key id",
+        "before": "natural: a signed record carries its own key (its nonce or its id), and the same nonce is refused again",
+        "path": [
+          "http",
+          "retry",
+          "POST /registry/v1/namespaces/{namespace}/keys",
+          "reason"
+        ]
+      },
+      {
+        "after": "an existing version is immutable and can return 409 even for the same archive",
+        "before": "natural: the same archive (its digest) is answered as the first, another is `409`",
+        "path": [
+          "http",
+          "retry",
+          "PUT /registry/v1/agents/{namespace}/{name}/{version}",
+          "reason"
+        ]
+      }
+    ],
+    "reason": "Eight explanations clarify existing ADR-0037 exceptions. Jobs report progress, exports can grow, repeated probes can send alerts, publisher keys use their own IDs and published versions remain immutable. Each operation keeps its original policy."
   }
 ]
