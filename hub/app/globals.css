@@ -464,17 +464,17 @@ h3 {
 .pull { font-size: var(--text-sm); color: var(--color-text); white-space: pre-wrap; }
 .copy-cmd button { font-size: var(--text-sm); }
 
-.install-note {
-  margin: var(--space-3) 0 0;
-  font-size: var(--text-sm);
-  color: var(--color-band-muted);
-  overflow-wrap: anywhere;
-}
-
-.install-note code,
-.install-note .mono {
-  color: var(--color-terminal-text);
-}
+.install-note { font-size: var(--text-sm); color: var(--color-band-muted); }
+.release-details { margin-top: var(--space-4); font-size: var(--text-sm); }
+.release-details summary { font-weight: 600; padding-block: 10px; }
+.release-details :focus-visible, .install-card:focus-within .release-details summary:focus-visible { outline-color: var(--color-terminal-accent); }
+.release-details dl { border-bottom: 1px solid var(--color-band-line); }
+.release-details dl div { display: grid; grid-template-columns: 7rem 1fr; padding: 10px 0; border-top: 1px solid var(--color-band-line); }
+.release-details dd { margin: 0; font-size: 1em; }
+.release-details dt { color: var(--color-band-muted); }
+.release-details h3 { margin-top: 24px; }
+.release-details pre { white-space: pre-wrap; font-size: var(--text-md); padding: var(--space-3); background: var(--color-terminal); }
+.release-details button { color: var(--color-text); }
 
 /* ADR-0012 Trust Groups & Panels --------------------------------------------------------------- */
 

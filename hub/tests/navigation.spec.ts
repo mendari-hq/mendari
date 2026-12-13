@@ -47,3 +47,12 @@ test("evaluation retry preserves the requested version", async ({ page }) => {
   await retry.click();
   await expect(page).toHaveURL(UNREACHABLE + path);
 });
+
+test("developer instructions use the selected agent without executing it", async ({ page }) => {
+  await page.goto("/agents/mendari/portal-message-agent");
+  const section = page.getByRole("region", { name: /shadow-test this agent/ });
+  await section.getByText("Check the release and prepare an evaluation").press("Enter");
+  await expect(section.locator("pre")).toHaveText("mendari eval mendari/portal-message-agent --dataset your-cases.jsonl");
+  await expect(section.getByRole("button", { name: "Copy digest" })).toBeVisible();
+  await expect(section.getByRole("button", { name: "Copy evaluation command" })).toBeVisible();
+});

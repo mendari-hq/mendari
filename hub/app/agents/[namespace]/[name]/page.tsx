@@ -25,7 +25,7 @@ import { RegistryUnavailablePage } from "@/app/registry-unavailable";
 
 import { Icon } from "@/app/icons";
 import { SectionLinks } from "@/app/section-links";
-import { CopyCommand } from "./copy-command";
+import { CopyButton, CopyCommand } from "./copy-command";
 import { PublishedEvaluationsSection } from "./evaluations";
 import { EvidenceGroupView } from "./forest";
 
@@ -108,6 +108,7 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
       : null;
   const { checked, claimed } = latest;
   const agentHref = `/agents/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+  const evalCommand = `mendari eval ${detail.id} --dataset your-cases.jsonl`;
   const links: [string, string][] = [
     ["checked-heading", "Registry checks"], ["claimed-heading", "Publisher claims"],
     ["published-evaluations-heading", "Evaluations"], ["evidence-heading", "Site evidence"],
@@ -299,14 +300,30 @@ export default async function AgentPage({ params }: { params: Promise<Params> })
           <h2 id="use-heading">Try &amp; shadow-test this agent</h2>
           <span className="install-tag mono">Signature &amp; digest verified on pull</span>
         </div>
+        <p className="install-note">
+          These commands run in your terminal. Review the Decision Card, providers and data handling first.
+        </p>
         {checked.signature.verified ? (
           <CopyCommand command={`pip install mendari && mendari pull ${detail.id}`} />
         ) : <p className="notice notice-danger">Resolve the signature issue before pulling this version.</p>}
-        <p className="install-note">
-          Pulls verify the signed archive (<span className="mono">{checked.signature.key_id}</span>) and digest{" "}
-          <span className="mono">{checked.digest.slice(0, 19)}…</span>, then cache it for local shadow evaluation with{" "}
-          <code>mendari eval {detail.id} --dataset your-cases.jsonl</code> — add <code>--share</code> to publish zero-PHI site counts back to the Hub.
-        </p>
+        <details className="release-details">
+          <summary>Check the release and prepare an evaluation</summary>
+          <p>The pull command fetches the latest available release. Check the downloaded digest against the version shown here before running anything.</p>
+          <dl>
+            <div><dt>Version</dt><dd className="mono">{latest.version}</dd></div>
+            <div><dt>Signing key</dt><dd className="mono">{checked.signature.key_id}</dd></div>
+            <div><dt>Digest</dt><dd className="mono">{checked.digest}</dd></div>
+          </dl>
+          <CopyButton label="Copy digest" command={checked.digest} />
+          {checked.signature.verified && (
+            <>
+              <h3>Evaluate on synthetic cases</h3>
+              <p>Replace the example filename with a synthetic dataset. Check whether providers contact an external service. Adding <code>--share</code> publishes site counts.</p>
+              <pre><code>{evalCommand}</code></pre>
+              <CopyButton label="Copy evaluation command" command={evalCommand} />
+            </>
+          )}
+        </details>
       </section>
       <a className="back-top" href="#content">Back to overview ↑</a>
     </div>

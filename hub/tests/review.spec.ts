@@ -33,6 +33,7 @@ if (stage === "before" || stage === "after") {
           if (screen === "preferences") await page.getByRole("button", { name: "Display settings" }).click();
           if (screen === "guide") await page.getByRole("button", { name: "Getting started" }).click();
           await page.evaluate(() => document.fonts.ready);
+          if (screen === "local") await page.locator(".release-details summary").click();
           if (path.includes("#")) await page.locator("#" + path.split("#")[1]).scrollIntoViewIfNeeded();
           const key = [screen, device, colorScheme].join("-");
           await page.screenshot({ path: dir + "/" + key + ".jpg", quality: 84, animations: "disabled" });
