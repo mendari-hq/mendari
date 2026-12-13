@@ -70,3 +70,62 @@ The current SQLite queue index starts with status and priority. The agent
 index starts with the agent ID. Neither can seek directly to an organization.
 The empty organization can therefore require many unrelated rows to be
 examined before returning an empty page.
+
+## Private index comparison
+
+The [SQL measurements](queue-index-diagnostic.json) used a disposable copy
+of that same closed database. The product schema, writer and reader are
+unchanged. All three plans returned identical complete rows and current
+feedback counts on twelve pages. The ordered witness separately checked
+the IDs, organizations, agents, priorities and ratings. Nine pages cover
+the three organizations crossed with the three filters at limit 50. The
+others cover limits 100 and 500 and a deep page of 50 at offset 79,950.
+
+The following times are milliseconds for a single SQL observation per
+plan, including materializing rows. The HTTP, application, input audit,
+log integration and verification costs are outside these timings.
+
+| Page | Existing query | Organization index | Both indexes |
+|---|---:|---:|---:|
+| Empty, no filter | 19,273.227 | 0.572 | 0.349 |
+| Empty, common agent | 18,257.664 | 0.099 | 0.129 |
+| Small, no filter | 5,319.214 | 51.413 | 27.689 |
+| Small, common agent | 5,322.478 | 1.238 | 0.836 |
+| Largest, missing agent | 0.302 | 18,118.954 | 1.029 |
+| Largest, common agent | 12.247 | 9.368 | 9.498 |
+| Largest, deep read | 19,985.375 | 19.757 | 41.275 |
+
+The organization index alone made the missing-agent case much worse
+when forced for that filtered read. The existing query can rule out the
+missing agent first. With both indexes the filter sought directly to
+the organization and agent. The existing empty unfiltered query fired
+16,125 SQLite progress callbacks at 100 virtual machine instructions per
+callback. Both indexed versions completed in fewer than 100 instructions.
+In the saved record `steps_per_100` counts those callbacks.
+
+### Method and cost
+
+Use only a fresh private copy of the same synthetic cut. The initial
+plan calls [the existing pending-page query](../../../src/mendari/core/audit/_decisions.py)
+with an organization, optional agent, pending status, limit and offset.
+The next plan adds `trial_owner`. The final plan also adds
+`trial_owner_agent`. The exact statements and query plans are in the
+measurements. Each partial index includes only pending rows and orders
+by organization, optionally agent, then the existing priority expression,
+creation time and decision ID.
+
+For the two alternatives, use the same columns and feedback subqueries
+from `_WITH_RATINGS`. Force the tested index with `INDEXED BY`, retain
+the organization and optional agent predicates, use the literal
+`review_status = 'pending'` and apply the exact priority order, limit and
+offset. Run each group in a read transaction. Compare complete ordered
+rows to the first plan before retaining timings. Every indexed read avoided
+a temporary sort. No application opened the altered catalog.
+
+The first index took 16.57 seconds to build and added 8,372,224 bytes.
+The second took 17.48 seconds and added 9,728,000 bytes. Each build was
+followed by a WAL checkpoint outside the timed interval. Plan order was
+fixed, shared-host load varied and cache state was uncontrolled. The
+measurements support testing both access paths in a future compatible
+layout. They leave write cost, migration, rollback, concurrent readers,
+Postgres and end-to-end service timing unmeasured.
