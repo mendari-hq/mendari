@@ -440,6 +440,21 @@ class _Slice:
     attempted: tuple[str, ...] = ()
     discarded: int = 0
     uncertain: bool = False
+    refused_send: bool = False
+
+    @property
+    def paid_if_unsaved(self) -> bool:
+        """A failed save discards completed cases as well as the case under way.
+
+        Keep every send in the ledger. Only the interrupted case can have
+        a counted send that Run established was refused without payment.
+        A missing classification leaves all known calls in scope.
+        """
+        return (
+            self.uncertain
+            or self.paid
+            or sum(m.calls for m in self.usage.values()) > int(self.refused_send)
+        )
 
     @property
     def turned(self) -> TurnedAway | None:
@@ -966,7 +981,9 @@ class JobStore:
                     error.add_note(usage_said(unkept))
                 else:
                     lost_cases = len(part.whole.lines) if part.whole else part.discarded
-                    failed = _job_steps.End("unsaved", lost_cases, paid=True, unkept=unkept)
+                    failed = _job_steps.End(
+                        "unsaved", lost_cases, paid=part.paid_if_unsaved, unkept=unkept
+                    )
                     raise _refusal(failed, row, done) from None
             raise
 
@@ -1137,7 +1154,7 @@ class JobStore:
                     owner.writer is not None and owner.writer.committed
                 ):
                     raise
-                paid = part.uncertain or any(metered.calls for metered in part.usage.values())
+                paid = part.paid_if_unsaved
                 with tenancy.acting_for(org):
                     unkept = owner.count(self.store, part.usage, instant)
                 unrecorded = EvaluationUnrecorded(
@@ -1676,6 +1693,9 @@ class JobStore:
             ended=ended,
             under_way=under_way is not None,
             paid=paid,
+            refused_send=under_way is not None
+            and not paid
+            and any(m.calls for m in under_way.usage.values()),
             gave_up=gave_up,
             denied=denied,
             attempted=tuple(attempted),
