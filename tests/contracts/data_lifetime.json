@@ -316,6 +316,16 @@
       "status": "retained",
       "fields": ["automation_holds.reason", "governance_approvals.reference", "registry_approvals.reference", "registry_approvals.registry", "decisions.record", "audit_events.payload"],
       "scope": "After lift, both revocations and decision erasure, operator prose remained in the hold, risk and local registry approval rows and their events. The tested decision retained the risk reference and used the hold id. No registry connection"
+    },
+    "grade_history": {
+      "status": "retained",
+      "fields": ["written_rounds.id", "written_rounds.header", "written_rounds.ledger", "written_items.id", "written_items.round_id", "written_items.item", "written_assignments.id", "written_assignments.round_id", "written_assignments.item_id", "written_assignments.user_id", "written_assignments.grades", "audit_events.payload"],
+      "scope": "Closing after one of two grades removed the supplied draft and blocked the second submission. The round header, ledger, item and assignment links, grader ids, grade with its salt and event commitment survived in both plain and encrypted trials"
+    },
+    "open_assignment": {
+      "status": "retained",
+      "fields": ["written_assignments.id", "written_assignments.user_id"],
+      "scope": "A zero-day scheduled purge hid an encrypted draft and left both previously read assignments open. After reopening, the first grader could submit by assignment id. Subsequent close counted it and refused the other grader"
     }
   },
   "tables": {
@@ -506,7 +516,7 @@
         "payload": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["proposal", "verdict", "feedback", "governance"],
+          "proofs": ["proposal", "verdict", "feedback", "governance", "grade_history"],
           "encoding": "JSON",
           "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -2950,23 +2960,28 @@
       "readers": "Assigned grader and grading coordinator",
       "lifetime": "history",
       "copies": ["audit_events.payload", "written_rounds.report", "@api", "@export"],
-      "unknowns": "Ending assignments leaves grades and their commitments",
+      "unknowns": "Closing ends open assignments. A prior reader submitted a grade after body purge in the open round. Concurrent submissions are unmeasured",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history", "open_assignment"]},
         "org": {"sql": "TEXT", "check": "identity"},
-        "round_id": {"sql": "TEXT", "check": "scalar"},
-        "item_id": {"sql": "TEXT", "check": "scalar"},
-        "user_id": {"sql": "TEXT", "check": "identity"},
+        "round_id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
+        "item_id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
+        "user_id": {"sql": "TEXT", "check": "identity", "proofs": ["grade_history", "open_assignment"]},
         "membership_id": {"sql": "TEXT", "check": "identity"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "ended_at": {"sql": "TEXT", "check": "scalar"},
         "grades": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["grade_history"],
           "encoding": "JSON",
           "key": "Salted grade commitment in history, no cell seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Salt and criterion-to-level map"}
+          "variants": {"value": "Salt and criterion-to-level map"},
+          "copies": ["audit_events.payload", "written_rounds.report", "@api", "@export"],
+          "references": {
+            "audit_events.payload": "Grade commitment with assignment, round, item and grader ids. The salt stays with the grade"
+          }
         },
         "graded_at": {"sql": "TEXT", "check": "scalar"}
       }
@@ -2982,10 +2997,25 @@
       "copies": ["written_assignments.item_id", "audit_events.payload", "@api", "@export"],
       "unknowns": "Unmeasured assignments in flight, independent input lineage and interrupted closure",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
-        "round_id": {"sql": "TEXT", "check": "scalar"},
+        "id": {
+          "sql": "TEXT",
+          "check": "scalar",
+          "proofs": ["grade_history"],
+          "copies": ["written_assignments.item_id"],
+          "references": {"written_assignments.item_id": "The item row id an assignment joins to its grading body"}
+        },
+        "round_id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
         "org": {"sql": "TEXT", "check": "identity"},
-        "item": {"sql": "TEXT", "check": "scalar"},
+        "item": {
+          "sql": "TEXT",
+          "check": "scalar",
+          "proofs": ["grade_history"],
+          "copies": ["written_rounds.ledger", "audit_events.payload", "@export"],
+          "references": {
+            "written_rounds.ledger": "The same item id in the run's case line",
+            "audit_events.payload": "Item id in the assignment, item read and grading events"
+          }
+        },
         "body": {
           "sql": "TEXT",
           "check": "content",
@@ -3023,7 +3053,7 @@
       ],
       "unknowns": "Close removes item bodies, not definitions, evidence, grades or the result",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {"sql": "TEXT", "check": "scalar", "proofs": ["grade_history"]},
         "org": {"sql": "TEXT", "check": "identity"},
         "agent_id": {"sql": "TEXT", "check": "scalar"},
         "agent_digest": {"sql": "TEXT", "check": "scalar"},
@@ -3032,6 +3062,7 @@
         "header": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["grade_history"],
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -3040,6 +3071,7 @@
         "ledger": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["grade_history"],
           "encoding": "UTF-8 JSON Lines",
           "key": "Committed by the creation event. No cell seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",

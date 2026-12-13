@@ -17,6 +17,7 @@ from typing import Any
 from mendari.core import actions
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError
+from mendari.evals.written import WrittenLedger
 from mendari.hub import archive
 from tests.support import data_lifetime as lifetime
 from tests.support import writer_pin
@@ -148,6 +149,10 @@ def locations(
     return {name: sorted(fields) for name, fields in hits.items()}
 
 
+def _valid_salt(value: Any) -> bool:
+    return isinstance(value, str) and len(base64.b64decode(value, validate=True)) == 32
+
+
 def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     """Use stored format indicators, never infer absence from the current deployment mode."""
     if field == "decision_inputs.ciphertext":
@@ -166,8 +171,7 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
             not isinstance(note, dict)
             or set(note) != {"text", "salt"}
             or not isinstance(note["text"], str)
-            or not isinstance(note["salt"], str)
-            or len(base64.b64decode(note["salt"], validate=True)) != 32
+            or not _valid_salt(note["salt"])
         ):
             raise ValueError
         # Both proposal writers serialize the name and arguments inside the note's
@@ -207,6 +211,11 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
             raise ValueError
         return cases
     if field in {"eval_reports.ledger", "written_rounds.ledger"}:
+        if not isinstance(value, str):
+            raise ValueError
+        if field == "written_rounds.ledger":
+            # A syntactically valid prefix can be missing the very cases we are seeking.
+            WrittenLedger.loads(value.encode())
         return _json_lines(value)
     if field == "store_files.data" and (
         len(value) != row["size"] or hashlib.sha256(value).hexdigest() != row["sha256"]
@@ -233,6 +242,15 @@ def _check_erasure(table: str, row: sqlite3.Row) -> None:
 
 def check_document(rule: lifetime.Rule, field: str, variant: str, document: Any) -> None:
     """Use the pin's path notation on actual values. This is an allowlist, not a schema."""
+    if field == "written_assignments.grades" and (
+        not isinstance(document, dict)
+        or set(document) != {"salt", "values"}
+        or not _valid_salt(document["salt"])
+        or not isinstance(document["values"], dict)
+        or not document["values"]
+        or not all(isinstance(level, str) and level for level in document["values"].values())
+    ):
+        raise ValueError("invalid grade")
     if field in lifetime.EVENTS.values():
         keys = writer_pin.keys_of(document)
     else:
@@ -260,6 +278,11 @@ def inspect_store(path: Path, phi: PhiPolicy, markers: Mapping[str, str]) -> dic
             for row in db.execute(f'SELECT * FROM "{table}"'):
                 if table in {"notes", "written_items"}:
                     _check_erasure(table, row)
+                if table == "written_assignments" and (
+                    (row["grades"] is None) != (row["graded_at"] is None)
+                    or (row["grades"] is not None and row["ended_at"] is None)
+                ):
+                    raise ValueError("unreadable submission in written_assignments.grades")
                 if table in {"settings", "hub_meta", "smart_sessions"}:
                     tag = {"settings": "name", "hub_meta": "key", "smart_sessions": "kind"}[table]
                     case = lifetime.variant(rules, table, row[tag])
