@@ -513,6 +513,11 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/vectors/log/keys\.json$"],
         [r"^tests/test_log_format\.py$"],
         [r"^tests/test_deploy\.py$"],
+        [
+            r"^notes/plans/e7-trials/engine-100k-41-postgres\.json$",
+            r"^notes/plans/e7-trials/engine-100k-41-sqlite\.json$",
+            r"^notes/plans/e7-trials/engine-100k-41-sqlite-queue\.json$",
+        ],
         [r"^src/mendari/core/layouts\.json$"],
         [r"^tests/contracts/releases/0\.5\.0/http\.json$"],
         [r"^tests/support/bench_data_registry\.py$"],
@@ -526,6 +531,14 @@ def test_the_history_is_scanned_for_secrets() -> None:
         assert signer_type["regexTarget"] == "match"
         assert signer_type["regexes"] == [rf"^key: {Ed25519PrivateKey.__name__}\s*$"]
     definitions, rules = config["allowlists"][-4:-2]
+    survivors = config["allowlists"][-5]
+    assert survivors["targetRules"] == ["generic-api-key"]
+    assert survivors["regexTarget"] == "match"
+    for suffix in ("postgres", "sqlite", "sqlite-queue"):
+        file = ROOT / f"notes/plans/e7-trials/engine-100k-41-{suffix}.json"
+        digest = json.loads(file.read_bytes())["fixture"]["controls"]["idempotency_keys"]
+        assert re.fullmatch(r"[a-f0-9]{64}", digest)
+        assert survivors["regexes"] == [f'^idempotency_keys":"{digest}"$']
     for digest in (definitions, rules):
         assert digest["targetRules"] == ["generic-api-key"] and digest["regexTarget"] == "match"
     assert definitions["regexes"] == [r'^[a-z0-9_.]+": "[0-9a-f]{64}"$']

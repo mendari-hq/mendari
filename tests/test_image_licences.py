@@ -634,6 +634,40 @@ def test_a_scanned_sbom_passes_when_every_licence_is_allowed_and_everything_is_l
     }
 
 
+def test_buildkits_dual_licence_needs_the_reviewed_dateutil_distribution() -> None:
+    site = Path(str(importlib.metadata.distribution("python-dateutil").locate_file("")))
+    (dist,) = (
+        d for d in notices.distributions(site, site, "venv") if d["name"] == "python-dateutil"
+    )
+    name, version = dist["name"], dist["version"]
+    assert version == "2.9.0.post0" == LOCKED[name]["version"]
+    alias = "LicenseRef-Dual-License"
+    package = _package(name, f"pkg:pypi/{name}@{version}", alias)
+    found = {
+        "dists": [dist],
+        "components": [],
+        "crates": [],
+        "sources": [],
+        "debian": {"packages": []},
+    }
+    assert check.scan(_sbom(package), found) == []
+    assert check.evaluate(alias, [], name) == 0
+    for change in (
+        {"licence": "BSD License"},
+        {"licence_files": []},
+        {"licence_sha256": []},
+        {"licence_sha256": ["a" * 64]},
+        {"licence": "unknown"},
+    ):
+        assert check.scan(_sbom(package), {**found, "dists": [{**dist, **change}]})
+    assert check.scan(_sbom({**package, "licenseConcluded": "NO-SUCH-LICENSE"}), found)
+    assert check.scan(_sbom({**package, "name": "another"}), found)
+    for who, release in (("another", version), (name, "3.0.0")):
+        other = _package(who, f"pkg:pypi/{who}@{release}", alias)
+        mismatch = {**dist, "name": who, "version": release}
+        assert check.scan(_sbom(other), {**found, "dists": [mismatch]})
+
+
 def test_a_scanned_sbom_names_each_package_it_refuses() -> None:
     found = _found()
     found["sources"] = []  # carrier's source is not published
