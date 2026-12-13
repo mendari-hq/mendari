@@ -8,7 +8,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 const agent = "/agents/mendari/portal-message-agent";
 const screens: Record<string, string> = {
   catalog: "/", agent, evaluation: agent + "/evaluation", publisher: "/publishers/mendari",
-  empty: "/?risk=4", failure: "/?q=failure-test", missing: "/agents/example/missing",
+  comparison: agent + "/evaluation#compare-0", local: agent + "#use-heading",
+  evidence: agent + "#evidence-heading", empty: "/?risk=4", failure: "/?q=failure-test", missing: "/agents/example/missing",
   palette: "/", preferences: "/", guide: "/", shell: "/",
 };
 const stage = process.env.HUB_REVIEW;
@@ -32,6 +33,7 @@ if (stage === "before" || stage === "after") {
           if (screen === "preferences") await page.getByRole("button", { name: "Display settings" }).click();
           if (screen === "guide") await page.getByRole("button", { name: "Getting started" }).click();
           await page.evaluate(() => document.fonts.ready);
+          if (path.includes("#")) await page.locator("#" + path.split("#")[1]).scrollIntoViewIfNeeded();
           const key = [screen, device, colorScheme].join("-");
           await page.screenshot({ path: dir + "/" + key + ".jpg", quality: 84, animations: "disabled" });
           await page.evaluate(axe.source);

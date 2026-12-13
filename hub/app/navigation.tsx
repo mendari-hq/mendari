@@ -18,6 +18,7 @@ export function Navigation() {
   const [query, setQuery] = useState("");
 
   function openSearch() {
+    setQuery("");
     dialog.current?.showModal();
     field.current?.focus();
   }
@@ -58,7 +59,7 @@ export function Navigation() {
           <Icon name="search" /><span>Search</span><kbd>⌘ K</kbd>
         </button>
       </div>
-      <dialog ref={dialog} aria-labelledby="commands-title" onKeyDown={move} onClose={() => setQuery("")}>
+      <dialog ref={dialog} aria-labelledby="commands-title" onKeyDown={move}>
         <div className="dialog-head">
           <h2 id="commands-title">Search and commands</h2>
           <button className="icon-button" aria-label="Close" onClick={() => dialog.current?.close()}><Icon name="close" /></button>

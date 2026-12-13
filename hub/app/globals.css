@@ -561,10 +561,46 @@ h3 {
 
 /* The evaluation page (app/agents/[namespace]/[name]/evaluation): the publisher's signed
    evaluations in words, the configurations compared, and what the numbers do not show. */
-.group.eval-what,
-.group.eval-compare {
-  border-left: 4px solid var(--color-accent);
+.eval-page .group, .eval-page .panel { margin-block: var(--space-5); }
+.eval-page .group-head { margin-bottom: var(--space-4); }
+.eval-page .group-sub { max-width: 92ch; font-size: var(--text-md); }
+.eval-page .group.claimed .group-head { color: var(--color-warning); }
+.eval-page .trust-strip { font-variant-numeric: tabular-nums; }
+.eval-page .eval-what .item { padding-block: var(--space-4); }
+.eval-page .eval-what .item:first-child { padding-top: 0; }
+.eval-page .eval-what dd { max-width: 84ch; }
+.eval-page .eval-what .eval-line { margin-top: var(--space-2); }
+.eval-page .eval-stack th .eval-sub { margin-top: 6px; }
+.eval-page .eval-stack td.num { font-family: var(--font-mono); }
+.eval-page .eval-stack td::before { font-family: var(--font-sans); }
+.eval-page .eval-stack .eval-interval { display: inline-block; }
+.eval-page .eval-stack th { color: var(--color-text); }
+.eval-page .eval-stack thead th { padding-block: var(--space-4); vertical-align: bottom; }
+.eval-page .eval-links, .eval-page .eval-critical, .eval-page .eval-claimed {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  padding: 0;
+  list-style: none;
+  gap: var(--space-4);
 }
+.eval-page .eval-links a { display: block; font-weight: 600; margin-bottom: 6px; }
+.eval-page .eval-links li, .eval-page .eval-claimed li, .eval-page .eval-critical li {
+  padding: var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+}
+.eval-page .eval-critical li.eval-flag { background: var(--color-warning-soft); }
+.eval-page .eval-verdict { border-radius: var(--radius); padding: var(--space-5); }
+.eval-page .eval-verdict-head { font-size: 1.25rem; max-width: 68ch; }
+.eval-page .eval-verdict p { line-height: 1.6; }
+.eval-page .eval-records li { padding: var(--space-4); }
+.eval-page .eval-limits li { padding: 5px 0; }
+@media (max-width: 760px) {
+  .eval-page .eval-stack td.num { min-width: 0; text-align: left; padding-block: 10px; }
+  .eval-page .eval-stack td + td { border-top: 1px solid var(--color-border); }
+  .eval-page .eval-stack th[scope="row"] { background: var(--color-sunken); padding: 10px; }
+  .eval-page .eval-stack tbody tr { padding: 12px; }
+}
+
 
 .group.eval-none {
   border-left: 4px solid var(--color-warning);

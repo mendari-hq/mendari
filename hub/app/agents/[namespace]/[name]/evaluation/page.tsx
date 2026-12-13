@@ -13,6 +13,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { SectionLinks } from "@/app/section-links";
 import { RegistryUnavailablePage } from "@/app/registry-unavailable";
 import {
   badgeMarkdown,
@@ -91,7 +92,7 @@ export default async function EvaluationPage({
   try {
     evaluation = await agentEvaluation(namespace, name, version);
   } catch (error) {
-    if (error instanceof RegistryUnavailable) return <RegistryUnavailablePage retry={here} />;
+    if (error instanceof RegistryUnavailable) return <RegistryUnavailablePage retry={version ? `${here}?version=${encodeURIComponent(version)}` : here} />;
     throw error;
   }
   if (!evaluation) notFound();
@@ -106,6 +107,19 @@ export default async function EvaluationPage({
   const markdown = site && registry ? badgeMarkdown(`${registry}${badgePath(namespace, name)}`, `${site}${here}`) : null;
   const publisherType = evaluation.publisher.publisher_type;
   const title = agent?.name || evaluation.id;
+  const status = {
+    evaluated: "Results published", none: "No published results",
+    not_verified: "Verification failed", recalled: "Recalled",
+  }[evaluation.state];
+  const links: [string, string][] = [["what-heading", "Dataset and sources"]];
+  evaluation.datasets.forEach((dataset, index) => {
+    links.push([`compare-${index}`, evaluation.datasets.length > 1 ? `Compare · ${dataset.name}` : "Compare configurations"]);
+  });
+  if (evaluation.not_shown.length || evaluation.datasets.some(item => item.configurations.length)) {
+    links.push(["signature-heading", "Signatures"]);
+  }
+  links.push(["limits-heading", "Limitations"]);
+  if (image) links.push(["badge-heading", "Badge"]);
   return (
     <div className="wrap page-body eval-page">
       <nav className="breadcrumb muted" aria-label="Breadcrumb">
@@ -125,7 +139,8 @@ export default async function EvaluationPage({
           <span className={PUBLISHER_BADGE.has(publisherType) ? `badge ${publisherType}` : "badge"}>
             {publisherType} publisher
           </span>
-          <span className="badge">Publisher&apos;s own evaluation</span>
+          <span className={evaluation.state === "evaluated" ? "badge group-tag-accent"
+            : evaluation.state === "none" ? "badge" : "badge group-tag-danger"} role="status">{status}</span>
         </div>
         <h1>Evaluation of {title}</h1>
         <p className="lead">{summaryWords(evaluation)}</p>
@@ -145,9 +160,11 @@ export default async function EvaluationPage({
       {evaluation.state === "evaluated" && agent ? (
         <>
           <AtAGlance evaluation={evaluation} />
+          <SectionLinks items={links} />
           <WhatWasEvaluated evaluation={evaluation} namespace={namespace} />
-          {evaluation.datasets.map((dataset) => (
+          {evaluation.datasets.map((dataset, index) => (
             <Compared
+              heading={`compare-${index}`}
               key={`${dataset.name}:${dataset.sha256}`}
               dataset={dataset}
               synthetic={agent.synthetic}
@@ -169,16 +186,16 @@ export default async function EvaluationPage({
         <h2 id="next-heading">Read next</h2>
         <ul className="eval-links">
           <li>
-            <Link href={`${agentHref}#decision-card-heading`}>The agent&apos;s Decision Card</Link>: what it is for, who
+            <Link href={`${agentHref}#decision-card-heading`}>The agent&apos;s Decision Card</Link>See what it is for, who
             it is for, its risk level, its policy and its known failure modes, rendered by the registry from the
             agent&apos;s own files.
           </li>
           <li>
-            <Link href={agentHref}>The agent&apos;s page</Link>: what the registry checked itself, what other sites
+            <Link href={agentHref}>The agent&apos;s page</Link>Check what the registry verified, what other sites
             measured on their own cases, and how to pull the agent.
           </li>
           <li>
-            <Link href={`/publishers/${encodeURIComponent(namespace)}`}>The publisher&apos;s page</Link>: its signing
+            <Link href={`/publishers/${encodeURIComponent(namespace)}`}>The publisher&apos;s page</Link>Inspect signing
             keys, and whether the registry has checked who it is.
           </li>
         </ul>
@@ -207,6 +224,7 @@ export default async function EvaluationPage({
           ) : null}
         </section>
       ) : null}
+      <a className="back-top" href="#content">Back to overview ↑</a>
     </div>
   );
 }
@@ -264,6 +282,7 @@ function AtAGlance({ evaluation }: { evaluation: AgentEvaluation }) {
     (most, configuration) => (most && most.critical_automated >= configuration.critical_automated ? most : configuration),
     null,
   );
+  const sameDenominator = critical.every(item => item.critical_cases === worst?.critical_cases);
   const least = Math.min(...critical.map((configuration) => configuration.critical_automated));
   const rerun = configurations.filter((configuration) => configuration.rerun === "matched").length;
   return (
@@ -274,8 +293,8 @@ function AtAGlance({ evaluation }: { evaluation: AgentEvaluation }) {
       <Pill tone={dataIsSynthetic ? "warn" : "neutral"} term="Data">
         {data}
       </Pill>
-      <Pill tone={worst && worst.critical_automated > 0 ? "warn" : worst ? "ok" : "neutral"} term="Critical cases automated">
-        {worst
+      <Pill tone={evaluation.datasets.length > 1 || !sameDenominator ? "neutral" : worst && worst.critical_automated > 0 ? "warn" : worst ? "ok" : "neutral"} term="Critical cases automated">
+        {!sameDenominator || evaluation.datasets.length > 1 ? "See each dataset below" : worst
           ? `${least < worst.critical_automated ? `${least} to ` : ""}${worst.critical_automated} of ${worst.critical_cases}`
           : "No critical label named"}
       </Pill>
@@ -349,10 +368,9 @@ function WhatWasEvaluated({ evaluation, namespace }: { evaluation: AgentEvaluati
   );
 }
 
-function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; synthetic: boolean; several: boolean }) {
+function Compared({ dataset, synthetic, several, heading }: { heading: string; dataset: EvaluatedDataset; synthetic: boolean; several: boolean }) {
   const words = comparisonWords(dataset);
   const comparison = dataset.comparison;
-  const heading = `compare-${dataset.name}`;
   const named = dataset.critical.length !== 1;
   const only = dataset.critical.length === 1 ? dataset.critical[0] : undefined;
   const criticalHead = only ? ` (${only.question}=${only.label})` : "";
@@ -365,6 +383,7 @@ function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; 
     MEASURE_WORDS.false_automation,
     { ...MEASURE_WORDS.accuracy, name: `${MEASURE_WORDS.accuracy.name}${primary ? ` (${primary})` : ""}` },
   ];
+  const mobileLabels = measures.map(measure => `${measure.name} · ${measure.better}`);
   return (
     <section className="group eval-compare" aria-labelledby={heading}>
       <div className="group-head">
@@ -437,7 +456,7 @@ function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; 
                     <span className="eval-sub">{modelWords(configuration)}</span>
                     <span className="eval-sub">{RERUN_WORDS[configuration.rerun] ?? configuration.rerun}</span>
                   </th>
-                  <td role="cell" className="num" data-label={measures[0]?.name}>
+                  <td role="cell" className="num" data-label={mobileLabels[0]}>
                     {figures.critical.length
                       ? figures.critical.map((item) => (
                           <span className="eval-line" key={`${item.question}=${item.label}`}>
@@ -448,7 +467,7 @@ function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; 
                         ))
                       : "No critical label"}
                   </td>
-                  <td role="cell" className="num" data-label={measures[1]?.name}>
+                  <td role="cell" className="num" data-label={mobileLabels[1]}>
                     {figures.critical.length
                       ? figures.critical.map((item) => (
                           <span
@@ -461,10 +480,10 @@ function Compared({ dataset, synthetic, several }: { dataset: EvaluatedDataset; 
                         ))
                       : "No critical label"}
                   </td>
-                  <td role="cell" className="num" data-label={measures[2]?.name}>
+                  <td role="cell" className="num" data-label={mobileLabels[2]}>
                     <Shown figure={figures.false_automation} />
                   </td>
-                  <td role="cell" className="num" data-label={measures[3]?.name}>
+                  <td role="cell" className="num" data-label={mobileLabels[3]}>
                     <Shown figure={figures.accuracy} />
                   </td>
                 </tr>

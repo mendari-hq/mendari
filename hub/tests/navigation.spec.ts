@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "@playwright/test";
+import { UNREACHABLE } from "./sites";
 
 test("open commands from another page, exit by keyboard and search globally", async ({ page }) => {
   await page.goto("/publishers/mendari");
@@ -25,4 +26,24 @@ test("catalog views retain the results and expose package IDs in list view", asy
   await expect(page.getByText("Registry review · Risk 2")).toBeVisible();
   await page.getByRole("radio", { name: "Grid view" }).check();
   await expect(page.getByRole("list", { name: "Agents" }).getByRole("heading")).toHaveCount(2);
+});
+
+test("open a version from the agent and jump to its results by keyboard", async ({ page }) => {
+  await page.goto("/agents/mendari/portal-message-agent");
+  await page.getByRole("navigation", { name: "On this page" }).getByText("Versions").click();
+  const version = page.getByRole("region", { name: "Versions", exact: true }).getByRole("link").first();
+  const value = await version.innerText();
+  await version.press("Enter");
+  await expect(page).toHaveURL(url => url.searchParams.get("version") === value);
+  await page.getByRole("link", { name: "Compare configurations" }).press("Enter");
+  await expect(page.locator("#compare-0")).toBeInViewport();
+});
+
+test("evaluation retry preserves the requested version", async ({ page }) => {
+  const path = "/agents/mendari/portal-message-agent/evaluation?version=1.0.0";
+  await page.goto(UNREACHABLE + path);
+  const retry = page.getByRole("link", { name: "Try again" });
+  await expect(retry).toHaveAttribute("href", path);
+  await retry.click();
+  await expect(page).toHaveURL(UNREACHABLE + path);
 });
