@@ -139,15 +139,29 @@ def test_retained_uploaded_cases(tmp_path: Path, mode: str) -> None:
         "contentType": "application/json",
         "data": base64.b64encode(json.dumps({"text": ATTACHED}).encode()).decode(),
     }
+    # A raw Unicode line separator is legal inside a string. Only LF ends an input record.
+    comment = "synthetic\u2028annotation"
     cases = [
-        {"id": key, "input": message(TEXT), "attributes": {"attachment": attachment}} for key in IDS
+        {
+            "id": key,
+            "input": message(TEXT),
+            "attributes": {"attachment": attachment, "comment": comment},
+        }
+        for key in IDS
     ]
     raw = "".join(json.dumps(case, ensure_ascii=False) + "\n" for case in cases).encode()
     digest = hashlib.sha256(raw).hexdigest()
-    original = {"text": TEXT, "child": ATTACHED, "first": IDS[0], "second": IDS[1]}
+    original = {
+        "text": TEXT,
+        "child": ATTACHED,
+        "first": IDS[0],
+        "second": IDS[1],
+        "comment": comment,
+    }
     remains = {
         "text": ["store_datasets.data"],
         "child": ["store_datasets.data"],
+        "comment": ["store_datasets.data"],
         "first": ["store_datasets.data", "store_datasets.report"],
         "second": ["store_datasets.data", "store_datasets.report"],
         "name": ["store_datasets.name", "store_datasets.report"],

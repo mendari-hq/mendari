@@ -28,7 +28,9 @@ _CELL = 2 * 1024 * 1024
 
 
 def _json_lines(text: str) -> list[Any]:
-    rows = [lifetime.parse(line) for line in text.splitlines()]
+    # Match the dataset loader's LF delimiter. splitlines() can cut a JSON string
+    # in half at a valid U+2028, U+2029 or U+0085 inside authored text.
+    rows = [lifetime.parse(line) for line in text.split("\n") if line.strip()]
     if not rows or any(not isinstance(row, dict) for row in rows):
         raise ValueError("missing or invalid JSON Lines")
     return rows

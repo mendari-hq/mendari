@@ -231,6 +231,42 @@ def test_each_path_and_physical_field_resolves_to_a_content_or_storage_rule() ->
     assert rules["written_items", "id"].retention != rules["written_items", "body"].retention
 
 
+def test_evidence_counts_distinguish_observations_links_and_distinct_fields() -> None:
+    data = lifetime.read()
+    rules = lifetime.checked(data)
+    observed = {key: rule for key, rule in rules.items() if rule.evidence}
+    assert (len(observed), len(rules) - len(observed)) == (78, 514)
+    assert len({table for table, _ in observed}) == 27
+    assert Counter(r.check for r in observed.values()) == {
+        "content": 32,
+        "identity": 7,
+        "scalar": 35,
+        "number": 4,
+    }
+    assert Counter(tuple(r.stores) for r in observed.values()) == {
+        ("engine",): 65,
+        ("registry",): 10,
+        ("engine", "registry"): 3,
+    }
+    # A field can have several observations under one status and several statuses.
+    assert Counter(o["status"] for o in data["observations"].values()) == {
+        "covered": 10,
+        "retained": 15,
+        "unsupported": 1,
+    }
+    assert Counter(o.status for r in observed.values() for o in r.evidence) == {
+        "covered": 26,
+        "retained": 80,
+        "unsupported": 1,
+    }
+    assert Counter(tuple(sorted({o.status for o in r.evidence})) for r in observed.values()) == {
+        ("covered",): 15,
+        ("retained",): 60,
+        ("covered", "retained"): 2,
+        ("covered", "retained", "unsupported"): 1,
+    }
+
+
 def test_the_record_writer_is_listed_for_every_table_it_inserts_into() -> None:
     rules = lifetime.checked(lifetime.read())
     assert {
