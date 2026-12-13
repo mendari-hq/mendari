@@ -284,17 +284,24 @@ older retry code can release a newer worker's reservation.
 
 #### Check the signed registry from a separate machine
 
-With old writers stopped, take a **final** signed registry checkpoint and keep it
-outside the deployment alongside the previous checkpoint. Verify continuity with
-the earlier checkpoint before using the final one. A public chain head alone lacks
-the signature needed here. The [registry guide](registry.md#the-chain) covers
-checkpoint creation.
+**Before migration**, select a listed version on the old deployment. Set
+`REGISTRY` to the registry base URL and `REF` to its exact
+`namespace/name@version`. Save that version's public `checked.accepted`
+object as `accepted.json` on the independent checking machine. Keep its capture
+time and provenance with the pre-upgrade backup. Never replace it with a
+record obtained from the upgraded service.
+
+With old writers stopped, take a **final** signed registry checkpoint and keep
+it outside the deployment alongside the previous checkpoint. Verify continuity
+with the earlier checkpoint. A public chain head alone lacks the signature
+needed here. The [registry guide](registry.md#the-chain) covers checkpoint
+creation. The checker rejects a counter-signature dated after the checkpoint's
+UTC day. Within one day the checkpoint cannot establish the order of the two
+observations. That requires independent evidence of the earlier capture.
 
 After migration, use the matching release's `scripts/check_registry_upgrade.py`
-and install its wheel on the checking machine. Use a version listed before the
-upgrade. Set `REGISTRY` to the registry base URL and `REF` to its exact
-`namespace/name@version`. Save the pre-upgrade version's public `checked.accepted`
-object as `accepted.json`. No operator token, database URL or signing key is needed.
+and install its wheel on the checking machine. The checks need no operator
+token, database URL or signing key.
 
 ```bash
 python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
@@ -323,10 +330,24 @@ the public signed note, including its timestamp. A saved response cannot prove
 its own provenance. Confirm the job identity and time independently in the
 scheduler history. Keep both reports with the independent checkpoint.
 
-If the tree grows, take a new initial observation and repeat in a quiet interval.
-For a diagnostic comparison of growing heads, use `--previous` without
-`--release`, `--scheduled` or `--idle`. It checks consistency and preservation
-of the earlier signed withdrawals. An extension leaves the release check open.
+If the tree grows, retain the original observation. Verify the extension before
+using it as the start of the next quiet interval. Keep writes paused for the
+heartbeat. For example, with one intervening extension, run both commands.
+
+```bash
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json \
+  --extend > growth.json
+# Capture the next authenticated quiet signing response as scheduled.json.
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json \
+  --previous growth.json --idle --scheduled scheduled.json > next.json
+```
+
+For each further extension, append another `--previous` in observation order.
+Retain every report. The checker revalidates all earlier signatures and their
+withdrawals against the current head. A missing or replaced withdrawal blocks
+the release. Only a verified idle heartbeat completes this check.
 
 ### From 0.4.2 to 0.5.0
 
