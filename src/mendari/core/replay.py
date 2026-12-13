@@ -38,6 +38,7 @@ class Report:
     source_profile: str | None = None
     target_profile: str | None = None
     authenticated: bool = False
+    branch: wire.Branch | None = None
 
     @property
     def exit_code(self) -> int:
@@ -201,9 +202,20 @@ def evaluate(facts: wire.Facts, profile: str) -> dict[str, Any]:
             shadow=facts.shadow,
             over_quota=p.quota,
         )
-        reasons = [
-            {"code": code, "at": None if ref is None else int(ref)} for code, ref in view.passes[0]
-        ]
+        for i, (code, ref) in enumerate(view.passes[0]):
+            step: dict[str, Any] = {"code": code, "at": None if ref is None else int(ref)}
+            if view.changed_at[0] == i:
+                step["changed"] = True
+            if code in ("hold", "unapproved_block"):
+                causes = ["origin_" + cause for cause in p.origin]
+                if code == "hold":
+                    if p.quota:
+                        causes.insert(0, "quota")
+                    causes.extend(p.holds)
+                    if facts.shadow:
+                        causes.append("shadow")
+                step["causes"] = causes
+            reasons.append(step)
         for i, proposal in enumerate(proposals):
             disposition, reason = decision.judged_action(proposal, result, not p.origin)
             action_answers.append(
@@ -267,12 +279,14 @@ def _verified(data: bytes, stored: wire.Stored | None, candidate: bool) -> Repor
         if historical_policy is None:
             return Report("unsupported")
         historical = historical_policy(original.facts, original.arithmetic)
-        differences = _compare(historical, original.observed.model_dump())
+        differences = _compare(historical, original.observed.model_dump(exclude_defaults=True))
         if differences:
-            return Report("changed", differences, source_profile=original.arithmetic)
+            return Report(
+                "changed", differences, source_profile=original.arithmetic, branch=original.branch
+            )
         status = "same" if original.branch == "policy" else "no_policy"
         if not candidate:
-            return Report(status, source_profile=original.arithmetic)
+            return Report(status, source_profile=original.arithmetic, branch=original.branch)
         installed = _CANDIDATE(original.facts, original.arithmetic)
         altered = _compare(installed, historical)
         runtime = _CANDIDATE(original.facts, math64.NATIVE)
@@ -286,6 +300,7 @@ def _verified(data: bytes, stored: wire.Stored | None, candidate: bool) -> Repor
             runtime_differences=drift,
             source_profile=original.arithmetic,
             target_profile=math64.native_profile(),
+            branch=original.branch,
         )
     except wire.Unavailable:
         return Report("unavailable")

@@ -2653,7 +2653,7 @@
         ]
       },
       {
-        "after": false,
+        "after": true,
         "path": [
           "http",
           "retry",
@@ -6089,6 +6089,26 @@
         ]
       },
       {
+        "after": "60ba67c3c708bda52845bd3e679db662e134160d80c610caa7e3e19f33a59e9e",
+        "before": "ba7d7e4df44afd2aebe3fa25b801d40a8c61fca5be2aa6b641c448ed1421b4c1",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/store/jobs/{job_id}/advance",
+          "hub"
+        ]
+      },
+      {
+        "after": "60ba67c3c708bda52845bd3e679db662e134160d80c610caa7e3e19f33a59e9e",
+        "before": "ba7d7e4df44afd2aebe3fa25b801d40a8c61fca5be2aa6b641c448ed1421b4c1",
+        "path": [
+          "http",
+          "operations",
+          "POST /api/store/jobs/{job_id}/advance",
+          "registry"
+        ]
+      },
+      {
         "after": "dc200135bcb30164eff39bbe72bc6922dc5f246023b87c0c585c7696137af536",
         "before": "223ea48b6aca9e385c0b3c681f368ace560257b42f752504e30275191d05024e",
         "path": [
@@ -6516,6 +6536,36 @@
           "retry",
           "POST /api/store/jobs",
           "status"
+        ]
+      },
+      {
+        "after": "keyed",
+        "before": "pending",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/store/jobs/{job_id}/advance",
+          "policy"
+        ]
+      },
+      {
+        "after": "the original step, its progress or refusal and wait",
+        "before": "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused (agent store)",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/store/jobs/{job_id}/advance",
+          "reason"
+        ]
+      },
+      {
+        "after": "store_job.advance/1",
+        "before": "record",
+        "path": [
+          "http",
+          "retry",
+          "POST /api/store/jobs/{job_id}/advance",
+          "result_kind"
         ]
       },
       {

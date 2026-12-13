@@ -181,15 +181,15 @@ def test_a_workflow_binding_preserves_prefix_equality_and_actual_predecessors(
     ids = ["12345678-0000-4000-8000-00000000000" + str(i) for i in range(2)]
     rows = [{"state": "settled", "version": "same", "id": ident} for ident in ids]
     value["workflow_run"] = {
-        "id": "91234567-0000-4000-8000-000000000000",
-        "after": ids[:1],
+        "id": ids[0],
+        "after": ids[1:],
         "upstream": rows,
     }
     facts = value["policy_replay"]["facts"]
     facts["upstream"] = [
         {"position": n, "prefix": 0, "state": "settled", "version": "same"} for n in range(2)
     ]
-    facts["after"] = [0]
+    facts["after"] = [1]
     assert replay.document(wire(value)).status == "same"
     rows[1]["id"] = "invalid"
     assert replay.document(wire(value)).status == "invalid"
@@ -200,9 +200,9 @@ def test_a_workflow_binding_preserves_prefix_equality_and_actual_predecessors(
     rows[0]["state"] = "waits"
     assert replay.document(wire(value)).status == "invalid"
     rows[0]["state"] = "settled"
-    value["workflow_run"]["after"] = ids[1:]
-    assert replay.document(wire(value)).status == "invalid"
     value["workflow_run"]["after"] = ids[:1]
+    assert replay.document(wire(value)).status == "invalid"
+    value["workflow_run"]["after"] = ids[1:]
     rows[1]["id"] = "87654321" + ids[1][8:]
     assert replay.document(wire(value)).status == "invalid"
 
@@ -379,3 +379,159 @@ def test_replay_rejects_shapes_the_live_manifest_or_decision_cannot_emit(malform
     else:
         p["caps"] = [{"kind": "check", "group": 0}] * 2
     assert replay.verify(wire(value)).status == "invalid"
+
+
+@pytest.mark.parametrize("changed", [False, None, 1, "yes"])
+def test_a_stored_override_and_the_effective_policy_must_agree(
+    record: dict[str, Any], changed: Any
+) -> None:
+    value = copy.deepcopy(record)
+    grant = {"approved_by": "operator", "reference": "synthetic", "allow_auto": True}
+    value["governance"] = grant
+    assert replay.document(wire(value)).status == "invalid"
+    projection = value["policy_replay"]
+    policy = projection["facts"]["evaluation"]
+    policy.update(governance={"source": "stored", "allow_auto": True})
+    # A grant can be present even when the selected rule does not need it.
+    assert replay.document(wire(value)).status == "same"
+    grant["allow_auto"] = changed
+    assert replay.document(wire(value)).status == "invalid"
+    value["governance"] = None
+    assert replay.document(wire(value)).status == "invalid"
+
+
+@pytest.mark.parametrize(
+    "change", ["self", "uppercase", "empty", "unrelated", "earlier", "duplicate"]
+)
+def test_a_detached_workflow_must_describe_a_possible_ancestry(
+    record: dict[str, Any], change: str
+) -> None:
+    value = copy.deepcopy(record)
+    ids = [f"abcd567{i}-0000-4000-8000-000000000000" for i in range(3)]
+    link: dict[str, Any] = {
+        "id": ids[0],
+        "after": [ids[-1]],
+        "upstream": [{"state": "settled", "version": "same", "id": name} for name in ids],
+    }
+    value["workflow_run"] = link
+    facts = value["policy_replay"]["facts"]
+    facts["upstream"] = [{"position": i, "state": "settled", "version": "same"} for i in range(3)]
+    facts["after"] = [2]
+    assert replay.document(wire(value)).status == "same"
+    if change == "self":
+        value["id"] = ids[1]
+    elif change == "uppercase":
+        value["id"] = ids[1].upper()
+    elif change == "empty":
+        value["id"] = ""
+    elif change == "unrelated":
+        link["id"] = ids[1]
+    elif change == "earlier":
+        link["after"] = ids[:1]
+        facts["after"] = [0]
+    else:
+        link["upstream"][1]["id"] = ids[0]
+    assert replay.document(wire(value)).status == "invalid"
+
+
+def test_a_read_error_after_one_record_retains_the_completed_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from io import BytesIO
+
+    from mendari.cli import main
+
+    class Stops(BytesIO):
+        def readline(self, size: int | None = -1) -> bytes:
+            if self.tell():
+                raise OSError("private-input-marker")
+            return super().readline(size)
+
+    monkeypatch.setattr(Path, "open", lambda *a, **kw: Stops(wire(member()) + b"\n"))
+    assert main(["audit", "replay", "--candidate", "--records", "unused.jsonl"]) == 2
+    said = capsys.readouterr()
+    assert "private-input-marker" not in said.out + said.err
+    row, summary = map(json.loads, said.out.splitlines())
+    assert row["row"] == 1 and row["status"] == "same"
+    assert summary == {
+        "rows": 1,
+        "counts": {"same": 1},
+        "candidates": {"same": 1},
+        "runtime_changes": 0,
+        "policy_changes": 0,
+        "incomplete": True,
+    }
+
+
+def test_no_provider_bindings_or_errors_belong_to_a_pre_policy_record(
+    record: dict[str, Any],
+) -> None:
+    value = copy.deepcopy(record)
+    original = value["policy_replay"]
+    original["branch"] = "unreadable"
+    facts = original["facts"]
+    facts.update(evaluation=None, outputs=[], unreadable=1)
+    original.pop("bindings", None)
+    projection = replay.evaluate(grammar.Facts.model_validate(facts), original["arithmetic"])
+    original["observed"] = projection
+    value.update(
+        outcome=projection["outcome"],
+        recommendation=None,
+        confidence=None,
+        rule=None,
+        answers={},
+        errors={},
+        shadow={"held_from": projection["held_from"]},
+        fallback="synthetic" if projection["fallback"] else None,
+    )
+    value.pop("written", None)
+    checked = replay.document(wire(value), candidate=True)
+    assert checked.status == "no_policy"
+    assert checked.public()["branch"] == "unreadable"
+    for key in ("approved_by", "reference"):
+        value["governance"] = {
+            "approved_by": "synthetic",
+            "reference": "synthetic",
+            "allow_auto": True,
+            key: "  ",
+        }
+        assert replay.document(wire(value)).status == "invalid"
+    value["governance"] = None
+    value["errors"] = {"question": "timeout"}
+    assert replay.document(wire(value)).status == "invalid"
+    value["errors"] = {}
+    original["bindings"] = {"questions": [{"question": 1, "labels": []}], "outputs": [0]}
+    assert replay.document(wire(value)).status == replay.verify(wire(original)).status == "invalid"
+
+
+def test_a_supplied_detached_binding_names_every_visible_question_and_label() -> None:
+    value = member()
+    projection = {"questions": [{"question": 0, "labels": [0, 1]}], "outputs": [0]}
+    value["bindings"] = projection
+    assert replay.verify(wire(value)).status == "same"
+    for links in ([], [{"question": 0, "labels": [0]}], [{"question": 0, "labels": [1]}]):
+        value["bindings"] = {**projection, "questions": links}
+        assert replay.verify(wire(value)).status == "invalid"
+
+
+def test_a_broken_output_stops_the_stream_without_claiming_an_extra_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari import cli
+
+    stream = tmp_path / "members.jsonl"
+    stream.write_bytes((wire(member()) + b"\n") * 3)
+    emitted = []
+    calls = []
+
+    def broken(line: str) -> None:
+        calls.append(line)
+        if len(calls) == 2:
+            raise OSError("synthetic write error")
+        emitted.append(json.loads(line))
+
+    monkeypatch.setattr(cli, "print", broken, raising=False)
+    assert cli.main(["audit", "replay", "--records", str(stream)]) == 2
+    assert len(calls) == 2 and len(emitted) == 1
+    assert emitted[0]["row"] == 1 and emitted[0]["status"] == "same"

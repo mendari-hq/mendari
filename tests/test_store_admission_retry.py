@@ -416,18 +416,17 @@ def test_a_missing_or_substituted_result_never_causes_a_new_admission(
 def test_a_key_on_an_incomplete_store_request_commits_nothing(world: Store) -> None:
     who = operator(world)
     before = business(world)
-    for path, status in (("uploads/missing/complete", 404), ("datasets", 422)):
+    for path, status in (
+        ("uploads/missing/complete", 404),
+        ("datasets", 422),
+        ("jobs/missing/advance", 404),
+    ):
         target = "/api/store/" + path
         assert world.client.post(target, headers=who, json={}).status_code == status
         for _ in range(2):
             reply = world.client.post(target, headers={**who, HEADER: KEY + path[:3]}, json={})
             assert reply.status_code == status
             assert REPLAY not in reply.headers
-    # The last route without a replay still refuses a supplied key before dispatch.
-    pending = world.client.post(
-        "/api/store/jobs/missing/advance", headers={**who, HEADER: KEY}, json={}
-    )
-    assert pending.status_code == 400
     after = business(world)
     assert all(row["state"] == "released" for row in after.pop("idempotency_keys"))
     assert before.pop("idempotency_keys") == []

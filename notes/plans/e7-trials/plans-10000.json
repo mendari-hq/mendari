@@ -1,0 +1,197 @@
+{
+  "postgres-first": {
+    "backend": "postgres",
+    "fixture_sha256": "b5db8ba8743e45521bae69b4b0022d9c1b6a072d304e62c85557ccf13709d8e5",
+    "full": {
+      "checked": 10000,
+      "notes": {
+        "checked": 3884,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "queries": {
+        "ancestors": 5,
+        "chain": 6,
+        "decisions": 16,
+        "note_events": 8,
+        "notes": 8,
+        "other": 74,
+        "settlement": 10,
+        "state": 11
+      },
+      "returned": {
+        "ancestors": 1,
+        "chain": 10000,
+        "decisions": 6201,
+        "note_events": 3884,
+        "notes": 3884,
+        "other": 10154,
+        "settlement": 5000,
+        "state": 5000
+      }
+    },
+    "plans": {
+      "ancestors": {
+        "index": false,
+        "rows_touched": 10000,
+        "scan_history": true,
+        "shared_hits": 626,
+        "shared_reads": 0,
+        "spill": false,
+        "subjects": 500
+      },
+      "settlement": {
+        "index": false,
+        "rows_touched": 20000,
+        "scan_history": true,
+        "shared_hits": 1252,
+        "shared_reads": 0,
+        "spill": false,
+        "subjects": 500
+      }
+    },
+    "source": "e4408783c1bb4fbe2bc79e7fd1b9d6728f8e1b84",
+    "tail": {
+      "checked": 5629,
+      "notes": null,
+      "queries": {
+        "chain": 3,
+        "decisions": 9,
+        "other": 58
+      },
+      "returned": {
+        "chain": 5630,
+        "decisions": 3756,
+        "other": 5830
+      }
+    }
+  },
+  "postgres-indexed": {
+    "backend": "postgres",
+    "fixture_sha256": "b5db8ba8743e45521bae69b4b0022d9c1b6a072d304e62c85557ccf13709d8e5",
+    "full": {
+      "checked": 10000,
+      "notes": {
+        "checked": 3884,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "queries": {
+        "ancestors": 5,
+        "chain": 6,
+        "decisions": 16,
+        "note_events": 8,
+        "notes": 8,
+        "other": 74,
+        "settlement": 10,
+        "state": 11
+      },
+      "returned": {
+        "ancestors": 500,
+        "chain": 10000,
+        "decisions": 6201,
+        "note_events": 3884,
+        "notes": 3884,
+        "other": 10154,
+        "settlement": 5000,
+        "state": 5000
+      }
+    },
+    "plans": {
+      "ancestors": {
+        "index": true,
+        "rows_touched": 1000,
+        "scan_history": false,
+        "shared_hits": 1661,
+        "shared_reads": 0,
+        "spill": false,
+        "subjects": 500
+      },
+      "settlement": {
+        "index": true,
+        "rows_touched": 1000,
+        "scan_history": false,
+        "shared_hits": 1661,
+        "shared_reads": 0,
+        "spill": false,
+        "subjects": 500
+      }
+    },
+    "source": "b3932ae09a06eca552307d098d82502c0b01facc",
+    "tail": {
+      "checked": 5629,
+      "notes": null,
+      "queries": {
+        "chain": 3,
+        "decisions": 9,
+        "other": 58
+      },
+      "returned": {
+        "chain": 5630,
+        "decisions": 3756,
+        "other": 5830
+      }
+    }
+  },
+  "sqlite-first": {
+    "backend": "sqlite",
+    "fixture_sha256": "b5db8ba8743e45521bae69b4b0022d9c1b6a072d304e62c85557ccf13709d8e5",
+    "full": {
+      "checked": 10000,
+      "notes": {
+        "checked": 3884,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "queries": {
+        "ancestors": 5,
+        "chain": 6,
+        "decisions": 16,
+        "note_events": 8,
+        "notes": 8,
+        "other": 74,
+        "settlement": 10,
+        "state": 11
+      },
+      "returned": {
+        "ancestors": 1,
+        "chain": 10000,
+        "decisions": 6201,
+        "note_events": 3884,
+        "notes": 3884,
+        "other": 10154,
+        "settlement": 5000,
+        "state": 5000
+      }
+    },
+    "plans": {
+      "ancestors": {
+        "index": true,
+        "scan_history": false,
+        "spill": false,
+        "subjects": 500
+      },
+      "settlement": {
+        "index": true,
+        "scan_history": false,
+        "spill": false,
+        "subjects": 500
+      }
+    },
+    "source": "e4408783c1bb4fbe2bc79e7fd1b9d6728f8e1b84",
+    "tail": {
+      "checked": 5629,
+      "notes": null,
+      "queries": {
+        "chain": 3,
+        "decisions": 9,
+        "other": 58
+      },
+      "returned": {
+        "chain": 5630,
+        "decisions": 3756,
+        "other": 5830
+      }
+    }
+  }
+}

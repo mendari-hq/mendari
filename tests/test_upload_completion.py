@@ -23,7 +23,7 @@ from mendari.errors import StoreBusy
 from mendari.hub import archive
 from tests.conftest import postgres_target
 from tests.support.registry import HTTPS
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_idempotency import pooled_database
 from tests.test_record_write import cut
 from tests.test_store_admin_retry import COMPLETE, KEY, REPLAY, agents
@@ -191,20 +191,21 @@ def test_a_new_key_can_create_a_distinct_inline_dataset(world: Store) -> None:
     assert objects(world, "store_datasets") == 2
 
 
-def test_both_client_methods_recover_a_lost_final_answer(world: Store) -> None:
+@pytest.mark.parametrize("cut", JSON_DROPS)
+def test_both_client_methods_recover_a_lost_final_answer(world: Store, cut: str) -> None:
     version = _copy(world, name="evaluation-target")
     upload = stage(world, signed(world))
     data = stage(world, RAW)
-    transport = Dropping(world.client, {("POST", FINISH): ["after"]})
+    transport = Dropping(world.client, {("POST", FINISH): [cut]})
     with Client(
         HTTPS, session_cookie=_author(world)["cookie"], organization=ORG_A, transport=transport
     ) as client:
         draft = client.complete_upload(upload, key="draft")
-        assert draft.replayed and draft.body["state"] == "draft"
+        assert draft.replayed == (cut != "before") and draft.body["state"] == "draft"
         for key, arguments in (("joined", {"upload": data}), ("inline", {"content": RAW.decode()})):
-            transport.plan[("POST", DATASETS)] = ["after"]
+            transport.plan[("POST", DATASETS)] = [cut]
             result = client.add_dataset("cases", version, key=key, **arguments)
-            assert result.replayed and result.body["cases"] == 4
+            assert result.replayed == (cut != "before") and result.body["cases"] == 4
         with pytest.raises(ValueError):
             client.add_dataset("cases", version, upload=data, content=RAW.decode())
     assert objects(world, "store_datasets") == 2

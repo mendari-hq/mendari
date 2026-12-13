@@ -1,0 +1,395 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Observe two offline runs of the previous tag's ordinary default suite. No layout claim."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from scripts import check_contracts, contract_snapshot  # noqa: E402
+from scripts.check_coverage import git_environment  # noqa: E402
+from scripts.check_release import version_problems  # noqa: E402
+from tests.support import older, previous_suite  # noqa: E402
+
+Document = dict[str, Any]
+SHA256 = re.compile(r"[a-f0-9]{64}")
+
+
+def release() -> Document:
+    index = check_contracts.read(
+        check_contracts.RELEASE / "index.json", check_contracts.INDEX_SHA256
+    )
+    # The wheel and image are not inputs to these source runs.
+    return {
+        key: index["release"][key]
+        for key in (
+            "tag",
+            "tag_object",
+            "commit",
+            "tree",
+            "lock_sha256",
+            "version",
+            "writers",
+            "layout_hook",
+        )
+    }
+
+
+def _git(root: Path, *args: str, given: bytes | None = None) -> bytes:
+    result = subprocess.run(
+        ["git", "--no-replace-objects", *args],
+        cwd=root,
+        env={
+            **git_environment(),
+            "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
+        },
+        capture_output=True,
+        input=given,
+        timeout=60,
+    )
+    if result.returncode:
+        raise ValueError("missing predecessor checkout, tag or history")
+    return result.stdout
+
+
+def checkout(root: Path) -> list[str]:
+    """Check the full Git source, including files git status can silently ignore."""
+    if root == ROOT or not (root / ".git").exists():
+        raise ValueError("supply a separate full Git checkout")
+    pinned = release()
+    ref = f"refs/tags/{pinned['tag']}"
+    head = _git(
+        root, "rev-parse", "--show-toplevel", "--is-shallow-repository", "HEAD", "HEAD^{tree}", ref
+    )
+    if head.decode().splitlines() != [
+        str(root),
+        "false",
+        pinned["commit"],
+        pinned["tree"],
+        pinned["tag_object"],
+    ]:
+        raise ValueError("not a full checkout at the pinned release")
+    identity = contract_snapshot.identity(root)
+    if any(
+        identity[key] != pinned[key] for key in ("tag", "tag_object", "commit", "tree", "version")
+    ):
+        raise ValueError("predecessor disagrees with the release index")
+    _git(root, "rev-list", "--count", "HEAD")
+    # The tag's own floor tests would silently skip if neither merge base existed.
+    refs = _git(
+        root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/heads/main"
+    )
+    base = "origin/main" if b"refs/remotes/origin/main" in refs.splitlines() else "main"
+    _git(root, "merge-base", "HEAD", base)
+    if _git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("predecessor checkout is dirty")
+    # As in check_coverage.as_committed, compare actual bytes, even with assume-unchanged.
+    paths, blobs = [], []
+    for row in _git(root, "ls-tree", "-rz", "HEAD").rstrip(b"\0").split(b"\0"):
+        meta, path = row.split(b"\t", 1)
+        if (root / os.fsdecode(path)).is_symlink() or b"\n" in path:
+            raise ValueError("unexpected predecessor file")
+        paths.append(path)
+        blobs.append(meta.split()[2])
+    hashed = _git(
+        root, "hash-object", "--no-filters", "--stdin-paths", given=b"\n".join(paths) + b"\n"
+    )
+    if hashed.splitlines() != blobs:
+        raise ValueError("predecessor bytes differ from the tagged tree")
+    if (
+        version_problems(pinned["tag"], root=root)
+        or hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest() != pinned["lock_sha256"]
+        or (root / "tests/support/next_layout.py").exists() != pinned["layout_hook"]
+        or not (root / ".venv/bin/python").is_file()
+        or (root / ".venv").is_symlink()
+    ):
+        raise ValueError("wrong release, lock, layout hook or missing local interpreter")
+    return sorted(
+        os.fsdecode(path)
+        for path in paths
+        if path.startswith(b"tests/")
+        and re.fullmatch(rb"test_.*\.py|.*_test\.py", os.path.basename(path))
+    )
+
+
+def environment(root: Path, home: Path, *, postgres: bool = False) -> dict[str, str]:
+    """No ambient Python, pytest, database, pin-writing or deployment settings."""
+    bins = [
+        path
+        for path in os.get_exec_path()
+        if Path(path).is_absolute() and not (Path(path).parent / "pyvenv.cfg").exists()
+    ]
+    env = older.child_environment(
+        home,
+        PATH=os.pathsep.join([str(root / ".venv/bin"), *bins]),
+        TMPDIR=str(home),
+        HYPOTHESIS_STORAGE_DIRECTORY=str(home / "hypothesis"),
+        UV_OFFLINE="1",
+        UV_PYTHON_DOWNLOADS="never",
+        PIP_NO_INDEX="1",
+        # _run passes -I and -B to the interpreter. Exporting their
+        # equivalents changes the tag's clean-shell quickstart test.
+        GIT_NO_LAZY_FETCH="1",
+        GIT_ALLOW_PROTOCOL="file",
+    )
+    if postgres:
+        # Never opt in via inheritance alone. No host overrides or connection options.
+        url = os.environ.get("MENDARI_TEST_DATABASE_URL", "")
+        if not re.fullmatch(
+            r"postgresql://(?:[^/?#@\s]+@)?(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/mendari_test", url
+        ):
+            raise ValueError("supply the dedicated loopback mendari_test URL for --postgres")
+        env["MENDARI_TEST_DATABASE_URL"] = url
+    return env
+
+
+def _check_session(session: Document) -> None:
+    if any(
+        type(session.get(key)) is not int or session[key] != 0
+        for key in ("exitstatus", "controller_returncode", "controller_command")
+    ):
+        raise ValueError("failed or unfinished predecessor session")
+    returns = session.get("worker_returncodes")
+    processes = session.get("worker_process_returncodes")
+    workers = session.get("workers")
+    final = session.get("final_sessions")
+    if (
+        not isinstance(returns, dict)
+        or not isinstance(processes, dict)
+        or not isinstance(workers, dict)
+        or not isinstance(final, dict)
+        or set(final) != {"controller", *workers}
+        or any(type(value) is not int or value != 0 for value in final.values())
+        or returns.keys() != workers.keys()
+        or processes.keys() != workers.keys()
+        or any(
+            type(code) is not int
+            or code != 0
+            or type(processes[name]) is not int
+            or processes[name] != 0
+            or not isinstance(workers[name], dict)
+            or type(workers[name].get("exitstatus")) is not int
+            or workers[name]["exitstatus"] != code
+            for name, code in returns.items()
+        )
+    ):
+        raise ValueError("missing, inconsistent or failed predecessor worker return")
+    warnings = session.get("warnings")
+    if not isinstance(warnings, list) or any(
+        not isinstance(item, list)
+        or len(item) != 6
+        or not all(isinstance(field, str) for field in item)
+        or not SHA256.fullmatch(item[-1])
+        for item in warnings
+    ):
+        raise ValueError("incomplete predecessor warning observation")
+
+
+def check_inventory(reference: Document, modules: list[str]) -> None:
+    _check_session(reference)
+    pinned = release()
+    source, collection = reference["source"], reference["collection"]
+    if (
+        reference["reports"]
+        or reference["workers"]
+        or source["version"] != pinned["version"]
+        or source["writers"] != pinned["writers"]
+        or source["module"] != "src/mendari/__init__.py"
+        or source.get("interpreter") != ".venv/bin/python"
+        or not SHA256.fullmatch(source.get("environment_sha256", ""))
+        or not all(source.get(name) for name in ("python", "pytest", "xdist"))
+        or type(source.get("postgres_configured")) is not bool
+    ):
+        raise ValueError("wrong release, writer marks or incomplete reference collection")
+    selected, excluded = collection["selected"], collection["deselected"]
+    files = {node.partition("::")[0] for node in [*selected, *excluded]}
+    if not modules or collection["modules"] != modules or sorted(files) != modules:
+        raise ValueError("a tagged test module was omitted, empty or added")
+    if (
+        not selected
+        or len(selected) != len(set(selected))
+        or set(selected).intersection(excluded)
+        or any(not marks or set(marks) - previous_suite.EXCLUDED for marks in excluded.values())
+    ):
+        raise ValueError("invalid predecessor node inventory")
+
+
+def _results(reference: Document, run: Document, workers: int) -> Document:
+    _check_session(run)
+    inventory = reference["collection"]
+    if run["source"] != reference["source"]:
+        raise ValueError("changed predecessor source")
+    groups = run["reports"]
+    names = {f"gw{i}" for i in range(workers)} if workers else {"local"}
+    if set(groups) != names or run["collection"] != (None if workers else inventory):
+        raise ValueError("wrong worker set or changed collection")
+    expected = {
+        name: previous_suite.witness(name, reference["source"], inventory, cases, 0)
+        for name, cases in groups.items()
+        if workers
+    }
+    if run["workers"] != expected:
+        raise ValueError("missing worker or changed worker source, collection or results")
+    results: Document = {}
+    for cases in groups.values():
+        if not cases or results.keys() & cases.keys():
+            raise ValueError("empty or overlapping worker results")
+        results.update(cases)
+    if set(results) != set(inventory["selected"]):
+        raise ValueError("missing or unexpected predecessor results")
+    for phases in results.values():
+        match phases:
+            case [["setup", "passed"], ["call", "passed"], ["teardown", "passed"]]:
+                continue
+            case [["setup", "skipped", reason], ["teardown", "passed"]] | [
+                ["setup", "passed"],
+                ["call", "skipped", reason],
+                ["teardown", "passed"],
+            ] if isinstance(reason, str) and SHA256.fullmatch(reason):
+                continue
+        raise ValueError("failed, repeated or incomplete predecessor test phases")
+    return results
+
+
+def compare(reference: Document, runs: list[Document], *, workers: int) -> Document:
+    """Compare node by node, ignoring only which worker took which work."""
+    if len(runs) < 2:
+        raise ValueError("need repeated default runs")
+    inventory = reference["collection"]
+    check_inventory(reference, inventory["modules"])
+    first = _results(reference, runs[0], workers)
+    warnings = runs[0]["warnings"]
+    for run in runs[1:]:
+        if _results(reference, run, workers) != first or run["warnings"] != warnings:
+            raise ValueError("predecessor outcomes, skips or warnings changed")
+    passed = sum(phases[0][1] == phases[1][1] == "passed" for phases in first.values())
+    if not passed:
+        raise ValueError("no predecessor node passed")
+    pinned = release()
+    return {
+        "format": "mendari.previous-suite/1",
+        "release": pinned,
+        "fixtures": "ordinary",
+        "layout_hook": pinned["layout_hook"],
+        "postgres_configured": reference["source"]["postgres_configured"],
+        "workers": workers,
+        "repetitions": len(runs),
+        "controller_returncodes": [run["controller_returncode"] for run in runs],
+        "controller_commands": [run["controller_command"] for run in runs],
+        "final_sessions": [run["final_sessions"] for run in runs],
+        "worker_returncodes": [run["worker_returncodes"] for run in runs],
+        "worker_process_returncodes": [run["worker_process_returncodes"] for run in runs],
+        "selected": len(first),
+        "deselected": len(inventory["deselected"]),
+        "passed": passed,
+        "skipped": len(first) - passed,
+        "warnings": len(warnings),
+        "collection_sha256": previous_suite.digest(inventory),
+        "results_sha256": previous_suite.digest(first),
+        "warnings_sha256": previous_suite.digest(warnings),
+    }
+
+
+def _write(path: Path, data: Document) -> None:
+    with path.open("xb") as handle:
+        handle.write(contract_snapshot.encode(data))
+
+
+def _codes(folder: Path, phase: str) -> Document:
+    codes = {}
+    for result in folder.glob(f"{phase}-*.json"):
+        if result.is_symlink() or not result.is_file() or result.stat().st_size > 32:
+            raise ValueError("invalid pytest status record")
+        codes[result.stem.removeprefix(f"{phase}-")] = json.loads(result.read_bytes())
+    return codes
+
+
+def _run(root: Path, out: Path, workers: int, *, postgres: bool, collect: bool = False) -> Document:
+    print(f"Observing {out.name}", flush=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = Path(scratch).resolve()
+        observer = folder / "_previous_suite_observer.py"
+        shutil.copyfile(previous_suite.__file__, observer)
+        args = ["--collect-only", "-n0"] if collect else [f"-n{workers}"]
+        done = subprocess.run(
+            [str(root / ".venv/bin/python"), "-I", "-B", str(observer), *args],
+            cwd=root,
+            env=environment(root, folder, postgres=postgres),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=4 * 60 * 60,
+        )
+        path = folder / "report.json"
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 << 20:
+            raise ValueError("missing or oversized pytest observation")
+        data: Document = json.loads(path.read_bytes())
+        data["controller_returncode"] = done.returncode
+        data["final_sessions"] = _codes(folder, "session")
+        returns = _codes(folder, "return")
+        data["controller_command"] = returns.pop("controller", None)
+        data["worker_returncodes"] = returns
+        _write(out, data)
+        _check_session(data)
+        if set(returns) != {f"gw{i}" for i in range(workers)}:
+            raise ValueError("unexpected final predecessor worker set")
+        return data
+
+
+def capture(root: Path, out: Path, workers: int, *, postgres: bool = False) -> Document:
+    if out.is_relative_to(root) or workers < 0:
+        raise ValueError("use a new output directory outside the checkout and nonnegative workers")
+    modules = checkout(root)
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    reference = _run(root, out / "collection.json", 0, postgres=postgres, collect=True)
+    check_inventory(reference, modules)
+    if reference["source"]["postgres_configured"] is not postgres:
+        raise ValueError("unexpected predecessor database configuration")
+    runs = []
+    for number in (1, 2):
+        checkout(root)
+        run = _run(root, out / f"run-{number}.json", workers, postgres=postgres)
+        _results(reference, run, workers)
+        runs.append(run)
+    checkout(root)
+    summary = compare(reference, runs, workers=workers)
+    _write(out / "summary.json", summary)
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkout", required=True, type=Path, help="clean tag with its own .venv")
+    parser.add_argument("--out", required=True, type=Path, help="new evidence directory")
+    parser.add_argument("--workers", type=int, default=0, help="local xdist workers (0 for serial)")
+    parser.add_argument(
+        "--postgres", action="store_true", help="also use a dedicated local test database"
+    )
+    args = parser.parse_args()
+    try:
+        summary = capture(
+            args.checkout.resolve(), args.out.resolve(), args.workers, postgres=args.postgres
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    except (KeyError, OSError, TypeError, subprocess.SubprocessError):
+        parser.error("could not collect complete predecessor evidence")
+    print(json.dumps(summary, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

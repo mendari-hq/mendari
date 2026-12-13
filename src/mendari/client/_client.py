@@ -42,7 +42,9 @@ from mendari.retrying import (
     CDS_ASSERTION,
     DEADLINE_S,
     HEADER,
+    JOB_STEP,
     KEYED_DEADLINE_S,
+    KEYED_UNTIL,
     MAX_ANSWER_BYTES,
     READ_KEYED_BYTES,
     AnswerTooLarge,
@@ -57,6 +59,7 @@ _STORE_CALLS = {
     "build_improvement": ("POST", "/api/store/agents/{namespace}/{name}/improvement"),
     "create_job": ("POST", "/api/store/jobs"),
     "test_version": ("POST", "/api/store/versions/{digest}/tests"),
+    "advance_job": ("POST", "/api/store/jobs/{job_id}/advance"),
     "decide_proposed_test": (
         "POST",
         "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}",
@@ -120,7 +123,7 @@ OPERATIONS: dict[tuple[str, str], str] = {
 KEY_SET_PATH = "/.well-known/mendari-release-keys"
 REPLAYED_HEADER = "idempotent-replayed"
 OUTCOMES = ("done", "failed", "unknown")
-# Fresh asks after a replay (`not_replayed`) before a released answer without a token is refused.
+# Fresh judgments allowed when the runner received only historical releases.
 FRESH_ASKS = 5
 # The log's routes a client reads (docs/spec/log.md section 9), and the files of an export it
 # reads, `checkpoint` first: `log-keys.json` only grows and is written before the checkpoint it
@@ -214,6 +217,17 @@ class Answer:
 
     # The route selects the committed view and the location of the decision id.
     log_route: str = log_format.ROUTES[0]
+    # A settled job refusal's wait applies to the next step. Preserve
+    # the server's full delay, even when it exceeds the automatic deadline.
+    job_step_settled: bool = False
+    retry_after_s: int | None = None
+
+    @property
+    def _historical(self) -> bool:
+        """Either the HTTP header or the action replay metadata identifies history."""
+        return self.replayed or (
+            isinstance(self.body, dict) and self.body.get("replay") is not None
+        )
 
     def _subject(self, route: str) -> str | None:
         body = self.body
@@ -363,15 +377,16 @@ class Client(RegistryClient):
         if token:
             headers["authorization"] = f"Bearer {token}"
         # Every answer read within the timeout in all, not each read (`read_within`).
+        self._retrying = Retrying(
+            transport, deadline_s=DEADLINE_S if deadline_s is None else deadline_s
+        )
         self._http = read_within(
             httpx.Client(
                 base_url=str(url).rstrip("/"),
                 headers=headers,
                 timeout=timeout_s,
                 follow_redirects=False,
-                transport=Retrying(
-                    transport, deadline_s=DEADLINE_S if deadline_s is None else deadline_s
-                ),
+                transport=self._retrying,
             ),
             timeout_s,
             _monotonic_now,
@@ -414,11 +429,13 @@ class Client(RegistryClient):
         content: bytes | None = None,
         key: str | None = None,
         keyed: bool,
-        retry_body: bool = False,
         fhir_headers: Mapping[str, str] | None = None,
         cds_assertion: Callable[[], str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
         evaluation: bool = False,
+        job_step: bool = False,
+        job_pause: str | None = None,
+        keyed_until: float | None = None,
     ) -> Answer:
         if self._joining_only and OPERATIONS.get((method, path)) not in (
             "request_access",
@@ -428,28 +445,24 @@ class Client(RegistryClient):
         headers = dict(fhir_headers or {})
         if content is not None:
             headers["content-type"] = "application/octet-stream"
-        if (
-            (evaluation or retry_body or fhir_headers is not None)
-            and key is not None
-            and not key.strip()
-        ):
-            raise ValueError("the idempotency key cannot be empty")
+        extensions: dict[str, Any] = {}
         if keyed:
-            key = key or new_key()
+            if key is None:
+                key = new_key()
+            elif not key.strip():
+                raise ValueError("the idempotency key cannot be empty")
             headers[HEADER] = key
-        extensions: dict[str, Any] = (
-            {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
-            if keyed
-            and (
-                evaluation
-                or retry_body
-                or fhir_headers is not None
-                or path.startswith("/api/registry/")
-            )
-            else {}
-        )
-        if evaluation:
+            # All keyed SDK calls expect a JSON object or an empty 204.
+            # Read it before leaving the bounded retry loop, even on replay.
+            extensions[READ_KEYED_BYTES] = MAX_ANSWER_BYTES
+            if keyed_until is not None:
+                extensions[KEYED_UNTIL] = keyed_until
+        if evaluation or job_step:
             extensions[KEYED_DEADLINE_S] = self._evaluation_deadline_s
+        if job_step:
+            extensions[JOB_STEP] = True
+            if job_pause is not None:
+                headers["X-Mendari-Job-Pause"] = job_pause
         if cds_assertion is not None:
             extensions[CDS_ASSERTION] = cds_assertion
         with self._http.stream(
@@ -481,6 +494,7 @@ class Client(RegistryClient):
         replayed = response.headers.get(REPLAYED_HEADER) == "true"
         replay = body.get("replay") if isinstance(body, dict) else None
         unavailable = replay.get("unavailable") if isinstance(replay, dict) else None
+        wait = response.headers.get("Retry-After", "").strip()
         return Answer(
             status=response.status_code,
             body=body,
@@ -489,6 +503,8 @@ class Client(RegistryClient):
             unavailable=dict(unavailable) if isinstance(unavailable, dict) else {},
             arrived=arrived,
             content=content,
+            job_step_settled=job_step and response.headers.get("Mendari-Job-Step") == "settled",
+            retry_after_s=int(wait) if re.fullmatch(r"[0-9]{1,10}", wait) else None,
         )
 
     @staticmethod
@@ -700,33 +716,47 @@ class Client(RegistryClient):
         *,
         key: str | None = None,
     ) -> Answer:
-        """Mendari's word on action `name` with `arguments` for decision `decision_id`
-        (`POST /api/agents/{agent}/actions`), keyed, the stops judged now. A released answer's
-        token is checked (`claims`) against the arguments asked with here, never against what
-        the answer echoes (an echo of others is refused, `other_arguments`); a replay, which
-        carries none (`not_replayed`), is followed by a fresh ask under a new key (again, up to
-        `FRESH_ASKS` times, when that ask's own resend is a replay): the same
-        action asked again is judged again and given a fresh token. Any other released answer
-        without a token, once tokens were seen or a key was pinned, is refused
-        (`ReleaseDowngraded`), whatever else it carries."""
+        """Ask for an action judgment. Check any release token against the caller's arguments.
+
+        An explicit key can retrieve an unsigned historical answer. Without a caller key,
+        a historical release requires a fresh judgment. A withheld token also requires
+        a new judgment. All asks share one deadline and at most `FRESH_ASKS` new keys.
+        Use `run_action` to check a release and invoke an effect.
+        """
         path = f"/api/agents/{self._agent(agent_id)}/actions"
         asked: dict[str, Any] = dict(arguments or {})
         body = {"decision_id": decision_id, "name": name, "arguments": asked}
-        answer = self._ok("ask_action", self._send("POST", path, json=body, key=key, keyed=True))
-        item = answer.body if isinstance(answer.body, dict) else {}
-        if item.get("disposition") != "released":
-            return answer
-        token = item.get("release")
-        # A fresh ask's own answer can be lost and its resend replayed (`not_replayed` again):
-        # ask afresh under another key, a bounded number of times, then refuse as below.
-        for _ in range(FRESH_ASKS):
-            if token is not None or answer.unavailable.get("release") != "not_replayed":
-                break
-            answer = self._ok("ask_action", self._send("POST", path, json=body, keyed=True))
+        until = self._retrying.keyed_deadline()
+        for index in range(1 + (FRESH_ASKS if until is not None else 0)):
+            answer = self._ok(
+                "ask_action",
+                self._send(
+                    "POST",
+                    path,
+                    json=body,
+                    key=key if index == 0 else None,
+                    keyed=True,
+                    keyed_until=until,
+                ),
+            )
             item = answer.body if isinstance(answer.body, dict) else {}
             if item.get("disposition") != "released":
                 return answer
-            token = item.get("release")
+            if not answer._historical:
+                break
+            # An explicit key can retrieve the original unsigned judgment
+            # as history. The runner always starts without a caller key.
+            if (
+                index == 0
+                and key is not None
+                and answer.unavailable.get("release") != "not_replayed"
+            ):
+                self.releases.missing()
+                return answer
+        else:
+            self.releases.missing()
+            raise ReleaseRefused("replayed", "no current action judgment was received")
+        token = item.get("release")
         if token is None:
             self.releases.missing()  # tokens off here, unless they were seen: then refused
             return answer
@@ -813,7 +843,7 @@ class Client(RegistryClient):
             body["allow_origin"] = True
         return self._ok(
             "set_connection",
-            self._send("PUT", path, json=body, key=key, keyed=True, retry_body=True),
+            self._send("PUT", path, json=body, key=key, keyed=True),
         )
 
     def _store_write(
@@ -821,12 +851,12 @@ class Client(RegistryClient):
         operation: str,
         key: str | None,
         body: dict[str, Any] | bytes | None = None,
+        *,
+        job_pause: str | None = None,
         **params: str,
     ) -> Answer:
         if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
             raise ValueError("agent store writes require a session and its organization")
-        if key is not None and not key.strip():
-            raise ValueError("the idempotency key cannot be empty")
         if any(
             not value
             or not value.isprintable()
@@ -845,9 +875,10 @@ class Client(RegistryClient):
                 path,
                 json=None if isinstance(body, bytes) else body,
                 content=body if isinstance(body, bytes) else None,
+                job_step=operation == "advance_job",
+                job_pause=job_pause,
                 key=key,
                 keyed=True,
-                retry_body=True,
                 evaluation=operation == "test_version",
             ),
         )
@@ -949,6 +980,37 @@ class Client(RegistryClient):
         a refusal that reports `paid_again`.
         """
         return self._store_write("test_version", key, digest=digest)
+
+    def advance_job(
+        self,
+        job_id: str,
+        *,
+        pay_again: bool = False,
+        pause: str | None = None,
+        key: str | None = None,
+    ) -> Answer:
+        """Ask for one job step. Retry it with the original key and consent.
+
+        A new call with a fresh key advances again. A settled refusal raises CallFailed.
+        Only a person confirming a particular paid pause should set pay_again.
+        A payment confirmation requires the displayed pause identifier. If it
+        is missing, ask for current progress without consenting to repayment.
+        """
+        if type(pay_again) is not bool:
+            raise ValueError("pay_again must be a boolean")
+        if pay_again and pause is None:
+            raise ValueError("payment confirmation requires the original pause identifier")
+        if pause is not None and (
+            not pay_again or not isinstance(pause, str) or not re.fullmatch("[0-9a-f]{64}", pause)
+        ):
+            raise ValueError("a pause identifier must accompany explicit consent")
+        return self._store_write(
+            "advance_job",
+            key,
+            {"pay_again": True} if pay_again else {},
+            job_id=job_id,
+            job_pause=pause,
+        )
 
     def decide_proposed_test(
         self, digest: str, dataset_id: str, case_id: str, *, accept: bool, key: str | None = None
@@ -1211,7 +1273,6 @@ class Client(RegistryClient):
                 json={"feedback": list(items)},
                 key=key,
                 keyed=True,
-                retry_body=True,
                 cds_assertion=assertion,
             ),
         )
@@ -1328,6 +1389,8 @@ class Client(RegistryClient):
         check = item.get("check")
         if disposition != "released":
             return Ran(action_id, disposition, reason, ran=False, check=check)
+        if asked._historical:
+            raise ReleaseRefused("replayed", "an earlier judgment cannot authorize this effect")
         token = item.get("release")
         if asked.claims is not None:
             if check != asked.claims["chk"]:

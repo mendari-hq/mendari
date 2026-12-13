@@ -1060,6 +1060,30 @@
           ],
           "title": "At"
         },
+        "causes": {
+          "items": {
+            "enum": [
+              "quota",
+              "origin_unapproved",
+              "origin_unavailable",
+              "origin_withdrawn",
+              "origin_untrusted",
+              "origin_unknown",
+              "operator",
+              "unavailable",
+              "shadow"
+            ],
+            "type": "string"
+          },
+          "maxItems": 9,
+          "title": "Causes",
+          "type": "array"
+        },
+        "changed": {
+          "default": false,
+          "title": "Changed",
+          "type": "boolean"
+        },
         "code": {
           "enum": [
             "rule",

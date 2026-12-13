@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from mendari.core import clock, tenancy
 from mendari.core.audit._base import _Base
 from mendari.core.audit._schema import USAGE_PURPOSES
-from mendari.core.db import Insert, repeatable
+from mendari.core.db import Insert, WriteAttempt, repeatable
 from mendari.core.db import Session as _Session
 from mendari.errors import ProviderError, StoreBusy
 
@@ -169,7 +169,9 @@ def _calls_on(db: _Session, provider: str, day: str) -> int:
 
 
 class _Usage(_Base):
-    def add_usage(self, purpose: str, usage: Mapping[str, Metered]) -> None:
+    def add_usage(
+        self, purpose: str, usage: Mapping[str, Metered], *, _attempt: WriteAttempt | None = None
+    ) -> None:
         """Add remote calls to today's usage ledger, for the organization this request acts for,
         in a session of their own, outside the chain: what a decision used that could not be
         recorded (ADR-0029, `Decision.decide`). A decision recorded writes its own in its record's
@@ -185,6 +187,8 @@ class _Usage(_Base):
             return
         org = tenancy.current() or tenancy.DEFAULT_ORG
         with repeatable(), self._db.session(exclusive=False, counter=True, reads=()) as db:
+            if _attempt is not None:
+                _attempt.writer = db
             insert = usage_insert(org, purpose, usage)
             try:
                 db.commit_with([] if insert is None else [insert], "")

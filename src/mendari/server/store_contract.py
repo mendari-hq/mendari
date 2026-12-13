@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from mendari.evals import _job_steps
+
 if TYPE_CHECKING:
     from mendari.server.idempotency import Route
 
@@ -132,7 +134,7 @@ def _answer(kind: str) -> Schema:
             schema["properties"]["skipped"] = _COUNT
             schema["required"].append("skipped")
         return schema
-    if kind == "store_job.created":
+    if kind in ("store_job.created", _job_steps.KIND):
         job = _object(
             id=_TEXT,
             digest=_TEXT,
@@ -148,7 +150,29 @@ def _answer(kind: str) -> Schema:
             created_at=_TEXT,
             finished_at=_NULL,
         )
-        job["properties"]["agent"] = _TEXT
+        fields = job["properties"]
+        fields["agent"] = _TEXT
+        if kind == _job_steps.KIND:
+            nullable = {"type": ["string", "null"]}
+            # Jobs created by older versions can have extra dataset metadata.
+            fields.update(
+                dataset={
+                    "type": "object",
+                    "properties": {"name": _TEXT, "id": _TEXT},
+                    "oneOf": [{"required": ["name"]}, {"required": ["id"]}],
+                },
+                state={"enum": ["queued", "running", "failed", "done"]},
+                done=_COUNT,
+                report_id=nullable,
+                error=nullable,
+                finished_at=nullable,
+                held={"const": True},
+                held_s=_COUNT,
+                short_s=_COUNT,
+                lost=_COUNT,
+                retry_after=_COUNT,
+                detail=_TEXT,
+            )
         return job
     if kind == "store_dataset.proposal":
         return _object(
@@ -193,6 +217,24 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
     )
     if route.result_kind in ("store_dataset.proposal", "store_dataset.improvement"):
         operation["description"] += " Reading the result also requires `read_input`."
+    if route.result_kind == _job_steps.KIND:
+        operation["parameters"].append(
+            {
+                "name": _job_steps.PAUSE_HEADER,
+                "in": "header",
+                "required": False,
+                "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                "description": (
+                    "Pin a keyed payment confirmation to the pause shown to the caller. "
+                    "A later pause requires a new confirmation."
+                ),
+            }
+        )
+        operation["description"] += (
+            " Reviewed inputs require `read_input` on each attempt. A keyed advance returns "
+            "the same progress, wait or refusal even after the job moves on. Choose a fresh "
+            "key for the next step. Never confirm repayment automatically."
+        )
     if route.result_kind == "store_job.created":
         operation["description"] += (
             " Improvement jobs require read_input on replay too. A retry returns the original "
@@ -281,4 +323,19 @@ def describe(operation: Schema, route: Route, permission: str) -> None:
                     "schema": {"type": "integer"},
                 }
             }
+        if status in (429, 503) and route.result_kind == _job_steps.KIND:
+            error["headers"].update(success["headers"])
+            error["headers"]["Mendari-Job-Step"] = {
+                "schema": {"const": "settled"},
+                "description": (
+                    "This refusal completed one step. Retry-After, if present, is the wait "
+                    "before a new step. A paid pause requires explicit confirmation."
+                ),
+            }
+            error["content"]["application/json"]["schema"]["properties"].update(
+                paid_again={"const": True},
+                pause={"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                retry_after=_COUNT,
+                replay=schema["properties"]["replay"],
+            )
         responses[str(status)] = error

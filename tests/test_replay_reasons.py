@@ -131,7 +131,7 @@ def test_provider_workflow_and_scope_reasons_remain_in_order() -> None:
         for k, i in [("calibration", 0), ("repeat", 1), ("check", 1), ("check", 2)]
     ]
     f.update(
-        after=[0],
+        after=[1],
         upstream=[
             {"position": 0, "state": "waits", "version": "other"},
             {"position": 1, "state": "blocked", "version": "same"},
@@ -205,10 +205,17 @@ def test_an_observer_cannot_guess_the_identity_of_an_unbound_restriction() -> No
     begin(view)
     with pytest.raises(ValueError, match=r"^unbound restriction$"):
         observed_caps(view, "provider_cap", ["synthetic"])
-    assert view.passes == [[]]
+    assert view.passes == [[]] and view.changed_at == [None]
     view.bind("provider_cap", "synthetic", "repeat_cap", 4)
     observed_caps(view, "provider_cap", ["synthetic", "synthetic"])
     assert view.passes == [[("repeat_cap", 4)]]
+    # Merely recording a cause is informational. Only an explicit
+    # lowering can own the change, at its actual position in this pass.
+    assert view.changed_at == [None]
+    view.bind("provider_cap", "other", "check_cap", 2)
+    observed_caps(view, "provider_cap", ["other"], lowers=True)
+    assert view.passes == [[("repeat_cap", 4), ("check_cap", 2)]]
+    assert view.changed_at == [1]
 
 
 def test_workflow_prefixes_deduplicate_the_same_displayed_reason_only() -> None:
@@ -236,7 +243,7 @@ def test_the_workflow_summary_begins_exactly_after_the_third_position(
 ) -> None:
     case = independent()
     case["facts"].update(
-        after=[0],
+        after=[length - 1],
         upstream=[{"position": i, "state": "blocked", "version": "other"} for i in range(length)],
     )
     assert steps(case) == [
@@ -291,7 +298,10 @@ def test_shadow_recomputes_without_removing_any_other_stop(stop: str) -> None:
         review="pending",
         held_from="AUTO" if stop == "shadow only" else "HUMAN_REVIEW",
     )
-    case["observed"]["reasons"].append({"code": "hold", "at": None})
+    other = {"holds": ["operator"], "origin": ["origin_withdrawn"], "quota": ["quota"]}
+    case["observed"]["reasons"].append(
+        {"code": "hold", "at": None, "changed": True, "causes": [*other.get(stop, []), "shadow"]}
+    )
     assert replay.verify(wire(case), candidate=True).exit_code == 0
 
 
@@ -353,3 +363,110 @@ def test_native_runtime_drift_is_reported_even_when_only_low_bits_change(decisiv
     assert not result.candidate_differences and result.exit_code == 1
     assert "rules[0].mass" in result.runtime_differences
     assert ("outcome" in result.runtime_differences) == decisive
+
+
+@pytest.mark.parametrize("cap", ["provider", "hold", "input", "workflow", "action"])
+def test_the_first_cap_that_changes_a_decision_is_distinct_from_information(cap: str) -> None:
+    case = independent()
+    facts = case["facts"]
+    p = facts["evaluation"]
+    if cap == "provider":
+        p["caps"] = [{"kind": "repeat", "group": 0}, {"kind": "check", "group": 1}]
+    elif cap == "hold":
+        p["holds"] = ["operator"]
+    elif cap == "input":
+        facts["limits"] = [0, 1]
+    elif cap == "workflow":
+        facts.update(after=[0], upstream=[{"position": 0, "state": "waits", "version": "same"}])
+    else:
+        facts["declares_actions"] = True
+        p["proposals"] = member()["facts"]["evaluation"]["proposals"]
+        p["proposals"][0]["allow_auto"] = False
+    case["observed"] = replay.evaluate(grammar.Facts.model_validate(facts), case["arithmetic"])
+    assert replay.verify(wire(case)).status == "same"
+    p["rules"][0]["outcome"] = "HUMAN_REVIEW"
+    result = replay.verify(wire(case))
+    assert result.status == "changed" and result.differences == ("reasons",)
+    assert [i for i, r in enumerate(case["observed"]["reasons"]) if r.get("changed")] == [1]
+
+
+@pytest.mark.parametrize("cause", ["operator", "quota", "origin"])
+def test_hold_reason_keeps_the_closed_source_without_any_rendered_text(cause: str) -> None:
+    case = independent()
+    p = case["facts"]["evaluation"]
+    p["holds"] = ["operator"]
+    case["observed"] = replay.evaluate(
+        grammar.Facts.model_validate(case["facts"]), case["arithmetic"]
+    )
+    if cause == "operator":
+        p["holds"] = ["unavailable"]
+    elif cause == "quota":
+        p["quota"] = True
+    else:
+        p["origin"] = ["withdrawn"]
+    assert replay.verify(wire(case)).differences == ("reasons",)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "label",
+        "risk",
+        "variant",
+        "provider",
+        "recommendation",
+        "translated",
+        "limit",
+        "canned",
+        "unapproved_block",
+        "translated_block",
+        "limited_block",
+        "canned_block",
+    ],
+)
+def test_the_effective_reason_precedes_later_restrictions(reason: str) -> None:
+    case = independent()
+    facts = case["facts"]
+    p = facts["evaluation"]
+    if reason.endswith("_block"):
+        p["rules"][0]["outcome"] = "BLOCK"
+    if reason == "label":
+        p["labels"] = [{"label": 0, "allow_auto": False, "threshold": None}]
+    elif reason == "risk":
+        p.update(risk=4, rules=[])
+        case["observed"]["rule"] = None
+    elif reason == "variant":
+        p["variants"] = [{"slot": 0, "allowed": [0], "running": 1}]
+    elif reason == "provider":
+        p["failures"] = [{"question": 0, "category": "timeout"}]
+    elif reason == "recommendation":
+        p["questions"] = [2, 2]
+        p["answers"][0]["question"] = p["rules"][0]["question"] = 1
+        p["rules"][0]["recommendation"] = None
+    elif reason == "unapproved_block":
+        p["origin"] = ["unapproved", "withdrawn"]
+    elif reason.startswith("translated"):
+        p["translated"] = [0, 1]
+    elif reason in ("limit", "limited_block"):
+        facts["limits"] = [4, 5]
+    else:
+        p["canned"] = True
+    p["caps"] = [{"kind": "check", "group": 0}]
+    checked = replay.evaluate(grammar.Facts.model_validate(facts), case["arithmetic"])
+    assert checked["outcome"] == ("ABSTAIN" if reason == "recommendation" else "HUMAN_REVIEW")
+    assert [r["code"] for r in checked["reasons"] if r.get("changed")] == [reason]
+    if reason == "unapproved_block":
+        assert checked["reasons"][1]["causes"] == ["origin_unapproved", "origin_withdrawn"]
+
+
+def test_a_cap_is_informational_on_a_decision_already_sent_to_review() -> None:
+    case = independent()
+    facts = case["facts"]
+    p = facts["evaluation"]
+    p["rules"][0]["outcome"] = "HUMAN_REVIEW"
+    p.update(translated=[0], canned=True, caps=[{"kind": "repeat", "group": 0}])
+    facts.update(
+        limits=[0], upstream=[{"position": 0, "state": "waits", "version": "other"}], after=[0]
+    )
+    checked = replay.evaluate(grammar.Facts.model_validate(facts), case["arithmetic"])
+    assert len(checked["reasons"]) == 7 and not any(s.get("changed") for s in checked["reasons"])

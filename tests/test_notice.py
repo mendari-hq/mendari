@@ -159,7 +159,7 @@ def test_a_new_notice_version_asks_again(
     assert refused.status_code == 403
 
 
-@pytest.mark.parametrize("drop", ["before", "after"])
+@pytest.mark.parametrize("drop", ["before", "after", "middle", "eof"])
 def test_a_keyed_notice_never_acknowledges_another_version(
     signed_in_app: tuple[TestClient, AuditStore], monkeypatch: pytest.MonkeyPatch, drop: str
 ) -> None:
@@ -178,7 +178,7 @@ def test_a_keyed_notice_never_acknowledges_another_version(
         transport=transport,
     ) as client:
         once = client.acknowledge_notice(key="one-review")
-        assert once.status == 200 and once.replayed == (drop == "after")
+        assert once.status == 200 and once.replayed == (drop != "before")
         assert once.body["required"] and once.body["acknowledged"]
         # A second key hits the process cache. Its no-op must be recoverable too.
         cached = client.acknowledge_notice(key="same-version")

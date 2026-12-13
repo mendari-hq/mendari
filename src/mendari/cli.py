@@ -1475,7 +1475,8 @@ def cmd_audit_replay(args: argparse.Namespace) -> int:
         return _audit_replay_file(args)
     except OSError:
         # Paths and exception messages can contain private identifiers.
-        print(json.dumps(Report("invalid").public()))
+        with contextlib.suppress(OSError):
+            print(json.dumps(Report("invalid").public()))
         return 2
 
 
@@ -1491,23 +1492,42 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
             # Keep one delimiter outside the record's size limit.
             raw = stream.read(replay_wire.MAX_RECORD + 2)
             checked = replay.document(raw.removesuffix(b"\n"), candidate=args.candidate)
-            print(json.dumps(checked.public()))
+            try:
+                print(json.dumps(checked.public()))
+            except OSError:
+                return 2
             return checked.exit_code
         status = n = 0
         counts: Counter[str] = Counter()
         candidates: Counter[str] = Counter()
         policy_changes = runtime_changes = 0
         cap = replay_wire.MAX_BYTES + 2
-        while line := stream.readline(cap):
+        incomplete = False
+        while True:
+            try:
+                line = stream.readline(cap)
+                if not line:
+                    break
+                oversized = len(line) == cap
+                if oversized:
+                    while line and not line.endswith(b"\n"):
+                        line = stream.readline(cap)
+            except OSError:
+                # Only complete input lines count. Report preceding results.
+                incomplete = True
+                status = 2
+                break
+            checked = (
+                replay.Report("invalid")
+                if oversized
+                else replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
+            )
+            try:
+                print(json.dumps({"row": n + 1, **checked.public()}))
+            except OSError:
+                # A failed output channel cannot receive a reliable summary.
+                return 2
             n += 1
-            if len(line) == cap:
-                # Discard the rest of only this row. A malformed row cannot hide the next.
-                while line and not line.endswith(b"\n"):
-                    line = stream.readline(cap)
-                checked = replay.Report("invalid")
-            else:
-                checked = replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
-            print(json.dumps({"row": n, **checked.public()}))
             counts[checked.status] += 1
             if args.candidate:
                 candidates[checked.candidate or "not_run"] += 1
@@ -1515,13 +1535,18 @@ def _audit_replay_file(args: argparse.Namespace) -> int:
                 runtime_changes += bool(checked.runtime_differences)
             status = max(status, checked.exit_code)
         summary: dict[str, Any] = {"rows": n, "counts": dict(counts)}
+        if incomplete:
+            summary["incomplete"] = True
         if args.candidate:
             summary.update(
                 candidates=dict(candidates),
                 policy_changes=policy_changes,
                 runtime_changes=runtime_changes,
             )
-        print(json.dumps(summary))
+        try:
+            print(json.dumps(summary))
+        except OSError:
+            return 2
         return status if n else 2
 
 

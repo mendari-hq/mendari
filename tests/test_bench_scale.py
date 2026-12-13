@@ -19,6 +19,51 @@ from tests.support import bench_data as bench
 from tests.support.child_env import measured
 
 
+def test_saved_engine_trials_reconcile_across_backends() -> None:
+    folder = Path(__file__).resolve().parents[1] / "notes/plans/e7-trials"
+    reports = []
+    for backend in ("sqlite", "postgres"):
+        report = json.loads((folder / f"engine-100k-41-{backend}.json").read_bytes())
+        bench.validate_report(report)
+        assert report["scope"] == "engineering" and report["backend"] == backend
+        assert report["recipe"] == {"profile": "engine", "events": 100_000, "seed": 41}
+        assert report["fixture"]["checkpoint_events"] == 42_996
+        assert report["measurements"]["tail"]["verified_events"] == 57_004
+        assert report["measurements"]["verify"]["notes"] == {
+            "checked": 39_542,
+            "erased": 0,
+            "unchecked": 0,
+        }
+        reports.append(report)
+    left, right = reports
+    for name in (
+        "fixture",
+        "rebuild_sha256",
+        "engine_sha256",
+        "harness_sha256",
+        "typescript_sha256",
+    ):
+        assert left[name] == right[name]
+    for name in ("sha256", "bytes", "streams", "verified_leaves"):
+        assert left["measurements"]["export"][name] == right["measurements"]["export"][name]
+
+
+def test_saved_plan_comparison_uses_the_same_sample_and_coverage() -> None:
+    path = Path(__file__).resolve().parents[1] / "notes/plans/e7-trials/plans-10000.json"
+    plans = json.loads(path.read_bytes())
+    assert set(plans) == {"postgres-first", "postgres-indexed", "sqlite-first"}
+    assert len({capture["fixture_sha256"] for capture in plans.values()}) == 1
+    for key, capture in plans.items():
+        assert capture["full"]["checked"] == 10_000 and capture["tail"]["checked"] == 5_629
+        assert set(capture["plans"]) == {"settlement", "ancestors"}
+        for query in capture["plans"].values():
+            assert query["subjects"] == 500 and not query["spill"]
+            assert query["scan_history"] == (key == "postgres-first")
+            assert query["index"] == (key != "postgres-first")
+            if key == "postgres-indexed":
+                assert query["rows_touched"] == 1_000
+
+
 @pytest.fixture
 def clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for key in list(os.environ):

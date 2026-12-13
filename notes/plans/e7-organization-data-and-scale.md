@@ -434,6 +434,11 @@ deployment secret.
 
 ### Trial B. Head and impossible rows
 
+The [chain-head experiment](e7-head-trial.md) and
+[row examples](e7-row-trial.md) passed together on SQLite and direct
+Postgres at `acc95e88`. They use disposable projections. The product
+catalog, pooled role behavior and production lock costs remain open.
+
 Drive two owners, two instances and both chains with single and multi-event
 inserts. Include an input-hash epoch with a decision, a stop during a keyed
 call, a lost commit acknowledgement, a fenced claimant whose usage still

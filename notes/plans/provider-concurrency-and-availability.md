@@ -2,11 +2,61 @@
 
 Build plan for [proposed ADR-0032](../../docs/decisions/ADR-0032-provider-concurrency-and-availability.md),
 2026-12-12. The baseline is `49da95b1`. Section 1 records the offline measurements.
-The implementation, independent reviews and live trial are outstanding. This leaves
+The [repeat-only implementation and REST measurements](#repeat-only-rest-trial)
+cover the local experiment. Live trials, speculation and breaker activation
+remain open. This leaves
 Mendari in research preview. See [the program](../engineering.md), [the remaining work](engineering-completion.md)
 and [the engineering standard](../../docs/engineering-standard.md).
 
 ## 1. What was measured
+
+### Repeat-only REST trial
+
+At `25723f26` the [paired driver](../../tests/support/provider_repeat_trial.py)
+sent original and replayed decisions through two fresh SQLite applications
+using a synthetic HTTP transport. The [aggregate observations](provider-trials/repeat-rest.json)
+retain the paired samples and host load. Both widths got two warm-ups and
+31 recorded pairs at each delay. The first width alternated each round.
+The request timed here includes admission, the model work and the record.
+Replays were timed separately. There was one caller, no external model,
+no real spend and no service deployment.
+
+| Draws | Serial median / p95, ms | Width two median / p95, ms | Median paired saving, ms | Saving at zero delay, ms |
+|---|---:|---:|---:|---:|
+| 1 | 31.42 / 41.96 | 30.59 / 37.15 | 0.27 | −0.58 |
+| 3 | 78.06 / 84.89 | 55.75 / 63.66 | 21.17 | −0.21 |
+| 5 | 129.34 / 160.03 | 82.86 / 94.23 | 46.38 | −0.74 |
+| 1 + 1 | 56.99 / 67.51 | 56.72 / 67.18 | 0.19 | −0.76 |
+| 2 + 3 | 126.55 / 134.50 | 82.73 / 94.09 | 43.50 | −0.52 |
+| 3 + 3 | 160.45 / 216.91 | 109.88 / 288.33 | 44.43 | −0.88 |
+| 5 + 5 | 244.59 / 260.80 | 156.91 / 184.57 | 88.03 | −1.38 |
+
+The first three timing columns use a requested 20 ms delay per simulated
+call. Savings are the median of the 31 serial-minus-paired differences.
+Nearest-rank p95 is the 30th ordered value. The control shapes 1 and
+1 + 1 had no overlapping sends at either width. Each eligible delayed
+shape reached two simultaneous sends at width two. The provider returned
+the same answer every time. The 924 original decisions, warm-ups included,
+all selected AUTO. Every pair matched in policy fields, answers, usage and
+cost. All 924 committed retries recovered the original decision without
+another send. The two trials together counted 4,224 sends and 4,224
+charges, 42,240 input tokens and 21,120 output tokens. Every recorded
+history verified. The first preliminary run mixed request logs with the
+reports and was discarded. The CLI now isolates its aggregate output.
+
+The shared host was also running tests. The 3 + 3 tail was worse with
+pairs. With immediate replies, all seven median paired differences were
+negative, including the serial controls. Keep the serial default. These
+measurements support a waiting-time benefit for repeats. They cannot
+establish a live service benefit, a change in accuracy or the effect of
+quota contention. Repeat on a quiet host before choosing a live trial.
+
+```sh
+uv run --offline --frozen python -m tests.support.provider_repeat_trial --rounds 31 --delay-ms 0
+uv run --offline --frozen python -m tests.support.provider_repeat_trial --rounds 31 --delay-ms 20
+```
+
+### Preliminary serial characterization
 
 **Waiting dominates the synthetic case.** These are milliseconds, median / nearest-rank
 p95, on one shared machine. The first two columns time the unchanged `Decision.decide`.
@@ -266,6 +316,77 @@ Enumerating 398,830 load mixes (slots 1–64 and slots off with 40 threads, both
 attained the expected bounds. A load test is still required.
 
 ## 5. Add a breaker independently of width
+
+### Offline state machine
+
+The local implementation in [availability.py](../../src/mendari/providers/availability.py)
+has no serving constructor or enablement setting. An explicit test caller
+constructs the table, obtains a permit before a simulated charge, enters
+`Permit.transport` at the logical send and calls `accept` only on a validated
+response. Unsent quota refusals never enter the transport. A metered call
+can encounter a pool refusal before its attempt clock starts. It still
+counts as a send and makes a mixed result inconclusive. The fixture retains
+no endpoint, provider body, user input or exception in the table.
+
+[Transport tests](../../tests/test_provider_availability.py) use both HTTPX
+mock responses and HTTP Core's real HTTP/1.1 implementation over in-memory
+streams. An early failure followed by a slow close remains early. The
+observer timestamps the underlying operation and requires the same failure
+at the transport boundary. A different error during cleanup invalidates that
+timeout. A shortened decision deadline or drain, including equality, is
+neutral. The observer retains only final-attempt timeout evidence and the
+attempt count. An evaluation masks it.
+
+[Circuit tests](../../tests/test_provider_circuits.py) use synthetic time,
+including noninteger expiry boundaries. They exercise repeated decision
+identities, sibling outcomes, late completions, pre-send cancellation,
+inconclusive probes, the 1,024-entry limit and a 32-caller race. Only one
+caller acquired the probe. Refusal prevented the other 31 simulated sends.
+The key input is an already resolved origin and a configured identity. A
+real adapter must supply these after connection resolution. It must also
+settle every helper and account for shared-batch results before closing a
+decision window.
+
+### Adapter trial on synthetic HTTP
+
+The [adapter tests](../../tests/test_provider_adapter_trial.py) connect
+the experiment to the actual service and LLM providers within a single
+test. The process has no operational switch. The first eight SQLite
+cases failed without those bindings at `a8f567a9`. At `874b3cfd`, the
+adapter, transport and circuit selection passed 136 checks, including
+18 adapter cases on each of SQLite and direct Postgres.
+
+- Three two-draw timeouts on distinct decisions produced six metered
+  calls. The next request on the same origin consumed no quota. Changing
+  origin allowed both draws. A single successful probe recovered the first
+  service, and its refused sibling kept that decision from automating.
+- The checker remained idle when the primary was refused. A refused
+  checker kept the primary answer and prevented automation. Serial and
+  paired draws produced the same counts and final ledger totals.
+- A probe stopped by the organization quota left the next probe available.
+  Retrying a 429 or 529 used one draw key and one charge. A metered pool
+  failure or malformed answer restarted cooldown. A second organization
+  and both measured-run modes left the first organization's probe intact.
+- One valid answer in a shared LLM batch closed the circuit. An entirely
+  invalid batch reopened it. Both probes recorded one priced call.
+
+Review found that a close timeout could replace an unrelated read error.
+Selecting one of several connection failures could also assign it the time
+of a later attempt. At `0acbf8d8` an instrumented transport requires the
+original timed operation and the matching terminal exception. HTTP Core
+closes a failed TLS handshake before translating its error. The observer
+treats that ambiguous interval as neutral. An unsent probe is available
+again immediately, with the idle eviction interval starting at the later
+of cooldown expiry and last activity. Seventeen cases failed before these
+corrections. All 117 timing and circuit checks passed afterward.
+
+These trials explicitly choose an eligible decision and use a fixed LLM
+endpoint during each call. They bind the window around a test invocation
+and do not exercise production admission, session changes, accounting
+under lost database replies, telemetry or live service behavior. The
+server still creates no table. Speculation and circuit breaking remain off.
+
+### Integration requirements
 
 1. **Classify time at its source.** Add an optional internal observer to
    `providers/http.py` for the live provider send only. In `_post_once`, retain the

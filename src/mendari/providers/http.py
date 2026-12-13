@@ -90,7 +90,7 @@ from mendari.errors import (
     ProviderErrorCode,
     Unavailable,
 )
-from mendari.providers import deadline, pace
+from mendari.providers import availability, deadline, pace
 from mendari.providers.base import account_refused, not_made, store_busy
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
@@ -159,6 +159,8 @@ class _Attempt:
     def __init__(self, timeout_s: float) -> None:
         self.timeout_s = timeout_s
         self.began: float | None = None  # when it had its connection (`time.monotonic`)
+        self.instrumented = False
+        self.wire_timeout: tuple[httpcore.TimeoutException, float] | None = None
 
     def ends(self) -> float:
         """When its own time is up; it begins at the first time this is asked."""
@@ -172,6 +174,17 @@ class _Attempt:
 _ATTEMPT: ContextVar[_Attempt | None] = ContextVar("attempt", default=None)
 
 
+def _wire_timeout(error: httpcore.TimeoutException) -> None:
+    """HTTP Core can close a connection before translating an operation's exception."""
+    attempt = _ATTEMPT.get()
+    if attempt is not None and availability.observing() is not None:
+        # The address selector can raise the first timeout after trying
+        # later addresses. Preserve when that first failure happened.
+        if isinstance(error, httpcore.ConnectTimeout) and attempt.wire_timeout is not None:
+            return
+        attempt.wire_timeout = error, clock.monotonic()
+
+
 def _within(timeout: float | None, late: type[Exception]) -> float | None:
     """`timeout`, or what remains of the attempt under way when that is less (its own time,
     begun when it had its connection, and the decision's deadline); `late` (httpcore's timeout of
@@ -181,6 +194,7 @@ def _within(timeout: float | None, late: type[Exception]) -> float | None:
     attempt = _ATTEMPT.get()
     if attempt is None:
         return timeout
+    attempt.instrumented = True
     left = deadline.within_stop(attempt.ends()) - clock.monotonic()
     remaining = deadline.remaining()  # the decision's deadline (the drain's, past a stop)
     if remaining is not None:
@@ -404,6 +418,8 @@ class Budgeted(httpcore.SyncBackend):
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                if not self.proxy and isinstance(error, httpcore.ConnectTimeout):
+                    _wire_timeout(error)
                 failures.append(error)
         if not failures:
             raise httpcore.ConnectError(f"{host} has no address")
@@ -419,10 +435,18 @@ class _BudgetedStream(httpcore.NetworkStream):
         self._proxy = proxy
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        return self._stream.read(max_bytes, _within(timeout, httpcore.ReadTimeout))
+        try:
+            return self._stream.read(max_bytes, _within(timeout, httpcore.ReadTimeout))
+        except httpcore.ReadTimeout as error:
+            _wire_timeout(error)
+            raise
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
-        self._stream.write(buffer, _within(timeout, httpcore.WriteTimeout))
+        try:
+            self._stream.write(buffer, _within(timeout, httpcore.WriteTimeout))
+        except httpcore.WriteTimeout as error:
+            _wire_timeout(error)
+            raise
 
     def close(self) -> None:
         self._stream.close()
@@ -439,6 +463,8 @@ class _BudgetedStream(httpcore.NetworkStream):
         except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
             if self._proxy is not None and server_hostname == self._proxy:  # TLS with the proxy
                 raise ProxyUnreachable(str(error)) from error
+            # HTTP Core closes the socket before reporting a failed TLS
+            # handshake. We cannot separate those intervals here.
             raise
 
     def get_extra_info(self, info: str) -> Any:
@@ -810,6 +836,11 @@ def _post_once(
     allowed = deadline.clamp(timeout_s)
     timeout = httpx.Timeout(allowed, pool=0.0)
     own = _Attempt(timeout_s)
+    observation = availability.observing()
+    limit = deadline.bound() if observation is not None else None
+    entered = False
+    failure_at: tuple[Exception, float] | None = None
+    timed_out_at = None
     asked = clock.monotonic()
     attempt = _ATTEMPT.set(own)
     try:
@@ -822,6 +853,7 @@ def _post_once(
             headers=inject_trace_headers({**headers, "content-type": "application/json"}),
             timeout=timeout,
         ) as response:
+            entered = True
             if own.began is None:
                 # A client that does not connect through `Budgeted` (one handed to a provider,
                 # as the tests' are) shows no connection to begin the clock at: its attempt is
@@ -838,24 +870,55 @@ def _post_once(
             if not response.is_success:
                 raise ProviderError("provider_unavailable", f"HTTP {status}")
             chunks, size = [], 0
-            for chunk in response.iter_bytes():
-                deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
-                if clock.monotonic() > own.ends():  # and at its own timeout
-                    raise ProviderError("timeout", "the answer took longer than its timeout")
-                size += len(chunk)
-                if size > max_bytes:
-                    raise ProviderError("invalid_response", "response too large")
-                chunks.append(chunk)
+            try:
+                for chunk in response.iter_bytes():
+                    deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
+                    if (now := clock.monotonic()) > own.ends():  # and at its own timeout
+                        failure_at = (
+                            ProviderError("timeout", "the answer took longer than its timeout"),
+                            now,
+                        )
+                        raise failure_at[0]
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ProviderError("invalid_response", "response too large")
+                    chunks.append(chunk)
+            except httpx.TimeoutException as timeout_error:
+                # Timestamp the read itself. A response's final close may
+                # take time or fail and supersede the read failure.
+                if observation is not None and not response.is_closed:
+                    failure_at = timeout_error, clock.monotonic()
+                raise
         if failpoints.ENABLED:
             failpoints.hit("upstream.provider.after")
+    except ProviderError as error:
+        if failure_at is not None and error is failure_at[0]:
+            timed_out_at = failure_at[1]
+        raise
     except httpx.HTTPError as error:
-        raise _failed(error) from None
+        if not entered and observation is not None:
+            failure_at = error, clock.monotonic()
+        failure = _failed(error)
+        if failure.code == "timeout" and failure_at is not None and error is failure_at[0]:
+            # Only HTTPX's explicit translation of this very failure counts.
+            # A replacement error raised by cleanup can retain the original
+            # as its implicit context, which cannot prove timing.
+            if not own.instrumented:
+                # An injected transport with no backend instrumentation.
+                timed_out_at = failure_at[1]
+            elif own.wire_timeout is not None and error.__cause__ is own.wire_timeout[0]:
+                timed_out_at = own.wire_timeout[1]
+        raise failure from None
     except UnicodeEncodeError:
         # A header HTTP cannot carry (a key or token that is not ASCII): every one is checked
         # where it is read, so it is the request Mendari formed, never the service's answer.
         raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     finally:
         _ATTEMPT.reset(attempt)
+        own.wire_timeout = None
+        failure_at = None
+        if observation is not None:
+            observation.finish(own.began, timeout_s, limit, timed_out_at)
     try:
         # Half a character in an answer (a text cut mid-emoji) is read as U+FFFD: every
         # provider's answer is text a record can keep and a response can carry.

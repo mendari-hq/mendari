@@ -330,7 +330,7 @@ def test_a_keyed_grade_returns_the_first_remaining_count_after_close(world: Worl
     )
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", ["before", "after", "middle", "eof"])
 def test_a_dropped_grade_response_is_recovered_through_the_membership_client(
     world: World, cut: str
 ) -> None:
@@ -345,7 +345,7 @@ def test_a_dropped_grade_response_is_recovered_through_the_membership_client(
         HTTPS, session_cookie=a["cookie"], organization=CLINIC, transport=transport
     ) as client:
         once = client.grade(assignment, PASS, key="my-grade")
-        assert once.body["remaining"] == 0 and once.replayed == (cut == "after")
+        assert once.body["remaining"] == 0 and once.replayed == (cut != "before")
         again = client.grade(assignment, PASS, key="my-grade")
         assert again.replayed and again.body["remaining"] == 0
     assert [key for _, _, key in transport.sent] == ["my-grade"] * 3

@@ -5,14 +5,16 @@
 Proposed, 2026-12-12. This is the provider work reserved by
 [ADR-0031](ADR-0031-instruments-clock-simulation-and-telemetry.md). Independent review
 approved characterization first, then a repeat-only trial after the accounting and
-consensus checks. Speculative checks and breaker activation remain deferred. The measurements
+consensus checks. The local candidate implements the repeat experiment under
+`MENDARI_PROVIDER_DRAW_WIDTH`. Width one remains the default. Speculative
+checks and breaker activation remain deferred. The measurements
 in `notes/plans/provider-concurrency-and-availability.md` use synthetic inputs and in-process
 fakes. A trial with a live upstream still needs the owner's approval.
 
 ## Context
 
 One decision has one deadline. A linked FHIR read may have spent some of it before the
-providers start. Today `providers/repeat.py` asks an agent or LLM two to five times in turn.
+providers start. At width one `providers/repeat.py` asks an agent or LLM two to five times in turn.
 `providers/check.py` waits for the first member to answer before asking the second. Either
 member may repeat, so one slot can make ten calls, each with its own possible HTTP retry.
 The existing evaluation workers overlap **cases**. They do nothing for a caller waiting for
@@ -23,6 +25,13 @@ In a local trial with two agent members each asked three times, the median decis
 Overlapping pairs of the same individual calls outside the decision reduced their median
 elapsed time from 133.95 to 71.69 ms. That experiment isolates waiting. It leaves the cost
 of admission, the audit write, load on a real service and the effect on automation open.
+
+The subsequent exercise used the real request guard, counter transactions,
+recording and committed retries with an in-process synthetic service. For
+two three-run members at 20 ms per call the median fell from 160.4 ms to
+109.9 ms. The 95th percentile rose from 216.9 ms to 288.3 ms on that shared
+host. With immediate replies the paired median saving was negative for
+every shape. The evidence supports keeping the experiment opt-in.
 
 **Both changes can alter outcomes.** With 45 ms left and three 20 ms replies, serial calls
 can lose the third answer. Two at a time could get three agreements and permit automation.

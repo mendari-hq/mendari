@@ -120,7 +120,10 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "a keyed route's one chained write takes its key's row in its own statement "
         "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
         "commits it in its guard (`Claim.guard`), as do an evaluation report and a request "
-        "to join. A version's tests use the same guard to publish protected counts under "
+        "to join. A job step commits that guard with protected progress or the report. "
+        "The claim, ordinary progress, release, failure and attachment send their own "
+        "guard with COMMIT outside the lock. A version's tests use the same guard to "
+        "publish protected counts under "
         "the lock. Binding the tests and publishing counts without protected inputs use "
         "one statement with COMMIT on the counters pool. Outside the lock, "
         "`bind_evaluation` commits the resolved inputs and "
@@ -147,9 +150,10 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
     "store_jobs": (
         "b",
         "3b",
-        "a job's slice (`advance`, `_keep`, `_release`, `_fail`) is an unchained transaction "
-        "that locks the job's row in its opening and holds it across its round trips; under the "
-        "lock, `_finish` (the report) locks that row `FOR UPDATE NOWAIT` in its opening, so a "
+        "a job's protected claim, ordinary save, release, failure and attachment each "
+        "lock the job's row in an unchained opening. Under the chain lock, `_keep` "
+        "(protected progress) and `_finish` (the report) lock that row `FOR UPDATE NOWAIT` "
+        "in their opening, so a "
         "row a slice holds ends it at once (`StoreBusy`), never waited for, and `create` "
         "inserts a row of a new id, which no session outside the lock holds",
     ),
@@ -316,6 +320,15 @@ SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
 # Writes a site commits that it is handed as values the reader cannot follow, by the site: the
 # tables, and the call in its source that builds them.
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
+JOBS = "mendari.evals.store_jobs:JobStore"
+_JOB_GUARDS = {
+    "advance": 'step.resume(running, "working")',
+    "_keep": "step.progress(kept, progress)",
+    "_release_step": "step.restore(original)",
+    "_fail": "step.write(db, _job_steps.effects(plan, [change], used))",
+    "_attach": "step.settle(answer, terminal=proof)",
+    "_finish": "step.write(db, _job_steps.effects(plan, [*writes, ended]))",
+}
 CARRIED: dict[str, tuple[tuple[str, ...], str, str]] = {
     # a decision's key, set `committed` by the record's own list (`Claim.guard`, ADR-0037)
     RECORD: (
@@ -323,6 +336,11 @@ CARRIED: dict[str, tuple[tuple[str, ...], str, str]] = {
         "core/audit/_decisions.py",
         "claim.guard()",
     ),
+    # Step builds a Plan before the session sends the guarded list of effects.
+    **{
+        f"{JOBS}.{method}": (("idempotency_keys",), "evals/store_jobs.py", _JOB_GUARDS[method])
+        for method in ("_keep", "_finish")
+    },
 }
 
 
@@ -380,6 +398,8 @@ def inventory() -> Inventory:
     for site, (tables, _, _) in CARRIED.items():
         for table in tables:
             found.add(table, LOCKED, site)
+    for method in _JOB_GUARDS.keys() - {"_finish"}:
+        found.add("idempotency_keys", OUTSIDE, f"{JOBS}.{method}")
     return found
 
 
@@ -392,6 +412,13 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
     for _tables, path, call in CARRIED.values():
         assert call in (PACKAGE / path).read_text(encoding="utf-8"), (path, call)
     assert set(CARRIED[RECORD][0]) == {"idempotency_keys", "idempotency_parts"}
+    source = (PACKAGE / "evals/store_jobs.py").read_text(encoding="utf-8")
+    for method, call in _JOB_GUARDS.items():
+        body = source.split(f"    def {method}(", 1)[1].split("\n    def ", 1)[0]
+        assert call in body, (method, call)
+    assert ".bound_guard(refs, finished=finished)" in (PACKAGE / "evals/_job_steps.py").read_text(
+        encoding="utf-8"
+    )
     registry = {
         "RegistryStore": (
             "claim",
@@ -420,6 +447,8 @@ def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
         "mendari.core.agent_store:AgentStore.decide_proposal",
         "mendari.core.agent_store:AgentStore.add_dataset",
         "mendari.evals.store_jobs:JobStore.create",
+        f"{JOBS}._keep",
+        f"{JOBS}._finish",
         "mendari.core.agent_store:AgentStore.add_key",
         "mendari.core.agent_store:AgentStore.revoke_key",
         "mendari.core.agent_store:AgentStore.promote",

@@ -12,14 +12,14 @@ import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar, copy_context
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from mendari.core import patterns, tenancy
-from mendari.errors import ProviderError
+from mendari.errors import OutOfResources, ProviderError
 from mendari.providers import deadline
-from mendari.providers.base import METER, RUN, Meter, Provider, ProviderOutput
+from mendari.providers.base import METER, RUN, Meter, Provider, ProviderOutput, not_made
 from mendari.providers.batch import shared
 from mendari.providers.upstream import running
 
@@ -131,6 +131,13 @@ def _single(index: int, prepare: _Prepare, owner: Meter) -> _Answer:
     return _result(draw.settle(owner))
 
 
+@dataclass
+class _Permit:
+    """The executor can still own the prepared payload after logical cancellation."""
+
+    work: Future[None] | None = None
+
+
 class Dispatcher:
     """One lazy pool per serving application, at most one helper per admitted decision."""
 
@@ -147,12 +154,23 @@ class Dispatcher:
     def pair(self, index: int, prepare: _Prepare, owner: Meter) -> tuple[_Answer, _Answer] | None:
         if self._closed.is_set() or not self._free.acquire(blocking=False):
             return None
+        permit = _Permit()
         try:
-            return self._admit(index, prepare, owner)
+            return self._admit(index, prepare, owner, permit)
         finally:
-            self._free.release()
+            if permit.work is None:
+                self._free.release()
+            else:
+                # A cancelled ticket remains in the executor queue until
+                # pickup. Keep its capacity charged until the item is done.
+                permit.work.add_done_callback(self._released)
 
-    def _admit(self, index: int, prepare: _Prepare, owner: Meter) -> tuple[_Answer, _Answer]:
+    def _released(self, work: Future[None]) -> None:
+        self._free.release()
+
+    def _admit(
+        self, index: int, prepare: _Prepare, owner: Meter, permit: _Permit
+    ) -> tuple[_Answer, _Answer]:
         try:
             first = _Draw(index, prepare)
         except ProviderError as refused:
@@ -160,12 +178,30 @@ class Dispatcher:
             return refused, _single(index + 1, prepare, owner)
 
         done: Future[None] = Future()
+
+        def retired(work: Future[None]) -> None:
+            # A sibling submission may have retired the pool while this
+            # request was still queued. Wake its owner without a second send.
+            if work.cancelled() and done.set_running_or_notify_cancel():
+                # An executor callback can run in another caller's context.
+                # Live draws have no measured run to mark.
+                first.error = Context().run(
+                    not_made, OutOfResources(), "the repeat worker did not start"
+                )
+                done.set_result(None)
+
         second = None
         try:
             try:
-                self._workers.submit(copy_context().run, _helper, done, first)
+                permit.work = self._workers.submit(copy_context().run, _helper, done, first)
+                permit.work.add_done_callback(retired)
             except BaseException:
+                # submit() can leave a task queued when the OS refuses a thread.
+                # Retire this pool, release queued contexts and keep future
+                # requests serial. Each owner still joins any running transport.
                 done.cancel()
+                self._closed.set()
+                self._workers.shutdown(wait=False, cancel_futures=True)
                 raise
             try:
                 second = _Draw(index + 1, prepare)
@@ -173,6 +209,13 @@ class Dispatcher:
                 right: ProviderOutput | BaseException = refused
             else:
                 second.send()
+                if second.error is not None and not isinstance(second.error, ProviderError):
+                    raise second.error
+        except BaseException:
+            # A cancelled coordinator must not start a charge while draining.
+            # An ordinary provider failure still contributes to consensus.
+            done.cancel()
+            raise
         finally:
             if not done.cancelled():
                 interrupted = _join(done, first)

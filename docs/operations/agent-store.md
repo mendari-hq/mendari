@@ -85,10 +85,12 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
   could not keep paid cases), the answer carries no `Retry-After` and `"paid_again": true`, and
   the job atomically stores a pause marker so every later advance without `{"pay_again": true}`
   — a held console's 15 s follow-up, a second window, a reload, or a resend — receives the same
-  refusal and decides nothing. The console sends `{"pay_again": true}` only on the very first
-  advance of an explicit press made after showing that refusal (never on an automatic retry or
-  a subsequent slice), so the author advances the job only when they mean to pay for those calls
-  again. The last slice writes one evaluation
+  refusal and decides nothing. Only an explicit press after showing that refusal can
+  authorize payment again. The confirmation includes the displayed pause
+  identifier. When the server cannot save that identifier, the next click
+  checks current progress without authorizing another charge. An empty
+  slice preserves its prior pause even when an older client omits a key.
+  The last slice writes one evaluation
   report with its ledger (`eval.recorded`), the same bytes a single run would write; where the
   database was too busy for it then, the next call writes it, with nothing decided again. A
   remote variant needs the organization's evaluation quota (`eval_llm`) set and runs 200 cases
@@ -105,6 +107,14 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
   asks only while the person is on the job's view (the Agent store's Results tab, however often
   it is painted again), or has its Evaluate dialog open: leaving, or closing the dialog, stops
   the asks, and the job keeps what it decided.
+- **Retrying a step.** Both job controls reuse the same key and body after a lost
+  reply. They choose a new key for the next slice or poll. A keyed replay can show
+  earlier progress than the job list. A wait in a settled refusal applies to a new step.
+  Confirm a paid pause only after reading its warning. The console pins the confirmation
+  to that pause and never carries consent to a later step. An interrupted keyed slice
+  whose calls are uncertain also needs confirmation. Once every case is kept, the only
+  remaining work is to save or verify the report. See
+  [Retrying one job step](../guides/api.md#retrying-one-job-step).
 - **Draft against current.** `GET /api/store/comparisons?draft=…&current=…` pairs two finished
   jobs on the same dataset: each side's figures as k of n with exact intervals, each difference
   with the exact McNemar test (Holm-adjusted over the family listed), the Brier difference with

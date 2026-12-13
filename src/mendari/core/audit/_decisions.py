@@ -45,6 +45,7 @@ from mendari.core.db import (
     GUARD,
     Read,
     Write,
+    WriteAttempt,
     chain_head,
     head_of,
     keep_head,
@@ -71,7 +72,14 @@ class _Decisions(_Replays):
         for start in range(0, len(ids), _APPEND_BATCH):
             yield ids[start : start + _APPEND_BATCH]
 
-    def chain_input_reads(self, org: str, decision_ids: Sequence[str], *, reader: str) -> int:
+    def chain_input_reads(
+        self,
+        org: str,
+        decision_ids: Sequence[str],
+        *,
+        reader: str,
+        _attempt: WriteAttempt | None = None,
+    ) -> int:
         """One `input.read` by `reader` for each of `org`'s decisions whose input a run of a
         sealed copy opened: a version decided over the improvement dataset (LP-20i), whose cases
         are those decisions' inputs. What the version decides of each is a function of its input
@@ -87,6 +95,8 @@ class _Decisions(_Replays):
             db: _Session | None = None
             try:
                 with self._db.session(exclusive=True, reads=[read]) as db:
+                    if _attempt is not None:
+                        _attempt.writer = db
                     kept = {row["id"] for row in db.found[0]}
                     entries = [
                         (decision_id, self._bound({"reader": reader}, org))

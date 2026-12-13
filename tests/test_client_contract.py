@@ -55,6 +55,7 @@ REFILL = "Could you refill my lisinopril?"  # AUTO: `send_template` (online) and
 VISIT = "I need to move my appointment."  # HUMAN_REVIEW: its contact waits for a person
 ISSUER = "https://mendari.test"
 URL = "http://testserver"
+JSON_DROPS = ("before", "after", "middle", "eof")
 
 
 # -- the transport that drops answers --------------------------------------------------------------
@@ -63,8 +64,9 @@ URL = "http://testserver"
 @dataclass
 class Dropping(httpx.BaseTransport):
     """The app behind `app`, each request's answer dropped as `plan` says, once for each of its
-    entries: `before` (the connection cut before it reaches the server) or `after` (the server
-    did its work, and its answer was lost). `sent` is every send, with its key."""
+    entries: `before` the server receives the request, `after` the server answers, or inside
+    a successful JSON reply with a read error (`middle`) or a short stream (`eof`).
+    `sent` is every send, with its key."""
 
     app: TestClient
     plan: dict[tuple[str, str], list[str]] = field(default_factory=dict)
@@ -81,6 +83,18 @@ class Dropping(httpx.BaseTransport):
         served.read()
         if drop == "after":
             raise httpx.ReadTimeout("the answer was lost", request=request)
+        if drop in ("middle", "eof"):
+            assert served.is_success and len(served.content) > 1
+            headers = httpx.Headers(served.headers)
+            if drop == "eof":
+                headers.pop("content-length", None)
+
+            def prefix() -> Iterator[bytes]:
+                yield served.content[: len(served.content) // 2]
+                if drop == "middle":
+                    raise httpx.ReadError("the answer stopped midstream", request=request)
+
+            return httpx.Response(served.status_code, headers=headers, content=prefix())
         return httpx.Response(served.status_code, headers=served.headers, content=served.content)
 
 
@@ -199,7 +213,7 @@ def test_every_keyed_operation_of_the_api_is_a_call_of_the_client(
         assert any(p["name"] == "Idempotency-Key" for p in op.get("parameters", [])), template
 
 
-DROPS = ["before", "after", "before,after,after"]
+DROPS = [*JSON_DROPS, "before,after,after", "middle,eof"]
 
 
 @pytest.mark.parametrize("drops", DROPS)
@@ -217,11 +231,18 @@ def test_a_decision_whose_answers_are_lost_is_one_decision(
     assert len(sends) == len(drops.split(",")) + 1
     assert {key for _, _, key in sends} == {"synthetic-decide-lost"}  # one key, every try
     # Whatever answer came last, a replay or the first, it is the decision's.
-    assert answer.replayed is ("after" in drops)
+    assert answer.replayed is (drops != "before")
 
 
-@pytest.mark.parametrize("operation", ["ask_action", "start", "receipt", "hold", "lift"])
-@pytest.mark.parametrize("drops", DROPS)
+@pytest.mark.parametrize(
+    ("operation", "drops"),
+    [
+        (op, drops)
+        for op in ("ask_action", "start", "receipt", "hold", "lift")
+        for drops in DROPS
+        if op != "lift" or ("middle" not in drops and "eof" not in drops)
+    ],
+)
 def test_each_keyed_write_whose_answers_are_lost_is_done_once(
     served: tuple[TestClient, AuditStore], operation: str, drops: str
 ) -> None:
@@ -277,7 +298,32 @@ def test_a_keyed_write_cut_at_its_commit_is_done_once(
     """The server's own commit cut once: before it (nothing kept, `503`, asked again) or after
     it (kept, its answer lost inside the server: looked up, or replayed when asked again)."""
     app, store = served
-    client = Client(URL, transport=Dropping(app))
+    reserved: list[str] = []
+
+    class AcrossLease(Dropping):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            reply = super().handle_request(request)
+            if reply.status_code == 409:
+                # A cut after the reservation leaves its lease live. The test
+                # skips sleeps, so advance that lease after verifying the
+                # actual pending response instead of polling for minutes.
+                assert operation == "decide" and point == "db.commit.after"
+                assert not reserved and int(reply.headers["Retry-After"]) > 0
+                assert reply.json()["error"] == "KeyConflict"
+                with store._db.session(exclusive=False, counter=True) as db:
+                    (owner,) = db.all(
+                        "SELECT ids, generation, lease_until FROM idempotency_keys "
+                        "WHERE state='reserved' AND result_kind='decision'"
+                    )
+                    assert owner["generation"] == 0 and owner["lease_until"] > 0
+                    reserved.append(owner["ids"].split(" ")[0])
+                    db.all(
+                        "UPDATE idempotency_keys SET lease_until=0 "
+                        "WHERE state='reserved' AND result_kind='decision'"
+                    )
+            return reply
+
+    client = Client(URL, transport=AcrossLease(app))
     decided = client.decide(AGENT, message(REFILL)).body
     contact = next(a for a in decided["actions"] if a["name"] == "send_template")
     cut: list[str] = []
@@ -309,6 +355,8 @@ def test_a_keyed_write_cut_at_its_commit_is_done_once(
     # texts it holds), an action's proposal, a start, a hold.
     if operation == "decide":
         assert count(store, "SELECT COUNT(*) AS n FROM decisions") == 2
+        if reserved:
+            assert reserved == [answer.body["id"]]
     else:
         assert added == 1, (operation, point, added)
     assert store.verify()["ok"] is True
@@ -696,6 +744,77 @@ def test_an_offline_action_is_not_run_once_its_token_is_older_than_its_lifetime(
 # -- running an action -----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("drop", ["after", "middle", "eof"])
+def test_a_recovered_release_requires_a_new_judgment_after_a_hold(
+    served: tuple[TestClient, AuditStore], drop: str
+) -> None:
+    app, store = served
+    effects: list[str] = []
+    holds: list[str] = []
+
+    def effect(effect_key: str) -> None:
+        effects.append(effect_key)
+
+    class HoldAfterFirst(Dropping):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            try:
+                return super().handle_request(request)
+            finally:
+                if not holds and request.url.path.endswith("/actions"):
+                    with Client(URL, transport=Dropping(app)) as owner:
+                        holds.append(owner.hold("a drill", agent_id=AGENT).body["id"])
+
+    route = ("POST", "/api/agents/{namespace}/{name}/actions")
+    transport = HoldAfterFirst(app, {route: [drop]})
+    with Client(URL, transport=transport) as client:
+        decided = client.decide(AGENT, message(REFILL)).body
+        result = client.run_action(decided, "assign_queue", effect, arguments={"queue": "refill"})
+    assert not effects and not result.ran
+    assert (result.disposition, result.reason) == ("blocked", "not_automated")
+    keys = [key for _, path, key in transport.sent if path.endswith("/actions")]
+    assert len(keys) == 3 and keys[0] == keys[1] != keys[2]
+    assert len(holds) == 1 and store.verify()["ok"]
+
+
+def test_a_first_use_runner_never_executes_an_exhausted_series_of_replayed_releases(
+    served: tuple[TestClient, AuditStore],
+) -> None:
+    app, store = served
+    attempts = client_module.FRESH_ASKS + 1
+    client, transport = through(app, ask_action=["after", "pass"] * attempts)
+    effects: list[str] = []
+
+    def effect(effect_key: str) -> None:
+        effects.append(effect_key)
+
+    with client:
+        decided = client.decide(AGENT, message(REFILL)).body
+        with pytest.raises(ReleaseRefused) as refused:
+            client.run_action(decided, "assign_queue", effect, arguments={"queue": "refill"})
+    assert refused.value.code == "replayed" and not effects
+    keys = [key for _, path, key in transport.sent if path.endswith("/actions")]
+    assert len(keys) == 2 * attempts and len(set(keys)) == attempts
+    assert keys[::2] == keys[1::2]
+    assert store.verify()["ok"]
+
+
+def test_a_caller_can_still_read_an_explicit_historical_unsigned_action(
+    db_target: str, tmp_path: Path
+) -> None:
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=agents(tmp_path))) as app,
+        Client(URL, transport=Dropping(app)) as client,
+    ):
+        decision = client.decide(AGENT, message(REFILL)).body
+        args = {"queue": "refill"}
+        first = client.ask_action(AGENT, decision["id"], "assign_queue", args, key="history")
+        client.hold("a drill", agent_id=AGENT)
+        history = client.ask_action(AGENT, decision["id"], "assign_queue", args, key="history")
+        assert history.replayed and history.key == first.key and not history.claims
+        assert history.body["disposition"] == first.body["disposition"] == "released"
+        assert history.body["id"] == first.body["id"]
+
+
 def test_run_action_runs_each_action_once_an_online_one_under_its_start_with_its_receipt(
     served: tuple[TestClient, AuditStore],
 ) -> None:
@@ -833,16 +952,25 @@ def test_an_answer_past_its_cap_is_refused_as_it_comes_never_held_whole() -> Non
     assert client_module.MAX_ANSWER_BYTES == 16 * 2**20
 
 
+@pytest.mark.parametrize(("budget", "tries"), [(60, 1), (130, 2)])
 def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, budget: int, tries: int
 ) -> None:
     """httpx's timeout bounds each read, never the whole answer: an engine (or what answers at
     its address) that sends a byte a little inside it is cut off once the body has taken longer
     than the client's timeout (60 s) in all. On the client's clock moved by hand, a byte every
-    5 s: the answer of 100 bytes would take 500 s; it ends at the 13th."""
+    5 s: the answer of 100 bytes would take 500 s. Each try ends at the 13th byte.
+    A second try must fit the caller's total budget and keep the same request key."""
     now = [0.0]
     sent: list[int] = []
+    keys: list[str] = []
     monkeypatch.setattr(client_module, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
+
+    def wait(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(retrying, "_pause", wait)
 
     def trickle() -> Iterator[bytes]:
         for byte in b"{}".ljust(100):
@@ -851,14 +979,16 @@ def test_an_answer_trickled_a_byte_at_a_time_ends_at_the_client_s_timeout(
             yield bytes([byte])
 
     def slow(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["idempotency-key"])
         return httpx.Response(200, content=trickle())
 
     with (
-        Client(URL, transport=httpx.MockTransport(slow)) as client,
+        Client(URL, transport=httpx.MockTransport(slow), deadline_s=budget) as client,
         pytest.raises(httpx.ReadTimeout, match="took longer than 60 s"),
     ):
         client.lift("h-1")
-    assert len(sent) == 13
+    assert len(sent) == 13 * tries
+    assert len(keys) == tries and len(set(keys)) == 1
 
 
 @pytest.mark.parametrize("lost", DROPS)
@@ -920,7 +1050,7 @@ def test_retries_an_erasure_with_one_original_verdict(
         decision = client.decide(AGENT, message(VISIT)).body["id"]
         client.feedback(decision, "down", reporter="staff", note="first note")
         first = client.erase(decision, reason="request", key="first-erasure")
-        assert first.replayed == ("after" in lost)
+        assert first.replayed == (lost != "before")
         assert first.body["notes"] and first.body["still_in_chain"]
         client.feedback(decision, "up", reporter="staff", note="second note")
         again = client.erase(decision, reason="request", key="first-erasure")
@@ -948,7 +1078,7 @@ def test_feedback_and_review_retry_lost_responses_with_one_verdict(
         )
         assert rating.body["replaces"] == prior.body["id"]
         reviewed = client.review(decision, "appointment", reviewer="staff", key="verdict")
-        assert reviewed.replayed == ("after" in lost)
+        assert reviewed.replayed == (lost != "before")
         assert len(reviewed.body["actions"]) >= 1
         again = client.review(decision, "appointment", reviewer="staff", key="verdict")
         assert again.replayed and again.body["actions"] == reviewed.body["actions"]

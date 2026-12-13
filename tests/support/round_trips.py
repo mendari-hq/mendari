@@ -386,6 +386,7 @@ class RoundTrips:
         self._by_connection: dict[tuple[int, int], SessionTrips] = {}
         self._windows: list[Measured] = []
         self._listeners: list[Callable[[SessionTrips], None]] = []
+        self._wire: Callable[[str, float, float], None] | None = None
         self.round_trips = 0  # every round trip since it was installed
         self.outside = 0  # of those, the ones outside any session of a backend
         self.connections = 0  # connections opened since it was installed
@@ -420,6 +421,11 @@ class RoundTrips:
         """Call `listener` with every session as it ends, on the thread that ran it."""
         with self._guard:
             self._listeners.append(listener)
+
+    def listen_wire(self, listener: Callable[[str, float, float], None]) -> None:
+        """Optional elapsed-time hook for the disposable load server, installed before use.
+        One event per physical turn, on the executing thread. No statements or parameters."""
+        self._wire = listener
 
     # -- what the wrappers call ------------------------------------------------------------
 
@@ -476,6 +482,11 @@ class RoundTrips:
                 self.outside += 1
         if session is None:
             return
+        if self._wire is not None:
+            phase = ("entry", "statement", "finish")[session._phase]
+            if getattr(self._local, "rolling_back", None) is connection:
+                phase = "finish"
+            self._wire(phase, sent, answered)
         session._last_answered = answered
         if session._phase == _OPENING:
             session.opening += 1
@@ -495,7 +506,9 @@ class RoundTrips:
                 statement
             )
 
-    def _pipeline_trip(self, connection: Any, answered: float) -> None:
+    def _pipeline_trip(
+        self, connection: Any, answered: float, *, sent: float | None = None
+    ) -> None:
         """The pipeline on `connection` ended: one round trip, which carried each statement
         queued in it (none: its Sync alone, counted as one statement). A `COMMIT` or `ROLLBACK`
         among them is the session's closing, answered with the pipeline; the others are its
@@ -514,6 +527,11 @@ class RoundTrips:
         session._last_answered = answered
         ends = sum(1 for statement in queued if _ends(statement))
         ran = len(queued) - ends if queued else 1
+        if self._wire is not None and sent is not None:
+            phase = ("entry", "statement", "finish")[session._phase]
+            if ends:
+                phase = "write_commit" if ran else "finish"
+            self._wire(phase, sent, answered)
         if session._phase == _OPENING:
             session.opening += ran + ends
         else:
@@ -684,11 +702,12 @@ def _wrap_wire(counter: RoundTrips) -> None:
     @contextmanager
     def counted_pipeline(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
         connection = self.pgconn
+        sent = time.perf_counter() if counter._wire is not None else None
         try:
             with pipeline(self, *args, **kwargs) as made:
                 yield made
         finally:
-            counter._pipeline_trip(connection, time.perf_counter())
+            counter._pipeline_trip(connection, time.perf_counter(), sent=sent)
 
     execute = vars(psycopg.Cursor)["execute"]
 
@@ -725,6 +744,19 @@ def _wrap_backend(counter: RoundTrips) -> None:
     ping = PostgresBackend.ping
     open_backend = PostgresBackend.__init__
     check_baseline = db_module.check_baseline
+    roll_back = db_module._roll_back
+
+    def counted_rollback(connection: Any) -> None:
+        # A failed opening can roll back without ever reaching _enter or
+        # _leave. Change the wire label only, preserving the trip inventory.
+        if counter._wire is None or connection.closed:
+            return roll_back(connection)
+        previous = getattr(counter._local, "rolling_back", None)
+        counter._local.rolling_back = connection.pgconn
+        try:
+            roll_back(connection)
+        finally:
+            counter._local.rolling_back = previous
 
     def in_session(kind: str, exclusive: bool, opened: Any) -> Iterator[Any]:
         """Run a pooled session's context manager, in its three parts."""
@@ -791,6 +823,7 @@ def _wrap_backend(counter: RoundTrips) -> None:
         return check_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
+    _replace(db_module, "_roll_back", counted_rollback)
     _replace(PostgresBackend, "snapshot", counted_snapshot)
     _replace(PostgresBackend, "unchained", counted_unchained)
     _replace(PostgresBackend, "ping", counted_ping)

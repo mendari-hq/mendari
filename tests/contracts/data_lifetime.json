@@ -252,6 +252,11 @@
       "fields": ["store_datasets.data"],
       "scope": "A sealed correction still opens with both cases after one source erase despite denied reuse, proposal and queued work"
     },
+    "proposal": {
+      "status": "retained",
+      "fields": ["store_datasets.id", "store_proposals.dataset_id", "store_proposals.case_id", "audit_events.decision_id", "audit_events.payload"],
+      "scope": "The dataset id survives source erasure in both subject and payload of the creation and proposal events. The proposal retains the case and dataset ids. Both dataset readers refuse access. The input text remains only in the sealed dataset in this fixture"
+    },
     "registry": {
       "status": "retained",
       "fields": ["hub_claims.note", "hub_events.payload", "hub_namespaces.display_name"],
@@ -259,8 +264,8 @@
     },
     "grading": {
       "status": "covered",
-      "fields": ["written_items.body"],
-      "scope": "An encrypted grading item loses answer and context on close or zero-day purge"
+      "fields": ["written_items.body", "written_rounds.report"],
+      "scope": "Close and zero-day purge each clear two encrypted bodies. The closed two-grader report verifies and contains all five compatible interval paths"
     },
     "limiter": {
       "status": "covered",
@@ -271,6 +276,11 @@
       "status": "retained",
       "fields": ["notes.sealed"],
       "scope": "A newer review note echoes its input. It remains readable after the scheduled-age source purge until its own cutoff"
+    },
+    "action_note": {
+      "status": "retained",
+      "fields": ["notes.sealed"],
+      "scope": "A later action repeats ASCII or escaped Unicode input in its arguments until the note cutoff. The earlier purge removes the encrypted source. Off/full keeps the source in the record"
     },
     "staging": {
       "status": "covered",
@@ -461,11 +471,12 @@
       "unknowns": "Subject mapping, prose and identity inside old events. Pin paths do not prove safe values",
       "columns": {
         "seq": {"sql": "INTEGER", "check": "number"},
-        "decision_id": {"sql": "TEXT", "check": "scalar"},
+        "decision_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal"]},
         "event": {"sql": "TEXT", "check": "scalar"},
         "payload": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["proposal"],
           "encoding": "JSON",
           "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -615,7 +626,12 @@
       "stores": ["engine"],
       "purpose": "Keep separable input and answer evidence",
       "source": "Full encrypted decision writer",
-      "writers": ["core/audit/_decisions.py", "core/audit/_retention.py", "core/audit/_rotation.py"],
+      "writers": [
+        "core/audit/_decisions.py",
+        "core/audit/_write.py",
+        "core/audit/_retention.py",
+        "core/audit/_rotation.py"
+      ],
       "owner": "Through decisions.id = decision_id",
       "readers": "Scoped input reader and maintenance operators",
       "lifetime": "input",
@@ -631,7 +647,8 @@
           "encoding": "AES-GCM over JSON",
           "key": "Input seal bound to decision id",
           "max_bytes": "Part of core.db._record_bytes, no independent field limit",
-          "variants": {"value": "Agent-defined nested input including narratives and optional attachments"}
+          "variants": {"value": "Agent-defined nested input including narratives and optional attachments"},
+          "copies": ["notes.sealed", "store_datasets.data", "@api", "@export", "@provider"]
         },
         "details": {
           "sql": "TEXT",
@@ -649,7 +666,7 @@
       "stores": ["engine"],
       "purpose": "Record immutable decision evidence and mutable review state",
       "source": "Agent request, answers and policy, later review or outcome",
-      "writers": ["core/audit/_decisions.py", "core/audit/_review.py"],
+      "writers": ["core/audit/_decisions.py", "core/audit/_write.py", "core/audit/_review.py"],
       "owner": "Recorded organization",
       "readers": "Scoped audit and review readers. Protected content needs input rights",
       "lifetime": "decision",
@@ -689,7 +706,7 @@
             "encrypt/full": "Input and evidence stored apart. Inspect labels, provider metadata, issues, governance and answers.*.value",
             "hash": "Agent or deployment omission of input and evidence. Review commitments and metadata"
           },
-          "copies": ["audit_events.payload", "store_datasets.data", "@api", "@fhir", "@export", "@receipt"]
+          "copies": ["audit_events.payload", "notes.sealed", "store_datasets.data", "@api", "@fhir", "@export", "@receipt"]
         },
         "review_status": {"sql": "TEXT", "check": "scalar"},
         "final_label": {"sql": "TEXT", "check": "scalar"},
@@ -1968,6 +1985,7 @@
       "writers": [
         "core/audit/_notes.py",
         "core/audit/_decisions.py",
+        "core/audit/_write.py",
         "core/audit/_retention.py",
         "core/audit/_rotation.py"
       ],
@@ -1985,7 +2003,7 @@
         "sealed": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["source", "cutoff", "younger_note"],
+          "proofs": ["source", "cutoff", "younger_note", "action_note"],
           "encoding": "Clear JSON or an AES-GCM envelope, nullable",
           "key": "Note seal bound to note and decision ids under encrypt. Off stores plain JSON. Chain keeps a salted commitment",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1996,9 +2014,12 @@
             "review.resolved": "Review note",
             "feedback.recorded": "Rating note",
             "output.held": "Held draft, including after verdict",
-            "action.proposed": "Serialized arguments from an agent or caller"
+            "action.proposed": "The text is a JSON object with a name and an arguments object from an agent or caller. Decode escapes before inspecting nested content"
           },
-          "lifetime": "note"
+          "lifetime": "note",
+          "references": {
+            "audit_events.payload": "The event holds the note id and a salted commitment to the text"
+          }
         },
         "erased_at": {"sql": "TEXT", "check": "scalar"},
         "erased_by": {"sql": "TEXT", "check": "identity"}
@@ -2222,6 +2243,7 @@
         "core/audit/_base.py",
         "core/audit/_rotation.py",
         "core/audit/_chain.py",
+        "core/audit/_write.py",
         "core/audit/_accounts.py",
         "core/audit/_operations.py",
         "core/agent_store.py",
@@ -2310,7 +2332,6 @@
       "copies": [
         "audit_events.payload",
         "store_jobs.dataset",
-        "store_proposals.case_id",
         "@worker",
         "@provider",
         "@export",
@@ -2318,7 +2339,18 @@
       ],
       "unknowns": "Uploaded lookalikes, sealed survivors, missing lineage and prior outputs remain open",
       "columns": {
-        "id": {"sql": "TEXT", "check": "scalar"},
+        "id": {
+          "sql": "TEXT",
+          "check": "scalar",
+          "proofs": ["proposal"],
+          "copies": ["audit_events.decision_id", "audit_events.payload", "store_jobs.dataset", "store_proposals.dataset_id", "@worker", "@api", "@export"],
+          "references": {
+            "audit_events.decision_id": "The creation and proposal events use store_dataset:<id> as the subject",
+            "audit_events.payload": "Dataset id in creation and proposal events",
+            "store_jobs.dataset": "Dataset id in a job targeting this dataset",
+            "store_proposals.dataset_id": "Parent dataset id for the proposed case"
+          }
+        },
         "org": {"sql": "TEXT", "check": "identity"},
         "name": {
           "sql": "TEXT",
@@ -2345,7 +2377,11 @@
             "improvement/plain": "Off-mode corrections including decision ids, reviewed inputs and provenance",
             "improvement/sealed": "Encrypted corrections in one body, not individually erasable"
           },
-          "copies": ["@worker", "@provider", "@export"]
+          "copies": ["store_proposals.case_id", "audit_events.payload", "@worker", "@provider", "@export"],
+          "references": {
+            "store_proposals.case_id": "The improvement case id from the JSON Lines record",
+            "audit_events.payload": "The same id in the case field of a proposal acceptance or dismissal"
+          }
         },
         "sealed": {"sql": "INTEGER", "check": "number"},
         "report": {
@@ -2640,8 +2676,8 @@
         "id": {"sql": "TEXT", "check": "scalar"},
         "org": {"sql": "TEXT", "check": "identity"},
         "digest": {"sql": "TEXT", "check": "scalar"},
-        "dataset_id": {"sql": "TEXT", "check": "scalar"},
-        "case_id": {"sql": "TEXT", "check": "identity"},
+        "dataset_id": {"sql": "TEXT", "check": "scalar", "proofs": ["proposal"]},
+        "case_id": {"sql": "TEXT", "check": "identity", "proofs": ["proposal"]},
         "state": {"sql": "TEXT", "check": "scalar"},
         "decided_by": {"sql": "TEXT", "check": "identity"},
         "decided_at": {"sql": "TEXT", "check": "scalar"}
@@ -2814,7 +2850,7 @@
       "stores": ["engine"],
       "purpose": "Account for calls, prices and tokens",
       "source": "Decision and evaluation usage writes",
-      "writers": ["core/audit/_usage.py"],
+      "writers": ["core/audit/_usage.py", "core/audit/_write.py"],
       "owner": "Recorded organization",
       "readers": "Organization usage readers and accounting operators",
       "lifetime": "usage",
@@ -2963,6 +2999,7 @@
         "report": {
           "sql": "TEXT",
           "check": "content",
+          "proofs": ["grading"],
           "encoding": "JSON",
           "key": "Report commitment in closure event. No cell seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",

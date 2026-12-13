@@ -7,16 +7,13 @@ each `GET` that writes, by its method and template, with its policy and why:
 - `keyed`: the request reserves its key before any work (`core/idempotency.py`), its effect
   commits the key with it, and a resend is answered from the row (a replay rebuilt from the
   record, `409` while another request holds the key, `422` for another request under it);
-- `in_write`: a route whose only work is its one chained write reserves the key inside that
-  write, as `committed`, one statement more under the lock;
+- `in_write`: the same transaction records the key and the effect as one guarded write;
 - `derived`: the CDS hook, whose key, when no header comes, is derived from its `hookInstance`
   (`server/cds_replay.py`), over the call's stable parts only;
 - `natural`: the route keys itself on what the request carries (a signed record's nonce, an
   archive's digest, one feedback item's card and time, a scheduled job's day);
 - `excluded`: a read, a test post, a session's own setting or ending, OAuth's token endpoint,
-  a browser's redirects;
-- `pending`: keyed by ADR-0037 but not yet given its replay in this tree. Its key is refused
-  (`400`), never silently ignored, so that no caller takes a resend to be safe.
+  a browser's redirects.
 
 `tests/test_idempotency_routes.py` walks every deployment's routes and the standalone
 registry's, and fails on a mutating route not listed here, a listed route that is not there,
@@ -75,6 +72,7 @@ from mendari.errors import (
     Unavailable,
     WorkflowRunRefused,
 )
+from mendari.evals import _job_steps
 from mendari.log_format import LogRefused
 from mendari.providers import deadline
 from mendari.server import evaluation_replay, sessions, store_tests
@@ -92,7 +90,7 @@ from mendari.server.smart_replay import SMART_DECIDE, SmartWork
 if TYPE_CHECKING:
     from mendari.server.fhir_replay import FhirDecisions, FhirRequest
 
-Policy = Literal["keyed", "in_write", "derived", "natural", "excluded", "pending"]
+Policy = Literal["keyed", "in_write", "derived", "natural", "excluded"]
 # What became of a request's key, as the access line and the counter say it.
 OUTCOMES = ("new", "replayed", "conflict", "mismatch", "takeover", "released", "erased")
 HEADER = "idempotency-key"
@@ -154,8 +152,6 @@ def _admission(source: str) -> Route:
 
 
 _DECISION = "a decision, rebuilt from its record (ADR-0037, section 2, point 7)"
-_PENDING = "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused"
-_STORE_PENDING = _PENDING + " (agent store)"
 _JOINING = frozenset({"request_access", "accept_invitation"})
 _SIGNED = (
     "natural: a signed record carries its own key (its nonce or its id), and the same nonce is "
@@ -269,7 +265,12 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/store/jobs"): Route(
         "keyed", "the job as first queued", store_admin.JOB, 201, store_admin=True
     ),
-    ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
+    ("POST", _job_steps.PATH): Route(
+        "keyed",
+        "the original step, its progress or refusal and wait",
+        _job_steps.KIND,
+        store_admin=True,
+    ),
     ("POST", "/api/store/keys"): Route(
         "in_write", "the original author key registration", "store_key.added", 201, store_admin=True
     ),
@@ -572,11 +573,6 @@ class Idempotency:
             await self.app(scope, receive, send)  # the header is not read here (IETF draft)
             return
         path = scope["path"]
-        if route.policy == "pending":
-            await _answer(path, 400, KeyRefused(f"this route does not take an {HEADER} yet"))(
-                scope, receive, send
-            )
-            return
         administrative = route.admin_write or route.result_kind in (
             "set_connection",
             "clear_connection",
@@ -592,6 +588,10 @@ class Idempotency:
             if contextual and len(headers.getlist("x-mendari-org")) > 1:
                 raise KeyRefused("send a single organization pin")
             key = idempotency.parse_key(raw)
+            if route.result_kind == _job_steps.KIND and _job_steps.PAUSE_HEADER in headers:
+                values = headers.getlist(_job_steps.PAUSE_HEADER)
+                if len(values) != 1 or not _job_steps.valid_pause(values[0]):
+                    raise KeyRefused("send one valid job pause identifier")
         except KeyRefused as refused:
             await _answer(path, 400, refused)(scope, receive, send)
             return
@@ -694,6 +694,10 @@ class Idempotency:
                     scope, receive, send
                 )
                 return
+        if route.result_kind == _job_steps.KIND and _job_steps.PAUSE_HEADER in headers:
+            print_ = idempotency._keyed(
+                self.secret, "job-confirmation/1", print_, headers[_job_steps.PAUSE_HEADER]
+            )
         state = scope.setdefault("state", {})
         # The guard's look-up, where it made one (`look_up_first`): its row, or none, is not read
         # again; the reservation's fresh read covers a row that came meanwhile.
@@ -722,7 +726,15 @@ class Idempotency:
             keyed.request_replay = partial(request.app.state.store_admin_replay, request)
             if route.result_kind == store_admin.DATASET:
                 keyed.work_target = partial(request.app.state.dataset_target, key_scope.org, body)
-            if route.result_kind == store_admin.JOB:
+            elif route.result_kind == _job_steps.KIND:
+                keyed.step_reader = principal.may("read_input")
+                keyed.work_target = partial(
+                    request.app.state.store_step_target, key_scope.org, params["job_id"]
+                )
+                keyed.request_replay = partial(
+                    request.app.state.store_step_replay, request, params["job_id"]
+                )
+            elif route.result_kind == store_admin.JOB:
                 keyed.work_target = partial(request.app.state.store_job_target, key_scope.org, body)
             elif route.result_kind == store_admin.IMPROVEMENT:
                 keyed.work_target = partial(
@@ -938,6 +950,7 @@ class _Keyed:
         self.test_work: tuple[str, ...] = ()
         self.request_replay: Replayer | None = None
         self.work_target: Callable[[], str] | None = None
+        self.step_reader = False
 
     def _said(self, outcome: str) -> None:
         """What became of the key: counted, and said on the request's access line."""
@@ -959,6 +972,8 @@ class _Keyed:
             in_write=in_write,
             status=self.route.status,
         )
+        if claim.result_kind == _job_steps.KIND:
+            claim.bound = row
         if self.fhir is not None and row is not None:
             self.fhir.prepare(claim, row)
         if self.measurement_started is not None and row is not None:
@@ -974,11 +989,15 @@ class _Keyed:
             self.hashed,
             self.name,
             self.fingerprint,
-        ) and store_admin.reserved_work(
-            row,
-            kind=self.route.result_kind,
-            targeted=self.work_target is not None,
-            source=self.route.store_source,
+        ) and (
+            _job_steps.valid(row)
+            if self.route.result_kind == _job_steps.KIND
+            else store_admin.reserved_work(
+                row,
+                kind=self.route.result_kind,
+                targeted=self.work_target is not None,
+                source=self.route.store_source,
+            )
         )
 
     def settle(
@@ -1027,6 +1046,15 @@ class _Keyed:
             ):
                 self._said("mismatch")
                 return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
+            if (
+                self.route.result_kind == _job_steps.KIND
+                and _job_steps.needs_reader(row)
+                and not self.step_reader
+            ):
+                return JSONResponse(
+                    identified({"detail": "running this job requires permission to read inputs"}),
+                    403,
+                )
             if self.route.result_kind == "evaluation" and not self._valid_evaluation(row):
                 return self._missing_evaluation()
             if self.test_work and row.ids[: len(self.test_work)] != self.test_work:
@@ -1126,6 +1154,7 @@ class _Keyed:
                     )
                     and upload_lease.refused(row)
                 )
+                or (self.route.result_kind == _job_steps.KIND and row.status in (429, 503))
             )
             and row.parts == 1
             and row.org == self.scope.org
@@ -1146,7 +1175,13 @@ class _Keyed:
             if self.route.result_kind == "card_feedback":
                 what = "card feedback"
             return _answer(self.path, 410, KeyGone(f"the {what} result cannot be verified"))
-        if row.status is not None and row.status != self.route.status:
+        # Only a terminal upload refusal omits the normal replay projection.
+        # A settled job refusal keeps the historical wait and pause receipt.
+        if (
+            row.status is not None
+            and row.status != self.route.status
+            and self.route.result_kind != _job_steps.KIND
+        ):
             self._said("replayed")
             return JSONResponse(identified(replay.body), row.status, {REPLAYED_HEADER: "true"})
         return self._reply(row, replay)
@@ -1213,6 +1248,11 @@ class _Keyed:
                 change[1]()
         status = row.status or self.route.status
         headers = {REPLAYED_HEADER: "true"}
+        if isinstance(replay, _job_steps.StepReplay) and status != 200:
+            headers["Mendari-Job-Step"] = "settled"
+            if replay.wait:
+                headers.update({"Retry-After": str(replay.wait), "Cache-Control": "no-store"})
+            return JSONResponse(identified(replay.replayed()), status, headers=headers)
         if status == 204:
             return Response(status_code=204, headers=headers)
         if self.route.result_kind == "card_feedback":
@@ -1224,6 +1264,10 @@ class _Keyed:
         with its original ids. Other unused reservations can be forgotten. A busy
         store leaves the lease to run."""
         if claim.in_write or claim.committed or claim.unconfirmed:
+            return
+        if claim.result_kind == _job_steps.KIND and claim.ids[1:2] == ("working",):
+            # An interrupted slice may have spent money, even before any
+            # progress could be kept. Never release that uncertainty.
             return
         try:
             if self.route.reserved_store:

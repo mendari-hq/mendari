@@ -265,6 +265,7 @@ OWN: tuple[str, ...] = (
     "client/_client.py",  # the deployment a runner names: its answers; tokens as AFTER says
     # An evaluation the operator runs, on datasets the operator names.
     "evals/__init__.py",
+    "evals/_job_steps.py",  # persisted slice reservations and historical observations
     "evals/_job_evidence.py",  # persisted job progress, report and first-slice evidence
     "evals/behaviour_tests.py",
     "evals/canonical.py",
@@ -333,6 +334,7 @@ NO_INPUT: tuple[str, ...] = (
     "hub/__init__.py",
     "hub/badge.py",
     "hub/opening.py",  # a registry session's reads of its own rows, and the rows it lays out
+    "providers/availability.py",  # typed timing evidence, no request or response parsing
     "providers/batch.py",
     "providers/calibration.py",
     "providers/check.py",

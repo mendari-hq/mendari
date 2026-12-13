@@ -667,6 +667,9 @@ NOT_A_RUN: dict[tuple[str, str], str] = {
     ("server/connection_routes.py", "_checked"): (
         "the check of a connection, asked inside the run its route opens (`measuring()`)"
     ),
+    ("server/store_tests.py", "_execute"): (
+        "behavior and proposed cases share the keyed test run and its measured usage"
+    ),
     ("server/health_routes.py", "ready"): "readiness' own `answer`: no provider",
     ("server/system_routes.py", "system_checks"): "the System view's own `answer`: no provider",
     ("server/system_routes.py", "system_deployment"): "readiness' own `answer`: no provider",
@@ -678,6 +681,7 @@ OPENED_BY: dict[tuple[str, str], tuple[str, str]] = {
     ("providers/agent_calibration.py", "ask"): ("providers/agent_calibration.py", "fit"),
     ("evals/written.py", "one"): ("evals/written.py", "run"),
     ("evals/probe_model.py", "write"): ("evals/probe.py", "run"),
+    ("server/store_tests.py", "_execute"): ("server/store_tests.py", "run"),
     ("server/connection_routes.py", "_checked"): (
         "server/connection_routes.py",
         "check_connection",

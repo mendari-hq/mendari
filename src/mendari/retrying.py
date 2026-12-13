@@ -32,8 +32,7 @@ with a `Retry-After`. Not asked again:
 the number of times it is sent: a resend is answered from the first (a replay, `Idempotent-
 Replayed: true`), or `409` with a `Retry-After` while another request holds the key (ADR-0037,
 section 2). So it is asked again, until its deadline (`deadline_s`, `DEADLINE_S` by default:
-longer than the longest lease a route gives a key, so a crashed claimant's key is taken over
-before the caller gives up), and not `TRIES` times:
+overridden by `KEYED_DEADLINE_S` for evaluations and job steps), and not `TRIES` times:
 
 - after **a connection error or a timeout** (its answer never came), with jittered exponential
   backoff (`BACKOFF_FIRST_S` doubling to `LONGEST_WAIT_S`, each drawn from its upper half);
@@ -47,6 +46,11 @@ The key is the caller's, kept across every try (the request is sent again as it 
 gives a fresh one (`new_key`) to each mutating request a client sends without one, where the
 route takes one (`mendari.client` sends its own; the registry's client gives each of its writes
 one).
+
+With `READ_KEYED_BYTES`, the transport consumes a complete bounded JSON reply
+or a 204 within the retry budget, including the end of the stream. A zero
+retry budget permits one attempt with its ordinary timeout. A fresh action
+judgment uses a new key and shares the initial deadline through `KEYED_UNTIL`.
 
 **An answer is read within a time in all** (`read_within`, ADR-0029): httpx's timeout bounds
 each step of a request, a read of its answer among them, never the whole, so a host that sends
@@ -80,8 +84,8 @@ TRIES = 3
 # The longest `Retry-After` waited out at a time, in seconds: Mendari's `503`s say 1 to 3 s, and
 # a `409` for a key in progress at most 30.
 LONGEST_WAIT_S = 30.0
-# A keyed request's deadline: above the longest lease a route gives a key (a decision's at the
-# longest deadline, 287 s; ADR-0037, section 2, point 5).
+# The ordinary keyed deadline covers a decision's lease (at most 287 s).
+# Longer operations such as job advances choose their own budget below.
 DEADLINE_S = 300.0
 # The first pause after a keyed request's answer never came; each next one doubles.
 BACKOFF_FIRST_S = 0.5
@@ -95,8 +99,12 @@ READ_WITHIN = "mendari.read_within_s"
 # Opt in to receiving a complete, bounded JSON object (or HTTP 204) inside
 # a keyed try. Streaming callers without this limit keep the normal contract.
 READ_KEYED_BYTES = "mendari.read_keyed_bytes"
-# A synchronous evaluation can need time for a lease to lapse and a full second run.
+# A synchronous evaluation or job step can need time for a lease to lapse and recovery.
 KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
+# A later action judgment can need a new key within the original time limit.
+KEYED_UNTIL = "mendari.keyed_until"
+# An advance refusal can itself be a settled result. Its wait is for a new step.
+JOB_STEP = "mendari.job_step"
 # A registered CDS client signs a new, single-use assertion for every wire
 # attempt, including one after a connection cut or a partial response body.
 CDS_ASSERTION = "mendari.cds_assertion"
@@ -176,6 +184,10 @@ class Retrying(httpx.BaseTransport):
         self._deadline_s = deadline_s
         self._keys = keys
 
+    def keyed_deadline(self) -> float | None:
+        """Share this transport's retry clock across a series of related requests."""
+        return _now() + self._deadline_s if self._deadline_s > 0 else None
+
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         # A body held whole can be sent again; one read from a stream as it goes cannot (asked
         # before the first send, which a stream's reader may turn into one held whole).
@@ -203,10 +215,16 @@ class Retrying(httpx.BaseTransport):
 
     def _keyed(self, request: httpx.Request) -> httpx.Response:
         """A request with a key, asked again until its deadline."""
-        until = _now() + request.extensions.get(KEYED_DEADLINE_S, self._deadline_s)
+        seconds = request.extensions.get(KEYED_DEADLINE_S, self._deadline_s)
+        until = _now() + seconds
+        if KEYED_UNTIL in request.extensions:
+            until = min(until, request.extensions[KEYED_UNTIL])
+        once = seconds <= 0
         attempt = 0
         limit = request.extensions.get(READ_KEYED_BYTES)
         while True:
+            if not once and limit is not None and _now() >= until:
+                raise httpx.ReadTimeout("the retry deadline has passed", request=request)
             try:
                 _begin(request)
                 if limit is not None:
@@ -214,20 +232,32 @@ class Retrying(httpx.BaseTransport):
                     reading = (
                         held
                         if isinstance(held, _Reading)
-                        else _Reading(request, self._deadline_s, _now)
+                        else _Reading(
+                            request, self._deadline_s if self._deadline_s > 0 else DEADLINE_S, _now
+                        )
                     )
-                    # Bound every attempt, including a transport used without read_within.
-                    reading.until = min(reading.until, reading.monotonic() + max(0, until - _now()))
+                    # A zero retry budget still allows one ordinary, bounded read.
+                    if not once:
+                        remaining = until - _now()
+                        if remaining <= 0:
+                            raise reading.late()
+                        reading.until = min(reading.until, reading.monotonic() + remaining)
                 response = self._transport.handle_request(request)
-                if limit is not None and response.is_success:
+                settled = (
+                    request.extensions.get(JOB_STEP)
+                    and response.headers.get("Mendari-Job-Step") == "settled"
+                )
+                if limit is not None and (response.is_success or settled):
                     return _received(response, reading, int(limit))
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
                 attempt += 1
-                if _now() + wait > until:
+                if once or _now() + wait > until:
                     raise
                 _pause(wait)
                 continue
+            if once or settled:
+                return response
             wait_s = keyed_wait_s(response)
             if wait_s is None or _now() + wait_s > until:
                 return response
@@ -239,7 +269,7 @@ class Retrying(httpx.BaseTransport):
 
 
 def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.Response:
-    """Consume a bounded success while a transport cut is still retryable.
+    """Consume a bounded success or final step refusal while a cut is retryable.
 
     Keep the original status and media type. httpx has already decoded these bytes,
     so never ask the outer client to decompress the answer a second time.
@@ -252,6 +282,10 @@ def _received(response: httpx.Response, reading: _Reading, limit: int) -> httpx.
             if reading.monotonic() > reading.until:
                 raise reading.late()
             data.extend(block)
+        # There may be no block at all (204), or the peer may take its
+        # remaining time between the last complete JSON token and EOF.
+        if reading.monotonic() > reading.until:
+            raise reading.late()
     finally:
         response.close()
     headers = httpx.Headers(response.headers)

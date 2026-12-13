@@ -631,7 +631,15 @@ def test_non_paid_refusal_never_arms_pay_again_and_confirm_is_consumed_once(
         store_tab(page, "results")
         responses = [
             (429, {"error": "JobWaiting", "detail": "Waiting an hour.", "retry_after": 3600}),
-            (429, {"error": "JobCaseUnfinished", "detail": "Paid drop.", "paid_again": True}),
+            (
+                429,
+                {
+                    "error": "JobCaseUnfinished",
+                    "detail": "Paid drop.",
+                    "paid_again": True,
+                    "pause": "a" * 64,
+                },
+            ),
             (429, {"error": "JobWaiting", "detail": "Waiting again.", "retry_after": 3600}),
             (429, {"error": "JobWaiting", "detail": "Still waiting.", "retry_after": 3600}),
         ]
@@ -666,7 +674,15 @@ def test_non_paid_refusal_never_arms_pay_again_and_confirm_is_consumed_once(
         expect(page.locator("#agents-body")).not_to_have_attribute("aria-busy", "true")
         dialog_responses = [
             (429, {"error": "JobWaiting", "detail": "Dialog wait 1.", "retry_after": 3600}),
-            (429, {"error": "JobCaseUnfinished", "detail": "Dialog drop.", "paid_again": True}),
+            (
+                429,
+                {
+                    "error": "JobCaseUnfinished",
+                    "detail": "Dialog drop.",
+                    "paid_again": True,
+                    "pause": "b" * 64,
+                },
+            ),
             (429, {"error": "JobWaiting", "detail": "Dialog wait 2.", "retry_after": 3600}),
             (429, {"error": "JobWaiting", "detail": "Dialog wait 3.", "retry_after": 3600}),
         ]

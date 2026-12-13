@@ -14,6 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from mendari.core import actions
 from mendari.core.phi import PhiPolicy
 from mendari.errors import MendariError
 from mendari.hub import archive
@@ -145,15 +146,33 @@ def _open(field: str, row: sqlite3.Row, phi: PhiPolicy, value: Any) -> Any:
     if field == "decision_inputs.details":
         return phi.open_details(row["decision_id"], value)
     if field == "notes.sealed":
+        if not isinstance(value, str):
+            raise ValueError
         note = (
             lifetime.parse(value)
             if value.startswith("{")
             else phi.open_note(row["id"], row["decision_id"], value)
         )
         if (
-            set(note) != {"text", "salt"}
+            not isinstance(note, dict)
+            or set(note) != {"text", "salt"}
+            or not isinstance(note["text"], str)
+            or not isinstance(note["salt"], str)
             or len(base64.b64decode(note["salt"], validate=True)) != 32
         ):
+            raise ValueError
+        # Both proposal writers serialize the name and arguments inside the note's
+        # text. Open this second JSON layer before searching for Unicode or attachments.
+        if row["event"] == actions.PROPOSED:
+            proposal = lifetime.parse(note["text"])
+            if (
+                not isinstance(proposal, dict)
+                or set(proposal) != {"name", "arguments"}
+                or actions.shape_problem(proposal["name"], proposal["arguments"]) is not None
+            ):
+                raise ValueError
+            return {**note, "text": proposal}
+        if row["event"] not in {"review.resolved", "feedback.recorded", "output.held"}:
             raise ValueError
         return note
     if field == "agent_connections.token":

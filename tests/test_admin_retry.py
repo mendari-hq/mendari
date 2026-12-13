@@ -17,7 +17,7 @@ from mendari.server.app import create_app
 from mendari.server.auth import person_id
 from tests.conftest import encrypted_store, member
 from tests.test_backend_services import EC_KEY, RSA_KEY, on
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_written_routes import HTTPS, IDP, memberships
 
 ORG = "north"
@@ -127,7 +127,7 @@ def test_admin_retries_preserve_a_later_replacement_and_return_only_the_original
     assert store.verify()["ok"]
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", JSON_DROPS)
 def test_lost_credential_replies_recover_metadata_without_issuing_another_secret(
     admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str
 ) -> None:
@@ -145,7 +145,7 @@ def test_lost_credential_replies_recover_metadata_without_issuing_another_secret
         HTTPS, session_cookie=who["cookie"], organization=ORG, transport=transport
     ) as client:
         key = client.create_api_key("observer", "viewer", days=5, key="issue")
-        assert key.status == 201 and key.replayed == (cut == "after")
+        assert key.status == 201 and key.replayed == (cut != "before")
         original = key.body["id"]
         replacement = client.rotate_api_key(original, overlap_hours=0, key="rotate")
         assert replacement.status == 201 and replacement.body["replaces"]["id"] == original
@@ -159,7 +159,7 @@ def test_lost_credential_replies_recover_metadata_without_issuing_another_secret
             (invitation, client.create_invitation(address, ["viewer"], key="invite"), "link"),
         ):
             assert (field in first.body) == (cut == "before")
-            assert first.unavailable == ({field: "shown_once"} if cut == "after" else {})
+            assert first.unavailable == ({field: "shown_once"} if cut != "before" else {})
             assert repeated.replayed and repeated.status == 201
             assert repeated.unavailable == {field: "shown_once"}
             assert not repeated.body["replay"]["complete"]
@@ -177,7 +177,7 @@ def test_lost_credential_replies_recover_metadata_without_issuing_another_secret
     assert store.verify()["ok"]
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", JSON_DROPS)
 def test_a_backend_registration_or_replacement_key_never_repeats_a_key_change(
     admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str
 ) -> None:
@@ -196,11 +196,11 @@ def test_a_backend_registration_or_replacement_key_never_repeats_a_key_change(
     ) as client:
         made = client.register_client("synthetic", "service", public, key="register")
         ident = made.body["client_id"]
-        assert made.replayed == (cut == "after") and made.status == 201
+        assert made.replayed == (cut != "before") and made.status == 201
         assert made.body["token_endpoint"].startswith(HTTPS)
         token, _ = store.issue_token(ident, "system/*.rs", 300)
         changed = client.replace_client_keys(ident, new, key="replace")
-        assert changed.replayed == (cut == "after") and not store.access_token(token)
+        assert changed.replayed == (cut != "before") and not store.access_token(token)
         assert changed.body["tokens_dropped"] == 1
         later, _ = store.issue_token(ident, "system/*.rs", 300, keys_version=1)
         same = client.replace_client_keys(ident, new, key="replace")

@@ -19,7 +19,7 @@
 
 import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, keyedWrite, may, orgPin, OWN_REQUEST, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, confirmedPause, emptyState, esc, figureHtml, focusHeading, jobGoesOn, keyedWrite, may, state, storeWrite, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -369,14 +369,16 @@ async function showResults(body) {
       const button = event.target.closest("button[data-advance]");
       const id = button?.dataset.advance;
       if (!id) return;
-      const payAgain = confirmPayAgain.delete(id);
+      const payAgain = confirmPayAgain.get(id);
+      confirmPayAgain.delete(id);
       running.add(id); // shown running on every paint until its loop ends (`runButton`)
       whileBusy(button, "Running…", () => runJob(id, payAgain))
         .finally(() => running.delete(id))
         .then(() => resultsAgain())
         .catch((error) => {
           toastError(error.message);
-          if (error.body?.paid_again === true) confirmPayAgain.add(id);
+          const pauseId = confirmedPause(error.body);
+          if (pauseId) confirmPayAgain.set(id, pauseId);
         });
     });
   }
@@ -400,7 +402,7 @@ const WAITING_WORDS = {
   time: (seconds) => `The job's slice had not the time for a case: asking again in ${seconds} s, while this view is open`,
 };
 const running = new Set();
-const confirmPayAgain = new Set();
+const confirmPayAgain = new Map();
 const resultsShown = () => {
   const { view, params } = route();
   return view === "store" && (params[0] ?? defaultTab()) === "results";

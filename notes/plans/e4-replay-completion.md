@@ -687,6 +687,18 @@ from running after the previous response was lost.
    unchained transaction, retaining the job's own claim checks. On replay use
    the step's original fields, even if `_finish` cleared the lines.
 
+Current-mark implementation detail. The first job transaction prefixes the
+claim before any decision, for both forms of advance. A provider can report
+usage for the first time in a returned result or partial meter. Waiting to
+protect such a claim until a second transaction would allow expiry to repeat
+that work if the protection and pause both failed. The marker uses the same
+row, statement and lease. When an unkeyed claim loses its update count,
+no case starts. A locked comparison releases only that exact claim and
+restores an earlier pause when present. An interrupted local decision with
+no sends can retry after a confirmed release. A crash before that release
+can conservatively require consent, including for a local job. Old writers
+do not enforce this marker and must drain before relying on the guarantee.
+
 Run `test_store_uploads.py`, `test_store_rows.py`, `test_store_promotion.py`,
 `test_store_improvement.py`, `test_hub_routes.py`, `test_registry_pull_log.py`,
 `test_store_jobs.py`, `test_job_claim.py`, `test_job_held.py`, `test_job_steps.py`
@@ -1321,3 +1333,64 @@ passed 28 checks. The separate SMART path holds the launch through a lost
 reply and refuses a replaced launch. Six two-instance exercises confirmed
 the first reservation survives the interrupted request, the successor
 uses that decision id and a second lost reply adds no new decision.
+
+### Combined job-step observations on 2026-12-12
+
+At `3f51930e` the integrated SQLite and Postgres selection passed 358
+checks, including cut replies through PgBouncer. A protected slice save
+used one statement, 36 parameters and 3,075 parameter bytes at the
+measured maximum. A completed report used one statement and 40 parameters.
+The receipt shares the conditional write with the job, report and audit
+event. One progress path also records the actual usage. The measured row
+counts and held statement budgets remain unchanged. The larger parameter
+counts and three newly observed statement shapes are in the lock inventory.
+
+### Interrupted model work
+
+The active claim is written in the same transaction that starts a slice.
+An ordinary worker that disappears can leave paid work behind just like a
+keyed one. A later caller needs confirmation after that claim expires.
+A reported zero-send local failure can release the claim and preserve
+an earlier pause, including a reviewed claim from the previous writer.
+An absent meter cannot establish that no call was sent.
+
+The deciding worker keeps the charge for an interrupted case alongside
+the completed cases until it constructs the slice. During progress
+publication, explicit state tracks submitted input-read batches, the
+writer session responsible for the charge and any independent usage
+transaction. An exception before submission can record that usage once.
+An unknown commit outcome must never trigger another charge. The checks
+in `tests/test_job_payment_recovery.py` interrupt the ledger, quota return,
+source validation and save, including after a confirmed commit. A process
+killed before writing can still lose its in-memory usage. The surviving
+marker can prevent automatic repayment but cannot reconstruct a lost meter.
+
+On `bf56b657` the interrupted-save fixture at `tests/test_job_payment_recovery.py`
+recorded 3,169 parameter bytes for `JobStore._keep` on Postgres, 94 more
+than the earlier fixture. An isolated second capture of the three post-commit
+variants reproduced 3,169. This path keeps progress, its paid pause, usage
+and the caller's receipt together. The measured bound now includes this
+case. The statement count stayed at one, the parameter count at 36 and
+the locked opening at seven rows. No other site changed in the capture.
+
+### Interrupted job saves and caller recovery
+
+At `07bd5d4d`, a confirmed rollback clears the writer's submission evidence
+before the next retry wait. A read batch advances once after a successful
+retry. In the compound SQLite checks a source erased during backoff left
+the original three calls counted, and the attempted batch sequence
+`1, 1, 2, 3` produced one receipt per source. An uncertain submission
+continues to block a second write.
+
+Independent review also distinguished a metered 429 from a paid call when
+the input audit write fails. At `b10934b1` all twelve controls in the
+[usage handoff tests](../../tests/test_job_usage_handoff.py) passed on
+SQLite and direct Postgres. A first refused send stayed counted with
+zero priced calls, no quota consumed and no payment warning. Losing an earlier completed case or a paid
+draw still required consent. SQLite refused the actual COMMIT. The
+Postgres control stopped the writer before submission. An in-memory
+meter lost before any durable record cannot be recovered by these checks.
+
+The [transport matrix](e4-transport-matrix.md) keeps interrupted responses
+separate from database outcomes and from a fresh authorization to perform
+an effect.
