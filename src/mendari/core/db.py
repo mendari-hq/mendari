@@ -4249,6 +4249,7 @@ class PostgresBackend(Backend):
         statements.append(("read_commit", "COMMIT", ()))
         if failpoints.ENABLED:
             failpoints.hit("db.statement.before", sql=read.sql)
+        if failpoints.ENABLED:
             failpoints.hit("db.commit.before")
         try:
             rows = _pipelined(session.connection, statements, session.client_s)
@@ -4258,6 +4259,7 @@ class PostgresBackend(Backend):
         session.found = [rows[-2]]
         if failpoints.ENABLED:
             failpoints.hit("db.statement.after", sql=read.sql)
+        if failpoints.ENABLED:
             failpoints.hit("db.commit.after")
 
     def _lock_timed(
