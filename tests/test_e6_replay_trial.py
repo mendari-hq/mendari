@@ -83,7 +83,33 @@ def test_cold_reader_separates_synthetic_agreement_from_writer_coverage(
         assert marker not in text
 
 
-@pytest.mark.parametrize("fault", ["omit", "substitute", "relabel", "drift"])
+def test_candidate_alone_reaches_the_saved_traversal_even_on_one_interpreter(
+    cases: dict[str, trial.Case],
+) -> None:
+    # These are hand-set arithmetic controls, outside both populations. BLOCK at
+    # rule 0 stays the live observation for all three. Only the probe reaches rule 1.
+    fixed = [
+        ("left64/1", [2, 0, 1], "3fe3333333333334"),
+        ("left64/1", [2, 1, 0], "3fe3333333333333"),
+        ("compensated64/1", [2, 0, 1], "3fe3333333333333"),
+    ]
+    members = []
+    for profile, order, mass in fixed:
+        doc = json.loads(cases["filled"].member)
+        doc["arithmetic"] = profile
+        doc["facts"]["evaluation"]["rules"][1].update(order=order, mass=mass)
+        members.append(trial.encode(doc))
+    result = trial.cold(members, sys.executable, 2)
+    crossing = 2 if sys.version_info[:2] == (3, 11) else 0
+    for i, (installed, probe) in enumerate(result["rows"]):
+        assert installed["status"] == probe["status"] == "same"
+        assert installed["candidate_differences"] == []
+        assert installed["runtime_differences"] == (["rules[1].mass"] if i == crossing else [])
+        assert probe["candidate_differences"] == (trial.TO_AUTO if i == 0 else trial.TO_ABSTAIN)
+        assert probe["runtime_differences"] == (trial.AUTO_ABSTAIN if i == crossing else [])
+
+
+@pytest.mark.parametrize("fault", ["omit", "substitute", "swap", "relabel", "drift"])
 def test_no_filtered_or_misclassified_corpus_can_pass(
     cases: dict[str, trial.Case], fault: str
 ) -> None:
@@ -93,6 +119,10 @@ def test_no_filtered_or_misclassified_corpus_can_pass(
         del changed["shadow"]
     elif fault == "substitute":
         changed["below"] = first
+    elif fault == "swap":
+        # Two genuine /5 rows with the same outcome but different shadow evaluations.
+        changed["stacked"] = replace(cases["stacked"], stored=cases["shadow"].stored)
+        changed["shadow"] = replace(cases["shadow"], stored=cases["stacked"].stored)
     elif fault == "relabel":
         changed["filled"] = replace(first, stored=first.member)
     else:
