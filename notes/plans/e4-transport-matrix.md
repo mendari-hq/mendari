@@ -144,6 +144,13 @@ The mock cannot establish any committed effect, deduplication, or server replay.
 
 ## Exceptions outside the 68 methods
 
+The [API guide](../../docs/guides/api.md#operations-without-keyed-replay)
+lists each method and path with its retry policy and caller guidance.
+The matrix checks the list against all 15 natural and 22 excluded routes.
+The middleware passes these requests through without key-based replay.
+The [effect matrix](e4-effect-matrix.md) separately observes the 68 keyed
+operations on SQLite and both Postgres paths.
+
 * **Seven natural registry writes.** At both URL layouts the [registry client](../../src/mendari/hub/client.py)
   sent one stable key for publication, publisher key addition, evaluation, report,
   yank and withdrawal. A simulated 409 following a lost answer produced the

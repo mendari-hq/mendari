@@ -469,16 +469,16 @@ Do not send again:
   `"paid_again": true`, and advancing again requires `{"pay_again": true}` and pays for those
   calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
   its `Retry-After` where its cause has one, and sent again pays for nothing twice;
-- **a request whose answer never came** (the connection was cut, your client gave up waiting):
-  it may have been done. Send it again with the same `Idempotency-Key` header (1 to 255
+- **A lost response can leave completed work.** For a keyed operation,
+  send the same request again with the original `Idempotency-Key` header (1 to 255
   printable ASCII characters, kept for a day). A completed keyed request returns
   its original result with `Idempotent-Replayed: true`. JSON uses a `replay` object
   for omissions. [CDS Hooks](#retrying-a-cds-hook) keeps its cards envelope.
   The [FHIR operation](#retrying-a-fhir-decision) uses an
   OperationOutcome. A request still under way returns `409` with
   `Retry-After`; the same key with another request is a `422`. Without a key, a decision sent
-  again can be a second decision. A route that does not take a key yet refuses one with a
-  `400` (ADR-0037).
+  again can be a second decision. For [operations without keyed replay](#operations-without-keyed-replay),
+  check the result before trying again.
 
 The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", ...}`) on
 `/api` and CDS Hooks, an OperationOutcome on FHIR routes (`transient`; `no-store` from an
@@ -486,6 +486,32 @@ instance that may not write its database, a `503` with no `Retry-After`; `proces
 request that changed something before it stopped, `PartlyDone`), OAuth's
 `temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
 may read `Retry-After` and `Idempotent-Replayed`.
+
+### Operations without keyed replay
+
+The 68 keyed operations use the request key to recover a result. The
+following operations have different rules. Supplying `Idempotency-Key`
+does not give them the same guarantee. A **natural** operation uses its
+own identifier, schedule or progress. An **excluded** operation runs
+according to its own read, probe or session rules. On a standalone registry,
+drop the `/registry` prefix from the paths below.
+
+| Policy | Operation | What to do after a lost response |
+|---|---|---|
+| Natural | `PUT /registry/v1/agents/{namespace}/{name}/{version}` | Check the published version and archive digest. An existing version can give a conflict even for the same archive. |
+| Natural | `POST /registry/v1/namespaces/{namespace}/keys` | Check the registered key ID for that namespace. |
+| Natural | `POST /registry/v1/agents/{namespace}/{name}/{version}/evaluations`, `POST /registry/v1/agents/{namespace}/{name}/{version}/reports`, `POST /registry/v1/agents/{namespace}/{name}/{version}/yank` | Inspect the signed record or current version state. A consumed nonce can cause a conflict. |
+| Natural | `POST /registry/v1/tickets`, `POST /registry/v1/tickets/{ticket_id}/withdraw` | Check the site's tickets before acting again. The submission value is shown only once. |
+| Natural | `GET /api/agents/{namespace}/{name}`, `GET /fhir/metadata` | Read again for current information. First sight records the deployment digest or capability version. |
+| Natural | `POST /api/internal/backup`, `GET /api/internal/checkpoint` | Check the reported backup status or that day's checkpoint. |
+| Natural | `GET /api/internal/retention`, `GET /api/internal/monitor`, `GET /api/internal/log` | Check job progress. A later turn can process more work or retry a delivery. |
+| Natural | `POST /api/internal/log/export` | Resume from the last verified head. The next export can extend further. |
+| Excluded | `POST /fhir/AuditEvent/_search`, `POST /fhir/CodeSystem/_search`, `POST /fhir/Provenance/_search`, `POST /fhir/Task/_search` | Run a new search for current results. |
+| Excluded | `GET /api/audit/{decision_id}`, `GET /api/review`, `GET /api/feedback`, `GET /api/agents/{namespace}/{name}/feedback/export`, `GET /api/store/comparisons`, `GET /api/store/versions/{digest}/proposed-tests` | Each read can produce another input access record. Request current data only when needed. |
+| Excluded | `POST /api/connections/{namespace}/{name}/check`, `POST /api/system/audit/verify`, `POST /api/system/ehr-check` | Check the last available result first. Sending again performs a new check. |
+| Excluded | `POST /api/system/alerts/test` | Confirm delivery with the recipient. Repeating the test can send a second alert. |
+| Excluded | `POST /api/auth/organization`, `POST /auth/logout`, `POST /api/smart/logout` | Check which session and organization are active before changing them again. |
+| Excluded | `POST /auth/token`, `GET /auth/login`, `GET /auth/callback`, `GET /smart/launch`, `GET /smart/callback` | Follow the sign-in or launch protocol. Restart a failed exchange that used single-use state. |
 
 ## Retrying an evaluation
 

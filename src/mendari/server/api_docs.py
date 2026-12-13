@@ -187,13 +187,13 @@ sending it again would do twice (what it spends is counted again; an evaluation 
 next step): send it again after those seconds, a few times. A `503` without one is not about
 load, or its request changed something before the database became busy, or before it was cut
 short (`PartlyDone`): look before you send it again. A request whose answer
-never came may have been done: send it again with the same `Idempotency-Key` header (1 to 255
-printable ASCII characters, kept for a day). A keyed operation returns its original result
-on retry, including the original erasure or grading count. Look for `Idempotent-Replayed:
-true`. CDS hooks keep their cards envelope and signal omissions on warning cards.
+never came may have completed. Only keyed operations recover a result by `Idempotency-Key`
+(1 to 255 printable ASCII characters, kept for a day). Resend the same request and key.
+Look for `Idempotent-Replayed: true`. Replays preserve the original erasure or grading count.
+CDS hooks keep their cards envelope and signal omissions on warning cards.
 On the JSON API a `replay` object names what it does not carry (a release token is
-`not_replayed`); one still under way is a `409` with `Retry-After`; the same key with another
-request is a `422`; a route that takes no key yet refuses one (`400`). Without a key, a decision
+`not_replayed`). Work still under way returns `409` with `Retry-After`. The same key with another
+request is a `422`. Other routes follow their own retry rules. Without a key, a decision
 sent again can be a second one. A released action carries `release`, a `mendari.release/1` token
 checked against [`/.well-known/mendari-release-keys`](/.well-known/mendari-release-keys) where
 the deployment signs them. `mendari.client`, in the Python package, sends keys, asks again until

@@ -408,30 +408,30 @@ ROUTES: dict[tuple[str, str], Route] = {
     # The registry's own API (standalone, or mounted under /registry).
     ("PUT", "/registry/v1/agents/{namespace}/{name}/{version}"): Route(
         "natural",
-        "natural: the same archive (its digest) is answered as the first, another is `409`",
+        "an existing version is immutable and can return 409 even for the same archive",
     ),
     ("POST", "/registry/v1/agents/{namespace}/{name}/{version}/evaluations"): Route(
         "natural", _SIGNED
     ),
     ("POST", "/registry/v1/agents/{namespace}/{name}/{version}/reports"): Route("natural", _SIGNED),
     ("POST", "/registry/v1/agents/{namespace}/{name}/{version}/yank"): Route("natural", _SIGNED),
-    ("POST", "/registry/v1/namespaces/{namespace}/keys"): Route("natural", _SIGNED),
+    ("POST", "/registry/v1/namespaces/{namespace}/keys"): Route("natural", "publisher key id"),
     ("POST", "/registry/v1/tickets"): Route("natural", _SIGNED),
     ("POST", "/registry/v1/tickets/{ticket_id}/withdraw"): Route("natural", _SIGNED),
     # Scheduled work: keyed by its own design (ADR-0028, point 7).
     ("POST", "/api/internal/backup"): Route(
-        "natural", "natural: a backup of the day; again writes the same day's"
+        "natural", "a backup report updates the last recorded status"
     ),
     ("GET", "/api/internal/checkpoint"): Route("natural", "natural: one checkpoint a date"),
     ("GET", "/api/internal/retention"): Route(
-        "natural", "natural: retention again purges nothing more"
+        "natural", "a new purge checks remaining work and can record another summary"
     ),
     ("GET", "/api/internal/monitor"): Route("natural", "natural: the monitor's day claims"),
     ("GET", "/api/internal/log"): Route(
         "natural", "natural: a turn integrates what the last did not, each event once"
     ),
     ("POST", "/api/internal/log/export"): Route(
-        "natural", "natural: it reads; asked again with the same last head, the same answer"
+        "natural", "the export starts at the supplied head and can include later activity"
     ),
     # Reads that record a first sight, found by measuring every GET
     # (tests/test_idempotency_routes.py): each writes once, keyed by what it records.
@@ -446,11 +446,11 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/fhir/CodeSystem/_search"): Route("excluded", "a read"),
     ("POST", "/fhir/Provenance/_search"): Route("excluded", "a read"),
     ("POST", "/fhir/Task/_search"): Route("excluded", "a read"),
-    ("POST", "/api/system/audit/verify"): Route("excluded", "a read of the chain"),
+    ("POST", "/api/system/audit/verify"): Route("excluded", "a fresh check of the chain"),
     ("POST", "/api/system/alerts/test"): Route(
-        "excluded", "a test post that records nothing: again is a second test, its purpose"
+        "excluded", "each test attempts another delivery and can record its result"
     ),
-    ("POST", "/api/system/ehr-check"): Route("excluded", "it reads the EHR and records nothing"),
+    ("POST", "/api/system/ehr-check"): Route("excluded", "a fresh check of EHR configuration"),
     ("POST", "/api/auth/organization"): Route(
         "excluded", "it sets the caller's own session's organization: again sets the same"
     ),
