@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -23,11 +24,15 @@ from tests.support.retry_effects import (
     inventory,
     problems,
 )
-from tests.support.retry_effects_app import exercise
+from tests.support.retry_effects_app import exercise as run_effect
 from tests.test_client_contract import Dropping
 
 SMOKE = ("decide", "cds_invoke", "advance_job", "claim_namespace")
 MODE = os.environ.get("MENDARI_RETRY_EFFECTS", "smoke")
+BACKEND = os.environ.get("MENDARI_RETRY_BACKEND", "sqlite")
+if BACKEND not in {"sqlite", "postgres", "pooler"}:
+    raise ValueError("expected sqlite, postgres or pooler")
+exercise = partial(run_effect, backend=BACKEND)
 SELECTED = (
     tuple(case.name for case in CASES)
     if MODE == "all"
@@ -43,14 +48,14 @@ def results(request: pytest.FixtureRequest) -> Iterator[list[Result]]:
     done: list[Result] = []
     yield done
     if MODE == "all":
-        gaps = problems(done)
+        gaps = problems(done, backend=BACKEND)
         assert not gaps, "Missing effect evidence\n" + "\n".join(
             f"{name} {side} {reason}" for (name, side), reason in sorted(gaps.items())
         )
         reporter = request.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
             reporter.write_line(
-                f"Verified {len(done)} SQLite effect cuts over {len(OPERATIONS)} methods"
+                f"Verified {len(done)} {BACKEND} effect cuts over {len(OPERATIONS)} methods"
             )
 
 
@@ -93,6 +98,27 @@ def test_a_missed_or_inconclusive_cut_is_never_counted() -> None:
     ):
         with pytest.raises(AssertionError):
             check_cut(BEFORE, invalid)
+
+
+@pytest.mark.parametrize("backend", ["postgres", "pooler"])
+def test_a_postgres_before_cut_precedes_the_write_pipeline(backend: str) -> None:
+    # No result counts can have arrived when the guarded statement has not left.
+    hit = Observation(BEFORE, False, False, None, (1, 2), backend=backend)
+    check_cut(BEFORE, [hit], backend=backend)
+    for wrong in (
+        replace(hit, counts=(1, 2)),
+        replace(hit, counts=(0, 0)),
+        replace(hit, committed=True),
+        replace(hit, backend="sqlite"),
+    ):
+        with pytest.raises(AssertionError):
+            check_cut(BEFORE, [wrong], backend=backend)
+    after = replace(hit, point=AFTER, committed=True)
+    with pytest.raises(AssertionError):
+        check_cut(AFTER, [after], backend=backend)
+    check_cut(AFTER, [replace(after, counts=hit.expected)], backend=backend)
+    with pytest.raises(AssertionError):
+        check_cut(AFTER, [replace(after, counts=(1, 0))], backend=backend)
 
 
 def test_success_cannot_hide_a_missed_effect(
