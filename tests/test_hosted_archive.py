@@ -204,6 +204,29 @@ def test_a_prepared_head_is_a_signing_floor_before_it_is_public(
     assert bucket.writes[-1].startswith("private/next/")
     floor = hosted.Archive(bucket, root, mapping_key=MAPPING_KEY).floor()
     assert floor is not None and fmt.verify_head(floor.note, root).size == 255
+    before = bucket.writes.copy()
+    assert _archive(bucket, root).awaiting_publication(store)
+    assert before == bucket.writes
+
+
+def test_scheduler_distinguishes_an_empty_log_from_a_missing_signed_history(
+    store: AuditStore, db_target: str
+) -> None:
+    root = trusted(db_target, KEY)
+    bucket = Bucket()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    assert not writer.awaiting_publication(store)
+    chained(store, 3)
+    assert Integrator(store, KEY).turn().signed
+    assert writer.publish(store).heads == 1
+    before = bucket.writes.copy()
+    with store._db.session(exclusive=False) as db:
+        db.all("DELETE FROM log_heads")
+    with pytest.raises(hosted.ArchiveRefused, match=fmt.ROLLED_BACK):
+        _archive(bucket, root).awaiting_publication(store)
+    assert before == bucket.writes
+    assert fmt.verify_log(_archive(bucket, root).reconstruct(), root).heads == 1
 
 
 def test_a_changed_unsigned_stream_index_never_reaches_a_private_bundle(
@@ -223,6 +246,35 @@ def test_a_changed_unsigned_stream_index_never_reaches_a_private_bundle(
 
 def _archive(bucket: Bucket, root: fmt.TrustEntry) -> hosted.Archive:
     return hosted.Archive(bucket, root, mapping_key=MAPPING_KEY)
+
+
+def test_recovery_reads_each_history_page_and_requires_the_committed_head(
+    store: AuditStore, db_target: str
+) -> None:
+    class Paged(Bucket):
+        stop_after: str | None = None
+
+        def list_heads(self, *, after: str | None = None, limit: int = 100) -> list[str]:
+            if self.stop_after is not None and self.stop_after == after:
+                return []
+            # Return short pages to the history reader. Leave publication probes intact.
+            return super().list_heads(after=after, limit=1 if limit == 100 else limit)
+
+    root = _made(db_target, store)
+    bucket = Paged()
+    writer = _archive(bucket, root)
+    writer.bootstrap()
+    assert writer.publish(store).heads == 3
+    store.close()
+    before = bucket.writes.copy()
+    recovered = _archive(bucket, root).reconstruct()
+    assert fmt.verify_log(recovered, root).heads == 3
+    bucket.stop_after = bucket.list_heads()[0]
+    with pytest.raises(hosted.ArchiveRefused, match="missing_head"):
+        _archive(bucket, root).reconstruct()
+    bucket.stop_after = None
+    assert _archive(bucket, root).reconstruct() == recovered
+    assert bucket.writes == before
 
 
 def test_private_reconstruction_after_cold_pages_and_heartbeats(

@@ -336,6 +336,12 @@ CASES: list[Case] = [
     ),
     (
         "log",
+        {"health": health(log={"signing": True, "behind": 2, "behind_s": 61, "alert_s": 60})},
+        "attention",
+        "2 events behind the audit trail, the oldest chained 61 seconds ago",
+    ),
+    (
+        "log",
         {"health": health(log={"signing": False, "behind": 9, "behind_s": 900, "alert_s": 300})},
         "not_set",
         "receipt stays pending",
@@ -611,6 +617,12 @@ CASES: list[Case] = [
     ("effects", {}, "ok", "every one released more than an hour ago was started"),
     (
         "effects",
+        {"effects": {"started": [{"decision_id": "d", "action_id": "a-8"}], "unstarted": []}},
+        "attention",
+        "1 started more than an hour ago with no outcome reported: a-8",
+    ),
+    (
+        "effects",
         {"effects": {"started": [], "unstarted": [{"decision_id": "d", "action_id": "a-9"}]}},
         "attention",
         "1 released more than an hour ago and never started: a-9",
@@ -834,6 +846,15 @@ def test_release_tokens_off_and_online_actions_with_no_outcome_need_attention() 
         (None, "attention", "no verified checkpoint"),
         (run("failed", "unavailable", minutes=5), "attention", "archive could not be verified"),
         (run("partial", "93:1234:7", minutes=5), "attention", "7 signed leaves"),
+        # A same-size heartbeat can still need publishing even with no leaf gap.
+        (run("partial", "100:1234:0", minutes=5), "attention", "more work to finish"),
+        (run("ok", "100:0:0", minutes=5), "attention", "no verified checkpoint"),
+        (run("ok", "100:1234:0", minutes=60), "ok", "archive covers 100 leaves"),
+        (
+            {**run("ok", "100:1234:0"), "ran_at": ago(minutes=60, seconds=1).split("+")[0]},
+            "attention",
+            "last hour",
+        ),
         (run("ok", "100:1234:0", hours=2), "attention", "last hour"),
         (run("ok", "100:1234:0", minutes=5), "ok", "archive covers 100 leaves"),
         (run("ok", "bad", minutes=5), "attention", "no verified checkpoint"),
