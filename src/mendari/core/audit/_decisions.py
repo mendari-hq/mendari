@@ -688,17 +688,17 @@ class _Decisions(_Replays):
             if review_status == "pending"
             else "created_at DESC, id DESC"
         )
-        with self._db.session(exclusive=False) as db:
-            rows = db.all(
-                # Each decision's current ratings (each person's latest), for a rating column.
-                "SELECT d.*, "
-                "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
-                "AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, "
-                "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
-                "AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down "
-                f"FROM decisions d {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                (*params, limit, offset),
-            )
+        if self._db.kind == "sqlite" and review_status == "pending" and 0 < limit <= 500:
+            with self._db.snapshot() as db:
+                rows = _pending_page(
+                    db, where, params, limit, offset, order, filtered=agent_id is not None
+                )
+        else:
+            with self._db.session(exclusive=False) as db:
+                rows = db.all(
+                    f"{_WITH_RATINGS} {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                    (*params, limit, offset),
+                )
         return [_row(row) for row in rows]
 
     def events(
@@ -889,15 +889,78 @@ def _decision_found(
     return item
 
 
-def _events_read(decision_ids: Sequence[str], *, kinds: Sequence[str] | None = None) -> Read:
+# Each decision's current ratings (each person's latest), for a rating column.
+_WITH_RATINGS = (
+    "SELECT d.*, "
+    "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
+    "AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, "
+    "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
+    "AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d"
+)
+
+
+def _pending_page(
+    db: _Session,
+    where: str,
+    params: Sequence[str],
+    limit: int,
+    offset: int,
+    order: str,
+    *,
+    filtered: bool,
+) -> list[dict[str, Any]]:
+    """SQLite only. Sort row ids before fetching the record and looking up feedback.
+
+    A deep page needs the whole priority ordering. For the first page, walk
+    the equality prefixes of decisions_queue in the order of _PRIORITY_ORDER,
+    stopping once full. Rows tied on time still sort by decision id. The
+    final group includes every other priority, as the CASE expression does.
+    The caller holds a single read snapshot over all groups.
+    """
+    # An absent agent can be ruled out by one indexed lookup. Otherwise
+    # each priority would inspect a queue full of unrelated work.
+    if filtered and not db.one(
+        f"SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent {where} LIMIT 1", params
+    ):
+        return []
+    if offset:
+        return db.all(
+            f"{_WITH_RATINGS} WHERE d.rowid IN (SELECT d.rowid FROM decisions d "
+            f"{where} ORDER BY {order} LIMIT ? OFFSET ?) ORDER BY {order}",
+            (*params, limit, offset),
+        )
+    rows: list[dict[str, Any]] = []
+    for condition in (
+        "priority = 'stat'",
+        "priority = 'asap'",
+        "priority = 'urgent'",
+        "priority NOT IN ('stat', 'asap', 'urgent')",
+    ):
+        rows.extend(
+            db.all(
+                f"{_WITH_RATINGS} WHERE d.rowid IN (SELECT d.rowid FROM decisions d "
+                f"{where} AND {condition} ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id",
+                (*params, limit - len(rows)),
+            )
+        )
+        if len(rows) == limit:
+            break
+    return rows
+
+
+def _events_read(
+    decision_ids: Sequence[str], *, kinds: Sequence[str] | None = None, by_decision: bool = False
+) -> Read:
     """`_events_of`'s read, for an opening to carry (ADR-0038); its rows go to
     `_events_found`."""
     scope, scoped = _scope()
     marks = ", ".join("?" for _ in decision_ids)
     only = f" AND e.event IN ({', '.join('?' for _ in kinds)})" if kinds else ""
+    # At 50 and 500 ids SQLite otherwise walks all events of those kinds.
+    index = " INDEXED BY audit_events_decision" if by_decision else ""
     return Read(
         "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.prev_hash, e.hash "
-        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+        f"FROM audit_events e{index} JOIN decisions d ON d.id = e.decision_id "
         f"WHERE e.decision_id IN ({marks}){only} AND {scope} ORDER BY e.seq",
         (*decision_ids, *(kinds or ()), *scoped),
     )
@@ -908,7 +971,7 @@ def _events_of(
 ) -> dict[str, list[dict[str, Any]]]:
     """The events of these decisions, by decision, in chain order; scoped through the decision,
     so another organization's decisions come back empty. With `kinds`, only events of those."""
-    read = _events_read(decision_ids, kinds=kinds)
+    read = _events_read(decision_ids, kinds=kinds, by_decision=db.kind == "sqlite" and bool(kinds))
     return _events_found(db.all(read.sql, read.params), decision_ids)
 
 

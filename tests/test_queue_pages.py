@@ -24,7 +24,8 @@ def add(store: AuditStore, start: int, count: int) -> None:
         session.all(
             "WITH RECURSIVE numbers(i) AS (SELECT ? UNION ALL SELECT i+1 FROM numbers WHERE i+1<?) "
             "INSERT INTO decisions(id,created_at,agent_id,agent_version,outcome,priority,"
-            "latency_ms,record,review_status,org) SELECT printf('%08d',999999-i),printf('%08d',i/16),"
+            "latency_ms,record,review_status,org) SELECT "
+            "printf('%08d',999999-i),printf('%08d',i/16),"
             "CASE WHEN i%7=0 THEN 'trial/few' ELSE ? END,'1.0.0',"
             "CASE WHEN i%13=0 THEN 'ABSTAIN' ELSE 'HUMAN_REVIEW' END,"
             "CASE i%8 WHEN 0 THEN 'stat' WHEN 1 THEN 'asap' WHEN 2 THEN 'urgent' "
@@ -181,6 +182,29 @@ def test_deep_offset_does_not_count_feedback_for_skipped_records(
     with tenancy.acting_for(HOT):
         rows = sample.query(review_status="pending", limit=25, offset=600)
     assert seen == {row["id"] for row in rows}
+
+
+def test_a_missing_agent_does_not_walk_any_priority_group(
+    sample: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plans: list[str] = []
+    original = db.SqliteSession.all
+
+    def traced(
+        self: db.SqliteSession, sql: str, params: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
+        if "FROM decisions d" in sql:
+            plans.extend(
+                str(r[3])
+                for r in self.connection.execute("EXPLAIN QUERY PLAN " + sql, tuple(params))
+            )
+        return original(self, sql, params)
+
+    monkeypatch.setattr(db.SqliteSession, "all", traced)
+    with tenancy.acting_for(HOT):
+        assert not sample.pending_reviews(agent_id="trial/absent", limit=50)
+    assert any("decisions_agent" in line for line in plans)
+    assert not any("decisions_queue" in line for line in plans)
 
 
 def test_a_concurrent_resolution_cannot_change_the_rest_of_one_page(
