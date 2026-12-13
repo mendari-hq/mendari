@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import logging
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
@@ -24,6 +26,7 @@ from mendari.hub import acceptance
 from mendari.hub.client import Fetched, RegistryClient, agents_cache, config_dir
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
+from mendari.server import security_log
 from mendari.server.app import create_app
 from tests.conftest import Registry
 from tests.conftest import hosted as as_hosted
@@ -146,6 +149,10 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
             TestClient(app) as http,
             _client(replace(registry, client=http), url=url) as client,
         ):
+            # Keep the in-process server's access log separate from the operator CLI's stdout.
+            monkeypatch.setattr(
+                security_log.logger, "handlers", [logging.StreamHandler(io.StringIO())]
+            )
             assert http.get("/api/internal/log").status_code == 401
             first = http.get("/api/internal/log", headers=SECRET)
             assert first.status_code == 200 and first.json()["registry"]["leaves"] > 0
@@ -165,6 +172,7 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
                 str(accepted),
             ]
             monkeypatch.setattr(sys, "argv", command)
+            capsys.readouterr()  # Earlier fixture setup and requests are outside this CLI call.
             assert check.main() == 0
             original = json.loads(capsys.readouterr().out)
             assert original["progress"] == "initial" and original["compared_archive"]
@@ -173,6 +181,7 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
 
             def fails(args: list[str]) -> None:
                 monkeypatch.setattr(sys, "argv", command + args)
+                capsys.readouterr()
                 assert check.main() == 1
                 captured = capsys.readouterr()
                 assert not captured.out and "failed" in captured.err and CRON not in captured.err
@@ -224,8 +233,8 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
             ):
                 scheduled.write_text(json.dumps({**beat.json(), "registry": {**turn, **change}}))
                 fails(options)
-            for change in ({"more": True}, {"alert": "failed"}, {"registry": None}):
-                scheduled.write_text(json.dumps({**beat.json(), **change}))
+            for failure in ({"more": True}, {"alert": "failed"}, {"registry": None}):
+                scheduled.write_text(json.dumps({**beat.json(), **failure}))
                 fails(options)
             scheduled.write_bytes(beat.content)
             app.state.registry_store.create_namespace("growth", "community", "Another")

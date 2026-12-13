@@ -239,6 +239,7 @@ def run_scheduled(
         budget_s = LOG_RUN_S
     until = clock.monotonic() + budget_s
     leaves, signed, more = 0, False, True
+    head_sha256 = None
     alert: str | None = None
     why: str | None = None
     while more and clock.monotonic() < until:
@@ -246,6 +247,8 @@ def run_scheduled(
         # heartbeat in that same turn. A partial walk or unsigned batch still defers it.
         turn = integrator.turn(heartbeat=True) if heartbeat_on_turn else integrator.turn()
         leaves, signed, more = leaves + turn.leaves, signed or turn.signed, turn.more
+        if heartbeat_on_turn and turn.signed:
+            head_sha256 = turn.head_sha256
         if turn.alert is not None:
             alert, why = turn.alert, turn.why
             break
@@ -261,4 +264,7 @@ def run_scheduled(
             beat = integrator.turn(heartbeat=True)
             leaves += beat.leaves
             signed, more, alert, why = beat.signed, beat.more or not beat.ran, beat.alert, beat.why
-    return {"leaves": leaves, "signed": signed, "more": more, "alert": alert}, why
+    report: dict[str, Any] = {"leaves": leaves, "signed": signed, "more": more, "alert": alert}
+    if head_sha256 is not None:
+        report["head_sha256"] = head_sha256
+    return report, why

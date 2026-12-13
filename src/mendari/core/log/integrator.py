@@ -50,6 +50,7 @@ back from the database once committed (`heads.newest_head`)."""
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
@@ -183,6 +184,8 @@ class Turn:
     more: bool = False
     ran: bool = True
     seen: int = field(default=0, compare=False)  # what a turn did is the rest
+    # Only a registry turn that committed this exact head can report it to the scheduler.
+    head_sha256: str | None = field(default=None, compare=False)
 
 
 class _Late(Exception):
@@ -684,6 +687,7 @@ class Integrator:
                 )
             )
         head = None
+        head_sha256 = None
         if time is not None and trusted is not None:
             head = Head(
                 state.origin,
@@ -693,6 +697,8 @@ class Integrator:
                 walk.recall_hash(checked.size, signing_for=state.origin),
             )
             note = trusted.signed(head, self._seeds)
+            if self._layout is REGISTRY:
+                head_sha256 = hashlib.sha256(note.encode()).hexdigest()
             if failpoints.ENABLED:
                 failpoints.hit("log.sign", note=note)
             said = (head.size, head.time, head.root, note)
@@ -739,6 +745,7 @@ class Integrator:
         turn = Turn(
             leaves=len(rows),
             signed=head is not None,
+            head_sha256=head_sha256,
             introduced=signing.introduce,
             alert=None if signing.held is None else CLOCK,
             why=signing.held,

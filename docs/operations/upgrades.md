@@ -244,8 +244,9 @@ new one has migrated it.
 ### From 0.5.0 to 0.5.1
 
 The engine stays on `mendari-engine/5`. The registry moves from `mendari-registry/3`
-to `mendari-registry/4`. A deployment that serves both stores must stop old registry
-writers before migrating. On an engine without a registry there is no registry to migrate.
+to `mendari-registry/4`. An engine-only deployment has no registry to migrate.
+Drain old engine writers as well. Both releases can write engine `/5` and the
+older retry code can release a newer worker's reservation.
 
 1. Verify the registry against the last signed checkpoint held elsewhere. Arrange a
    maintenance window for the final backup and migration.
@@ -253,8 +254,12 @@ writers before migrating. On an engine without a registry there is no registry t
    `MENDARI_REGISTRY_LOG_ORIGIN` and a fresh `MENDARI_REGISTRY_LOG_KEY`, together with
    the existing acceptance key. The [registry guide](registry.md#checking-a-version-against-the-signed-log)
    explains their roles. A copied preview database must never sign with the live key.
-3. Stop the old service and jobs, then back up the database. Keep the backup until the
-   upgrade and an independent pull have succeeded. After the registry signs a
+3. Pause admission, queued retries and schedules. Stop all old writers and reconcile
+   unanswered requests, paid jobs and unfinished uploads before resuming them.
+   Take and verify the final backup and signed checkpoint. For a paired installation
+   run migration preflight against the direct database target and compare both stores
+   with the intended plan before applying it. Keep the backup through the independent
+   checks below. After the registry signs a
    head, restoring this backup could fork the log. Keep the history and repair
    forward. Run the new release's `mendari migrate` with the deployment's settings.
    If it reports a version with a name outside the log's
@@ -285,11 +290,12 @@ upgrade. Set `REGISTRY` to the registry base URL and `REF` to its exact
 object as `accepted.json`. No operator token, database URL or signing key is needed.
 
 ```bash
-python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
   --checkpoint final.json --accepted accepted.json > first.json
-# After the next scheduled signing turn, check the next signed head.
-python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
-  --checkpoint final.json --accepted accepted.json --previous first.json > next.json
+# During a quiet interval save the next authenticated signing job's response as scheduled.json.
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json \
+  --idle --scheduled scheduled.json > next.json
 ```
 
 Both commands must exit zero. The first checks the public key introduction,
@@ -297,14 +303,23 @@ the bridge's inclusion in the same signed tree as the pull, and the exact
 pre-upgrade chain hash. It checks the downloaded version's counter-signature
 against the checkpoint's exact public key, extracts the archive to a temporary
 directory and removes it afterward. It leaves installed agents and existing
-pins untouched. The second also checks for a later
-signature over the same tree or a consistent extension. Compare the signed times
-with the authenticated job history. The signatures alone cannot establish what
-triggered a signing turn. If a head changes during a check, rerun that command.
-Keep both reports with the independent checkpoint. A newer head over a larger
-tree proves an extension. To demonstrate an idle heartbeat, pass `--idle` with
-`--previous` during a quiet interval. This requires a newer signature over the
-same tree and withdrawal commitment.
+pins untouched. The second requires a later signature over the same tree and
+withdrawal commitment. It checks the original report against the exact signed
+checkpoint, acceptance, reference, archive, trust root and signed head fields.
+
+Save the JSON response to the authenticated `GET /api/internal/log` from the
+trusted scheduler and retain its execution record outside the deployment.
+Keep authorization headers out of the evidence. Require a completed run without
+an alert. Its registry result must set `signed` to true, `more` to false,
+`alert` to null and `leaves` to zero. The checker matches `head_sha256` to
+the public signed note, including its timestamp. A saved response cannot prove
+its own provenance. Confirm the job identity and time independently in the
+scheduler history. Keep both reports with the independent checkpoint.
+
+If the tree grows, take a new initial observation and repeat in a quiet interval.
+For a diagnostic comparison of growing heads, use `--previous` without
+`--release`, `--scheduled` or `--idle`. It checks consistency and preservation
+of the earlier signed withdrawals. An extension leaves the release check open.
 
 ### From 0.4.2 to 0.5.0
 
