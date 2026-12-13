@@ -50,18 +50,6 @@ from tests.support.retry_transport_matrix import (
 
 KEY = "caller-kept-key"
 WITH_BODY = [case for case in CALLS if case.status != 204]
-# Measured on f1189fb0. These methods read success bodies outside the automatic retry.
-# Remove a name as soon as both kinds of cut recover in one call. Every new case defaults
-# to the automatic check. No method may fall back to a new or missing key.
-CALLER_RESEND = {
-    "decide", "ask_action", "start", "receipt", "hold", "review", "outcome", "feedback",
-    "erase", "grade", "acknowledge_notice", "approve_automation", "approve_registry_agent",
-    "request_access", "handle_access_request", "create_invitation", "accept_invitation",
-    "create_api_key", "rotate_api_key", "set_membership_roles", "register_client",
-    "replace_client_keys",
-}  # fmt: skip
-AUTOMATIC = [case for case in WITH_BODY if case.name not in CALLER_RESEND]
-GAPS = [case for case in WITH_BODY if case.name in CALLER_RESEND]
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +81,6 @@ def test_the_public_calls_cover_exactly_the_keyed_routes() -> None:
     }  # fmt: skip
     assert all((case.first is None) == (case.status == 204) for case in CALLS)
     assert len(WITH_BODY) == 59
-    assert {case.name for case in GAPS} == CALLER_RESEND
 
 
 def test_scripted_replies_fit_the_existing_response_models() -> None:
@@ -319,7 +306,7 @@ def test_lost_reply(case: Call, at: str, pauses: list[float]) -> None:
     check_answer(case, answer, expected, replayed=replayed)
 
 
-@pytest.mark.parametrize("case", AUTOMATIC, ids=lambda case: case.name)
+@pytest.mark.parametrize("case", WITH_BODY, ids=lambda case: case.name)
 @pytest.mark.parametrize("at", ["middle", "eof"])
 def test_automatic_retry_during_a_successful_body(case: Call, at: str, pauses: list[float]) -> None:
     expected = case.response(True)
@@ -331,32 +318,57 @@ def test_automatic_retry_during_a_successful_body(case: Call, at: str, pauses: l
     check_answer(case, answer, expected, replayed=True)
 
 
-@pytest.mark.parametrize("case", GAPS, ids=lambda case: case.name)
+@pytest.mark.parametrize("case", WITH_BODY, ids=lambda case: case.name)
+def test_the_replay_body_can_itself_be_cut(case: Call, pauses: list[float]) -> None:
+    expected = case.response(True)
+    wire = Wire(
+        interrupt("middle", case.response(False)),
+        interrupt("eof", case.response(True)),
+        expected,
+    )
+    with case.client(httpx.MockTransport(wire)) as client:
+        answer = case.invoke(client, None)
+    assert answer.key and UUID(answer.key).version == 4 and len(pauses) == 2
+    wire.check(case, answer.key)
+    check_answer(case, answer, expected, replayed=True)
+
+
+@pytest.mark.parametrize("case", WITH_BODY, ids=lambda case: case.name)
 @pytest.mark.parametrize("at", ["middle", "eof"])
-def test_known_body_gap_then_explicit_caller_resend(
-    case: Call, at: str, pauses: list[float]
+def test_expired_retry_budget_requires_an_explicit_resend_with_the_saved_key(
+    case: Call, at: str, pauses: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Characterize the incomplete first call separately from recovery using a pre-saved key."""
+    # Exhaust the operation's retry budget during the first attempt. The
+    # bounded response reader has its own clock and still sees the cut.
+    now = [0.0]
+    monkeypatch.setattr(retrying, "_now", lambda: now[0])
     original = case.response(False)
     expected = case.response(True)
-    wire = Wire(interrupt(at, original), expected)
+
+    def overdue(request: httpx.Request) -> httpx.Response:
+        now[0] += 3 * retrying.DEADLINE_S
+        return interrupt(at, original)(request)
+
+    wire = Wire(overdue, expected)
     with case.client(httpx.MockTransport(wire)) as client:
-        if at == "middle":
-            with pytest.raises(httpx.ReadError, match="cut during response"):
-                case.invoke(client, KEY)
-        else:
-            # A clean EOF can currently look like success. Never count this as recovery.
-            short = case.invoke(client, KEY)
-            assert short.status == case.status and short.key == KEY
-            assert (
-                short.body is None
-                and short.content == original.content[: len(original.content) // 2]
-            )
+        error = httpx.ReadError if at == "middle" else httpx.RemoteProtocolError
+        with pytest.raises(error):
+            case.invoke(client, KEY)
         assert len(wire.sent) == 1 and not pauses
-        answer = case.invoke(client, KEY)
+        answer = case.invoke(client, KEY, assertion_start=2)
     wire.check(case, KEY)
     assert answer.key == KEY and not pauses
     check_answer(case, answer, expected, replayed=True)
+
+
+@pytest.mark.parametrize("case", CALLS, ids=lambda case: case.name)
+def test_a_supplied_blank_key_cannot_turn_into_a_new_operation(case: Call) -> None:
+    wire = Wire()
+    with case.client(httpx.MockTransport(wire)) as client:
+        for blank in ("", " "):
+            with pytest.raises(ValueError, match="cannot be empty"):
+                case.invoke(client, blank)
+    assert not wire.sent
 
 
 def refusal(case: Call, wire: Wire) -> Answer:
