@@ -1,0 +1,7 @@
+# Baseline · 079ed81f
+
+The unmodified product built on Node 24.22.1 with the locked npm tree. ESLint and TypeScript passed. The offline install lacked cache entries. Normal npm ci succeeded with peer warnings. Five new journeys plus 51 existing tests passed in production Chromium against a GET-only synthetic registry, the original evaluation fixture and the refused connection. A first type-check of the optional axe harness caught a missing browser global type declaration. Corrected and rechecked.
+
+The [24 captures](before/) cover all four routes in light and dark at 1440×960, 820×1050 and 390×844. Per-screen text files record axe results. Non-focusable scrolling commands and tables affect the catalog, agent and evaluation. No automated violation appeared on the publisher. The desktop terminal clips commands. Search starts below a long introduction, and the catalog omits review discrepancies. A failed site read can look like no evidence in the top summary. A versioned evaluation retry drops the version. The code assumes every signature verified.
+
+[Lab results](before.json) use fresh contexts and three runs. They include two results, 250 synthetic results and a 200-row Decision Card. Lab input timing is a proxy. No real registry seeding, clinical records, signing, auth, live model calls, privileged writes, human assistive technology testing or production telemetry. See [the flow map](architecture.md) for the bounds of these tests.

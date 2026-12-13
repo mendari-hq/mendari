@@ -1,0 +1,4 @@
+agent-tablet-light scrollable-region-focusable .published-evals > .table-wrap
+agent-tablet-dark scrollable-region-focusable .published-evals > .table-wrap
+agent-mobile-light scrollable-region-focusable .cmd-shell, .published-evals > .table-wrap, figure > .table-wrap
+agent-mobile-dark scrollable-region-focusable .cmd-shell, .published-evals > .table-wrap, figure > .table-wrap

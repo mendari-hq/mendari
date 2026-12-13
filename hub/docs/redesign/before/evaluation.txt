@@ -1,0 +1,6 @@
+evaluation-desktop-light scrollable-region-focusable .cmd-shell
+evaluation-desktop-dark scrollable-region-focusable .cmd-shell
+evaluation-tablet-light scrollable-region-focusable .table-wrap:nth-child(5), .table-wrap:nth-child(7), .cmd-shell
+evaluation-tablet-dark scrollable-region-focusable .table-wrap:nth-child(5), .table-wrap:nth-child(7), .cmd-shell
+evaluation-mobile-light scrollable-region-focusable .cmd-shell
+evaluation-mobile-dark scrollable-region-focusable .cmd-shell
