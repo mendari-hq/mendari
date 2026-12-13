@@ -44,7 +44,10 @@ def test_ci_requires_complete_effect_accounting_on_each_database_path() -> None:
             argv = shlex.split(step["run"])
             assert argv[:4] == ["uv", "run", "pytest", "-n0"]
             assert "tests/test_retry_effects.py" in argv
-            if backend != "sqlite":
+            if backend == "sqlite":
+                assert env.get("MENDARI_RETRY_PROCESS_LOSS") == "all"
+                assert "tests/test_retry_process_loss.py" in argv
+            else:
                 assert "tests/test_retry_commit_loss.py" in argv
                 assert "tests/test_retry_outcomes.py" in argv
             seen.append(backend)
