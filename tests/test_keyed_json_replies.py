@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from mendari import retrying
-from mendari.client import Client
+from mendari.client import Answer, Client, ReleaseRefused
 from mendari.client import _client as client_module
 from mendari.server.sessions import cookie_name
 
@@ -78,6 +78,47 @@ def test_fresh_action_judgments_share_the_initial_budget(timer: list[float]) -> 
     ):
         client.ask_action(AGENT, "decision", "test", key=KEY)
     assert len(keys) == 2 and keys[0] == KEY != keys[1]
+
+
+@pytest.mark.parametrize("marker", ["header", "body"])
+def test_an_explicit_historical_answer_is_never_executable(
+    monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    item: dict[str, object] = {"id": "action", "disposition": "released", "check": "offline"}
+    if marker == "body":
+        item["replay"] = {}
+    history = Answer(200, item, KEY, replayed=marker == "header")
+    with Client(
+        BASE, transport=httpx.MockTransport(lambda _: pytest.fail("unexpected send"))
+    ) as client:
+        monkeypatch.setattr(client, "ask_action", lambda *args: history)
+        with pytest.raises(ReleaseRefused) as refused:
+            client.run_action(
+                {"id": "decision", "agent_id": AGENT},
+                "test",
+                lambda **kw: pytest.fail("effect"),
+                arguments={},
+            )
+    assert refused.value.code == "replayed"
+
+
+def test_a_one_try_runner_does_not_ask_again_when_the_first_answer_was_historical(
+    timer: list[float],
+) -> None:
+    keys: list[str] = []
+
+    def historical(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["idempotency-key"])
+        return httpx.Response(
+            200, json={"disposition": "released"}, headers={"Idempotent-Replayed": "true"}
+        )
+
+    with (
+        Client(BASE, transport=httpx.MockTransport(historical), deadline_s=0) as client,
+        pytest.raises(ReleaseRefused) as refused,
+    ):
+        client.ask_action(AGENT, "decision", "test")
+    assert refused.value.code == "replayed" and len(keys) == 1
 
 
 @pytest.mark.parametrize("status", [200, 204, 503, None])
