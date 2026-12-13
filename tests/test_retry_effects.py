@@ -114,15 +114,18 @@ def test_selected_effect(
     results[-1] = exercise(case, point, tmp_path, monkeypatch)
 
 
-def test_consistently_wrong_replay_cannot_pass_on_status_and_row_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("point", [BEFORE, AFTER])
+def test_a_wrong_fresh_or_replayed_decision_cannot_pass_on_status_and_row_count(
+    point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original = Dropping.handle_request
     changed: list[int] = []
 
     def corrupt(self: Dropping, request: httpx.Request) -> httpx.Response:
         answer = original(self, request)
-        if "idempotent-replayed" in answer.headers:
+        if answer.status_code == 200 and (
+            ("idempotent-replayed" in answer.headers) == (point == AFTER)
+        ):
             body = answer.json()
             changed.append(answer.status_code)
             body["id"] = "00000000-0000-4000-8000-000000000000"
@@ -131,8 +134,8 @@ def test_consistently_wrong_replay_cannot_pass_on_status_and_row_count(
 
     monkeypatch.setattr(Dropping, "handle_request", corrupt)
     with pytest.raises(AssertionError, match="decision identity"):
-        exercise(inventory(CASES)["decide"], AFTER, tmp_path, monkeypatch)
-    assert changed
+        exercise(inventory(CASES)["decide"], point, tmp_path, monkeypatch)
+    assert len(changed) == (1 if point == BEFORE else 2)
 
 
 @pytest.mark.parametrize("point", [BEFORE, AFTER])

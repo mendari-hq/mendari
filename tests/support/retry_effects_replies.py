@@ -32,7 +32,7 @@ def _same(body: Body, source: Body, *names: str) -> None:
         assert body[name] == source[name], name
 
 
-def _decision(db: Session, name: str, body: Body, ids: list[str]) -> None:
+def _decision(db: Session, name: str, body: Body, ids: list[str], *, replay: bool) -> None:
     (record,) = db.all(
         "SELECT d.id, d.agent_id, d.outcome, d.recommendation, e.hash FROM decisions d "
         "JOIN audit_events e ON d.id=e.decision_id WHERE e.event='decision.created'"
@@ -46,11 +46,13 @@ def _decision(db: Session, name: str, body: Body, ids: list[str]) -> None:
         assert any(e["resource"]["resourceType"] == "Provenance" for e in body["entry"])
     else:
         decision = body if name == "decide" else body["decision"]
-        assert decision["id"] == record["id"], "wrong replayed decision identity"
+        assert decision["id"] == record["id"], "wrong decision identity"
         assert decision["agent"]["id"] == record["agent_id"]
         _same(decision, record, "outcome", "recommendation")
+        assert body["receipt"]["subject"] == record["id"]
         assert body["receipt"]["event_hash"] == record["hash"]
-        assert "answer" not in body["receipt"]
+        if replay:
+            assert "answer" not in body["receipt"]
 
 
 def _hook(db: Session, body: Body, ids: list[str]) -> None:
@@ -141,9 +143,6 @@ def _store(name: str, row: Body, body: Body, args: Body, ids: list[str]) -> None
 def _business(case: Case, db: Session, args: Body, body: Body, key: Body) -> None:
     name = case.name
     ids = key["ids"].split()
-    if name in DECISIONS:
-        _decision(db, name, body, ids)
-        return
     if name == "cds_invoke":
         _hook(db, body, ids)
         return
@@ -269,6 +268,8 @@ def check_reply(case: Case, app: Application, key: Body, answer: Answer, again: 
         assert (int(passed), int(failed)) == (measured["passed"], measured["failed"])
         assert measured["passed"] + measured["failed"] == len(measured["cases"]) > 0
         assert again.body == receipt(measured)
+        if not answer.replayed:
+            assert answer.body == measured
         return
     if name in ONCE:
         assert again.unavailable == {ONCE[name]: "shown_once"} and ONCE[name] not in body
@@ -281,7 +282,16 @@ def check_reply(case: Case, app: Application, key: Body, answer: Answer, again: 
         assert again.unavailable == {path: "sealed"}
     else:
         assert not again.unavailable, (name, tuple(again.unavailable))
-    if not answer.replayed and name not in DECISIONS:
+    if name in DECISIONS:
+        with app.store._db.snapshot() as db:
+            ids = key["ids"].split()
+            _decision(db, name, body, ids, replay=True)
+            if not answer.replayed:
+                _decision(db, name, answer.body, ids, replay=False)
+                if name in ("decide_fhir", "smart_decide"):
+                    assert answer.body["task"] == body["task"]
+        return
+    if not answer.replayed:
         expected = dict(answer.body)
         if name in ONCE:
             assert expected.pop(ONCE[name])
