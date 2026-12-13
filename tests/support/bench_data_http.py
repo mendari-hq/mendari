@@ -90,7 +90,10 @@ def _check_page(page: list[JSON], expected: list[JSON], readable: bool) -> None:
             "wrong queue order",
         )
         require(
-            item["feedback_up"] == row["up"]
+            all(
+                type(item.get(k, 0)) is int for k in ("feedback_up", "feedback_down", "followed_by")
+            )
+            and item["feedback_up"] == row["up"]
             and item["feedback_down"] == 0
             and item.get("followed_by", 0) == row["followers"],
             "wrong queue counts",
@@ -180,11 +183,14 @@ class _ExpectedQueue:
                 yield line.rstrip(b"\n")
 
 
-def _expected_reads(store: AuditStore, page: list[JSON], reader: str) -> dict[str, JSON]:
+def _expected_reads(
+    store: AuditStore, page: list[JSON], reader: str
+) -> tuple[dict[str, JSON], dict[tuple[str, str], str]]:
     """The witness names actions and drafts. Their original events commit to the note IDs."""
     noted = [row["id"] for row in page if row["actions"] or row["outputs"]]
     sources = store.decision_events(noted) if noted else {}
     expected: dict[str, JSON] = {}
+    arguments: dict[tuple[str, str], str] = {}
     for row in page:
         decision = row["id"]
         actions, outputs, notes = [], [], []
@@ -192,6 +198,9 @@ def _expected_reads(store: AuditStore, page: list[JSON], reader: str) -> dict[st
             payload = event["payload"]
             if event["event"] == "action.proposed":
                 actions.append(payload["action_id"])
+                identity = decision, payload["action_id"]
+                require(identity not in arguments, "duplicate queue action")
+                arguments[identity] = payload["arguments_hash"]
             elif event["event"] == "output.held":
                 outputs.append(payload["output"])
             else:
@@ -217,7 +226,7 @@ def _expected_reads(store: AuditStore, page: list[JSON], reader: str) -> dict[st
             **({"notes": notes} if notes else {}),
         }
     require(len(expected) == len(page), "duplicate queue decision")
-    return expected
+    return expected, arguments
 
 
 class _QueueAudit:
@@ -270,7 +279,9 @@ def _queue(
             for match, agent in (("all", None), ("many", PRIMARY), ("missing", "e7-00/no-hits")):
                 wanted = pending.first[org, agent][:50]
                 params = {"limit": "50", **({"agent_id": agent} if agent else {})}
-                expected = _expected_reads(store, wanted, actor) if role == "reviewer" else {}
+                expected, arguments = (
+                    _expected_reads(store, wanted, actor) if role == "reviewer" else ({}, {})
+                )
                 timings = []
                 samples = []
                 for _ in range(1 if fixture["events"] == 200 else 5):
@@ -283,7 +294,20 @@ def _queue(
                         if counter is not None:
                             samples.append(counter.take())
                     require(reply.status_code == 200, "queue refused")
-                    _check_page(reply.json(), wanted, role == "reviewer")
+                    page = reply.json()
+                    _check_page(page, wanted, role == "reviewer")
+                    if role == "reviewer":
+                        require(
+                            {
+                                (item["id"], action["id"]): store.phi.arguments_hash(
+                                    action["arguments"]
+                                )
+                                for item in page
+                                for action in item.get("actions", [])
+                            }
+                            == arguments,
+                            "wrong action arguments",
+                        )
                 total_ms += sum(timings)
                 cells[f"{label}/{role}/{match}"] = {
                     **latencies(timings),
@@ -308,7 +332,11 @@ def _queue(
                 for item in listed:
                     totals = pending.summary[item["agent_id"]]
                     counts = {p: totals[p] for p in ("pending", "stat", "asap", "urgent")}
-                    require(item == {"agent_id": item["agent_id"], **counts}, "wrong summary")
+                    require(
+                        all(type(item.get(key)) is int for key in counts)
+                        and item == {"agent_id": item["agent_id"], **counts},
+                        "wrong summary",
+                    )
         if org == HOT:
             offset = pending.offset
             with tenancy.acting_for(org):

@@ -240,7 +240,7 @@ def test_exact_values_are_required_even_when_ids_and_audit_events_match(
         return reply
 
     monkeypatch.setattr(client, "get", substituted)
-    with pytest.raises(ValueError, match="wrong (action arguments|summary|queue counts)"):
+    with pytest.raises(ValueError, match=r"wrong (action arguments|summary|queue counts)"):
         http._queue(*queue, None)
     assert changed
 

@@ -250,7 +250,9 @@ def _check_store(
     target = _catalog(layout.manifests()[db.kind, baseline.mark, 0])
     name = baseline.name
     try:
-        actual = _checked_layout(db.kind, baseline, read)
+        # Both stores are checked independently on this exact snapshot.
+        # A damaged peer cannot turn this absent store into a second blocker.
+        actual = _checked_layout(db.kind, baseline, read, paired_inventory=True)
     except Unavailable:
         raise
     except MendariError:

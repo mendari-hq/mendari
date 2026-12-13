@@ -1423,7 +1423,9 @@ def _read_schema(db: Session, baselines: Sequence[Baseline]) -> SchemaRead:
     return SchemaRead(objects, metadata)
 
 
-def _checked_layout(backend: str, baseline: Baseline, read: SchemaRead) -> layout.Manifest | None:
+def _checked_layout(
+    backend: str, baseline: Baseline, read: SchemaRead, *, paired_inventory: bool = False
+) -> layout.Manifest | None:
     """Verify the writer mark first, then only the corresponding physical layout."""
     metadata = read.metadata.get(baseline.table, {})
     marked = metadata.get(SCHEMA_ROW)
@@ -1442,7 +1444,7 @@ def _checked_layout(backend: str, baseline: Baseline, read: SchemaRead) -> layou
         peer = read.metadata.get(table, {})
         stamp = peer.get(SCHEMA_ROW)
         layout.check_absent(backend, baseline.mark, read.objects, peer_marked=stamp is not None)
-        if stamp is not None:
+        if stamp is not None and not paired_inventory:
             # No objects of the requested store are present. All remaining
             # objects must therefore belong to this exact installed peer.
             if stamp.partition("/")[0] != store or (backend, stamp, 0) not in layout.manifests():
@@ -3956,11 +3958,15 @@ class PostgresBackend(Backend):
             opened_db: list[PostgresSession | None] = [None]
             # An open made `within` an instant (the break-glass's tries) waits for nothing
             # past it: the schema's lock, the connection, what the open runs.
-            left = _left()
             if failpoints.ENABLED:
                 failpoints.hit("db.session.open", backend=self, lock=True)
             try:
                 direct = migrate_url or url
+                # Read the serving layout outside the lock and compare it with
+                # the locked direct snapshot before any DDL. A concurrent
+                # layout change can require a fresh open.
+                serving = _found_layout(url, baseline, bounds) if direct != url else None
+                left = _left()
                 with psycopg.connect(
                     direct,
                     prepare_threshold=None,
@@ -3990,6 +3996,8 @@ class PostgresBackend(Backend):
                     try:
                         db = PostgresSession(connection, exclusive=True, client_s=client_s)
                         opened_db[0] = db
+                        if direct != url and _checked_layout(self.kind, baseline, read) != serving:
+                            raise layout.LayoutError("The direct and serving layouts must agree.")
                         changing = [False]
 
                         def change() -> None:
@@ -4052,12 +4060,6 @@ class PostgresBackend(Backend):
                 raise busy from None
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)
-            if self.layout_revision and migrate_url and migrate_url != url:
-                # An optional index seen on a separate DDL connection may
-                # only select a query plan for an identical serving catalog.
-                serving = _found_layout(url, baseline, bounds)
-                if serving != layout.manifests()[self.kind, baseline.mark, self.layout_revision]:
-                    raise layout.LayoutError("The direct and serving layouts must agree.")
 
         def pool(size: int, name: str, connect_s: float | None = None, *, least: int = 1) -> Any:
             # Autocommit: each transaction begins with its own statement (`Bounds.begin`).
