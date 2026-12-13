@@ -33,3 +33,11 @@ At 960 px adjust the grid and wrap navigation. At 760 px prioritize single-colum
 Links underline on interaction, buttons and rows change surface on hover, and pressed or selected controls retain a visible shape or mark. Use native disabled controls when unavailable, a live pending label during search, a live result count on success, a reset link for no matches and a named retry for errors. Keep copy failure visible until retried. Never give missing evidence a passing color or turn an unavailable source into zero. Preserve recall warnings, excluded records, uncertainty intervals and the dataset-specific verdict. No clinical actions or model output exist in this client.
 
 Build search commands, display choices, local workflow guidance, evidence navigation and copy improvements on the current data. Defer account management, private logs, actual execution and administration until contracts and permissions exist. No simulated operating state in product pages.
+
+## Final workspace revision
+
+The second pass supersedes the top navigation and title banner in the initial specification. A collapsible left rail contains the catalog, publisher profile, signing keys and resources. Narrow screens use the navigation drawer. Search and the three native filters sit directly above the results. A single result expands into a horizontal release summary on desktop and a vertical profile on mobile. Multiple results use cards or a compact list. Preview panels support Left, Right and Escape. Art is chosen only from the agent slug.
+
+Public Sans, IBM Plex Mono, evergreen, white and charcoal are shared with the [website preview](mendari-co/). The current palette and contrast measurements are in [verification](verification.md). The public site remains script-free. The Hub needs no user record. Local storage holds appearance, density and layout choices only.
+
+The versioned results explorer offers outcome counts, critical detection and automation, configuration intervals and direct links to exact counts. The catalog checks the version and digest before displaying an evaluation for a single result. Keys, names, claims and results come from the public registry. The standalone test server is excluded from the preview.
