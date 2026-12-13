@@ -29,6 +29,24 @@ TARGET = os.environ.get("MENDARI_RETRY_BACKEND", "postgres")
 METHODS = tuple(OPERATIONS.values()) if FULL else ("decide", "advance_job", "claim_namespace")
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("postgresql://localhost/db", "postgresql://127.0.0.1/db"),
+        (
+            "postgresql://localhost@localhost:6432/db?options=x",
+            "postgresql://localhost@127.0.0.1:6432/db?options=x",
+        ),
+        ("postgresql://127.0.0.1:5678/db", "postgresql://127.0.0.1:5678/db"),
+        ("postgresql://localhost.invalid/db", "postgresql://localhost.invalid/db"),
+    ],
+)
+def test_only_the_fixture_host_is_normalized_before_disabling_dns(url: str, expected: str) -> None:
+    from tests.support.retry_effects_app import _loopback
+
+    assert _loopback(url) == expected
+
+
 def test_lost_reply_evidence_requires_an_observed_postgres_commit_and_a_real_cut() -> None:
     sent = Observation(SENT, True, False, None, (1, 2), backend="postgres", cut=True)
     check_cut(SENT, [sent], backend="postgres")
