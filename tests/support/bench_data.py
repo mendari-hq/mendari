@@ -346,6 +346,58 @@ def local_only(event: str, args: tuple[Any, ...]) -> None:
             raise PermissionError("nonlocal network access")
 
 
+_LOCATIONS = (
+    "bench_data",
+    "bench_data_fixture",
+    "bench_data_http",
+    "bench_data_engine",
+    "bench_data_registry",
+    "bench_data_stream",
+)
+_KINDS = ("timeout", "transport", "validation", "database", "other")
+
+
+class WorkerFailure(Stopped):
+    """A failed measurement, never an answer. Only closed codes can leave the process."""
+
+    def __init__(self, diagnostic: JSON):
+        if not (
+            isinstance(diagnostic, dict)
+            and set(diagnostic) == {"module", "line", "kind"}
+            and diagnostic["module"] in _LOCATIONS
+            and diagnostic["kind"] in _KINDS
+            and type(diagnostic["line"]) is int
+            and 0 < diagnostic["line"] <= 100_000
+        ):
+            raise ValueError("invalid worker diagnostic")
+        super().__init__("worker-failed")
+        self.diagnostic = dict(diagnostic)
+
+
+def _location(error: Exception) -> JSON:
+    """Keep the innermost harness call site, never values, messages or stack text."""
+    import httpx
+
+    kind = "other"
+    if isinstance(error, TimeoutError | httpx.TimeoutException | subprocess.TimeoutExpired):
+        kind = "timeout"
+    elif isinstance(error, httpx.HTTPError):
+        kind = "transport"
+    elif isinstance(error, sqlite3.Error):
+        kind = "database"
+    elif isinstance(error, ValueError | AssertionError | KeyError | TypeError):
+        kind = "validation"
+    site = error.__traceback__
+    location: JSON = {}
+    while site is not None:
+        code = site.tb_frame.f_code
+        module = Path(code.co_filename).stem
+        if module in _LOCATIONS and code.co_name != "require":
+            location = {"module": module, "line": site.tb_lineno, "kind": kind}
+        site = site.tb_next
+    return location
+
+
 def _worker() -> None:
     """Private pipe from the parent. Keep settings, seeded randomness and RSS in this child."""
 
@@ -358,18 +410,23 @@ def _worker() -> None:
 
     request = json.load(sys.stdin)
     recipe = ScaleRecipe if request["engineering"] else Recipe
-    result = exercise(
-        recipe(**request["recipe"]),
-        request["job"],
-        request["target"],
-        Path(request["folder"]),
-        request["fixture"],
-        verifier_seconds=request["verifier_seconds"],
-    )
-    result["peak_rss_bytes"] = peak_bytes()
-    record = encoded(result)
-    if len(record) > MAX_BYTES:
-        raise ValueError("oversized measurement")
+    try:
+        result = exercise(
+            recipe(**request["recipe"]),
+            request["job"],
+            request["target"],
+            Path(request["folder"]),
+            request["fixture"],
+            verifier_seconds=request["verifier_seconds"],
+        )
+        result["peak_rss_bytes"] = peak_bytes()
+        record = encoded(result)
+        if len(record) > MAX_BYTES:
+            raise ValueError("oversized measurement")
+    except Exception as error:
+        if not request["engineering"]:
+            raise
+        record = encoded({"worker_failed": _location(error)})
     with os.fdopen(pipe, "wb") as output:
         output.write(record)
 
@@ -421,6 +478,8 @@ def _child(
         raise RuntimeError("worker failed")
     result = json.loads(output)
     if guard:
+        if isinstance(result, dict) and "worker_failed" in result:
+            raise WorkerFailure(result["worker_failed"])
         if wall > guard.limits.worker_seconds * 1000:
             raise Stopped("worker-timeout")
         guard.check_rss(result["peak_rss_bytes"])
@@ -860,13 +919,15 @@ def _failure(stage: str, report: JSON, guard: Guard | None, error: BaseException
         reason = "incomplete-evidence"
     else:
         reason = "stage-failed"
-    _progress(stage, "failed", reason=reason)
+    extra = {"diagnostic": error.diagnostic} if isinstance(error, WorkerFailure) else {}
+    _progress(stage, "failed", reason=reason, **extra)
     completed = {name: _counts(job) for name, job in report["measurements"].items()}
     return {
         **{key: value for key, value in report.items() if key not in ("measurements", "fixture")},
         "observed": guard.observations() if guard else {},
         "failed": [stage],
         "reason": reason,
+        **extra,
         "completed": completed,
     }
 
