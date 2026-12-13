@@ -16,6 +16,7 @@ from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -72,6 +73,11 @@ def test_real_mounted_cut_is_reproducible_in_both_opening_orders(report: bench.J
     assert report["format"] == "mendari-bench-mounted/1"
     assert report["qualifying"] is False and report["failed"] == []
     assert report["backend"] == "sqlite" and report["machine"]["workers"] == 1
+    assert (
+        report["machine"]["commit"]
+        == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bench.ROOT, text=True).strip()
+    )
+    assert type(report["machine"]["dirty"]) is bool
     assert report["recipe"] == {"engine_seed": 41, "registry_seed": 4101, "events": 200}
     assert report["sources"] == mounted.sources()
     assert report["limits"] == asdict(LIMITS)
@@ -110,6 +116,8 @@ def test_real_mounted_cut_is_reproducible_in_both_opening_orders(report: bench.J
         assert job["order"] == (order[::-1] if name.startswith("reverse") else order)
         assert job["peak_rss_bytes"] > 0 and job["wall_ms"] >= job["elapsed_ms"] > 0
         assert job["storage"]["database_bytes"] > 0
+        assert job["source_sha256"] == bench.digest(bench.encoded(report["sources"]))
+        assert job["backend"] == "sqlite"
         assert job["fixture_sha256"] == fixture["sha256"]
         assert job["shared_sha256"] == fixture["shared"]["sha256"]
         for profile in bench.PROFILES:
@@ -130,8 +138,15 @@ def test_missing_or_mixed_evidence_never_passes(report: bench.JSON) -> None:
 
     for path, value in (
         ("qualifying", True),
+        ("machine.workers", True),
+        ("machine.commit", "short"),
+        ("machine.dirty", 1),
+        ("recipe.engine_seed", None),
+        ("recipe.registry_seed", None),
         ("measurements.reverse_rebuild", None),
         ("measurements.reverse.order", ["engine", "registry"]),
+        ("measurements.seed.backend", "postgres"),
+        ("measurements.rebuild.source_sha256", "0" * 64),
         ("measurements.verify.registry.verified_events", 400),
         ("measurements.verify.engine.starting_events", 202),
         ("measurements.rebuild.engine.starting_head", report["fixture"]["registry"]["head"]),
@@ -142,6 +157,8 @@ def test_missing_or_mixed_evidence_never_passes(report: bench.JSON) -> None:
         ("measurements.verify.engine.order_findings", False),
         ("measurements.seed.peak_rss_bytes", 0),
         ("measurements.verify.wall_ms", float("inf")),
+        ("measurements.verify.registry.validation_ms", True),
+        ("measurements.rebuild.engine.verified_events", 200.0),
         ("fixture.shared.rows.rate_limits", 0),
         ("fixture.engine.rows_sha256", "a" * 64),
         ("fixture.registry.rows.hub_events", 201),
@@ -149,6 +166,7 @@ def test_missing_or_mixed_evidence_never_passes(report: bench.JSON) -> None:
         ("recipe.registry_seed", 42),
         ("sources.mounted_sha256", "0" * 64),
         ("observed.peak_scratch_bytes", 0),
+        ("observed.peak_scratch_bytes", True),
     ):
         broken = copy.deepcopy(report)
         keys = path.split(".")
@@ -164,7 +182,42 @@ def test_missing_or_mixed_evidence_never_passes(report: bench.JSON) -> None:
             mounted.validate_report(broken)
 
 
+@pytest.mark.parametrize(("profile", "seed"), [("engine", 41), ("registry", 4101)])
+def test_private_image_matches_an_independent_standalone_writer(
+    clean: Path, report: bench.JSON, profile: str, seed: int
+) -> None:
+    """A mounted rebuild alone cannot detect the same accidental coupling in every arm."""
+    from tests.support.bench_data_fixture import _row_digest
+
+    guard = Guard(clean, LIMITS)
+    guard.preflight()
+    with bench._databases(clean, "sqlite", guard) as targets:
+        target = targets("seed")
+        reference = bench._child(
+            bench.Recipe(profile, 200, seed), "seed", target, clean / "seed", {}, guard=guard
+        )["fixture"]
+        mounted = report["fixture"][profile]
+        assert reference["rows"].pop("rate_limits") == 0
+        for field, value in reference.items():
+            if field not in ("sha256", "rows_sha256"):
+                assert mounted[field] == value, field
+        # At 200 rows the simple in-memory reference can independently check the
+        # bounded sort and exact table projection, including binary and empty rows.
+        hashes = {}
+        with closing(sqlite3.connect(Path(target).as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            for table in reference["rows"]:
+                rows = db.execute(f'SELECT * FROM "{table}"')
+                hashes[table] = bench.digest(
+                    bench.encoded(sorted(_row_digest(dict(r)) for r in rows))
+                )
+        assert mounted["rows_sha256"] == bench.digest(bench.encoded(hashes))
+
+
 def test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned(clean: Path) -> None:
+    from mendari import settings
+    from mendari.core.phi import phi_policy
+    from mendari.hub import yank
     from tests.support import bench_mounted as mounted
     from tests.support.bench_data_http import _ExpectedQueue
 
@@ -180,6 +233,15 @@ def test_only_disposable_copies_escape_and_a_failed_consumer_is_cleaned(clean: P
             assert first.registry.recipe == bench.Recipe("registry", 200, 4101)
             assert first.engine.now.isoformat() == first.fixture["engine"]["cut_utc"]
             assert first.registry.now.isoformat() == first.fixture["registry"]["cut_utc"]
+            with patch.dict(os.environ, first.settings()):
+                assert phi_policy() == first.engine.phi
+                assert settings.log_settings().key == first.engine.key("log-next")
+                assert settings.registry_log_settings().key == first.registry.key("log-next")
+                assert settings.registry_log_settings().next_key is None
+                signer = yank.registry_key()
+                assert (
+                    signer and signer.public_key() == first.registry.signer("registry").public_key()
+                )
             with closing(sqlite3.connect(path)) as db:
                 assert db.execute(
                     "SELECT (SELECT count(*) FROM audit_events), (SELECT count(*) FROM hub_events)"
@@ -285,6 +347,35 @@ def test_refuse_bad_copies_before_use_and_reclaim_each_failed_worker(
     assert not list(clean.iterdir())
 
 
+def test_changing_just_the_registry_stream_stops_before_handoff(
+    clean: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support import bench_mounted as mounted
+
+    original = Guard.run
+    fixtures: list[bench.JSON] = []
+
+    def different_seed(
+        self: Guard, args: Sequence[str], *, cwd: Path, env: dict[str, str], request: bytes
+    ) -> bytes:
+        inputs = json.loads(request)
+        if fixtures:
+            inputs["recipe"]["registry_seed"] += 1
+        result = original(self, args, cwd=cwd, env=env, request=bench.encoded(inputs))
+        fixtures.append(json.loads(result)["fixture"])
+        return result
+
+    monkeypatch.setattr(Guard, "run", different_seed)
+    result = mounted.run(mounted.Recipe(200), "sqlite", limits=LIMITS)
+    assert result["completed"] == ["seed"] and result["failed"] == ["rebuild"]
+    assert result["reason"] == "non-reproducible-fixture" and "fixture" not in result
+    first, second = fixtures
+    assert first["engine"] == second["engine"] and first["shared"] == second["shared"]
+    for field in ("head", "signers", "sha256", "rows_sha256"):
+        assert first["registry"][field] != second["registry"][field]
+    assert not list(clean.iterdir())
+
+
 def test_worker_failure_is_bounded_and_cleans_only_its_own_files(
     clean: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -309,6 +400,31 @@ def test_worker_failure_is_bounded_and_cleans_only_its_own_files(
     assert result["failed"] == ["seed"] and result["qualifying"] is False
     assert b"DO-NOT-REPEAT" not in bench.encoded(result)
     assert list(clean.iterdir()) == [sentinel] and sentinel.read_bytes() == b"keep"
+
+
+def test_expired_worker_is_reaped_before_its_files_are_released(
+    clean: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support import bench_mounted as mounted
+
+    worker = "import time; time.sleep(30)"
+    original = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def observe(args: Sequence[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        process = original(args, **kwargs)
+        if args[-1] == worker:
+            assert kwargs["start_new_session"] is True
+            started.append(process)
+        return process
+
+    monkeypatch.setattr(mounted, "WORKER", worker)
+    monkeypatch.setattr(subprocess, "Popen", observe)
+    limits = Limits(1024, 256, 128, 1)
+    result = mounted.run(mounted.Recipe(200), "sqlite", limits=limits)
+    assert result["failed"] == ["seed"] and result["reason"] == "worker-timeout"
+    assert len(started) == 1 and started[0].returncode is not None
+    assert not list(clean.iterdir())
 
 
 def test_guard_and_source_change_stop_before_handoff(
