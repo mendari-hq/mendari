@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -552,6 +554,28 @@ def test_every_other_route_has_an_explicit_policy_and_caller_boundary() -> None:
     for route, expected in (natural | EXCLUDED).items():
         assert route not in OPERATIONS and ROUTES[route].reason.strip(), route
         assert permission_for(*route) == expected, route
+
+
+def test_the_api_guide_accounts_for_every_operation_outside_keyed_replay() -> None:
+    guide = (Path(__file__).resolve().parents[1] / "docs/guides/api.md").read_text()
+    section = guide.partition("### Operations without keyed replay\n")[2].split("\n##", 1)[0]
+    documented = []
+    for line in section.splitlines():
+        if line.startswith(("| Natural |", "| Excluded |")):
+            _, policy, routes, advice, _ = (cell.strip() for cell in line.split("|"))
+            calls = re.findall(r"`([A-Z]+) (/[^\s`]+)`", routes)
+            assert calls and advice, line
+            documented.extend((method, path, policy.lower()) for method, path in calls)
+    expected = [
+        (method, path, rule.policy)
+        for (method, path), rule in ROUTES.items()
+        if rule.policy in ("natural", "excluded")
+    ]
+    assert sorted(documented) == sorted(expected)
+    for sign_in in (True, False):
+        reference = api_docs.description(sign_in=sign_in, default_agent=None)
+        assert "Only keyed operations" in reference
+        assert "takes no key yet" not in reference
 
 
 def registry_call(client: RegistryClient, method: str, path: str) -> Any:
