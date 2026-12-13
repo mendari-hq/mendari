@@ -8,6 +8,7 @@ import logging
 import os
 import socket
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -33,18 +34,49 @@ def main() -> None:
     from fastapi.testclient import TestClient
 
     import mendari
+    from mendari.core import failpoints, idempotency
+    from mendari.errors import MendariError, StoreBusy, WriterFenced
+    from mendari.hub.registry import RegistryStore
     from mendari.server.app import create_app
+
+    def pause(name: str, context: Any) -> None:
+        claim = idempotency.claimed("decision")
+        assert claim and claim.upstream and not claim.committed
+        _answer(name)
+        # The parent either kills this process here or lets the real middleware unwind.
+        assert json.loads(sys.stdin.readline())["op"] == "busy"
+        raise StoreBusy("lock")
 
     assert mendari.__version__ == "0.5.0"
     assert Path(mendari.__file__).resolve() == root / "src/mendari/__init__.py"
     mini = root / "tests/fixtures/mini-agents/actions-mini"
-    with TestClient(create_app(db_path=Path.cwd() / "trial.db", agents_paths=[mini])) as client:
+    target = Path.cwd() / "trial.db"
+    registry = None
+    with (
+        ExitStack() as stack,
+        TestClient(create_app(db_path=target, agents_paths=[mini])) as client,
+    ):
         for line in sys.stdin:
             step = json.loads(line)
             if step["op"] == "exit":
                 break
-            assert step["op"] == "request"
-            reply = client.request(**step["request"])
+            if step["op"] == "registry":
+                try:
+                    if registry is None:
+                        registry = stack.enter_context(RegistryStore(target))
+                    if "create" in step:
+                        registry.create_namespace(step["create"], "community", "Synthetic")
+                    _answer(registry.verify()["ok"])
+                except MendariError as error:
+                    if isinstance(error, WriterFenced):
+                        assert registry and isinstance(registry.writes_refused, WriterFenced)
+                    failure = {"type": type(error).__name__, "message": str(error)}
+                    print(json.dumps({"ok": False, "error": failure}), flush=True)
+                continue
+            assert step["op"] in ("request", "pause")
+            points = {"decision.record.before": pause} if step["op"] == "pause" else {}
+            with failpoints.install(points):
+                reply = client.request(**step["request"])
             _answer(
                 [
                     reply.status_code,
