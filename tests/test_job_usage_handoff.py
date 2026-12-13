@@ -8,12 +8,13 @@ from typing import Any
 
 import pytest
 
+from mendari.core import clock, failpoints
 from mendari.core import db as database
-from mendari.core import failpoints
 from mendari.core.agent_store import StoreError
 from mendari.core.audit import _decisions
 from mendari.errors import MendariError, StoreBusy
 from mendari.evals.store_jobs import JobStore
+from mendari.providers import deadline
 from mendari.providers.base import METER, RUN, Meter, Run
 from mendari.providers.rules import RulesProvider
 from mendari.server.security_log import InternalError
@@ -21,11 +22,16 @@ from tests.test_improvement_accounting import attempts, library, reads
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_job_advance_recovery import phase_of
-from tests.test_job_advance_replay import advance, reports, stored, usage
+from tests.test_job_advance_replay import advance, reports, same, stored, usage
 from tests.test_job_payment_recovery import busy, expire
+from tests.test_rate_limit_cost import LLM, InAll, ledger
+from tests.test_rate_limit_cost import model_world as model_world
+from tests.test_slice_ends import three_calls_a_case
 from tests.test_store_admin_retry import KEY
-from tests.test_store_uploads import ORG_A
+from tests.test_store_improvement import _author_reader, _build, _corrected, _draft
+from tests.test_store_uploads import ORG_A, Store
 from tests.test_store_uploads import world as world
+from tests.test_usage_ledger import gateway
 
 
 def bill(monkeypatch: pytest.MonkeyPatch, cut_at: int) -> list[Meter]:
@@ -180,6 +186,73 @@ def refuse_sqlite_commit(session: Any, commit: Any, writes: Any, returning: str)
         pytest.fail("expected SQLite to refuse the commit")
     finally:
         open_rows.close()
+
+
+@pytest.mark.parametrize("key", [None, KEY], ids=["ordinary", "keyed"])
+@pytest.mark.parametrize("paid", ["none", "earlier-case", "earlier-draw"])
+def test_an_unsaved_slice_counts_a_refused_call_but_only_pauses_for_possible_payment(
+    model_world: Store, monkeypatch: pytest.MonkeyPatch, key: str | None, paid: str
+) -> None:
+    site = model_world
+    _corrected(site)
+    reader = _author_reader(site)
+    version = _draft(site, reader)
+    dataset = _build(site, reader, version).json()["id"]
+    answered = int(paid != "none")
+    account = InAll(answered, after=3600 if paid == "earlier-draw" else 37)
+    gateway(monkeypatch, account)
+    if paid == "earlier-draw":
+        three_calls_a_case(monkeypatch)
+    made = site.client.post(
+        "/api/store/jobs",
+        headers=reader,
+        json={"version": version, "dataset": {"id": dataset}, "variants": LLM},
+    )
+    assert made.status_code == 201
+    ident = made.json()["id"]
+    with site.db._db.snapshot() as db:
+        session = type(db)
+    commit = session.commit_with
+    attempts_to_write: list[int] = []
+
+    def refuse(self: Any, writes: Any, returning: str) -> Any:
+        staged = self.staged.get("audit_events")
+        if staged and staged[2][0]["event"] == "input.read":
+            attempts_to_write.append(len(staged[2]))
+            # End the save window only after the provider's 429. SQLite
+            # refuses COMMIT itself. Postgres refuses before submission.
+            deadline.stop_by(clock.monotonic() - 0.01)
+            if site.db.backend == "sqlite":
+                return refuse_sqlite_commit(self, commit, writes, returning)
+            raise StoreBusy("statement")
+        return commit(self, writes, returning)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deadline, "_STOP", None)
+        patch.setattr(session, "commit_with", refuse)
+        first = advance(site, ident, key, who=reader)
+    assert first.status_code == 503
+    assert attempts_to_write == [2 if paid == "earlier-case" else 1]
+    assert (account.answered, account.refused) == (answered, 1)
+    assert ledger(site.db) == (answered + 1, answered)
+    assert site.db.org_usage(ORG_A).get("eval_llm", 0) == answered
+    row = stored(site, ident)
+    assert row["done"] == 0 and row["claimed_until"] is None and not reports(site)
+    if key:
+        same(first, advance(site, ident, key, who=reader), 503)
+    account.limit = 20
+    later = advance(site, ident, "next-poll", who=reader)
+    if answered:
+        assert first.json()["paid_again"] and "Retry-After" not in first.headers
+        assert row["claim"].startswith("paused:")
+        assert later.status_code == 503 and later.json()["paid_again"]
+        assert account.answered == 1 and ledger(site.db) == (2, 1)
+    else:
+        assert not first.json().get("paid_again") and "Retry-After" in first.headers
+        assert row["claim"] is None
+        assert later.status_code == 200 and later.json()["state"] == "done"
+        assert account.answered == 3 and ledger(site.db) == (4, 3)
+    assert site.db.verify(notes=True)["ok"]
 
 
 @pytest.mark.parametrize("key", [None, KEY])
