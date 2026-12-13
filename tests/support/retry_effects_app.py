@@ -4,32 +4,36 @@
 from __future__ import annotations
 
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari import AuditStore
+from mendari import AuditStore, Decision
 from mendari.client import Answer, Client
 from mendari.core.agent import load_agent
 from mendari.core.idempotency import derived_key, key_hash
+from mendari.errors import StoreBusy
 from mendari.evals import store_jobs
 from mendari.hub import archive
 from mendari.hub.client import RegistryClient
 from mendari.hub.registry import RegistryStore, create_registry_app
 from mendari.server import hub_routes, store_tests
 from mendari.server.app import create_app
+from mendari.server.idempotency import ROUTES
 from mendari.server.security_log import InternalError
+from mendari.standards import cds_hooks
 from tests.conftest import Registry, encrypted_store, message
+from tests.support import contract_world
 from tests.support.chart_fixture import ORDERS_SERVICE, order_sign
-from tests.support.contract_world import APP, RECIPES, TRIAGE, World, small_copy
-from tests.support.retry_effects import AFTER, BEFORE, KEY, Case, CutReply, interrupt
+from tests.support.contract_world import APP, ORG, RECIPES, TRIAGE, World, small_copy
+from tests.support.retry_effects import AFTER, BEFORE, KEY, Case, CutReply, Result, interrupt
 from tests.support.retry_effects_replies import check_reply
 from tests.test_backend_services import EC_KEY, RSA_KEY
 from tests.test_cds_decision_replay import orders
@@ -52,6 +56,8 @@ class Application:
     registry: RegistryStore | None = None
     measured: list[Body] = field(default_factory=list)
     fetched: list[str] = field(default_factory=list)
+    ehr_reads: list[httpx.Request] = field(default_factory=list, repr=False)
+    service_keys: list[str] = field(default_factory=list, repr=False)
 
 
 def _offline(*args: Any, **kwargs: Any) -> None:
@@ -196,8 +202,19 @@ def application(case: Case, path: Path, patch: pytest.MonkeyPatch) -> Iterator[A
             patch.setenv("MENDARI_BACKEND_SERVICES", "on")
         if case.name == "pull_agent":
             patch.setenv("MENDARI_REGISTRY_URL", REGISTRY_URL)
+        service_keys: list[str] = []
+        if case.name == "smart_decide":
+            mock_service = contract_world.replayed
+
+            def counted(provider: Any, request: httpx.Request) -> httpx.Response:
+                service_keys.append(request.headers["idempotency-key"])
+                return mock_service(provider, request)
+
+            patch.setattr(contract_world, "replayed", counted)
         with World("memberships", path, patch) as world, encrypted_store(world.db) as store:
             app = _engine(case, world, store)
+            world.ehr.requests.clear()
+            app.ehr_reads, app.service_keys = world.ehr.requests, service_keys
             if case.name == "advance_job":
                 patch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
             if case.name == "test_version":
@@ -225,9 +242,11 @@ class Relay:
         self.case = case
         self.transport = Dropping(app.http)
         self.sent: list[tuple[str, bytes]] = []
+        self.route: tuple[str, str] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert _operation(request.method, request.url.path) == self.case.call.route
+        self.route = _operation(request.method, request.url.path)
+        assert self.route == self.case.call.route
         assert request.headers.get_list("idempotency-key") == [KEY]
         self.sent.append((str(request.url), request.content))
         assert self.sent[0] == self.sent[-1]
@@ -252,31 +271,50 @@ class Relay:
 class State:
     events: tuple[str, ...]
     count: int
-    keys: list[Body]
-    parts: list[Body]
-    others: list[Body]
-    usage: int
+    keys: list[Body] = field(repr=False)
+    parts: list[Body] = field(repr=False)
+    others: list[Body] = field(repr=False)
+    hashes: tuple[str, ...] = field(repr=False)
+    usage: list[Body] = field(repr=False)
+    business: list[Body] = field(repr=False)
 
 
 def snapshot(case: Case, app: Application) -> State:
     with app.store._db.snapshot() as db:
-        events = db.all(f"SELECT event FROM {case.chain} ORDER BY seq")
+        events = db.all(f"SELECT event, hash FROM {case.chain} ORDER BY seq")
         count = db.all(f"SELECT COUNT(*) AS n FROM {case.count}")[0]["n"] if case.count else 0
         all_keys = db.all(f"SELECT * FROM {case.keys}")
         keys = [k for k in all_keys if k["route"] == case.call.operation]
         others = [k for k in all_keys if k["route"] != case.call.operation]
-        parts = db.all("SELECT * FROM idempotency_parts ORDER BY part")
-        usage = sum(row["calls"] for row in db.all("SELECT calls FROM usage_ledger"))
+        parts = db.all(f"SELECT * FROM {case.children} ORDER BY part")
+        usage = db.all("SELECT * FROM usage_ledger")
+        business = db.all(f"SELECT * FROM {case.count.split()[0]}") if case.count else []
+        if case.call.route[1].startswith("/api/store/"):
+            usage += db.all("SELECT * FROM store_usage")
         if case.registry:
             assert not db.all("SELECT * FROM idempotency_keys")
-        return State(tuple(row["event"] for row in events), count, keys, parts, others, usage)
+            assert not db.all("SELECT * FROM idempotency_parts")
+        return State(
+            tuple(row["event"] for row in events),
+            count,
+            keys,
+            parts,
+            others,
+            tuple(row["hash"] for row in events),
+            usage,
+            business,
+        )
 
 
-def check_progress(case: Case, start: State, state: State, progress: int) -> None:
+def check_progress(
+    case: Case, start: State, state: State, progress: int, *, attempts: int = 1
+) -> None:
     """Require the exact durable prefix even while the first request is still unanswered."""
     total = 2 if case.part is not None else 1
     added = state.events[len(start.events) :]
-    assert state.events[: len(start.events)] == start.events
+    assert state.hashes[: len(start.hashes)] == start.hashes
+    if progress == 0:
+        assert state.business == start.business, case.name
     if case.name in (
         "decide",
         "decide_fhir",
@@ -288,8 +326,9 @@ def check_progress(case: Case, start: State, state: State, progress: int) -> Non
         assert added[0] == "deployment.recorded"
         added = added[1:]
     if case.name == "build_improvement":
-        assert added.count("input.read") in (3, 6), added
-        added = added[added.count("input.read") :]
+        reads = ("input.read",) * (3 * attempts)
+        assert added[: len(reads)] == reads, (added, attempts)
+        added = added[len(reads) :]
     if case.name == "complete_upload":
         (consumption,) = state.others
         assert consumption["route"] == "store_upload.consume"
@@ -305,26 +344,93 @@ def check_progress(case: Case, start: State, state: State, progress: int) -> Non
         state.count,
         progress,
     )
-    if not state.keys:
-        assert progress == 0 and not state.parts
+    # Only an in-write claim or an unused access request may leave no key here.
+    if progress == 0 and (
+        ROUTES[case.call.route].policy == "in_write" or case.name == "request_access"
+    ):
+        assert not state.keys and not state.parts
         return
     (key,) = state.keys
     assert key["route"] == case.call.operation
-    assert key["state"] in (
-        {"committed"} if progress == total else {"reserved", "released", "partial"}
-    )
+    if progress == total:
+        assert key["state"] == "committed"
+    elif case.name == "cds_invoke":
+        assert key["state"] in ("reserved", "partial")
+    else:
+        assert key["state"] == ("released" if case.name == "evaluate" else "reserved")
     assert key["status"] == (case.call.status if progress == total else None)
     if case.part is not None:
         ids = key["ids"].split()[:2]
         assert len(set(ids)) == key["parts"] == 2
+        assert all(
+            part[k] == key[k] for part in state.parts for k in ("org", "principal", "key_hash")
+        )
         assert [(p["part"], p["id"], p["state"]) for p in state.parts] == [
             (n, ident, "committed" if n < progress else "reserved") for n, ident in enumerate(ids)
         ]
     else:
-        assert not state.parts
+        assert key["parts"] == 1 and not state.parts
 
 
-def exercise(case: Case, point: str, path: Path, patch: pytest.MonkeyPatch) -> None:
+def _partial(send: Callable[[], Answer]) -> Body:
+    """An actual HTTP 200 with a committed prefix and an undecided-order warning."""
+    original = Decision.decide_fhir
+    calls = []
+
+    def yield_second(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs["focus"]["id"])
+        if len(calls) == 2:
+            raise StoreBusy("connection")
+        return original(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as stop:
+        stop.setattr(Decision, "decide_fhir", yield_second)
+        answer = send()
+    assert calls == ["draft-0", "draft-1"]
+    assert not answer.replayed and answer.status == 200
+    card, warning = answer.body["cards"]
+    assert warning["summary"] == cds_hooks.NOT_DECIDED_SUMMARY and "suggestions" not in warning
+    return dict(card)
+
+
+def _expire(case: Case, app: Application, cut: State, send: Callable[[], Answer]) -> None:
+    """Only after a real 409. Advance the live owner's lease, never the operation lifetime."""
+    with pytest.raises(Pending):
+        send()
+    assert snapshot(case, app) == cut
+    with app.store._db.session(exclusive=False, counter=True) as writer:
+        leases = cut.keys + (cut.others if case.name == "complete_upload" else [])
+        for lease in leases:
+            assert lease["lease_until"] > 0 and lease["state"] == "reserved"
+            changed = writer.all(
+                "UPDATE idempotency_keys SET lease_until=0 WHERE org=? AND principal=? "
+                "AND key_hash=? AND state='reserved' AND claim=? AND generation=? "
+                "RETURNING generation",
+                tuple(lease[k] for k in ("org", "principal", "key_hash", "claim", "generation")),
+            )
+            assert changed == [{"generation": lease["generation"]}]
+
+
+def _replay_only(patch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> NoReturn:
+        raise AssertionError("a committed replay attempted new work")
+
+    patch.setattr(Decision, "decide", unexpected)
+    patch.setattr(Decision, "decide_fhir", unexpected)
+    patch.setattr(store_jobs.JobStore, "_slice", unexpected)
+    patch.setattr(store_tests, "_execute", unexpected)
+    patch.setattr(hub_routes, "fetch", unexpected)
+    patch.setattr(AuditStore, "chain_input_reads", unexpected)
+
+
+def exercise(
+    case: Case,
+    point: str,
+    path: Path,
+    patch: pytest.MonkeyPatch,
+    *,
+    partial_hook: bool = False,
+) -> Result:
     with application(case, path, patch) as app:
         relay = Relay(case, app)
         secret = derived_key(app.store.phi.hash_key)
@@ -344,15 +450,25 @@ def exercise(case: Case, point: str, path: Path, patch: pytest.MonkeyPatch) -> N
             def send() -> Answer:
                 return case.call.method(client, key=KEY, **app.args)
 
+            partial_card = None
+            if partial_hook:
+                assert case.part == 1
+                partial_card = _partial(send)
+                prefix = snapshot(case, app)
+                check_progress(case, start, prefix, 1)
+                (owner,) = prefix.keys
+                assert owner["state"] == "partial" and owner["generation"] == 0
+                assert partial_card["uuid"] == prefix.parts[0]["id"]
             first = None
-            with interrupt(session, case, point, secret):
+            with interrupt(session, case, point, secret) as hits:
                 try:
                     first = send()
                 except CutReply as lost:
                     assert lost.args == (point,)
                 except InternalError as redacted:
                     assert redacted.args == (CutReply.__name__,)
-            assert len(relay.sent) == 1
+            (hit,) = hits
+            assert len(relay.sent) == 1 + int(partial_hook)
             total = 2 if case.part is not None else 1
             progress = (case.part or 0) + int(point == AFTER)
             if case.name == "advance_job" and point == BEFORE:
@@ -362,38 +478,66 @@ def exercise(case: Case, point: str, path: Path, patch: pytest.MonkeyPatch) -> N
                 assert first is None
             cut = snapshot(case, app)
             check_progress(case, start, cut, progress)
+            if hit.hashes:
+                if point == BEFORE:
+                    assert set(hit.hashes).isdisjoint(cut.hashes)
+                else:
+                    assert hit.hashes == cut.hashes[-len(hit.hashes) :]
+            if partial_hook:
+                assert cut.keys[0]["generation"] == 1
+                assert cut.parts[0] == prefix.parts[0]
+            if case.name == "complete_upload":
+                assert cut.others[0]["principal"] == "internal:upload:" + app.args["upload_id"]
+            reads_at_cut = len(app.ehr_reads)
             if cut.keys and cut.keys[0]["state"] == "reserved":
-                with pytest.raises(Pending):
-                    send()
-                assert snapshot(case, app) == cut
-                with app.store._db.session(exclusive=False, counter=True) as writer:
-                    leases = cut.keys + (cut.others if case.name == "complete_upload" else [])
-                    for lease in leases:
-                        assert lease["lease_until"] > 0 and lease["state"] == "reserved"
-                        changed = writer.all(
-                            "UPDATE idempotency_keys SET lease_until=0 WHERE org=? AND principal=? "
-                            "AND key_hash=? AND state='reserved' AND claim=? AND generation=? "
-                            "RETURNING generation",
-                            tuple(
-                                lease[k]
-                                for k in ("org", "principal", "key_hash", "claim", "generation")
-                            ),
-                        )
-                        assert changed == [{"generation": lease["generation"]}]
+                _expire(case, app, cut, send)
+            if progress == total:
+                _replay_only(patch)
             answer = send()
             assert answer.status == case.call.status and answer.replayed == (progress == total)
             final = snapshot(case, app)
-            check_progress(case, start, final, total)
+            check_progress(case, start, final, total, attempts=1 + int(progress < total))
+            if case.name == "pull_agent":
+                assert any(p.endswith("/archive") for p in app.fetched)
+            if case.name == "test_version":
+                assert len(app.measured) == 1 + int(point == BEFORE)
+            if partial_card is not None:
+                assert answer.body["cards"][0] == partial_card
+            if case.part is not None:
+                assert [p["id"] for p in final.parts] == [p["id"] for p in cut.parts]
             if progress == total:
                 assert cut == final
             (key,) = final.keys
+            if app.auth.get("joining_only"):
+                assert key["org"] == "@person"
+            elif case.name == "smart_decide":
+                assert key["org"] == ORG
+            else:
+                assert key["org"] == app.auth.get("organization", "default")
             assert key["key_hash"] == key_hash(secret, key["org"], key["principal"], KEY)
             if cut.keys:
                 assert key["fingerprint"] == cut.keys[0]["fingerprint"]
+                if progress < total:
+                    assert key["ids"].split()[0] == cut.keys[0]["ids"].split()[0]
+                    assert key["generation"] == cut.keys[0]["generation"] + 1
+                    assert key["claim"] != cut.keys[0]["claim"]
+            if progress < total:
+                _replay_only(patch)
             again = send()
             assert again.replayed and again.status == case.call.status
             assert snapshot(case, app) == final
             check_reply(case, app, key, answer, again)
+            if case.name == "smart_decide":
+                attempts = 1 + int(point == BEFORE)
+                assert reads_at_cut > 0 and len(app.ehr_reads) == attempts * reads_at_cut
+                assert len(app.service_keys) == attempts and len(set(app.service_keys)) == 1
+                assert sum(row["calls"] for row in cut.usage) == 1
+                assert sum(row["calls"] for row in final.usage) == attempts
+            if first is not None:
+                assert not first.replayed
+                check_reply(case, app, key, first, again)
             assert app.store.verify()["ok"]
             if app.registry:
                 assert app.registry.verify()["ok"]
+            assert relay.route is not None
+            return Result(case.name, relay.route, point, hit)

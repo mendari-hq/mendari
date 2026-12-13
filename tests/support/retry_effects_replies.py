@@ -194,6 +194,8 @@ def _business(case: Case, db: Session, args: Body, body: Body, key: Body) -> Non
         _registry(name, row, body, args)
     elif case.call.route[1].startswith("/api/store/"):
         _store(name, row, body, args, ids)
+        if name in ("advance_job", "create_job"):
+            assert not db.all("SELECT 1 FROM eval_reports")
     elif name == "evaluate":
         assert body["run"]["id"] == row["id"] == ids[0]
         assert row["ledger"] and body["agent"]["id"] == row["agent_id"]
@@ -246,6 +248,9 @@ def check_reply(case: Case, app: Application, key: Body, answer: Answer, again: 
     assert answer.key == again.key == KEY
     if case.call.status == 204:
         assert answer.body is again.body is None and not answer.content and not again.content
+        if case.name == "revoke_client":
+            with app.store._db.snapshot() as db:
+                assert not db.all("SELECT 1 FROM oauth_tokens")
         return
     assert again.replayed and isinstance(again.body, dict)
     if answer.replayed:
@@ -259,6 +264,9 @@ def check_reply(case: Case, app: Application, key: Body, answer: Answer, again: 
         }
     if name == "test_version":
         measured = app.measured[-1]
+        digest, passed, failed = key["ids"].split()[2:5]
+        assert digest == measured["digest"] == app.args["digest"]
+        assert (int(passed), int(failed)) == (measured["passed"], measured["failed"])
         assert measured["passed"] + measured["failed"] == len(measured["cases"]) > 0
         assert again.body == receipt(measured)
         return
@@ -268,7 +276,10 @@ def check_reply(case: Case, app: Application, key: Body, answer: Answer, again: 
         assert again.unavailable == {"selected": "not_kept"} and "selected" not in body
     elif name in ("feedback", "review"):
         assert again.unavailable == {"note": "sealed"} and body.get("note") is None
-    elif name not in DECISIONS:
+    elif name in ("decide", "decide_fhir", "fhir_decide"):
+        path = "decision.evidence" if name == "decide_fhir" else "evidence"
+        assert again.unavailable == {path: "sealed"}
+    else:
         assert not again.unavailable, (name, tuple(again.unavailable))
     if not answer.replayed and name not in DECISIONS:
         expected = dict(answer.body)

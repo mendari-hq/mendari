@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -43,6 +43,10 @@ class Case:
     @property
     def keys(self) -> str:
         return (REGISTRY_TABLES if self.registry else ENGINE_TABLES)[0]
+
+    @property
+    def children(self) -> str:
+        return (REGISTRY_TABLES if self.registry else ENGINE_TABLES)[1]
 
     @property
     def chain(self) -> str:
@@ -183,13 +187,50 @@ class Observation:
     fenced: bool
     counts: tuple[int, ...] | None
     expected: tuple[int, ...]
+    hashes: tuple[str, ...] = field(default=(), repr=False)
 
 
 def check_cut(point: str, hits: Sequence[Observation]) -> None:
+    assert point in (BEFORE, AFTER)
     assert len(hits) == 1, f"expected one {point} interruption, got {len(hits)}"
     hit = hits[0]
     assert hit.point == point and hit.committed == (point == AFTER), hit
-    assert not hit.fenced and hit.expected and hit.counts == hit.expected, hit
+    assert not hit.fenced and any(hit.expected) and hit.counts == hit.expected, hit
+
+
+@dataclass(frozen=True)
+class Result:
+    """A started trial gets a hit only after the retry, read-back and chain checks pass."""
+
+    name: str
+    route: tuple[str, str]
+    point: str
+    hit: Observation | None
+
+
+def problems(results: Sequence[Result]) -> dict[tuple[str, str], str]:
+    """An absent, duplicated or inconclusive observation gives no credit to that cell."""
+    expected = {(name, point) for name in OPERATIONS.values() for point in (BEFORE, AFTER)}
+    seen: set[tuple[str, str]] = set()
+    errors = {}
+    for result in results:
+        cell = result.name, result.point
+        if cell not in expected:
+            errors[cell] = "unexpected"
+        elif cell in seen:
+            errors[cell] = "duplicate"
+        elif result.hit is None:
+            errors[cell] = "inconclusive"
+        elif OPERATIONS.get(result.route) != result.name:
+            errors[cell] = "wrong route"
+        else:
+            try:
+                check_cut(result.point, [result.hit])
+            except AssertionError:
+                errors[cell] = "inconclusive"
+        seen.add(cell)
+    errors.update(dict.fromkeys(expected - seen, "unexercised"))
+    return errors
 
 
 def _row(write: Insert | Update) -> dict[str, Any]:
@@ -207,6 +248,8 @@ def selected(case: Case, writes: Writes, secret: bytes) -> bool:
     guard = items[writes.guard]
     if guard.table != case.keys or not isinstance(guard, Insert | Update):
         return False
+    if len(guard.rows) != 1 or guard.count != 1:
+        return False
     row = _row(guard)
     if isinstance(guard, Insert):
         if row.get("route") != case.call.operation:
@@ -221,15 +264,18 @@ def selected(case: Case, writes: Writes, secret: bytes) -> bool:
     ):
         return False
     siblings = [w for w in items if w is not guard]
+    # Only actual usage may survive a lost guard.
+    if any(w.when != GUARD and w.table != "usage_ledger" for w in siblings):
+        return False
     changes = {w.table: w for w in siblings}
     events = tuple(
         fields["event"] for w in siblings if w.table == case.chain for _, _, fields in w.pinned()
     )
-    if events != case.events or (events and changes[case.chain].when != GUARD):
+    if events != case.events:
         return False
     if case.count:
         business = changes.get(case.count.split()[0])
-        if business is None or business.when != GUARD or business.count < 1:
+        if business is None or business.count < 1:
             return False
         if case.name == "advance_job" and not (
             isinstance(business, Update)
@@ -238,11 +284,13 @@ def selected(case: Case, writes: Writes, secret: bytes) -> bool:
         ):
             return False
     if case.part is not None:
-        part = changes.get("idempotency_parts")
-        if not isinstance(part, Update) or part.when != GUARD:
+        part = changes.get(case.children)
+        if not isinstance(part, Update):
             return False
         child = _row(part)
         if (child["part"], child["state"]) != (case.part, "committed"):
+            return False
+        if any(child[k] != row[k] for k in ("org", "principal", "key_hash")):
             return False
     if not case.events and not case.count:
         # A measured version's aggregate or a deliberate no-op, never a reservation.
@@ -261,11 +309,12 @@ def interrupt(
     """Install the fail point inside the one matching commit_with, on its own context.
 
     SQLite runs the statements first. A before-cut rolls those statements back.
-    Postgres would send the statements with COMMIT, so there are no before counts there.
+    Check the judged counts before and after COMMIT. This is SQLite-only evidence.
     """
     original = session.commit_with
     hits: list[Observation] = []
     seen: list[tuple[str, ...]] = []
+    saves: list[Write] = []
 
     def guarded(
         db: Session, inserts: Sequence[Write] | Writes, returning: str
@@ -281,13 +330,30 @@ def interrupt(
                     for _, _, fields in w.pinned()
                 )
             )
-        if hits or not selected(case, plan, secret):
+        if not selected(case, plan, secret):
             return original(db, inserts, returning)
+        if case.name == "advance_job" and point == BEFORE:
+            (save,) = [change for change in plan.writes if change.table == "store_jobs"]
+            saves.append(save)
+        if hits:
+            # A local step resubmits the exact progress after the known rollback.
+            assert len(saves) == 2 and saves[1] == saves[0], case.name
+            rows = original(db, inserts, returning)
+            assert db.committed and not db.fenced
+            assert db.counts == [change.count for change in plan.writes]
+            return rows
 
         def stop(name: str, context: Mapping[str, Any]) -> None:
+            assert db.kind == "sqlite" and db.commit_started == (name == AFTER)
             counts = None if db.counts is None else tuple(db.counts)
             expected = tuple(w.count for w in plan.writes)
-            hits.append(Observation(name, db.committed, db.fenced, counts, expected))
+            hashes = tuple(
+                fields["hash"]
+                for w in plan.writes
+                if w.table == case.chain
+                for _, _, fields in w.pinned()
+            )
+            hits.append(Observation(name, db.committed, db.fenced, counts, expected, hashes))
             if case.name == "advance_job" and name == BEFORE:
                 # The local slice can retry its save after a *known* rollback. A killed
                 # worker's payment marker is a different protocol requiring consent.
@@ -302,3 +368,5 @@ def interrupt(
         yield hits
     assert hits, f"missed effect cut for {case.name} at {point} {seen}"
     check_cut(point, hits)
+    if case.name == "advance_job" and point == BEFORE:
+        assert len(saves) == 2

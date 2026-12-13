@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,16 +13,45 @@ import pytest
 
 from mendari.client import OPERATIONS
 from mendari.server.idempotency import ROUTES
-from tests.support.retry_effects import CASES, Observation, check_cut, inventory
+from tests.support.retry_effects import (
+    AFTER,
+    BEFORE,
+    CASES,
+    Observation,
+    Result,
+    check_cut,
+    inventory,
+    problems,
+)
 from tests.support.retry_effects_app import exercise
 from tests.test_client_contract import Dropping
 
-BEFORE = "db.commit.before"
-AFTER = "db.commit.after"
 SMOKE = ("decide", "cds_invoke", "advance_job", "claim_namespace")
 MODE = os.environ.get("MENDARI_RETRY_EFFECTS", "smoke")
-if MODE not in {"smoke", "all"}:
-    raise ValueError("MENDARI_RETRY_EFFECTS must be smoke or all")
+SELECTED = (
+    tuple(case.name for case in CASES)
+    if MODE == "all"
+    else (SMOKE if MODE == "smoke" else tuple(MODE.split(",")))
+)
+if len(SELECTED) != len(set(SELECTED)) or set(SELECTED) - set(OPERATIONS.values()):
+    raise ValueError("MENDARI_RETRY_EFFECTS must be smoke, all or unique public method names")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def results(request: pytest.FixtureRequest) -> Iterator[list[Result]]:
+    """An all-method run is deliberately strict even if a filter deselects some methods."""
+    done: list[Result] = []
+    yield done
+    if MODE == "all":
+        gaps = problems(done)
+        assert not gaps, "Missing effect evidence\n" + "\n".join(
+            f"{name} {side} {reason}" for (name, side), reason in sorted(gaps.items())
+        )
+        reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(
+                f"Verified {len(done)} SQLite effect cuts over {len(OPERATIONS)} methods"
+            )
 
 
 def test_every_keyed_operation_has_one_executable_case() -> None:
@@ -59,6 +89,7 @@ def test_a_missed_or_inconclusive_cut_is_never_counted() -> None:
         [replace(hit, counts=(0, 1))],
         [replace(hit, counts=(1, 0))],
         [replace(hit, counts=(), expected=())],
+        [replace(hit, counts=(0,), expected=(0,))],
     ):
         with pytest.raises(AssertionError):
             check_cut(BEFORE, invalid)
@@ -74,11 +105,13 @@ def test_success_cannot_hide_a_missed_effect(
 
 
 @pytest.mark.parametrize("point", [BEFORE, AFTER])
-@pytest.mark.parametrize("name", [case.name for case in CASES] if MODE == "all" else SMOKE)
+@pytest.mark.parametrize("name", SELECTED)
 def test_selected_effect(
-    name: str, point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    name: str, point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, results: list[Result]
 ) -> None:
-    exercise(inventory(CASES)[name], point, tmp_path, monkeypatch)
+    case = inventory(CASES)[name]
+    results.append(Result(name, case.call.route, point, None))
+    results[-1] = exercise(case, point, tmp_path, monkeypatch)
 
 
 def test_consistently_wrong_replay_cannot_pass_on_status_and_row_count(
@@ -116,3 +149,77 @@ def test_already_acknowledged_notice_commits_only_the_key(
     exercise(
         replace(inventory(CASES)["acknowledge_notice"], events=()), point, tmp_path, monkeypatch
     )
+
+
+def test_accounting_names_every_missing_duplicate_or_inconclusive_cut() -> None:
+    results = [
+        Result(
+            case.name,
+            case.call.route,
+            point,
+            Observation(
+                point, committed=point == AFTER, fenced=False, counts=(1, 1), expected=(1, 1)
+            ),
+        )
+        for case in CASES
+        for point in (BEFORE, AFTER)
+    ]
+    assert not problems(results)
+    missing = results.pop()
+    duplicate = results[0]
+    bad = results[1]
+    assert bad.hit is not None
+    results[1] = replace(bad, hit=replace(bad.hit, counts=None))
+    results.append(duplicate)
+    assert problems(results) == {
+        (missing.name, AFTER): "unexercised",
+        (duplicate.name, BEFORE): "duplicate",
+        (bad.name, AFTER): "inconclusive",
+    }
+    wrong = results[2]
+    results[2] = replace(wrong, route=duplicate.route)
+    assert problems(results)[wrong.name, BEFORE] == "wrong route"
+    results[3] = replace(results[3], hit=None)
+    assert problems(results)[results[3].name, AFTER] == "inconclusive"
+    assert len(problems([])) == 2 * len(OPERATIONS)
+
+
+@pytest.mark.parametrize("point", [BEFORE, AFTER])
+def test_cut_the_final_decision_while_resuming_an_explicit_partial_hook(
+    point: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exercise(inventory(CASES)["cds_invoke"], point, tmp_path, monkeypatch, partial_hook=True)
+
+
+def test_a_no_op_cannot_stand_in_for_a_job_save() -> None:
+    from mendari.core.db import GUARD, Update, Writes
+    from mendari.core.idempotency import key_hash
+    from tests.support.retry_effects import KEY, selected
+
+    case = inventory(CASES)["advance_job"]
+    hashed = key_hash(b"", "org", "person", KEY)
+    claim = Update(
+        case.keys,
+        ("org", "principal", "key_hash"),
+        ("state", "status"),
+        (("org", "person", hashed, "committed", 200),),
+        where="route = ?",
+        where_params=(case.call.operation,),
+        guard=True,
+    )
+    setup = Update("store_jobs", ("id",), ("claim",), (("job", "working"),), when=GUARD)
+    save = Update(
+        "store_jobs",
+        ("id",),
+        ("done", "lines", "latencies"),
+        (("job", 1, "case", "ms"),),
+        when=GUARD,
+    )
+    assert selected(case, Writes((claim, save)), b"")
+    assert not selected(case, Writes((claim,)), b"")
+    assert not selected(case, Writes((claim, setup)), b"")
+    assert not selected(case, Writes((claim, replace(save, when=None))), b"")
+    assert not selected(case, Writes((replace(claim, where_params=("POST /other",)), save)), b"")
+    assert not selected(case, Writes((claim, save)), b"another")
+    extra = Update("memberships", ("id",), ("roles",), (("member", "viewer"),))
+    assert not selected(case, Writes((claim, save, extra)), b"")
