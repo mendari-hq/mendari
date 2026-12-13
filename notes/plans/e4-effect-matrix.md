@@ -149,16 +149,42 @@ probability on keyed requests. Requests include retries and reads. Each
 simulated crash replaces one application instance between reservation and
 recording. The other instance uses the same database.
 
-| Database | Requests | Dropped before / after | Decisions asked / recorded | Starts / receipts | Recoveries in seconds |
+| Database | Requests | Dropped before / after | Decisions asked / recorded | Client starts / acknowledgements | Recoveries in seconds |
 |---|---:|---:|---:|---:|---|
 | SQLite | 10,004 | 474 / 509 | 1,783 / 1,783 | 711 / 711 | 27.61, 27.75, 29.04 |
 | Postgres | 2,004 | 87 / 105 | 365 / 365 | 136 / 136 | 27.49, 27.91 |
 
 Both runs reported zero duplicates, repeated effects, starts after a stop
 or refused traces. The Postgres run checked 644 release tokens. SQLite
-ran with signing disabled. The [saved-run test](../../tests/test_retries_job.py)
-rechecks both interruption types, recoveries and receipt counts. The SDK
+ran with signing disabled. Independent review reproduced a false pass by
+acknowledging a receipt without storing it. These initial counts cannot
+prove that each receipt survived. The [saved-run test](../../tests/test_retries_job.py)
+explicitly withholds that conclusion from the initial reports. The SDK
 requires a [fresh judgment before execution](e4-transport-matrix.md#recovering-an-answer-and-running-an-effect).
+
+### Durable receipt reconciliation
+
+At `284c3b6c` the [revised workload](../../tests/support/retries_job.py)
+matches each observed online effect to its start and one later
+`action.effected` in chain order, by decision, action, start and outcome.
+It rejects duplicates, absent and misplaced receipts, even when the
+reported totals match. The missing-write counterexample failed on both
+databases before the correction. The [new measurements](e4-trials/receipts.json)
+use the same seed, fixture, drop probability and requested crash counts.
+
+| Database | Requests | Dropped before / after | Decisions asked / recorded | Durable starts / receipts | Recoveries in seconds |
+|---|---:|---:|---:|---:|---|
+| SQLite | 10,004 | 474 / 509 | 1,803 / 1,803 | 684 / 684 | 29.27, 27.62, 27.47 |
+| Postgres | 2,002 | 87 / 104 | 354 / 354 | 147 / 147 | 27.61, 27.70 |
+
+All 831 starts matched both the runner and the stored receipt. There
+were zero duplicates, repeated online effects, protocol violations,
+starts beyond a stop or receipt mismatches. The Postgres run checked
+648 tokens. Both runs replaced instances within the same process.
+The [separate worker exit cases](e4-runner-exit.md) stop real processes
+at the reservation, provider, action start, external effect and receipt
+boundaries. All six scenarios passed on SQLite, direct Postgres and
+PgBouncer at `abc79b4f`.
 
 ## Limits
 

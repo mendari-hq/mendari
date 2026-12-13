@@ -125,6 +125,19 @@ env -i HOME="$HOME" PATH="$PATH" PYTHONHASHSEED=0 .venv-e6-trial-3.12/bin/python
   -k 'not 600_demo and not ten_thousand'
 ```
 
+### Independent review corrections
+
+Review at `ed7b30d4` found that swapping two whole shadow cases or editing
+the stored reasons escaped the original checks. Both controls failed at
+`476fd583`. At `e82411de` the trial carries the creation event's record
+digest into comparison, rechecks the stored bytes, binds the synthetic
+input hash to the named case and checks which outcome a shadow held back.
+All 36 profile pairs still agreed on 144 historical projections with
+zero installed policy differences and the 16 expected runtime differences.
+The fixture observer now identifies a failing worker or child, expected
+node, phase and process status without printing the underlying test error.
+The combined replay and prepared-fixture selection passed 65 tests.
+
 The matrix covers four policy cases on one checkout. It excludes released
 wheels, historical producers, pre-policy branches, authenticated scans,
 provider transport, Postgres, deployments and resource measurements.
