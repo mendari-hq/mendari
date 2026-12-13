@@ -205,10 +205,17 @@ def test_an_observer_cannot_guess_the_identity_of_an_unbound_restriction() -> No
     begin(view)
     with pytest.raises(ValueError, match=r"^unbound restriction$"):
         observed_caps(view, "provider_cap", ["synthetic"])
-    assert view.passes == [[]]
+    assert view.passes == [[]] and view.changed_at == [None]
     view.bind("provider_cap", "synthetic", "repeat_cap", 4)
     observed_caps(view, "provider_cap", ["synthetic", "synthetic"])
     assert view.passes == [[("repeat_cap", 4)]]
+    # Merely recording a cause is informational. Only an explicit
+    # lowering can own the change, at its actual position in this pass.
+    assert view.changed_at == [None]
+    view.bind("provider_cap", "other", "check_cap", 2)
+    observed_caps(view, "provider_cap", ["other"], lowers=True)
+    assert view.passes == [[("repeat_cap", 4), ("check_cap", 2)]]
+    assert view.changed_at == [1]
 
 
 def test_workflow_prefixes_deduplicate_the_same_displayed_reason_only() -> None:
