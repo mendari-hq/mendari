@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import random
 import re
+import string
 from collections.abc import Iterator, Sequence
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,17 +14,79 @@ import pytest
 
 from mendari import AuditStore
 from mendari.core import db, preflight, tenancy
+from mendari.core.spec import is_agent_id
+from mendari.hub.registry import RegistryStore
 from tests.conftest import POSTGRES_URL
 from tests.support.queue_layout import AGENT, OWNER, prepare
 from tests.support.released import execute
+from tests.support.round_trips import OPEN, SNAPSHOT, RoundTrips
 from tests.test_round_trips import schema_url as schema_url
 from tests.test_round_trips import target as target
+from tests.test_round_trips import trips as trips
 
 
 def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
     yield plan
     for child in plan.get("Plans", []):
         yield from _nodes(child)
+
+
+def test_an_agent_that_fit_the_published_queue_can_still_be_written(schema_url: str) -> None:
+    """Avoid enlarging a valid existing B-tree entry past Postgres's per-item bound."""
+    rng = random.Random(41)
+    chars = string.ascii_lowercase + string.digits
+    prefix = "a/" + "".join(rng.choices(chars, k=2540))
+    owner = "b" + "".join(rng.choices(chars, k=250))
+    labels = [prefix + suffix for suffix in ("-a", "-b")]
+    assert all(is_agent_id(agent) for agent in labels)
+
+    def add(store: AuditStore, n: int) -> None:
+        with store._db.session(exclusive=False) as session:
+            session.all(
+                "INSERT INTO decisions (id,created_at,agent_id,agent_version,outcome,priority,"
+                "latency_ms,record,review_status,org) VALUES (?,?,?,'1.0.0','HUMAN_REVIEW',"
+                "'stat',1,'{}','pending',?)",
+                (
+                    f"b5a5c2ab-3550-4da3-8864-06289e643a7{n}",
+                    "2026-01-01T00:00:00.000+00:00",
+                    labels[n],
+                    owner,
+                ),
+            )
+
+    with AuditStore(schema_url) as store:
+        add(store, 0)
+    prepare(schema_url)
+    with AuditStore(schema_url) as store, tenancy.acting_for(owner):
+        add(store, 1)
+        for agent in labels:
+            assert [
+                r["agent_id"]
+                for r in store.query(
+                    review_status="pending",
+                    agent_id=agent,
+                )
+            ] == [agent]
+        assert store.query(review_status="pending", agent_id=prefix + "-missing") == []
+
+
+@pytest.mark.parametrize("revision", [0, 1])
+def test_each_split_opening_checks_the_serving_catalog_in_one_unlocked_turn(
+    schema_url: str, trips: RoundTrips, revision: int
+) -> None:
+    served = schema_url + "&application_name=serving_trial"
+    AuditStore(schema_url).close()
+    RegistryStore(schema_url).close()
+    if revision:
+        prepare(schema_url)
+    for opener in (AuditStore, RegistryStore):
+        with trips.measure() as measured, opener(served, migrate_url=schema_url):
+            pass
+        (held,) = (s for s in measured.sessions if s.kind == OPEN)
+        (serving,) = (s for s in measured.sessions if s.kind == SNAPSHOT)
+        assert not serving.exclusive and serving.round_trips == 1
+        assert held.exclusive and held.statements == 0 and held.round_trips == 2
+        assert serving.opening_rows == held.rows_under_lock == 314 + 2 * revision
 
 
 def test_sparse_pending_pages_use_an_owner_range_and_preserve_every_row(
