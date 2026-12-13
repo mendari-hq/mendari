@@ -37,7 +37,7 @@ remaining item in the standard. Statements 2, 4–11 and 14 remain open.
 | Work | What has been exercised locally | Evidence still needed |
 |---|---|---|
 | E3 | All 30 earlier trials missed isolation. The [first two-worker pair](e3-trials/routing-experiment.md#first-direct-pair) also missed the 1.20× limit. Transport errors and different useful rates prevented attribution. | Matched service trials at useful throughput, including the single-worker shape. Keep the 1.20× limit. |
-| E4 | [Application checks](e4-effect-matrix.md) exercised both sides of the business commit for 68 keyed operations on SQLite, Postgres and PgBouncer. Across two instances, 12,008 requests included 1,175 dropped requests or answers and five simulated crashes. No duplicate decisions or repeated effects were observed. The [transport checks](e4-transport-matrix.md) cover 59 JSON methods, nine empty responses and the 37 exceptions to keyed replay. | Uncertain transport outcomes across the inventory, real worker loss and mixed-writer rollout. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
+| E4 | [Application checks](e4-effect-matrix.md) exercised both sides of the business commit for 68 keyed operations on SQLite, Postgres and PgBouncer. A new run reconciled 831 durable online starts with receipts across 12,006 requests, 1,174 dropped requests or answers and five simulated crashes. No duplicate decisions or repeated effects were observed. The [transport checks](e4-transport-matrix.md) cover 59 JSON methods, nine empty responses and the 37 exceptions to keyed replay. | The direct and pooled tests passed all 408 transaction interruption cases each. Real worker exits passed on three database paths. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
 | E5 | [Signed registry](e5-log.md) migration, withdrawals, first-pull checks and [archive recovery](e5-hosted-archive.md) on synthetic data. Both verifiers accepted an offline million-event archive. | Independent deployed trust, scheduled heartbeat, external retention, access isolation and the measured gap to external coverage. |
 | E6 | The [bridge](e6-layout-bridge.md) matched the tagged source and wheel observations with the declared field changes. [Offline replay](e6-replay-trial.md) matched 144 detached historical judgments. All 24 stored `/5` cases stayed legacy. [Private SQLite fixtures](e6-fixture-observer.md#prepared-sqlite-trial) and the [activation controller](e6-activation-authority.md) remain isolated tests. | The [stricter predecessor collector](e6-previous-suite.md#ordinary-predecessor-observations) still needs two clean runs. A released bridge, complete expanded-layout coverage and independent deployment fencing must precede any `/6` write. |
 | E7 | [26 observations](e7-data-lifetime.md) directly examine 79 of 592 fields. The [survey](e7-rotation-survey.md), [head](e7-head-trial.md) and [row trials](e7-row-trial.md) use synthetic data. [Six 100,000-event builds](e7-trials/engineering-100k.md) agreed on the same logical fixture. | Database-enforced ownership, valid row domains, managed keys, cleanup of retained copies, large-scale and sustained operation. A blocked read can still leave a sealed copy. |
@@ -113,9 +113,11 @@ The fresh mutation run at `32054a08` passed **6,244 of 6,244** counted
 mutants. The checker confirmed the 17 existing equivalences separately.
 The six measured modules are unchanged in the final candidate.
 
-The independent follow-up reviews of combined retry effects, queue
-retention and prepared replay fixtures did not complete. The local
-verification above covers those areas without independent sign-off.
+The three follow-up reviews completed against `ed7b30d4`. The receipt
+checks now require durable events. The replay trial checks the original
+row digest and the named synthetic input. The queue and retention review
+confirmed the tested semantics and found remaining work on organization
+indexing, reader attribution and diagnostic reproducibility.
 None of these runs proves hosted behavior or constitutes release approval.
 
 ## Remaining acceptance work

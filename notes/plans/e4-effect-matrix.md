@@ -186,18 +186,60 @@ at the reservation, provider, action start, external effect and receipt
 boundaries. All six scenarios passed on SQLite, direct Postgres and
 PgBouncer at `abc79b4f`.
 
+## Losing the database reply
+
+At `067c4af6` the [lost-reply check](../../tests/test_retry_commit_loss.py)
+and [outcome tests](../../tests/test_retry_outcomes.py) added four cases for
+each operation to the two original application interruptions. The
+[observer](../../tests/support/retry_outcomes.py) selects the guarded
+business write. It waits for a separate connection to see the terminal
+transaction ID and shuts the disposable writer connection before the
+driver reads its result. The fixture uses a transaction-local deferred
+constraint to produce a real abort at COMMIT. For the two unknown cases
+it withholds the driver's outcome lookup. The independent observation
+is still mandatory.
+
+| Independent observation | What the application can establish | Required result |
+|---|---|---|
+| Committed | The transaction committed, write counts lost | Recover the guarded result, then compare the receipt and business state. |
+| Aborted | The transaction aborted | Permit retry and verify exactly one final effect. |
+| Committed | Lookup unavailable | Preserve the original effect. The next request returns its replay. |
+| Aborted | Lookup unavailable | Reconcile the remaining reservation. Preserve a still-held job slice even after the operation lease expires. |
+
+The earlier check expected the job to advance in the last case.
+The actual job lease was still live. Its successor must report the hold
+and zero progress. The test now blocks a second dispatch and verifies the
+original job, usage, chain and repeated observation. An aborted SMART
+write with unknown outcome can leave two sends under one upstream key
+and one durable charge. These tests establish the database effect and
+draw identity. They cannot reconstruct an unrecorded charge.
+
+All 408 required cells per Postgres path passed. Including controls, direct
+Postgres passed 426 tests in 478.29 seconds and PgBouncer 426 in 480.32.
+SQLite passed the 136 original cells and 16 controls in 79.43 seconds.
+The [CI workflow](../../.github/workflows/ci.yml) now requires each complete
+matrix. The local run with the workflow's `localhost` settings passed 21
+focused tests on each Postgres path after the test fixture isolated
+database name resolution from application lookups.
+
+```sh
+MENDARI_RETRY_EFFECTS=all MENDARI_RETRY_BACKEND=postgres python -m pytest -n0 \
+  tests/test_retry_effects.py tests/test_retry_commit_loss.py tests/test_retry_outcomes.py
+MENDARI_RETRY_EFFECTS=all MENDARI_RETRY_BACKEND=pooler python -m pytest -n0 \
+  tests/test_retry_effects.py tests/test_retry_commit_loss.py tests/test_retry_outcomes.py
+```
+
 ## Limits
 
-These are deterministic application failure injections. The request exception
-unwinds in the same interpreter. No process is killed. A known busy save
+The original before and after cuts unwind in the same interpreter.
+Only the separate process cases exercise a real worker exit. A known busy save
 does not test the consent needed after losing a worker that might have
 spent money. The lease adjustment tests takeover without timing a real wait.
 A rolled-back request can repeat preparatory work such as audited input
 reads, fixture calls or a test run. The checks make no claim about the
 number of executions at an external provider.
 
-This matrix leaves separate tests for a socket cut with an unknown COMMIT
-outcome, stale owners, contention, process restart, mixed writers,
+This matrix leaves separate tests for stale owners, contention, process restart, mixed writers,
 a headerless derived hook and all combinations of permissions, expiry
 and paid work. Natural and excluded operations are
 outside the 68 methods. This work leaves the production target at 0.5.0.
