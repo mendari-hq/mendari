@@ -758,12 +758,10 @@ def test_every_place_an_agent_is_asked_is_inside_a_run_or_named_with_why_not() -
         assert opens, f"{file}: {opener} opens no run for {helper}"
 
 
-# A function that opens a run and hands the run's cause on, by the name it reads it with, to the
-# function of its file that ends in the refusal: a job's slice keeps the cases it decided whole
-# before the case under way (re-check 8, R8-2), so `_slice` returns its run's cut (`ended`,
-# `run.cut_short()`) and `advance`, which keeps those cases first, raises the refusal of every
-# cut but the two that end a slice with a wait to ask again (its account's limit, its own time).
-HANDED_ON = {"evals/store_jobs.py: _slice": "advance"}
+# The job step hands a slice to its publisher. It saves the complete cases and
+# handles the interruption recorded on the slice, including the two waits for
+# the account limit and the slice's own time. Require both calls in the step.
+HANDED_ON = {"evals/store_jobs.py: _slice": ("advance", "_publish_slice")}
 
 
 def _called(function: ast.AST) -> set[str]:
@@ -782,6 +780,7 @@ def test_every_figure_s_run_ends_in_its_refusal() -> None:
     was marked and whose figures were made all the same would be the defect over again."""
     ends = {"not_cut_short", "cut_refusal", "unrecorded"}
     missing = []
+    checked = set()
     for path in sorted(PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         functions = {f.name: f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)}
@@ -800,11 +799,14 @@ def test_every_figure_s_run_ends_in_its_refusal() -> None:
             )
             where = f"{path.relative_to(PACKAGE).as_posix()}: {function.name}"
             names = _called(function)
-            if where in HANDED_ON:  # its run's cut read, and ended in the refusal by its caller
-                caller = functions[HANDED_ON[where]]
-                assert "cut_short" in names, where
-                assert function.name in _called(caller) and _called(caller) & ends, where
+            if where in HANDED_ON:
+                caller, publisher = HANDED_ON[where]
+                assert patient and "cut_short" in names, where
+                assert {function.name, publisher} <= _called(functions[caller]), where
+                assert "cut_refusal" in _called(functions[publisher]), where
+                checked.add(where)
                 continue
             if patient and not names & ends:
                 missing.append(where)
     assert missing == []
+    assert checked == HANDED_ON.keys()

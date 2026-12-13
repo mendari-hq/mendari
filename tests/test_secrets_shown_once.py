@@ -92,6 +92,8 @@ MADE: dict[tuple[str, str], str] = {
     ("server/log_routes.py", "answering_of"): "a salt",
     ("core/decision.py", "_record"): "a salt",
     ("core/audit/_decisions.py", "record"): "a salt",
+    # Per-table salt for grouping observations in the offline provider trial.
+    ("providers/availability.py", "__init__"): "a salt",
     # the 8 hex digits of a log's default origin (ADR-0039, point 12): a name, no secret
     ("settings.py", "_origin_for"): "an id",
     ("core/phi.py", "seal_with"): "a nonce",
