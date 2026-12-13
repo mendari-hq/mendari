@@ -279,3 +279,79 @@ def test_reclaim_only_expired_entries_and_respect_the_fixed_bound(tick: Time) ->
 
 def test_default_path_has_no_listener() -> None:
     assert availability.observing() is None
+
+
+@pytest.mark.parametrize("limit", [0, 1025, True])
+def test_invalid_table_bounds_are_refused(limit: int) -> None:
+    with pytest.raises(ValueError, match="capacity"):
+        CircuitTable(limit=limit)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf"), True])
+def test_invalid_timeouts_do_not_get_a_shared_entry(timeout: float) -> None:
+    table = CircuitTable()
+    with pytest.raises(ValueError, match="identity"):
+        subject(table, timeout)
+    assert len(table) == 0
+
+
+def test_an_unreported_transport_is_never_a_validated_success(tick: Time) -> None:
+    table = CircuitTable()
+    with table.decision("test") as steps:
+        with pytest.raises(ValueError, match="subject"):
+            steps.admit(b"")
+        permit = steps.admit(subject(table))
+        assert permit is not None
+        with pytest.raises(RuntimeError):
+            permit.accept()
+        with pytest.raises(ProviderError), permit.transport():
+            send(httpx.Response(200, content=b"not-json"))
+        with pytest.raises(RuntimeError):
+            permit.accept()
+        with pytest.raises(RuntimeError), permit.transport():
+            pytest.fail("a permit must never run a second transport")
+
+
+def test_success_is_recorded_once_only_after_transport_and_validation(tick: Time) -> None:
+    table = CircuitTable()
+    with table.decision("active") as steps:
+        permit = steps.admit(subject(table))
+        assert permit
+        with permit.transport():
+            send(httpx.Response(200, json={"valid": True}))
+            with pytest.raises(RuntimeError):
+                permit.accept()
+        permit.accept()
+        with pytest.raises(RuntimeError):
+            permit.accept()
+    with pytest.raises(RuntimeError):
+        permit.accept()
+
+
+def test_a_cancelled_probe_with_a_started_call_reopens_for_the_full_interval(tick: Time) -> None:
+    table = CircuitTable()
+    key = subject(table)
+    timeout(table, tick, key, "a", "b", "c")
+    tick.wait(10)
+    with pytest.raises(RuntimeError, match="cancelled"), table.decision("probe") as steps:
+        grant = steps.admit(key)
+        assert grant
+        with grant.transport():
+            send(httpx.Response(200, json={"valid": True}))
+            raise RuntimeError("cancelled before validation")
+    assert steps.events["reopen"] == 1
+    with table.decision("denied") as new:
+        assert new.admit(key) is None
+    tick.wait(10)
+    with table.decision("recovered") as recovered:
+        assert draw(recovered, key, tick, "ok")
+
+
+def test_an_untracked_permit_cannot_be_used_after_the_window_ends(tick: Time) -> None:
+    table = CircuitTable(limit=1)
+    with table.decision("one") as steps:
+        assert steps.admit(subject(table)) is not None
+        limited = steps.admit(subject(table, 5))
+        assert limited is not None
+    with pytest.raises(RuntimeError), limited.transport():
+        pytest.fail("the window has already ended")
