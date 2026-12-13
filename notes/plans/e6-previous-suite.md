@@ -76,8 +76,11 @@ credentials and pin-writing controls. The operator provides network isolation.
   xdist worker confirms its imports, full collection digest, own results digest
   and status at session finish. The controller checks the union against the inventory.
   Xdist can send that status before all session-finish hooks return. A pluggy
-  hook-call monitor captures the final command result after the wrappers
-  unwind. Each local worker records that result in its own temporary file.
+  hook-call monitor captures both the final session status and the command
+  result after the respective wrappers unwind. The controller and each
+  local worker write both results to separate temporary files. A command
+  returning zero cannot mask a session failure. A missing or out-of-range
+  command result cannot be excused by a successful process exit.
   Separately, the controller retains the local execnet process handle and
   reads its exit code after pytest finishes. The driver records the controller
   process exit. Every command and process must report a successful exit.

@@ -232,23 +232,30 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
 
     A tryfirst wrapper can itself be wrapped by a later conftest. Observe
     the hook result instead, including an exception after session finish.
-    Only the worker writes a sidecar. The controller process is checked by
-    the invoking driver, and checks each worker process independently.
+    Check session completion independently. A later command wrapper can
+    return success after a failed session, and an OS exit code can truncate
+    a command result. Neither can replace earlier evidence.
     """
 
     def completed(outcome: Any, name: str, implementations: Any, kwargs: Any) -> None:
-        if name != "pytest_cmdline_main" or kwargs.get("config") is not early_config:
+        if name == "pytest_sessionfinish":
+            session = kwargs["session"]
+            if session.config is not early_config:
+                return
+            phase = "session"
+            result = session.exitstatus if outcome.exception is None else None
+        elif name == "pytest_cmdline_main" and kwargs.get("config") is early_config:
+            phase = "return"
+            result = outcome.get_result() if outcome.exception is None else None
+        else:
             return
-        if not hasattr(early_config, "workerinput"):
-            return
-        worker = early_config.workerinput["workerid"]
-        if not re.fullmatch(r"gw[0-9]+", worker):
+        worker = getattr(early_config, "workerinput", {}).get("workerid", "controller")
+        if not re.fullmatch(r"gw[0-9]+|controller", worker):
             raise ValueError("unexpected predecessor worker name")
-        result = outcome.get_result() if outcome.exception is None else None
         code = (
             int(result) if result is not None and type(result) in (int, pytest.ExitCode) else None
         )
-        with Path(__file__).with_name(f"return-{worker}.json").open("x") as stream:
+        with Path(__file__).with_name(f"{phase}-{worker}.json").open("x") as stream:
             json.dump(code, stream)
 
     early_config.pluginmanager.add_hookcall_monitoring(lambda *args: None, completed)
