@@ -23,6 +23,7 @@ from starlette.testclient import httpx
 from mendari import AuditStore
 from tests.support import bench_data, bench_mounted
 from tests.support.bench_scale_limits import Limits
+from tests.support.child_env import measured
 from tests.support.e7_soak import Observation
 from tests.support.e7_soak_plan import PROBES, Offer, Plan
 
@@ -33,7 +34,7 @@ EXTRA = {"live": 1, "queue_probe": 1, "hold": 1, "lift": 1}
 @pytest.fixture(scope="module")
 def mounted() -> Iterator[bench_mounted.Prepared]:
     with (
-        patch.dict(os.environ, {}, clear=True),
+        patch.dict(os.environ, measured({}), clear=True),
         bench_mounted.prepare(
             bench_mounted.Recipe(200), "sqlite", limits=Limits(1024, 256, 128, 120)
         ) as trial,
