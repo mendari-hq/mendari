@@ -28,7 +28,9 @@ IMAGE = (
 IDENTITY = rf"(?:{HASH}|-)"
 MARKS = r"[1-9][0-9]{0,8}\.(?:0|[1-9][0-9]{0,8})"
 CUT = rf"(?:0:-|[1-9][0-9]{{0,18}}:{HASH})"
-BACKUP = r"mendari-[0-9]{8}T[0-9]{6}Z\.dump"
+STAMP = r"mendari-[0-9]{8}T[0-9]{6}Z"
+BACKUP = STAMP + r"(?:-after-0\.5\.0)?\.dump"
+SAFETY = STAMP + r"-after-0\.5\.0\.dump"
 REASON = "restored from a backup"
 KINDS = ["member", "oidc-pending", "pending", "session", "user"]
 
@@ -75,7 +77,7 @@ class Rollback:
         else:
             require(
                 self.safety != self.name
-                and site.digest(site.BACKUPS / checked(self.safety, BACKUP), saving=False)
+                and site.digest(site.BACKUPS / checked(self.safety, SAFETY), saving=False)
                 == self.safety_sha256,
                 "the stopped rollback backup changed",
             )
@@ -155,7 +157,7 @@ class Plan:
             "restore and rollback evidence disagree",
         )
         if self.safety != "-":
-            checked(self.safety, BACKUP)
+            checked(self.safety, SAFETY)
             checked(self.safety_sha256, HASH)
             checked(self.request, IDENTITY)
             require(self.source != self.target and self.safety != self.name, "invalid safety dump")
@@ -627,9 +629,23 @@ def main(action: str, *args: str) -> None:
             (safety,) = args
             rollback = Rollback.read()
             require(rollback.safety == "-" and safety != rollback.name, "unexpected safety dump")
-            checksum = site.digest(site.BACKUPS / checked(safety, BACKUP), saving=True)
+            checksum = site.digest(site.BACKUPS / checked(safety, SAFETY), saving=True)
             saved = replace(rollback, safety=safety, safety_sha256=checksum)
             site.publish(PENDING, (saved.line + "\n").encode(), replace=True)
+        elif action == "decline":
+            # A signed original must be repaired forward. Only a confirmed
+            # pre-swap drain can be withdrawn, never a staged restore plan.
+            (line,) = args
+            rollback = Rollback.read()
+            require(rollback.line == line, "the pending rollback changed")
+            evidence = (line + "\n").encode()
+            archive = site.BACKUPS / (".restore-declined-" + site.commitment("rollback", line))
+            if not archive.exists():
+                site.publish(archive, evidence)
+            require(site.read_record(archive) == evidence, "the saved rollback intent changed")
+            site.sync(site.BACKUPS)
+            PENDING.unlink()
+            site.sync(site.BACKUPS)
         elif action == "prepare":
             prepare(*args)
         elif action in ("observe", "finish"):

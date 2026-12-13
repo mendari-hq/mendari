@@ -9,7 +9,8 @@
 #   jobs.sh once                   every job once; exit 1 when one failed
 #   jobs.sh log                    the log's export now; exit 1 when it failed
 #   jobs.sh backup                 a backup now; exit 1 when it failed
-#   jobs.sh upgrade-backup ID      offline backup on database ID, printing its exact name
+#   jobs.sh check-stopped ID       confirm the stopped database and print its ID
+#   jobs.sh upgrade-backup ID [rollback]   stopped backup, printing its exact name
 #   jobs.sh forks                  exit 1 when the audit trail holds a fork; read-only
 #   jobs.sh restore-into DB FILE   a new database DB holding the backup FILE (in /backups)
 #   jobs.sh swap DB KEPT LIVE_ID STAGED_ID   DB takes the live database's place, kept as KEPT:
@@ -563,11 +564,11 @@ prune() {
 dump() {
     umask 077
     stamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
-    kept=$BACKUPS/mendari-$stamp.dump
+    kept=$BACKUPS/mendari-$stamp${2:-}.dump
     if [ -e "$kept" ]; then
         sleep 1
         stamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
-        kept=$BACKUPS/mendari-$stamp.dump
+        kept=$BACKUPS/mendari-$stamp${2:-}.dump
     fi
     partial=$(mktemp "$BACKUPS/.mendari-$stamp.XXXXXX") || return 1
     # For a cutover, also read the archive's data to the end. The table
@@ -664,17 +665,29 @@ backup)
     backup
     [ "$failed" -eq 0 ]
     ;;
-upgrade-backup)
+upgrade-backup | check-stopped)
     # With the engine stopped, nothing to report to and no pruning until
     # mendari-site has pinned this very dump in its durable upgrade record.
     # A surviving client or a prepared transaction can still write after
     # Compose reports a clean stop. The site owns this database exclusively.
-    target=$(psql -XqAt -v ON_ERROR_STOP=1 -c "BEGIN READ ONLY; SELECT system_identifier::text || '-' || oid::text FROM pg_control_system(), pg_database WHERE datname = current_database() AND NOT pg_is_in_recovery() AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()) AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database = current_database()); ROLLBACK;") || exit 1
+    target=$(psql -XqAt -v ON_ERROR_STOP=1 -c "BEGIN READ ONLY; \
+        SELECT system_identifier::text || '-' || oid::text FROM pg_control_system(), pg_database \
+        WHERE datname = current_database() AND NOT pg_is_in_recovery() \
+        AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
+            AND backend_type = 'client backend' AND pid <> pg_backend_pid()) \
+        AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database = current_database()); \
+        ROLLBACK;") || exit 1
     if [ -z "$target" ] || [ "$target" != "${2:-}" ]; then
         say "the backup job could not confirm the same database with no other clients or prepared transactions" >&2
         exit 1
     fi
-    dump offline || exit 1
+    case "$1:${3:-}" in
+    check-stopped:) printf '%s\n' "$target"; exit 0 ;;
+    upgrade-backup:) dump offline || exit 1 ;;
+    # Keep the newer copy distinguishable when moved off the machine.
+    upgrade-backup:rollback) dump offline -after-0.5.0 || exit 1 ;;
+    *) exit 2 ;;
+    esac
     basename "$kept"
     ;;
 forks)
@@ -733,7 +746,7 @@ drop)
     psql -q -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS \"$2\""
     ;;
 *)
-    say "usage: jobs.sh daily | once | log | backup | upgrade-backup ID | forks | restore-into DB FILE | swap DB KEPT LIVE_ID STAGED_ID | drop DB" >&2
+    say "usage: jobs.sh daily | once | log | backup | check-stopped ID | upgrade-backup ID [rollback] | forks | restore-into DB FILE | swap DB KEPT LIVE_ID STAGED_ID | drop DB" >&2
     exit 2
     ;;
 esac
