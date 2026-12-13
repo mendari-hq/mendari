@@ -9,16 +9,14 @@ from pathlib import Path
 import pytest
 
 from mendari import AuditStore
-from mendari.core import layout
-from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.migration import migrate_database
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
 from tests.conftest import TRIAGE_DIR, message
 from tests.support.log_tables import direct
 from tests.support.older import RELEASES, install, older_command, older_engine
+from tests.support.queue_layout import prepare
 from tests.support.released import catalog, contents, execute, postgres
-from tests.test_layout_manifests import INERT
 
 pytestmark = pytest.mark.older
 
@@ -77,17 +75,13 @@ def test_recognize_the_actual_sequence_of_published_upgrades(
 
 @pytest.mark.parametrize("broken", [False, True], ids=["inert", "required"])
 def test_the_same_released_insert_proves_the_inert_index_and_rejects_a_required_column(
-    db_target: str, tmp_path: Path, broken: bool, monkeypatch: pytest.MonkeyPatch
+    db_target: str, tmp_path: Path, broken: bool
 ) -> None:
     """The real writer sees each template on a cold open, with its trigger unchanged."""
     wheel = install(RELEASES["0.5.0"])
     with older_engine(wheel, tmp_path / "template") as making:
         assert making.step("open", target=db_target).ok
-    execute(
-        db_target,
-        "CREATE INDEX e6_inert ON decisions (held_from)",
-        "INSERT INTO settings (name, value) VALUES ('layout', '1')",
-    )
+    prepare(db_target)
     if broken:
         execute(db_target, "ALTER TABLE decisions ADD COLUMN e6_required TEXT NOT NULL")
     before = catalog(db_target)
@@ -96,10 +90,6 @@ def test_the_same_released_insert_proves_the_inert_index_and_rejects_a_required_
         assert opened.ok, opened.error
         wrote = old.step("decide", input=message("Synthetic refill request."))
     assert catalog(db_target) == before
-    key = ("postgres" if postgres(db_target) else "sqlite", ENGINE_SCHEMA.mark)
-    known = layout.manifests()
-    example = known[(*key, 0)].extended({"index decisions.e6_inert": INERT[key[0]]})
-    monkeypatch.setattr(layout, "manifests", lambda: {**known, (*key, 1): example})
     if broken:
         expected = "NotNullViolation" if postgres(db_target) else "IntegrityError"
         assert not wrote.ok and wrote.error_type == expected and "e6_required" in wrote.error

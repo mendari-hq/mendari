@@ -14,29 +14,22 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 from unittest.mock import patch
 
 from mendari.core import db, layout
 from tests.support.e6_fixture_observer import WRITERS, _actual, _installed
-from tests.test_layout_manifests import INERT
 
 
 @contextmanager
 def reader(revision: int) -> Iterator[None]:
-    """Give this test process the single additive index used by the existing wheel test."""
-    if type(revision) is not int or revision not in (0, 1):
+    """Only this installation may declare which template the reader recognizes."""
+    if (
+        type(revision) is not int
+        or ("sqlite", WRITERS["engine"], revision) not in layout.manifests()
+    ):
         raise ValueError("unknown trial reader")
-    if revision == 0:
-        yield
-        return
-    known = layout.manifests()
-    writer = WRITERS["engine"]
-    extra = known["sqlite", writer, 0].extended({"index decisions.e6_inert": INERT["sqlite"]})
-    reviewed = MappingProxyType({**known, ("sqlite", writer, 1): extra})
-    with patch.object(layout, "manifests", lambda: reviewed):
-        yield
+    yield
 
 
 def _no_sidecars(path: Path) -> None:

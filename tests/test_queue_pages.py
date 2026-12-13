@@ -13,6 +13,7 @@ import pytest
 from mendari import AuditStore
 from mendari.core import db, tenancy
 from mendari.core.audit import _decisions
+from tests.support.queue_layout import AGENT, OWNER, prepare
 
 PRIMARY = "trial/routing"
 HOT = "queue-a"
@@ -37,8 +38,12 @@ def add(store: AuditStore, start: int, count: int) -> None:
 
 
 @pytest.fixture
-def sample(tmp_path: Path) -> Iterator[AuditStore]:
-    with closing(AuditStore(tmp_path / "projection.db")) as store:
+def sample(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[AuditStore]:
+    path = tmp_path / "projection.db"
+    if getattr(request, "param", 0):
+        AuditStore(path).close()
+        prepare(str(path))
+    with closing(AuditStore(path)) as store:
         add(store, 0, 1024)
         with store._db.session(exclusive=False) as session:
             for i, (rating, newer) in enumerate([("up", None), ("down", "f0"), ("down", None)]):
@@ -50,6 +55,7 @@ def sample(tmp_path: Path) -> Iterator[AuditStore]:
         yield store
 
 
+@pytest.mark.parametrize("sample", [0, 1], indirect=True)
 @pytest.mark.parametrize("org", [HOT, "queue-b", "empty", None])
 @pytest.mark.parametrize("agent", [None, PRIMARY, "trial/few", "absent"])
 def test_pending_pages_keep_the_original_order_feedback_and_filters(
@@ -94,6 +100,54 @@ def test_pending_pages_keep_the_original_order_feedback_and_filters(
                     offset=offset,
                 )
                 assert actual == wanted[offset : offset + limit if limit >= 0 else None]
+
+
+@pytest.mark.parametrize("sample", [1], indirect=True)
+@pytest.mark.parametrize("agent", [None, PRIMARY, "trial/few", "absent"])
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_expanded_queue_seeks_only_the_owner_with_one_ordered_read(
+    sample: AuditStore, agent: str | None, analyzed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = db.SqliteSession.all
+    instructions = 0
+    queries: list[str] = []
+    index = OWNER if agent is None else AGENT
+    prefix = "org=?" if agent is None else "org=? AND agent_id=?"
+
+    def progress() -> int:
+        nonlocal instructions
+        instructions += 1
+        return 0
+
+    def measure(
+        self: db.SqliteSession, sql: str, params: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
+        queries.append(sql)
+        plans = [str(r[3]) for r in self.connection.execute("EXPLAIN QUERY PLAN " + sql, params)]
+        assert any(f"USING INDEX {index} ({prefix})" in r for r in plans), plans
+        assert not any("TEMP B-TREE" in r or "SCAN d" in r for r in plans), plans
+        self.connection.set_progress_handler(progress, 1)
+        try:
+            return original(self, sql, params)
+        finally:
+            self.connection.set_progress_handler(None, 0)
+
+    def empty() -> int:
+        nonlocal instructions
+        if analyzed:
+            with sample._db.session(exclusive=False) as session:
+                session.all("ANALYZE")
+        queries.clear()
+        instructions = 0
+        with tenancy.acting_for("empty"), monkeypatch.context() as patch:
+            patch.setattr(db.SqliteSession, "all", measure)
+            assert sample.query(review_status="pending", agent_id=agent, limit=50) == []
+        assert len(queries) == 1
+        return instructions
+
+    before = empty()
+    add(sample, 1024, 8192)
+    assert 0 < empty() <= 2 * before < 250
 
 
 @pytest.mark.parametrize("agent", [None, PRIMARY])

@@ -15,6 +15,7 @@ from mendari.hub.registry import RegistryStore
 from tests.support import e6_fixture_observer as proof
 from tests.support import e6_prepared as prepared
 from tests.support.e6_fixture_observer import Child, Open
+from tests.support.queue_layout import INDEXES, MARKER, OWNER
 
 BOTH = ("engine", "registry")
 NODE = "test_sample.py::test_private"
@@ -35,8 +36,8 @@ def seed(path: Path, first: str, revision: int) -> prepared.Template:
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         assert connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
         if revision:
-            connection.execute("CREATE INDEX e6_inert ON decisions (held_from)")
-            connection.execute("INSERT INTO settings (name, value) VALUES ('layout', '1')")
+            for command in (*INDEXES, MARKER):
+                connection.execute(command)
     return prepared.Template(path, hashlib.sha256(path.read_bytes()).hexdigest(), revision)
 
 
@@ -138,14 +139,10 @@ def test_the_first_open_sees_the_prepared_layout_in_every_process(
     assert file["before"] == file["after"]
     assert file["before"]["marks"]["mendari-engine/5"] == ("1" if revision else None)
     assert len(file["before"]["triggers"]) >= 2
-    # A template doesn't install its own production reader.
-    if revision:
-        from mendari.errors import MendariError
-
-        with pytest.raises(MendariError, match="layout"):
-            AuditStore(str(tmp_path / "trial/a.db")).close()
-        with pytest.raises(ValueError, match="layout"):
-            proof.reconcile(run, {NODE: steps}, no_db=(), exceptions=())
+    # Reopen with the shipping reader, without substituting a test manifest.
+    with AuditStore(str(tmp_path / "trial/a.db"), read_only=True) as reopened:
+        assert reopened._db.layout_revision == revision and reopened.verify()["ok"]
+    assert proof.reconcile(run, {NODE: steps}, no_db=(), exceptions=())["opens"] == 9
 
 
 @pytest.mark.parametrize(
@@ -165,7 +162,7 @@ def test_reject_before_application_open_even_if_the_payload_digest_is_updated(
             connection.execute(
                 {
                     "bytes": "UPDATE automation_holds SET reason = 'changed'",
-                    "index": "DROP INDEX e6_inert",
+                    "index": f"DROP INDEX {OWNER}",
                     "required": "ALTER TABLE decisions ADD COLUMN extra TEXT NOT NULL",
                     "trigger": "DROP TRIGGER hub_events_writer",
                     "marker": "DELETE FROM settings WHERE name='layout'",
