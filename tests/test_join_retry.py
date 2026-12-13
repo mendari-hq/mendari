@@ -15,7 +15,7 @@ from mendari.server.auth import person_id
 from tests.conftest import member
 from tests.test_admin_retry import ORG
 from tests.test_admin_retry import admin as admin
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_written_routes import HTTPS, IDP
 
 ASK = "/api/auth/access-requests"
@@ -23,7 +23,7 @@ ACCEPT = "/api/auth/invitations/accept"
 EMAIL = "join@example.org"
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", JSON_DROPS)
 def test_a_join_key_is_the_persons_even_when_they_act_for_someone_else(
     admin: tuple[TestClient, AuditStore, dict[str, str]], cut: str
 ) -> None:
@@ -37,11 +37,11 @@ def test_a_join_key_is_the_persons_even_when_they_act_for_someone_else(
         HTTPS, session_cookie=person["cookie"], joining_only=True, transport=transport
     ) as client:
         asked = client.request_access(ORG, key="join")
-        assert asked.status == 202 and asked.replayed == (cut == "after")
+        assert asked.status == 202 and asked.replayed == (cut != "before")
         assert asked.body["requested"] is True and asked.body["org"] == ORG
         assert len(store.access_requests(ORG)) == 1
         accepted = client.accept_invitation(token, key="accept")
-        assert accepted.status == 200 and accepted.replayed == (cut == "after")
+        assert accepted.status == 200 and accepted.replayed == (cut != "before")
         if cut == "before":
             assert accepted.body["selected"] is True
         else:

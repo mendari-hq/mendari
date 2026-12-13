@@ -34,7 +34,7 @@ from tests.test_agent_connections import (
 from tests.test_agent_connections import looked_up as looked_up
 from tests.test_agent_connections import outside as outside
 from tests.test_agent_connections import site as site
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_written_routes import HTTPS
 
 PATH = "/api/connections/{namespace}/{name}"
@@ -70,7 +70,7 @@ def saved(site: Store) -> tuple[list[Any], list[Any]]:
     return events, keys
 
 
-@pytest.mark.parametrize("drop", ["before", "after"])
+@pytest.mark.parametrize("drop", JSON_DROPS)
 def test_client_retries_the_same_set_then_never_revives_a_replacement(
     site: Store, drop: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -82,7 +82,7 @@ def test_client_retries_the_same_set_then_never_revives_a_replacement(
         transport=transport,
     ) as client:
         answer = client.set_connection(DEMO, ENDPOINT, token=TOKEN, key=KEY)
-        assert answer.status == 200 and answer.replayed == (drop == "after")
+        assert answer.status == 200 and answer.replayed == (drop != "before")
         original = answer.body["connection"]
         assert original["token"] == "set" and original["endpoint"] == ENDPOINT
         assert TOKEN not in str(answer.body)

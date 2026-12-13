@@ -101,7 +101,7 @@ class Call:
         org = "reviewers" if self.path.startswith("/api/registry/review/") else ORG
         return Client(URL, session_cookie=SESSION, organization=org, transport=transport)
 
-    def invoke(self, client: Client, key: str | None) -> Answer:
+    def invoke(self, client: Client, key: str | None, *, assertion_start: int = 1) -> Answer:
         args = dict(self.params)
         if "namespace" in args and "name" in args:
             args["agent_id"] = args.pop("namespace") + "/" + args.pop("name")
@@ -110,7 +110,7 @@ class Call:
         if self.arguments:
             args = dict(self.arguments)
         if self.name in CDS:
-            tries = count(1)
+            tries = count(assertion_start)
             args["assertion"] = lambda: f"synthetic-assertion-{next(tries)}"
         return self.method(client, key=key, **deepcopy(args))
 

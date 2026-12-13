@@ -594,14 +594,22 @@ section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
   the label, the first key returns the original label and recorder and leaves
   the correction in force. A correction needs a new key.
 
-- **Every one of those calls carries an `Idempotency-Key`**, one for each logical call (or yours,
-  `key=`), kept across every try. A keyed call is sent again after a cut connection or a timeout
-  (backing off, with jitter), and after a `503`, a `429` or a `409` for a key in progress, each
-  after its `Retry-After`, until its deadline: 300 s by default, longer than the longest lease
-  a key is held for (287 s), so a key held by an instance that died is taken over before the
-  client gives up. It never sends again after any other `4xx`.
-- **A resend is answered as the first**: `Answer.replayed` is true, and `Answer.unavailable`
-  names what the replay does not carry and why, as data, never as an error.
+- **Keep one key per operation.** The SDK generates an `Idempotency-Key` if you omit
+  `key=`. A supplied blank key raises `ValueError` before sending. To recover across
+  processes, save a random UUID before calling and pass it as `key=` on every attempt.
+- **Interrupted replies.** A connection cut, timeout or incomplete successful JSON
+  reply triggers a retry with the same key and body, with jittered backoff.
+  A valid `204` needs no body. An answer larger than 16 MiB raises `AnswerTooLarge`.
+  If the retry budget runs out, the SDK can raise a transport error even after
+  the server committed. Use the saved key and original request to check the result
+  while the key is still valid.
+- **Busy replies.** An unsettled `503`, `429` or `409` with a numeric `Retry-After`
+  allows another attempt within the deadline. The default is 300 seconds,
+  or 600 seconds for synchronous evaluations, version tests and job advances.
+  A settled job refusal gives the wait for the next step. Only confirm another
+  payment against the specific pause you reviewed.
+- **Replays.** `Answer.replayed` tells you that the server returned the earlier
+  result. `Answer.unavailable` lists any omitted fields and why they were withheld.
 - **Release tokens.** Where the deployment signs them (`MENDARI_RELEASE_KEY`), a released
   action's answer carries `release`, a `mendari.release/1` token. The client checks it against
   the deployment's keys (`GET /.well-known/mendari-release-keys`), pinned the first time it

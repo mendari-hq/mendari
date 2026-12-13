@@ -27,7 +27,7 @@ from tests.test_cds_feedback import (
     hooked,
     overridden,
 )
-from tests.test_client_contract import URL, Dropping
+from tests.test_client_contract import JSON_DROPS, URL, Dropping
 
 TEMPLATE = "/cds-services/{service_id}/feedback"
 KEY = "feedback-from-synthetic-hook"
@@ -97,7 +97,7 @@ def test_one_conflict_refuses_an_entire_overlapping_batch_without_writing_a_key(
     assert len(world.events()) == 2
 
 
-@pytest.mark.parametrize("cut", ["before", "after"])
+@pytest.mark.parametrize("cut", JSON_DROPS)
 def test_a_lost_explicit_reply_proves_all_ordered_items_without_keeping_comments(
     world: World, cut: str
 ) -> None:
@@ -106,7 +106,7 @@ def test_a_lost_explicit_reply_proves_all_ordered_items_without_keeping_comments
     transport = Dropping(world.client, {("POST", TEMPLATE): [cut]})
     with Client(URL, transport=transport) as client:
         reply = client.card_feedback(SERVICE, original, key=KEY)
-        assert reply.body == {"recorded": 2} and reply.replayed == (cut == "after")
+        assert reply.body == {"recorded": 2} and reply.replayed == (cut != "before")
         assert world.send(accepted(c)).status_code == 200
         again = client.card_feedback(SERVICE, original, key=KEY)
         assert again.body == reply.body and again.replayed

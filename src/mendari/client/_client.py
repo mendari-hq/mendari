@@ -420,7 +420,6 @@ class Client(RegistryClient):
         content: bytes | None = None,
         key: str | None = None,
         keyed: bool,
-        retry_body: bool = False,
         fhir_headers: Mapping[str, str] | None = None,
         cds_assertion: Callable[[], str] | None = None,
         query: Sequence[tuple[str, str]] | None = None,
@@ -436,26 +435,16 @@ class Client(RegistryClient):
         headers = dict(fhir_headers or {})
         if content is not None:
             headers["content-type"] = "application/octet-stream"
-        if (
-            (evaluation or retry_body or fhir_headers is not None)
-            and key is not None
-            and not key.strip()
-        ):
-            raise ValueError("the idempotency key cannot be empty")
+        extensions: dict[str, Any] = {}
         if keyed:
-            key = key or new_key()
+            if key is None:
+                key = new_key()
+            elif not key.strip():
+                raise ValueError("the idempotency key cannot be empty")
             headers[HEADER] = key
-        extensions: dict[str, Any] = (
-            {READ_KEYED_BYTES: MAX_ANSWER_BYTES}
-            if keyed
-            and (
-                evaluation
-                or retry_body
-                or fhir_headers is not None
-                or path.startswith("/api/registry/")
-            )
-            else {}
-        )
+            # All keyed SDK calls expect a JSON object or an empty 204.
+            # Read it before leaving the bounded retry loop, even on replay.
+            extensions[READ_KEYED_BYTES] = MAX_ANSWER_BYTES
         if evaluation or job_step:
             extensions[KEYED_DEADLINE_S] = self._evaluation_deadline_s
         if job_step:
@@ -828,7 +817,7 @@ class Client(RegistryClient):
             body["allow_origin"] = True
         return self._ok(
             "set_connection",
-            self._send("PUT", path, json=body, key=key, keyed=True, retry_body=True),
+            self._send("PUT", path, json=body, key=key, keyed=True),
         )
 
     def _store_write(
@@ -842,8 +831,6 @@ class Client(RegistryClient):
     ) -> Answer:
         if "cookie" not in self._http.headers or "x-mendari-org" not in self._http.headers:
             raise ValueError("agent store writes require a session and its organization")
-        if key is not None and not key.strip():
-            raise ValueError("the idempotency key cannot be empty")
         if any(
             not value
             or not value.isprintable()
@@ -866,7 +853,6 @@ class Client(RegistryClient):
                 job_pause=job_pause,
                 key=key,
                 keyed=True,
-                retry_body=True,
                 evaluation=operation == "test_version",
             ),
         )
@@ -1261,7 +1247,6 @@ class Client(RegistryClient):
                 json={"feedback": list(items)},
                 key=key,
                 keyed=True,
-                retry_body=True,
                 cds_assertion=assertion,
             ),
         )

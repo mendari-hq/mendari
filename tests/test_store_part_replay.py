@@ -19,7 +19,7 @@ from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
 from tests.conftest import postgres_target
 from tests.support.registry import HTTPS
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_idempotency import pooled_database
 from tests.test_record_write import cut
 from tests.test_store_admin_retry import COMPLETE, HEADER, KEY, REPLAY, agents
@@ -156,8 +156,11 @@ def test_an_interrupted_upload_transaction_resolves_as_one_request(
     again(second, attempt())
 
 
-def test_the_client_repeats_the_exact_bytes_and_uses_one_key_per_part(world: Store) -> None:
-    transport = Dropping(world.client, {("POST", UPLOADS): ["after"], ("PUT", PART): ["after"]})
+@pytest.mark.parametrize("cut", JSON_DROPS)
+def test_the_client_repeats_the_exact_bytes_and_uses_one_key_per_part(
+    world: Store, cut: str
+) -> None:
+    transport = Dropping(world.client, {("POST", UPLOADS): [cut], ("PUT", PART): [cut]})
     with Client(
         HTTPS,
         session_cookie=headers(world, None)["cookie"],
@@ -167,9 +170,9 @@ def test_the_client_repeats_the_exact_bytes_and_uses_one_key_per_part(world: Sto
         started = client.begin_upload(
             len(DATA), hashlib.sha256(DATA).hexdigest(), key="open-upload"
         )
-        assert started.replayed
+        assert started.replayed == (cut != "before")
         sent = client.upload_part(started.body["upload"], 0, DATA, key="part-zero")
-        assert sent.replayed and sent.body["received"] == len(DATA)
+        assert sent.replayed == (cut != "before") and sent.body["received"] == len(DATA)
     assert [item[2] for item in transport.sent] == ["open-upload"] * 2 + ["part-zero"] * 2
 
 

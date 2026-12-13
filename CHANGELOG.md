@@ -8,6 +8,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Python client retries.** All keyed writes now recover a cut or incomplete
+  JSON success within the call's retry deadline. Omit `key=` for an automatic
+  key or supply a nonblank key to [recover across calls](docs/guides/api.md#running-actions-from-python-mendariclient).
+  Blank keys are refused before sending.
+
 - **Recovering test counts.** Authors can [retry a version's tests](docs/guides/api.md#retrying-a-versions-tests)
   in the dashboard or with `Client.test_version`. A completed retry returns the
   original totals without reading cases or calling providers again.

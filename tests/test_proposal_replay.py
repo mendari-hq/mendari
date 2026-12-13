@@ -14,7 +14,7 @@ from mendari.core.idempotency import claimed
 from mendari.errors import StoreBusy
 from mendari.server.auth import Principal
 from tests.support.registry import HTTPS
-from tests.test_client_contract import Dropping
+from tests.test_client_contract import JSON_DROPS, Dropping
 from tests.test_improvement_consumers import Sample
 from tests.test_improvement_consumers import sample as sample
 from tests.test_store_admin_retry import COMPLETE, HEADER, KEY, REPLAY
@@ -100,15 +100,16 @@ def test_a_cut_in_the_choice_write_commits_the_choice_and_key_together(
     assert len(state(sample)[1]) == 1
 
 
-def test_a_lost_choice_replays_from_the_verified_event(sample: Sample) -> None:
-    transport = Dropping(sample.world.client, {("POST", PROPOSAL): ["after"]})
+@pytest.mark.parametrize("cut", JSON_DROPS)
+def test_a_lost_choice_replays_from_the_verified_event(sample: Sample, cut: str) -> None:
+    transport = Dropping(sample.world.client, {("POST", PROPOSAL): [cut]})
     with Client(
         HTTPS, session_cookie=sample.headers["cookie"], organization=ORG_A, transport=transport
     ) as client:
         answer = client.decide_proposed_test(
             sample.version, sample.dataset, sample.cases[0], accept=True, key=KEY
         )
-    assert answer.replayed and answer.body["state"] == "accepted"
+    assert answer.replayed == (cut != "before") and answer.body["state"] == "accepted"
     assert len(transport.sent) == 2
     with sample.world.db._db.session(exclusive=False) as db:
         db.all(

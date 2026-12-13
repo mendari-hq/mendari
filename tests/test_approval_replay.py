@@ -10,13 +10,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari import retrying
 from mendari.client import Client
 from mendari.core.audit import AuditStore
 from mendari.server import recalls
 from mendari.server.app import create_app
 from tests.conftest import encrypt_mode, signed_in
 from tests.support.registry import OUTSIDE_ID
-from tests.test_client_contract import URL, Dropping
+from tests.test_client_contract import JSON_DROPS, URL, Dropping
 from tests.test_governance import CLINICAL
 from tests.test_registry_origin import _served
 
@@ -100,18 +101,42 @@ def test_a_prior_approval_key_never_crosses_an_organization_or_removes_a_later_g
         assert store.verify()["ok"]
 
 
-@pytest.mark.parametrize("lost", ["before", "after"])
-def test_client_reuses_the_grant_key_after_a_dropped_response(db_target: str, lost: str) -> None:
-    with TestClient(create_app(db_path=db_target)) as app:
-        transport = Dropping(app, {("POST", "/api/governance"): [lost]})
+@pytest.mark.parametrize("lost", JSON_DROPS)
+@pytest.mark.parametrize("registry", [False, True])
+def test_client_reuses_the_grant_key_after_a_dropped_response(
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str, registry: bool
+) -> None:
+    monkeypatch.setattr(retrying, "_pause", lambda _: None)
+    path = "/api/governance"
+    if registry:
+        monkeypatch.setattr(recalls, "fetch_yanks", lambda _: [])
+        monkeypatch.setattr(recalls, "fetch_signs", lambda _: False)
+        _, digest, _ = _served(tmp_path, monkeypatch)
+        path = "/api/registry-approvals"
+    # Revocations return no body. Cut either before dispatch or after commit.
+    revoke_loss = "before" if lost == "before" else "after"
+    with TestClient(create_app(db_path=db_target)) as app, AuditStore(db_target) as store:
+        plan = {("POST", path): [lost], ("DELETE", path + "/{approval_id}"): [revoke_loss]}
+        transport = Dropping(app, plan)
         with Client(URL, transport=transport) as client:
-            approval = client.approve_automation(
-                CLINICAL, "minutes", days=20, approver="reviewer", key="approval"
-            )
-            assert approval.status == 201 and approval.replayed == (lost == "after")
-            assert client.revoke_approval(approval.body["id"], key="revoke").status == 204
-            assert client.revoke_approval(approval.body["id"], key="revoke").replayed
-        assert [k for _, _, k in transport.sent] == ["approval", "approval", "revoke", "revoke"]
+            if registry:
+                approval = client.approve_registry_agent(
+                    OUTSIDE_ID, digest, "minutes", approver="reviewer", key="approval"
+                )
+                revoke = client.revoke_registry_approval
+            else:
+                approval = client.approve_automation(
+                    CLINICAL, "minutes", days=20, approver="reviewer", key="approval"
+                )
+                revoke = client.revoke_approval
+            assert approval.status == 201 and approval.replayed == (lost != "before")
+            removed = revoke(approval.body["id"], key="revoke")
+            assert removed.status == 204 and removed.replayed == (revoke_loss == "after")
+            assert revoke(approval.body["id"], key="revoke").replayed
+        assert [k for _, _, k in transport.sent] == ["approval"] * 2 + ["revoke"] * 3
+        grants = store.registry_approvals() if registry else store.approvals()
+        assert len(grants) == 1 and grants[0]["revoked_at"] is not None
+        assert store.verify()["ok"]
 
 
 def test_personal_session_is_bound_to_one_server_and_one_organization() -> None:
