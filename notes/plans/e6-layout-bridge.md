@@ -195,7 +195,7 @@ and release gates remain separate work. No live deployment was contacted or chan
 ## Queue layout recognition
 
 The compiled catalog now has SHA-256
-`75b2b6024e96031607708720d734d4045dc0ed99cd4ea69916ee53159f610909`.
+`867d96a657de07d3924c1953a9f55e1a451e899893b648147a636e52a0a37c15`.
 It adds a single accepted revision of engine `/5` for each backend.
 SQLite has 93 objects and Postgres 216. The [two index
 definitions](../../tests/support/queue_layout.py) exist only in disposable
@@ -223,3 +223,38 @@ on synthetic SQLite and Postgres. The real 0.5.0 writer could insert a
 decision into a prepared template. Adding a required column prevented it.
 This is a focused compatibility check. Shipping an expansion still needs the
 released bridge's own fixture suite, write overhead and rollback checks.
+
+### Direct and serving connections
+
+A full Postgres agent ID could fit the existing agent index yet exceed
+the server's 2,704-byte B-tree item bound when combined with the owner,
+priority and sort columns. A valid 2,544-character identifier with a
+251-character owner produced a 2,888-byte entry. The prepared Postgres
+agent index now uses the first 256 characters. The reader also compares
+the full identifier. Two identifiers with the same long prefix both
+inserted and returned only their own rows. SQLite uses the full ID.
+
+On the pinned Postgres 16.16 server, the [plan
+checks](../../tests/test_queue_layout_postgres.py) used 8,192 disposable
+projection rows. All 36 pages matched on each of direct Postgres and
+PgBouncer. A reader opened at layout zero continued to return the original
+page. Analyzed sparse and empty owner queries used an owner index without
+temporary writes. These fixtures measure query paths, not chain validity.
+
+With a separate DDL URL each writable open checks the serving catalog
+before the direct connection acquires the schema lock. This adds one
+fresh serving connection per store. One read-only pipeline sends the
+bounds, catalog and metadata queries and commit together. A failed
+pipeline cannot supply a catalog. Compare both layouts before touching
+the schema, in either direction. Use paired preflight to establish that
+the targets share a live database and schema. Catalog equality alone is
+insufficient.
+
+For each store in the mounted pair, measured layout zero opening reads
+were 314 rows on each connection. Revision one had 316 rows on each,
+exactly two more index definitions. The read-only serving check cost one
+wire turn, counted separately. The direct open still used one opening
+turn and one commit with zero statements between them. Connection setup
+is separate. Only the two current-store opening row ceilings move from
+314 to 316. The schema-changing ceilings and all ordinary request,
+statement, parameter and byte ceilings stay unchanged.

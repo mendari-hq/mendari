@@ -776,6 +776,7 @@ def _wrap_backend(counter: RoundTrips) -> None:
     ping = PostgresBackend.ping
     open_backend = PostgresBackend.__init__
     _verified_baseline = db_module._verified_baseline
+    serving_layout = db_module._serving_layout
     roll_back = db_module._roll_back
 
     def counted_rollback(connection: Any) -> None:
@@ -836,6 +837,14 @@ def _wrap_backend(counter: RoundTrips) -> None:
         finally:
             counter._done(counted)
 
+    def counted_serving(*args: Any, **kwargs: Any) -> Any:
+        """The serving probe finishes before the direct connection can take a lock."""
+        counted = counter._ask(SNAPSHOT, exclusive=False)
+        try:
+            return serving_layout(*args, **kwargs)
+        finally:
+            counter._done(counted)
+
     def counted_open(self: PostgresBackend, *args: Any, **kwargs: Any) -> None:
         """A store's open: its schema is made or checked under the chain's lock (read-only: in
         one snapshot), its parts read from its shape (the module's docstring). What it is given
@@ -860,4 +869,5 @@ def _wrap_backend(counter: RoundTrips) -> None:
     _replace(PostgresBackend, "unchained", counted_unchained)
     _replace(PostgresBackend, "ping", counted_ping)
     _replace(PostgresBackend, "__init__", counted_open)
+    _replace(db_module, "_serving_layout", counted_serving)
     _replace(db_module, "_verified_baseline", counted_check)

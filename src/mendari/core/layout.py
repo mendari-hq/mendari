@@ -19,7 +19,7 @@ from types import MappingProxyType
 
 from mendari.errors import MendariError
 
-_FILE_SHA256 = "75b2b6024e96031607708720d734d4045dc0ed99cd4ea69916ee53159f610909"
+_FILE_SHA256 = "867d96a657de07d3924c1953a9f55e1a451e899893b648147a636e52a0a37c15"
 _REVISION = re.compile(r"0|[1-9][0-9]{0,8}")
 Key = tuple[str, str, int]  # backend, full writer mark, layout
 

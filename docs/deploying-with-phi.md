@@ -1046,10 +1046,17 @@ answered as recorded; aborted, nothing of it was kept, and it is tried again as 
 database (below); not to be told, the error whose outcome is unknown, as a cut `COMMIT`'s. A
 statement's bound off is off on the client too. These follow the
 settings above and add none: a database URL that sets its own
-(`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them. A store's open
-reads its schema with the ordinary bounds, and takes the long read's (10 minutes) only for what
-it changes, a migration or the tables and indexes it makes: a cold start whose database stops
-answering is refused within 35 s, and its platform starts it again. Mendari's server runs on
+(`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them.
+
+A cold start can involve several waits. With the defaults, the direct Postgres
+opening pipeline allows 60 seconds for the schema lock, 30 seconds for the
+catalog reads and a five-second client margin. That is up to 95 seconds for
+that exchange alone. A separate serving URL adds a connection and a bounded
+read-only catalog check before the direct connection for each store. Connection
+setup, other startup checks and the second store have their own waits.
+A migration or creation uses the long statement allowance of ten minutes
+for schema changes. Set the platform's startup budget for the whole sequence
+and run planned migrations separately. Mendari's server runs on
 Linux: its image, the one-machine install, the Kubernetes example and Vercel do, and CI tests
 nothing else. Windows is no server platform of Mendari's: there the client cannot shut a
 connection's socket (psycopg's is a Windows handle), so a database that stops answering is

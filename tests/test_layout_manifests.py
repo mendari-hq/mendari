@@ -18,7 +18,7 @@ from mendari.core.migration import migrate_database
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
 from tests.conftest import postgres_target
-from tests.support.queue_layout import AGENT, INDEXES, MARKER, OWNER, prepare
+from tests.support.queue_layout import AGENT, MARKER, OWNER, indexes, prepare
 from tests.support.released import catalog, contents, execute, postgres
 
 
@@ -112,7 +112,7 @@ def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
     db_target: str,
 ) -> None:
     AuditStore(db_target).close()
-    execute(db_target, *INDEXES)
+    execute(db_target, *indexes(db_target))
     with pytest.raises(MendariError, match="unexpected"):
         AuditStore(db_target).close()
     execute(db_target, MARKER, f"DROP INDEX {AGENT}")
@@ -122,7 +122,7 @@ def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
     assert not report["ok"] and report["stores"][0]["missing"] == (f"index decisions.{AGENT}",)
     assert report["stores"][1]["action"] == "absent"
     assert report["blockers"] == ["layout:mendari-engine"]
-    execute(db_target, INDEXES[1].replace("pending'", "resolved'"))
+    execute(db_target, indexes(db_target)[1].replace("pending'", "resolved'"))
     for reading in (False, True):
         with pytest.raises(MendariError, match=f"changed.*{AGENT}"):
             AuditStore(db_target, read_only=reading).close()
@@ -131,7 +131,7 @@ def test_neither_indexes_nor_a_layout_marker_can_authorize_a_partial_catalog(
     execute(
         db_target,
         f"DROP INDEX {AGENT}",
-        INDEXES[1],
+        indexes(db_target)[1],
         "UPDATE settings SET value='2' WHERE name='layout'",
     )
     with pytest.raises(MendariError, match="unknown"):

@@ -685,6 +685,11 @@ class _Decisions(_Replays):
             elif value is not None:
                 clauses.append(f"{column} = ?")
                 params.append(value)
+                if by_org and column == "agent_id" and self._db.kind == "postgres":
+                    # Bound the B-tree key even for long historical identifiers.
+                    # The full predicate above distinguishes equal prefixes.
+                    clauses.append("left(agent_id, 256) = ?")
+                    params.append(value[:256])
         where = f"WHERE {' AND '.join(clauses)}"
         order = (
             f"{_PRIORITY_ORDER}, created_at, id"

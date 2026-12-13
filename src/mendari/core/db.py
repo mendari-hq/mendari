@@ -3906,6 +3906,41 @@ class PostgresSession(Session):
         return {row["relname"] for row in rows}
 
 
+def _serving_layout(target: str, baseline: Baseline, bounds: Bounds) -> layout.Manifest | None:
+    """One unlocked snapshot on a distinct serving URL, before connecting to the DDL URL.
+
+    The server executes both reads in one repeatable transaction. A failed Sync
+    cannot supply a catalog. This connection is disposable and never joins a pool.
+    """
+    import psycopg
+    from psycopg.rows import dict_row
+
+    connection = psycopg.connect(
+        target,
+        prepare_threshold=None,
+        row_factory=dict_row,
+        autocommit=True,
+        **client_options(target, bounds, left=_left()),
+    )
+    try:
+        left = _left()
+        begin = bounds.begin("REPEATABLE READ, READ ONLY", left=left)
+        statements: list[tuple[str, str, tuple[Any, ...]]] = [
+            ("begin", part, ()) for part in begin.split("; ")
+        ]
+        statements.extend(
+            (
+                ("read", POSTGRES_CATALOG, ()),
+                ("read", _SCHEMA_MARK, ([baseline.table],)),
+                ("read_commit", "COMMIT", ()),
+            )
+        )
+        rows = _pipelined(connection, statements, _client_s(bounds.statement(left=left)))
+        return _checked_layout("postgres", baseline, _postgres_schema(rows[-3], rows[-2]))
+    finally:
+        connection.close()
+
+
 class PostgresBackend(Backend):
     kind = "postgres"
 
@@ -3965,7 +4000,7 @@ class PostgresBackend(Backend):
                 # Read the serving layout outside the lock and compare it with
                 # the locked direct snapshot before any DDL. A concurrent
                 # layout change can require a fresh open.
-                serving = _found_layout(url, baseline, bounds) if direct != url else None
+                serving = _serving_layout(url, baseline, bounds) if direct != url else None
                 left = _left()
                 with psycopg.connect(
                     direct,
