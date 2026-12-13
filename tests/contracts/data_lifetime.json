@@ -335,7 +335,7 @@
     "uploaded_cases": {
       "status": "retained",
       "fields": ["store_datasets.id", "store_datasets.data", "store_datasets.name", "store_datasets.sha256", "store_datasets.report", "audit_events.payload", "audit_events.decision_id", "idempotency_keys.principal"],
-      "scope": "After finishing a two-part upload, plain and sealed datasets returned the exact cases with nested attachments. Duplicate input ids were visible in the check report alongside the name and digest. Creation history referenced the dataset and the internal consumption record still named the upload"
+      "scope": "After finishing a two-part upload, plain and sealed datasets returned the exact cases with nested attachments. The two distinct case ids for identical inputs were visible in the check report alongside the name and digest. Creation history referenced the dataset and the internal consumption record still named the upload"
     },
     "withdrawal": {
       "status": "retained",

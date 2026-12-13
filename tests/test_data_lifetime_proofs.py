@@ -480,6 +480,9 @@ def test_retained_younger_note(tmp_path: Path, triage_agent: Agent) -> None:
         result = store.purge(1, source="schedule")
         assert (result["inputs"], result["notes"]) == (1, 0)
         assert inspect_store(path, store.phi, MARKERS) == {"input": ["notes.sealed"]}
+        # No encrypted input is left to fail first. The surviving note needs its own key.
+        with pytest.raises(ValueError, match=r"unreadable.*notes\.sealed"):
+            inspect_store(path, PhiPolicy(), MARKERS)
         read = store.get(case.id, reader="reviewer")
         assert read and read["record"]["input"] is None
         assert any(INPUT in (event.get("note") or "") for event in read["events"])

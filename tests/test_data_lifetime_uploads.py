@@ -190,6 +190,10 @@ def test_retained_uploaded_cases(tmp_path: Path, mode: str) -> None:
         _gone(reader, upload, 201)
         retained(reader)
         assert inspect_store(path, current.phi, marks) == remains
+        if mode == "encrypt":
+            # A readable report still cannot answer for the retained cases.
+            with pytest.raises(ValueError, match=r"unreadable.*store_datasets\.data"):
+                inspect_store(path, PhiPolicy(), marks)
 
     with AuditStore(path, phi=policy) as store:
         agents = AgentStore(store, scratch=tmp_path / "scratch")

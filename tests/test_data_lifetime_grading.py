@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore, Decision, load_agent
+from mendari.core.phi import PhiPolicy
 from mendari.core.written import WrittenStore, grade_ref, rubric_header
 from mendari.errors import NoAssignment
 from mendari.evals import load_dataset, written
@@ -147,6 +148,9 @@ def test_retained_grade_history(tmp_path: Path, mode: str) -> None:
             "commitment": ["audit_events.payload"],
         }
         assert inspect_store(path, policy, markers) == {**remains, "draft": ["written_items.body"]}
+        if mode == "encrypt":
+            with pytest.raises(ValueError, match=r"unreadable.*written_items\.body"):
+                inspect_store(path, PhiPolicy(), markers)
         result = WrittenStore(store).close(round_id, by="operator", org=ORG_A)
         assert (result["graded"], result["erased"]) == (1, 1)
         closed(store)
