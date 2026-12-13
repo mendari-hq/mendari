@@ -1,6 +1,6 @@
 # E7 trial B · rows the database can refuse
 
-**SQLite passed this subset. Direct PostgreSQL is unmeasured here.** The
+**SQLite and direct PostgreSQL passed this subset.** The
 [examples](../../tests/test_e7_row_trial.py) and [trial tables](../../tests/support/e7_row_trial.py)
 start at `f1189fb0a7f593e799293eb80e53b94627f3524d`. They cover the row
 portion of [trial B](e7-organization-data-and-scale.md#trial-b-head-and-impossible-rows)
@@ -13,28 +13,33 @@ opens, migrates or uses these ten disposable tables.
 On Python 3.12.12 and SQLite 3.50.4 the initial nine scenarios all failed
 on the projections with only types, required fields and keys. After adding
 the constraints and running the workflow in both live and shadow modes,
-**10 tests passed**. Ten PostgreSQL tests were deselected. One process
-used a fresh SQLite file per test, one writer and an independent observer.
-The largest populated table held five rows.
+**10 SQLite tests passed**. At integration commit `acc95e88` all ten
+scenarios passed on each database, including PostgreSQL 16.16, alongside
+all 16 chain-head tests. Each used a fresh SQLite file or Postgres schema
+with a writer and an independent observer. A second single-process run of
+the 20 row tests counted the completed examples and refusals below.
+The largest populated SQLite table held five rows.
 
-| Projection | Accepted inserts | Bad row examples | Refusal probes |
-| --- | ---: | ---: | ---: |
-| Decisions and feedback | 24 | 58 | 125 |
-| Workflow links | 4 | 12 | 32 |
-| Grading rounds and items | 4 | 7 | 23 |
-| Evaluation jobs | 4 | 14 | 32 |
-| Daily usage | 2 | 10 | 21 |
-| Retry keys and parts | 5 | 14 | 32 |
-| Registry versions | 2 | 1 | 13 |
-| Total | 45 | 116 | 278 |
+| Projection | Accepted inserts per backend | Bad examples per backend | SQLite probes | PostgreSQL probes |
+| --- | ---: | ---: | ---: | ---: |
+| Decisions and feedback | 24 | 58 | 125 | 124 |
+| Workflow links | 4 | 12 | 32 | 32 |
+| Grading rounds and items | 4 | 7 | 23 | 23 |
+| Evaluation jobs | 4 | 14 | 32 | 32 |
+| Daily usage | 2 | 10 | 21 | 21 |
+| Retry keys and parts | 5 | 14 | 32 | 32 |
+| Registry versions | 2 | 1 | 13 | 12 |
+| Total | 45 | 116 | 278 | 276 |
 
 Counts group calls to `Examples.example` and `Examples.reject` by target
 table. Accepted inserts include setup rows. Each bad row example runs as
 an insert and as an update of a good row staged in the same transaction.
-The remaining 46 probes cover transitions, relationships, conflicts and
-type conversions. The 278 probes include 129 inserts, 143 updates, three
-deletes, two conflict updates and one SQLite replacement. Each ran twice
-for **556 checked refusals and rollbacks**. The observer compared rows
+The remaining 46 SQLite and 44 Postgres probes cover transitions,
+relationships, conflicts and type conversions. Both ran 129 inserts, three
+deletes and two conflict updates. SQLite also tried 143 updates and one
+replacement, Postgres 142 updates. Repeating each probe twice produced
+**556 checked SQLite refusals and rollbacks and 552 on Postgres**.
+The observer compared rows
 after rollback and read back successful work on the same writer. The counts
 include repetitions across scenarios. They do not count distinct rules.
 
@@ -96,9 +101,14 @@ implicit delete failed. Both SQLite handles enable and verify foreign keys
 and recursive triggers. SQLite identifies foreign-key failures by code
 alone. The PostgreSQL assertions also require the named constraint.
 
-The next gate is the same corpus on a dedicated direct PostgreSQL fixture.
-Check native type coercion, NaN, JSON predicates, trigger diagnostics and
-cascades there. The existing `db_target` supplies a disposable schema in
+Postgres rejected NaN even in nullable confidence. It rounded the numeric
+expression `1.5` to `2` on assignment to an integer column. That assignment
+and SQLite's conversion of nullable NaN show why a stored-value constraint
+alone cannot validate the original input. Validate before conversion too.
+The direct trial checked SQLSTATE and constraint or column names where
+applicable, including failures inside triggers.
+
+The existing `db_target` supplies a disposable schema in
 the configured test database. Use only an isolated Mendari test database
 with the repository's pinned server, with the pooler URL unset.
 
