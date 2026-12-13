@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.testclient import httpx
 
 from mendari import AuditStore
 from tests.support import bench_data, bench_mounted
@@ -262,6 +262,7 @@ def test_chain_tampering_fails_even_away_from_the_last_row(
     [
         ("decision", "recommendation", "appointment"),
         ("queue", "org", "e7-01"),
+        ("queue", "recommendation", "different"),
         ("review", "reporter", "someone-else"),
         ("retry", "id", "a-different-id"),
         ("proof", "proof", []),
@@ -395,6 +396,12 @@ def test_never_use_a_different_target_or_an_incomplete_queue_witness(
 ) -> None:
     from tests.support.e7_mixed import mixed
 
+    with (
+        patch.dict(os.environ, {"MENDARI_RATE_LIMITS": "off"}),
+        pytest.raises(ValueError, match="inherited settings"),
+        mixed(clone, [one("queue")]),
+    ):
+        pytest.fail("inherited settings")
     alternative = tmp_path / "unused.db"
     with pytest.raises(ValueError), mixed(replace(clone, target=str(alternative)), [one("queue")]):
         pytest.fail("wrong database")
@@ -432,3 +439,62 @@ def test_wrong_owner_with_a_real_decision_and_a_valid_commit_must_fail(
         trial.dispatch(planned)
         pytest.fail("accepted a committed decision by another owner")
     assert changed
+
+
+def test_preflight_refuses_an_unavailable_receipt_without_sampling_the_clock(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mendari.core.log.receipts import Receipts
+    from tests.support.e7_mixed import mixed
+
+    monkeypatch.setattr(Receipts, "find", lambda *args, **kwargs: None)
+    with (
+        pytest.raises(ValueError),
+        mixed(clone, [one("proof", 29)], clock_ns=lambda: pytest.fail("timed setup")),
+    ):
+        pytest.fail("no signed receipt")
+
+
+def test_acknowledged_feedback_must_survive_reopen(clone: bench_mounted.Copy) -> None:
+    from tests.support.e7_mixed import mixed
+
+    rate = one("review", 16)
+    with pytest.raises(ValueError), mixed(clone, [rate]) as trial:
+        assert trial.dispatch(rate).useful
+        with closing(sqlite3.connect(clone.target)) as db, db:
+            changed = db.execute(
+                "UPDATE feedback SET rating='down' WHERE reporter='reviewer@e7-16.example.org'"
+            )
+            assert changed.rowcount == 1
+        trial.finish()
+        pytest.fail("acknowledgement survived a different stored rating")
+
+
+def test_an_unrelated_commit_between_dispatches_cannot_pay_for_a_missing_read(
+    clone: bench_mounted.Copy,
+) -> None:
+    from mendari.core import tenancy
+    from tests.support.e7_mixed import mixed
+
+    live, page = one("live", -1), replace(one("queue"), slot=1)
+    with pytest.raises(ValueError), mixed(clone, [live, page]) as trial:
+        assert trial.dispatch(live).useful
+        with AuditStore(clone.target, phi=clone.engine.phi) as store, tenancy.acting_for("e7-00"):
+            assert store.pending_reviews(reader="reviewer@e7-00.example.org")
+        trial.dispatch(page)
+        pytest.fail("unattributed read")
+
+
+def test_a_lift_needs_a_committed_change_even_if_the_route_returns_204(
+    clone: bench_mounted.Copy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.e7_mixed import mixed
+
+    def false_ack(*args: Any, **kwargs: Any) -> bool:
+        return True
+
+    lift = one("lift", 64)
+    with pytest.raises(ValueError), mixed(clone, [lift]) as trial:
+        monkeypatch.setattr(AuditStore, "lift_hold", false_ack)
+        trial.dispatch(lift)
+        pytest.fail("accepted a missing lift")
