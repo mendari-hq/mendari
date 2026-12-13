@@ -1,7 +1,8 @@
 # E3 routing experiment
 
-This is a test harness for the [placement screen](next-latency.md) at `14362eab`.
-No service measurements accompany it. The isolation target remains **1.20×**.
+This test harness covers the [placement and reader experiments](next-latency.md).
+The lightweight reader diagnostic has only been checked offline.
+The isolation target remains **1.20×**.
 The ordinary job, its `NOT_YET_HELD` policy, archived results, admission settings,
 CI and production at 0.5.0 are unchanged.
 
@@ -51,6 +52,7 @@ Keep quiet and busy hosts separate. Label invalid reruns separately.
 
 | Shape | Direct C | Pooled C | Client processes per A or stranger stream |
 |---|---:|---:|---:|
+| `install` (0 ms, natural only) | 195.57 | 196.05 | 2 |
 | `two` (1 ms) | 218.54 | 210.00 | 2 |
 | `two-5ms` (5 ms) | 70.01 | 69.37 | 1 |
 
@@ -75,11 +77,33 @@ unprimed free-caller control. It still echoes placement. Omit all new flags
 for the ordinary job. The older `--diagnostics [REGIME]` modes run separately
 and keep their previous behavior. Overload remains a separate job.
 
+### Single-worker reader experiment
+
+For a natural, unprimed install run, use the same driver against each
+product checkout with `--tree DIR`. Select a fresh output path each time.
+
+```sh
+out=$(mktemp -d)
+printf '%s\n' "$out"
+uv run --offline --frozen python -m tests.support.load_job \
+  --part orgs --shape install --seconds 60 --baseline tests/baselines/bench_chain.json \
+  --routing natural --wire --score --lightweight --json "$out/install.json"
+```
+
+`--lightweight` skips cursor shapes, parameter sizing and row counting.
+It retains physical turns, session boundaries, connection tallies and the
+lock budget. It works independently of `--wire`, `--observe` and `--score`
+on all three shapes. Omit it for full analysis. Keep the same setting in
+both arms. The placement comparator rejects mixed settings and treats older
+reports without `lightweight` as full. It only compares the two skew arms.
+
 ## Reading one report
 
 Look under `parts.orgs.diagnostics`. The new switches work only with
-`--part orgs` and a two-worker shape. Observation and score enforcement
-default off. Either switch without placement selects natural routing. The
+`--part orgs`. Controlled placement and mirroring require two workers.
+Natural routing skips priming and checks each actual worker. On install,
+only worker 0 can answer. Observation and score enforcement default off. Omitting
+`--routing` with another experiment switch selects natural routing. The
 driver always computes the experiment score. With `--score` a missed score
 also fails the job. Ordinary and harness failures always fail it.
 
@@ -97,6 +121,15 @@ also fails the job. Ordinary and harness failures always fail it.
   `expected_by_worker`, `observed_by_worker`, `clients` and `outside`.
   Separately check at least 95% timely and p99 lag at most 50 ms for each
   client's due and sent cohorts and the whole phase stream.
+- Each stream's `schedule` and each phase group include `transport`. See
+  `idle_bands` for all sends, `errors` for failures without a full response
+  and `errors_by_idle` for both together. `outside_transport` covers sends
+  outside the phases. `new` means no open connection to reuse. Idle time
+  runs from the previous full read on that caller's connection to this send.
+  Bands start at 0, 100 ms, 1 s, 4 s and 5 s. Only closed labels survive,
+  with `other` for an unknown error and `unknown` for an absent band. A lost
+  reply fails delivery, stays in the offer and status counts, and supplies
+  no evidence of worker, key or priming mismatch. No offer is resubmitted.
 - `phases.PHASE.ROLE.by_worker.W.by_key.KEY` uses the answering worker and
   observed key. `planned_due` counts scheduled offers and `due` counts returned
   offers due there. `carry_in` counts sends due earlier. `sent_after` counts
@@ -129,8 +162,13 @@ uses its own group's full-read p99 and includes ties.
 With `--wire`, the 512-byte timing value also carries a second partition.
 Add `timing.wire.tail_mean_ms` to the site tail means within that view only.
 The site fields cover checkout, check, entry, statement, finish (commit or
-rollback) and combined write/commit. Each pipeline counts once, including
-its client work through Sync. A rollback after an unsuccessful opening is
+rollback), `write_commit` and `read_transaction`. The last records D5's
+opening pipeline with read-only BEGIN, local bounds, SELECT and COMMIT.
+The separate checkout check and that pipeline count as two turns in a
+successful attempt. The compact header omits zero durations and pads to
+the original size. Each pipeline counts once, including client work through
+Sync. The E3 hold interval starts when the lock opening answers, including
+when that opening uses a pipeline. A rollback after an unsuccessful opening is
 counted as finish time. The existing chain durations overlap those
 turns and remain in the original view. Worker CPU overlaps wall time.
 Caller labels are closed, with unclassified sites under `other`. Compact
