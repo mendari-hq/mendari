@@ -110,3 +110,25 @@ key, an extra decision, lost feedback and damage to either chain.
 These checks assume a single caller and exclusive access to a small
 disposable copy. Concurrent writers, live jobs, faults under load,
 external exports, PostgreSQL and network transport remain untested.
+
+## Guarded command
+
+The [one-command control](../../../scripts/bench_mixed.py) builds both
+orderings twice, obtains an independently verified private copy, then
+dispatches the 104 operations in a separate process. It refuses inherited
+deployment settings, arbitrary database targets and unapproved sizes.
+A clean checkout is required. Run the following from its root.
+
+```sh
+env -i PATH="$PATH" .venv/bin/python scripts/bench_mixed.py \
+  --rss-mib 1024 --scratch-mib 2048 --reserve-mib 24576 --worker-seconds 300
+```
+
+The [recorded run](mixed-control-200.json) at `91524a75` reproduced
+the counts above. The [independent comparison](../../../tests/support/mixed_control.py)
+checks the declared offer list, every operation, owner, observation and
+full-read completion, and a closed inventory of integer counters. The
+parent also checks the source fingerprints and resource limits. All 21
+outer controls passed. The interval captures this worker only. Its serial
+elapsed values reflect no offered rate or clocked soak. Both qualification
+flags remain false.

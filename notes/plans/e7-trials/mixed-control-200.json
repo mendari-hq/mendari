@@ -1,0 +1,94 @@
+{
+  "counts": {
+    "audited_reads": 593,
+    "decision": 60,
+    "engine_end": 945,
+    "engine_ready": 230,
+    "engine_start": 200,
+    "expired_inputs": 20,
+    "expired_keys": 3,
+    "expired_notes": 12,
+    "expired_tickets": 4,
+    "expired_written": 4,
+    "hold": 1,
+    "lift": 1,
+    "live": 1,
+    "probe_audited_reads": 50,
+    "probes": 4,
+    "proof": 5,
+    "queue": 15,
+    "queue_probe": 1,
+    "ready_decisions": 22,
+    "ready_holds": 1,
+    "ready_keys": 5,
+    "ready_organizations": 6,
+    "registry": 5,
+    "registry_end": 205,
+    "registry_ready": 200,
+    "registry_start": 200,
+    "retry": 5,
+    "review": 10,
+    "work": 100
+  },
+  "fixture_sha256": "818c3d447c4ad95efefec6a5fb8da05801959f1dd28256c43a48670f60afc19f",
+  "format": "mendari.mixed-control/1",
+  "limits": {
+    "reserve_mib": 24576,
+    "rss_mib": 1024,
+    "scratch_mib": 2048,
+    "worker_seconds": 300
+  },
+  "observed": {
+    "minimum_free_bytes": 71968825344,
+    "peak_scratch_bytes": 8403308,
+    "sampled_group_rss_bytes": 110788608
+  },
+  "observed_soak": false,
+  "peak_rss_bytes": 112001024,
+  "qualifying": false,
+  "responses": {
+    "decision": {
+      "count": 60,
+      "elapsed_ns": 1432641871
+    },
+    "hold": {
+      "count": 1,
+      "elapsed_ns": 14230208
+    },
+    "lift": {
+      "count": 1,
+      "elapsed_ns": 19008000
+    },
+    "live": {
+      "count": 1,
+      "elapsed_ns": 3613458
+    },
+    "proof": {
+      "count": 5,
+      "elapsed_ns": 71858666
+    },
+    "queue": {
+      "count": 15,
+      "elapsed_ns": 538164830
+    },
+    "queue_probe": {
+      "count": 1,
+      "elapsed_ns": 26838000
+    },
+    "registry": {
+      "count": 5,
+      "elapsed_ns": 115046000
+    },
+    "retry": {
+      "count": 5,
+      "elapsed_ns": 52516751
+    },
+    "review": {
+      "count": 10,
+      "elapsed_ns": 209558124
+    }
+  },
+  "revision": "91524a753fd2bf93a5db4025b281c6d371644b59",
+  "source": "dd3ed33905168b5fd7b9b3bb8a09df1451860a2abb03a81fea66755abfdf1eab",
+  "wall_ns": 5993026500
+}
