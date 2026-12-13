@@ -95,8 +95,8 @@ from __future__ import annotations
 import json
 import uuid
 from asyncio import CancelledError
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -351,6 +351,23 @@ def _interrupted(
     return billed, unkept
 
 
+@contextmanager
+def _retriable_write(attempt: WriteAttempt) -> Iterator[None]:
+    """Forget a confirmed abort before the retry wait, never an uncertain result.
+
+    StoreBusy is a retryable refusal after the database context has closed.
+    SQLite can return it from COMMIT itself. A later exception during
+    backoff or validation must not inherit that aborted session.
+    """
+    try:
+        yield
+    except StoreBusy:
+        if attempt.writer is not None and attempt.writer.committed:
+            raise PartlyDone("connection") from None
+        attempt.writer = None
+        raise
+
+
 @dataclass
 class _ProgressOwner(WriteAttempt):
     """Remember where the measured calls went before an unexpected exit.
@@ -380,7 +397,8 @@ class _ProgressOwner(WriteAttempt):
     def record_reads(self, store: AuditStore, org: str, batch: list[str], *, reader: str) -> int:
         attempt = WriteAttempt()
         try:
-            n = store.chain_input_reads(org, batch, reader=reader, _attempt=attempt)
+            with _retriable_write(attempt):
+                n = store.chain_input_reads(org, batch, reader=reader, _attempt=attempt)
         except (Exception, CancelledError) as failure:
             if not attempt.unsubmitted(failure):
                 self.reads_submitted += len(batch)
@@ -1079,21 +1097,22 @@ class JobStore:
                     if part.denied is not None:
                         raise part.denied
                     if whole is not None:
-                        saved, shown = retried(
-                            lambda: self._keep(
-                                org,
-                                job_id,
-                                claim,
-                                done,
-                                whole,
-                                part.usage,
-                                pause=pause,
-                                step=step,
-                                owner=owner,
-                            ),
-                            until=instant,
-                            first_s=RECORD_FIRST_S,
-                        )
+
+                        def save() -> tuple[bool, dict[str, Any]]:
+                            with _retriable_write(owner):
+                                return self._keep(
+                                    org,
+                                    job_id,
+                                    claim,
+                                    done,
+                                    whole,
+                                    part.usage,
+                                    pause=pause,
+                                    step=step,
+                                    owner=owner,
+                                )
+
+                        saved, shown = retried(save, until=instant, first_s=RECORD_FIRST_S)
                         if not saved:
                             return shown
                 except StoreError as invalid:
