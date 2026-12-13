@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Observe a real lost pipeline reply from both the driver and a separate connection."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+import psycopg
+import pytest
+
+from mendari.client import Client
+from mendari.core import failpoints
+from mendari.core.db import PostgresSession, Write, Writes
+from mendari.core.idempotency import derived_key
+from mendari.server.security_log import InternalError
+from tests.support.contract_world import APP
+from tests.support.retry_effects import KEY, SENT, Case, selected
+from tests.support.retry_effects_app import (
+    Relay,
+    _database,
+    _expire,
+    _replay_only,
+    application,
+    check_progress,
+    snapshot,
+)
+from tests.support.retry_effects_replies import check_reply
+from tests.test_record_write import cut, status_of
+
+SCENARIOS = ("aborted", "unknown-commit", "unknown-abort")
+
+
+@dataclass(frozen=True)
+class Evidence:
+    method: str
+    backend: str
+    status: str | None
+    recovered: str | None
+    cut: bool
+
+
+def check_evidence(observed: Evidence, method: str, backend: str, scenario: str) -> None:
+    assert scenario in SCENARIOS and backend in ("postgres", "pooler")
+    assert observed.method == method and observed.backend == backend
+    assert observed.status == ("committed" if scenario == "unknown-commit" else "aborted")
+    assert observed.recovered == ("aborted" if scenario == "aborted" else None)
+    assert observed.cut
+
+
+@contextmanager
+def _lost(
+    case: Case, scenario: str, backend: str, target: str, secret: bytes
+) -> Iterator[list[Evidence]]:
+    """Change only the selected transaction. The observer always sees its final state."""
+    hits: list[Evidence] = []
+    original = PostgresSession.commit_with
+
+    def intercepted(
+        db: PostgresSession, inserts: Sequence[Write] | Writes, returning: str
+    ) -> list[dict[str, Any]]:
+        if hits or not selected(case, db._planned(inserts, returning)[0], secret):
+            return original(db, inserts, returning)
+        if scenario != "unknown-commit":
+            # Only a temporary object in this test's transaction. Both inserts
+            # succeed and the failure occurs at COMMIT after the business SQL.
+            db.connection.execute(
+                "CREATE TEMP TABLE test_abort (n int UNIQUE DEFERRABLE INITIALLY DEFERRED) "
+                "ON COMMIT DROP"
+            )
+            db.connection.execute("INSERT INTO test_abort VALUES (1), (1)")
+        observed: list[str] = []
+        recover = db._outcome
+
+        def lookup() -> Literal["committed", "aborted"] | None:
+            (status,) = observed
+            assert not hits and db.cut and db.counts is None and not db.committed
+            recovered = recover() if scenario == "aborted" else None
+            evidence = Evidence(case.name, backend, status, recovered, db.cut)
+            check_evidence(evidence, case.name, backend, scenario)
+            hits.append(evidence)
+            return recovered
+
+        def disconnect(name: str, info: Mapping[str, Any]) -> None:
+            assert info["session"] is db and db.commit_started and not db.committed
+            assert db.opened and not observed
+            xid = str(db.opened["xid"])
+            end = time.monotonic() + 10
+            while (status := status_of(target, xid)) not in ("aborted", "committed"):
+                assert time.monotonic() < end, "no terminal transaction observation"
+                time.sleep(0.005)
+            observed.append(status)
+            cut(completed=False, url=target)(name, info)
+
+        with pytest.MonkeyPatch.context() as local, failpoints.install({SENT: disconnect}):
+            local.setattr(db, "_outcome", lookup)
+            return original(db, inserts, returning)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(PostgresSession, "commit_with", intercepted)
+        yield hits
+    assert len(hits) == 1
+
+
+class NoReply(Exception):
+    """Stop before the client's automatic retry so durable progress can be read."""
+
+
+def exercise(
+    case: Case, scenario: str, path: Path, patch: pytest.MonkeyPatch, backend: str
+) -> Evidence:
+    with _database(backend, path) as target, application(case, path, patch, target) as app:
+        start = snapshot(case, app)
+        relay = Relay(case, app)
+        secret = derived_key(app.store.phi.hash_key)
+        initial = relay.transport.handle_request
+
+        def once(request: httpx.Request) -> httpx.Response:
+            response = initial(request)
+            if response.status_code in (409, 500, 503):
+                response.close()
+                raise NoReply(response.status_code)
+            return response
+
+        with Client(APP, transport=httpx.MockTransport(relay), **app.auth) as client:
+
+            def send() -> Any:
+                return case.call.method(client, key=KEY, **app.args)
+
+            first = None
+            with _lost(case, scenario, backend, target, secret) as hits, patch.context() as local:
+                local.setattr(relay.transport, "handle_request", once)
+                try:
+                    first = send()
+                except (NoReply, psycopg.OperationalError, InternalError):
+                    assert hits
+
+            (hit,) = hits
+            assert len(relay.sent) == 1 and relay.route == case.call.route
+            current = snapshot(case, app)
+            completed = bool(current.keys and current.keys[0]["state"] == "committed")
+            if scenario == "unknown-commit":
+                assert completed
+            if scenario == "unknown-abort":
+                assert not completed
+            total = 2 if case.part is not None else 1
+            if completed:
+                check_progress(case, start, current, total)
+                _replay_only(patch)
+            else:
+                assert first is None or case.name == "cds_invoke"
+                assert current.count == start.count + int(case.part is not None)
+                if current.keys and current.keys[0]["state"] == "reserved":
+                    _expire(case, app, current, send)
+            answer = send()
+            assert answer.replayed == completed
+            final = snapshot(case, app)
+            check_progress(case, start, final, total, attempts=1 + int(not completed))
+            (key,) = final.keys
+            if current.keys:
+                previous = current.keys[0]
+                assert previous["fingerprint"] == key["fingerprint"]
+                if not completed:
+                    assert key["generation"] == previous["generation"] + 1
+                    assert key["claim"] != previous["claim"]
+                    assert key["ids"].split()[0] == previous["ids"].split()[0]
+            if completed:
+                assert current == final
+                if first is not None:
+                    check_reply(case, app, key, first, answer)
+            else:
+                _replay_only(patch)
+            again = send()
+            assert again.replayed and snapshot(case, app) == final
+            check_reply(case, app, key, answer, again)
+            assert app.store.verify()["ok"]
+            if app.registry:
+                assert app.registry.verify()["ok"]
+            return hit
