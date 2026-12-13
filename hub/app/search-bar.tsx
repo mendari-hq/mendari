@@ -2,7 +2,8 @@
 "use client";
 
 import Link from "next/link";
-import type { ChangeEvent } from "react";
+import { type ChangeEvent, useEffect, useState } from "react";
+import { Icon } from "./icons";
 
 type SearchBarProps = {
   filterKey: string;
@@ -14,24 +15,35 @@ type SearchBarProps = {
 };
 
 export function SearchBar({ filterKey, q, risk, standard, publisherType, filtered }: SearchBarProps) {
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    function restore() { setPending(false); }
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
+
   function submitOnSelect(event: ChangeEvent<HTMLSelectElement>) {
     event.currentTarget.form?.requestSubmit();
   }
 
   return (
-    <form key={filterKey} className="search" role="search" action="/">
-      <label>
-        Search agents
+    <form key={filterKey} className="search" role="search" action="/" onSubmit={() => setPending(true)}>
+      <label className="search-input">
+        <Icon name="search" size={21} />
+        <span className="sr-only">Search agents</span>
         <input
           name="q"
           type="search"
           defaultValue={q ?? ""}
-          placeholder="portal messages, refill, appointment…"
+          placeholder="Search by name or task"
+          autoComplete="off"
         />
       </label>
+      <p className="filter-note" id="filter-note">Filters apply immediately. Use public search terms only.</p>
       <label>
         Risk level
-        <select name="risk" defaultValue={risk ?? ""} onChange={submitOnSelect}>
+        <select aria-describedby="filter-note" name="risk" defaultValue={risk ?? ""} onChange={submitOnSelect}>
           <option value="">Any</option>
           {[0, 1, 2, 3, 4].map((level) => (
             <option key={level} value={level}>{level}</option>
@@ -40,7 +52,7 @@ export function SearchBar({ filterKey, q, risk, standard, publisherType, filtere
       </label>
       <label>
         Standard
-        <select name="standard" defaultValue={standard ?? ""} onChange={submitOnSelect}>
+        <select aria-describedby="filter-note" name="standard" defaultValue={standard ?? ""} onChange={submitOnSelect}>
           <option value="">Any</option>
           <option value="FHIR">FHIR R4</option>
           <option value="CDS Hooks">CDS Hooks</option>
@@ -48,7 +60,7 @@ export function SearchBar({ filterKey, q, risk, standard, publisherType, filtere
       </label>
       <label>
         Publisher
-        <select name="publisher_type" defaultValue={publisherType ?? ""} onChange={submitOnSelect}>
+        <select aria-describedby="filter-note" name="publisher_type" defaultValue={publisherType ?? ""} onChange={submitOnSelect}>
           <option value="">Any</option>
           <option value="verified">Verified</option>
           <option value="institutional">Institutional</option>
@@ -56,7 +68,7 @@ export function SearchBar({ filterKey, q, risk, standard, publisherType, filtere
         </select>
       </label>
       <div className="search-actions">
-        <button type="submit">Search</button>
+        <button className="primary" type="submit" aria-live="polite">{pending ? "Searching…" : "Search"}</button>
         {filtered ? <Link href="/" className="clear-filters">Clear</Link> : null}
       </div>
     </form>

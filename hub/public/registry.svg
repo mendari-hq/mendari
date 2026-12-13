@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 210" fill="none">
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".9" fill="#23988e" opacity=".36"/></pattern>
+    <radialGradient id="fade"><stop offset=".32" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="field"><ellipse cx="222" cy="110" rx="220" ry="130" fill="url(#fade)"/></mask>
+    <linearGradient id="edge" x2=".88" y2=".6"><stop stop-color="#76e5d6"/><stop offset=".55" stop-color="#13aa99"/><stop offset="1" stop-color="#087d75"/></linearGradient>
+    <linearGradient id="top" x2=".65" y2=".9"><stop stop-color="#48d9bd"/><stop offset="1" stop-color="#00857c"/></linearGradient>
+    <path id="plate" d="M-86 6Q-98 0-86-6L-12-43Q0-49 12-43L86-6Q98 0 86 6L12 43Q0 49-12 43Z"/>
+    <g id="node"><circle r="7" fill="#aceadd" stroke="#4ab3a7"/><circle r="3" fill="#00685f"/></g>
+  </defs>
+  <path fill="url(#grid)" mask="url(#field)" d="M0 0h430v210H0z"/>
+  <g stroke="#3daea2" stroke-width="1.4" stroke-linejoin="round">
+    <path d="m63 48 60 30 41-20m-87 94 54-27 39 20m122-66 45-22 23 11 31-16M270 139l44 22 43-21"/>
+    <path d="m32 111 36-18 50 25m239-24 25 12-58 29M136 35l55 27m54 103 42 21" stroke-dasharray="3 4"/>
+  </g>
+  <use href="#node" x="63" y="48"/><use href="#node" x="77" y="152"/><use href="#node" x="391" y="52"/><use href="#node" x="357" y="140"/>
+  <g transform="translate(222 78)" stroke-linejoin="round">
+    <use href="#plate" y="70" fill="#08776a" opacity=".10"/>
+    <use href="#plate" y="57" fill="#79cfc4" stroke="#289589"/>
+    <use href="#plate" y="52" fill="#b3efe6" stroke="#289589"/>
+    <use href="#plate" y="33" fill="#71c9bb" stroke="#279c8f"/>
+    <use href="#plate" y="28" fill="#e4fffa" stroke="#38baa8"/>
+    <path d="M-92 0v9q0 3 6 6l74 37q12 6 24 0l74-37q6-3 6-6V0Z" fill="url(#edge)" stroke="#00786c"/>
+    <use href="#plate" fill="url(#top)" stroke="#067a6d"/>
+    <use href="#plate" transform="scale(.89)" stroke="#b9fff0" stroke-opacity=".55"/>
+    <path d="M-65 2h35l8-7 9 9 16-24 8 36 11-15h10l5-5 6 6h21" stroke="white" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+  <g stroke="#26a999" stroke-width="2" stroke-linecap="round"><path d="M105 35h12m-6-6v12m199-3h12m-6-6v12M117 169h10m-5-5v10m212-1h10m-5-5v10"/></g>
+</svg>

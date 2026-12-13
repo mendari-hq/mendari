@@ -17,3 +17,12 @@ test("open commands from another page, exit by keyboard and search globally", as
   await expect(page).toHaveURL("/?q=portal");
   await expect(page.locator(".results h3")).toHaveText(["Portal Message Agent"]);
 });
+
+test("catalog views retain the results and expose package IDs in list view", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("radio", { name: "List view" }).check();
+  await expect(page.getByText("mendari/portal-message-agent", { exact: true })).toBeVisible();
+  await expect(page.getByText("Registry review · Risk 2")).toBeVisible();
+  await page.getByRole("radio", { name: "Grid view" }).check();
+  await expect(page.getByRole("list", { name: "Agents" }).getByRole("heading")).toHaveCount(2);
+});
