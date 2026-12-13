@@ -652,6 +652,7 @@ def test_buildkits_dual_licence_needs_the_reviewed_dateutil_distribution() -> No
     }
     assert check.scan(_sbom(package), found) == []
     assert check.evaluate(alias, [], name) == 0
+    change: dict[str, Any]
     for change in (
         {"licence": "BSD License"},
         {"licence_files": []},
