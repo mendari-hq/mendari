@@ -20,7 +20,7 @@ from tests.support import retries_job
 AGENT = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
 
 
-@pytest.mark.parametrize("evidence", ["integration", "receipts"])
+@pytest.mark.parametrize("evidence", ["integration", "receipts", "callbacks"])
 def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery(evidence: str) -> None:
     path = ROOT / "notes/plans/e4-trials" / f"{evidence}.json"
     runs = json.loads(path.read_bytes())
@@ -36,6 +36,7 @@ def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery(evid
         else:
             assert retries_job.failures(report) == []
             assert report["receipts"] == report["acknowledgements"] > 0
+            assert report["callback_mismatches"] == report["receipt_mismatches"] == 0
         assert report["requests"] >= requests
         assert report["decisions"] == report["decide_calls"] > 0
         assert report["starts"] == report["receipts"] > 0
