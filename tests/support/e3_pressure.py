@@ -68,6 +68,7 @@ class Adaptive(ModelWork):
         self._lock = threading.RLock()  # type: ignore[assignment]
         self.local: Counter[str] = Counter()  # includes provisional attribution, no kept hooks
         self.active: Counter[str] = Counter()  # passed guard, currently outside transport
+        self.grants: dict[int, float] = {}  # initial slot times until guard passes or cancels
         self.confirmed: set[int] = set()  # equal Slot values need independent identities
         self.history: OrderedDict[str, History] = OrderedDict()
         self.hot: OrderedDict[str, float] = OrderedDict()
@@ -101,7 +102,10 @@ class Adaptive(ModelWork):
             self.confirmed.add(id(slot))
             self.active[org] += 1
             state = self.history.pop(org, History())
-            state.starts = (*state.starts[-2:], now)
+            # Slow sign-ins can finish together or out of order. Date demand at the
+            # physical grant and attribute it only to the organization that passed.
+            granted = self.grants.pop(id(slot))
+            state.starts = tuple(sorted((*state.starts, granted))[-3:])
             self.history[org] = state
             if len(self.history) > 2 * (self.total - self.kept):
                 evicted, _ = self.history.popitem(last=False)
@@ -160,35 +164,43 @@ class Adaptive(ModelWork):
     def reserve(self, kind: Kind, likely: str | None = None) -> Reserved | Shed:
         with self._lock:
             grant = super().reserve(kind, likely)
-            if isinstance(grant, Reserved) and not grant.kept and likely is not None:
-                if self._excess(likely, "shed_reserve"):
-                    super().cancel(grant)
-                    return self._shed()
-                self.local[likely] += 1
+            if isinstance(grant, Reserved) and not grant.kept:
+                if likely is not None:
+                    if self._excess(likely, "shed_reserve"):
+                        super().cancel(grant)
+                        return self._shed()
+                    self.local[likely] += 1
+                self.grants[id(grant)] = clock.monotonic()
             return grant
 
-    def _forget(self, reserved: Reserved) -> None:
-        if not reserved.kept and reserved.likely is not None:
+    def _forget(self, reserved: Reserved) -> float | None:
+        if reserved.kept:
+            return None
+        if reserved.likely is not None:
             _drop(self.local, reserved.likely)
+        return self.grants.pop(id(reserved))
 
     def cancel(self, reserved: Reserved) -> None:
         with self._lock:
             super().cancel(reserved)
             self._forget(reserved)
 
-    def _grant(self, slot: Slot | Shed, stage: str, *, matched: bool = False) -> Slot | Shed:
+    def _grant(
+        self, slot: Slot | Shed, stage: str, *, matched: bool = False, granted: float | None = None
+    ) -> Slot | Shed:
         if isinstance(slot, Slot) and not slot.kept:
             if not matched and self._excess(slot.org, stage):
                 super().release(slot)
                 return self._shed()
             self.local[slot.org] += 1
+            self.grants[id(slot)] = clock.monotonic() if granted is None else granted
         return slot
 
     def claim(self, reserved: Reserved, org: str) -> Slot | Shed:
         with self._lock:
             slot = super().claim(reserved, org)  # always recheck the authenticated hard share
-            self._forget(reserved)
-            return self._grant(slot, "shed_claim", matched=reserved.likely == org)
+            granted = self._forget(reserved)
+            return self._grant(slot, "shed_claim", matched=reserved.likely == org, granted=granted)
 
     def take(self, org: str, *, kind: Kind) -> Slot | Shed:
         with self._lock:
@@ -204,6 +216,7 @@ class Adaptive(ModelWork):
         with self._lock:
             super().release(slot)
             if not slot.kept:
+                self.grants.pop(id(slot), None)  # a later limit refused it before confirm
                 self._leave(slot)
 
     @contextmanager

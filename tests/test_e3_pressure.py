@@ -38,7 +38,7 @@ def drain(work: p.Adaptive, *slots: Slot) -> None:
         work.release(slot)
     assert work.held() == work._shared == work._hooks == 0
     assert not work._pending and not work._by_org
-    assert not work.local and not work.active and not work.confirmed
+    assert not work.local and not work.active and not work.confirmed and not work.grants
 
 
 def mixed(work: p.Adaptive, tick: Any, signal: p.Signal) -> tuple[list[Slot], Slot]:
@@ -133,6 +133,28 @@ def test_short_burst_idle_expiry_and_tenant_churn(tick: Any) -> None:
     assert len(work.history) <= 2 * (work.total - work.kept)
     assert len(work.hot) <= 2
     drain(work, *busy)
+
+
+def test_slow_sign_ins_cannot_turn_low_demand_into_a_burst(tick: Any) -> None:
+    work = p.Adaptive(32, per_org=16)
+    pending = []
+    for _ in range(3):
+        grant = work.reserve("work", "sparse")
+        assert isinstance(grant, Reserved)
+        pending.append(grant)
+        tick.now += 0.0625
+    # Distinct reservations are equal by value. Their guards finish together, out of order.
+    sparse = []
+    for reservation in reversed(pending):
+        slot = work.claim(reservation, "sparse")
+        assert isinstance(slot, Slot)
+        work.confirm(slot, p.Signal())
+        sparse.append(slot)
+    for _ in range(2):
+        work.release(admit(work, "busy", p.Signal(reader_s=0.01)))
+        tick.now += 0.03125
+    assert "busy" in work.hot
+    drain(work, *sparse, admit(work, "sparse"))
 
 
 def test_claim_changes_org_or_preserves_grant_and_cancellations_do_not_confirm(tick: Any) -> None:
