@@ -217,10 +217,22 @@ each operation to the two original application interruptions. The
 [observer](../../tests/support/retry_outcomes.py) selects the guarded
 business write. It waits for a separate connection to see the terminal
 transaction ID and shuts the disposable writer connection before the
-driver reads its result. The fixture uses a transaction-local deferred
-constraint to produce a real abort at COMMIT. For the two unknown cases
+driver reads its result. The fixture installs a deferred constraint in its
+disposable schema before the request. It fires on the selected operation's
+first transition to committed, including an insert already in that state.
+A sequence keeps the one refusal spent through rollback. The test then
+removes the fixture objects. For the two unknown cases
 it withholds the driver's outcome lookup. The independent observation
 is still mandatory.
+
+The earlier fixture created a temporary table and inserted two rows inside
+the measured transaction. The [guarded hold regression](../../tests/test_retry_outcomes.py)
+observed three statements on the first attempt and one on retry. Moving the
+fault setup outside the request restored one on each. The keyed agent hold
+in this workload measured 813 parameter bytes both before and after that
+change. The prior maximum was 747 with a 64-byte tolerance. Only the
+observed byte maximum changes. The 29-parameter ceiling, tolerance and
+one-statement limit remain in force.
 
 | Independent observation | What the application can establish | Required result |
 |---|---|---|

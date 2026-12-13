@@ -34,7 +34,7 @@
     "mendari.core.audit._governance:_Governance.acknowledge_notice": {"bytes": 548, "parameters": 22},
     "mendari.core.audit._governance:_Governance.approve_automation": {"bytes": 1156, "parameters": 31},
     "mendari.core.audit._governance:_Governance.approve_registry_agent": {"bytes": 1125, "parameters": 30},
-    "mendari.core.audit._governance:_Governance.hold_automation": {"bytes": 747, "parameters": 29},
+    "mendari.core.audit._governance:_Governance.hold_automation": {"bytes": 813, "parameters": 29},
     "mendari.core.audit._governance:_Governance.lift_hold": {"bytes": 614, "parameters": 25},
     "mendari.core.audit._governance:_Governance.revoke_approval": {"bytes": 739, "parameters": 25},
     "mendari.core.audit._governance:_Governance.revoke_registry_approval": {"bytes": 774, "parameters": 25},

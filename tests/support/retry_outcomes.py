@@ -13,6 +13,7 @@ from typing import Any, Literal
 import httpx
 import psycopg
 import pytest
+from psycopg import sql
 
 from mendari.client import Answer, Client
 from mendari.core import failpoints
@@ -54,6 +55,46 @@ def check_evidence(observed: Evidence, method: str, backend: str, scenario: str)
 
 
 @contextmanager
+def _commit_fault(case: Case, target: str, *, abort: bool) -> Iterator[None]:
+    """Install the fault before admission. No fixture SQL on the writer's connection.
+
+    The sequence advances even on rollback, so an internal retry is free to commit.
+    The isolated schema belongs to just this operation. The independent interceptor
+    and transaction observer still have to find the exact business write.
+    """
+    if not abort:
+        yield
+        return
+    assert case.part != 0
+    relation = sql.Identifier(case.keys)
+    with psycopg.connect(target) as setup:
+        setup.execute("CREATE SEQUENCE trial_commit_number")
+        setup.execute(
+            "CREATE FUNCTION trial_commit_fault() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN IF nextval('trial_commit_number') = 1 THEN "
+            "RAISE unique_violation USING MESSAGE = 'synthetic deferred refusal'; "
+            "END IF; RETURN NULL; END $$"
+        )
+        setup.execute(
+            sql.SQL(
+                "CREATE CONSTRAINT TRIGGER trial_commit AFTER INSERT OR UPDATE ON {} "
+                "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+                "WHEN (NEW.route = {} AND NEW.state = 'committed' AND NEW.status = {}) "
+                "EXECUTE FUNCTION trial_commit_fault()"
+            ).format(relation, sql.Literal(case.call.operation), sql.Literal(case.call.status))
+        )
+    try:
+        yield
+    finally:
+        with psycopg.connect(target) as cleanup:
+            fired = cleanup.execute("SELECT is_called FROM trial_commit_number").fetchone()
+            cleanup.execute(sql.SQL("DROP TRIGGER trial_commit ON {}").format(relation))
+            cleanup.execute("DROP FUNCTION trial_commit_fault()")
+            cleanup.execute("DROP SEQUENCE trial_commit_number")
+    assert fired == (True,)
+
+
+@contextmanager
 def _lost(
     case: Case, scenario: str, backend: str, target: str, secret: bytes
 ) -> Iterator[list[Evidence]]:
@@ -66,14 +107,6 @@ def _lost(
     ) -> list[dict[str, Any]]:
         if hits or not selected(case, db._planned(inserts, returning)[0], secret):
             return original(db, inserts, returning)
-        if scenario != "unknown-commit":
-            # Only a temporary object in this test's transaction. Both inserts
-            # succeed and the failure occurs at COMMIT after the business SQL.
-            db.connection.execute(
-                "CREATE TEMP TABLE test_abort (n int UNIQUE DEFERRABLE INITIALLY DEFERRED) "
-                "ON COMMIT DROP"
-            )
-            db.connection.execute("INSERT INTO test_abort VALUES (1), (1)")
         observed: list[str] = []
         recover = db._outcome
 
@@ -101,7 +134,10 @@ def _lost(
             local.setattr(db, "_outcome", lookup)
             return original(db, inserts, returning)
 
-    with pytest.MonkeyPatch.context() as patch:
+    with (
+        _commit_fault(case, target, abort=scenario != "unknown-commit"),
+        pytest.MonkeyPatch.context() as patch,
+    ):
         patch.setattr(PostgresSession, "commit_with", intercepted)
         yield hits
     assert len(hits) == 1
