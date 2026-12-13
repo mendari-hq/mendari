@@ -6,7 +6,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
+import httpcore
 import httpx
 import pytest
 
@@ -311,3 +313,128 @@ def test_a_connection_reset_after_a_full_read_timeout_replaces_the_observation(
         )
     assert not statuses and failure.value.code == "provider_unavailable"
     assert seen.attempts == 1 + int(retry) and not seen.full_timeout
+
+
+@pytest.mark.parametrize("stage", ["write", "headers", "body"])
+@pytest.mark.parametrize("first_status", [None, 429, 529])
+@pytest.mark.parametrize("duration", [0.75, 1.0])
+def test_real_http11_teardown_never_supplies_the_last_quarter_second_of_a_timeout(
+    tick: Time, stage: str, first_status: int | None, duration: float
+) -> None:
+    """Real protocol and exception mapping over a synthetic stream, no socket."""
+    attempts = []
+    closed: list[float] = []
+
+    class Stream(httpcore.NetworkStream):
+        def __init__(self, status: int | None):
+            self.status = status
+            self.first = True
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            if self.status is not None:
+                return (
+                    f"HTTP/1.1 {self.status} Retry\r\nContent-Length: 0\r\n"
+                    "Connection: close\r\nRetry-After: 0\r\n\r\n"
+                ).encode()
+            if stage == "body" and self.first:
+                self.first = False
+                return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
+            tick.wait(duration)
+            raise httpcore.ReadTimeout("synthetic read")
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            if self.status is None and stage == "write":
+                tick.wait(duration)
+                raise httpcore.WriteTimeout("synthetic write")
+
+        def close(self) -> None:
+            if self.status is None:
+                closed.append(tick.now)
+                tick.wait(0.25)
+
+    class Backend(httpcore.NetworkBackend):
+        def connect_tcp(self, *a: Any, **kw: Any) -> httpcore.NetworkStream:
+            attempts.append(tick.now)
+            return http._BudgetedStream(Stream(first_status if len(attempts) == 1 else None))
+
+    class Transport(httpx.HTTPTransport):
+        def __init__(self) -> None:
+            self._pool = httpcore.ConnectionPool(
+                network_backend=Backend(), max_keepalive_connections=0
+            )
+
+    with (
+        httpx.Client(transport=Transport()) as client,
+        availability.observe() as seen,
+        deadline.decision_deadline(10),
+        pytest.raises(ProviderError) as failure,
+    ):
+        http.post_json(
+            client, "http://trial.invalid/", {}, headers={}, timeout_s=1, retries=1, allowed=True
+        )
+    assert failure.value.code == "timeout" and seen.started
+    assert seen.attempts == len(attempts) == 1 + int(first_status is not None)
+    assert closed and closed[0] == attempts[-1] + duration
+    assert tick.now >= attempts[-1] + 1
+    assert seen.full_timeout is (duration == 1)
+
+
+@pytest.mark.parametrize("operation", ["connect", "tls"])
+@pytest.mark.parametrize("duration", [0.75, 1.0])
+def test_only_the_failed_connect_or_tls_operation_owns_its_time(
+    tick: Time, monkeypatch: pytest.MonkeyPatch, operation: str, duration: float
+) -> None:
+    class Handshake(httpcore.NetworkStream):
+        def start_tls(self, *a: Any, **kw: Any) -> httpcore.NetworkStream:
+            tick.wait(duration)
+            raise httpcore.ConnectTimeout("synthetic TLS")
+
+    def connect(*a: Any, **kw: Any) -> httpcore.NetworkStream:
+        http._within(1, httpcore.ConnectTimeout)
+        if operation == "connect":
+            tick.wait(duration)
+            raise httpcore.ConnectTimeout("synthetic connect")
+        return Handshake()
+
+    def request(_: httpx.Request) -> httpx.Response:
+        try:
+            stream = http.Budgeted().connect_tcp("trial.invalid", 443, timeout=1)
+            stream.start_tls(httpx.create_ssl_context(), "trial.invalid", 1)
+        except httpcore.ConnectTimeout as error:
+            tick.wait(0.5)
+            raise httpx.ConnectTimeout("translated") from error
+        raise AssertionError("the trial should not connect")
+
+    monkeypatch.setattr(http.Budgeted, "_connected", connect)
+    with (
+        httpx.Client(transport=httpx.MockTransport(request)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failure,
+    ):
+        http.post_json(client, "https://trial.invalid", {}, headers={}, timeout_s=1, allowed=True)
+    assert failure.value.code == "timeout" and seen.started
+    assert seen.full_timeout is (duration == 1)
+
+
+def test_a_cleanup_timeout_with_a_different_cause_cannot_reuse_the_original_clock(
+    tick: Time,
+) -> None:
+    class Wire(httpcore.NetworkStream):
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            tick.wait(1)
+            raise httpcore.ReadTimeout("original")
+
+    def request(_: httpx.Request) -> httpx.Response:
+        try:
+            http._BudgetedStream(Wire()).read(1, 1)
+        except httpcore.ReadTimeout:
+            raise httpx.ReadTimeout("superseding") from httpcore.ReadTimeout("cleanup")
+        raise AssertionError("expected a timeout")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(request)) as client,
+        availability.observe() as seen,
+        pytest.raises(ProviderError) as failed,
+    ):
+        http.post_json(client, "https://trial.invalid", {}, headers={}, timeout_s=1, allowed=True)
+    assert failed.value.code == "timeout" and seen.started and not seen.full_timeout

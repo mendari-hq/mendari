@@ -159,6 +159,7 @@ class _Attempt:
     def __init__(self, timeout_s: float) -> None:
         self.timeout_s = timeout_s
         self.began: float | None = None  # when it had its connection (`time.monotonic`)
+        self.wire_timeout: tuple[httpcore.TimeoutException, float] | None = None
 
     def ends(self) -> float:
         """When its own time is up; it begins at the first time this is asked."""
@@ -170,6 +171,13 @@ class _Attempt:
 # The attempt under way, whose steps wait at most what remains of it (`Budgeted`); None outside
 # one. Per thread: one attempt per connection at a time.
 _ATTEMPT: ContextVar[_Attempt | None] = ContextVar("attempt", default=None)
+
+
+def _wire_timeout(error: httpcore.TimeoutException) -> None:
+    """HTTP Core can close a connection before translating an operation's exception."""
+    attempt = _ATTEMPT.get()
+    if attempt is not None and availability.observing() is not None:
+        attempt.wire_timeout = error, clock.monotonic()
 
 
 def _within(timeout: float | None, late: type[Exception]) -> float | None:
@@ -369,6 +377,8 @@ class Budgeted(httpcore.SyncBackend):
         except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
             if self.proxy:
                 raise ProxyUnreachable(str(error)) from error
+            if isinstance(error, httpcore.ConnectTimeout):
+                _wire_timeout(error)
             raise
         return _BudgetedStream(stream, host if self.proxy else None)
 
@@ -419,10 +429,18 @@ class _BudgetedStream(httpcore.NetworkStream):
         self._proxy = proxy
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        return self._stream.read(max_bytes, _within(timeout, httpcore.ReadTimeout))
+        try:
+            return self._stream.read(max_bytes, _within(timeout, httpcore.ReadTimeout))
+        except httpcore.ReadTimeout as error:
+            _wire_timeout(error)
+            raise
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
-        self._stream.write(buffer, _within(timeout, httpcore.WriteTimeout))
+        try:
+            self._stream.write(buffer, _within(timeout, httpcore.WriteTimeout))
+        except httpcore.WriteTimeout as error:
+            _wire_timeout(error)
+            raise
 
     def close(self) -> None:
         self._stream.close()
@@ -439,6 +457,8 @@ class _BudgetedStream(httpcore.NetworkStream):
         except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
             if self._proxy is not None and server_hostname == self._proxy:  # TLS with the proxy
                 raise ProxyUnreachable(str(error)) from error
+            if isinstance(error, httpcore.ConnectTimeout):
+                _wire_timeout(error)
             raise
 
     def get_extra_info(self, info: str) -> Any:
@@ -874,7 +894,13 @@ def _post_once(
             failure_at = error, clock.monotonic()
         failure = _failed(error)
         if failure.code == "timeout" and failure_at is not None and error is failure_at[0]:
-            timed_out_at = failure_at[1]
+            # Only HTTPX's explicit translation of this very failure counts.
+            # A replacement error raised by cleanup can retain the original
+            # as its implicit context, which cannot prove timing.
+            if own.wire_timeout is None:
+                timed_out_at = failure_at[1]
+            elif error.__cause__ is own.wire_timeout[0]:
+                timed_out_at = own.wire_timeout[1]
         raise failure from None
     except UnicodeEncodeError:
         # A header HTTP cannot carry (a key or token that is not ASCII): every one is checked
@@ -882,6 +908,7 @@ def _post_once(
         raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     finally:
         _ATTEMPT.reset(attempt)
+        own.wire_timeout = None
         failure_at = None
         if observation is not None:
             observation.finish(own.began, timeout_s, limit, timed_out_at)

@@ -317,6 +317,43 @@ attained the expected bounds. A load test is still required.
 
 ## 5. Add a breaker independently of width
 
+### Offline state machine
+
+The local implementation in [availability.py](../../src/mendari/providers/availability.py)
+has no serving constructor or enablement setting. An explicit test caller
+constructs the table, obtains a permit before a simulated charge, enters
+`Permit.transport` at the logical send and calls `accept` only on a validated
+response. Unsent quota refusals never enter the transport. A metered call
+can encounter a pool refusal before its attempt clock starts. It still
+counts as a send and makes a mixed result inconclusive. The fixture retains
+no endpoint, provider body, user input or exception in the table.
+
+[Transport tests](../../tests/test_provider_availability.py) use both HTTPX
+mock responses and HTTP Core's real HTTP/1.1 implementation over in-memory
+streams. An early failure followed by a slow close remains early. The
+observer timestamps the underlying operation and requires the same failure
+at the transport boundary. A different error during cleanup invalidates that
+timeout. A shortened decision deadline or drain, including equality, is
+neutral. The observer retains only final-attempt timeout evidence and the
+attempt count. An evaluation masks it.
+
+[Circuit tests](../../tests/test_provider_circuits.py) use synthetic time,
+including noninteger expiry boundaries. They exercise repeated decision
+identities, sibling outcomes, late completions, pre-send cancellation,
+inconclusive probes, the 1,024-entry limit and a 32-caller race. Only one
+caller acquired the probe. Refusal prevented the other 31 simulated sends.
+The key input is an already resolved origin and a configured identity. A
+real adapter must supply these after connection resolution. It must also
+settle every helper and account for shared-batch results before closing a
+decision window.
+
+Real admission, membership and connection changes, counters, disclosure
+and cost limits, adapter validation, metrics and operational recovery need
+separate proof before wiring this into a service. These tests authorize
+no speculative checker, provider call or change in service behavior.
+
+### Integration requirements
+
 1. **Classify time at its source.** Add an optional internal observer to
    `providers/http.py` for the live provider send only. In `_post_once`, retain the
    attempted timeout, the decision's absolute bound and `_Attempt.began` (pool acquired,

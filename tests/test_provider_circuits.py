@@ -281,6 +281,57 @@ def test_default_path_has_no_listener() -> None:
     assert availability.observing() is None
 
 
+def test_an_exactly_expired_noninteger_clock_sample_never_counts(tick: Time) -> None:
+    table = CircuitTable()
+    key = subject(table)
+    tick.now = 99.003
+    timeout(table, tick, key, "one")
+    assert tick.now == 100.003
+    tick.now = 120
+    timeout(table, tick, key, "two")
+    tick.now = 159.003
+    timeout(table, tick, key, "three")
+    assert tick.now == 160.003
+    with table.decision("still-closed") as steps:
+        assert draw(steps, key, tick, "ok")
+
+
+def pool_timeout(steps: Window, key: bytes) -> None:
+    permit = steps.admit(key)
+    assert permit
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.PoolTimeout("local pool full")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(refuse)) as client,
+        pytest.raises(ProviderError) as refused,
+        permit.transport(),
+    ):
+        from mendari.providers import http
+
+        http.post_json(client, "https://trial.invalid/", {}, headers={}, timeout_s=1, allowed=True)
+    assert refused.value.code == "unavailable"
+    assert permit.exchange and not permit.exchange.started and permit.exchange.attempts == 1
+
+
+def test_a_metered_pool_refusal_is_a_logical_call_without_an_attempt_start(tick: Time) -> None:
+    table = CircuitTable()
+    key = subject(table)
+    timeout(table, tick, key, "one", "two")
+    with table.decision("mixed") as mixed:
+        assert draw(mixed, key, tick, "timeout")
+        pool_timeout(mixed, key)
+    assert not mixed.events["open"]
+    timeout(table, tick, key, "three")
+    tick.wait(10)
+    with table.decision("probe") as probe:
+        pool_timeout(probe, key)
+    assert probe.events == {"probe": 1, "reopen": 1}
+    with table.decision("not-yet") as denied:
+        assert not denied.admit(key)
+
+
 @pytest.mark.parametrize("limit", [0, 1025, True])
 def test_invalid_table_bounds_are_refused(limit: int) -> None:
     with pytest.raises(ValueError, match="capacity"):
