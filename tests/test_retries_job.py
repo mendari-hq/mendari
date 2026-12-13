@@ -31,7 +31,7 @@ def test_saved_integration_runs_exercised_both_loss_boundaries_and_recovery() ->
         assert report["decisions"] == report["decide_calls"] > 0
         assert report["starts"] == report["receipts"] > 0
         assert report["kills_asked"] == len(report["recovery_s"]) == kills
-        assert all(0 < seconds for seconds in report["recovery_s"])
+        assert all(seconds > 0 for seconds in report["recovery_s"])
         assert report["drops"]["before"] > 0 and report["drops"]["after"] > 0
         assert report["tokens"] is (backend == "postgres")
         assert (report["tokens_checked"] > 0) is report["tokens"]

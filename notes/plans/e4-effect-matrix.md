@@ -5,7 +5,8 @@ application and while reading its answer. This slice interrupts the database
 transaction that publishes the requested result. It uses the [ADR-0037
 contract](../../docs/decisions/ADR-0037-the-retry-contract.md) and the
 [operation gates](e4-replay-completion.md#gates-for-each-operation) at local
-integration `fd1c3ea2`. It changes no server, client, release or CI job.
+integration `fd1c3ea2`. The Postgres checks at `d7ce3c0a` use the same
+business observations and account for the different write boundary.
 
 ## Reproduce on synthetic SQLite
 
@@ -29,6 +30,22 @@ their public names, for example `MENDARI_RETRY_EFFECTS=complete_upload,pull_agen
 Only `all` requests complete coverage. Filtering that run leaves an explicit
 failure with the missing methods and boundaries. Do not distribute the
 accounting fixture across pytest workers.
+
+## Direct and pooled Postgres
+
+With the project’s disposable Postgres and PgBouncer fixtures configured,
+run the same inventory separately through each connection. Use a pinned
+local test server and the test database settings from the contributor guide.
+
+```sh
+MENDARI_RETRY_EFFECTS=all MENDARI_RETRY_BACKEND=postgres python -m pytest -n0 tests/test_retry_effects.py
+MENDARI_RETRY_EFFECTS=all MENDARI_RETRY_BACKEND=pooler python -m pytest -n0 tests/test_retry_effects.py
+```
+
+Both runs passed 152 tests, including the 136 required interruptions and
+two additional checks of the Postgres boundary. Direct took 255.21 seconds
+and transaction pooling took 278.03 seconds on the shared test host.
+The SQLite and Postgres counts below describe the same 68 operations.
 
 ## Observations on 2026-12-13 UTC
 
@@ -86,11 +103,11 @@ from a second in-process registry.
    binding update, first-sight deployment, content staging or cleanup cannot
    select that commit.
 2. Install `db.commit.before` or `db.commit.after` only inside that invocation.
-   SQLite executes and judges the writes before either point. Require exactly
-   one interruption, complete matching write counts, an unfenced session and
-   the expected committed flag. An exception at the first point rolls back
-   the writes. At the second point the writes survive even though the
-   application lost the return from COMMIT.
+   Require one interruption, an unfenced session and the expected committed
+   flag. At the first point SQLite has applied the writes, so the observer
+   requires exact counts and the exception rolls them back. Postgres has yet
+   to send its pipeline, so counts must be absent there. At the second point
+   both backends require exact counts and the writes survive the lost reply.
 3. Read durable progress outside the writer. Check the exact event sequence,
    business count or state transition, and the presence or absence of the
    selected event hashes. When a reservation remains live, first require a
@@ -124,9 +141,28 @@ cover both a fresh answer after rollback and two consistently wrong replays.
 The wrong-event control sends a real request that succeeds and still requires
 the observer to report a missed cut.
 
+## Two application instances
+
+The [saved results](e4-trials/integration.json) at `adde997d` use the
+CI retry workload, seed 4, the synthetic actions agent and a 10% drop
+probability on keyed requests. Requests include retries and reads. Each
+simulated crash replaces one application instance between reservation and
+recording. The other instance uses the same database.
+
+| Database | Requests | Dropped before / after | Decisions asked / recorded | Starts / receipts | Recoveries in seconds |
+|---|---:|---:|---:|---:|---|
+| SQLite | 10,004 | 474 / 509 | 1,783 / 1,783 | 711 / 711 | 27.61, 27.75, 29.04 |
+| Postgres | 2,004 | 87 / 105 | 365 / 365 | 136 / 136 | 27.49, 27.91 |
+
+Both runs reported zero duplicates, repeated effects, starts after a stop
+or refused traces. The Postgres run checked 644 release tokens. SQLite
+ran with signing disabled. The [saved-run test](../../tests/test_retries_job.py)
+rechecks both interruption types, recoveries and receipt counts. The SDK
+requires a [fresh judgment before execution](e4-transport-matrix.md#recovering-an-answer-and-running-an-effect).
+
 ## Limits
 
-These are deterministic SQLite failure injections. The request exception
+These are deterministic application failure injections. The request exception
 unwinds in the same interpreter. No process is killed. A known busy save
 does not test the consent needed after losing a worker that might have
 spent money. The lease adjustment tests takeover without timing a real wait.
@@ -134,9 +170,9 @@ A rolled-back request can repeat preparatory work such as audited input
 reads, fixture calls or a test run. The checks make no claim about the
 number of executions at an external provider.
 
-This slice does not establish PostgreSQL or pooler behavior, a socket cut
-with an unknown COMMIT outcome, stale owners or contention, restart and
-mixed-writer behavior, a headerless derived hook, or every authorization,
-lifetime or paid-work permutation. Natural and excluded operations are
+This matrix leaves separate tests for a socket cut with an unknown COMMIT
+outcome, stale owners, contention, process restart, mixed writers,
+a headerless derived hook and all combinations of permissions, expiry
+and paid work. Natural and excluded operations are
 outside the 68 methods. This work leaves the production target at 0.5.0.
 No deployment was inspected or changed.

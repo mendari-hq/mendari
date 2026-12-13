@@ -55,6 +55,26 @@ relative database performance.
   on SQLite and 0.64 s on PostgreSQL. The benchmark returned all 100
   replies without refusal, including 80 new decisions and 20 retries.
 
+## SQLite queue follow-up
+
+The [repeat at `edf2568a`](engine-100k-41-sqlite-queue.json) completed
+all nine stages. The original and repeated SQLite trials agree on the
+entire logical fixture and the independent export digest. The queue now
+reads a bounded priority prefix and loads feedback for selected rows.
+The [comparison test](../../../tests/test_bench_scale.py) checks every
+cell's page size, all 680 audited reads and the deep offset of 7,950.
+
+| Measurement | Original SQLite | Revised SQLite |
+|---|---:|---:|
+| Sum of 90 timed requests | 14.375 s | 4.036 s |
+| Largest hot viewer time with an agent match | 1,629.34 ms | 13.31 ms |
+| Deep read | 166.60 ms | 114.66 ms |
+
+The slowest revised sample still took 955.81 ms for a small organization's
+filtered viewer request. These shared-host samples do not establish a
+latency bound. The [interrupted million-event result](engine-1m-41-sqlite-queue-failure.json)
+remains a failed run and recorded no underlying exception.
+
 ## Why the database plan matters
 
 On the [separate 10,000-event sample](plans-10000.json), explaining the

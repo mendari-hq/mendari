@@ -1,0 +1,430 @@
+{
+  "qualifying": false,
+  "pair": {
+    "a": {
+      "keyed": {
+        "change_pct": -6.81636,
+        "same_skew_per_s": 83.13333333333334,
+        "skewed_per_s": 77.46666666666667,
+        "within_5pct": false
+      },
+      "unkeyed": {
+        "change_pct": -13.94052,
+        "same_skew_per_s": 71.73333333333333,
+        "skewed_per_s": 61.733333333333334,
+        "within_5pct": false
+      }
+    },
+    "b": {
+      "same-skew": {
+        "combined_wait_p99_ms": null,
+        "combined_wait_p99_ns": null,
+        "first_held": false,
+        "p99_held": false,
+        "p99_ms": 478.982583,
+        "p99_ns": 478982583,
+        "sent": 327
+      },
+      "skewed": {
+        "combined_wait_p99_ms": null,
+        "combined_wait_p99_ns": null,
+        "first_held": true,
+        "p99_held": false,
+        "p99_ms": 596.1135,
+        "p99_ns": 596113500,
+        "sent": 327
+      }
+    },
+    "both_lower": null,
+    "matched": false,
+    "mirrored": false,
+    "shape": "two",
+    "target": "direct",
+    "withheld": [
+      "same-skew failed delivery, progress or ordinary checks",
+      "skewed failed delivery, progress or ordinary checks",
+      "A useful rates must be positive and within 5% in each key class",
+      "missing or incomplete B latency or wait measurements"
+    ]
+  },
+  "runs": [
+    {
+      "commit": "32054a08",
+      "format": "mendari-load/1",
+      "baseline": "tests/baselines/bench_chain.json",
+      "minutes": 1.4,
+      "load": [
+        2.0,
+        4.1
+      ],
+      "source_file_sha256": "c9c56b39f7d0b488a725773759a90f06bc8e909a9f2b83afbf51ea35341a2afe",
+      "shape": "two",
+      "target": "direct",
+      "capacity": 218.54,
+      "phase_s": 15.0,
+      "delay_ms": 1.0,
+      "a_offered_per_s": 249.8,
+      "b_offered_per_s": 21.9,
+      "a_statuses_by_key": {
+        "keyed": {
+          "503": 1187,
+          "200": 2460,
+          "error": 101
+        },
+        "unkeyed": {
+          "200": 2063,
+          "503": 1556,
+          "error": 126
+        }
+      },
+      "b_statuses": {
+        "alone": {
+          "200": 328
+        },
+        "strangers": {
+          "200": 328
+        },
+        "beside": {
+          "200": 326,
+          "error": 1
+        },
+        "stopped": {
+          "200": 326,
+          "error": 2
+        }
+      },
+      "unrecorded": 0,
+      "verified": true,
+      "routing": "same-skew",
+      "mirrored": false,
+      "observed": true,
+      "scored": true,
+      "wire": false,
+      "stop_confirmed": true,
+      "priming": {
+        "successes": 4,
+        "recorded": 4,
+        "limits_by_worker": [
+          {
+            "threads": 40,
+            "total": 32,
+            "per_org": 16,
+            "mixed": true,
+            "held": 0,
+            "effective_share": 16
+          },
+          {
+            "threads": 40,
+            "total": 32,
+            "per_org": 16,
+            "mixed": true,
+            "held": 0,
+            "effective_share": 16
+          }
+        ]
+      },
+      "isolation": {
+        "rule": "beside B p99 and first <= 1.20 times alone B p99",
+        "factor": 1.2,
+        "alone_p99_ms": 73.88550000000001,
+        "beside_p99_ms": 478.98258300000003,
+        "beside_first_ms": 170.609375,
+        "limit_ms": 88.6626,
+        "p99_held": false,
+        "first_held": false,
+        "stopped_limit_ms": 728.982583,
+        "stopped_held": true,
+        "zero_refusals": false
+      },
+      "schedule": {
+        "org-a": {
+          "planned": 9991,
+          "confirmed": 9659,
+          "duplicates": 0,
+          "unexpected": 0,
+          "wrong_key": 332,
+          "wrong_worker": 332,
+          "unprimed": 332,
+          "missing": 0,
+          "outside": {
+            "warm": {
+              "due": 0,
+              "sent": 0,
+              "finished": 0
+            },
+            "drain": {
+              "due": 2357,
+              "sent": 2357,
+              "finished": 2375
+            },
+            "gap": {
+              "due": 141,
+              "sent": 141,
+              "finished": 138
+            }
+          },
+          "outside_statuses": {
+            "503": 926,
+            "200": 1467,
+            "error": 105
+          },
+          "outside_invalid_samples": 105,
+          "outside_unrecorded": 0
+        },
+        "org-b": {
+          "planned": 1596,
+          "confirmed": 1590,
+          "duplicates": 0,
+          "unexpected": 0,
+          "wrong_key": 6,
+          "wrong_worker": 6,
+          "unprimed": 6,
+          "missing": 0,
+          "outside": {
+            "warm": {
+              "due": 66,
+              "sent": 66,
+              "finished": 65
+            },
+            "drain": {
+              "due": 206,
+              "sent": 206,
+              "finished": 209
+            },
+            "gap": {
+              "due": 13,
+              "sent": 13,
+              "finished": 10
+            }
+          },
+          "outside_statuses": {
+            "200": 282,
+            "error": 3
+          },
+          "outside_invalid_samples": 3,
+          "outside_unrecorded": 0
+        },
+        "strangers": {
+          "planned": 3747,
+          "confirmed": 3746,
+          "duplicates": 0,
+          "unexpected": 0,
+          "wrong_key": 1,
+          "wrong_worker": 1,
+          "unprimed": 1,
+          "missing": 0,
+          "outside": {
+            "warm": {
+              "due": 0,
+              "sent": 0,
+              "finished": 0
+            },
+            "drain": {
+              "due": 0,
+              "sent": 1,
+              "finished": 3
+            }
+          },
+          "outside_statuses": {
+            "401": 1
+          },
+          "outside_invalid_samples": 0,
+          "outside_unrecorded": 0
+        }
+      },
+      "misanswered": {
+        "late": 11,
+        "latest_ms": 131.9,
+        "count": 241
+      }
+    },
+    {
+      "commit": "32054a08",
+      "format": "mendari-load/1",
+      "baseline": "tests/baselines/bench_chain.json",
+      "minutes": 1.39,
+      "load": [
+        4.1,
+        6.6
+      ],
+      "source_file_sha256": "59289e5e47095de1150296b3966a12b5999dffa066096e7e9881af31c3636b8c",
+      "shape": "two",
+      "target": "direct",
+      "capacity": 218.54,
+      "phase_s": 15.0,
+      "delay_ms": 1.0,
+      "a_offered_per_s": 249.8,
+      "b_offered_per_s": 21.9,
+      "a_statuses_by_key": {
+        "keyed": {
+          "503": 1250,
+          "200": 2395,
+          "error": 102
+        },
+        "unkeyed": {
+          "200": 2039,
+          "503": 1585,
+          "error": 122
+        }
+      },
+      "b_statuses": {
+        "alone": {
+          "200": 328
+        },
+        "strangers": {
+          "200": 328
+        },
+        "beside": {
+          "200": 325,
+          "error": 2
+        },
+        "stopped": {
+          "200": 323,
+          "error": 4
+        }
+      },
+      "unrecorded": 0,
+      "verified": true,
+      "routing": "skewed",
+      "mirrored": false,
+      "observed": true,
+      "scored": true,
+      "wire": false,
+      "stop_confirmed": true,
+      "priming": {
+        "successes": 4,
+        "recorded": 4,
+        "limits_by_worker": [
+          {
+            "threads": 40,
+            "total": 32,
+            "per_org": 16,
+            "mixed": true,
+            "held": 0,
+            "effective_share": 16
+          },
+          {
+            "threads": 40,
+            "total": 32,
+            "per_org": 16,
+            "mixed": true,
+            "held": 0,
+            "effective_share": 16
+          }
+        ]
+      },
+      "isolation": {
+        "rule": "beside B p99 and first <= 1.20 times alone B p99",
+        "factor": 1.2,
+        "alone_p99_ms": 192.018791,
+        "beside_p99_ms": 596.1134999999999,
+        "beside_first_ms": 59.218624999999996,
+        "limit_ms": 230.422549,
+        "p99_held": false,
+        "first_held": true,
+        "stopped_limit_ms": 846.1135,
+        "stopped_held": false,
+        "zero_refusals": false
+      },
+      "schedule": {
+        "org-a": {
+          "planned": 9991,
+          "confirmed": 9670,
+          "duplicates": 0,
+          "unexpected": 0,
+          "wrong_key": 321,
+          "wrong_worker": 321,
+          "unprimed": 321,
+          "missing": 0,
+          "outside": {
+            "warm": {
+              "due": 0,
+              "sent": 0,
+              "finished": 0
+            },
+            "drain": {
+              "due": 2324,
+              "sent": 2324,
+              "finished": 2344
+            },
+            "gap": {
+              "due": 174,
+              "sent": 174,
+              "finished": 160
+            }
+          },
+          "outside_statuses": {
+            "503": 1020,
+            "error": 97,
+            "200": 1381
+          },
+          "outside_invalid_samples": 97,
+          "outside_unrecorded": 0
+        },
+        "org-b": {
+          "planned": 1596,
+          "confirmed": 1587,
+          "duplicates": 0,
+          "unexpected": 0,
+          "wrong_key": 9,
+          "wrong_worker": 9,
+          "unprimed": 9,
+          "missing": 0,
+          "outside": {
+            "warm": {
+              "due": 66,
+              "sent": 66,
+              "finished": 65
+            },
+            "drain": {
+              "due": 203,
+              "sent": 204,
+              "finished": 206
+            },
+            "gap": {
+              "due": 16,
+              "sent": 16,
+              "finished": 12
+            }
+          },
+          "outside_statuses": {
+            "200": 283,
+            "error": 3
+          },
+          "outside_invalid_samples": 3,
+          "outside_unrecorded": 0
+        },
+        "strangers": {
+          "planned": 3747,
+          "confirmed": 3746,
+          "duplicates": 0,
+          "unexpected": 0,
+          "wrong_key": 1,
+          "wrong_worker": 1,
+          "unprimed": 1,
+          "missing": 0,
+          "outside": {
+            "warm": {
+              "due": 0,
+              "sent": 0,
+              "finished": 0
+            },
+            "drain": {
+              "due": 0,
+              "sent": 0,
+              "finished": 2
+            }
+          },
+          "outside_statuses": {},
+          "outside_invalid_samples": 0,
+          "outside_unrecorded": 0
+        }
+      },
+      "misanswered": {
+        "late": 0,
+        "latest_ms": 0.0,
+        "count": 230
+      }
+    }
+  ]
+}

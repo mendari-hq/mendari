@@ -186,3 +186,22 @@ in at least four of five matched pairs on that path. Check both paths.
 The `isolation_passes` count uses the original 1.20× bound independently.
 None of the flags qualifies a deployment. Keep controls with wire timing
 or the observer off in different directories.
+
+## First direct pair
+
+The [first pair](results/placement-first-pair.json) at `32054a08` used two
+workers, direct Postgres and 1 ms of delay. Both arms recorded the four
+priming requests, confirmed the stop and verified the chain. Neither passed
+the delivery or isolation check. The table uses milliseconds and rounds
+only for display.
+
+| Placement | B confirmed / offered | Solo p99 | 1.20× limit | Beside p99 | First beside |
+|---|---:|---:|---:|---:|---:|
+| Same skew | 1,590 / 1,596 | 73.886 | 88.663 | 478.983 | 170.609 |
+| Opposite skew | 1,587 / 1,596 | 192.019 | 230.423 | 596.114 | 59.219 |
+
+Six and nine B requests respectively ended in transport errors, including
+three outside the scored phases in each arm. A's keyed and unkeyed useful
+rates decreased by 6.82% and 13.94%. Both exceeded the 5% matching tolerance.
+The comparison therefore withholds attribution. This is one failed pair on
+a shared machine. It supplies no basis for changing the serving defaults.
