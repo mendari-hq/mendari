@@ -248,6 +248,12 @@ _LOG_WRITES = {
 }
 BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     **dict.fromkeys(_LOG_WRITES, "an engine or registry integrator's unchained log write"),
+    ("mendari.core.db:Backend.select", "a statement: read.sql"): (
+        "nothing. _single_read accepts only plain SELECTs without row locks"
+    ),
+    (f"{_IDEMPOTENCY}._read", "a statement: read.sql"): (
+        "nothing. _lookup_read joins a request key to its ordered parts"
+    ),
     ("mendari.core.log.heads:newest_head", "a statement: NEWEST_HEAD"): (
         "nothing: ENGINE.newest selects the most recent signed engine head"
     ),

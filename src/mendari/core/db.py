@@ -2277,6 +2277,8 @@ def _single_read(query: Read | Callable[[], Read]) -> Read:
     read = query() if callable(query) else query
     if read.lock:
         raise ValueError("a read-only transaction cannot lock rows")
+    if read.sql.split(maxsplit=1)[0].upper() != "SELECT":
+        raise ValueError("a single lookup requires a plain SELECT")
     return read
 
 
