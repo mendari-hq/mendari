@@ -328,7 +328,32 @@ def capture(scratch: Path, sample: str, *, child: str = "") -> Document:
     return _launch(folder, "worker")
 
 
-def _process(run: Document, role: str) -> Document:
+def _failure_location(run: Document, expected: Mapping[str, object]) -> str:
+    """Locate a failed launch without reproducing a test message or path from the child."""
+    report = run.get("report")
+    if not isinstance(report, dict) or not isinstance(report.get("nodes"), dict):
+        return ""
+    for node in expected:
+        observed = report["nodes"].get(node)
+        if not isinstance(observed, dict):
+            continue
+        for phase in ("setup", "call", "teardown"):
+            steps = observed.get("steps")
+            for step in steps if isinstance(steps, list) else ():
+                if not isinstance(step, dict) or step.get("phase") != phase:
+                    continue
+                child = step.get("child")
+                if isinstance(child, dict):
+                    code = child.get("returncode")
+                    if type(code) is int and code != 0:
+                        return f"child {node} {phase} returncode={code}"
+            phases = observed.get("phases")
+            if isinstance(phases, list) and [phase, "failed"] in phases:
+                return f"worker {node} {phase}"
+    return ""
+
+
+def _process(run: Document, role: str, expected: Mapping[str, object] | None = None) -> Document:
     import mendari
 
     report = run.get("report")
@@ -343,7 +368,12 @@ def _process(run: Document, role: str) -> Document:
         or report.get("ticket") != run["ticket"]
         or not run["ticket"].startswith(role + "-")
     ):
-        raise ValueError(f"incomplete or inconsistent {role} report")
+        location = _failure_location(run, expected or {})
+        code = run.get("returncode")
+        status = str(code) if type(code) is int else "unknown"
+        raise ValueError(
+            f"incomplete or inconsistent {role} report (returncode={status}) {location}".rstrip()
+        )
     imports = report["imports"]
     if (
         report["version"] != mendari.__version__
@@ -393,7 +423,7 @@ def reconcile(
     exceptions: tuple[tuple[str, str], ...],
 ) -> Document:
     """Check each step, including multiplicity, against an independently supplied inventory."""
-    worker = _process(run, "worker")
+    worker = _process(run, "worker", expected)
     nodes = worker["nodes"]
     if (
         not expected

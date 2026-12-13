@@ -37,6 +37,7 @@ PRIVATE = "E6-PRIVATE-"
 class Case:
     stored: bytes = field(repr=False)
     member: bytes = field(repr=False)
+    record_sha256: str = field(repr=False)
 
 
 def encode(value: Any) -> bytes:
@@ -137,30 +138,41 @@ def capture() -> dict[str, Case]:
                 )
             assert row and row["writer"] == 5
             stored = row["record"].encode()
-            assert hashlib.sha256(stored).hexdigest() == json.loads(row["payload"])["record_sha256"]
+            committed = json.loads(row["payload"])["record_sha256"]
+            assert hashlib.sha256(stored).hexdigest() == committed
             member = projection(agent, result)
             assert PRIVATE.encode() not in stored + member
             record = json.loads(stored)
             assert (
                 record["input"] is None and not {"policy_replay", "record_format"} & record.keys()
             )
-            cases[name] = Case(stored, member)
+            cases[name] = Case(stored, member, committed)
     return cases
 
 
-def _bridge(case: Case) -> replay.Report:
+def _bridge(name: str, case: Case) -> replay.Report:
+    # The caller can swap both halves of a pair without breaking agreement.
+    # Check the named synthetic input and the original event digest separately.
+    assert hashlib.sha256(case.stored).hexdigest() == case.record_sha256
+    record = json.loads(case.stored)
+    expected = PhiPolicy("hash", hash_key=bytes(32)).input_hash(
+        {"message": {"body": PRIVATE + name}}
+    )
+    assert record["input_hash"] == expected
     # Only the actual writer bytes count here. Separately borrow the proposed
     # envelope's common-field check to reject a projection paired with the wrong row.
     report = replay.document(case.stored, candidate=True)
     assert report == replay.Report("legacy") and report.exit_code == 2
     paired = replay_wire.Stored.model_validate(
         {
-            **json.loads(case.stored),
+            **record,
             "record_format": replay_wire.RECORD,
             "policy_replay": json.loads(case.member),
         }
     )
-    assert paired.agrees(replay_wire.read(case.member))
+    member = replay_wire.read(case.member)
+    assert paired.agrees(member)
+    assert member.observed.held_from == {"stacked": "HUMAN_REVIEW", "shadow": "AUTO"}.get(name)
     return report
 
 
@@ -273,7 +285,7 @@ def run(cases: dict[str, Case], python: str, seed: int) -> dict[str, Any]:
     assert len({case.stored for case in cases.values()}) == len(CASES)
     members = [case.member for case in cases.values()]
     assert len(set(members)) == len(CASES)
-    bridge = [_bridge(case) for case in cases.values()]
+    bridge = [_bridge(name, case) for name, case in cases.items()]
 
     source = math64.native_profile()
     order = ["abcd".index(k) for k in frozenset(["a", "b", "c", "a"])]
