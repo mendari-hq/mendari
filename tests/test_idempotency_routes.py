@@ -8,11 +8,13 @@ by a list kept by hand. Every request is synthetic."""
 from __future__ import annotations
 
 import hashlib
+import os
 import socket
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from starlette.routing import BaseRoute, Mount
@@ -35,12 +37,65 @@ def walk(routes: list[BaseRoute], prefix: str = "") -> Iterator[tuple[str, str]]
             yield method, prefix + str(getattr(route, "path", ""))
 
 
-def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _test_database_endpoints() -> set[tuple[str, str]]:
+    """Loopback (host, port) pairs for the configured disposable Postgres and pooler URLs."""
+    endpoints: set[tuple[str, str]] = set()
+    for name in ("MENDARI_TEST_DATABASE_URL", "MENDARI_TEST_POOLER_URL"):
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").lower()
+        if host in _LOOPBACK:
+            endpoints.add((host, str(parts.port or 5432)))
+    return endpoints
+
+
+def offline(monkeypatch: pytest.MonkeyPatch, *, allow_test_db: bool = False) -> None:
+    real_getaddrinfo = socket.getaddrinfo
+    allowed = _test_database_endpoints() if allow_test_db else set()
+
     def refused(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("the inventory attempted a network connection")
 
+    def resolve(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if (
+            allowed
+            and isinstance(host, str)
+            and port is not None
+            and (host.lower(), str(port)) in allowed
+        ):
+            return real_getaddrinfo(host, port, *args, **kwargs)
+        pytest.fail("the inventory attempted a network connection")
+
     monkeypatch.setattr(socket, "create_connection", refused)
-    monkeypatch.setattr(socket, "getaddrinfo", refused)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
+def test_offline_guard_allows_only_configured_loopback_test_database_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "postgresql://u:p@localhost:5432/mendari_test")
+    monkeypatch.setenv("MENDARI_TEST_POOLER_URL", "postgresql://u:p@example.invalid:6432/mendari")
+    with monkeypatch.context() as strict:
+        offline(strict)
+        with pytest.raises(pytest.fail.Exception, match="network connection"):
+            socket.getaddrinfo("localhost", "5432")
+    with monkeypatch.context() as with_db:
+        offline(with_db, allow_test_db=True)
+        assert socket.getaddrinfo("localhost", "5432", type=socket.SOCK_STREAM)
+        for bad_host, bad_port in (
+            ("localhost", "80"),
+            ("agent.test", "443"),
+            ("example.invalid", "6432"),
+        ):
+            with pytest.raises(pytest.fail.Exception, match="network connection"):
+                socket.getaddrinfo(bad_host, bad_port)
+        with pytest.raises(pytest.fail.Exception, match="network connection"):
+            socket.create_connection(("localhost", 5432))
 
 
 @pytest.mark.parametrize("mode", MODES)

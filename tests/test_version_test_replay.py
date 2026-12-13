@@ -43,7 +43,7 @@ PRIVATE = "synthetic-behaviour-name-never-retained"
 
 @pytest.fixture(autouse=True)
 def local(monkeypatch: pytest.MonkeyPatch) -> None:
-    offline(monkeypatch)
+    offline(monkeypatch, allow_test_db=True)
     monkeypatch.setattr(retrying, "_pause", lambda _: None)
 
 

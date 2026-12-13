@@ -58,7 +58,7 @@ USAGE = {"input_tokens": 12, "output_tokens": 7, "cost_usd": 0.125}
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    offline(monkeypatch)
+    offline(monkeypatch, allow_test_db=True)
     monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
 
 
