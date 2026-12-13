@@ -10,8 +10,8 @@
 #   ./mendari-site stop        stop everything; the data stays
 #   ./mendari-site upgrade     check, back up, migrate when needed, start the new version
 #                              --check for read-only checks, --resume after interruption
-#   ./mendari-site rollback    back to the version before the last upgrade, if it can open the
-#                              database; --restore F: across a migration, with its backup F
+#   ./mendari-site rollback    return to a compatible version; across a migration or retry
+#                              change, use --restore F with the recorded stopped backup
 #   ./mendari-site backup      back the database up now
 #   ./mendari-site restore F   put a backup back, verified, with all automation held
 #                              --resume for an interrupted restore or rollback restore
@@ -59,6 +59,8 @@ print(json.load(answer)["status"])'
 VERIFY='mendari audit verify --db "$DATABASE_URL"'
 # Set by a rollback for the restore it runs: the newer version it leaves.
 rollback_from=
+resume_rollback=
+retry_cut=
 
 say() {
     printf '%s\n' "$*"
@@ -262,11 +264,18 @@ opens_with() {
     esac
     number='[1-9][0-9]{0,8}'
     hash='(-|[0-9a-f]{64})'
-    printf '%s\n' "$answer" | grep -Eq "^site/2 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) ${hash}[.]$hash $hash (unsigned|signed|unknown)$" ||
+    version="(0|$number)[.](0|$number)[.](0|$number)"
+    printf '%s\n' "$answer" | grep -Eq "^site/3 [0-9]+-[0-9]+ $number (0|$number) $number $number (fresh|keep|none) ${hash}[.]$hash $hash (unsigned|signed|unknown) $version $hash$" ||
         die "the engine and registry check was incomplete. Nothing was switched."
-    read -r _ db_id engine registry write_engine write_registry origin engine_log registry_log history <<EOF
+    read -r _ db_id engine registry write_engine write_registry origin engine_log registry_log history release request_key <<EOF
 $answer
 EOF
+    # The release inside each exact image decides this, even without a
+    # registry. An image tag, an absent registry or engine /5 cannot.
+    case $release in
+    0.[0-4].* | 0.5.0) retries=legacy ;;
+    *) retries=current ;;
+    esac
     observed=$engine.$registry
     [ "$registry" -ne 0 ] || write_registry=0
     supported=$write_engine.$write_registry
@@ -335,18 +344,36 @@ preflight() {
         seen=$observed
         source_state=$verdict
         source_history=$history
+        source_version=$release
+        source_retries=$retries
+        request_identity=$request_key
         engine_identity=$engine_log
         registry_identity=$registry_log
         opens_with "$image"
         if [ "$db_id" != "$database" ] || [ "$observed" != "$seen" ] || ! same_logs; then
-            die "the two images saw different databases, marks or log identities. Nothing was changed."
+            die "the two images saw different databases, marks or key identities. Nothing was changed."
         fi
         after_marks=$supported
+        target_version=$release
+        case $source_retries-$retries in
+        legacy-current) retry_cut=forward ;;
+        current-legacy) retry_cut=reverse ;;
+        *) retry_cut= ;;
+        esac
     fi
 }
 
 same_logs() {
-    [ "$engine_log" = "$engine_identity" ] && [ "$registry_log" = "$registry_identity" ]
+    [ "$engine_log" = "$engine_identity" ] && [ "$registry_log" = "$registry_identity" ] &&
+        [ "$request_key" = "$request_identity" ]
+}
+
+retry_advice() {
+    say "Retry cutover $source_version to $target_version requires a drain and a verified stopped backup."
+    say "Keep admission, retry queues and external schedules paused. Drain all other writers."
+    say "Reconcile unanswered requests and paid job steps against progress and provider usage before any resend."
+    say "Check for committed versions or datasets. Let old temporary uploads expire and start a new upload only if needed."
+    say "Keep MENDARI_INPUT_HASH_KEY unchanged. Seek fresh authorization for unresolved actions."
 }
 
 pending() {
@@ -366,7 +393,7 @@ require_no_restore() {
 require_finished() {
     require_no_restore
     if pending; then
-        die "an upgrade is unfinished. Keep the writers stopped. Check backups/.upgrade and run ./mendari-site upgrade --resume before starting, restoring or switching images."
+        die "an upgrade is unfinished. Keep the writers stopped. Check backups/.upgrade-pending and run ./mendari-site upgrade --resume before starting, restoring or switching images."
     fi
 }
 
@@ -390,12 +417,14 @@ upgrade_record() {
 
 record_forward() {
     upgrade_record "$1" "$current" "$current_id" "$image" "$next_id" "$database" \
-        "$before_marks" "$after_marks" "$backup_made" "$engine_identity" "$registry_identity" "$seen"
+        "$before_marks" "$after_marks" "$backup_made" "$engine_identity" "$registry_identity" "$seen" \
+        "$source_version" "$target_version" "$request_identity" "$retry_cut"
 }
 
 record_back() {
     upgrade_record verify "$image" "$next_id" "$current" "$current_id" "$database" \
-        "$after_marks" "$before_marks" "$backup_made" "$engine_identity" "$registry_identity" "$seen"
+        "$after_marks" "$before_marks" "$backup_made" "$engine_identity" "$registry_identity" "$seen" \
+        "$target_version" "$source_version" "$request_identity"
 }
 
 # A backup now, by the jobs: in their container when it runs, else in one of their image (the
@@ -572,7 +601,7 @@ cmd_status() {
     say "Mendari at $(setting MENDARI_PUBLIC_URL)"
     say "Image: $(setting MENDARI_IMAGE)"
     if pending; then
-        say "Upgrade unfinished. Keep the services stopped and check backups/.upgrade before ./mendari-site upgrade --resume."
+        say "Upgrade unfinished. Keep the services stopped and check backups/.upgrade-pending before ./mendari-site upgrade --resume."
     fi
     if restoring; then
         say "Restore unfinished. Keep both databases and backups/.restore-pending. Once the original command has stopped, use ./mendari-site restore --resume."
@@ -595,7 +624,7 @@ cmd_status() {
 }
 
 cmd_backup() {
-    require_no_restore
+    require_finished
     need_settings
     need_docker
     back_up || die "the backup failed. The lines above say why."
@@ -699,30 +728,41 @@ upgrade_to() {
     fresh=
     backup_made=
     if [ -n "$existing" ]; then
+        if [ "$retry_cut" = reverse ]; then
+            retry_advice
+            require_unsigned_registry
+            history=$source_history
+            require_unsigned_registry
+            die "the older release cannot safely read later retry records. Keep this database and repair forward, or use ./mendari-site rollback with the verified pre-upgrade backup. Nothing was switched."
+        fi
         [ "$verdict" != newer ] ||
             die "$image cannot open the engine or registry as it is now. Nothing was changed."
         [ "$verdict" != due ] || due=yes
         [ "$origin" != fresh ] || fresh=--fresh-origin
 
-        # The old release can no longer open at least one store. Only the
-        # recorded transition can explain it. Never replace the first backup
-        # with one taken after either store committed.
+        # Only the recorded transition can explain an incompatible source.
+        # A retry cut can also be pending without either mark moving.
         if [ -n "$resume" ] || [ "$source_state" != same ]; then
             evidence=verify
             if [ -n "$resume" ]; then
                 evidence=resume
                 [ -z "$check_only" ] || evidence=check
-            elif [ "$verdict" != same ]; then
+            elif [ "$verdict" != same ] || [ -n "$retry_cut" ]; then
                 die "the installed image and the stores disagree. A partly migrated database needs its original backups/.upgrade record and ./mendari-site upgrade --resume. Nothing was changed."
             fi
-            if ! backup_made=$(upgrade_note backup) || ! record_forward "$evidence"; then
-                die "cannot verify backups/.upgrade for these images, database and backup. Keep the services stopped. Put back the original files before retrying."
+            backup_made=$(upgrade_note backup) || die "the original upgrade record is missing."
+            if [ -n "$retry_cut" ] && [ "$backup_made" != - ]; then
+                # A writer after the dump could have changed reservations
+                # without moving either mark. Do not hide it with another stop.
+                writers_stopped
             fi
             # Engine first, registry second. No other intermediate pair is possible.
             case $seen in
             "$before_marks" | "$after_marks" | "${after_marks%.*}.${before_marks#*.}") ;;
             *) die "the stores do not match the recorded migration. Keep the services stopped." ;;
             esac
+            record_forward "$evidence" ||
+                die "cannot verify backups/.upgrade for these images, database and backup. Keep the services stopped. Put back the original files before retrying."
         fi
     else
         [ -z "$resume" ] || die "the database of the unfinished upgrade is missing. Nothing was changed."
@@ -730,7 +770,7 @@ upgrade_to() {
     fi
 
     steps=7
-    [ -z "$due$resume" ] || steps=9
+    [ -z "$due$resume$retry_cut" ] || steps=9
     [ -z "$check_only" ] || steps=2
     done_steps=0
     export MENDARI_IMAGE="$image"
@@ -738,6 +778,9 @@ upgrade_to() {
     if [ -n "$existing" ]; then
         store_line mendari-engine "$engine" "$write_engine"
         store_line mendari-registry "$registry" "$write_registry"
+        if [ -n "$retry_cut" ]; then
+            retry_advice
+        fi
     else
         say "No database yet (this deployment never started): nothing to migrate."
     fi
@@ -778,6 +821,7 @@ upgrade_to() {
         # In particular, opening an engine log never changes a registry identity.
         opens_with "$image"
         if [ "$db_id" != "$database" ] || [ "$observed" != "$seen" ] || [ "$supported" != "$after_marks" ] ||
+            [ "$release" != "$target_version" ] || [ "$request_key" != "$request_identity" ] ||
             [ "$registry_log" != "$registry_identity" ] ||
             { [ "${engine_identity%.*}" != - ] && [ "${engine_identity%.*}" != "${engine_log%.*}" ]; } ||
             { [ -z "$fresh" ] && [ "${engine_identity#*.}" != - ] && [ "${engine_identity#*.}" != "${engine_log#*.}" ]; }; then
@@ -785,7 +829,7 @@ upgrade_to() {
         fi
         engine_identity=$engine_log
     fi
-    if [ -n "$due$resume" ]; then
+    if [ -n "$due$resume$retry_cut" ]; then
         upgrade_across
     else
         upgrade_in_place
@@ -795,10 +839,15 @@ upgrade_to() {
 # Recheck the database involved, not just an exit status or a container's health.
 expect_marks() {
     opens_with "$1"
+    if [ "$1" = "$current" ]; then
+        [ "$release" = "$source_version" ] || return 1
+    else
+        [ "$release" = "$target_version" ] || return 1
+    fi
     [ "$db_id" = "$database" ] && [ "$observed" = "$2" ] && [ "$supported" = "$3" ] && same_logs
 }
 
-# No migration: the version running serves until the new one replaces it.
+# No migration or change of retry protocol.
 upgrade_in_place() {
     if [ -n "$existing" ]; then
         upgrade_step "A backup, before anything changes"
@@ -824,16 +873,45 @@ upgrade_in_place() {
     say "database, and changes nothing until it knows."
 }
 
+upgrade_stopped() {
+    trap - EXIT
+    if pending; then
+        say "Keep admission and retry queues paused. Once the command and its containers have stopped, check ./mendari-site upgrade --resume --check before ./mendari-site upgrade --resume." >&2
+    fi
+    exit 1
+}
+
 upgrade_across() {
     upgrade_step "Stopping the version running ($current); the database stays up"
-    stop_writers || die "the version running could not be stopped. Nothing was migrated."
+    if [ -n "$retry_cut" ]; then
+        trap 'upgrade_stopped' EXIT
+        if [ -z "$resume" ]; then
+            check_images
+            backup_made=-
+            if ! record_forward drain || ! pending || [ "$(upgrade_note backup)" != - ]; then
+                die "could not confirm a durable upgrade intent before the drain. Nothing was switched."
+            fi
+        fi
+    fi
+    if [ -z "$retry_cut" ] || [ "$backup_made" = - ]; then
+        stop_writers || die "the version running could not be stopped. Check every writer before resuming."
+    fi
+    writers_stopped
     expect_marks "$image" "$seen" "$after_marks" ||
         die "the database changed during the checks. Keep the services stopped and investigate."
     upgrade_step "A backup, with nothing writing to the database"
-    if [ -n "$resume" ]; then
-        say "Keeping backups/$backup_made, made before either store migrated."
+    if [ -n "$resume" ] && [ "$backup_made" != - ]; then
+        say "Keeping backups/$backup_made, made with writers stopped."
     else
+        if [ -n "$retry_cut" ]; then
+            in_engine "$VERIFY" >/dev/null && in_jobs forks ||
+                die "the stopped audit trail could not be verified. Nothing was switched."
+            writers_stopped
+        fi
         if ! backup_made=$(in_jobs upgrade-backup "$database"); then
+            if [ -n "$retry_cut" ]; then
+                die "the stopped backup was not confirmed. No migration or image switch was requested. Keep all writers stopped."
+            fi
             # No migration was requested. Still prove the original image opens
             # both stores before letting it (and its jobs) run again.
             unset MENDARI_IMAGE
@@ -844,6 +922,9 @@ upgrade_across() {
                 die "the backup failed, and $current did not start again (the lines above say why). Nothing was migrated: once that is put right, './mendari-site start' starts $current."
             die "the backup failed (the lines above say why), so nothing was migrated: $current serves again, and .env still names it."
         fi
+        writers_stopped
+        expect_marks "$image" "$seen" "$after_marks" ||
+            die "the database changed during the stopped backup. Nothing was switched."
         if ! record_forward prepare || ! pending || [ "$(upgrade_note backup)" != "$backup_made" ] ||
             ! cmp -s "$here/backups/.upgrade-pending" "$here/backups/.upgrade"; then
             die "the backup or upgrade intent could not be saved durably in backups/.upgrade. No migration was requested. Keep the services stopped and inspect the backup. If pending, run ./mendari-site upgrade --resume."
@@ -851,6 +932,7 @@ upgrade_across() {
         say "backup: $backup_made"
     fi
     check_images
+    writers_stopped
     upgrade_step "The database, brought up to date by the new version"
     if [ -n "$due" ]; then
         expect_marks "$image" "$seen" "$after_marks" ||
@@ -862,25 +944,47 @@ upgrade_across() {
     fi
     expect_marks "$image" "$after_marks" "$after_marks" ||
         die "the database or its two marks do not match the upgrade. Nothing was started. Keep backups/$backup_made and inspect the database before ./mendari-site upgrade --resume."
+    seen=$observed
     check_images
+    writers_stopped
     upgrade_step "Recording the new version (the one before is kept for a rollback)"
-    if ! in_image "$image" image --dir /site --image "$image" </dev/null ||
-        [ "$(setting MENDARI_IMAGE)" != "$image" ] || [ "$(setting MENDARI_IMAGE_PREVIOUS)" != "$current" ] ||
-        ! record_forward finish || pending; then
-        die "the database is migrated but the switch could not be confirmed. Nothing was started. Keep backups/$backup_made. Check ./mendari-site status. If unfinished, run ./mendari-site upgrade --resume. Otherwise confirm .env names $image before ./mendari-site start."
+    if [ "$(setting MENDARI_IMAGE)" = "$current" ]; then
+        in_image "$image" image --dir /site --image "$image" </dev/null ||
+            die "the image switch was not confirmed. Keep the services stopped and run ./mendari-site upgrade --resume."
     fi
+    check_images
+    writers_stopped
+    if [ -n "$retry_cut" ]; then
+        expect_marks "$image" "$after_marks" "$after_marks" ||
+            die "the database changed during the image switch. Keep admission paused."
+    fi
+    if [ "$(setting MENDARI_IMAGE)" != "$image" ] || [ "$(setting MENDARI_IMAGE_PREVIOUS)" != "$current" ] ||
+        ! record_forward finish || pending; then
+        die "the switch could not be confirmed. Nothing was started. Keep backups/$backup_made. Check ./mendari-site status. If unfinished, run ./mendari-site upgrade --resume. Otherwise confirm .env names $image before ./mendari-site start."
+    fi
+    trap - EXIT
     unset MENDARI_IMAGE
     upgrade_step "Starting the new version"
     return_path="To go back to $current instead: ./mendari-site rollback --restore backups/$backup_made (which drops work since that backup)."
     if [ "$registry" -ge 4 ]; then
         return_path="If the registry has signed or its history is uncertain, preserve this database and repair forward."
     fi
-    up_and_wait ||
+    if ! up_and_wait; then
+        if [ -n "$retry_cut" ]; then
+            die "the startup result is uncertain. Assume admission may have begun. Keep retry queues paused, inspect the service and repair forward on $image. Never start the older image on this database."
+        fi
         die "the new version did not come up ('./mendari-site logs engine' says why). The database is migrated and .env names the new version: once what stopped it is put right, './mendari-site start' starts it, and nothing is lost. $return_path"
+    fi
     say ""
-    say "Upgraded to $image. It migrated the database: $current cannot open it any more."
+    if [ "$before_marks" = "$after_marks" ]; then
+        say "Upgraded to $image. Both marks are unchanged. The older reader cannot safely interpret newer retry records."
+    else
+        say "Upgraded to $image. It migrated the database: $current cannot open it any more."
+    fi
     if [ "$registry" -ge 4 ]; then
         say "A signed registry or uncertain signing history requires forward repair. Never restore over it."
+    elif [ -n "$retry_cut" ]; then
+        say "Prefer forward repair. An explicit ./mendari-site rollback --restore backups/$backup_made drops subsequent work."
     else
         say "Going back requires a restore of the original backup and drops subsequent work."
     fi
@@ -907,7 +1011,7 @@ cmd_rollback() {
     done
     need_settings
     need_docker
-    require_finished
+    if [ -z "$resume_rollback" ]; then require_finished; fi
     current=$(setting MENDARI_IMAGE)
     previous=$(setting MENDARI_IMAGE_PREVIOUS)
     [ -n "$previous" ] || die "there is no earlier version to go back to. Nothing was changed."
@@ -916,12 +1020,15 @@ cmd_rollback() {
     preflight
     [ "$source_state" = same ] ||
         die "the current image and the database disagree. Check backups/.upgrade and finish the upgrade first. Nothing was changed."
-    if [ "$verdict" != newer ]; then
+    if [ -n "$resume_rollback" ] && [ "$retry_cut" != reverse ]; then
+        die "the pending rollback does not match the installed releases. Nothing was switched."
+    fi
+    if [ "$verdict" != newer ] && [ "$retry_cut" != reverse ]; then
         [ -z "$restore_from" ] ||
             die "$previous opens the database as it is now: go back without --restore (./mendari-site rollback). Nothing was changed."
-        if [ "$verdict" = due ]; then
+        if [ "$verdict" = due ] || [ "$retry_cut" = forward ]; then
             # Returning to the newer image after a restore is an upgrade.
-            say "$previous would migrate the database: going to it is an upgrade."
+            say "Returning to $previous requires the upgrade procedure."
             resume=
             check_only=
             upgrade_to
@@ -945,25 +1052,30 @@ cmd_rollback() {
         return 0
     fi
 
-    # The previous image cannot open at least one store. A rollback may
-    # restore only the quiescent copy made for these exact images and marks.
+    # An older image may open both stores but misread the retry records.
+    # Only the quiescent pre-upgrade copy for these exact images is eligible.
     require_unsigned_registry
     history=$source_history
     require_unsigned_registry
     mismatch="engine /$engine, registry /$registry"
     [ "$registry" -ne 0 ] || mismatch="engine /$engine, no registry"
+    reason="$previous cannot open the database as it is now ($mismatch)"
+    if [ "$retry_cut" = reverse ]; then
+        retry_advice
+        reason="$previous cannot safely read newer retry records ($mismatch)"
+    fi
     if ! backup_made=$(upgrade_note backup) || [ "$(upgrade_note from)" != "$previous" ] ||
         [ "$(upgrade_note to)" != "$current" ] || [ "${#backup_made}" -ne 29 ] ||
         ! printf '%s\n' "$backup_made" | grep -Eq '^mendari-[0-9]{8}T[0-9]{6}Z\.dump$'; then
-        die "$previous cannot open this database ($mismatch). There is no matching backups/.upgrade record. Keep the current database and locate the original record and backup. Nothing was changed."
+        die "$reason. There is no matching backups/.upgrade record. Keep the current database and locate the original record and backup. Nothing was changed."
     fi
     if [ ! -f "$here/backups/$backup_made" ]; then
-        die "$previous cannot open the database as it is now ($mismatch). Going back needs $backup_made, which is no longer in backups/: put back the copy you keep off this machine (into $here/backups), then run ./mendari-site rollback --restore backups/$backup_made. Nothing was changed."
+        die "$reason. Going back needs $backup_made, which is no longer in backups/: put back the copy you keep off this machine (into $here/backups), then run ./mendari-site rollback --restore backups/$backup_made. Nothing was changed."
     fi
     record_back ||
         die "backups/.upgrade does not verify for these images, database and backup. Keep the current database and put back the original files. Nothing was changed."
     [ -n "$restore_from" ] ||
-        die "$previous cannot open the database as it is now ($mismatch): the upgrade to $current migrated it. Going back across a migration is a restore of the backup the upgrade made, which puts the database back as it was before the upgrade and drops what was decided since: ./mendari-site rollback --restore backups/$backup_made. Nothing was changed."
+        die "$reason. Prefer forward repair. Restoring the pre-upgrade backup drops subsequent work: ./mendari-site rollback --restore backups/$backup_made. Nothing was changed."
     case $restore_from in
     "$backup_made" | "backups/$backup_made" | "./backups/$backup_made" | "$here/backups/$backup_made") ;;
     *) die "rollback requires the upgrade's own backup, backups/$backup_made. Nothing was changed." ;;
@@ -973,8 +1085,8 @@ cmd_rollback() {
         die "the previous image could not check the settings. Nothing was changed."
     # Asked before anything changes: answered no, or interrupted, .env still names $current.
     if [ -z "$sure" ]; then
-        say "This goes back to $previous with a restore: $current migrated the database, and"
-        say "$previous cannot open it. The backup $name takes the place of the database in use"
+        say "$reason."
+        say "This goes back to $previous. The backup $name takes the place of the database in use"
         say "now, and what was decided since that backup will no longer be in the audit trail. The"
         say "database as it is now is kept beside it, so nothing is deleted."
         printf 'Type the word restore to go on: '
@@ -990,6 +1102,9 @@ cmd_rollback() {
 # stores, the installed image and the database again before serving the original.
 not_restored() {
     unset MENDARI_IMAGE
+    if restoring; then
+        die "$1. Keep the services stopped and preserve both dumps."
+    fi
     require_finished
     check_images
     if [ "$(setting MENDARI_IMAGE)" != "$current" ] || ! expect_marks "$current" "$before_marks" "$before_marks"; then
@@ -1026,9 +1141,16 @@ restore_stopped() {
 
 writers_stopped() {
     for writer in proxy jobs engine migrate; do
-        active=$(compose ps -q --status running "$writer") ||
+        # Include one-off jobs and suspended or restarting writers. A
+        # filter for only running containers misses these cases.
+        containers=$(compose ps -a -q "$writer") ||
             die "could not check for an unfinished $writer operation."
-        [ -z "$active" ] || die "$writer is still running. Wait until all restore operations have stopped."
+        for unit in $containers; do
+            state=$(docker inspect --format '{{.State.Status}}' "$unit") ||
+                die "could not verify that $writer stopped."
+            [ "$state" = exited ] ||
+                die "$writer has not stopped. Wait until all writers and one-off operations have exited."
+        done
     done
 }
 
@@ -1062,6 +1184,48 @@ forget_log_origin() {
     mv "$kept" "$settings"
 }
 
+# Before the normal restore plan exists, the confirmed rollback is bound
+# to the exact upgrade note. Never replace that note with the newer dump.
+rollback_drain() {
+    trap 'restore_stopped' EXIT
+    if [ -z "$resume_rollback" ]; then
+        restore_record drain "$name" "$checksum" "$request_identity" && restoring ||
+            die "could not confirm the rollback intent before the drain."
+    elif [ "$(restore_file load)" != "$resume_rollback" ]; then
+        die "the rollback intent changed before the drain."
+    fi
+    if [ "$safety" = - ]; then
+        stop_writers || die "the stop was not confirmed. Check every writer before resuming."
+    fi
+    writers_stopped
+    check_images
+    expect_marks "$current" "$before_marks" "$before_marks" ||
+        die "the original database or log identities changed during the drain."
+    require_unsigned_registry
+    record_back || die "the upgrade record or backup changed during the drain."
+    if [ "$safety" = - ]; then
+        # Only the staged verification below reports a head to the operator.
+        in_engine "$VERIFY" >/dev/null && in_jobs forks ||
+            die "the stopped audit trail could not be verified."
+        writers_stopped
+        safety=$(in_jobs upgrade-backup "$database") ||
+            die "the stopped rollback backup was not confirmed. Nothing was swapped."
+        writers_stopped
+        expect_marks "$current" "$before_marks" "$before_marks" ||
+            die "the original database changed during the rollback backup."
+        require_unsigned_registry
+        restore_record safety "$safety" || die "the stopped rollback backup could not be recorded."
+    fi
+    saved=$(restore_file load) || die "the rollback backups could not be verified."
+    read -r tag original old_sha _ fingerprint saved_name saved_sha <<EOF
+$saved
+EOF
+    [ "$tag" = site-rollback/1 ] && [ "$original" = "$name" ] && [ "$old_sha" = "$checksum" ] &&
+        [ "$fingerprint" = "$request_identity" ] && [ "$saved_name" = "$safety" ] && [ "$saved_sha" != - ] ||
+        die "the rollback backup or intent does not match. Nothing was swapped."
+    say "Stopped backup of the newer database: backups/$safety. Keep it with the newer image."
+}
+
 cmd_restore() {
     if [ "${1:-}" = --resume ]; then
         [ "$#" = 1 ] || die "restore --resume uses only the original restore intent."
@@ -1069,10 +1233,13 @@ cmd_restore() {
         if pending; then die "both restore and upgrade intents exist. Keep the services stopped."; fi
         need_settings
         need_docker
-        continue_restore
+        continue_restore resume
         return
     fi
-    require_finished
+    if [ -z "$resume_rollback" ]; then
+        require_finished
+        safety=-
+    fi
     sure=
     file=
     while [ $# -gt 0 ]; do
@@ -1106,6 +1273,8 @@ cmd_restore() {
         [ "$verdict" = same ] || die "the current image cannot confirm both stores. Nothing was changed."
         database=$db_id
         before_marks=$observed
+        source_version=$release
+        request_identity=$request_key
         engine_identity=$engine_log
         registry_identity=$registry_log
     fi
@@ -1122,7 +1291,11 @@ EOF
     restored=mendari_restore_$stamp
     before=mendari_before_$stamp
     step "1 of 6. Stopping the engine, the jobs and the front (the database stays up)"
-    stop_writers || not_restored "the engine, the jobs and the front could not all be stopped"
+    if [ "$retry_cut" = reverse ]; then
+        rollback_drain
+    else
+        stop_writers || not_restored "the engine, the jobs and the front could not all be stopped"
+    fi
     writers_stopped
     step "2 of 6. Restoring $name into a new database"
     in_jobs restore-into "$restored" "$name" ||
@@ -1137,7 +1310,7 @@ EOF
         [ "${before_marks#*.}" != 0 ] || [ "$registry" = 0 ] ||
             die "the original registry history is unavailable. Preserve both copies and repair forward."
         if [ -n "$rollback_from" ]; then
-            [ "$verdict" = same ] && [ "$observed" = "$after_marks" ] || exit 1
+            [ "$verdict" = same ] && [ "$observed" = "$after_marks" ] && [ "$release" = "$target_version" ] || exit 1
         fi
         say "$db_id $observed $supported $origin"
     ); then
@@ -1162,10 +1335,15 @@ EOF
     if [ -n "$rollback_from" ]; then
         record_back || die "the backup or upgrade record changed during the restore. Nothing was switched."
     fi
-    require_finished
+    if [ "$retry_cut" = reverse ]; then
+        if pending; then die "an upgrade is also pending. Keep the services stopped."; fi
+        writers_stopped
+    else
+        require_finished
+    fi
     if ! restore_record prepare "$stamp" "$name" "$checksum" "$current" "$current_id" "$image" \
         "$next_id" "$database" "$before_marks" "$after_marks" "$restore_log" \
-        "$engine_identity" "$registry_identity" "$cut" || ! restoring; then
+        "$engine_identity" "$registry_identity" "$cut" "$safety" || ! restoring; then
         die "could not confirm a durable restore intent. Nothing was swapped. Keep both copies. If pending, use ./mendari-site restore --resume."
     fi
     continue_restore
@@ -1176,10 +1354,28 @@ EOF
 continue_restore() {
     trap 'restore_stopped' EXIT
     plan=$(restore_file load) || die "the restore intent, backup or settings could not be verified."
+    case $plan in
+    "site-rollback/1 "*)
+        [ "${1:-}" = resume ] || die "the staged restore plan was not confirmed."
+        # The operator confirmed this exact rollback before the first stop.
+        # Recheck the two images, live marks, unsigned history and both dumps.
+        resume_rollback=$plan
+        read -r _ original _ _ _ safety _ <<EOF
+$plan
+EOF
+        cmd_rollback --restore "$original" --yes
+        return
+        ;;
+    esac
     read -r tag stamp name current current_id image next_id database staged before_marks copy_marks after_marks mode reserved _ <<EOF
 $plan
 EOF
-    [ "$tag" = site-restore/2 ] && [ -n "$reserved" ] || die "incomplete restore intent."
+    case $tag in
+    site-restore/2) ;;
+    site-restore/3) retry_cut=reverse ;;
+    *) die "incomplete restore intent." ;;
+    esac
+    [ -n "$reserved" ] || die "incomplete restore intent."
     restored=mendari_restore_$stamp
     before=mendari_before_$stamp
     if [ "$current" != "$image" ]; then rollback_from=$current; fi
@@ -1291,6 +1487,9 @@ EOF
     if [ -n "$rollback_from" ]; then
         say "Back on $image, on the database as it was before the upgrade ($name)."
     fi
+    if [ "$retry_cut" = reverse ]; then
+        say "Keep admission and retry queues paused. Reconcile paid jobs, uploads, receipts and post-backup requests with the newer image before any resend."
+    fi
     since=${name#mendari-}
     since=${since%.dump}
     reader=${rollback_from:-$(setting MENDARI_IMAGE)}
@@ -1305,7 +1504,7 @@ EOF
     say "    revoked, inputs erased on request (docs/operations/incident-runbook.md says what"
     say "    each takes). The database that was kept lists them; in this folder:"
     if [ -n "$rollback_from" ]; then
-        say "    (with $rollback_from: it migrated that database, which the version before refuses)"
+        say "    (with $rollback_from, the image that wrote the newer database and its retry records)"
     fi
     say "      $(kept_export --administrative)"
     say "      $(kept_export '')"
@@ -1314,7 +1513,7 @@ EOF
 }
 
 cmd_forget() {
-    require_no_restore
+    require_finished
     need_settings
     need_docker
     case ${1:-} in
@@ -1327,7 +1526,7 @@ cmd_forget() {
 }
 
 cmd_hold() {
-    require_no_restore
+    require_finished
     need_settings
     need_docker
     [ -n "${1:-}" ] || die "say why, in a few words: ./mendari-site hold \"investigating a missed emergency\""
@@ -1347,7 +1546,7 @@ cmd_holds() {
 }
 
 cmd_lift() {
-    require_no_restore
+    require_finished
     need_settings
     need_docker
     [ -n "${1:-}" ] || die "name the hold: ./mendari-site lift <id> (./mendari-site holds lists them)"

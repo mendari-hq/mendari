@@ -2163,17 +2163,14 @@ if ARGS[0] == "compose":
             fresh = "fresh" if state["opens_log"] and not marks.startswith(writer[0]) else "keep"
             if image in state.get("logless", []):
                 fresh = "none"
-            if "request_identity" in probe:
-                # The installed release comes from the image, independent
-                # of the reference and the two marks in the database.
-                version = state.get("versions", {}).get(image)
-                if version is None:
-                    version = {"5 3": "0.5.0", "5 4": "0.5.1"}.get(writer, "0.4.2")
-                request = probe["request_identity"](settings())
-                done(out=f"site/3 {database} {marks.replace('.', ' ')} {writer} {fresh} "
-                     f"{identities} {history} {version} {request}\n")
-            done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} "
-                 f"{identities} {history}\n")
+            # The installed release comes from the image, independent
+            # of the reference and the two marks in the database.
+            version = state.get("versions", {}).get(image)
+            if version is None:
+                version = {"5 3": "0.5.0", "5 4": "0.5.1"}.get(writer, "0.4.2")
+            request = probe["request_identity"](settings())
+            done(out=f"site/3 {database} {marks.replace('.', ' ')} {writer} {fresh} "
+                 f"{identities} {history} {version} {request}\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
         if "log reopen --new-log" in asked:

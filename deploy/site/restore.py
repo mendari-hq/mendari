@@ -14,7 +14,7 @@ import os
 import re
 import secrets
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 import upgrade as site
@@ -44,6 +44,53 @@ def checked(value: str, pattern: str) -> str:
 
 
 @dataclass(frozen=True)
+class Rollback:
+    """The confirmed rollback before a staged database exists.
+
+    The verified upgrade note binds the exact binaries, database, settings
+    and pre-upgrade dump. Keep that note intact. Record a separate stopped
+    copy of the current side before staging the original dump.
+    """
+
+    name: str
+    sha256: str
+    upgrade: str
+    request: str
+    safety: str = "-"
+    safety_sha256: str = "-"
+
+    @property
+    def line(self) -> str:
+        return "site-rollback/1 " + " ".join(vars(self).values())
+
+    def check(self) -> None:
+        require(
+            site.digest(site.NOTE, saving=False) == self.upgrade
+            and site.digest(site.BACKUPS / checked(self.name, BACKUP), saving=False) == self.sha256
+            and site.request_identity(site.file_settings()) == self.request,
+            "the rollback record, original dump or input key changed",
+        )
+        if self.safety == "-":
+            require(self.safety_sha256 == "-", "missing stopped backup")
+        else:
+            require(
+                self.safety != self.name
+                and site.digest(site.BACKUPS / checked(self.safety, BACKUP), saving=False)
+                == self.safety_sha256,
+                "the stopped rollback backup changed",
+            )
+
+    @classmethod
+    def read(cls, raw: bytes | None = None) -> Rollback:
+        if raw is None:
+            raw = site.read_record(PENDING)
+        cut = cls(*raw.decode("ascii").split()[1:])
+        require(raw == (cut.line + "\n").encode(), "invalid rollback drain")
+        cut.check()
+        return cut
+
+
+@dataclass(frozen=True)
 class Plan:
     stamp: str
     name: str
@@ -66,6 +113,9 @@ class Plan:
     registry_origin: str
     sha256: str
     upgrade: str
+    safety: str = "-"
+    safety_sha256: str = "-"
+    request: str = "-"
 
     def __post_init__(self) -> None:
         checked(self.stamp, r"[0-9]{20}")
@@ -104,6 +154,13 @@ class Plan:
             (self.source == self.target) == (self.upgrade == "-"),
             "restore and rollback evidence disagree",
         )
+        if self.safety != "-":
+            checked(self.safety, BACKUP)
+            checked(self.safety_sha256, HASH)
+            checked(self.request, IDENTITY)
+            require(self.source != self.target and self.safety != self.name, "invalid safety dump")
+        else:
+            require(self.safety_sha256 == self.request == "-", "missing safety dump")
 
     @property
     def final_log(self) -> str:
@@ -111,8 +168,18 @@ class Plan:
         return self.engine_log.split(".")[0] + "." + origin
 
     @property
+    def fields(self) -> dict[str, str]:
+        data = asdict(self)
+        # Preserve existing restore receipts and pending operations verbatim.
+        if self.safety == "-":
+            for field in ("safety", "safety_sha256", "request"):
+                del data[field]
+        return data
+
+    @property
     def line(self) -> str:
-        return "site-restore/2 " + " ".join(vars(self).values())
+        tag = "site-restore/2" if self.safety == "-" else "site-restore/3"
+        return tag + " " + " ".join(self.fields.values())
 
     @classmethod
     def parse(cls, line: str) -> Plan:
@@ -128,6 +195,13 @@ class Plan:
             other = self.source if installed == self.target else self.target
             require(values.get("MENDARI_IMAGE_PREVIOUS") == other, "different rollback images")
             require(site.digest(site.NOTE, saving=False) == self.upgrade, "different upgrade note")
+        if self.safety != "-":
+            require(site.request_identity(values) == self.request, "different input hash key")
+            if dump:
+                require(
+                    site.digest(site.BACKUPS / self.safety, saving=False) == self.safety_sha256,
+                    "the stopped rollback backup changed",
+                )
         if dump:
             require(
                 site.digest(site.BACKUPS / self.name, saving=False) == self.sha256,
@@ -168,6 +242,7 @@ def prepare(
     engine_log: str,
     registry_log: str,
     cut: str,
+    safety: str = "-",
 ) -> None:
     tag, staged, copy, audit, registry, old_origin, registry_origin = cut.split()
     require(tag == "site-cut/2", "missing staged database evidence")
@@ -190,6 +265,15 @@ def prepare(
         origin = drawn_origin(values.get("MENDARI_PUBLIC_URL", "")).rsplit("/", 1)[0]
         origin += "/" + secrets.token_hex(16)
     note = site.digest(site.NOTE, saving=True) if source != target else "-"
+    safety_sha256 = request = "-"
+    if safety != "-":
+        rollback = Rollback.read()
+        require(
+            (rollback.name, rollback.sha256, rollback.upgrade, rollback.safety)
+            == (name, sha256, note, safety),
+            "staged restore does not match the confirmed rollback",
+        )
+        safety_sha256, request = rollback.safety_sha256, rollback.request
     plan = Plan(
         stamp,
         name,
@@ -212,23 +296,30 @@ def prepare(
         registry_origin,
         sha256,
         note,
+        safety,
+        safety_sha256,
+        request,
     )
     plan.check_files(dump=True)
     site.sync(site.SITE / ".env")
     site.sync(site.SITE)
-    site.publish(plan.receipt, encode({"plan": asdict(plan), "progress": [], "status": "pending"}))
-    site.publish(PENDING, (plan.line + "\n").encode())
+    site.publish(plan.receipt, encode({"plan": plan.fields, "progress": [], "status": "pending"}))
+    # Switch from the drain to the staged plan atomically. A cut on either
+    # side leaves one authoritative record and ordinary starts fenced.
+    site.publish(PENDING, (plan.line + "\n").encode(), replace=safety != "-")
 
 
-def load() -> tuple[Plan, dict[str, Any]]:
+def load() -> tuple[Plan | Rollback, dict[str, Any]]:
     raw = site.read_record(PENDING)
+    if raw.startswith(b"site-rollback/1 "):
+        return Rollback.read(raw), {}
     plan = Plan.parse(raw.decode("ascii").removesuffix("\n"))
     require(raw == (plan.line + "\n").encode(), "invalid pending restore")
     content = site.read_record(plan.receipt)
     receipt = json.loads(content)
     require(
         set(receipt) == {"plan", "progress", "status"}
-        and receipt["plan"] == asdict(plan)
+        and receipt["plan"] == plan.fields
         and receipt["status"] in ("pending", "verified")
         and isinstance(receipt["progress"], list)
         and encode(receipt) == content,
@@ -244,6 +335,8 @@ STEPS = ("swap", "migrate", "reopen", "configure", "hold", "sessions", "checkpoi
 
 def observe(action: str, line: str, answer: str) -> None:
     plan, receipt = load()
+    if isinstance(plan, Rollback):
+        raise Refused("no staged restore plan")
     require(plan.line == line, "the restore intent changed")
     tag, step, marks, audit, registry, hold = answer.split()
     require(tag == "site-state/1" and step in STEPS, "missing restore observation")
@@ -451,6 +544,8 @@ def next_step(db: Any, plan: Plan, marks: str, engine: str) -> tuple[str, str]:
 
 def inspect(plan: Plan) -> str:
     engine, registry = site.commitments(os.environ)
+    if plan.safety != "-":
+        require(site.request_identity(os.environ) == plan.request, "different input hash key")
     require(
         engine in (plan.engine_log, plan.final_log) and registry == plan.registry_log,
         "different Compose log identities",
@@ -512,7 +607,8 @@ def main(action: str, *args: str) -> None:
         )
     elif action == "load":
         plan, _ = load()
-        plan.check_files(dump=True)
+        if not isinstance(plan, Rollback):
+            plan.check_files(dump=True)
         # The wrapper may just have replaced the rollback image setting.
         # Both the file and its directory must survive the database swap.
         site.sync(site.SITE / ".env")
@@ -520,7 +616,21 @@ def main(action: str, *args: str) -> None:
         site.sync(site.BACKUPS)
         print(plan.line)
     else:
-        if action == "prepare":
+        if action == "drain":
+            name, checksum, request = args
+            rollback = Rollback(name, checksum, site.digest(site.NOTE, saving=True), request)
+            rollback.check()
+            site.sync(site.SITE / ".env")
+            site.sync(site.SITE)
+            site.publish(PENDING, (rollback.line + "\n").encode())
+        elif action == "safety":
+            (safety,) = args
+            rollback = Rollback.read()
+            require(rollback.safety == "-" and safety != rollback.name, "unexpected safety dump")
+            checksum = site.digest(site.BACKUPS / checked(safety, BACKUP), saving=True)
+            saved = replace(rollback, safety=safety, safety_sha256=checksum)
+            site.publish(PENDING, (saved.line + "\n").encode(), replace=True)
+        elif action == "prepare":
             prepare(*args)
         elif action in ("observe", "finish"):
             observe(action, *args)
