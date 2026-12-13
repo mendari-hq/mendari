@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -144,7 +145,10 @@ def test_timeout_before_response_requires_evidence_of_a_started_attempt(
 ) -> None:
     def fail(request: httpx.Request) -> httpx.Response:
         if started:
-            http._within(1, httpx.ReadTimeout)
+            # This custom transport starts an attempt without a Budgeted stream.
+            attempt = http._ATTEMPT.get()
+            assert attempt is not None
+            attempt.ends()
         tick.wait(2)
         raise httpx.ReadTimeout("synthetic early error")
 
@@ -391,30 +395,42 @@ def test_real_http11_teardown_never_supplies_the_last_quarter_second_of_a_timeou
 def test_only_the_failed_connect_or_tls_operation_owns_its_time(
     tick: Time, monkeypatch: pytest.MonkeyPatch, operation: str, duration: float
 ) -> None:
-    class Handshake(httpcore.NetworkStream):
-        def start_tls(self, *a: Any, **kw: Any) -> httpcore.NetworkStream:
-            tick.wait(duration)
-            # The synchronous HTTP Core adapter closes before translating
-            # the socket exception. Only the combined duration is visible.
-            tick.wait(0.25)
-            raise httpcore.ConnectTimeout("synthetic TLS")
-
     addresses: list[str] = []
+    closed: list[float] = []
 
-    def connect(backend: Any, host: str, port: int, **kw: Any) -> httpcore.NetworkStream:
-        addresses.append(host)
+    class MemorySocket:
+        def setsockopt(self, *args: Any) -> None:
+            pass
+
+        def settimeout(self, seconds: float) -> None:
+            assert seconds == 1
+
+        def close(self) -> None:
+            closed.append(tick.now)
+            tick.wait(0.25)
+
+    def connect(address: tuple[str, int], *a: Any, **kw: Any) -> MemorySocket:
+        addresses.append(address[0])
         if operation == "addresses" and len(addresses) > 1:
             tick.wait(0.25)
-            raise httpcore.ConnectError("second address")
+            raise OSError("second address")
         if operation != "tls":
             tick.wait(duration)
-            raise httpcore.ConnectTimeout("synthetic connect")
-        return Handshake()
+            raise TimeoutError("synthetic connect")
+        return MemorySocket()
+
+    def handshake(sock: MemorySocket, **kwargs: Any) -> None:
+        tick.wait(duration)
+        raise TimeoutError("synthetic TLS")
+
+    tls = httpx.create_ssl_context()
+    monkeypatch.setattr(tls, "wrap_socket", handshake)
+    began = tick.now
 
     def request(_: httpx.Request) -> httpx.Response:
         try:
             stream = http.Budgeted().connect_tcp("trial.invalid", 443, timeout=1)
-            stream.start_tls(httpx.create_ssl_context(), "trial.invalid", 1)
+            stream.start_tls(tls, "trial.invalid", 1)
         except httpcore.ConnectTimeout as error:
             tick.wait(0.5)
             raise httpx.ConnectTimeout("translated") from error
@@ -422,7 +438,7 @@ def test_only_the_failed_connect_or_tls_operation_owns_its_time(
 
     candidates = ["192.0.2.1", "192.0.2.2"] if operation == "addresses" else ["192.0.2.1"]
     monkeypatch.setattr(http, "looked_up", lambda *args: candidates)
-    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", connect)
+    monkeypatch.setattr(socket, "create_connection", connect)
     with (
         httpx.Client(transport=httpx.MockTransport(request)) as client,
         availability.observe() as seen,
@@ -431,6 +447,7 @@ def test_only_the_failed_connect_or_tls_operation_owns_its_time(
         http.post_json(client, "https://trial.invalid", {}, headers={}, timeout_s=1, allowed=True)
     assert failure.value.code == "timeout" and seen.started
     assert addresses == (candidates if duration < 1 else candidates[:1])
+    assert closed == ([began + duration] if operation == "tls" else [])
     assert seen.full_timeout is (operation != "tls" and duration == 1)
 
 

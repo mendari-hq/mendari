@@ -93,7 +93,9 @@ class _Entry:
     failures: dict[bytes, float] = field(default_factory=dict, repr=False)
 
     def expired(self, now: float) -> bool:
-        at = self.touched if self.until is None else self.until
+        # An unsent probe is activity even when the cooldown has already
+        # elapsed. The next caller still gets only one probe.
+        at = self.touched if self.until is None else max(self.touched, self.until)
         return not self.active and now >= at + _WINDOW
 
 

@@ -159,6 +159,7 @@ class _Attempt:
     def __init__(self, timeout_s: float) -> None:
         self.timeout_s = timeout_s
         self.began: float | None = None  # when it had its connection (`time.monotonic`)
+        self.instrumented = False
         self.wire_timeout: tuple[httpcore.TimeoutException, float] | None = None
 
     def ends(self) -> float:
@@ -177,6 +178,10 @@ def _wire_timeout(error: httpcore.TimeoutException) -> None:
     """HTTP Core can close a connection before translating an operation's exception."""
     attempt = _ATTEMPT.get()
     if attempt is not None and availability.observing() is not None:
+        # The address selector can raise the first timeout after trying
+        # later addresses. Preserve when that first failure happened.
+        if isinstance(error, httpcore.ConnectTimeout) and attempt.wire_timeout is not None:
+            return
         attempt.wire_timeout = error, clock.monotonic()
 
 
@@ -189,6 +194,7 @@ def _within(timeout: float | None, late: type[Exception]) -> float | None:
     attempt = _ATTEMPT.get()
     if attempt is None:
         return timeout
+    attempt.instrumented = True
     left = deadline.within_stop(attempt.ends()) - clock.monotonic()
     remaining = deadline.remaining()  # the decision's deadline (the drain's, past a stop)
     if remaining is not None:
@@ -377,8 +383,6 @@ class Budgeted(httpcore.SyncBackend):
         except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
             if self.proxy:
                 raise ProxyUnreachable(str(error)) from error
-            if isinstance(error, httpcore.ConnectTimeout):
-                _wire_timeout(error)
             raise
         return _BudgetedStream(stream, host if self.proxy else None)
 
@@ -414,6 +418,8 @@ class Budgeted(httpcore.SyncBackend):
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                if not self.proxy and isinstance(error, httpcore.ConnectTimeout):
+                    _wire_timeout(error)
                 failures.append(error)
         if not failures:
             raise httpcore.ConnectError(f"{host} has no address")
@@ -457,8 +463,8 @@ class _BudgetedStream(httpcore.NetworkStream):
         except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
             if self._proxy is not None and server_hostname == self._proxy:  # TLS with the proxy
                 raise ProxyUnreachable(str(error)) from error
-            if isinstance(error, httpcore.ConnectTimeout):
-                _wire_timeout(error)
+            # HTTP Core closes the socket before reporting a failed TLS
+            # handshake. We cannot separate those intervals here.
             raise
 
     def get_extra_info(self, info: str) -> Any:
@@ -897,9 +903,10 @@ def _post_once(
             # Only HTTPX's explicit translation of this very failure counts.
             # A replacement error raised by cleanup can retain the original
             # as its implicit context, which cannot prove timing.
-            if own.wire_timeout is None:
+            if not own.instrumented:
+                # An injected transport with no backend instrumentation.
                 timed_out_at = failure_at[1]
-            elif error.__cause__ is own.wire_timeout[0]:
+            elif own.wire_timeout is not None and error.__cause__ is own.wire_timeout[0]:
                 timed_out_at = own.wire_timeout[1]
         raise failure from None
     except UnicodeEncodeError:
