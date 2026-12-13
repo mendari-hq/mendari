@@ -38,7 +38,17 @@ def _sparse_population(d: dict[str, Any]) -> bool:
 
 def _valid(run: dict[str, Any], d: dict[str, Any]) -> bool:
     """Allow the two isolation misses the experiment is trying to explain, no other failures."""
-    limits, priming = d["limits_by_worker"], d["priming"]
+    limits = d["limits_by_worker"]
+    if d["routing"] == "natural":
+        workers_ready = len(limits) == (1 if run["shape"] == "install" else 2) and not d["mirrored"]
+    else:
+        priming = d["priming"]
+        workers_ready = (
+            priming["successes"] == priming["recorded"] == 4
+            and len(limits) == 2
+            and limits == priming["limits_by_worker"]
+            and all(w["mixed"] and w["held"] == 0 for w in limits)
+        )
     isolation = d["isolation"]
     return bool(
         run["verified"]
@@ -49,10 +59,7 @@ def _valid(run: dict[str, Any], d: dict[str, Any]) -> bool:
         and _sparse_population(d)
         and isolation["stopped_held"]
         and d["stop_confirmed"]
-        and priming["successes"] == priming["recorded"] == 4
-        and len(limits) == 2
-        and limits == priming["limits_by_worker"]
-        and all(w["mixed"] and w["held"] == 0 for w in limits)
+        and workers_ready
         and all(
             row["planned"] == row["confirmed"] > 0
             and not row["duplicates"]
@@ -78,6 +85,7 @@ def _conditions(report: dict[str, Any], *, include_mirror: bool = True) -> tuple
         d["mirrored"] if include_mirror else None,
         d["observed"],
         d.get("wire", False),
+        d.get("lightweight", False),
         [(beside[o]["offered_per_s"], beside[o]["seconds"]) for o in (A, B)],
         [sorted(d["schedule"][o]["clients"]) for o in (A, B, "strangers")],
     )

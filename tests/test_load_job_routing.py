@@ -52,10 +52,35 @@ def test_route_observe_and_score_are_independent(monkeypatch: pytest.MonkeyPatch
             assert received.pop() == expected
 
 
+def test_lightweight_is_independent_of_meter_and_placement(monkeypatch: pytest.MonkeyPatch) -> None:
+    received = []
+
+    def measured(args: argparse.Namespace, *_: Any) -> dict[str, Any]:
+        received.append((args.trial, args.lightweight))
+        return {"failures": []}
+
+    monkeypatch.setattr(job, "orgs", measured)
+    monkeypatch.setattr(job, "_commit", lambda _: "unit")
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "unused")
+    for shape, arm in (("install", "natural"), ("two", "skewed"), ("two-5ms", "natural")):
+        base = ["--part", "orgs", "--shape", shape]
+        assert job.main(base) == 0
+        assert received.pop() == (None, False)
+        for flag in ("--wire", "--observe", ""):
+            trial = Trial(arm, observe=bool(flag), score=True, wire=flag == "--wire")
+            for light in (False, True):
+                flags = [arg for arg in (flag, "--lightweight" if light else "") if arg]
+                assert job.main([*base, "--routing", arm, "--score", *flags]) == 0
+                assert received.pop() == (trial, light)
+
+
 @pytest.mark.parametrize(
     "flags",
     [
         ["--shape", "install", "--part", "orgs", "--routing", "skewed"],
+        ["--shape", "install", "--part", "orgs", "--routing", "natural", "--mirror"],
+        ["--part", "overload", "--lightweight"],
+        ["--part", "orgs", "--diagnostics", "--lightweight"],
         ["--shape", "two", "--part", "overload", "--routing", "skewed"],
         ["--shape", "two", "--part", "orgs", "--diagnostics", "--score"],
         ["--shape", "two", "--part", "orgs", "--mirror"],
@@ -257,6 +282,7 @@ def test_one_drained_success_per_tenant_and_worker_or_no_trial(
         ("two-5ms", "direct", True, True, "segregated"),
         ("two-5ms", "pooler", False, False, "balanced"),
         ("two", "direct", False, True, "natural"),
+        ("install", "direct", True, True, "natural"),
     ],
 )
 def test_driver_with_synthetic_interleaved_offers(
@@ -281,7 +307,8 @@ def test_driver_with_synthetic_interleaved_offers(
         "sessions": {"queued": [], "held": []},
         "connections": {"most_total": 0, "most": {}, "pools": {}},
     }
-    run = job.Run(tmp_path, "", "", "trial", {}, tmp_path, ports=[10, 11])
+    workers = job.SHAPES[shape].processes
+    run = job.Run(tmp_path, "", "", "trial", {}, tmp_path, ports=[10, 11][:workers])
     reads = 0
 
     def snapshots() -> list[dict[str, Any]]:
@@ -292,7 +319,7 @@ def test_driver_with_synthetic_interleaved_offers(
             held = [(tick - 0.1, tick + 0.002, "private-site")]
         if reads == 4:  # a hold crossing the stop boundary, reported only after drain
             held = [(tick - 0.010, tick + 0.003, "private-site")]
-        return [{**taken, "sessions": {"queued": [], "held": held}}, taken]
+        return [{**taken, "sessions": {"queued": [], "held": held}}, taken][:workers]
 
     monkeypatch.setattr(run, "take", snapshots)
     ids = set()
@@ -343,7 +370,7 @@ def test_driver_with_synthetic_interleaved_offers(
                 share = [(t, rate / clients) for t, rate in schedule]
                 schedule_c = job.interleaved(share, client, clients)
                 for n, due in enumerate(job.due_times(schedule_c, ends)):
-                    w = worker_for(arm, org, n, True) if trial.controlled else client % 2
+                    w = worker_for(arm, org, n, True) if trial.controlled else client % workers
                     decision = None if org == X else f"private-{org}-{client}-{n}"
                     if decision:
                         ids.add(decision)
@@ -405,6 +432,7 @@ def test_driver_with_synthetic_interleaved_offers(
         shape=shape,
         diagnostics=None,
         trial=trial,
+        lightweight=shape == "install",
     )
     result = job.orgs(args, json.loads(job.BASELINE.read_text()), target, "unused", tmp_path)
     info = result["diagnostics"]
@@ -412,7 +440,16 @@ def test_driver_with_synthetic_interleaved_offers(
     assert primed == ([0.0] if trial.controlled else [])
     assert began == [job.STARTING_S + (0.5 if trial.controlled else 0)] * 3
     assert info["priming"]["recorded"] == (4 if trial.controlled else 0)
-    assert info["stop_confirmed"] and info["limits_by_worker"] == [limits, limits]
+    assert info["stop_confirmed"] and info["limits_by_worker"] == [limits] * workers
+    assert info["lightweight"] == args.lightweight
+    assert result["connections"]["budget"]["total"] == 11 * workers
+    for org, schedule in info["schedule"].items():
+        assert set(schedule["observed_by_worker"]) == {str(w) for w in range(workers)}
+        assert schedule["planned"] == schedule["confirmed"] > 0
+        for name, groups in info["phases"].items():
+            if org in groups:
+                assert len(groups[org]["by_worker"]) == workers
+                assert all(c[name]["timely"] > 0 for c in schedule["clients"].values())
     assert info["routing"] == arm and info["mirrored"] == trial.mirror
     assert info["observed"] == meter and info["scored"] == scored
     assert info["phases"]["beside"][A]["offered_per_s"] == pytest.approx(
@@ -441,12 +478,23 @@ def test_only_the_new_driver_installs_the_worker_label_at_the_fixture_seam(
 
     captured: list[list[str]] = []
     observed: list[tuple[str, int, str]] = []
+    modes: list[bool] = []
 
     def fake_install(path: str, worker: int, meter: str) -> dict[str, Any]:
         observed.append((path, worker, meter))
         return {}
 
-    def fake_serve(port: str, db: str, control: str, key: str, log: str, observe: str) -> None:
+    def fake_serve(
+        port: str,
+        db: str,
+        control: str,
+        key: str,
+        log: str,
+        observe: str,
+        *,
+        lightweight: bool = False,
+    ) -> None:
+        modes.append(lightweight)
         load_server._observe(observe)
 
     class Inline:
@@ -476,15 +524,17 @@ def test_only_the_new_driver_installs_the_worker_label_at_the_fixture_seam(
     monkeypatch.setattr(job.sys, "path", job.sys.path.copy())
     monkeypatch.setattr(e3_latency_server, "install", fake_install)
     monkeypatch.setattr(load_server, "serve", fake_serve)
-    for trial, meter in (
-        (None, None),
-        (Trial("skewed"), "off"),
-        (Trial("skewed", observe=True), "on"),
-        (Trial("skewed", observe=True, wire=True), "wire"),
+    for trial, meter, light in (
+        (None, None, False),
+        (Trial("skewed"), "off", False),
+        (Trial("skewed", observe=True), "on", True),
+        (Trial("skewed", observe=True, wire=True), "wire", False),
+        (Trial("natural", observe=True, wire=True), "wire", True),
     ):
         captured.clear()
         observed.clear()
-        run = job.Run(job.ROOT, "", "", "trial", {}, tmp_path, trial=trial)
+        modes.clear()
+        run = job.Run(job.ROOT, "", "", "trial", {}, tmp_path, trial=trial, lightweight=light)
         with job.servers(run, 2):
             assert run.ports == [10, 11]
         for command in captured:
@@ -494,6 +544,7 @@ def test_only_the_new_driver_installs_the_worker_label_at_the_fixture_seam(
             else:
                 assert command[2] == str(job.SERVER) and command[4] == "serve"
         assert observed == ([(job.DECIDE, w, meter) for w in (0, 1)] if meter else [])
+        assert modes == ([light, light] if trial else [])
 
 
 def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
@@ -516,6 +567,7 @@ def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
             "two-5ms",
             "--routing",
             "balanced",
+            "--lightweight",
             "--mirror",
             "--json",
             str(path),
@@ -528,6 +580,7 @@ def test_aborted_experiments_leave_a_failed_record_without_exposing_raw_errors(
     assert "priming" in body["failures"][0] and "FAILED" in summary.read_text()
     assert body["parts"]["orgs"]["diagnostics"]["aborted"] == "priming"
     assert body["parts"]["orgs"]["diagnostics"]["mirrored"]
+    assert body["parts"]["orgs"]["diagnostics"]["lightweight"]
 
 
 def test_no_recorded_prime_can_earn_progress_again_or_hide_a_missing_stop() -> None:

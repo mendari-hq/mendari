@@ -191,6 +191,34 @@ def report_for(rows: dict[str, list[job.Answer]], observe: bool = False) -> dict
     return result
 
 
+def test_install_requires_only_its_one_actual_worker_even_outside_the_phases() -> None:
+    from tests.support.e3_latency_routing import Plan, Trial
+
+    rows = experiment()
+    for group in rows.values():
+        for a in group:
+            a.worker = a.confirmed_worker = 0
+            a.mixed = False
+
+    def natural() -> dict[str, Any]:
+        return diag.assess(
+            PHASES,
+            {org: (PLANS[org][2], group) for org, group in rows.items()},
+            {a.decision for group in rows.values() for a in group if a.decision},
+            1,
+            "natural",
+            trial=Trial("natural", score=True),
+            plans={org: Plan(*plan) for org, plan in PLANS.items()},
+        )
+
+    assert not natural()["failures"]
+    first = rows[B][0]  # warm-up, before "alone"
+    first.worker = first.confirmed_worker = 1
+    invalid = natural()
+    assert invalid["failures"]
+    assert invalid["schedule"][B]["confirmed"] == len(rows[B]) - 1
+
+
 @pytest.mark.parametrize("ordinal", [1, 119, 125, -1])
 def test_sparse_refusal_is_held_across_warmup_late_send_gap_and_drain(ordinal: int) -> None:
     rows = experiment()

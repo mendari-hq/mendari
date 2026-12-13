@@ -7,7 +7,7 @@ import math
 import statistics
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tests.support import load_job as job
@@ -420,8 +420,9 @@ def assess(
     )
     eligible: set[int] = set()
     if trial is not None:
-        if workers != 2 or regime != trial.routing or not plans:
-            raise ValueError("the routing experiment needs its two workers and offer plan")
+        allowed = (2,) if trial.controlled else (1, 2)
+        if workers not in allowed or regime != trial.routing or not plans:
+            raise ValueError("the routing experiment needs matching workers and an offer plan")
         result.update(
             schedule={},
             mirrored=trial.mirror,
@@ -432,7 +433,17 @@ def assess(
         for org in (job.ORG_A, job.ORG_B, job.STRANGERS):
             intervals = {name: phases[name] for name, orgs in expected.items() if org in orgs}
             rate, rows = streams.get(org, (0.0, []))
-            summary, unique = audit_stream(org, plans[org], rows, intervals, trial, failures)
+            # The placement ledger knows two possible ports. An echo from the absent
+            # second port cannot confirm an install offer or earn recorded progress.
+            audited = rows
+            if workers == 1:
+                audited = [
+                    replace(a, confirmed_worker=None) if a.confirmed_worker == 1 else a
+                    for a in rows
+                ]
+            summary, unique = audit_stream(org, plans[org], audited, intervals, trial, failures)
+            if workers == 1:
+                del summary["observed_by_worker"]["1"]
             if rate != plans[org].rate:
                 failures.append(f"{org} harness: different offered rate")
             outside = [

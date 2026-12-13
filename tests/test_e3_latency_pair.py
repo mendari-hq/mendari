@@ -173,6 +173,7 @@ def test_the_entire_sparse_population_must_reconcile_before_attribution(where: s
         ("stop_confirmed", False),
         ("observed", False),
         ("wire", True),
+        ("lightweight", True),
         ("routing", "balanced"),
         ("limits_by_worker", []),
         ("failures", ["org-b harness: late"]),
@@ -188,6 +189,21 @@ def test_withhold_attribution_for_invalid_or_differently_instrumented_arms(
     other["parts"]["orgs"]["diagnostics"][field] = value
     pair = compare(run("same-skew"), other)
     assert pair["both_lower"] is None and pair["withheld"]
+
+
+def test_natural_delivery_validity_needs_the_whole_plan_but_no_prime() -> None:
+    from tests.support.e3_latency_pair import _valid
+
+    for shape, workers in (("install", 1), ("two", 2)):
+        measured = run("natural")["parts"]["orgs"]
+        measured["shape"] = shape
+        detail = measured["diagnostics"]
+        detail["mirrored"] = False
+        detail["limits_by_worker"] = [{"total": 32, "per_org": 16}] * workers
+        del detail["priming"]
+        assert _valid(measured, detail)
+        detail["schedule"][B]["confirmed"] -= 1
+        assert not _valid(measured, detail)
 
 
 @pytest.mark.parametrize(

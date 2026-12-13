@@ -381,6 +381,7 @@ class RoundTrips:
 
     def __init__(self, *, lightweight: bool = False) -> None:
         self.lightweight = lightweight
+        self.time_pipelines = lightweight
         self._guard = threading.Lock()
         self._local = threading.local()
         # The session each thread's connection carries: (thread, connection) -> session.
@@ -427,6 +428,7 @@ class RoundTrips:
         """Optional elapsed-time hook for the disposable load server, installed before use.
         One event per physical turn, on the executing thread. No statements or parameters."""
         self._wire = listener
+        self.time_pipelines = True
 
     # -- what the wrappers call ------------------------------------------------------------
 
@@ -727,7 +729,7 @@ def _wrap_wire(counter: RoundTrips) -> None:
     @contextmanager
     def counted_pipeline(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
         connection = self.pgconn
-        sent = time.perf_counter() if counter._wire is not None or counter.lightweight else None
+        sent = time.perf_counter() if counter.time_pipelines else None
         try:
             with pipeline(self, *args, **kwargs) as made:
                 yield made

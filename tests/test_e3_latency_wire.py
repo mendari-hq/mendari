@@ -37,14 +37,16 @@ def test_counter_mode_is_explicit_and_does_not_change_under_a_shared_install(
 
 
 @pytest.mark.parametrize("lightweight", [False, True])
+@pytest.mark.parametrize("wire", [False, True])
 def test_pipeline_turns_and_lock_times_do_not_need_cursor_analysis(
-    monkeypatch: pytest.MonkeyPatch, lightweight: bool
+    monkeypatch: pytest.MonkeyPatch, lightweight: bool, wire: bool
 ) -> None:
     from contextlib import nullcontext
     from types import SimpleNamespace
 
     import psycopg
 
+    from tests.support import e3_latency_server
     from tests.support.load_server import Sessions
 
     class Cursor:
@@ -65,7 +67,11 @@ def test_pipeline_turns_and_lock_times_do_not_need_cursor_analysis(
     trips._wrap_wire(counter)
     sessions = Sessions(counter)
     events: list[tuple[str, float, float]] = []
-    counter.listen_wire(lambda kind, sent, answered: events.append((kind, sent, answered)))
+    if wire:
+        counter.listen_wire(lambda kind, sent, answered: events.append((kind, sent, answered)))
+    else:
+        monkeypatch.setattr(trips, "installed", lambda: counter)
+        e3_latency_server.install("/unit", 0, "off", monkeypatch.setattr)
     execute: Any = psycopg.Cursor.execute
     fetch: Any = psycopg.Cursor.fetchone
     with counter.measure() as measured:
@@ -82,7 +88,7 @@ def test_pipeline_turns_and_lock_times_do_not_need_cursor_analysis(
         fetch(cursor)
         counter._leave(s)
         counter._done(s)
-    assert events == [("entry", 2, 3), ("entry", 4, 6), ("write_commit", 7, 9)]
+    assert events == ([("entry", 2, 3), ("entry", 4, 6), ("write_commit", 7, 9)] if wire else [])
     assert measured.round_trips == s.round_trips == 3 and measured.under_lock == [1]
     assert (s.asked, s.done, s.lock_wait_s, s.held_s) == (1, 10, 2, 3)
     assert sessions.take() == {"queued": [1], "held": [(6, 9, s.site)]}

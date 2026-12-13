@@ -479,6 +479,7 @@ class Run:
     diagnostics: str | None = None
     trial: Trial | None = None
     stop_confirmed: bool = False
+    lightweight: bool = False
 
     def take(self) -> list[dict[str, Any]]:
         taken = []
@@ -538,6 +539,7 @@ def servers(run: Run, count: int) -> Iterator[Run]:
                     str(len(run.ports)),
                     "wire" if run.trial.wire else "on" if run.trial.observe else "off",
                     DECIDE,
+                    *(("--lightweight",) if run.lightweight else ()),
                 ]
             process = subprocess.Popen(
                 [
@@ -1178,6 +1180,7 @@ def _diagnose(
     plans: dict[str, Plan] | None = None,
     priming: tuple[set[str], list[dict[str, Any]]] | None = None,
     stop_confirmed: bool = False,
+    lightweight: bool = False,
 ) -> None:
     from tests.support.load_diagnostics import assess
 
@@ -1194,6 +1197,7 @@ def _diagnose(
     )
     trial["limits_by_worker"] = [server["limits"] for server in taken]
     if experiment:
+        trial["lightweight"] = lightweight
         trial["stop_confirmed"] = stop_confirmed
         trial["priming"] = {
             "successes": len(ids),
@@ -1378,6 +1382,7 @@ def orgs(
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "orgs") as run:
         run.diagnostics = getattr(args, "diagnostics", None)
         run.trial = trial = getattr(args, "trial", None)
+        run.lightweight = getattr(args, "lightweight", False)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [ORG_A, ORG_B], "people": PROBES_ORG})
         )
@@ -1547,6 +1552,7 @@ def orgs(
             plans=plans,
             priming=priming,
             stop_confirmed=run.stop_confirmed if trial else False,
+            lightweight=run.lightweight,
         )
     return found
 
@@ -1664,21 +1670,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--routing",
         choices=("natural", *PATTERNS),
-        help="audit delivery and placement in the two-worker orgs experiment",
+        help="audit delivery in orgs (controlled placement requires two workers)",
     )
     parser.add_argument("--mirror", action="store_true", help="swap controlled worker numbers")
     parser.add_argument("--observe", action="store_true", help="time the routing experiment")
     parser.add_argument("--wire", action="store_true", help="observe database costs by caller")
+    parser.add_argument(
+        "--lightweight",
+        action="store_true",
+        help="skip cursor analysis in the orgs experiment, retaining turns and lock times",
+    )
     parser.add_argument("--score", action="store_true", help="enforce experiment verdict too")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
     args.trial = None
-    if args.routing or args.mirror or args.observe or args.score or args.wire:
+    if args.routing or args.mirror or args.observe or args.score or args.wire or args.lightweight:
         if args.diagnostics:
             parser.error("use --diagnostics alone for the original trial")
-        if SHAPES[args.shape].processes != 2 or args.part != ["orgs"]:
-            parser.error("routing experiments need --shape two or two-5ms and --part orgs alone")
+        if args.part != ["orgs"]:
+            parser.error("routing experiments need --part orgs alone")
+        if args.routing in PATTERNS and SHAPES[args.shape].processes != 2:
+            parser.error("controlled routing needs --shape two or two-5ms")
         if args.mirror and args.routing not in PATTERNS:
             parser.error("--mirror needs controlled --routing")
         if not all(math.isfinite(n) and n > 0 for n in (args.seconds, args.factor)):
@@ -1734,6 +1747,7 @@ def main(argv: list[str] | None = None) -> int:
                         "mirrored": args.trial.mirror,
                         "observed": args.trial.observe,
                         "wire": args.trial.wire,
+                        "lightweight": args.lightweight,
                         "scored": args.trial.score,
                     },
                 }

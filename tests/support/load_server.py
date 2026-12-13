@@ -185,7 +185,14 @@ def _observe(path: str) -> dict[str, int | None]:
 
 
 def serve(
-    port: str, database: str, control_port: str, authkey: str, log: str, observe: str = ""
+    port: str,
+    database: str,
+    control_port: str,
+    authkey: str,
+    log: str,
+    observe: str = "",
+    *,
+    lightweight: bool = False,
 ) -> None:
     """One server, as `mendari serve` runs it, counted from inside; it answers the driver's
     `take` with what it counted since the last."""
@@ -197,7 +204,9 @@ def serve(
     tally = install_tally()
     from tests.support import round_trips
 
-    sessions = Sessions(round_trips.install())
+    # Older --tree counters expose only the original no-argument install.
+    counter = round_trips.install(lightweight=True) if lightweight else round_trips.install()
+    sessions = Sessions(counter)
     trial = {"limits": _observe(observe)} if observe else {}
     control = Client(("127.0.0.1", int(control_port)), authkey=bytes.fromhex(authkey))
 

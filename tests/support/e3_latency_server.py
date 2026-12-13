@@ -16,12 +16,16 @@ def install(
     """Read the app's actual slot state without modifying admission or opening a session."""
     from mendari import settings
     from mendari.server import security_log
+    from tests.support import round_trips
     from tests.support.e3_latency_routing import ROUTE_HEADER
 
+    counter = round_trips.installed()
+    if counter is not None:
+        # Use the same lock interval in the meter-off and instrumented controls.
+        patch(counter, "time_pipelines", True)
     if meter == "wire":
-        from tests.support import e3_latency_wire, round_trips
+        from tests.support import e3_latency_wire
 
-        counter = round_trips.installed()
         if counter is None:
             raise RuntimeError("the session listener must be installed before the wire meter")
         e3_latency_wire.install(path, counter, patch)
@@ -84,9 +88,10 @@ def main(tree: str, worker: str, meter: str, path: str, *args: str) -> None:
     def observe(decide: str) -> dict[str, Any]:
         return install(decide, int(worker), meter)
 
-    port, database, control, authkey, log = args
+    lightweight = args[0] == "--lightweight"
+    port, database, control, authkey, log = args[1:] if lightweight else args
     with replace.object(load_server, "_observe", observe):
-        load_server.serve(port, database, control, authkey, log, path)
+        load_server.serve(port, database, control, authkey, log, path, lightweight=lightweight)
 
 
 if __name__ == "__main__":
