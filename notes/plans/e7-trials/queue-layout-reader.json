@@ -1,0 +1,720 @@
+{
+  "arms": {
+    "original": {
+      "empty/all": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-63",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          },
+          {
+            "params": [
+              "e7-63",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'asap' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          },
+          {
+            "params": [
+              "e7-63",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'urgent' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          },
+          {
+            "params": [
+              "e7-63",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=?)",
+              "USE TEMP B-TREE FOR ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority NOT IN ('stat', 'asap', 'urgent') ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 16522.615333,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "empty/many": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-63",
+              "e7-00/routing",
+              "pending"
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+            ],
+            "sql": "SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent WHERE d.org = ? AND agent_id = ? AND review_status = ? LIMIT 1"
+          }
+        ],
+        "read_ms": 15973.426458,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "empty/missing": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-63",
+              "e7-00/no-hits",
+              "pending"
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+            ],
+            "sql": "SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent WHERE d.org = ? AND agent_id = ? AND review_status = ? LIMIT 1"
+          }
+        ],
+        "read_ms": 1.706,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "hot/all": {
+        "ids_sha256": "d0ea95927bf93fcfbea021bfe145b4f81aa796c5e7657679f2a414e51add1eb6",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 23.9475,
+        "returned": 50,
+        "rows_sha256": "ad96bc07bba74fbf4f0da705b2baa570a7a72a79f92f2a57b9154f011521c239"
+      },
+      "hot/cap": {
+        "ids_sha256": "4e5b6e5c4b8618a5337f310d4550112bfe7237fa7192b778a3fae553431a3176",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "pending",
+              500
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 164.574208,
+        "returned": 500,
+        "rows_sha256": "a20b571581f1b3d1e586c9ee0ecdf2cd68f3eba8a191db4185b62e9adce1c80b"
+      },
+      "hot/deep": {
+        "ids_sha256": "be7883020082aa8c2e8a5313adbf319af289ea8429fe8f68ca57ff4aa8860835",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "pending",
+              50,
+              79950
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=?)",
+              "USE TEMP B-TREE FOR ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?) ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id"
+          }
+        ],
+        "read_ms": 16703.294333,
+        "returned": 50,
+        "rows_sha256": "c7b9d746a94e0a422f7b5b7875c55d0a99a41bd405ad4d7b56b55499802bbc94"
+      },
+      "hot/default": {
+        "ids_sha256": "392776de22a3756d05edab9ea67a1a5f84888cc82fab5803a783c0cac12b4f98",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "pending",
+              100
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 39.587792,
+        "returned": 100,
+        "rows_sha256": "af4aa1e500ad407ae981fde7dd388f740b89c20300ec99f21922f5fad27834ef"
+      },
+      "hot/many": {
+        "ids_sha256": "95017f68dd41284f27ee0bc47976db0cbbed7578ef47f4aca1b89e452fe425b0",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "e7-00/routing",
+              "pending"
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+            ],
+            "sql": "SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent WHERE d.org = ? AND agent_id = ? AND review_status = ? LIMIT 1"
+          },
+          {
+            "params": [
+              "e7-00",
+              "e7-00/routing",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND agent_id = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 11.967083,
+        "returned": 50,
+        "rows_sha256": "174024389c0d484128e893f5a61207f41c45e6f230dd3dd3e44b81323d7b9d8c"
+      },
+      "hot/missing": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "e7-00/no-hits",
+              "pending"
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+            ],
+            "sql": "SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent WHERE d.org = ? AND agent_id = ? AND review_status = ? LIMIT 1"
+          }
+        ],
+        "read_ms": 0.966333,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "small/all": {
+        "ids_sha256": "488208eea5cc3217c576693864dee6d95d1df241c7bbc3315f6d64410ed162c9",
+        "queries": [
+          {
+            "params": [
+              "e7-02",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          },
+          {
+            "params": [
+              "e7-02",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND review_status = ? AND priority = 'asap' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 4607.89,
+        "returned": 50,
+        "rows_sha256": "979447777e31201f28a4577730ba4947fba3dd88297535b63851a1fd6dad480d"
+      },
+      "small/many": {
+        "ids_sha256": "488208eea5cc3217c576693864dee6d95d1df241c7bbc3315f6d64410ed162c9",
+        "queries": [
+          {
+            "params": [
+              "e7-02",
+              "e7-00/routing",
+              "pending"
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+            ],
+            "sql": "SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent WHERE d.org = ? AND agent_id = ? AND review_status = ? LIMIT 1"
+          },
+          {
+            "params": [
+              "e7-02",
+              "e7-00/routing",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND agent_id = ? AND review_status = ? AND priority = 'stat' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          },
+          {
+            "params": [
+              "e7-02",
+              "e7-00/routing",
+              "pending",
+              50
+            ],
+            "plan": [
+              "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+              "LIST SUBQUERY 3",
+              "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+              "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d WHERE d.rowid IN (SELECT d.rowid FROM decisions d WHERE d.org = ? AND agent_id = ? AND review_status = ? AND priority = 'asap' ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id"
+          }
+        ],
+        "read_ms": 3505.890375,
+        "returned": 50,
+        "rows_sha256": "979447777e31201f28a4577730ba4947fba3dd88297535b63851a1fd6dad480d"
+      },
+      "small/missing": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-02",
+              "e7-00/no-hits",
+              "pending"
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+            ],
+            "sql": "SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent WHERE d.org = ? AND agent_id = ? AND review_status = ? LIMIT 1"
+          }
+        ],
+        "read_ms": 3.15,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "prepared": {
+      "empty/all": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-63",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org (org=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org WHERE d.org = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 2.077125,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "empty/many": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-63",
+              "e7-00/routing",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org_agent (org=? AND agent_id=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org_agent WHERE d.org = ? AND agent_id = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 1.325833,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "empty/missing": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-63",
+              "e7-00/no-hits",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org_agent (org=? AND agent_id=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org_agent WHERE d.org = ? AND agent_id = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 0.987375,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "hot/all": {
+        "ids_sha256": "d0ea95927bf93fcfbea021bfe145b4f81aa796c5e7657679f2a414e51add1eb6",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org (org=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org WHERE d.org = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 25.867042,
+        "returned": 50,
+        "rows_sha256": "ad96bc07bba74fbf4f0da705b2baa570a7a72a79f92f2a57b9154f011521c239"
+      },
+      "hot/cap": {
+        "ids_sha256": "4e5b6e5c4b8618a5337f310d4550112bfe7237fa7192b778a3fae553431a3176",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              500,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org (org=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org WHERE d.org = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 242.985292,
+        "returned": 500,
+        "rows_sha256": "a20b571581f1b3d1e586c9ee0ecdf2cd68f3eba8a191db4185b62e9adce1c80b"
+      },
+      "hot/deep": {
+        "ids_sha256": "be7883020082aa8c2e8a5313adbf319af289ea8429fe8f68ca57ff4aa8860835",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              50,
+              79950
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org (org=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org WHERE d.org = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 24.504875,
+        "returned": 50,
+        "rows_sha256": "c7b9d746a94e0a422f7b5b7875c55d0a99a41bd405ad4d7b56b55499802bbc94"
+      },
+      "hot/default": {
+        "ids_sha256": "392776de22a3756d05edab9ea67a1a5f84888cc82fab5803a783c0cac12b4f98",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              100,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org (org=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org WHERE d.org = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 16.811917,
+        "returned": 100,
+        "rows_sha256": "af4aa1e500ad407ae981fde7dd388f740b89c20300ec99f21922f5fad27834ef"
+      },
+      "hot/many": {
+        "ids_sha256": "95017f68dd41284f27ee0bc47976db0cbbed7578ef47f4aca1b89e452fe425b0",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "e7-00/routing",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org_agent (org=? AND agent_id=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org_agent WHERE d.org = ? AND agent_id = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 9.514208,
+        "returned": 50,
+        "rows_sha256": "174024389c0d484128e893f5a61207f41c45e6f230dd3dd3e44b81323d7b9d8c"
+      },
+      "hot/missing": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-00",
+              "e7-00/no-hits",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org_agent (org=? AND agent_id=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org_agent WHERE d.org = ? AND agent_id = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 1.118542,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "small/all": {
+        "ids_sha256": "488208eea5cc3217c576693864dee6d95d1df241c7bbc3315f6d64410ed162c9",
+        "queries": [
+          {
+            "params": [
+              "e7-02",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org (org=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org WHERE d.org = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 35.186,
+        "returned": 50,
+        "rows_sha256": "979447777e31201f28a4577730ba4947fba3dd88297535b63851a1fd6dad480d"
+      },
+      "small/many": {
+        "ids_sha256": "488208eea5cc3217c576693864dee6d95d1df241c7bbc3315f6d64410ed162c9",
+        "queries": [
+          {
+            "params": [
+              "e7-02",
+              "e7-00/routing",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org_agent (org=? AND agent_id=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org_agent WHERE d.org = ? AND agent_id = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 6.69275,
+        "returned": 50,
+        "rows_sha256": "979447777e31201f28a4577730ba4947fba3dd88297535b63851a1fd6dad480d"
+      },
+      "small/missing": {
+        "ids_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "queries": [
+          {
+            "params": [
+              "e7-02",
+              "e7-00/no-hits",
+              50,
+              0
+            ],
+            "plan": [
+              "SEARCH d USING INDEX decisions_pending_org_agent (org=? AND agent_id=?)",
+              "CORRELATED SCALAR SUBQUERY 1",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+              "CORRELATED SCALAR SUBQUERY 2",
+              "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+            ],
+            "sql": "SELECT d.*, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, (SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d INDEXED BY decisions_pending_org_agent WHERE d.org = ? AND agent_id = ? AND review_status = 'pending' ORDER BY CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id LIMIT ? OFFSET ?"
+          }
+        ],
+        "read_ms": 1.126417,
+        "returned": 0,
+        "rows_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    }
+  },
+  "database_sha256": "5c5083e2a458c16b2d3a5e26067114cb94d3a4509a08c449da9b0d99743f5b96",
+  "index_ddl": [
+    "CREATE INDEX decisions_pending_org ON decisions (org, (CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END), created_at, id) WHERE review_status = 'pending'",
+    "CREATE INDEX decisions_pending_org_agent ON decisions (org, agent_id, (CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END), created_at, id) WHERE review_status = 'pending'"
+  ],
+  "matched_pages": 12,
+  "observed": {
+    "minimum_free_bytes": 74503159808,
+    "peak_scratch_bytes": 3705155320,
+    "sampled_group_rss_bytes": 96174080
+  },
+  "qualifying": false,
+  "queue_sha256": "1cc730813bd092d7a9b23a5b6b5d35f7be401a3d05b25f71d5e16e7d3be634ae",
+  "rss_bytes": 96174080,
+  "scope": "single SQLite queue reads on one private recovered seed",
+  "seed_source": "edf2568ae2186176e54a38f5ead175e14b9772c5",
+  "source": "6e2e55ffba61c3f79c485bcb69f2e2bdad33f742"
+}

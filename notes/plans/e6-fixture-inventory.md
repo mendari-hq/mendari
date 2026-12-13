@@ -73,3 +73,15 @@ unregistered descendants, PostgreSQL, the full suite on a published bridge,
 a deliberately incompatible expansion and rollback still need separate proof.
 The local source digest covers Python sources, configuration, lock and layout
 manifest. It provides no artifact authentication.
+
+## Integrated queue catalog
+
+At `8e17ea50` the integrated collector selected 23,856 nodes, deselected
+717 and emitted no warnings. It found 2,079 ordinary obligations, 394
+named cases and 21,383 unclassified nodes. Both sample runs and their
+independent checks succeeded with the [compiled queue
+layout](e6-layout-bridge.md#queue-layout-recognition) and with layout
+zero. Each session reported five test opens, two independent verifier
+opens and an increase of two engine and eight registry events. Both
+samples matched the same default collection. The other 23,851 nodes
+still lack paired observations at this revision.

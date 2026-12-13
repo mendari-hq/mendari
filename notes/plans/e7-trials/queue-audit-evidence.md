@@ -25,3 +25,11 @@ and counter. They cover substitutions, duplicates and misplaced reads that
 preserve run totals. The witness and report formats are unchanged. Earlier
 reports retain their original evidence and cannot establish per-request
 attribution. PostgreSQL and scale runs remain separate checks.
+
+At `67f20a08` the worker also checks each revealed action's arguments
+against the corresponding proposal's committed hash. A substituted
+response with a matching replacement hash fails. Summary, feedback and
+follower counts must be integers. A Boolean in place of zero or one
+fails. All nine jobs for the 200-event engine recipe ran successfully
+on both SQLite and direct disposable Postgres. These are development
+checks on synthetic data.

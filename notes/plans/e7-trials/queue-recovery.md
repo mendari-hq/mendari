@@ -129,3 +129,44 @@ fixed, shared-host load varied and cache state was uncontrolled. The
 measurements support testing both access paths in a future compatible
 layout. They leave write cost, migration, rollback, concurrent readers,
 Postgres and end-to-end service timing unmeasured.
+
+## Reading the same pages through the compatible engine
+
+The [real reader comparison](queue-layout-reader.json) at `6e2e55ff`
+covers the same 12 pages with the complete SQLite catalog checked on
+each open. It includes the original closed database digest, the separate
+queue witness digest, the two exact index definitions, every SELECT and
+its bound values, query plans, ordered ID hashes and hashes of all
+returned fields. All pages matched on order and complete content. The
+[regression test](../../../tests/test_queue_layout_trial.py) also changes
+latency without changing any ID and requires the comparison to fail.
+
+Each indexed page used one statement with an organization prefix. Agent
+filters included the agent prefix. None used a temporary sort. Timings
+include opening the read transaction and projecting the returned records.
+They exclude plan collection, hashing and HTTP. Each cell is one read
+in milliseconds on a shared development machine, original layout first.
+
+| Page | Original | Prepared |
+| --- | ---: | ---: |
+| Empty organization, common agent | 15,973.43 | 1.33 |
+| Small organization, common agent | 3,505.89 | 6.69 |
+| Busy organization, offset 79,950 | 16,703.29 | 24.50 |
+| Busy organization, 500 rows | 164.57 | 242.99 |
+
+The capped page was slower in this observation. Cache state and host
+load were uncontrolled. No p99, production speedup or safe expansion
+follows from the sample. The previous HTTP report predates per-request
+audit reconciliation. Both that check and a representative service run
+remain necessary at the intended sizes.
+
+To repeat, supply the directory containing the exact closed seed and
+its original ordered witness. The [driver](../../../tests/support/queue_layout_trial.py)
+checks the saved fingerprints, creates a private copy under resource
+limits, checks the original again, and removes only its private scratch.
+It never installs an index on the source. A fresh build has a different
+physical digest and needs a separately recorded comparison.
+
+```sh
+python -m tests.support.queue_layout_trial "$CLOSED_SYNTHETIC_SEED"
+```

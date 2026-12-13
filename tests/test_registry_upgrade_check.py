@@ -294,8 +294,8 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
             fails([*more, *options[2:]])  # dropped anchor
             fails([*options[:2], *more, "--extend"])  # unchanged size
             proof = [*options[:2], *more, *options[2:]]
-            for value in (None, "a" * 64):
-                extension.write_text(json.dumps({**follow, "previous_sha256": value}))
+            for previous_hash in (None, "a" * 64):
+                extension.write_text(json.dumps({**follow, "previous_sha256": previous_hash}))
                 fails(proof)
             extension.write_text(json.dumps(follow))
             monkeypatch.setattr(sys, "argv", command + proof)
