@@ -62,7 +62,7 @@ def _valid(run: dict[str, Any], d: dict[str, Any]) -> bool:
     )
 
 
-def _conditions(report: dict[str, Any]) -> tuple[Any, ...]:
+def _conditions(report: dict[str, Any], *, include_mirror: bool = True) -> tuple[Any, ...]:
     run = report["parts"]["orgs"]
     d = run["diagnostics"]
     beside = d["phases"]["beside"]
@@ -75,7 +75,7 @@ def _conditions(report: dict[str, Any]) -> tuple[Any, ...]:
         run["capacity"],
         run["connections"]["budget"],
         d["limits_by_worker"],
-        d["mirrored"],
+        d["mirrored"] if include_mirror else None,
         d["observed"],
         d.get("wire", False),
         [(beside[o]["offered_per_s"], beside[o]["seconds"]) for o in (A, B)],

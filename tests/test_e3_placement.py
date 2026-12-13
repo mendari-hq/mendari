@@ -15,7 +15,7 @@ from tests.test_e3_latency_pair import run
 
 
 def sample(*, wins: int = 4) -> list[dict[str, Any]]:
-    reports = []
+    reports: list[dict[str, Any]] = []
     for no, order in enumerate(trial.ORDER):
         for arm in order:
             win = arm == "skewed" and no < wins
@@ -46,6 +46,34 @@ def test_four_matched_wins_do_not_qualify_an_isolation_miss() -> None:
         for row in block["runs"]:
             assert row["p99_held"] is False and row["first_held"] is True
             assert len(row["sha256"]) == 64
+
+
+def test_one_changed_isolation_bit_cannot_make_an_invalid_block_look_passing() -> None:
+    reports = sample()
+    d = reports[0]["parts"]["orgs"]["diagnostics"]
+    d["isolation"]["p99_held"] = True
+    result = trial.summarize(reports)
+    assert result["matched"] == 4 and result["isolation_passes"] == 0
+    assert result["blocks"][0]["both_lower"] is None
+
+
+@pytest.mark.parametrize("org", [A, B])
+def test_offering_a_smaller_load_in_all_arms_is_a_separate_experiment(org: str) -> None:
+    reports = sample()
+    for report in reports:
+        d = report["parts"]["orgs"]["diagnostics"]
+        d["phases"]["beside"][org]["offered_per_s"] *= 0.75
+    with pytest.raises(ValueError, match="exposure"):
+        trial.summarize(reports)
+
+
+def test_a_capacity_override_midway_cannot_be_silently_paired() -> None:
+    reports = sample()
+    for report in reports[4:8]:
+        d = report["parts"]["orgs"]["diagnostics"]
+        d["limits_by_worker"][0]["total"] = 12
+    with pytest.raises(ValueError):
+        trial.summarize(reports)
 
 
 @pytest.mark.parametrize("why", ["lost", "rate", "control", "aborted", "late"])

@@ -147,7 +147,7 @@ incomplete input. Exit 0 means a comparison was possible. Inspect
 `both_lower` for the result. An isolation miss is still a failed isolation
 score even when the pair is comparable.
 
-The operator pairs blocks, checks host conditions and tallies results.
+The operator checks host conditions and retains every original report.
 Require lower absolute B beside p99 **and** lower combined-wait p99 in at
 least four of five matched blocks per path, including mirrored workers,
 before further study. Never pool percentiles across runs or treat a single
@@ -155,3 +155,34 @@ pair as qualification. Short 5 ms cells can have very few observations.
 These hooks cannot separate network, pooler, remote execution and scheduling
 within a turn. Observer overhead, real process delivery, database timing and
 the actual stop remain unmeasured here.
+
+## Repeated placement screen
+
+For a full screen use one new directory per database path and delay.
+The [reader](../../../tests/support/e3_placement.py) expects one JSON
+report per invocation named `{block}-{position}-{arm}.json`. Number both
+from one, for example `1-1-same-skew.json`. Keep summaries outside the
+directory. The following order puts every arm in each position once in
+the first four blocks. Use `--observe --score` for all twenty. The
+worker numbers and the order of the two main arms change together.
+
+| Block | Mirror | First | Second | Third | Fourth |
+| --- | --- | --- | --- | --- | --- |
+| 1 | no | same-skew | skewed | balanced | segregated |
+| 2 | yes | skewed | same-skew | segregated | balanced |
+| 3 | no | balanced | segregated | same-skew | skewed |
+| 4 | yes | segregated | balanced | skewed | same-skew |
+| 5 | no | balanced | same-skew | skewed | segregated |
+
+Run `uv run --offline --frozen python -m tests.support.e3_placement "$out"`
+from the checkout. Exit 2 indicates a wrong inventory or incompatible
+conditions. Exit 1 keeps the result but withholds the comparison when
+one or more blocks lack evidence, including when A's useful rates
+differ by more than 5% in either class. A recorded abort stays in the
+denominator. Exit 0 means all five blocks are comparable. The JSON
+keeps each trial's SHA-256 over sorted compact JSON, failures and raw
+nanoseconds. The `further_study` flag requires both metrics to decrease
+in at least four of five matched pairs on that path. Check both paths.
+The `isolation_passes` count uses the original 1.20× bound independently.
+None of the flags qualifies a deployment. Keep controls with wire timing
+or the observer off in different directories.
