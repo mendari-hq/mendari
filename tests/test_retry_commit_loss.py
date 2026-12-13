@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from mendari.client import OPERATIONS
-from tests.conftest import POSTGRES_URL
+from tests.conftest import POSTGRES_URL, ROOT
 from tests.support.retry_effects import (
     CASES,
     SENT,
@@ -27,6 +29,26 @@ from tests.test_idempotency import POOLER_URL
 FULL = os.environ.get("MENDARI_RETRY_EFFECTS") == "all"
 TARGET = os.environ.get("MENDARI_RETRY_BACKEND", "postgres")
 METHODS = tuple(OPERATIONS.values()) if FULL else ("decide", "advance_job", "claim_namespace")
+
+
+def test_ci_requires_complete_effect_accounting_on_each_database_path() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    seen = []
+    for job in ("retries", "round-trips"):
+        for step in jobs[job]["steps"]:
+            env = step.get("env", {})
+            if env.get("MENDARI_RETRY_EFFECTS") != "all":
+                continue
+            backend = env["MENDARI_RETRY_BACKEND"]
+            assert not step.get("continue-on-error") and "if" not in step
+            argv = shlex.split(step["run"])
+            assert argv[:4] == ["uv", "run", "pytest", "-n0"]
+            assert "tests/test_retry_effects.py" in argv
+            if backend != "sqlite":
+                assert "tests/test_retry_commit_loss.py" in argv
+                assert "tests/test_retry_outcomes.py" in argv
+            seen.append(backend)
+    assert sorted(seen) == ["pooler", "postgres", "sqlite"]
 
 
 @pytest.mark.parametrize(
