@@ -315,11 +315,14 @@ def test_a_connection_reset_after_a_full_read_timeout_replaces_the_observation(
     assert seen.attempts == 1 + int(retry) and not seen.full_timeout
 
 
-@pytest.mark.parametrize("stage", ["write", "headers", "body"])
+@pytest.mark.parametrize(
+    ("stage", "close_timeout"),
+    [("write", False), ("headers", False), ("body", False), ("headers", True), ("body", True)],
+)
 @pytest.mark.parametrize("first_status", [None, 429, 529])
 @pytest.mark.parametrize("duration", [0.75, 1.0])
 def test_real_http11_teardown_never_supplies_the_last_quarter_second_of_a_timeout(
-    tick: Time, stage: str, first_status: int | None, duration: float
+    tick: Time, stage: str, first_status: int | None, duration: float, close_timeout: bool
 ) -> None:
     """Real protocol and exception mapping over a synthetic stream, no socket."""
     attempts = []
@@ -340,6 +343,8 @@ def test_real_http11_teardown_never_supplies_the_last_quarter_second_of_a_timeou
                 self.first = False
                 return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
             tick.wait(duration)
+            if close_timeout:
+                raise httpcore.ReadError("synthetic interrupted read")
             raise httpcore.ReadTimeout("synthetic read")
 
         def write(self, buffer: bytes, timeout: float | None = None) -> None:
@@ -351,6 +356,8 @@ def test_real_http11_teardown_never_supplies_the_last_quarter_second_of_a_timeou
             if self.status is None:
                 closed.append(tick.now)
                 tick.wait(0.25)
+                if close_timeout:
+                    raise httpcore.ReadTimeout("synthetic close")
 
     class Backend(httpcore.NetworkBackend):
         def connect_tcp(self, *a: Any, **kw: Any) -> httpcore.NetworkStream:
@@ -376,10 +383,10 @@ def test_real_http11_teardown_never_supplies_the_last_quarter_second_of_a_timeou
     assert seen.attempts == len(attempts) == 1 + int(first_status is not None)
     assert closed and closed[0] == attempts[-1] + duration
     assert tick.now >= attempts[-1] + 1
-    assert seen.full_timeout is (duration == 1)
+    assert seen.full_timeout is (duration == 1 and not close_timeout)
 
 
-@pytest.mark.parametrize("operation", ["connect", "tls"])
+@pytest.mark.parametrize("operation", ["connect", "tls", "addresses"])
 @pytest.mark.parametrize("duration", [0.75, 1.0])
 def test_only_the_failed_connect_or_tls_operation_owns_its_time(
     tick: Time, monkeypatch: pytest.MonkeyPatch, operation: str, duration: float
@@ -387,11 +394,19 @@ def test_only_the_failed_connect_or_tls_operation_owns_its_time(
     class Handshake(httpcore.NetworkStream):
         def start_tls(self, *a: Any, **kw: Any) -> httpcore.NetworkStream:
             tick.wait(duration)
+            # The synchronous HTTP Core adapter closes before translating
+            # the socket exception. Only the combined duration is visible.
+            tick.wait(0.25)
             raise httpcore.ConnectTimeout("synthetic TLS")
 
-    def connect(*a: Any, **kw: Any) -> httpcore.NetworkStream:
-        http._within(1, httpcore.ConnectTimeout)
-        if operation == "connect":
+    addresses: list[str] = []
+
+    def connect(backend: Any, host: str, port: int, **kw: Any) -> httpcore.NetworkStream:
+        addresses.append(host)
+        if operation == "addresses" and len(addresses) > 1:
+            tick.wait(0.25)
+            raise httpcore.ConnectError("second address")
+        if operation != "tls":
             tick.wait(duration)
             raise httpcore.ConnectTimeout("synthetic connect")
         return Handshake()
@@ -405,7 +420,9 @@ def test_only_the_failed_connect_or_tls_operation_owns_its_time(
             raise httpx.ConnectTimeout("translated") from error
         raise AssertionError("the trial should not connect")
 
-    monkeypatch.setattr(http.Budgeted, "_connected", connect)
+    candidates = ["192.0.2.1", "192.0.2.2"] if operation == "addresses" else ["192.0.2.1"]
+    monkeypatch.setattr(http, "looked_up", lambda *args: candidates)
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", connect)
     with (
         httpx.Client(transport=httpx.MockTransport(request)) as client,
         availability.observe() as seen,
@@ -413,7 +430,8 @@ def test_only_the_failed_connect_or_tls_operation_owns_its_time(
     ):
         http.post_json(client, "https://trial.invalid", {}, headers={}, timeout_s=1, allowed=True)
     assert failure.value.code == "timeout" and seen.started
-    assert seen.full_timeout is (duration == 1)
+    assert addresses == (candidates if duration < 1 else candidates[:1])
+    assert seen.full_timeout is (operation != "tls" and duration == 1)
 
 
 def test_a_cleanup_timeout_with_a_different_cause_cannot_reuse_the_original_clock(

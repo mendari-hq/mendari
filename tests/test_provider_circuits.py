@@ -161,6 +161,24 @@ def test_an_unsent_or_cancelled_probe_does_not_delay_the_next_probe(tick: Time) 
     assert ready.events["probe"] == 1
 
 
+@pytest.mark.parametrize("idle", [0.0, 59.999, 60.0])
+def test_an_unsent_probe_renews_inactivity_without_renewing_cooldown(
+    tick: Time, idle: float
+) -> None:
+    table = CircuitTable()
+    key = subject(table)
+    timeout(table, tick, key, "first", "second", "third")
+    tick.wait(10 + 59.75)
+    with table.decision("cancelled") as cancelled:
+        assert cancelled.admit(key) is not None and cancelled.events == {"probe": 1}
+        tick.wait(0.25)
+    tick.wait(idle)
+    with table.decision("next") as ready:
+        assert ready.admit(key) is not None
+        assert (ready.admit(key) is not None) is (idle >= 60)
+    assert ready.events == ({} if idle >= 60 else {"probe": 1})
+
+
 def test_an_old_completion_cannot_reopen_or_close_a_new_generation(tick: Time) -> None:
     table = CircuitTable()
     key = subject(table)
