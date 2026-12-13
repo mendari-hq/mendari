@@ -225,6 +225,7 @@ def distributions(root: Path, site: Path | None, env: str) -> list[dict[str, Any
                 "env": env,
                 "licence": " ".join(licence.split()),
                 "licence_files": files,
+                "licence_sha256": [sha256(root / path.lstrip("/")) for path in files],
                 "native": bool(native),
                 "info": info,
             }

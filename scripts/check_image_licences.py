@@ -352,6 +352,17 @@ def _name(package: dict[str, Any]) -> str:
     return key(_purl(package)) or f"name:{package['name']}"
 
 
+def _reviewed_dateutil(dist: dict[str, Any]) -> bool:
+    """BuildKit reads 'Dual License'. Require both classifiers and the reviewed notice."""
+    return bool(
+        dist.get("licence") == "BSD License AND Apache Software License"
+        and len(dist.get("licence_files", [])) == 1
+        and dist["licence_files"][0].endswith("/python_dateutil-2.9.0.post0.dist-info/LICENSE")
+        and dist.get("licence_sha256")
+        == ["ba00f51a0d92823b5a1cde27d8b5b9d2321e67ed8da9bc163eff96d5e17e577e"]
+    )
+
+
 def scan(sbom: dict[str, Any], found: dict[str, Any]) -> list[str]:
     """The packages in the SBOM whose licence is unknown or not allowed, and what the image holds
     that the SBOM does not list."""
@@ -378,6 +389,18 @@ def scan(sbom: dict[str, Any], found: dict[str, Any]) -> list[str]:
     for name, group in sorted(groups.items()):
         label = group[0]["name"]
         expressions = sorted({e for p in group for e in _licences(p)})
+        if (
+            name == "pkg:pypi/python-dateutil@2.9.0.post0"
+            and name in dists
+            and all(p["name"] == "python-dateutil" for p in group)
+            and _reviewed_dateutil(dists[name])
+        ):
+            # The bundled text covers contributions under each licence. Keep
+            # any other expression in the SBOM subject to its own check.
+            expressions = [
+                "BSD-3-Clause AND Apache-2.0" if e == "LicenseRef-Dual-License" else e
+                for e in expressions
+            ]
         if not expressions and name in dists and dists[name]["licence"]:
             parts = dists[name]["licence"].split(" AND ")
             expressions = [" AND ".join(CLASSIFIERS.get(c.strip(), c.strip()) for c in parts)]

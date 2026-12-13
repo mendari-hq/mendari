@@ -77,6 +77,20 @@ regexTarget = "match"
 regexes = ['''^JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"$''']
 
 [[allowlists]]
+description = """The three synthetic seed-41 results at 17488581 and 9bb529d2 report the same \
+SHA-256 over the ordered surviving key hashes (bench_data_engine._population). Only this \
+aggregate fingerprint in the three archived reports matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+    '''^notes/plans/e7-trials/engine-100k-41-postgres\.json$''',
+    '''^notes/plans/e7-trials/engine-100k-41-sqlite\.json$''',
+    '''^notes/plans/e7-trials/engine-100k-41-sqlite-queue\.json$''',
+]
+regexTarget = "match"
+regexes = ['''^idempotency_keys":"30e9b898809561567adfa6db1919af63aaf06d56856d21b102da559f55a39527"$''']
+
+[[allowlists]]
 description = """The installed catalog is generated from the database definitions. A line for \
 a table, index, constraint, sequence, function or trigger contains its SHA-256 definition digest. \
 The generic rule sees SQL object names containing key or auth (commit 3928a652)."""
