@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Postgres decisions after the pipeline has left, with and without outcome lookup."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from mendari.client import OPERATIONS
+from tests.conftest import POSTGRES_URL
+from tests.support.retry_effects import CASES, inventory
+from tests.support.retry_outcomes import SCENARIOS, Evidence, check_evidence, exercise
+from tests.test_idempotency import POOLER_URL
+
+FULL = os.environ.get("MENDARI_RETRY_EFFECTS") == "all"
+BACKEND = os.environ.get("MENDARI_RETRY_BACKEND", "postgres")
+METHODS = tuple(OPERATIONS.values()) if FULL else ("hold", "decide", "claim_namespace")
+
+
+def test_a_disconnected_request_needs_an_independent_transaction_observation() -> None:
+    actual = Evidence("hold", "postgres", "aborted", "aborted", True)
+    check_evidence(actual, "hold", "postgres", "aborted")
+    for bad in (
+        replace(actual, status="committed"),
+        replace(actual, status=None),
+        replace(actual, recovered=None),
+        replace(actual, cut=False),
+        replace(actual, backend="pooler"),
+        replace(actual, method="decide"),
+    ):
+        with pytest.raises(AssertionError):
+            check_evidence(bad, "hold", "postgres", "aborted")
+    unknown = replace(actual, recovered=None)
+    check_evidence(unknown, "hold", "postgres", "unknown-abort")
+    with pytest.raises(AssertionError):
+        check_evidence(unknown, "hold", "postgres", "unknown-commit")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def results() -> Iterator[list[tuple[str, str]]]:
+    done: list[tuple[str, str]] = []
+    yield done
+    if FULL:
+        assert sorted(done) == sorted((m, s) for m in OPERATIONS.values() for s in SCENARIOS)
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.parametrize("method", METHODS)
+def test_one_effect_across_unanswered_pipeline(
+    method: str,
+    scenario: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    results: list[tuple[str, str]],
+) -> None:
+    if (
+        BACKEND not in ("postgres", "pooler")
+        or not POSTGRES_URL
+        or (BACKEND == "pooler" and not POOLER_URL)
+    ):
+        if FULL:
+            pytest.fail("the outcome matrix requires its isolated Postgres target")
+        pytest.skip("needs direct Postgres or a pooler")
+    observed = exercise(inventory(CASES)[method], scenario, tmp_path, monkeypatch, BACKEND)
+    check_evidence(observed, method, BACKEND, scenario)
+    results.append((method, scenario))
