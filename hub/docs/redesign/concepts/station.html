@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>station • Synthetic design study</title>
+<style>
+:root{--accent:#94bfff;--paper:#182237}*{box-sizing:border-box}
+body{background:#101827;color:#f3f6ff;margin:0;font:16px/1.55 system-ui}
+a,strong{color:var(--accent)}:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+nav{flex-wrap:wrap}main{width:min(1080px,92%);margin:4vh auto}
+small,p{color:#b1c0d9}h1,h2,p{margin:6px 0}h2{font-size:1.3em}
+article,table{background:var(--paper)}table{width:100%;border-spacing:0;text-align:left}td,th{padding:16px;overflow-wrap:anywhere}
+form{margin:24px 0}input{background:var(--paper);color:inherit;border:1px solid #b1c0d9;font:inherit;width:min(480px,100%);padding:10px;border-radius:6px}
+#keys:not(:target),body:has(#keys:target) #catalog{display:none}
+body{display:grid;grid-template-columns:220px auto}nav{background:var(--paper);padding:32px 20px;min-height:100vh;display:flex;flex-direction:column;gap:24px}h1{font-size:1.65rem}main{padding:0 3%;min-width:0}header span{display:none}article{display:grid;gap:16px;align-items:center;grid-template-columns:2fr 3fr 2fr}article,th,td{border-bottom:1px solid #456;padding:10px}h2,td{font:600 16px monospace}table{background:none}input{border:1px solid #a0afcf}@media(max-width:740px){body,article{display:block}nav{min-height:0;flex-direction:row}}
+</style>
+<nav><strong>Mendari / station</strong><a href="#catalog">Catalog</a><a href="#keys">Signing keys</a></nav>
+<main><small>Synthetic prototype • Research preview</small>
+<section id="catalog"><header><div><h1>Healthcare AI Agents</h1><p>Inspect the evidence behind a signed package.</p></div><span aria-hidden="true">✚</span></header>
+<form role="search"><label>Filter by name <input type="search"></label></form>
+<div class="items"><article><h2>Message routing</h2><p>Sort incoming portal requests for staff review.</p><a href="#keys">North Clinic · Verified</a></article>
+<article><h2>Visit preparation</h2><p>Collect forms ahead of an appointment.</p><a href="#keys">North Clinic · Verified</a></article></div>
+<p id="count" role="status">2 agents</p></section>
+<section id="keys"><h1>North Clinic</h1><p>Publisher identity verified · 1 active signing key</p>
+<h2>Signing keys</h2><table><thead><tr><th>Key ID</th><th>Registered</th><th>Status</th></tr></thead>
+<tbody><tr><th>test-72</th><td>May 2026</td><td>Active</td></tr><tr><th>test-46</th><td>Mar 2026</td><td>Revoked</td></tr></tbody></table>
+<p><a href="#catalog">View agents</a></p></section></main>
+<script>
+document.querySelector("form").onsubmit=e=>e.preventDefault();
+document.querySelector("input").oninput=e=>{
+  let n=0;
+  for(const card of document.querySelectorAll("article")){
+    const hit=card.querySelector("h2").innerText.toLowerCase().includes(e.target.value.trim().toLowerCase());
+    card.style.display=hit?"":"none";
+    if(hit)n++;
+  }
+  document.querySelector("#count").textContent=n+(n===1?" agent":" agents");
+};
+</script></html>
