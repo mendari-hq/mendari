@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -166,6 +167,16 @@ def _engine(case: Case, world: World, store: AuditStore) -> Application:
     return Application(world.client, store, {**params, **body}, auth)
 
 
+def _loopback(target: str) -> str:
+    """The CI service is published on IPv4 loopback. Avoid driver DNS inside the fixture."""
+    parts = urlsplit(target)
+    if parts.hostname != "localhost":
+        return target
+    prefix, separator, _ = parts.netloc.rpartition("@")
+    port = "" if parts.port is None else f":{parts.port}"
+    return parts._replace(netloc=f"{prefix}{separator}127.0.0.1{port}").geturl()
+
+
 @contextmanager
 def _database(backend: str, path: Path) -> Iterator[str]:
     from tests.conftest import POSTGRES_URL, postgres_target
@@ -179,16 +190,26 @@ def _database(backend: str, path: Path) -> Iterator[str]:
     if backend == "pooler" and not POOLER_URL:
         raise ValueError("the requested application trial needs a transaction pooler")
     with pooled_database() if backend == "pooler" else postgres_target() as target:
-        yield target
+        yield _loopback(target)
 
 
 @contextmanager
 def application(
     case: Case, path: Path, patch: pytest.MonkeyPatch, target: str
 ) -> Iterator[Application]:
-    patch.setattr(socket, "create_connection", _offline)
-    patch.setattr(socket, "getaddrinfo", _offline)
-    patch.setattr(httpx.HTTPTransport, "handle_request", _offline)
+    # Restore the resolver before the test framework removes its database.
+    with patch.context() as isolation:
+        isolation.setattr(socket, "create_connection", _offline)
+        isolation.setattr(socket, "getaddrinfo", _offline)
+        isolation.setattr(httpx.HTTPTransport, "handle_request", _offline)
+        with _application(case, path, patch, target) as running:
+            yield running
+
+
+@contextmanager
+def _application(
+    case: Case, path: Path, patch: pytest.MonkeyPatch, target: str
+) -> Iterator[Application]:
     if case.registry:
         sign_in_on(patch)
         patch.setenv("MENDARI_REGISTRY", "on")
