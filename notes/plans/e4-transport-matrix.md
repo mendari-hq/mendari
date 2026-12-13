@@ -97,6 +97,14 @@ to the caller. The 16 MiB cap and total deadline still apply. A retry after
 an interrupted answer must preserve the request bytes and operation key.
 A complete reply retains its original JSON bytes for receipt checks.
 
+At `10d24667` the SDK uses the operation contract to select the response
+kind. An unexpected 204 for a JSON method, a nonempty 204 or a JSON response
+to a method requiring 204 triggers bounded recovery with the same key.
+The deadline covers buffered refusals, empty streams and the time to EOF.
+The combined SDK, matrix and route selection passed 1,385 tests. This
+measures response handling. See [application effects](e4-effect-matrix.md)
+for durable outcomes and observed callbacks.
+
 ### Recovering an answer and running an effect
 
 At `6f46ad2b` a 25-file run passed 1,811 SDK, application and database

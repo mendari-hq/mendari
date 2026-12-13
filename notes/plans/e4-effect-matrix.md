@@ -186,6 +186,29 @@ at the reservation, provider, action start, external effect and receipt
 boundaries. All six scenarios passed on SQLite, direct Postgres and
 PgBouncer at `abc79b4f`.
 
+### Callbacks as well as receipts
+
+Those 831 stored receipts leave a separate question. A test double could
+skip the callback and report an outcome anyway. The workload now requires
+one observed callback per online action ID as well as a matching start,
+later receipt and client acknowledgement. Skipping the callback fails this
+check even when the other three observations agree.
+
+The [observations at `10d24667`](e4-trials/callbacks.json) used the same
+two-instance workload on a shared development machine. They measure
+correctness with synthetic in-process effects.
+
+| Database | Requests | Dropped before / after | Decisions asked / recorded | Matched starts, callbacks and receipts | Recoveries in seconds |
+|---|---:|---:|---:|---:|---|
+| SQLite | 10,009 | 474 / 509 | 1,771 / 1,771 | 720 | 27.83, 27.82, 27.48 |
+| Postgres | 2,004 | 87 / 105 | 332 / 332 | 166 | 27.62, 28.08 |
+
+Both runs reported zero mismatches, duplicate decisions, repeated online
+effects, starts after a stop and rejected traces. Postgres checked 664 tokens.
+The [real process exits](e4-process-loss.md) and [0.5.0 overlap
+trial](e4-predecessor.md) measure separate risks. Stop all old writers before
+cutover. A process can still die before recording external work.
+
 ## Losing the database reply
 
 At `067c4af6` the [lost-reply check](../../tests/test_retry_commit_loss.py)
