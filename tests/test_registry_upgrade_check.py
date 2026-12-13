@@ -10,6 +10,7 @@ import logging
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -22,7 +23,8 @@ from mendari import log_format as fmt
 from mendari.core.log.heads import verifier_key
 from mendari.core.log.tiles import recall_document
 from mendari.errors import HubError
-from mendari.hub import acceptance
+from mendari.hub import acceptance, yank
+from mendari.hub import checkpoint as signed
 from mendari.hub.client import Fetched, RegistryClient, agents_cache, config_dir
 from mendari.hub.log import RegistryLog
 from mendari.hub.registry import RegistryStore, create_registry_app
@@ -158,6 +160,20 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
             assert first.status_code == 200 and first.json()["registry"]["leaves"] > 0
             with pytest.raises(check.CheckFailed, match="acceptance"):
                 check.verify(client, ref=SUBJECT, checkpoint=checkpoint, release=True)
+            # An authentic counter-signature can still be too new to predate migration.
+            signer = yank.registry_key()
+            assert signer is not None
+            day = yank.at(metadata["checked"]["accepted"])
+            assert day is not None
+            too_early = tmp_path / "earlier-checkpoint.json"
+            old_hash = json.loads(checkpoint.read_bytes())["head"]
+            too_early.write_text(
+                json.dumps(signed.sign(old_hash, day.date() - timedelta(days=1), signer))
+            )
+            with pytest.raises(check.CheckFailed, match="checkpoint day"):
+                check.verify(
+                    client, ref=SUBJECT, checkpoint=too_early, accepted=accepted, release=True
+                )
             monkeypatch.setattr(check, "RegistryClient", lambda _: nullcontext(client))
             command = [
                 "check_registry_upgrade.py",
@@ -243,6 +259,50 @@ def test_release_needs_the_migrated_pull_and_its_authenticated_idle_turn(
             assert grown.json()["registry"]["leaves"] > 0
             scheduled.write_bytes(grown.content)
             fails(options)
+            # A replacement observation may only extend the saved anchor. Never
+            # discard the withdrawal set just because this interval was busy.
+            extension = tmp_path / "extension.json"
+            grow_args = [*options[:2], "--extend"]
+            with monkeypatch.context() as changed:
+
+                def inconsistent(*args: object) -> None:
+                    raise check.CheckFailed("withdrawals changed")
+
+                changed.setattr(check, "_withdrawals", inconsistent)
+                with pytest.raises(check.CheckFailed, match="withdrawals changed"):
+                    check.verify(
+                        client,
+                        ref=SUBJECT,
+                        checkpoint=checkpoint,
+                        accepted=accepted,
+                        previous=previous,
+                        idle=True,
+                        scheduled=scheduled,
+                        release=True,
+                    )
+                fails(grow_args)
+            monkeypatch.setattr(sys, "argv", command + grow_args)
+            assert check.main() == 0
+            follow = json.loads(capsys.readouterr().out)
+            assert follow["progress"] == "extension" and not follow["scheduled_heartbeat"]
+            assert follow["previous_sha256"] == check._digest(original)
+            extension.write_text(json.dumps(follow))
+            later = http.get("/api/internal/log", headers=SECRET)
+            assert later.status_code == 200
+            scheduled.write_bytes(later.content)
+            more = ["--previous", str(extension)]
+            fails([*more, *options[2:]])  # dropped anchor
+            fails([*options[:2], *more, "--extend"])  # unchanged size
+            proof = [*options[:2], *more, *options[2:]]
+            for value in (None, "a" * 64):
+                extension.write_text(json.dumps({**follow, "previous_sha256": value}))
+                fails(proof)
+            extension.write_text(json.dumps(follow))
+            monkeypatch.setattr(sys, "argv", command + proof)
+            assert check.main() == 0
+            final = json.loads(capsys.readouterr().out)
+            assert final["progress"] == "heartbeat" and final["scheduled_heartbeat"]
+            assert final["previous_sha256"] == check._digest(follow)
     finally:
         app.state.registry_store.close()
 
