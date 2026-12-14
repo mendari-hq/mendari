@@ -1,0 +1,1030 @@
+{
+  "engine": {
+    "catalog_sha256": "5f3119567ce92c283511dc5b80864e1a279831010fd866ef57efead8346ed206",
+    "kinds": {
+      "access.handled": [
+        "handled_by",
+        "id",
+        "org",
+        "outcome"
+      ],
+      "access.requested": [
+        "id",
+        "org",
+        "user"
+      ],
+      "action.effected": [
+        "action_id",
+        "org",
+        "outcome",
+        "receipt_id",
+        "recorded_by",
+        "reporter",
+        "start_id"
+      ],
+      "action.proposed": [
+        "action_id",
+        "arguments_hash",
+        "disposition",
+        "effect",
+        "free_text",
+        "name",
+        "note_ref",
+        "note_ref.id",
+        "note_ref.sha256",
+        "org",
+        "reason",
+        "requested_by",
+        "slot",
+        "source"
+      ],
+      "action.resolved": [
+        "action_id",
+        "disposition",
+        "effect",
+        "name",
+        "org",
+        "reason",
+        "reviewer"
+      ],
+      "action.started": [
+        "action_id",
+        "org",
+        "requested_by",
+        "runner",
+        "start_id"
+      ],
+      "agent_connection.cleared": [
+        "agent_id",
+        "changed_by",
+        "org"
+      ],
+      "agent_connection.origin_allowed": [
+        "agent_id",
+        "allowed_by",
+        "org",
+        "origin"
+      ],
+      "agent_connection.set": [
+        "agent_id",
+        "changed_by",
+        "org",
+        "origin",
+        "token"
+      ],
+      "automation.held": [
+        "agent_digest",
+        "agent_id",
+        "id",
+        "org",
+        "reason",
+        "set_at",
+        "set_by"
+      ],
+      "automation.lifted": [
+        "id",
+        "lifted_at",
+        "lifted_by",
+        "org"
+      ],
+      "card.feedback": [
+        "accepted_suggestions",
+        "org",
+        "outcome",
+        "outcome_timestamp",
+        "override_reason",
+        "override_reason.code",
+        "override_reason.system",
+        "reporter",
+        "service"
+      ],
+      "client.keys_replaced": [
+        "client_id",
+        "keys",
+        "keys[].kid",
+        "keys[].kty",
+        "keys[].thumbprint",
+        "keys_before",
+        "keys_before[].kid",
+        "keys_before[].kty",
+        "keys_before[].thumbprint",
+        "org",
+        "replaced_at",
+        "replaced_by",
+        "tokens_dropped"
+      ],
+      "client.registered": [
+        "client_id",
+        "created_at",
+        "created_by",
+        "keys",
+        "keys[].kid",
+        "keys[].kty",
+        "keys[].thumbprint",
+        "name",
+        "org",
+        "role",
+        "scope"
+      ],
+      "client.revoked": [
+        "client_id",
+        "org",
+        "reason",
+        "revoked_at",
+        "revoked_by"
+      ],
+      "decision.created": [
+        "answer_sha256",
+        "org",
+        "record_sha256",
+        "requested_by"
+      ],
+      "deployment.recorded": [
+        "agent_digest",
+        "agent_id",
+        "agent_version",
+        "environment",
+        "id",
+        "providers",
+        "release",
+        "started_at"
+      ],
+      "eval.recorded": [
+        "agent_digest",
+        "agent_id",
+        "dataset_sha256",
+        "ledger",
+        "org",
+        "report",
+        "result_sha256"
+      ],
+      "feedback.recorded": [
+        "expected",
+        "expected.label",
+        "expected.question",
+        "feedback_id",
+        "note",
+        "note_ref",
+        "note_ref.id",
+        "note_ref.sha256",
+        "org",
+        "rating",
+        "replaces",
+        "reporter"
+      ],
+      "governance.approved": [
+        "agent_digest",
+        "agent_id",
+        "approver",
+        "created_at",
+        "expires_at",
+        "id",
+        "org",
+        "reference",
+        "risk_level"
+      ],
+      "governance.revoked": [
+        "id",
+        "org",
+        "revoked_by"
+      ],
+      "input.erased": [
+        "erased_by",
+        "org",
+        "reason"
+      ],
+      "input.purged": [
+        "org",
+        "retention_days"
+      ],
+      "input.read": [
+        "notes",
+        "org",
+        "reader"
+      ],
+      "input_hash.epoch": [
+        "key_id"
+      ],
+      "invitation.accepted": [
+        "id",
+        "org",
+        "user"
+      ],
+      "invitation.created": [
+        "created_by",
+        "email_digest",
+        "expires_at",
+        "id",
+        "org",
+        "roles"
+      ],
+      "invitation.revoked": [
+        "id",
+        "org",
+        "revoked_by"
+      ],
+      "key.created": [
+        "created_at",
+        "created_by",
+        "expires_at",
+        "id",
+        "name",
+        "org",
+        "preset",
+        "replaces",
+        "role",
+        "scope"
+      ],
+      "key.revoked": [
+        "id",
+        "org",
+        "reason",
+        "revoked_at",
+        "revoked_by"
+      ],
+      "key.rotated": [
+        "expires_at",
+        "expires_at_before",
+        "id",
+        "org",
+        "overlap_hours",
+        "replaced_by",
+        "rotated_by"
+      ],
+      "log.reopened": [
+        "by",
+        "leaves",
+        "origin",
+        "previous",
+        "signed"
+      ],
+      "membership.bound": [
+        "id",
+        "org",
+        "user"
+      ],
+      "membership.created": [
+        "created_by",
+        "email_digest",
+        "id",
+        "org",
+        "roles",
+        "user"
+      ],
+      "membership.removed": [
+        "id",
+        "org",
+        "removed_by"
+      ],
+      "membership.roles_changed": [
+        "changed_by",
+        "id",
+        "org",
+        "previous",
+        "roles"
+      ],
+      "note.erased": [
+        "erased_by",
+        "note_id",
+        "org",
+        "reason",
+        "retention_days"
+      ],
+      "notice.acknowledged": [
+        "actor",
+        "org",
+        "version"
+      ],
+      "organization.created": [
+        "created_by",
+        "id",
+        "name_digest",
+        "org"
+      ],
+      "outcome.recorded": [
+        "final_label",
+        "org",
+        "recorded_by",
+        "source"
+      ],
+      "output.held": [
+        "note_ref",
+        "note_ref.id",
+        "note_ref.sha256",
+        "org",
+        "output"
+      ],
+      "output.resolved": [
+        "org",
+        "output",
+        "reviewer",
+        "verdict"
+      ],
+      "phi.rotated": [
+        "connections",
+        "datasets",
+        "details",
+        "from",
+        "from.*",
+        "inputs",
+        "notes",
+        "to",
+        "written"
+      ],
+      "registry_agent.approved": [
+        "agent_digest",
+        "agent_id",
+        "approver",
+        "created_at",
+        "id",
+        "org",
+        "reference",
+        "registry"
+      ],
+      "registry_agent.revoked": [
+        "id",
+        "org",
+        "revoked_by"
+      ],
+      "retention.purged": [
+        "idempotency_keys",
+        "inputs",
+        "notes",
+        "retention_days",
+        "source",
+        "written"
+      ],
+      "review.resolved": [
+        "final_label",
+        "human_override",
+        "note",
+        "note_ref",
+        "note_ref.id",
+        "note_ref.sha256",
+        "org",
+        "reviewer"
+      ],
+      "sessions.ended": [
+        "ended",
+        "ended_at",
+        "ended_by",
+        "kinds",
+        "reason"
+      ],
+      "store_dataset.created": [
+        "by",
+        "cases",
+        "dataset",
+        "kind",
+        "org",
+        "sha256"
+      ],
+      "store_dataset.proposal_accepted": [
+        "by",
+        "case",
+        "dataset",
+        "digest",
+        "org"
+      ],
+      "store_dataset.proposal_dismissed": [
+        "by",
+        "case",
+        "dataset",
+        "digest",
+        "org"
+      ],
+      "store_job.created": [
+        "agent",
+        "by",
+        "dataset_sha256",
+        "digest",
+        "job",
+        "org"
+      ],
+      "store_key.added": [
+        "by",
+        "key_id",
+        "org"
+      ],
+      "store_key.revoked": [
+        "by",
+        "key_id",
+        "org"
+      ],
+      "store_version.created": [
+        "agent",
+        "by",
+        "digest",
+        "org",
+        "parent",
+        "pulled",
+        "pulled.accepted",
+        "pulled.archive_sha256",
+        "pulled.key_id",
+        "pulled.namespace",
+        "pulled.registry",
+        "source",
+        "valid",
+        "version",
+        "version_sha256"
+      ],
+      "store_version.promoted": [
+        "approver",
+        "authors",
+        "automate",
+        "digest",
+        "org",
+        "promotion",
+        "reports"
+      ],
+      "store_version.retired": [
+        "by",
+        "digest",
+        "org",
+        "promotion",
+        "replaced_by"
+      ],
+      "store_version.withdrawn": [
+        "by",
+        "digest",
+        "org",
+        "reason"
+      ],
+      "user.recorded": [
+        "user"
+      ],
+      "written.assigned": [
+        "assignment",
+        "grader",
+        "item",
+        "org",
+        "round"
+      ],
+      "written.erased": [
+        "erased",
+        "org",
+        "reason",
+        "retention_days",
+        "round"
+      ],
+      "written.graded": [
+        "assignment",
+        "grade_ref",
+        "grade_ref.id",
+        "grade_ref.sha256",
+        "grader",
+        "item",
+        "org",
+        "round"
+      ],
+      "written.item_read": [
+        "assignment",
+        "grader",
+        "item",
+        "org",
+        "round"
+      ],
+      "written.round_closed": [
+        "by",
+        "erased",
+        "graded",
+        "org",
+        "report_sha256",
+        "round"
+      ],
+      "written.round_created": [
+        "agent_digest",
+        "agent_id",
+        "items",
+        "ledger",
+        "org",
+        "round",
+        "rubric",
+        "rubric_sha256",
+        "seed"
+      ]
+    },
+    "mark": "mendari-engine/5",
+    "pin_sha256": "486690e27f0c9309fe68755da8f15325c2e1f2f1b7ab78d30e567d84aadb5cb6",
+    "values": {
+      "action.proposed": {
+        "disposition": [
+          "blocked",
+          "denied",
+          "held",
+          "released"
+        ],
+        "effect": [
+          "contact",
+          "draft",
+          "order",
+          "read",
+          "write",
+          null
+        ],
+        "free_text": [
+          false,
+          true
+        ],
+        "reason": [
+          "agent_changed",
+          "automated",
+          "awaiting_review",
+          "composite_member",
+          "confirmed",
+          "decision_blocked",
+          "earlier_refusal",
+          "invalid_arguments",
+          "no_recommendation",
+          "no_reviewer",
+          "not_automated",
+          "not_named",
+          "overridden",
+          "review_closed",
+          "reviewer_denied",
+          "undeclared",
+          "with_decision"
+        ],
+        "source": [
+          "answer",
+          "request"
+        ]
+      },
+      "action.resolved": {
+        "disposition": [
+          "blocked",
+          "denied",
+          "held",
+          "released"
+        ],
+        "effect": [
+          "contact",
+          "draft",
+          "order",
+          "read",
+          "write",
+          null
+        ],
+        "reason": [
+          "agent_changed",
+          "automated",
+          "awaiting_review",
+          "composite_member",
+          "confirmed",
+          "decision_blocked",
+          "earlier_refusal",
+          "invalid_arguments",
+          "no_recommendation",
+          "no_reviewer",
+          "not_automated",
+          "not_named",
+          "overridden",
+          "review_closed",
+          "reviewer_denied",
+          "undeclared",
+          "with_decision"
+        ]
+      },
+      "decisions.record": {
+        "outcome": [
+          "ABSTAIN",
+          "AUTO",
+          "BLOCK",
+          "HUMAN_REVIEW"
+        ],
+        "priority": [
+          "asap",
+          "routine",
+          "stat",
+          "urgent"
+        ],
+        "shadow.held_from": [
+          "ABSTAIN",
+          "AUTO",
+          "BLOCK",
+          "HUMAN_REVIEW"
+        ],
+        "workflow_run.upstream[].state": [
+          "blocked",
+          "settled",
+          "waits"
+        ],
+        "workflow_run.upstream[].version": [
+          "other",
+          "same"
+        ],
+        "written.*.state": [
+          "held",
+          "not_released"
+        ]
+      },
+      "invitations.roles": {
+        "[]": [
+          "admin",
+          "agent_author",
+          "governance",
+          "labeller",
+          "registry_reviewer",
+          "reviewer",
+          "service",
+          "viewer"
+        ]
+      },
+      "memberships.roles": {
+        "[]": [
+          "admin",
+          "agent_author",
+          "governance",
+          "labeller",
+          "registry_reviewer",
+          "reviewer",
+          "service",
+          "viewer"
+        ]
+      },
+      "output.resolved": {
+        "verdict": [
+          "released",
+          "withheld"
+        ]
+      },
+      "review.resolved": {
+        "human_override": [
+          false,
+          null,
+          true
+        ]
+      }
+    }
+  },
+  "publication": [
+    {
+      "kind": "agent.published",
+      "payload": {
+        "agent": "mendari-test/triage",
+        "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+        "by": "operator",
+        "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+        "key_id": "ed25519:56475aa75463474c",
+        "listed": true,
+        "org": null,
+        "row": {
+          "key": "mendari-test/triage@1.0.0",
+          "kind": "versions",
+          "sha256": "cc1a05e6b9dd3b41980bc4c1626ce8b405c5e8c2e3cf1b9a97a16898c850ab95"
+        },
+        "version": "1.0.0"
+      },
+      "subject": "mendari-test/triage@1.0.0"
+    },
+    {
+      "kind": "agent.yanked",
+      "payload": {
+        "agent": "mendari-test/triage",
+        "archive_sha256": "3aedfc0f7645fed4a6ef3f8a0fccfdb5b902344656d475a91b7c38d71f740e2f",
+        "by": "publisher",
+        "digest": "sha256:70f89028755e6cef84b341fe0889c9fcd93e272631b5dafff630082e9f3c083d",
+        "key_id": "ed25519:56475aa75463474c",
+        "reason": "synthetic withdrawal",
+        "row": {
+          "key": "mendari-test/triage@1.0.0",
+          "kind": "yanks",
+          "sha256": "0304f6bf163f264cbd5b472ddf53b74b76ca66d29aee26da233a4da09fde934d"
+        },
+        "severity": "high",
+        "signer": "publisher",
+        "version": "1.0.0"
+      },
+      "subject": "mendari-test/triage@1.0.0"
+    }
+  ],
+  "registry": {
+    "catalog_sha256": "de93db950b65cfb4b06b658449618ea660d25aa261e51dc99df5e2220fad8cc4",
+    "kinds": {
+      "agent.accepted": [
+        "agent",
+        "archive_sha256",
+        "by",
+        "digest",
+        "key_id",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "version"
+      ],
+      "agent.deleted": [
+        "agent",
+        "archive_removed",
+        "archive_sha256",
+        "by",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "version"
+      ],
+      "agent.published": [
+        "agent",
+        "archive_sha256",
+        "by",
+        "digest",
+        "key_id",
+        "listed",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "version"
+      ],
+      "agent.reviewed": [
+        "agent",
+        "declared_risk_level",
+        "digest",
+        "note",
+        "review_id",
+        "reviewer",
+        "risk_level",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "version"
+      ],
+      "agent.yanked": [
+        "agent",
+        "archive_sha256",
+        "by",
+        "digest",
+        "key_id",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "severity",
+        "signer",
+        "version"
+      ],
+      "evaluation.published": [
+        "agent",
+        "by",
+        "configuration",
+        "configuration.*",
+        "dataset",
+        "dataset_sha256",
+        "digest",
+        "evaluation_id",
+        "key_id",
+        "rerun",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "supersedes",
+        "version"
+      ],
+      "evaluation.superseded": [
+        "by",
+        "evaluation_id",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "superseded_by"
+      ],
+      "key.added": [
+        "by",
+        "key_id",
+        "namespace",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "key.revoked": [
+        "by",
+        "key_id",
+        "namespace",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "namespace.approved": [
+        "by",
+        "namespace",
+        "note",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "namespace.claimed": [
+        "by",
+        "namespace",
+        "org",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "namespace.created": [
+        "by",
+        "namespace",
+        "org",
+        "publisher_type",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "namespace.publisher_type_set": [
+        "by",
+        "namespace",
+        "publisher_type",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "namespace.refused": [
+        "by",
+        "namespace",
+        "note",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256"
+      ],
+      "report.shared": [
+        "agent",
+        "body_sha256",
+        "by",
+        "key_id",
+        "org",
+        "report_id",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site",
+        "ticket",
+        "version"
+      ],
+      "site.closed": [
+        "by",
+        "org",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site"
+      ],
+      "site.correction_opened": [
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site",
+        "supersedes",
+        "ticket"
+      ],
+      "site.key_added": [
+        "by",
+        "key_id",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site"
+      ],
+      "site.key_revoked": [
+        "by",
+        "compromised",
+        "key_id",
+        "org",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site"
+      ],
+      "site.refused": [
+        "by",
+        "note",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site"
+      ],
+      "site.registered": [
+        "by",
+        "name",
+        "org",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site"
+      ],
+      "site.ticket_issued": [
+        "agent",
+        "digest",
+        "key_id",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site",
+        "ticket",
+        "version"
+      ],
+      "site.ticket_reported": [
+        "report_id",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site",
+        "ticket"
+      ],
+      "site.ticket_withdrawn": [
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site",
+        "ticket"
+      ],
+      "site.verified": [
+        "by",
+        "note",
+        "org",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "site"
+      ],
+      "token.issued": [
+        "by",
+        "expires_at",
+        "namespace",
+        "org",
+        "owner",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "token_id"
+      ],
+      "token.revoked": [
+        "by",
+        "namespace",
+        "org",
+        "reason",
+        "row",
+        "row.key",
+        "row.kind",
+        "row.sha256",
+        "token_id"
+      ]
+    },
+    "mark": "mendari-registry/3",
+    "pin_sha256": "4277bd85bdc17d3faf86a2e034bb19f4b5f35df4e7f4e95dd389c336f10f067d",
+    "values": {
+      "agent.yanked": {
+        "severity": [
+          "critical",
+          "high",
+          "low",
+          "medium"
+        ]
+      },
+      "hub_yanks.record": {
+        "severity": [
+          "critical",
+          "high",
+          "low",
+          "medium"
+        ]
+      }
+    }
+  }
+}

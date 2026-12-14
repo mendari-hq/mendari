@@ -139,6 +139,11 @@ list the services, call them and send feedback on their cards, and nothing else:
 With an `Authorization` header there is no fallback to a session cookie: the token decides
 alone.
 
+For [a retried hook](api.md#retrying-a-cds-hook), keep the same operation key and
+sign a new assertion for every attempt, even after a lost response. Use a new
+`hookInstance` for every new logical invocation. When you rely on the instance
+alone, a completed retry can refresh prefetch and still recover the original cards.
+
 ## From a browser
 
 Some CDS clients run in the browser: a page on the EHR's own origin calls the services
@@ -147,9 +152,11 @@ directly. For that, list the page's origin in the client's `origins`. Then, on
 
 - The browser's preflight from that origin is answered before anything else, with `204`:
   `Access-Control-Allow-Origin` that origin, `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
-  `Access-Control-Allow-Headers: authorization, content-type`, `Access-Control-Max-Age: 600`.
+  `Access-Control-Allow-Headers: authorization, content-type, idempotency-key`,
+  `Access-Control-Max-Age: 600`.
 - Every answer to that origin names it in `Access-Control-Allow-Origin`, a refusal included, so
-  the page can read why. Every answer there carries `Vary: Origin`.
+  the page can read why. The page can read `Retry-After` and `Idempotent-Replayed`.
+  Every answer there carries `Vary: Origin`.
 - `Access-Control-Allow-Credentials` is never sent. The page sends the EHR's token, never a
   cookie, and a call that carries a Mendari cookie is refused as another site's.
 - A token from a page must come from one of its own client's `origins`, or from Mendari's own
@@ -351,6 +358,18 @@ When the clinician acts on a card, the EHR may send CDS Hooks 2.0 feedback to
 ```
 
 - 1 to 50 cards in one request, each once. The answer is `{"recorded": <n>}`.
+  This counts the accepted items, including observations already recorded.
+  For a given card and service, the same outcome at the same UTC instant counts
+  once. Equivalent time zones, comments and display text do not change the
+  observation. Conflicting codes for that observation return `409` for the entire
+  batch. A different instant or outcome records a new observation.
+- An optional `Idempotency-Key` also binds the full request for one day. Retry
+  with the same caller, key and body, including item order and comments. A CDS
+  client needs a fresh token for each attempt. A committed retry returns the
+  original count and `Idempotent-Replayed: true`. A different body under the
+  same key returns `422`. Unverifiable evidence returns `410`. A busy store
+  can return `503` with `Retry-After`. The observation check still applies
+  after the key expires.
 - `accepted` names the card's one suggestion. `overridden` names one of the card's reasons, or
   none. Anything the card did not offer, a field CDS Hooks 2.0 does not define (a Coding is
   `system`, `code` and `display`), or an `outcomeTimestamp` with no time in UTC is a `422`.
@@ -388,17 +407,19 @@ agent (`--agent`; the demo agent unless given):
 3. finds the agent's seeded cases on the FHIR server, by the sandbox's tag and the resource
    the agent's FHIR mapping decides about, five of them at most (`--limit`). With none there,
    it stops and says to seed first;
-4. reads discovery, then calls the agent's service once for each case. Each call carries a new
-   ES384 token: `iss` its own URL, `aud` the engine's public URL (`--audience`, default
-   `--engine`) and the path, five minutes, a new `jti`, and `jku` in the header. The request
-   sends no prefetch and names the FHIR server as `fhirServer`, so the engine reads the record
-   there. Its context names the patient and, by id, what the service's prefetch reads (the
-   demo agent's message, as `communicationId`); an order hook's `draftOrders` is the case's
-   order, as a draft.
+4. reads discovery, then calls the agent's service with one operation key per case.
+   Each attempt carries a new five-minute ES384 token with a fresh `jti` and a `jku`
+   header. Its `iss` is the client's own URL. Its `aud` is the engine's public URL
+   (`--audience`, default `--engine`) and the path called. The request names the FHIR
+   server as `fhirServer` and leaves out prefetch so the engine reads the record there.
+   Its context identifies the patient and any resource the service reads by id, such
+   as the demo agent's message in `communicationId`. For an order hook, `draftOrders`
+   holds the case's order as a draft.
 
 It prints what each call answered, and exits 1 on any answer other than `200`, a hook answer
-that is not CDS Hooks' (a `cards` list, each with a summary, an indicator and a source), or a
-card saying part of the record could not be read. Every hook answers `200`, so a read of the
+that is not CDS Hooks' (a `cards` list, each with a summary, an indicator and a source), a
+partial warning, an unavailable original suggestion or a card saying part of the record
+could not be read. Check the cards even on `200`. A read of the
 FHIR server that failed (for an agent that reads a patient's conditions, `could not read
 conditions: http_status`) shows only there. To run
 it against your own engine, register the entry it prints, put its origin and the FHIR server's

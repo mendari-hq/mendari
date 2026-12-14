@@ -302,6 +302,7 @@ class TwoInstances(httpx.BaseTransport):
     store: AuditStore
     sent: list[tuple[str, str]] = field(default_factory=list)
     killed: list[str] = field(default_factory=list)
+    reserved: list[str] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)
     dead: set[str] = field(default_factory=set)
 
@@ -315,9 +316,20 @@ class TwoInstances(httpx.BaseTransport):
         try:
             served = app._transport.handle_request(request)
         except failpoints.Crash:
+            assert deciding and not self.killed
+            self.killed.append(name)
             self.dead.add(name)  # it stays dead: every later try goes to the other
             with self.store._db.session(exclusive=False, counter=True) as db:
-                db.all("UPDATE idempotency_keys SET lease_until = 0")  # the lease lapsed
+                # Check the persisted owner before advancing its clock. A request with
+                # an unknown outcome must retain its lease even when no cleanup runs.
+                (owner,) = db.all(
+                    "SELECT state, generation, lease_until, ids FROM idempotency_keys "
+                    "WHERE result_kind = 'decision'"
+                )
+                assert (owner["state"], owner["generation"]) == ("reserved", 0)
+                assert owner["lease_until"] > 0
+                self.reserved.append(owner["ids"].split(" ")[0])
+                db.all("UPDATE idempotency_keys SET lease_until = 0 WHERE result_kind = 'decision'")
             raise httpx.ReadError("the instance died", request=request) from None
         served.read()
         if deciding and self.killed and not self.dropped:
@@ -338,7 +350,6 @@ def test_one_assignment_through_two_instances(
 
     from mendari import retrying
     from mendari.client import Client
-    from mendari.server import idempotency as served_keys
     from mendari.server.app import create_app
 
     monkeypatch.setattr(retrying, "_pause", lambda seconds: None)
@@ -353,19 +364,10 @@ def test_one_assignment_through_two_instances(
 
         monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", HASH_KEY_B64)
     crashed: list[str] = []
-    given_back = served_keys._Keyed.given_back
-
-    def unless_dead(self: Any, claim: Any) -> None:
-        if crashed and crashed[-1] == "unseen":  # a dead process gives nothing back
-            crashed[-1] = "seen"
-            return
-        given_back(self, claim)
-
-    monkeypatch.setattr(served_keys._Keyed, "given_back", unless_dead)
 
     def kill_once(name: str, context: Mapping[str, Any]) -> None:
         if not crashed:
-            crashed.append("unseen")
+            crashed.append(name)
             raise failpoints.Crash(name)
 
     with database(kind, tmp_path) as target:
@@ -376,13 +378,14 @@ def test_one_assignment_through_two_instances(
             body = message("Synthetic: please reply about my refill and put it in the queue.")
             with Client(str(first.base_url), transport=both) as client:
                 with failpoints.install({"decision.record.before": kill_once}):
-                    both.killed.append("i0")
                     decided = client.decide(AGENT, body, key="a-synthetic-key-000000001")
                 # Sent again on the other instance: a replay of the one decision.
                 replayed = Client(
                     str(second.base_url), transport=TwoInstances([second, second], store)
                 ).decide(AGENT, body, key="a-synthetic-key-000000001")
-                assert crashed == ["seen"] and both.dropped
+                assert crashed == ["decision.record.before"]
+                assert both.killed == ["i0"] and both.dropped == ["i1"]
+                assert both.reserved == [decided.body["id"]]
                 # A hold set on the other instance: an assignment asked under it is not run.
                 # The runner's system: it is called by `effect_key`, and does each key once.
                 calls: dict[str, int] = {}

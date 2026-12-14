@@ -1,0 +1,54 @@
+{
+  "columns": 592,
+  "engine_seed": 41,
+  "fixture_sha256": "818c3d447c4ad95efefec6a5fb8da05801959f1dd28256c43a48670f60afc19f",
+  "format": "mendari.mounted-comparison/1",
+  "observations": {
+    "postgres": {
+      "database_bytes": 13081623,
+      "engine": {
+        "events": 200,
+        "leaves": 202,
+        "rows_sha256": "16868358dc45877226951503a46581beac5718c40689a4afa0ee5078c5160816"
+      },
+      "measured_jobs": 5,
+      "notes": {
+        "checked": 60,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "peak_scratch_bytes": 78508698,
+      "registry": {
+        "events": 200,
+        "leaves": 202,
+        "rows_sha256": "1ee3d3f15cfb2d69bc5dd69c0d2e5c54525ceff0bc2dd52832cf107be2c0b883"
+      },
+      "report_sha256": "3a77278d4de90c871914f39ccfb8184836b0602d99a35c0bdc55d6b546317542"
+    },
+    "sqlite": {
+      "database_bytes": 1953792,
+      "engine": {
+        "events": 200,
+        "leaves": 202,
+        "rows_sha256": "16868358dc45877226951503a46581beac5718c40689a4afa0ee5078c5160816"
+      },
+      "measured_jobs": 5,
+      "notes": {
+        "checked": 60,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "peak_scratch_bytes": 7727874,
+      "registry": {
+        "events": 200,
+        "leaves": 202,
+        "rows_sha256": "1ee3d3f15cfb2d69bc5dd69c0d2e5c54525ceff0bc2dd52832cf107be2c0b883"
+      },
+      "report_sha256": "d11e32e638332f8ad5f602635818121397c831a7d47dfb17a8262264c275c47b"
+    }
+  },
+  "qualifying": false,
+  "registry_seed": 4101,
+  "revision": "d446223b02add1ec50ff4527b0e79cdb3d6c565d",
+  "tables": 79
+}

@@ -57,7 +57,14 @@ from mendari.core import clock, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
 from mendari.core.nesting import TOO_DEEP, TextDepth
-from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
+from mendari.errors import (
+    AuthError,
+    NoticeNotAcknowledged,
+    Overloaded,
+    SmartError,
+    StoreBusy,
+    WritesRefused,
+)
 from mendari.server import security_log
 from mendari.server.asgi import Handled
 from mendari.server.auth import (
@@ -390,6 +397,10 @@ def add_guard(
             # check below, as on every route.
             await app_(scope, receive, send)
             return
+        refused = pre_thread_refusal(request)
+        if refused is not None:
+            await refused(scope, receive, send)
+            return
         pool = anyio.to_thread.current_default_thread_limiter()
         if pool.total_tokens != threads:  # each event loop has a pool of its own
             pool.total_tokens = threads
@@ -408,7 +419,10 @@ def add_guard(
             finally:
                 give_back(request)
 
-        await to_its_threads_end(run)
+        try:
+            await to_its_threads_end(run)
+        finally:
+            give_back(request)
 
     async def guarded(
         request: Request, app_: ASGIApp, scope: Scope, receive: Receive, send: Send
@@ -433,13 +447,17 @@ def add_guard(
         with acting, keeping():
             await app_(scope, receive, send)
 
-    async def refusal(request: Request) -> Response | None:
-        """The guard's answer to a request it refuses before its route; None: it passes."""
+    def pre_thread_refusal(request: Request) -> Response | None:
+        """Checks that need no thread and no database, answered directly on the event loop
+        without spawning a request task."""
         try:
             origins.check(request)
             if names_a_credential(request.query_params):
                 raise credential_in_url_or_form()
             writes_refused = store.writes_refused
+            peer = getattr(app.state, "registry_store", None)
+            if writes_refused is None and peer is not None:
+                writes_refused = peer.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
                 return unavailable_response(request.url.path, writes_refused)
             # Work that calls a model, sent with an API key this process has seen sign in,
@@ -458,10 +476,17 @@ def add_guard(
                     security_log.event("decide.shed", outcome="limited", reason=reserved)
                     return unavailable_response(request.url.path, Overloaded())
                 request.state.model_reserved = reserved  # claimed in `admit`, or given back
+            return None
+        except AuthError as error:
+            return error_response(request.url.path, error.status, error)
+
+    async def refusal(request: Request) -> Response | None:
+        """The guard's answer to a request it refuses before its route; None: it passes."""
+        try:
             # A credential lookup and a limit are database work: in the thread pool, as sync
             # routes are, so a slow database never stalls the event loop.
             return await run_in_threadpool(admit, request)
-        except AuthError as error:
+        except (AuthError, SmartError) as error:
             return error_response(request.url.path, error.status, error)
         except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
             return unavailable_response(request.url.path, error)

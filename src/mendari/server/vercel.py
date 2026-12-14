@@ -42,10 +42,10 @@ Configuration comes from the environment:
   database it names): whether a new release brings its database's stores up to its schema when
   it starts (ADR-0028; docs/operations/upgrades.md). Unset or `off`, it migrates nothing: on an
   older database it reads, writes nothing and says `not_migrated` on readiness.
-- `CRON_SECRET` (16 characters or more): turns on the daily jobs in `vercel.json` (`crons`):
+- `CRON_SECRET` (16 characters or more): turns on the jobs in `vercel.json` (`schedules`):
   the retention purge at 08:00 UTC (`/api/internal/retention`), the monitor at 09:00, 09:10
   and 09:20, each run going on where the last stopped (`/api/internal/monitor`), and the
-  checkpoint at 10:00 (`/api/internal/checkpoint`), and the log's integration at 10:30
+  checkpoint at 10:00 (`/api/internal/checkpoint`), and log integration every half hour
   (`/api/internal/log`, ADR-0039: no thread outlives a request here, so its heads are signed
   then, with `MENDARI_LOG_KEY`, which needs `MENDARI_LOG_ORIGIN`, the log's name, beside it:
   set both before the deployment whose migration opens the log, which names the log from it;
@@ -58,6 +58,8 @@ Configuration comes from the environment:
   mounted. A request body there is `MENDARI_MAX_BODY_BYTES` at most, under Vercel's 4.5 MB.
   `MENDARI_REGISTRY_REVIEW_ORG` names the one organization whose `registry_reviewer` members
   review it at `/api/registry/review/...` (LP-19e; unset: nobody does through the web).
+  `MENDARI_REGISTRY_LOG_KEY` and `MENDARI_REGISTRY_LOG_ORIGIN` enable its separate signed
+  log and half-hourly heartbeats, with the acceptance key introducing its first log key.
   `MENDARI_REGISTRY_SIGNING_KEY` (32 bytes in base64) signs the registry's recalls and
   counter-signs what it lists (unset: neither); `MENDARI_REGISTRY_RATE_LIMITS` (`on` unless
   set, `log` or `off`, then overrides); `MENDARI_REGISTRY_REGRESSION` (`on` unless set, or

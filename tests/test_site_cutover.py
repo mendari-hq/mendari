@@ -1,0 +1,566 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The change in retry ownership needs an offline cut even on an engine-only /5."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import runpy
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.test_deploy import LONG_RUNNING, SITE, STARTS, Site, first, posix, site_state
+from tests.test_site_upgrade import (
+    CURRENT,
+    OTHER,
+    PREVIOUS,
+    WRITERS,
+    configured,
+    no_switch,
+    seed,
+    site_at,
+)
+
+pytestmark = posix
+
+FORWARD = ("upgrade", "--image", CURRENT)
+RESUME = ("upgrade", "--resume")
+STOP = "stop proxy jobs engine"
+DUMP = "jobs upgrade-backup 123-42"
+SWITCH = "mendari.install image"
+
+
+def engine_only(tmp_path: Path, **state: Any) -> Site:
+    return Site(tmp_path, image=PREVIOUS, marks="5.0", writers=WRITERS, **state)
+
+
+def stopped_cut(site: Site, marker: str) -> None:
+    state = json.loads(site.state.read_text())
+    assert marker in state["pending_at_stop"]
+    assert marker in state["pending_at_backup"]
+    assert state["running_at_backup"] == ["postgres"]
+    lines = site.lines()
+    assert first(lines, STOP) < first(lines, DUMP) < first(lines, SWITCH) < first(lines, STARTS)
+    assert not [line for line in lines if "jobs.sh backup" in line]
+
+
+def test_engine_only_check_reports_the_maintenance_window_without_taking_it(tmp_path: Path) -> None:
+    site = engine_only(tmp_path)
+    checked = site.run(*FORWARD, "--check")
+    assert checked.returncode == 0, checked.stderr
+    assert "mendari-engine: /5, up to date" in checked.stdout
+    assert "mendari-registry: not in this database" in checked.stdout
+    advice = checked.stdout.lower()
+    for phrase in ("0.5.0", "0.5.1", "retry", "drain", "backup", "paid", "upload"):
+        assert phrase in advice
+    assert not list(site.backups.iterdir())
+    no_switch(site)
+
+
+@pytest.mark.parametrize("command", [FORWARD, ("rollback",)])
+def test_both_commands_drain_before_a_forward_switch_on_engine_five(
+    tmp_path: Path, command: tuple[str, ...]
+) -> None:
+    site = engine_only(tmp_path, previous=CURRENT)
+    ran = site.run(*command)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    stopped_cut(site, ".upgrade-pending")
+    assert not [line for line in site.lines() if line.endswith("-T migrate")]
+    assert "migrated the database" not in ran.stdout and "cannot open it" not in ran.stdout
+    assert "rollback --restore" in ran.stdout and "retry" in ran.stdout.lower()
+    note = site.note()
+    assert (note["before"], note["after"]) == ("5.0", "5.0")
+    assert (note["from"], note["to"]) == (PREVIOUS, CURRENT)
+    assert (note["from_version"], note["to_version"]) == ("0.5.0", "0.5.1")
+    assert note["database"] == "123-42"
+    assert (
+        note["sha256"] == hashlib.sha256((site.backups / note["backup"]).read_bytes()).hexdigest()
+    )
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert site.running() == sorted(LONG_RUNNING)
+    assert not (site.backups / ".upgrade-pending").exists()
+
+
+@pytest.mark.parametrize("version", ["0.2.0", "0.4.2", "0.5.0"])
+def test_the_image_release_decides_even_when_tags_and_writer_pairs_look_alike(
+    tmp_path: Path, version: str
+) -> None:
+    # Deliberately uninformative image names. No mounted registry to distinguish the writers.
+    site = Site(
+        tmp_path,
+        image=OTHER,
+        marks="5.0",
+        writers={OTHER: "5.4", CURRENT: "5.4"},
+        versions={OTHER: version, CURRENT: "0.5.10"},
+    )
+    ran = site.run(*FORWARD)
+    assert ran.returncode == 0, ran.stderr
+    stopped_cut(site, ".upgrade-pending")
+    assert site.note()["from_version"] == version
+
+
+@pytest.mark.parametrize("version", ["0.5.0", "0.5.1"])
+def test_two_builds_of_one_release_still_switch_in_place(tmp_path: Path, version: str) -> None:
+    site = engine_only(tmp_path, versions={PREVIOUS: version, CURRENT: version})
+    assert site.run(*FORWARD).returncode == 0
+    assert site.run("rollback").returncode == 0
+    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+    assert not [line for line in site.lines() if line.startswith("stop ") or DUMP in line]
+    assert not (site.backups / ".upgrade").exists()
+
+
+@pytest.mark.parametrize("version", ["", "0.05.0", "0.5", "0.5.1-rc1", "mistake"])
+def test_an_unrecognised_image_version_never_implies_compatibility(
+    tmp_path: Path, version: str
+) -> None:
+    site = engine_only(tmp_path, versions={PREVIOUS: version})
+    assert site.run(*FORWARD).returncode == 1
+    no_switch(site)
+
+
+@pytest.mark.parametrize(
+    ("stage", "committed"),
+    [
+        (STOP, False),
+        (STOP, True),
+        (DUMP, False),
+        (DUMP, True),
+        ("upgrade.py prepare", False),
+        (SWITCH, False),
+        (SWITCH, True),
+        ("upgrade.py finish", False),
+    ],
+)
+def test_no_ordinary_start_after_a_cut_and_no_replacement_of_a_verified_dump(
+    tmp_path: Path, stage: str, committed: bool
+) -> None:
+    site = engine_only(tmp_path, rules=[{"when": stage, "status": 1, "committed": committed}])
+    cut = site.run(*FORWARD)
+    assert cut.returncode == 1, cut.stdout
+    assert "upgrade --resume" in cut.stderr
+    assert not [line for line in site.lines() if re.search(STARTS, line)]
+    pending = site.backups / ".upgrade-pending"
+    original = pending.read_bytes()
+    note = site.backups / ".upgrade"
+    saved = note.read_bytes() if note.exists() else None
+    if stage != STOP or committed:
+        assert site.running() == ["postgres"]
+    site_state(site, calls=[], rules=[])
+    before = (site.site / ".env").read_bytes()
+    for args in (("start",), ("install", "--no-start"), ("rollback",), FORWARD, ("lift", "1")):
+        assert site.run(*args).returncode == 1, args
+    checked = site.run(*RESUME, "--check")
+    assert checked.returncode == 0, checked.stderr
+    assert pending.read_bytes() == original and (site.site / ".env").read_bytes() == before
+    no_switch(site)
+    assert not [line for line in site.lines() if DUMP in line]
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert not pending.exists() and site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert site.settings()["MENDARI_IMAGE_PREVIOUS"] == PREVIOUS
+    assert site.running() == sorted(LONG_RUNNING)
+    assert not [line for line in site.lines() if line.endswith("-T migrate")]
+    if saved is not None:
+        assert note.read_bytes() == saved
+        assert not [line for line in site.lines() if DUMP in line]
+    if stage == "upgrade.py finish" or (stage == SWITCH and committed):
+        assert not [line for line in site.lines() if SWITCH in line]
+
+
+@pytest.mark.parametrize("survivor", ["engine", "jobs", "proxy", "migrate"])
+def test_a_stop_reply_cannot_prove_quiescence(tmp_path: Path, survivor: str) -> None:
+    site = engine_only(tmp_path, survivors=[survivor])
+    refused = site.run(*FORWARD)
+    assert refused.returncode == 1 and survivor in refused.stderr
+    assert not [line for line in site.lines() if DUMP in line or SWITCH in line]
+    assert site.run("start").returncode == 1
+
+
+@pytest.mark.parametrize("stage", [STOP, SWITCH])
+@pytest.mark.parametrize("change", ["image", "database", "marks", "release", "hash-key"])
+def test_a_pending_cut_cannot_migrate_to_other_evidence(
+    tmp_path: Path, stage: str, change: str
+) -> None:
+    site = engine_only(tmp_path, rules=[{"when": stage, "status": 1, "committed": True}])
+    configured(site, MENDARI_INPUT_HASH_KEY=seed(6))
+    cut = site.run(*FORWARD)
+    assert cut.returncode == 1
+    pending = site.backups / ".upgrade-pending"
+    evidence = pending.read_bytes()
+    assert seed(6) not in cut.stdout + cut.stderr + evidence.decode() + "".join(site.lines())
+    site_state(site, rules=[], calls=[])
+    if change == "image":
+        site_state(site, ids={CURRENT: "sha256:" + "9" * 64})
+    elif change == "database":
+        site_state(site, database_id="123-43")
+    elif change == "marks":
+        site_state(site, marks="5.3")
+    elif change == "release":
+        site_state(site, versions={PREVIOUS: "0.5.1"})
+    else:
+        configured(site, MENDARI_INPUT_HASH_KEY=seed(7))
+    for args in ((*RESUME, "--check"), RESUME):
+        refused = site.run(*args)
+        assert refused.returncode == 1, refused.stdout
+        assert pending.read_bytes() == evidence and site.running() == ["postgres"]
+        assert seed(7) not in refused.stdout + refused.stderr + "".join(site.lines())
+        no_switch(site)
+
+
+@pytest.mark.parametrize("fault", ["empty", "different", "writer", "note"])
+def test_same_marks_do_not_let_resume_ignore_an_uncertain_cut(tmp_path: Path, fault: str) -> None:
+    site = engine_only(tmp_path, rules=[{"when": SWITCH, "status": 1}])
+    assert site.run(*FORWARD).returncode == 1
+    site_state(site, rules=[], calls=[])
+    dump = site.backups / site.note()["backup"]
+    if fault == "writer":
+        site_state(site, running=["postgres", "engine"])
+    elif fault == "note":
+        (site.backups / ".upgrade").write_text("different history")
+    else:
+        dump.write_bytes(b"" if fault == "empty" else b"different backup")
+    for args in ((*RESUME, "--check"), RESUME):
+        assert site.run(*args).returncode == 1
+        no_switch(site)
+    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+
+
+def test_an_older_engine_source_is_fenced_even_if_the_first_dump_fails(tmp_path: Path) -> None:
+    site = Site(
+        tmp_path,
+        image=OTHER,
+        marks="4.3",
+        writers={OTHER: "4.3", CURRENT: "5.4"},
+        versions={OTHER: "0.4.2", CURRENT: "0.5.1"},
+        opens_log=True,
+        rules=[{"when": DUMP, "status": 1}],
+    )
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and site.running() == ["postgres"]
+    origin = site.settings()["MENDARI_LOG_ORIGIN"]
+    assert site.run("start").returncode == 1
+    site_state(site, calls=[], rules=[{"when": "-T migrate", "status": 1, "marks": "5.3"}])
+    assert site.run(*RESUME).returncode == 1
+    saved = site.note()
+    site_state(site, rules=[], calls=[])
+    resumed = site.run(*RESUME)
+    assert resumed.returncode == 0, resumed.stderr
+    assert site.note() == saved and site.settings()["MENDARI_LOG_ORIGIN"] == origin
+    assert not [line for line in site.lines() if "install added" in line or DUMP in line]
+
+
+def test_startup_failure_cannot_offer_an_in_place_downgrade_even_without_a_registry(
+    tmp_path: Path,
+) -> None:
+    site = engine_only(tmp_path, rules=[{"when": "up -d --remove-orphans", "committed": True}])
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert "./mendari-site rollback'" not in failed.stderr
+    assert "admission" in failed.stderr.lower()
+    site_state(site, rules=[], calls=[])
+    for command in (("rollback",), ("upgrade", "--image", PREVIOUS), ("upgrade", "--resume")):
+        result = site.run(*command)
+        assert result.returncode == 1, result.stdout
+        assert site.settings()["MENDARI_IMAGE"] == CURRENT
+        no_switch(site)
+
+
+def test_rollback_without_a_matching_pre_cutover_record_cannot_run_the_older_reader(
+    tmp_path: Path,
+) -> None:
+    site = Site(tmp_path, image=CURRENT, previous=PREVIOUS, marks="5.0", writers=WRITERS)
+    assert site.run("rollback").returncode == 1
+    assert site.run("upgrade", "--image", PREVIOUS).returncode == 1
+    no_switch(site)
+
+
+@pytest.mark.parametrize("mounted", [False, True])
+def test_retry_rollback_uses_the_original_dump_and_takes_a_stopped_copy_of_the_new_side(
+    tmp_path: Path, mounted: bool
+) -> None:
+    site = site_at(tmp_path) if mounted else engine_only(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    note = site.note()
+    original = note["backup"]
+    site_state(site, calls=[])
+    refusal = site.run("rollback")
+    assert refusal.returncode == 1 and "rollback --restore backups/" + original in refusal.stderr
+    assert "retry" in refusal.stderr.lower()
+    assert site.run("rollback", "--restore", original, stdin="no\n").returncode == 1
+    no_switch(site)
+    ran = site.run("rollback", "--restore", original, "--yes")
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    stopped_cut(site, ".restore-pending")
+    assert site.note() == note and site.settings()["MENDARI_IMAGE"] == PREVIOUS
+    assert any("jobs restore-into " in line and line.endswith(original) for line in site.lines())
+    assert any("automation hold" in line for line in site.lines())
+    assert "paid" in ran.stdout.lower() and "upload" in ran.stdout.lower()
+    (receipt,) = site.backups.glob(".restore-*.json")
+    plan = json.loads(receipt.read_text())["plan"]
+    assert plan["name"] == original and plan["safety"] != original
+    assert (
+        plan["safety_sha256"]
+        == hashlib.sha256((site.backups / plan["safety"]).read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("stage", [STOP, DUMP, "jobs restore-into", SWITCH, "jobs swap"])
+def test_a_cut_during_retry_rollback_stays_closed_until_restore_resume(
+    tmp_path: Path, stage: str
+) -> None:
+    site = engine_only(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    original = site.note()["backup"]
+    site_state(site, calls=[], rules=[{"when": stage, "committed": True}])
+    cut = site.run("rollback", "--restore", original, "--yes")
+    assert cut.returncode == 1 and "restore --resume" in cut.stderr
+    assert site.running() == ["postgres"] and site.run("start").returncode == 1
+    assert not [line for line in site.lines() if re.search(STARTS, line)]
+    assert site.run("rollback").returncode == 1
+    site_state(site, rules=[], calls=[])
+    resumed = site.run("restore", "--resume")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert site.settings()["MENDARI_IMAGE"] == PREVIOUS and site.running() == sorted(LONG_RUNNING)
+    if stage not in (STOP, DUMP):
+        assert not [line for line in site.lines() if DUMP in line]
+    if stage in (SWITCH, "jobs swap"):
+        assert not [line for line in site.lines() if SWITCH in line]
+    if stage == "jobs swap":
+        assert not [line for line in site.lines() if "jobs swap " in line]
+
+
+def test_the_live_probe_reports_the_installed_version_and_only_a_request_key_commitment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mendari import AuditStore, __version__
+    from mendari.core.db import schema_snapshot
+
+    target = str(tmp_path / "engine.db")
+    AuditStore(target).close()
+    helper = runpy.run_path(str(SITE / "upgrade.py"))
+    probe = helper["probe"]
+
+    @contextmanager
+    def local(name: str) -> Iterator[Any]:
+        with schema_snapshot(target) as db:
+            yield db, "123-42", target, True
+
+    monkeypatch.setitem(probe.__globals__, "snapshot", local)
+    seen = []
+    for key in (seed(6), seed(7)):
+        monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", key)
+        probe()
+        result = capsys.readouterr().out.strip()
+        assert key not in result
+        fields = result.split()
+        assert fields[:5] == ["site/3", "123-42", "5", "0", "5"]
+        assert fields[-2] == __version__ and re.fullmatch("[a-f0-9]{64}", fields[-1])
+        seen.append(fields[-1])
+    assert seen[0] != seen[1]
+
+
+@pytest.mark.parametrize("status", ["paused", "restarting"])
+def test_a_suspended_writer_is_not_a_stopped_writer(tmp_path: Path, status: str) -> None:
+    site = engine_only(tmp_path, nonrunning={"engine": status})
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and "engine" in failed.stderr
+    assert site.run("start").returncode == 1
+    assert not [line for line in site.lines() if DUMP in line or SWITCH in line]
+
+
+def test_an_offline_backup_crash_checks_the_whole_archive_before_publication(
+    tmp_path: Path,
+) -> None:
+    from tests.test_deploy import Jobs
+
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "psql.rows").write_text("123-42\n")
+    # A readable table of contents alone cannot rule out a cut in the data.
+    (jobs.tools / "pg_restore").write_text(
+        '#!/bin/sh\ncase "$1" in --list) exit 0 ;; *) exit 1 ;; esac\n'
+    )
+    failed = jobs.run("upgrade-backup", "123-42")
+    assert failed.returncode != 0 and not failed.stdout and not jobs.dumps()
+    query = jobs.asked()[0]
+    assert "pg_stat_activity" in query and "pg_prepared_xacts" in query
+
+
+@pytest.mark.parametrize("fault", ["note", "safety", "old-backup", "hash", "image"])
+def test_rollback_revalidates_both_dumps_and_the_image_pair_before_swap(
+    tmp_path: Path, fault: str
+) -> None:
+    site = engine_only(tmp_path)
+    configured(site, MENDARI_INPUT_HASH_KEY=seed(6))
+    assert site.run(*FORWARD).returncode == 0
+    original = site.note()["backup"]
+    site_state(site, calls=[], rules=[{"when": SWITCH, "status": 1}])
+    stopped = site.run("rollback", "--restore", original, "--yes")
+    assert stopped.returncode == 1 and "restore --resume" in stopped.stderr
+    assert site.running() == ["postgres"]
+    site_state(site, calls=[], rules=[])
+    if fault == "note":
+        (site.backups / ".upgrade").write_text("unrelated note")
+    elif fault == "old-backup":
+        (site.backups / original).write_bytes(b"substituted")
+    elif fault == "safety":
+        (safety,) = [name for name in site.made() if name != original]
+        (site.backups / safety).write_bytes(b"substituted")
+    elif fault == "hash":
+        configured(site, MENDARI_INPUT_HASH_KEY=seed(7))
+    else:
+        site_state(site, ids={PREVIOUS: "sha256:" + "9" * 64})
+    assert site.run("restore", "--resume").returncode == 1 and site.run("start").returncode == 1
+    assert not [line for line in site.lines() if "jobs swap " in line or SWITCH in line]
+    assert site.running() == ["postgres"]
+
+
+def test_an_already_switched_image_cannot_explain_a_missing_same_mark_note(tmp_path: Path) -> None:
+    site = engine_only(tmp_path, rules=[{"when": SWITCH, "committed": True}])
+    assert site.run(*FORWARD).returncode == 1
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT
+    (site.backups / ".upgrade").unlink()
+    site_state(site, rules=[], calls=[])
+    for args in ((*RESUME, "--check"), RESUME):
+        assert site.run(*args).returncode == 1
+        no_switch(site)
+    assert not (site.backups / ".upgrade").exists()
+
+
+def test_a_registry_signing_during_drain_stops_rollback_before_staging(tmp_path: Path) -> None:
+    site = site_at(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    site_state(site, calls=[], history_stopped="signed")
+    result = site.run("rollback", "--restore", site.note()["backup"], "--yes")
+    assert result.returncode == 1 and "repair forward" in result.stderr
+    assert site.running() == ["postgres"]
+    assert not [line for line in site.lines() if "restore-into" in line or SWITCH in line]
+    assert site.run("start").returncode == 1
+
+
+def test_an_ordinary_restore_cannot_give_the_newer_rollback_copy_to_the_old_engine(
+    tmp_path: Path,
+) -> None:
+    site = engine_only(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    original = site.note()["backup"]
+    rolled = site.run("rollback", "--restore", original, "--yes")
+    assert rolled.returncode == 0, rolled.stderr
+    # The first audit head shown by a restore must belong to the restored copy.
+    assert rolled.stdout.count('"head":') == 1
+    (safety,) = [name for name in site.made() if name != original]
+    assert safety.endswith("-after-0.5.0.dump")
+    site_state(site, calls=[])
+    renamed = "mendari-20261213T000000Z.dump"
+    (site.backups / renamed).write_bytes((site.backups / safety).read_bytes())
+    for name in (safety, renamed):
+        refused = site.run("restore", name, "--yes")
+        assert refused.returncode == 1 and "retry" in refused.stderr.lower()
+        assert site.settings()["MENDARI_IMAGE"] == PREVIOUS
+        no_switch(site)
+
+
+def test_a_rollback_dump_keeps_its_release_warning_outside_the_site(tmp_path: Path) -> None:
+    from tests.test_deploy import Jobs
+
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "psql.rows").write_text("123-42\n")
+    result = jobs.run("upgrade-backup", "123-42", "rollback")
+    assert result.returncode == 0
+    assert jobs.dumps() == [result.stdout.strip()] == ["mendari-20261128T000000Z-after-0.5.0.dump"]
+
+
+def test_the_running_engine_must_be_the_release_that_preflight_checked(tmp_path: Path) -> None:
+    # Two current releases in the settings would normally switch in place.
+    site = Site(tmp_path, image=OTHER, marks="5.0", writers=WRITERS, serving_image=PREVIOUS)
+    for command in ((*FORWARD, "--check"), FORWARD):
+        refused = site.run(*command)
+        assert refused.returncode == 1 and "running" in refused.stderr
+        no_switch(site)
+        assert not site.made()
+
+
+@pytest.mark.parametrize("fault", ["wrong-image", "unready"])
+def test_after_possible_admission_a_bad_start_can_only_point_forward(
+    tmp_path: Path, fault: str
+) -> None:
+    options = {"started_image": PREVIOUS} if fault == "wrong-image" else {"readiness": "unready"}
+    site = engine_only(tmp_path, **options)
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and "admission" in failed.stderr.lower()
+    assert "repair forward" in failed.stderr
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert len([line for line in site.lines() if re.search(STARTS, line)]) == 1
+    assert not [line for line in site.lines() if "jobs restore-into" in line or "--back" in line]
+
+
+def test_an_image_write_reply_must_not_hide_a_change_to_the_store_pair(tmp_path: Path) -> None:
+    site = engine_only(tmp_path, marks_at_switch="5.4")
+    failed = site.run(*FORWARD)
+    assert failed.returncode == 1 and "upgrade --resume" in failed.stderr
+    assert site.settings()["MENDARI_IMAGE"] == CURRENT and site.running() == ["postgres"]
+    assert site.run("start").returncode == 1
+    assert site.run(*RESUME).returncode == 1
+
+
+def test_a_verified_signature_during_the_drain_can_be_preserved_for_forward_repair(
+    tmp_path: Path,
+) -> None:
+    site = site_at(tmp_path)
+    assert site.run(*FORWARD).returncode == 0
+    original = site.note()
+    site_state(site, calls=[], history_stopped="signed")
+    cut = site.run("rollback", "--restore", original["backup"], "--yes")
+    assert cut.returncode == 1 and site.run("start").returncode == 1
+    pending = site.backups / ".restore-pending"
+    evidence = pending.read_bytes()
+    # An uncertain history or changed installation cannot authorize clearing the intent.
+    site_state(site, calls=[], history_stopped="unknown")
+    assert site.run("restore", "--resume").returncode == 1
+    assert pending.read_bytes() == evidence
+    site_state(site, history_stopped="signed", database_id="123-43")
+    assert site.run("restore", "--resume").returncode == 1
+    assert pending.read_bytes() == evidence
+    site_state(site, database_id="123-42")
+    refused = site.run("restore", "--resume")
+    assert refused.returncode == 1 and "repair forward" in refused.stderr
+    assert not pending.exists() and site.note() == original
+    assert site.running() == ["postgres"] and site.settings()["MENDARI_IMAGE"] == CURRENT
+    assert any(path.read_bytes() == evidence for path in site.backups.glob(".restore-declined-*"))
+    no_switch(site)
+
+
+def test_a_recorded_dump_cannot_hide_other_database_clients_on_resume(tmp_path: Path) -> None:
+    site = engine_only(tmp_path, rules=[{"when": SWITCH, "status": 1}])
+    assert site.run(*FORWARD).returncode == 1
+    original = site.note()
+    for rule in ({"status": 1}, {"out": ""}, {"out": "123-43\n"}):
+        site_state(site, calls=[], rules=[{"when": "jobs check-stopped", **rule}])
+        for args in ((*RESUME, "--check"), RESUME):
+            assert site.run(*args).returncode == 1
+            assert site.note() == original and site.running() == ["postgres"]
+            no_switch(site)
+
+
+def test_rechecking_the_stopped_database_is_read_only_and_needs_a_positive_result(
+    tmp_path: Path,
+) -> None:
+    from tests.test_deploy import Jobs
+
+    jobs = Jobs(tmp_path)
+    for result in ("", "123-43\n", "123-42\n123-42\n", "123-42\n"):
+        (jobs.answers / "psql.rows").write_text(result)
+        checked = jobs.run("check-stopped", "123-42")
+        assert (checked.returncode == 0) == (result == "123-42\n")
+        assert checked.stdout == (result if checked.returncode == 0 else "")
+        assert not jobs.dumps()
+        (query,) = jobs.asked()
+        assert (
+            "BEGIN READ ONLY" in query
+            and "pg_stat_activity" in query
+            and "pg_prepared_xacts" in query
+        )

@@ -14,7 +14,8 @@ module and it disagree, one of them has a bug, and the vectors (`tests/vectors/l
   `Outcome` instead: the state after it, and the code where something was wrong.
 - **What a verifier requires comes from its trust entry, never from what it is sent**: every key
   of the entry in force signs, and a line by one of them that fails is refused beside a good one.
-- **It reads no clock, file or address.** A caller gives the time, the bytes and the proofs.
+- **It opens no path or address and reads no clock.** A caller gives the time, the bytes
+  (or opens the export's files) and the proofs.
 - **It stands alone**, as `release_format.py` does: the standard library and pyca/cryptography,
   nothing of Mendari (an import contract holds it to that).
 
@@ -25,13 +26,14 @@ It keeps the shape of the gate code, so that its tests are measured by mutation
 from __future__ import annotations
 
 import base64
-import bisect
 import hashlib
+import io
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import IO, Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -1205,18 +1207,36 @@ def entries_bundle(entries: Iterable[bytes]) -> bytes:
 def read_entries(data: bytes, first: int, hashes: Sequence[bytes]) -> list[bytes]:
     """The entries a bundle holds from leaf `first` on, each the one its leaf hash is of, or
     `tiles` at the first that is not; at `first` where bytes are left over after them all."""
-    entries: list[bytes] = []
-    at = 0
+    return list(_bundle(io.BytesIO(data), first, hashes))
+
+
+def _read_up_to(source: IO[bytes], limit: int) -> bytes:
+    """Read up to the limit or EOF. A short nonempty read can still have bytes after it."""
+    data = bytearray()
+    while len(data) < limit:
+        chunk = source.read(limit - len(data))
+        if len(chunk) == limit:  # A complete field needs no copy.
+            return chunk
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _bundle(data: IO[bytes], first: int, hashes: Iterable[bytes]) -> Iterator[bytes]:
+    """Read only the entries a tile calls for. Even a bad length is bounded by the u16
+    framing, and a leaf's own cap is checked only after all bundles hold (10.4, step 6)."""
     for index, expected in enumerate(hashes, first):
-        start = at + 2
-        at = start + int.from_bytes(data[at:start])
-        entry = data[start:at]
-        if at > len(data) or leaf_hash(entry) != expected:
+        prefix = _read_up_to(data, 2)
+        if len(prefix) != 2:
             raise LogRefused(TILES, index)
-        entries.append(entry)
-    if at != len(data):
+        size = int.from_bytes(prefix)
+        entry = _read_up_to(data, size)
+        if len(entry) != size or leaf_hash(entry) != expected:
+            raise LogRefused(TILES, index)
+        yield entry
+    if data.read(1):
         raise LogRefused(TILES, first)
-    return entries
 
 
 def org_bundle(records: Iterable[tuple[int, bytes]]) -> bytes:
@@ -1669,85 +1689,144 @@ class LogReport:
     streams: int
 
 
-def _exported(files: Mapping[str, bytes], path: str) -> bytes:
-    data = files.get(path)
-    if data is None:
-        raise LogRefused(MALFORMED)
-    return data
+def _opened(read: Callable[[str], IO[bytes]], path: str, code: str, at: int | None) -> IO[bytes]:
+    """A missing file is refused where its step first asks for it."""
+    try:
+        return read(path)
+    except (KeyError, FileNotFoundError):
+        raise LogRefused(code, at) from None
 
 
-def _capped_line(line: bytes) -> bytes:
-    if len(line) > MAX_HEAD_LINE_BYTES:
-        raise LogRefused(TOO_LARGE)
-    return line
-
-
-def _exported_note(line: bytes) -> str:
-    return _text(_object(parsed(_capped_line(line)), _HEAD_MEMBERS, _NONE_MORE)["note"])
-
-
-def _exported_notes(data: bytes) -> list[str]:
-    """The notes of `heads.jsonl`, oldest first: each line whole before the next, so that a
-    verifier that reads the file a line at a time gives the same code."""
-    *lines, rest = data.split(b"\n")
-    notes = [_exported_note(line) for line in lines]
-    if _capped_line(rest) or not notes:
-        raise LogRefused(MALFORMED)
-    return notes
+def _exported_notes(source: IO[bytes], update: Callable[[bytes], None]) -> Iterator[str]:
+    """Step 2: at most one byte past the cap, either the newline or enough to refuse.
+    Check the cap even on a torn line, before checking whether it ended."""
+    while line := source.readline(MAX_HEAD_LINE_BYTES + 1):
+        body = line.removesuffix(b"\n")
+        if len(body) > MAX_HEAD_LINE_BYTES:
+            raise LogRefused(TOO_LARGE)
+        if not line.endswith(b"\n"):
+            raise LogRefused(MALFORMED)
+        update(line)
+        yield _text(_object(parsed(body), _HEAD_MEMBERS, _NONE_MORE)["note"])
 
 
 def _exported_heads(
-    notes: Sequence[str], entry: TrustEntry, introductions: Sequence[Introduction]
-) -> list[Head]:
-    """Step 2: each head verified, and none smaller than the one before it, of its size and
-    another root (or other recalls), or earlier."""
-    heads: list[Head] = []
-    for note in notes:
-        head = verify_head(note, entry, introductions)
-        before = heads[-1] if heads else head
-        if head.size < before.size:
-            raise LogRefused(ROLLED_BACK, head.size)
-        said = (head.root, head.recalls)
-        if head.size == before.size and said != (before.root, before.recalls):
-            raise LogRefused(FORK, head.size)
-        if head.time < before.time:
-            raise LogRefused(TIME, head.size)
-        heads.append(head)
-    return heads
+    source: IO[bytes], entry: TrustEntry, introductions: Sequence[Introduction]
+) -> tuple[Head, bytes, int, bytes]:
+    """Step 2. Keep the last head and a digest for replay. Every line must parse before a
+    signature or order failure counts, even one already found at the start of the file."""
+    digest = hashlib.sha256()
+    notes = _exported_notes(source, digest.update)
+    before = None
+    count = 0
+    try:
+        for note in notes:
+            count += 1
+            head = verify_head(note, entry, introductions)
+            if before is not None:
+                if head.size < before.size:
+                    raise LogRefused(ROLLED_BACK, head.size)
+                said = (head.root, head.recalls)
+                if head.size == before.size and said != (before.root, before.recalls):
+                    raise LogRefused(FORK, head.size)
+                if head.time < before.time:
+                    raise LogRefused(TIME, head.size)
+            before = head
+    except LogRefused:
+        for _ in notes:
+            pass
+        raise
+    if before is None:
+        raise LogRefused(MALFORMED)
+    return before, note.encode(), count, digest.digest()
 
 
-def _leaf_tiles(files: Mapping[str, bytes], size: int) -> list[bytes]:
-    """The level-0 hashes of the tiles of a tree of `size`."""
-    hashes: list[bytes] = []
+def _replayed(source: IO[bytes], kind: str, verified: bytes) -> Iterator[Head]:
+    """Only the heads whose signatures and order step 2 checked may give a valid log.
+    Rewind the same open file, and hold every byte to that reading before accepting."""
+    source.seek(0)
+    digest = hashlib.sha256()
+    for note in _exported_notes(source, digest.update):
+        yield read_head(read_note(note).text, kind)
+    if digest.digest() != verified:
+        raise LogRefused(MALFORMED)
+
+
+def _tile(read: Callable[[str], IO[bytes]], level: int, number: int, width: int) -> bytes:
+    length = width * HASH_BYTES
+    with _opened(read, tile_path(level, number, width), TILES, None) as source:
+        data = _read_up_to(source, length + 1)
+    if len(data) != length:
+        raise LogRefused(TILES)
+    return data
+
+
+def _hashes(tile: bytes) -> Iterator[bytes]:
+    return (tile[at : at + HASH_BYTES] for at in range(0, len(tile), HASH_BYTES))
+
+
+def _upper_hashes(read: Callable[[str], IO[bytes]], height: int, size: int) -> Iterator[bytes]:
+    """One tile in memory at this height, and only the width the final size calls for."""
+    for number, width in tile_spans(size >> height):
+        yield from _hashes(_tile(read, height // TILE_HEIGHT, number, width))
+
+
+def _edge_root(edge: Sequence[bytes]) -> bytes:
+    """The complete subtrees of a prefix, largest first. As in _subtree, fold from the right."""
+    root = edge[-1]
+    for node in reversed(edge[:-1]):
+        root = node_hash(node, root)
+    return root
+
+
+def _checked_tree(read: Callable[[str], IO[bytes]], last: Head, heads: Iterator[Head]) -> bytes:
+    """Steps 3 and 4. Carry one subtree per set bit of the size so far. Each carry to a
+    multiple of the tile height also checks one hash of the corresponding upper tile.
+    Compare earlier heads as we pass them, but a bad tile or last root takes precedence."""
+    edge: list[bytes] = []
+    upper: dict[int, Iterator[bytes]] = {}
+    digest = hashlib.sha256()
+    head: Head | None = next(heads)  # step 2 requires at least one
+    fork = None
+    for number, width in tile_spans(last.size):
+        tile = _tile(read, 0, number, width)
+        digest.update(tile)
+        for size, node in enumerate(_hashes(tile), number * TILE_WIDTH + 1):
+            for height in range(1, _trailing_zeros(size) + 1):
+                node = node_hash(edge.pop(), node)
+                if height % TILE_HEIGHT == 0:
+                    if height not in upper:
+                        upper[height] = _upper_hashes(read, height, last.size)
+                    if next(upper[height]) != node:
+                        raise LogRefused(TILES)
+            edge.append(node)
+            while head is not None and head.size == size:
+                if fork is None and _edge_root(edge) != head.root:
+                    fork = size
+                head = next(heads, None)
+    if head is not None:  # a head past the end or out of order on replay
+        raise LogRefused(MALFORMED)
+    if _edge_root(edge) != last.root:
+        raise LogRefused(TILES)
+    if fork is not None:
+        raise LogRefused(FORK, fork)
+    return digest.digest()
+
+
+def _exported_entries(
+    read: Callable[[str], IO[bytes]], size: int, verified: bytes
+) -> Generator[bytes, None, None]:
+    """Step 5. Only now read the bundles. Hold their level-0 hashes to the exact sequence
+    checked in step 3, even if the directory changed between the two reads."""
+    digest = hashlib.sha256()
     for number, width in tile_spans(size):
-        tile = files.get(tile_path(0, number, width))
-        if tile is None or len(tile) != width * HASH_BYTES:
-            raise LogRefused(TILES)
-        hashes.extend([tile[at : at + HASH_BYTES] for at in range(0, len(tile), HASH_BYTES)])
-    return hashes
-
-
-def _check_upper_tiles(files: Mapping[str, bytes], levels: Sequence[Sequence[bytes]]) -> None:
-    """Every tile above level 0 holds the hashes the level below gives."""
-    for height in range(TILE_HEIGHT, len(levels), TILE_HEIGHT):
-        nodes = levels[height]
-        for number, width in tile_spans(len(nodes)):
-            start = number * TILE_WIDTH
-            held = files.get(tile_path(height // TILE_HEIGHT, number, width))
-            if held != b"".join(nodes[start : start + width]):
-                raise LogRefused(TILES)
-
-
-def _exported_entries(files: Mapping[str, bytes], hashes: Sequence[bytes]) -> list[bytes]:
-    """Step 5: each leaf's entry, the one its level-0 hash is of."""
-    entries: list[bytes] = []
-    for number, width in tile_spans(len(hashes)):
-        start = number * TILE_WIDTH
-        bundle = files.get(entries_path(number, width))
-        if bundle is None:
-            raise LogRefused(TILES, start)
-        entries.extend(read_entries(bundle, start, hashes[start : start + width]))
-    return entries
+        first = number * TILE_WIDTH
+        tile = _tile(read, 0, number, width)
+        digest.update(tile)
+        with _opened(read, entries_path(number, width), TILES, first) as source:
+            yield from _bundle(source, first, _hashes(tile))
+    if digest.digest() != verified:
+        raise LogRefused(TILES)
 
 
 def _bridge_of(entry: bytes, trusted: TrustEntry) -> tuple[Bridge, int | None]:
@@ -1773,26 +1852,28 @@ def _ms_at(time: str, index: int) -> int:
 
 
 def _walked(
-    entries: Sequence[bytes], trusted: TrustEntry, introductions: Sequence[Introduction]
-) -> tuple[list[int | None], list[Recall], int]:
-    """Step 6, the leaves in order, the first event against the bridge: the time of the newest
-    event leaf at or before each index (`None` before the first), a registry's recalls, and the
-    number of organizations' streams. A registry recalls a version in its form, and once: a
-    recalled list that said otherwise would be refused by every client (10.6)."""
+    entries: Iterator[bytes],
+    trusted: TrustEntry,
+    introductions: Sequence[Introduction],
+    size: int,
+    streams: dict[str, int],
+) -> Iterator[tuple[int | None, dict[str, Recall]]]:
+    """Step 6. Yield the newest event time and the current recalls at each leaf. The bridge
+    constrains the following event's time but is itself no event. Key leaves change neither."""
     notes = {introduction.start - 1: introduction.note for introduction in introductions}
-    bridge, latest = _bridge_of(entries[0], trusted)
+    bridge, latest = _bridge_of(next(entries), trusted)
     chained, seq = bridge.head_hash, bridge.seq
-    newest: list[int | None] = [None]
+    newest = None
     recalled: dict[str, Recall] = {}
-    streams: dict[str, int] = {}
-    for index, entry in enumerate(entries[1:], 1):
+    yield newest, recalled
+    for index, entry in enumerate(entries, 1):
         leaf = _leaf_at(entry, trusted.kind, index)
         if isinstance(leaf, Bridge):
             raise LogRefused(LEAF, index)
         if isinstance(leaf, KeyLeaf):
             if notes.pop(index, None) != leaf.introduction:
                 raise LogRefused(KEYS, index)
-            newest.append(newest[-1])
+            yield newest, recalled
             continue
         if leaf.prev_hash != chained:
             raise LogRefused(CHAIN, index)
@@ -1808,51 +1889,80 @@ def _walked(
                 raise LogRefused(LEAF, index)
             recalled[leaf.subject] = Recall(leaf.subject, index, leaf.event_hash)
         chained, seq, latest, streams[leaf.org] = leaf.event_hash, leaf.seq, time, index
-        newest.append(time)
-    missing = [index for index in notes if index < len(entries)]
-    if missing:
-        raise LogRefused(KEYS, missing[0])
-    return newest, list(recalled.values()), len(set(streams) - {""})
+        newest = time
+        yield newest, recalled
+    for index in notes:
+        if index < size:
+            raise LogRefused(KEYS, index)
 
 
 def _check_heads(
-    heads: Sequence[Head], newest: Sequence[int | None], recalled: Sequence[Recall]
+    heads: Iterator[Head], walked: Iterator[tuple[int | None, dict[str, Recall]]]
 ) -> None:
-    """Step 7, each head against the leaves it covers: its time, then on a registry's log its
-    `recalls`. The recalls are sorted again only for a head that covers more of them."""
-    indices = [recall.index for recall in recalled]
+    """Step 7. Check each head as the walk reaches its size, hashing recalls again only
+    where the set grew. Finish step 6 before reporting a failure here."""
+    head: Head | None = next(heads)
     count, said = 0, recalls_hash(())
-    for head in heads:
-        time = newest[head.size - 1]
-        if time is not None and head.time < time:
-            raise LogRefused(TIME, head.size)
-        covered = bisect.bisect_left(indices, head.size)
-        if covered != count:
-            count, said = covered, recalls_hash(sorted(recalled[:covered], key=_recall_line))
-        if head.recalls not in (None, said):
-            raise LogRefused(RECALLS, head.size)
-
-
-def verify_log(files: Mapping[str, bytes], entry: TrustEntry) -> LogReport:
-    """A whole log, from the files of an export directory by their path in it and the log's root
-    trust entry."""
-    introductions = checked_keys(_exported(files, "log-keys.json"), entry).introductions
-    notes = _exported_notes(_exported(files, "heads.jsonl"))
-    heads = _exported_heads(notes, entry, introductions)
-    if _exported(files, "checkpoint") != notes[-1].encode():
+    try:
+        for size, (time, recalled) in enumerate(walked, 1):
+            while head is not None and head.size == size:
+                if time is not None and head.time < time:
+                    raise LogRefused(TIME, size)
+                if len(recalled) != count:
+                    count = len(recalled)
+                    said = recalls_hash(sorted(recalled.values(), key=_recall_line))
+                if head.recalls not in (None, said):
+                    raise LogRefused(RECALLS, size)
+                head = next(heads, None)
+    except LogRefused:
+        for _ in walked:
+            pass
+        raise
+    if head is not None:
         raise LogRefused(MALFORMED)
-    last = heads[-1]
-    hashes = _leaf_tiles(files, last.size)
-    levels = tree_levels(hashes)
-    if root_at(levels, last.size) != last.root:
-        raise LogRefused(TILES)
-    _check_upper_tiles(files, levels)
-    for head in heads:
-        if root_at(levels, head.size) != head.root:
-            raise LogRefused(FORK, head.size)
-    newest, recalled, streams = _walked(_exported_entries(files, hashes), entry, introductions)
-    _check_heads(heads, newest, recalled)
-    return LogReport(last.size, len(heads), streams)
+
+
+def _verify_export(read: Callable[[str], IO[bytes]], entry: TrustEntry) -> LogReport:
+    with _opened(read, "log-keys.json", MALFORMED, None) as keys:
+        introductions = checked_keys(_read_up_to(keys, MAX_KEYS_BYTES + 1), entry).introductions
+    with _opened(read, "heads.jsonl", MALFORMED, None) as source:
+        last, note, count, verified = _exported_heads(source, entry, introductions)
+        with _opened(read, "checkpoint", MALFORMED, None) as checkpoint:
+            if _read_up_to(checkpoint, len(note) + 1) != note:
+                raise LogRefused(MALFORMED)
+        hashes = _checked_tree(read, last, _replayed(source, entry.kind, verified))
+        streams: dict[str, int] = {}
+        with closing(_exported_entries(read, last.size, hashes)) as entries:
+            walked = _walked(entries, entry, introductions, last.size, streams)
+            try:
+                _check_heads(_replayed(source, entry.kind, verified), walked)
+            except LogRefused:
+                # Finish checking every bundle (step 5) before reporting a bad leaf or head.
+                for _ in entries:
+                    pass
+                raise
+    streams.pop("", None)
+    return LogReport(last.size, count, len(streams))
+
+
+def _mapped(files: Mapping[str, bytes], name: str) -> io.BytesIO:
+    """A missing file must stay missing, even in a mapping with a default factory."""
+    data = files.get(name)
+    if data is None:
+        raise KeyError
+    return io.BytesIO(data)
+
+
+def verify_log(
+    files: Mapping[str, bytes] | Callable[[str], IO[bytes]], entry: TrustEntry
+) -> LogReport:
+    """Check an export directory (10.4) against a trust entry. Give its files by path, or a
+    function opening a binary file by path (KeyError or FileNotFoundError if missing).
+    Only heads.jsonl needs to be seekable. The verifier closes each file. It keeps a tile
+    per level, one entry at a time, the keys and one place per stream and recalled version."""
+    if isinstance(files, Mapping):
+        return _verify_export(lambda name: _mapped(files, name), entry)
+    return _verify_export(files, entry)
 
 
 # -- an organization's events, complete (section 10.5) --------------------------------------------

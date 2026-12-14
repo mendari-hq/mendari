@@ -10,14 +10,14 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Literal
 
-from mendari.core.db import Baseline
+from mendari.core.db import Baseline, Initial
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
 from mendari.core.idempotency import schema as idempotency_schema
+from mendari.core.log import REGISTRY, identity
 from mendari.core.spec import Outcome
 from mendari.errors import MendariError
 from mendari.log_format import MAX_TEXT_BYTES, leaf_text
-from mendari.settings import log_origin
 
 Rating = Literal["up", "down"]
 
@@ -84,7 +84,16 @@ FIRST_ADMIN_BY = "first-administrator setting"
 # `detail` is a fixed code, never a message or a count of anyone's data; a run that left part of
 # its work (`partial`, the monitor's: ADR-0028) says how much of the deployment's own work is
 # left (`left:<n>`, organizations not monitored yet).
-RUN_JOBS = ("retention", "checkpoint", "monitor", "backup", "audit.verify", "ehr.check", "log")
+RUN_JOBS = (
+    "retention",
+    "checkpoint",
+    "monitor",
+    "backup",
+    "audit.verify",
+    "ehr.check",
+    "log",
+    "archive",
+)
 RUN_OUTCOMES = ("ok", "partial", "failed")
 # The scheduled monitor's day (`monitor_days`, ADR-0028): how many days it keeps, and the
 # `settings` row (+ the day) that says the organizations a day left were reported, once.
@@ -920,6 +929,7 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
+    initial_reads=identity.opening_reads(REGISTRY),
     name="mendari-engine",
     version=5,
     anchor="audit_events",
@@ -1051,14 +1061,20 @@ def _refuse_unleafable(db: _Session) -> None:
     )
 
 
-def _first_rows(found: int | None) -> list[str]:
+def check_engine_opening(db: _Session) -> None:
+    """Check the existing chain and the proposed log name on a read-only snapshot."""
+    _refuse_unleafable(db)
+    identity.engine_opening(db)
+
+
+def _first_rows(db: _Session, found: int | None, initial: Initial | None) -> list[str]:
     """What opens the log (ADR-0039, point 12) in the transaction that makes the schema or brings it
     from before `mendari-engine/5`, the chain's lock held: its origin, fixed for its life, and its
     bridge, leaf 0, which names the chain's last event (0: an empty chain). An older release chains
     nothing after it: the fence is raised in the same transaction."""
     if found is not None and found >= LOG_OPENED_AT:
         return []
-    origin = log_origin().replace("'", "''")
+    origin = identity.engine_opening(db, initial).replace("'", "''")
     return [
         f" INSERT INTO settings (name, value) VALUES ('{LOG_ORIGIN}', '{origin}');",
         " INSERT INTO log_leaves (leaf, seq) SELECT 0, COALESCE(MAX(seq), 0) FROM audit_events;",

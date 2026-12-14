@@ -310,4 +310,11 @@ the hosted pooler trial, the hosted release key, and the first nightly order che
   Done 2026-12-08: set as a sensitive variable, a separate random value for Production and for
   Preview, held by nobody outside Vercel (a loss is a rotation); main's code ignores it until
   phase 3 deploys.
-- **The first nightly order check** on the hosted service, recorded after the merge.
+- **The first nightly order check** was verified on 2026-12-12 against the production
+  runtime logs and each deployment's Git commit. The runs at 10:00:39 UTC on December
+  9, 10 and 11 ran on `78d83aa3`, `957dc07e` and `ef03b80d`, respectively. Each returned
+  HTTP 200 and recorded `audit.checkpoint` with outcome `ok`. The search for
+  `audit.order` and `audit.chain.broken` returned no events in the same window. The
+  first deployment was 0.4.1 and includes the stop walk in `record_checkpoint` and
+  the separate alert on an ordering finding. This is evidence of those nightly
+  runs, independent of whether the later 0.5.0 log signer has signed a head.

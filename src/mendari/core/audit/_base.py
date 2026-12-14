@@ -9,7 +9,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +27,8 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.canonical import canonical
 from mendari.core.db import Backend as _Backend
+from mendari.core.db import Read, connect, repeatable
 from mendari.core.db import Session as _Session
-from mendari.core.db import connect, repeatable
 from mendari.core.nesting import MAX_DEPTH, loads
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.rate_buckets import RateBuckets
@@ -37,6 +37,12 @@ from mendari.errors import MendariError, WriterFenced, WritesRefused
 
 def _now() -> str:
     return clock.utc_iso()
+
+
+def _instant(stored: str) -> datetime:
+    """Compare approval times as instants. Historical offsetless approvals use UTC."""
+    instant = datetime.fromisoformat(stored)
+    return instant if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
 
 
 def break_glass_reason(reason: str) -> str:
@@ -185,9 +191,11 @@ class _Base(RateBuckets):
         (`_refuse_retired`). The server checks at startup; a decision before any provider runs;
         each write again, in its own transaction."""
         self.refuse_plaintext()
-        if self.phi.mode == "encrypt":
-            with self._db.session(exclusive=False) as db:
-                self._refuse_retired(db)
+        if self.phi.mode == "encrypt" and self._db.select(self._retirement_read()):
+            raise self._retired()
+
+    def _retirement_read(self) -> Read:
+        return Read("SELECT name FROM settings WHERE name = ?", (RETIRED + key_id(self.phi.key),))
 
     def _refuse_retired(self, db: _Session) -> None:
         """Under `encrypt`, nothing is sealed with a key a rotation moved values off: a deployment
@@ -195,7 +203,8 @@ class _Base(RateBuckets):
         rotation would leave behind."""
         if self.phi.mode != "encrypt":
             return
-        if db.one("SELECT name FROM settings WHERE name = ?", (RETIRED + key_id(self.phi.key),)):
+        read = self._retirement_read()
+        if db.one(read.sql, read.params):
             raise self._retired()
 
     def _retired(self) -> MendariError:

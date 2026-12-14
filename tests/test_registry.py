@@ -133,7 +133,9 @@ def test_a_key_revoked_while_its_archive_is_checked_publishes_nothing(
         assert db.all("SELECT * FROM hub_versions") == []
         assert db.all("SELECT * FROM hub_acceptances") == []
         chained = [row["event"] for row in db.all("SELECT event FROM hub_events ORDER BY seq")]
-    assert chained[-1] == "key.revoked" and "agent.published" not in chained
+    assert chained[-1] == "key.revoked" and not {"agent.published", "agent.submitted"} & set(
+        chained
+    )
     assert registry.operator.verify()["ok"]
 
 

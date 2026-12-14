@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from mendari.errors import ProviderError
+from mendari.providers import availability
 from mendari.providers.base import Provider, ProviderOutput
 
 _ACTIVE: ContextVar[dict[int, _Group] | None] = ContextVar("mendari_batch", default=None)
@@ -52,6 +53,8 @@ class _Group:
                     self._error = error
                 else:
                     self._outputs = {id(m): out for m, out in zip(order, outputs, strict=True)}
+            else:
+                availability.cached(provider)
         if self._error is not None:
             raise ProviderError(self._error.code, self._error.detail)
         return unwrap((self._outputs or {})[id(provider)])
@@ -75,6 +78,11 @@ def batching(providers: Iterable[Provider]) -> Iterator[None]:
         yield
     finally:
         _ACTIVE.reset(token)
+
+
+def shared(provider: Provider) -> bool:
+    """Whether this leaf is part of a real multi-member request in the current decision."""
+    return id(provider) in (_ACTIVE.get() or {})
 
 
 def unwrap(result: ProviderOutput | ProviderError) -> ProviderOutput:

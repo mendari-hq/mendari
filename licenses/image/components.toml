@@ -366,6 +366,19 @@ corresponding_source = [
   { file = "certifi-2026.10.23.tar.gz", url = "https://files.pythonhosted.org/packages/fd/11/b524cbd9bbdaca58608e4cf4053fd463417549e1959fa8d3aa18319f9555/certifi-2026.10.23.tar.gz", sha256 = "a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd" },
 ]
 
+[[component]]
+id = "botocore-ca"
+name = "Mozilla CA bundle in botocore"
+version = "1.44.23"
+licence = "MPL-2.0"
+in = [{ dist = "botocore", version = "1.44.23" }]
+purl = "pkg:pypi/botocore@1.44.23"
+how = "botocore/cacert.pem in the unmodified wheel. Its dist-info/NOTICE covers that file and the portions of Requests and urllib3 shipped with the SDK."
+source = "https://pypi.org/project/botocore/1.44.23/"
+corresponding_source = [
+  { file = "botocore-1.44.23.tar.gz", url = "https://files.pythonhosted.org/packages/7a/a0/ae8430c1282830e1e8dc23f34f56b15325389fec8ee0e975b44513c1b576/botocore-1.44.23.tar.gz", sha256 = "839b05f77d46b7c2fda003c7274ae55bc3751516ad6213b707abf1687c3a6f4b" },
+]
+
 # -- linked statically into other packages -----------------------------------------------------
 
 [[component]]

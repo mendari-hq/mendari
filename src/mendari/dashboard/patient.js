@@ -14,7 +14,7 @@
 
 import { statusNotice } from "./manifest.js";
 import { render, route, views } from "./router.js";
-import { $, api, emptyState, esc, icon, may, outcomeBadge, priorityBadge, state, toast, toastError, whileBusy } from "./ui.js";
+import { $, api, decisionKey, emptyState, esc, icon, may, orgPin, outcomeBadge, OWN_REQUEST, priorityBadge, refusal, state, toast, toastError, whileBusy } from "./ui.js";
 
 views.patient = async (main, params) => {
   let pinned = params[0] ?? null;
@@ -111,6 +111,58 @@ function workItem(item) {
   </li>`;
 }
 
+// The same launch, focus and key travel together through a lost reply. As in
+// mendari.client, bound the whole call to five minutes and each try to one.
+async function smartDecision(pinned, agentId, focus) {
+  const path = "/api/smart/decide";
+  const headers = {
+    "content-type": "application/json", ...OWN_REQUEST, ...orgPin(), ...pinnedTo(pinned).headers,
+    "idempotency-key": decisionKey(),
+  };
+  const body = JSON.stringify({ agent_id: agentId, focus });
+  const until = performance.now() + 300_000;
+  for (let attempt = 0; performance.now() < until; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(60_000, until - performance.now()));
+    let wait;
+    try {
+      const response = await fetch(path, { method: "POST", headers, body, signal: controller.signal, redirect: "error" });
+      if (response.ok) return await decisionBody(response);
+      const after = (response.headers.get("retry-after") ?? "").trim();
+      if (![409, 429, 503].includes(response.status) || !/^[0-9]+$/.test(after)) {
+        refusal(path, response, await decisionBody(response).catch(() => null));
+      }
+      await response.body?.cancel();
+      wait = Math.min(Number(after), 30) * 1000;
+    } catch (error) {
+      if (!(error instanceof TypeError || error instanceof SyntaxError || error.name === "AbortError")) throw error;
+      wait = Math.min(30_000, 500 * 2 ** attempt) * (0.5 + Math.random() / 2);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (performance.now() + wait >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  throw new Error("The decision reply was lost. Check the audit trail before deciding again.");
+}
+
+// Stop at the Python client's answer limit, even for a streamed response.
+async function decisionBody(response) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "", size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return JSON.parse(text + decoder.decode());
+    size += value.byteLength;
+    if (size > 16 * 1024 * 1024) {
+      await reader.cancel();
+      throw new Error("The decision reply was too large. Check the audit trail before deciding again.");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 async function decide(button, pinned) {
   const result = button.parentElement.querySelector(".work-result");
   await whileBusy(button, "Deciding…", async () => {
@@ -120,15 +172,15 @@ async function decide(button, pinned) {
         render();
         return;
       }
-      const { decision } = await api("/api/smart/decide", pinnedTo(pinned, {
-        method: "POST",
-        body: JSON.stringify({ agent_id: state.agentId, focus: button.dataset.decide }),
-      }));
+      const { decision } = await smartDecision(pinned, state.agentId, button.dataset.decide);
       if (!result.isConnected) return;
       result.innerHTML = decided(decision);
     } catch (error) {
-      if (error.launchReplaced) render(); // replaced since the check above: the view says so
-      else toastError(error.message);
+      if (!result.isConnected) return;
+      if (error.launchEnded || error.launchReplaced) {
+        if (error.launchEnded) state.smart = null;
+        render(); // clear the old patient's banner and work items
+      } else toastError(error.message);
     }
   });
 }

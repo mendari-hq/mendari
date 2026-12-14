@@ -16,21 +16,33 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from mendari.core import actions, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision, DecisionResult
+from mendari.core.idempotency import KeyRow, Replay
 from mendari.core.releases import Releases
-from mendari.errors import AgentNotFoundError, AuthError, StoreBusy, Unavailable, WritesRefused
+from mendari.errors import (
+    AgentNotFoundError,
+    AuthError,
+    ReviewError,
+    StoreBusy,
+    Unavailable,
+    UnknownCard,
+    WritesRefused,
+)
 from mendari.server import security_log
 from mendari.server.action_routes import asked_with_token, decided_with_tokens
 from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
+from mendari.server.cds_replay import Hook
 from mendari.server.errors import log_busy
+from mendari.server.fhir_contract import FhirDecision, FhirDecisionReplay
+from mendari.server.fhir_replay import FhirDecisions, original_work
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import (
@@ -158,6 +170,7 @@ def add_decide_routes(
         "/api/agents/{namespace}/{name}/fhir/decide",
         tags=["FHIR and CDS Hooks"],
         summary="Make a decision from FHIR",
+        responses={200: {"model": FhirDecision | FhirDecisionReplay}},
     )
     async def decide_fhir(
         request: Request,
@@ -191,16 +204,20 @@ def add_decide_routes(
         agent's own codes.
 
         The answer's `receipt`, `Prefer: wait` and `Mendari-Answer-Salt` are as `…/decide`'s: the
-        answer's `decision` is what `answer_sha256` commits to."""
+        answer's `decision` is what `answer_sha256` commits to.
+
+        Send the same `Idempotency-Key` and input to recover the original proposal for one day.
+        A replay carries the receipt without a salt. Check `replay.unavailable` before using it.
+        When the original mapping or target cannot be recovered, `task` is absent."""
 
         def decided_now() -> tuple[DecisionResult, dict[str, Any]]:
             answering = answering_of(request, outputs=False)
             after_ids = links(request)
             is_shadow = shadow_mode(request)
-            decided: tuple[DecisionResult, dict[str, Any]] = decision_for(
-                f"{namespace}/{name}"
-            ).decide_fhir(payload, shadow=is_shadow, after=after_ids, answering=answering)
-            return decided
+            with original_work():
+                return decision_for(f"{namespace}/{name}").decide_fhir(
+                    payload, shadow=is_shadow, after=after_ids, answering=answering
+                )
 
         result, task = await on_a_thread(decided_now)
         receipt = await log.receipt_member(request, result)
@@ -263,6 +280,9 @@ def add_cds_routes(
     app: FastAPI,
     store: AuditStore,
     *,
+    fhir: FhirDecisions,
+    secret: bytes,
+    lease_s: float,
     served_here: Callable[[], dict[str, Agent]],
     decision_for: Callable[[str], Decision],
     cds: CdsRegistry | None,
@@ -297,14 +317,23 @@ def add_cds_routes(
         "/cds-services/{service_id}",
         tags=["FHIR and CDS Hooks"],
         summary="Call a CDS Hooks service",
+        response_model=dict[str, Any],
     )
-    def cds_invoke(service_id: str, request: JsonBody, http: Request) -> dict[str, Any]:
+    def cds_invoke(service_id: str, request: JsonBody, http: Request) -> dict[str, Any] | Response:
         """A CDS Hooks request (context and prefetch) → cards with the decision and its reasons.
         An order hook decides each draft order the agent is about, at most 50 a request: each
         counts as one decision against the rate limit and the principal's daily cap. A
         registered CDS client calls with its own signed token (RS384 or ES384, `aud` this
         service's URL, a `jti` used once); the `fhirServer` it sends must be one it registered,
         else `403` before anything is fetched or decided.
+
+        Reuse one Idempotency-Key with the same request for up to 24 hours. Sign each
+        attempt afresh. Without the header a valid hookInstance UUID identifies a retry
+        for this caller and service. Refreshed prefetch and fhirAuthorization are ignored
+        on a completed derived retry. Changed context starts unkeyed work. A completed
+        replay returns Idempotent-Replayed and the original cards in order. A partial
+        200 has a warning for undecided orders. Retry with the same request to resume
+        them. A card whose original Task cannot be verified has no suggestion.
 
         A prefetch key left out, or sent empty, is read from `fhirServer` (an allow-listed one
         only); with no `fhirServer` the request is a `412`. A null value is "no data" and is not
@@ -366,15 +395,20 @@ def add_cds_routes(
         declared = (
             None if declarations is None else declarations.for_base(request.get("fhirServer"), org)
         )
-        return cds_hooks.invoke(
-            decision_for(agent.id),
-            request,
+        return Hook(
+            routes=fhir,
+            secret=secret,
+            lease_s=lease_s,
             most=most_orders,
             charge=charge,
+            stopped=stopped_part_way,
+            decision_for=decision_for,
+            agent=agent,
             links=links,
             declared=declared,
-            stopped=stopped_part_way,
-        )
+            http=http,
+            body=request,
+        ).invoke()
 
     def stopped_part_way(stopped: Unavailable) -> None:
         """An order hook stopped after it recorded some of its orders, which it answers with
@@ -407,6 +441,32 @@ def add_cds_routes(
         org = caller.org if caller.org is not None else tenancy.DEFAULT_ORG
         return cds_hooks.CardLinks(public_url=public, launch=found is not None and found.org == org)
 
+    def feedback_agent(service_id: str) -> Agent | None:
+        return next(
+            (
+                p
+                for p in served_here().values()
+                if p.manifest.cds_hooks is not None and cds_hooks.service_id(p) == service_id
+            ),
+            None,
+        )
+
+    def feedback_replay(service_id: str, content: bytes, key: KeyRow) -> Replay | None:
+        agent = feedback_agent(service_id)
+        if agent is None:
+            raise HTTPException(404, "no such CDS service")
+        try:
+            body = cds_hooks.CardFeedback.model_validate_json(content)
+            return store.replay_card_feedback(
+                key, agent.id, service_id, [item.chained() for item in body.feedback]
+            )
+        except UnknownCard as missing:
+            raise HTTPException(404, str(missing)) from None
+        except (ReviewError, ValueError):
+            return None
+
+    app.state.card_feedback_replay = feedback_replay
+
     @app.post(
         "/cds-services/{service_id}/feedback",
         tags=["FHIR and CDS Hooks"],
@@ -420,15 +480,11 @@ def add_cds_routes(
         offer is a `422`; a card that is not a decision of this service's agent in your
         organization, or, with sign-in on (and for a CDS client's token), not one you asked
         for, is one `404` for them all, and nothing is recorded. Not counted against the daily
-        cap: it decides nothing."""
-        agent = next(
-            (
-                p
-                for p in served_here().values()
-                if p.manifest.cds_hooks is not None and cds_hooks.service_id(p) == service_id
-            ),
-            None,
-        )
+        cap: it decides nothing. A repeated outcome at the same UTC instant
+        on the same card counts once. Changed codes at that instant refuse
+        the batch with 409. An optional Idempotency-Key also binds the full
+        request and recovers its original recorded count."""
+        agent = feedback_agent(service_id)
         if agent is None:  # an agent with no hook makes no card
             raise AgentNotFoundError(f"no CDS service {service_id!r}")
         items = [item.chained() for item in body.feedback]

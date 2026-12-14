@@ -327,7 +327,7 @@ def test_the_release_ends_by_checking_what_it_published_with_no_credential() -> 
     assert check is job["steps"][-1] and check["env"] == {"TAG": "${{ github.ref_name }}"}
     assert check["run"] == (
         'python3 scripts/verify_release.py --version "${TAG#v}" --repository "$GITHUB_REPOSITORY" '
-        "--dist dist --require-signatures --attempts 11 --wait 30"
+        '--dist dist --require-signatures --expected-commit "$GITHUB_SHA" --attempts 11 --wait 30'
     )
     assert job["timeout-minutes"] == 30  # the waits are five minutes at most; the rest is work
     # No other job waits for it, and a rehearsal on TestPyPI keeps its own check.
@@ -540,6 +540,38 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/support/bench_data_registry\.py$"],
         [r"^src/mendari/hub/registry\.py$"],
     ]
+    # This allowance is only the _require_signer parameter's Python type.
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    for signer_type in config["allowlists"][-2:]:
+        assert signer_type["targetRules"] == ["generic-api-key"]
+        assert signer_type["regexTarget"] == "match"
+        assert signer_type["regexes"] == [rf"^key: {Ed25519PrivateKey.__name__}\s*$"]
+    definitions, rules = config["allowlists"][-4:-2]
+    survivors = config["allowlists"][-5]
+    assert survivors["targetRules"] == ["generic-api-key"]
+    assert survivors["regexTarget"] == "match"
+    for suffix in ("postgres", "sqlite", "sqlite-queue"):
+        file = ROOT / f"notes/plans/e7-trials/engine-100k-41-{suffix}.json"
+        digest = json.loads(file.read_bytes())["fixture"]["controls"]["idempotency_keys"]
+        assert re.fullmatch(r"[a-f0-9]{64}", digest)
+        assert survivors["regexes"] == [f'^idempotency_keys":"{digest}"$']
+    for digest in (definitions, rules):
+        assert digest["targetRules"] == ["generic-api-key"] and digest["regexTarget"] == "match"
+    assert definitions["regexes"] == [r'^[a-z0-9_.]+": "[0-9a-f]{64}"$']
+    # Only the independently checked catalog's definition digests may
+    # appear on a matching line. No arbitrary configuration slots.
+    catalog = ROOT / "src/mendari/core/layouts.json"
+    for line in catalog.read_text().splitlines():
+        if re.search(r'[a-z0-9_.]+": "[0-9a-f]{64}"', line):
+            assert re.fullmatch(
+                r'\s*"(?:sha256|(?:constraint|function|index|sequence|table|trigger) '
+                r'[a-z0-9_.]+)": "[0-9a-f]{64}",?',
+                line,
+            )
+    release = ROOT / "tests/contracts/releases/0.5.0/http.json"
+    public = json.loads(release.read_bytes())["auth_rules"]
+    assert rules["regexes"] == [f'^auth_rules": "{public}"$']
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()
     marker = "gitleaks" + ":allow"

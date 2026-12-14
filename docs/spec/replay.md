@@ -1,0 +1,180 @@
+# Offline policy replay
+
+Use replay to check a policy judgment from the facts the engine used. The
+reader works on a local file or standard input. It does not run an agent,
+open a database, contact a provider or authorize an action. Mendari remains
+in research preview.
+
+The current bridge reads synthetic examples of the proposed format.
+Released decisions do not contain these facts. A rounded answer can fall on
+the opposite side of a threshold from the original value. The reader reports
+`legacy` for earlier records and makes no estimate.
+
+## Running a check
+
+```sh
+mendari audit replay --record decision.json
+mendari audit replay --record member.json --candidate
+mendari audit replay --records members.jsonl --candidate
+```
+
+Use `-` for standard input. The first form accepts a canonical stored record
+or a detached member, optionally followed by one LF. The plural form accepts
+one member per line and numbers lines from one. It reports a malformed or
+oversized line and continues at the next line. The final summary gives the
+row count and counts by status. With `--candidate`, it includes `candidates`
+(including `not_run` for rows that did not qualify), `policy_changes` and
+`runtime_changes`. A row can contribute to both change counts. Empty input
+and unreadable files exit 2 without printing a file path. A read error
+partway through a stream preserves counts for the complete rows and sets
+`incomplete` to true in the summary.
+
+Protect files as decision metadata. A member omits free text, names and
+arguments, but its exact scores and the sequence of applied restrictions
+can still be sensitive. A full record can contain plaintext.
+
+### Reading the result
+
+| Status | Meaning |
+|---|---|
+| `same` | The installed historical evaluator reproduced all compared fields. |
+| `no_policy` | The pre-policy result agreed. The `branch` field names `refused` or `unreadable`. Rules were never invoked. |
+| `changed` | At least one structural field differed. |
+| `legacy` | An earlier record lacks the original operands. |
+| `unavailable` | The producer explicitly reported `bounds` or `no_basis`. |
+| `unsupported` | A required revision has no installed reader. |
+| `invalid` | The document is malformed, inconsistent or outside a limit. |
+
+Exit 0 requires agreement. Exit 1 identifies a difference. Exit 2 takes
+precedence for incomplete or invalid input. An unsuccessful historical
+check leaves the candidate untested. `differences` names the historical
+fields that differed. With `--candidate`, `candidate_differences` compares
+the installed candidate with the historical result using the recorded
+arithmetic. `runtime_differences` compares that same candidate with the
+running interpreter's sum. A changed mass appears as `rules[n].mass`,
+even if the resulting judgment agrees. `source_profile` and
+`target_profile` identify the reducers. An unclassified target is `native`.
+
+**A detached check always reports `authenticated: false`.** A match proves
+that these facts produce that judgment. To establish the origin of the facts,
+verify the original record bytes against the digest committed by the decision
+event and verify its inclusion under an independently held signed head. Later
+action events need their own evidence. See [the log specification](log.md).
+
+## Member format
+
+The [JSON Schema](policy-replay.schema.json) defines the closed structures,
+primitive types, nulls and codes. The additional checks below are required.
+The reader accepts canonical UTF-8 JSON as emitted by
+`mendari.core.canonical.canonical`. Object keys are sorted, separators have
+no whitespace, and non-ASCII characters use JSON escapes. Duplicate keys,
+lone surrogates, trailing bytes, nonfinite values, implicit conversions and
+booleans in place of integers fail.
+
+A replayable member names `mendari.policy-replay/1`, `mendari.policy/1`,
+the engine release, the agent's SHA-256 digest, manifest revision `0.4`,
+arithmetic profile and branch. The bridge recognizes 0.5.1 development
+vectors. A release upgrade must explicitly retain each supported revision.
+The omission variant has only `format`, `branch` equal to `unavailable`
+and `code`. The proposed surrounding `mendari.decision-record/2` envelope
+keeps the member under `policy_replay`. The reader checks the envelope's
+fields, shared digest, outcome, priority, shadow result, rule and
+recommendation presence, fallback and output states before comparison.
+It cannot recover a name binding absent from the projection.
+
+### Inputs and observations
+
+The evaluator receives only `facts`. A positive rejection count selects
+`refused` and yields BLOCK, even with an unreadable source. Otherwise a
+positive unreadable count selects `unreadable` and yields ABSTAIN. Neither
+path has an evaluation object. The `policy` branch requires both counts
+zero and a complete evaluation object.
+
+Question, label, rule, slot, variant and action references are zero-based.
+Zero is a real reference. Null means absent. Each label is local to its
+question. The primary question determines the label space of a rule's
+recommendation. Preserve rule order, requirement order, the original
+distribution traversal, and the order of distinct proposals. A provider
+failure may accompany an answer. The checked proposal states whether the
+original validation refused it or a second signal disputed it. No action
+argument is required for replay.
+
+For a full policy record, `bindings` connects ordinals to names that already
+appear in the surrounding record. Its questions follow the sorted union of
+the primary question, answered questions and failed questions. For each
+one, sort the distinct displayed label, probability keys and any primary
+recommendation. The binding lists those labels' ordinals in that order.
+The output positions follow sorted written-output names. A detached member
+can omit these bindings. The reader checks displayed values at six decimal
+places and uses the original binary64 values for the judgment. It checks
+the predecessor sequence, states, versions and direct links as well.
+The root is the first upstream decision. The last upstream decision must
+be a direct predecessor. A decision cannot be its own ancestor. Where
+the policy ran, the recorded override and the policy facts must agree
+on its presence and on the boolean `allow_auto`. A pre-policy branch
+has no provider answers, provider errors or bindings.
+
+The engine applies the same rule selection, caps, workflow and action gates
+as a live decision. A shadow replay also evaluates without the shadow hold,
+keeping all other restrictions. The comparator checks `observed` separately.
+It checks the outcome, recommendation, priority, selected rule, fallback,
+shadow outcome, initial review state, reason sequence, output states and
+ordered action judgments. It never substitutes a later reviewer decision.
+
+A reason carries `changed: true` when it lowered the outcome. Omitted
+`changed` means false. Only the first restriction that lowers the outcome
+can have this effect in a pass. An identical reason on a decision already
+sent to review is informational. The `causes` of a hold preserve the ordered
+quota, registry, operator, unavailability and shadow codes that applied.
+The registry restriction on a block keeps its registry causes. These codes
+carry no operator messages or identifying labels.
+
+| Ordered reason codes | What they identify |
+|---|---|
+| `refused`, `unreadable` | A branch before rule evaluation |
+| `rule`, `absent`, `below_review`, `auto`, `review` | Selected rule or the primary question's threshold branch |
+| `unapproved_block`, `translated_block`, `limited_block`, `canned_block` | A final rule block that must go to a person |
+| `recommendation` | No recommendation was available for automation |
+| `label`, `provider`, `variant`, `governance`, `risk` | The label restriction, failure, first unmet requirement or risk judgment |
+| `hold`, `translated`, `limit`, `canned` | Stops and input restrictions |
+| `calibration_cap`, `repeat_cap`, `check_cap` | Provider restrictions in the order the engine applies them |
+| `action_invalid`, `action_undeclared`, `action_composite` | A proposal that failed validation |
+| `action_disabled`, `action_effect`, `action_free_text` | An action that requires a person |
+| `workflow_waits`, `workflow_blocked`, `workflow_other` | A waiting, blocked or different-version predecessor |
+| `workflow_waits_more`, `workflow_blocked_more`, `workflow_other_more` | The number of further predecessors in each group |
+
+`at` identifies the relevant position or group where one applies. A rule's
+position distinguishes rules even when they have the same name. When the
+live evaluator renders the same reason twice and keeps the first, replay
+uses the first cause. In particular, `prefix` points to the first predecessor
+with the same eight-character display prefix. The live rendering can contain
+names or prose and is checked separately on synthetic fixtures.
+
+### Arithmetic
+
+Every real operand is the 16 lowercase hexadecimal digits of its big-endian
+IEEE 754 binary64 representation. Preserve signed zero. Probabilities and
+confidence are in the inclusive interval from zero to one. Keep an absent
+score distinct from zero. A legacy interval with inverted bounds retains its
+original comparisons.
+
+For a probability condition with an answer, `order` is a permutation of
+the distinct condition labels. Missing terms contribute zero. A repeated
+label contributes once. The recorded `mass` must equal the recomputed bits.
+`left64/1` adds from left to right starting at positive zero.
+`compensated64/1` accumulates each rounding residual in a second binary64
+sum and adds that correction at the end when nonzero. See the
+[arithmetic decision](../decisions/ADR-0040-replay-upgrades-and-recovery.md)
+for the exact operations. Replay never sorts the original traversal or
+renormalizes a distribution.
+
+### Inclusive limits
+
+| Resource | Maximum |
+|---|---|
+| One member | 1 MiB, depth 16, 100,000 values and 256 UTF-8 bytes per decoded string, including keys |
+| Full stored record | 32 MiB, depth 65 and 1,000,000 values |
+| Questions and labels | 256 questions, 2 to 255 labels each, 16,384 label positions in total |
+| Rules and requirements | 512 rules, 8,192 label references, 256 slots and 4,096 allowed variant references |
+| Decisions | 16 declared actions, 512 proposals, 8 output positions, 16 direct predecessors, 199 upstream decisions |
+| Restrictions and observations | 2,048 translations, limitations and provider restrictions combined, and 4,096 reason entries |

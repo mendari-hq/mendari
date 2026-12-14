@@ -199,7 +199,7 @@ def test_a_token_revoked_or_expired_while_its_publish_is_checked_publishes_nothi
     assert refused.status_code == 403, refused.text
     assert refused.json()["detail"] == f"a token for namespace {FIXTURE_NAMESPACE!r} is required"
     assert registry.client.get(f"/v1/agents/{TRIAGE.id}").status_code == 404
-    assert "agent.published" not in [event["event"] for event in _events(db_target)]
+    assert not {"agent.published", "agent.submitted"} & {e["event"] for e in _events(db_target)}
     monkeypatch.setattr(registry_module, "_refuse_invalid", checked)
     monkeypatch.setattr(registry_module, "_now", real)
     assert registry.publish().status_code == 201  # the namespace's own token is not touched
@@ -478,5 +478,5 @@ def test_a_token_revoked_while_its_recall_is_checked_recalls_nothing(
         headers={"authorization": f"Bearer {minted['token']}"},
     )
     assert answer.status_code == 403, answer.text
-    assert "agent.yanked" not in [event["event"] for event in _events(db_target)]
+    assert not {"agent.yanked", "agent.recalled"} & {e["event"] for e in _events(db_target)}
     assert _verify(db_target)["ok"]

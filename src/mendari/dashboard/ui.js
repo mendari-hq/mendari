@@ -170,57 +170,137 @@ export const orgPin = () => (state.accounts === "memberships" && state.me?.org ?
 // for it too (`download`): a plain link cannot send a header.
 export const OWN_REQUEST = { "x-mendari-request": "1" };
 
+// A new press is a new decision. Keep this key across all attempts for that
+// press. getRandomValues also works outside a secure context.
+export function decisionKey() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const text = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
+  return text.replace(/^(.{8})(.{4})(.{4})(.{4})(.*)$/, "$1-$2-$3-$4-$5");
+}
+
 // A server that cannot take a request now (ADR-0029: its database busy, as much work as it may
 // run at once, a decision it made and could not record) answers 503 with a Retry-After, having
 // kept nothing of it: asked again after those seconds, three tries in all, while less than
 // BUSY_PATIENCE_MS have passed since the first (a hold the server tried a minute is not tried
 // again here). A 503 without one is not about load, and a refusal of any other kind is the
-// view's to say, as is the last 503. Never asked again: a request whose answer never came.
+// view's to say, as is the last 503. Only a keyed caller can recover a lost response.
 const BUSY_TRIES = 3;
 const BUSY_PATIENCE_MS = 15_000;
 
-// The seconds a 503 asks to be waited before the request is sent again (its Retry-After, whole
-// seconds, 30 at most), or null.
-function busySeconds(response) {
+// Use the same half-to-full jitter for a single lost-reply retry in every view.
+const LOST_REPLY_BACKOFF_MS = 500;
+export const lostReplyDelayMs = () => LOST_REPLY_BACKOFF_MS * (0.5 + Math.random() / 2);
+
+// A keyed store write can also wait out a rate limit or a busy key.
+// A business conflict without Retry-After always goes back to the person.
+function busySeconds(response, keyedStore) {
   const raw = (response.headers.get("retry-after") ?? "").trim();
-  if (response.status !== 503 || !/^[0-9]+$/.test(raw)) return null;
+  const busy = response.status === 503 || (keyedStore && [409, 429].includes(response.status));
+  if (!busy || !/^[0-9]+$/.test(raw)) return null;
   const seconds = Number(raw);
   return seconds <= 30 ? seconds : null;
 }
 
 // The answer to a request, asked again while the server says it is too busy now.
-// `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
-// `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
-async function answered(path, init, retryBody = null) {
-  const started = Date.now();
+// The body and key are fixed for every attempt at one operation.
+async function answered(path, init, step = null, storeUntil = null, pendingUntil = null) {
+  const until = pendingUntil ?? storeUntil ?? Date.now() + BUSY_PATIENCE_MS;
   for (let tried = 1; ; tried += 1) {
-    const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
-    const response = await fetch(path, current);
-    const wait = busySeconds(response);
-    const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
-    if (wait === null || tried >= BUSY_TRIES || late) return response;
+    if (pendingUntil !== null && Date.now() >= until) throw new DOMException("Deadline reached", "AbortError");
+    if (step && !step.wanted()) throw new DOMException("Job view closed", "AbortError");
+    const response = await fetch(path, init);
+    if (step) {
+      step.settled = response.headers.get("Mendari-Job-Step") === "settled";
+      step.wait = busySeconds(response, true);
+      if (step.settled) return response;
+      if (step.confirm && response.status === 503 && step.wait !== null) {
+        // A refused admission did no work. Use a fresh status poll without
+        // consent. A busy report save must retain its key and exact body.
+        const refusal = await response.clone().json().catch(() => null);
+        if (refusal?.error === "Overloaded") return response;
+      }
+    }
+    // A committed result can arrive after several in-progress replies.
+    // Only a positive, bounded Retry-After extends the usual three tries.
+    const pending = pendingUntil !== null && response.status === 409;
+    const wait = busySeconds(response, pending || storeUntil !== null || step !== null);
+    const late = wait !== null && Date.now() + wait * 1000 >= until;
+    if (wait === null || late || (tried >= BUSY_TRIES && !(pending && wait > 0))) return response;
+    await response.body?.cancel().catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));
   }
 }
 
 export async function api(path, options = {}, asked = false) {
-  const { retryBody = null, ...rest } = options;
+  const { step = null, storeUntil = null, pendingUntil = null, ...rest } = options;
   const pin = orgPin();
   const headers = rest.headers
     ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await answered(path, { ...rest, headers }, retryBody);
+  const response = await answered(path, { ...rest, headers }, step, storeUntil, pendingUntil);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
   if (response.status === 403 && response.headers.get("Mendari-Notice-Required") && !asked) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
-    const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
-    return api(path, next, true);
+    return api(path, { ...rest, step, storeUntil, pendingUntil }, true);
   }
+  if (step?.settled && !body) throw new TypeError("The step reply was incomplete.");
   refusal(path, response, body);
   return body;
+}
+
+// Keep one key, person and organization for this click, including ui.js's busy
+// retries. A lost response or a cut JSON body gets one bounded recovery attempt.
+// A refusal (including a server that does not take keys) never loses its key.
+export async function keyedWrite(path, options, { empty = false, lost, store = false } = {}) {
+  const until = options.pendingUntil ?? Date.now() + BUSY_PATIENCE_MS;
+  const headers = {
+    "content-type": options.body instanceof Blob ? "application/octet-stream" : "application/json", ...orgPin(),
+    "idempotency-key": options.step ? decisionKey() : crypto.randomUUID(),
+    ...(options.step?.pauseId ? { "x-mendari-job-pause": options.step.pauseId } : {}),
+    ...(state.me?.id ? { "x-mendari-principal": state.me.id } : {}),
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const answer = await api(path, { ...options, headers, storeUntil: store ? until : null });
+      if (answer !== null || empty) return answer;
+    } catch (error) {
+      if (!(error instanceof TypeError) || error.status) throw error;
+    }
+    const delay = lostReplyDelayMs();
+    if (attempt || Date.now() + delay >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (Date.now() >= until) break;
+  }
+  throw new Error(lost ?? "The reply was lost. Refresh before trying again.");
+}
+
+// Keep a signed archive in binary form. All other store writes send the same JSON on every try.
+export async function storeWrite(method, path, body, { reserved = false } = {}) {
+  const payload = body instanceof Blob ? body : JSON.stringify(body);
+  const request = { method, body: payload };
+  const lost = "The agent store reply was lost. Refresh the list before trying again.";
+  if (!reserved) return keyedWrite(path, request, { store: true, lost });
+  // A draft or queued job can outlive a dropped reply. Allow its original
+  // reservation to expire, with time for a retry under the same key.
+  const patience = 60_000 + BUSY_PATIENCE_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), patience);
+  try {
+    return await keyedWrite(path, {
+      ...request, signal: controller.signal, pendingUntil: Date.now() + patience,
+    }, { store: true, lost });
+  } catch (error) {
+    if (controller.signal.aborted || error.name === "AbortError") throw new Error(lost);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this
@@ -267,6 +347,12 @@ const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
 // Whether a job has cases to decide or a report to write still: it has not ended.
 export const jobGoesOn = (job) => job?.state === "queued" || job?.state === "running";
 
+// A refusal without a durable marker can only prompt a fresh status check.
+export function confirmedPause(body) {
+  return body?.paid_again === true && typeof body.pause === "string" && /^[a-f0-9]{64}$/.test(body.pause)
+    ? body.pause : null;
+}
+
 export async function advanceJob(id, { waiting = () => {}, before = null, wanted = () => true, pausing = () => {}, payAgain = false } = {}) {
   const pause = async (seconds) => {
     pausing(true);
@@ -276,25 +362,45 @@ export async function advanceJob(id, { waiting = () => {}, before = null, wanted
       pausing(false);
     }
   };
-  let confirm = Boolean(payAgain);
-  for (let waited = 0, heldFor = 0, heldMost = null; ; ) {
-    if (!wanted()) return null; // the person has left: nothing more is asked
-    // Send `{"pay_again": true}` ONLY on the very first POST of an explicit user press made
-    // after showing a paid-again refusal: never on any automatic retry (`held`, `limit`, `503`).
-    const request = confirm
-      ? { method: "POST", body: JSON.stringify({ pay_again: true }), retryBody: "{}" }
-      : { method: "POST", body: "{}" };
-    confirm = false;
+  let consent = payAgain;
+  for (let waited = 0, heldFor = 0, heldMost = null, busy = 0; ; ) {
+    if (!wanted()) return null;
+    // One key for this step, including transport recovery. A new poll or
+    // slice never inherits consent, even after a confirmed press met a hold.
+    const pauseId = typeof consent === "string" && /^[a-f0-9]{64}$/.test(consent) ? consent : null;
+    const step = { confirm: pauseId !== null, pauseId, wanted };
+    consent = false;
+    const body = step.confirm ? JSON.stringify({ pay_again: true }) : "{}";
     let job;
+    const controller = new AbortController();
+    const patience = 330_000;
+    const timer = setTimeout(() => controller.abort(), patience);
     try {
-      job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, request);
+      job = await keyedWrite(`/api/store/jobs/${encodeURIComponent(id)}/advance`, {
+        method: "POST", body, step, signal: controller.signal, pendingUntil: Date.now() + patience,
+      }, { lost: "The job reply was lost. Check progress before advancing again." });
     } catch (error) {
-      const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
+      if (!wanted()) return null;
+      if (controller.signal.aborted || error.name === "AbortError") {
+        throw new Error("The job reply was lost. Check progress before advancing again.");
+      }
+      if (error.body?.paid_again) throw error;
+      // A settled refusal or explicit denial of admission permits a new
+      // poll. The loop cleared consent before the original send.
+      if (error.status === 503 && (step.settled || (step.confirm && error.code === "Overloaded"))
+        && step.wait !== null && busy < BUSY_TRIES - 1) {
+        busy += 1;
+        await pause(step.wait);
+        continue;
+      }
+      const seconds = step.settled && error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
       if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
       waiting(seconds, null, "limit");
       await pause(seconds);
       waited += 1;
       continue;
+    } finally {
+      clearTimeout(timer);
     }
     if (!jobGoesOn(job)) return job;
     const seconds = Number(job.retry_after);
@@ -324,11 +430,12 @@ export async function advanceJob(id, { waiting = () => {}, before = null, wanted
 
 // Throws what a refused answer means here (an ended session, launch or access; another
 // organization chosen since; else its own detail).
-function refusal(path, response, body) {
+export function refusal(path, response, body) {
   if (response.status === 403 && body?.error === "NoOrganization" && state.accounts === "memberships") throw accessEnded();
   if (response.status === 409 && body?.error === "OrganizationChanged") throw organizationChanged();
   if (response.status === 401 && path.startsWith("/api/smart/")) throw launchEnded();
-  if (response.status === 409 && path.startsWith("/api/smart/")) throw launchReplaced();
+  if (response.status === 409 && path.startsWith("/api/smart/")
+    && (path !== "/api/smart/decide" || body?.error === "SmartError")) throw launchReplaced();
   if (response.status === 401 && signedIn()) throw sessionEnded();
   // Anything else: its words, with its status and error code for a view that tells refusals apart,
   // and what else the answer held (a refusal that names keys, or where a problem was found).
@@ -438,7 +545,7 @@ function launchEnded() {
   return Object.assign(new Error(LAUNCH_ENDED), { launchEnded: true });
 }
 
-// A 409 from the launch's own routes: the window's launch (the `X-Mendari-Launch` it sends) is no
+// A SMART launch conflict: the window's launch (the `X-Mendari-Launch` it sends) is no
 // longer the browser's, a later launch replaced it. The patient view says so in place.
 function launchReplaced() {
   return Object.assign(new Error("This window's launch was replaced."), { launchReplaced: true });

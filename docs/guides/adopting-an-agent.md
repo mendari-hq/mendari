@@ -108,6 +108,11 @@ changes nothing for another organization on the same server.
 The version is now under **Agents, Our agents, Added, not in use yet**. It is kept in the
 engine's database for your organization, so it is there after a restart and on every instance.
 
+If the connection drops after you choose **Add**, the console retries with the
+same request key. A recovered reply describes the draft when it was added.
+Open **Our agents** to check whether someone has since withdrawn it or started
+serving it. The recovered reply says nothing about later recalls.
+
 ## 3. Evaluate it here
 
 **Evaluate…** on the added version runs it on a labelled dataset the agent carries, on this

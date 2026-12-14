@@ -59,18 +59,21 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from mendari import notices
-from mendari.core import clock, tenancy
+from mendari.core import clock, idempotency, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import Answering, AuditStore
 from mendari.core.decision import Decision
 from mendari.core.session_seal import SealError
 from mendari.core.site_codes import SiteCodeMaps
 from mendari.errors import AgentNotFoundError, FhirError, SmartError
+from mendari.providers import deadline
 from mendari.server import security_log, sessions
 from mendari.server.asgi import on_a_thread
 from mendari.server.auth import Auth, chain_name, ehr_id
+from mendari.server.fhir_contract import FhirDecision, FhirDecisionReplay
 from mendari.server.log_routes import LogAnswers, answering_of
 from mendari.server.shared import refuse_links
+from mendari.server.smart_replay import SMART_DECIDE, SmartWork, session_of, smart_work
 from mendari.standards import smart
 from mendari.standards.cds_hooks import fill_template, read_each
 from mendari.standards.ehr_declarations import EhrDeclaration, EhrDeclarations
@@ -80,7 +83,6 @@ from mendari.standards.linked import Linker
 from mendari.standards.smart import SmartSettings
 
 COOKIE = sessions.SMART  # `__Host-mendari_smart` except on local hosts (server/sessions.py)
-PIN_HEADER = "x-mendari-launch"  # the launch a dashboard window is pinned to (its `launch_id`)
 _ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")
 _OAUTH_ERROR = re.compile(r"^[a-z_]{1,40}\Z")
 MAX_FOCUS = 50
@@ -106,6 +108,9 @@ def add_smart_routes(
     declarations: EhrDeclarations | None = None,
     log: LogAnswers,
 ) -> None:
+    # The error handlers import this module for error_page.
+    from mendari.server.fhir_replay import original_work
+
     lifetime = lifetime or sessions.Lifetime()
     ehrs = auth.ehrs or {}
     identify = auth.enabled  # with sign-in on, a launch must say who the clinician is
@@ -122,24 +127,6 @@ def add_smart_routes(
 
     def public_url(request: Request) -> str:
         return configured().public_url or str(request.base_url).rstrip("/")
-
-    def session_of(request: Request) -> dict[str, Any]:
-        """The launch the guard resolved (with sign-in on it is this request's `ehr`
-        principal); in open mode, resolved here the same way. A dashboard window sends the
-        launch it is pinned to (`X-Mendari-Launch`): when a later launch in this browser
-        replaced that one, `409`, before anything is read from the EHR, so the window never
-        shows the other launch's patient. A request without the header is not checked."""
-        launch = auth.launch(request) if settings is not None else None
-        if launch is None:
-            raise SmartError("no SMART session: launch the app from the EHR again", 401)
-        pinned = request.headers.get(PIN_HEADER)
-        if pinned is not None and pinned != launch.session.get("launch_id"):
-            raise SmartError(
-                "this window's launch was replaced by a later one in this browser: "
-                "open Mendari again from the EHR",
-                409,
-            )
-        return launch.session
 
     def registered(iss: str) -> smart.Registration | None:
         """The EHR's registration; refused (`unregistered`) when only registered EHRs may
@@ -159,7 +146,11 @@ def add_smart_routes(
         the token is over there (expired early, revoked, the user signed out of the EHR): the
         session ends here too, and the launch must start again."""
         try:
-            with FhirClient(session["iss"], token=session["access_token"]) as fhir:
+            with FhirClient(
+                session["iss"],
+                token=session["access_token"],
+                remaining=deadline.remaining if idempotency.claimed("decision") else None,
+            ) as fhir:
                 yield fhir
         except FhirError as error:
             if error.status != 401:
@@ -343,7 +334,7 @@ def add_smart_routes(
         from a registered EHR); without one, `401`, and `401` when the EHR refuses the launch's
         token (the launch has ended: open Mendari again from the EHR). `409` when
         `X-Mendari-Launch` names another launch than the browser's (a later one replaced it)."""
-        session = session_of(request)
+        session = session_of(request, auth)
         with ehr(request, session) as fhir:
             return patient_summary(fhir.read(f"Patient/{session['patient']}"))
 
@@ -361,7 +352,7 @@ def add_smart_routes(
         from a registered EHR); without one, `401`, and `401` when the EHR refuses the launch's
         token (the launch has ended: open Mendari again from the EHR). `409` when
         `X-Mendari-Launch` names another launch than the browser's (a later one replaced it)."""
-        session = session_of(request)
+        session = session_of(request, auth)
         adapter = FhirAdapter.for_agent(agent_or_404(agent_id))
         # As the decision finds its focus: with the organization's site code map (LP-23k).
         org = tenancy.current() or tenancy.DEFAULT_ORG
@@ -372,9 +363,10 @@ def add_smart_routes(
             )
 
     @app.post(
-        "/api/smart/decide",
+        SMART_DECIDE,
         tags=["SMART on FHIR"],
         summary="Decide for the launch's patient",
+        responses={200: {"model": FhirDecision | FhirDecisionReplay}},
     )
     async def smart_decide(request: Request, body: SmartDecideRequest) -> dict[str, Any]:
         """Read the record from the EHR, decide, and return the decision and its FHIR Task.
@@ -385,29 +377,41 @@ def add_smart_routes(
         Mendari again from the EHR). `409` when `X-Mendari-Launch` names another launch than the
         browser's (a later one replaced it): nothing is read or decided. With sign-in on the
         decision is the EHR's registered organization's. The answer's `receipt`, `Prefer: wait`
-        and `Mendari-Answer-Salt` are as `…/decide`'s (`decision` is what is committed to)."""
+        and `Mendari-Answer-Salt` are as `…/decide`'s (`decision` is what is committed to).
+
+        Send one `Idempotency-Key` for this launch, agent and focus. A committed retry
+        requires the same live launch even without a pin. It reads no EHR data, calls
+        no provider and returns the original decision and receipt without a salt.
+        Check `replay.unavailable` for omitted fields, including an unprovable Task."""
 
         def decided_now() -> tuple[Any, dict[str, Any]]:
             answering = answering_of(request, outputs=False)
             refuse_links(request)
-            session = session_of(request)
-            decision = decision_for(body.agent_id)
-            # What the EHR does not offer, as the site declared it for this organization.
+            claim = idempotency.claimed("decision")
+            session = session_of(request, auth, fresh=claim is not None)
             org = tenancy.current() or tenancy.DEFAULT_ORG
             declared = None if declarations is None else declarations.for_base(session["iss"], org)
-            with ehr(request, session) as fhir:
-                return decide_for(
-                    decision,
-                    fhir,
-                    session["patient"],
-                    body.focus,
-                    declared=declared,
-                    answering=answering,
-                )
+            due = None if claim is None else claim.decision_deadline
+            with original_work(), deadline.deadline_until(due):
+                decision = decision_for(body.agent_id)
+                with ehr(request, session) as fhir:
+                    return decide_for(
+                        decision,
+                        fhir,
+                        session["patient"],
+                        body.focus,
+                        declared=declared,
+                        answering=answering,
+                        work=smart_work(request) if claim else None,
+                    )
 
         # The decision on a thread of the pool; its receipt on the event loop (`LogAnswers`).
         result, task = await on_a_thread(decided_now)
         receipt = await log.receipt_member(request, result)
+        if idempotency.claimed("decision") is not None:
+            # The record and key have committed. Losing authority while a provider
+            # or a receipt was pending withholds the answer, never the commit.
+            await on_a_thread(lambda: session_of(request, auth, fresh=True))
         return {
             "decision": result.to_dict(),
             "task": task,
@@ -515,6 +519,7 @@ def decide_for(
     *,
     declared: EhrDeclaration | None = None,
     answering: Answering | None = None,
+    work: SmartWork | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Decide one of the patient's focus resources, with the record the agent's CDS prefetch
     templates describe, read with the session's token. Each prefetch read stands alone, as a
@@ -531,10 +536,22 @@ def decide_for(
     if kind != adapter.mapping.focus or not _ID.fullmatch(resource_id):
         takes = adapter.mapping.focus  # what it takes, never what was sent
         raise FhirError(f"this agent decides about a {takes}: name one as {takes}/<id>")
+    if work is not None:
+        # Even a failed EHR read may have reached the other server. Release the
+        # reservation with its id and launch binding, never forget that attempt.
+        claim = idempotency.claimed("decision")
+        assert claim is not None
+        claim.upstream = True
     focus = fhir.read(f"{kind}/{resource_id}")
     about = focus.get("id") if kind == "Patient" else _subject_id(focus)
     if about != patient_id:
         raise SmartError("that resource is not about the launch's patient", 403)
+    if work is not None:
+        site = decision.site_map()
+        work.observe(
+            adapter, focus, resource_id, patient_id, fhir.base, None if site is None else site.sets
+        )
+        work.declaration = "" if declared is None else declared.sha256
     context = {"patientId": patient_id, f"{kind[0].lower()}{kind[1:]}Id": resource_id}
     hooks = decision.agent.manifest.cds_hooks
     templates = dict(hooks.prefetch) if hooks else {"patient": "Patient/{{context.patientId}}"}

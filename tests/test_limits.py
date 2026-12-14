@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -432,7 +433,9 @@ def order_sign(orders: int) -> dict[str, Any]:
     """An order-sign request for the order-sign twin: `orders` copies of the synthetic showcase
     record's order as draft orders, each its own id, with the patient's chart prefetched."""
     order = draft(SHOWCASE)
-    return order_hook(SHOWCASE, *({**order, "id": f"sr{i}"} for i in range(orders)))
+    body = order_hook(SHOWCASE, *({**order, "id": f"sr{i}"} for i in range(orders)))
+    body["hookInstance"] = str(uuid.uuid4())  # each call here spends new decisions
+    return body
 
 
 def decisions_in(db: str) -> int:
@@ -1410,7 +1413,8 @@ def test_every_principal_kind_is_capped_on_the_routes_it_decides_on(
     assert client.get("/api/health", headers=person(db, "admin")).json()["cds_clients"] == ["epic"]
     for answered in (200, 429):
         signed = cds(cds_token(path=HOOK))
-        hooked = client.post(HOOK, json=HOOK_REQUEST, headers=signed)
+        body = {**HOOK_REQUEST, "hookInstance": str(uuid.uuid4())}
+        hooked = client.post(HOOK, json=body, headers=signed)
         assert hooked.status_code == answered, hooked.text
     assert_retry_after(hooked)
     with AuditStore(db) as store:

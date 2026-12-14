@@ -498,6 +498,7 @@ def keys(store: AuditStore, moved: Clock) -> None:
             route="POST /x",
             result_kind="decision",
             generation=row.generation,
+            owner=row.claim,
         )
         if then == "take_over":
             assert keys.release(held) is True

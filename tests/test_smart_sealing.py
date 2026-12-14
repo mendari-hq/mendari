@@ -62,7 +62,9 @@ def logged(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     return security_lines(out)
 
 
-def smart_app(db_target: str, ehr: FakeEhr, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def smart_app(
+    db_target: str, ehr: FakeEhr, monkeypatch: pytest.MonkeyPatch, **settings: Any
+) -> TestClient:
     monkeypatch.setenv("MENDARI_SMART_CLIENT_ID", CLIENT)
     monkeypatch.setenv("MENDARI_PUBLIC_URL", APP)
     monkeypatch.setenv("MENDARI_FHIR_ALLOWED_SERVERS", EHR)
@@ -73,7 +75,7 @@ def smart_app(db_target: str, ehr: FakeEhr, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(
         smart_routes, "FhirClient", functools.partial(FhirClient, transport=transport)
     )
-    return TestClient(create_app(db_path=db_target), base_url=APP, headers=DASHBOARD)  # a browser
+    return TestClient(create_app(db_path=db_target, **settings), base_url=APP, headers=DASHBOARD)
 
 
 @pytest.fixture

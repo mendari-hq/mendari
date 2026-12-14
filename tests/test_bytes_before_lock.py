@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +108,7 @@ def test_two_parts_of_a_purge_each_taking_one_of_a_versions_files_leave_it_store
         """One part of the orphans' purge: its candidates' `n`th (sorted) alone, as a part
         holds it; the version's files are the only ones kept, so each `n` another of them."""
 
-        def one(self: AgentStore, cutoff: str, orphans: bool) -> tuple[list[str], int]:
+        def one(self: AgentStore, cutoff: datetime, orphans: bool) -> tuple[list[str], int]:
             found, seen = candidates(self, cutoff, orphans)
             assert len(found) >= 2
             return found[n : n + 1], seen

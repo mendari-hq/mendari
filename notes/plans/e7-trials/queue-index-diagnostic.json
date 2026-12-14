@@ -1,0 +1,528 @@
+{
+  "arms": {
+    "existing": {
+      "empty/all": {
+        "ms": 19273.226583,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INDEX decisions_queue (review_status=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 0,
+        "sort": true,
+        "statements": 4,
+        "steps_per_100": 16125
+      },
+      "empty/many": {
+        "ms": 18257.664041,
+        "plan": [
+          "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 22000
+      },
+      "empty/missing": {
+        "ms": 0.500042,
+        "plan": [
+          "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "hot/all": {
+        "ms": 69.277166,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 50,
+        "sort": true,
+        "statements": 1,
+        "steps_per_100": 62
+      },
+      "hot/cap": {
+        "ms": 230.325666,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 500,
+        "sort": true,
+        "statements": 1,
+        "steps_per_100": 623
+      },
+      "hot/deep": {
+        "ms": 19985.375,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_queue (review_status=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 50,
+        "sort": true,
+        "statements": 1,
+        "steps_per_100": 16250
+      },
+      "hot/default": {
+        "ms": 48.090333,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 100,
+        "sort": true,
+        "statements": 1,
+        "steps_per_100": 125
+      },
+      "hot/many": {
+        "ms": 12.246958,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_agent (agent_id=?)",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 50,
+        "sort": true,
+        "statements": 2,
+        "steps_per_100": 65
+      },
+      "hot/missing": {
+        "ms": 0.302292,
+        "plan": [
+          "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "small/all": {
+        "ms": 5319.214417,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 50,
+        "sort": true,
+        "statements": 2,
+        "steps_per_100": 1067
+      },
+      "small/many": {
+        "ms": 5322.478,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "LIST SUBQUERY 3",
+          "SEARCH d USING INDEX decisions_agent (agent_id=?)",
+          "SEARCH d USING INDEX decisions_queue (review_status=? AND priority=?)",
+          "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)",
+          "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "returned": 50,
+        "sort": true,
+        "statements": 3,
+        "steps_per_100": 1072
+      },
+      "small/missing": {
+        "ms": 0.584958,
+        "plan": [
+          "SEARCH d USING INDEX decisions_agent (agent_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      }
+    },
+    "owner": {
+      "empty/all": {
+        "ms": 0.572417,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "empty/many": {
+        "ms": 0.09925,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "empty/missing": {
+        "ms": 0.098917,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "hot/all": {
+        "ms": 40.06725,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 35
+      },
+      "hot/cap": {
+        "ms": 150.114083,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 500,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 352
+      },
+      "hot/deep": {
+        "ms": 19.757,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 3229
+      },
+      "hot/default": {
+        "ms": 40.583667,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 100,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 70
+      },
+      "hot/many": {
+        "ms": 9.367792,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 37
+      },
+      "hot/missing": {
+        "ms": 18118.954083,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 4000
+      },
+      "small/all": {
+        "ms": 51.412708,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 43
+      },
+      "small/many": {
+        "ms": 1.237916,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 44
+      },
+      "small/missing": {
+        "ms": 10.627042,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 8
+      }
+    },
+    "owner_and_agent": {
+      "empty/all": {
+        "ms": 0.348583,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "empty/many": {
+        "ms": 0.129333,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner_agent (org=? AND agent_id=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "empty/missing": {
+        "ms": 0.093792,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner_agent (org=? AND agent_id=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "hot/all": {
+        "ms": 22.461291,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 35
+      },
+      "hot/cap": {
+        "ms": 177.151583,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 500,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 352
+      },
+      "hot/deep": {
+        "ms": 41.274541,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 3229
+      },
+      "hot/default": {
+        "ms": 19.426417,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 100,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 70
+      },
+      "hot/many": {
+        "ms": 9.497916,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner_agent (org=? AND agent_id=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 35
+      },
+      "hot/missing": {
+        "ms": 1.028875,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner_agent (org=? AND agent_id=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      },
+      "small/all": {
+        "ms": 27.689167,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner (org=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 43
+      },
+      "small/many": {
+        "ms": 0.835875,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner_agent (org=? AND agent_id=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 50,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 43
+      },
+      "small/missing": {
+        "ms": 0.172541,
+        "plan": [
+          "CORRELATED SCALAR SUBQUERY 1",
+          "CORRELATED SCALAR SUBQUERY 2",
+          "SEARCH d USING INDEX trial_owner_agent (org=? AND agent_id=?)",
+          "SEARCH f USING INDEX feedback_decision (decision_id=?)"
+        ],
+        "returned": 0,
+        "sort": false,
+        "statements": 1,
+        "steps_per_100": 0
+      }
+    }
+  },
+  "completed": true,
+  "database_bytes": 3686858752,
+  "indexes": {
+    "trial_owner": {
+      "create_ms": 16570.41225,
+      "ddl": "CREATE INDEX trial_owner ON decisions(org, CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id) WHERE review_status='pending'",
+      "file_growth": 8372224,
+      "live_bytes_added": 8372224
+    },
+    "trial_owner_agent": {
+      "create_ms": 17484.492542,
+      "ddl": "CREATE INDEX trial_owner_agent ON decisions(org, agent_id, CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END, created_at, id) WHERE review_status='pending'",
+      "file_growth": 9728000,
+      "live_bytes_added": 9728000
+    }
+  },
+  "matched_pages": 12,
+  "observed": {
+    "minimum_free_bytes": 80528510976,
+    "peak_scratch_bytes": 7419523028,
+    "sampled_group_rss_bytes": 90193920
+  },
+  "priority": "CASE priority WHEN 'stat' THEN 0 WHEN 'asap' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END",
+  "qualifying": false,
+  "queue_sha256": "1cc730813bd092d7a9b23a5b6b5d35f7be401a3d05b25f71d5e16e7d3be634ae",
+  "rss_bytes": 85311488,
+  "scope": "SQL only, private clone, shared host",
+  "source": "edf2568ae2186176e54a38f5ead175e14b9772c5"
+}

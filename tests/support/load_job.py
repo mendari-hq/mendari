@@ -4,7 +4,10 @@
 statement 5 says of overload, of one organization against another, and of connections.
 
     uv run python -m tests.support.load_job --part overload --part orgs \\
-        [--delay 0] [--pooler] [--seconds 60] [--json load.json] [--summary FILE] [--tree DIR]
+        [--shape install] [--pooler] [--seconds 60] [--json load.json] [--summary FILE] [--tree DIR]
+
+`--diagnostics` also measures the request's waits and scores each stream in each interval
+independently, including B's isolation. See notes/plans/e3-trials/load-diagnostics.md.
 
 Needs `MENDARI_TEST_DATABASE_URL` (Mendari's own test container: `docker ps` first) and, with
 `--pooler`, `MENDARI_TEST_POOLER_URL` (PgBouncer in transaction mode in front of it). Each part
@@ -30,18 +33,15 @@ recorded: 0); the chain verifies; and no process held more connections than the 
 budget (below). It reports the chain's lock's share of each second (the holds the servers'
 sessions report, summed by second), and the rate served.
 
-**One organization against another** (`--part orgs`), at the install's shape, every decision
-metered (each record writes `usage_ledger`): three phases of a third of `--seconds` each, on
-one database and one set of servers. B alone at a tenth of the capacity; then organization A
-beside it at twice its share (its share: the capacity times the slots one organization may hold,
-`MENDARI_MAX_DECISIONS_PER_ORG`, over the slots every route shares); then the same with a child
-process stopped (`SIGSTOP`) at the fail point after its `add_usage` for A's row of the ledger
-(today, `org-a`, the stub's provider type `agent`, `decision`) left (`tests/support/
-stopped_writer.py`). It fails unless B's p99 with A beside it is within `ORG_MARGIN` (20%) of B
-alone (and the same with the child stopped), every answer a success or a `503` given within
-`SHED_S`, and no hold of the chain's lock while the child is stopped (A's records waiting for
-its row among them) longer than `ROW_WAIT_S`, one statement's time on a loaded machine: the
-bound of invariant W's (d) for a row with one writer outside the lock (§2.7).
+**One organization against another** (`--part orgs`) offers B a tenth of capacity for four
+equal phases on one metered installation. First B runs alone, then beside invalid credentials,
+then beside A, then beside A with a writer of A's ledger row stopped (`SIGSTOP` after
+`add_usage`, `tests/support/stopped_writer.py`). A and strangers each get twice the reference
+share (16 of 28 shared slots) during their phases, even when a trial sets different limits.
+B must never be refused. The ordinary job reports the beside/alone margin under
+`NOT_YET_HELD` and checks the stopped allowance against beside, A's progress and the longest
+lock hold (`ROW_WAIT_S`). The optional trial also enforces the margin and checks that A
+finishes recorded work inside the confirmed stop.
 
 **Connections** (`tests/support/connection_budget.py`): each server process counts every
 connection psycopg makes and closes, in all and by the pool that made it (`tests/support/
@@ -73,18 +73,21 @@ import sys
 import tempfile
 import threading
 import time
+from bisect import bisect_right
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import astuple, dataclass, field
+from fractions import Fraction
 from multiprocessing.connection import Connection, Listener
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import psycopg
 
 from mendari.core.db import Bounds
 from tests.support.connection_budget import OPEN, Shape, most_connections, per_process
+from tests.support.e3_latency_routing import PATTERNS, ROUTE_HEADER, Plan, Trial, confirm
 from tests.support.load_server import SETTINGS_CLEARED
 from tests.support.timing import time_bound
 
@@ -171,6 +174,21 @@ LOAD_ORG, ORG_A, ORG_B, PROBES_ORG = "default", "org-a", "org-b", "probes"
 # key never made.
 STRANGERS = "strangers"
 
+# Check specific subclasses before their parents (RemoteDisconnected is also a reset).
+TRANSPORT_ERRORS = {
+    http.client.RemoteDisconnected: "remote_disconnected",
+    http.client.IncompleteRead: "incomplete_read",
+    TimeoutError: "timeout",
+    BrokenPipeError: "broken_pipe",
+    ConnectionResetError: "reset",
+    ConnectionRefusedError: "refused",
+    http.client.HTTPException: "http",
+    OSError: "os",
+    ValueError: "invalid_response",
+}
+IDLE_BANDS = ("lt_100ms", "100ms_to_1s", "1s_to_4s", "4s_to_5s", "ge_5s")
+_IDLE_NS = (100_000_000, 1_000_000_000, 4_000_000_000, 5_000_000_000)
+
 
 @dataclass(frozen=True)
 class ShapeRow:
@@ -227,6 +245,14 @@ class Answer:
     decision: str | None = None
     error: str | None = None
     keyed: bool = False  # sent with an `Idempotency-Key`
+    worker: int = 0  # index of the server's port, never its pid
+    timing: str | None = None  # private counters, only with an enabled meter
+    client: int = 0  # process within this organization's stream
+    ordinal: int = 0  # due order in that process, including warm-up
+    confirmed_worker: int | None = None  # observed at the server, not the requested port
+    confirmed_keyed: bool | None = None
+    mixed: bool | None = None
+    idle_band: str = "unknown"
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -355,12 +381,26 @@ def judge_connections(connections: dict[str, Any]) -> list[str]:
     return said
 
 
+def org_limit_ns(reference_ns: int, *, stopped: bool = False) -> int:
+    """Largest whole nanosecond admitted by the inclusive isolation threshold."""
+    increase = int(reference_ns * Fraction(str(ORG_MARGIN)))
+    if stopped:
+        increase = max(increase, round(ORG_FLOOR_S * 1e9))
+    return reference_ns + increase
+
+
+def _over_limit(observed: float, reference: float, *, stopped: bool = False) -> bool:
+    if not math.isfinite(observed) or not math.isfinite(reference):
+        return observed > reference
+    return round(observed * 1e9) > org_limit_ns(round(reference * 1e9), stopped=stopped)
+
+
 def isolation(found: dict[str, Any]) -> list[str]:
     """What A at twice its share did to B that B alone did not meet: its p99 over B's alone by
     more than the margin (`NOT_YET_HELD`). B refused is held, not reported (`judge_orgs`)."""
     said = []
     alone, beside = (found["b_p99_s"][phase] for phase in ("alone", "beside"))
-    if beside > alone * (1 + ORG_MARGIN):
+    if _over_limit(beside, alone):
         said.append(
             f"B's p99 with A beside it {beside * 1000:.1f} ms, over B's alone "
             f"{alone * 1000:.1f} ms by more than {ORG_MARGIN:.0%}"
@@ -387,7 +427,7 @@ def judge_orgs(found: dict[str, Any]) -> list[str]:
         if refused:
             said.append(f"B was refused {refused} time(s) {told}")
     beside, stopped = (found["b_p99_s"][phase] for phase in ("beside", "stopped"))
-    if stopped > beside + max(beside * ORG_MARGIN, ORG_FLOOR_S):
+    if _over_limit(stopped, beside, stopped=True):
         said.append(
             f"B's p99 with A's ledger row's writer stopped {stopped * 1000:.1f} ms, over B's "
             f"with A beside it {beside * 1000:.1f} ms by more than {ORG_MARGIN:.0%} or "
@@ -453,6 +493,10 @@ class Run:
     ports: list[int] = field(default_factory=list)
     processes: list[subprocess.Popen[bytes]] = field(default_factory=list)
     controls: list[Connection] = field(default_factory=list)
+    diagnostics: str | None = None
+    trial: Trial | None = None
+    stop_confirmed: bool = False
+    lightweight: bool = False
 
     def take(self) -> list[dict[str, Any]]:
         taken = []
@@ -502,16 +546,28 @@ def servers(run: Run, count: int) -> Iterator[Run]:
         for _ in range(count):
             port = bench._free_port()
             log = str(run.logs / f"server-{run.name}-{port}.log")
+            command = _tree_command(run.tree, "serve")
+            if run.trial:
+                command = [
+                    sys.executable,
+                    "-P",
+                    str(SERVER.with_name("e3_latency_server.py")),
+                    str(run.tree),
+                    str(len(run.ports)),
+                    "wire" if run.trial.wire else "on" if run.trial.observe else "off",
+                    DECIDE,
+                    *(("--lightweight",) if run.lightweight else ()),
+                ]
             process = subprocess.Popen(
-                _tree_command(
-                    run.tree,
-                    "serve",
+                [
+                    *command,
                     str(port),
                     run.database,
                     str(listener.address[1]),
                     authkey.hex(),
                     log,
-                ),
+                    *((DECIDE,) if run.diagnostics else ()),
+                ],
                 env=child_env(run.env),
             )
             run.processes.append(process)
@@ -582,12 +638,22 @@ class _Stream:
     own runs it (`_offer`), so that its callers wait on no interpreter but their own."""
 
     def __init__(
-        self, ports: Sequence[int], key: str, org: str, body: bytes, strangers: bool = False
+        self,
+        ports: Sequence[int],
+        key: str,
+        org: str,
+        body: bytes,
+        strangers: bool = False,
+        diagnostics: str | None = None,
+        trial: Trial | None = None,
+        client: int = 0,
     ):
+        self.trial, self.client = trial, client
         self.ports, self.key, self.org, self.body = ports, key, org, body
         self.strangers = strangers
+        self.diagnostics = diagnostics
         self.answers: list[Answer] = []
-        self._due: queue.Queue[tuple[float, bool] | None] = queue.Queue()
+        self._due: queue.Queue[tuple[float, int] | None] = queue.Queue()
         self._guard = threading.Lock()
 
     def run(self, schedule: Schedule, ends: float, workers: int) -> list[Answer]:
@@ -601,7 +667,7 @@ class _Stream:
             now = time.perf_counter()
             if due > now:
                 time.sleep(due - now)
-            self._due.put((due, index % KEYED_EVERY == 0))
+            self._due.put((due, index))
         for _ in callers:
             self._due.put(None)
         for caller in callers:
@@ -609,35 +675,98 @@ class _Stream:
         return self.answers
 
     def _caller(self, index: int) -> None:
-        port = self.ports[index % len(self.ports)]
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        metered = self.diagnostics is not None or (self.trial is not None and self.trial.observe)
+        routing = self.trial.routing if self.trial else self.diagnostics
+        if routing:
+            from tests.support.load_diagnostics import worker_for
+            from tests.support.load_observer import HEADER, MAX_HEADER
+
+        worker = index % len(self.ports)
+        connections: dict[int, http.client.HTTPConnection] = {}
+        last_read: dict[int, int] = {}  # this caller's last full read on each connection
         # No timeout: the stream puts one `None` for each caller when its schedule ends, however
         # long before its first decision a caller starts.
         while (item := self._due.get()) is not None:
-            due, keyed = item
+            due, ordinal = item
+            keyed = ordinal % KEYED_EVERY == 0
+            if routing and routing != "natural":
+                worker = worker_for(
+                    routing, self.org, ordinal, self.trial.mirror if self.trial else False
+                )
+            if worker not in connections:
+                connections[worker] = http.client.HTTPConnection(
+                    "127.0.0.1", self.ports[worker], timeout=60
+                )
+            connection = connections[worker]
+            previous = (
+                last_read.get(worker)
+                if self.trial and getattr(connection, "sock", None) is not None
+                else None
+            )
             key = f"ohk_{secrets.token_urlsafe(30)}" if self.strangers else self.key
             headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
             if keyed:
                 headers["idempotency-key"] = f"load-{secrets.token_urlsafe(24)}"
-            sent = time.perf_counter()
-            answer = Answer(self.org, due, sent, 0.0, 0, keyed=keyed)
+            # Subtract integer timestamps before converting to seconds.
+            # At long uptimes a float timestamp can lose the last nanosecond.
+            sent_ns = time.perf_counter_ns()
+            answer = Answer(
+                self.org,
+                due,
+                sent_ns / 1e9,
+                0.0,
+                0,
+                keyed=keyed,
+                worker=worker,
+                client=self.client,
+                ordinal=ordinal,
+            )
             try:
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
                 read = got.read()
-                answer.took = time.perf_counter() - sent
+                finished = time.perf_counter_ns()
+                answer.took = (finished - sent_ns) / 1e9
                 answer.status = got.status
                 answer.retry_after = got.getheader("retry-after")
+                if self.trial:
+                    last_read[worker] = finished
+                    confirm(answer, got.getheader(ROUTE_HEADER))
+                if metered:
+                    timing = got.getheader(HEADER)
+                    if timing and len(timing) <= MAX_HEADER:
+                        answer.timing = timing
                 if got.status == 200:
-                    answer.decision = json.loads(read).get("id")
+                    body = json.loads(read)
+                    if self.trial and (
+                        not isinstance(body, dict) or not isinstance(body.get("id"), str)
+                    ):
+                        raise ValueError("invalid decision response")
+                    answer.decision = body.get("id")
             except (OSError, http.client.HTTPException, ValueError) as error:
-                answer.took = time.perf_counter() - sent
-                answer.error = f"{type(error).__name__}: {error}"[:200]
-                connection.close()
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                if not self.trial or not answer.status:  # preserve an already timed full read
+                    answer.took = (time.perf_counter_ns() - sent_ns) / 1e9
+                if self.trial:
+                    answer.error = next(
+                        (code for cls, code in TRANSPORT_ERRORS.items() if isinstance(error, cls)),
+                        "other",
+                    )
+                    last_read.pop(worker, None)
+                    with contextlib.suppress(OSError):
+                        connections.pop(worker).close()
+                else:
+                    answer.error = f"{type(error).__name__}: {error}"[:200]
+                    connections.pop(worker).close()
+            if self.trial:
+                answer.idle_band = (
+                    "new"
+                    if previous is None
+                    else IDLE_BANDS[bisect_right(_IDLE_NS, sent_ns - previous)]
+                )
             with self._guard:
                 self.answers.append(answer)
-        connection.close()
+        for connection in connections.values():
+            connection.close()
 
 
 def _offer(
@@ -650,9 +779,13 @@ def _offer(
     workers: int,
     strangers: bool,
     out: Connection,
+    diagnostics: str | None = None,
+    trial: Trial | None = None,
+    client: int = 0,
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
-    answers = _Stream(ports, key, org, body, strangers).run(schedule, ends, workers)
+    stream = _Stream(ports, key, org, body, strangers, diagnostics, trial, client)
+    answers = stream.run(schedule, ends, workers)
     out.send([astuple(answer) for answer in answers])
     out.close()
 
@@ -683,6 +816,8 @@ class Offer:
         processes: int = 1,
         workers: int = WORKERS,
         strangers: bool = False,
+        diagnostics: str | None = None,
+        trial: Trial | None = None,
     ):
         context = multiprocessing.get_context("spawn")
         self.answers: list[Answer] = []
@@ -694,7 +829,20 @@ class Offer:
             ours, theirs = context.Pipe(duplex=False)
             process = context.Process(
                 target=_offer,
-                args=(list(ports), key, org, body, shifted, ends, workers, strangers, theirs),
+                args=(
+                    list(ports),
+                    key,
+                    org,
+                    body,
+                    shifted,
+                    ends,
+                    workers,
+                    strangers,
+                    theirs,
+                    diagnostics,
+                    trial,
+                    index,
+                ),
                 daemon=True,
             )
             process.start()
@@ -864,8 +1012,9 @@ def recorded_ids(run: Run) -> set[str]:
         return {row[0] for row in connection.execute("SELECT id FROM decisions").fetchall()}
 
 
-def unrecorded(run: Run, answers: Sequence[Answer]) -> int:
-    held = recorded_ids(run)
+def unrecorded(run: Run, answers: Sequence[Answer], held: set[str] | None = None) -> int:
+    if held is None:
+        held = recorded_ids(run)
     return len([each for each in answers if each.status == 200 and each.decision not in held])
 
 
@@ -1052,6 +1201,73 @@ def by_keyed(answers: Sequence[Answer]) -> dict[str, dict[str, int]]:
     }
 
 
+def _aggregate_errors(found: dict[str, Any]) -> None:
+    """Leave counts for the same judges, excluding raw probe bodies, headers and driver
+    exceptions from diagnostic artifacts and from the judges' failure messages."""
+    for group in ("misanswered", "strangers_misanswered"):
+        if group in found:
+            found[group]["examples"] = []
+    for probe in found.get("probes", {}).values():
+        probe["why"] = []
+    pooler = found["connections"]["pooler"]
+    if pooler and pooler.get("error"):
+        pooler["error"] = "statistics unavailable"
+
+
+def _diagnose(
+    found: dict[str, Any],
+    regime: str,
+    taken: Sequence[dict[str, Any]],
+    phases: dict[str, tuple[float, float]],
+    streams: dict[str, tuple[float, list[Answer]]],
+    recorded: set[str],
+    *,
+    experiment: Trial | None = None,
+    plans: dict[str, Plan] | None = None,
+    priming: tuple[set[str], list[dict[str, Any]]] | None = None,
+    stop_confirmed: bool = False,
+    lightweight: bool = False,
+) -> None:
+    from tests.support.load_diagnostics import assess
+
+    ids, snapshots = priming or (set(), [])
+    trial = assess(
+        phases,
+        streams,
+        recorded,
+        len(taken),
+        regime,
+        trial=experiment,
+        plans=plans,
+        primed=ids,
+    )
+    trial["limits_by_worker"] = [server["limits"] for server in taken]
+    if experiment:
+        trial["lightweight"] = lightweight
+        trial["stop_confirmed"] = stop_confirmed
+        trial["priming"] = {
+            "successes": len(ids),
+            "recorded": len(ids & recorded),
+            "limits_by_worker": snapshots,
+        }
+        if experiment.controlled and (
+            len(ids & recorded) != 4 or snapshots != trial["limits_by_worker"]
+        ):
+            trial["failures"].append("priming harness: missing records or differing worker limits")
+        if not stop_confirmed:
+            trial["failures"].append("stopped harness: no confirmed stop")
+    found["diagnostics"] = trial
+    found["failures"].extend(
+        f"diagnostics: {line}"
+        for line in trial["failures"]
+        if experiment is None or experiment.score or "harness:" in line
+    )
+    # The ordinary job has already judged infinities. Keep diagnostic JSON strict.
+    for phase, value in found.get("b_p99_s", {}).items():
+        if not math.isfinite(value):
+            found["b_p99_s"][phase] = None
+
+
 def overload(
     args: argparse.Namespace, baseline: dict[str, Any], target: str, upstream: str, logs: Path
 ) -> dict[str, Any]:
@@ -1059,6 +1275,7 @@ def overload(
     rate = capacity(baseline, shape, target)
     offered = 2 * rate * args.factor
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "overload") as run:
+        run.diagnostics = getattr(args, "diagnostics", None)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [LOAD_ORG], "people": PROBES_ORG})
         )
@@ -1073,6 +1290,7 @@ def overload(
                 [(first, rate / 4), (began, offered)],
                 ends,
                 processes=client_processes(offered),
+                diagnostics=run.diagnostics,
             )
             probes = Probes(run.ports[0], made["people"], ends)
             watch = pooler_watch(target, upstream, run)
@@ -1090,6 +1308,7 @@ def overload(
         holds = [(g, r) for server in taken for (g, r, _) in server["sessions"]["held"]]
         shares = lock_share_by_second(holds, began, ends - began)
         served = [a for a in answers if a.status == 200]
+        held_ids = recorded_ids(run)
         found = {
             "shape": shape.name,
             "target": target,
@@ -1106,7 +1325,7 @@ def overload(
             "pool_wait_ms": wait_ms(taken),
             "misanswered": misanswered_summary(answers),
             "probes": probed,
-            "unrecorded": unrecorded(run, answers),
+            "unrecorded": unrecorded(run, answers, held_ids),
             "verified": checked["ok"],
             "lock_share": {
                 "by_second": shares,
@@ -1115,8 +1334,79 @@ def overload(
             },
             "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
+    if run.diagnostics:
+        _aggregate_errors(found)
     found["failures"] = judge_overload(found)
+    if run.diagnostics:
+        _diagnose(
+            found,
+            run.diagnostics,
+            taken,
+            {"overload": (began, ends)},
+            {LOAD_ORG: (offered, stream.answers)},
+            held_ids,
+        )
     return found
+
+
+class TrialError(RuntimeError):
+    """A failed fixture precondition. Persist its stage without the underlying exception."""
+
+    def __init__(self, stage: Literal["priming", "stopped writer"], reason: str = "") -> None:
+        self.stage = stage
+        super().__init__(f"{stage} harness: {reason or 'could not confirm the trial'}")
+
+
+def prime(run: Run, keys: dict[str, str]) -> tuple[set[str], list[dict[str, Any]]]:
+    """One serial unkeyed success per tenant and worker, drained before any clock starts."""
+    from mendari.server.capacity import cds_slots
+
+    ids: set[str] = set()
+    body = bench._routine_message()
+    for worker, port in enumerate(run.ports):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        try:
+            for org in (ORG_A, ORG_B):
+                headers = {
+                    "authorization": f"Bearer {keys[org]}",
+                    "content-type": "application/json",
+                    "x-load-prime": "1",
+                }
+                connection.request("POST", DECIDE, body=body, headers=headers)
+                response = connection.getresponse()
+                data = response.read()
+                row = Answer(org, 0, 0, 0, response.status)
+                confirm(row, response.getheader(ROUTE_HEADER))
+                decision = json.loads(data).get("id") if row.status == 200 else None
+                if (
+                    not isinstance(decision, str)
+                    or not decision
+                    or decision in ids
+                    or row.confirmed_worker != worker
+                    or row.confirmed_keyed is not False
+                    or (org == ORG_B and not row.mixed)
+                ):
+                    raise TrialError("priming", "missing, repeated or misrouted success")
+                ids.add(decision)
+        except (OSError, http.client.HTTPException, ValueError, AttributeError):
+            raise TrialError("priming", "incomplete response") from None
+        finally:
+            connection.close()
+    snapshots = [s["limits"] for s in run.take()]
+    if len(ids) != 4 or len(snapshots) != 2 or snapshots[0] != snapshots[1]:
+        raise TrialError("priming", "worker limits or counts differ")
+    for limits in snapshots:
+        total, share = limits["total"], limits["per_org"]
+        shared = total - cds_slots(total) if total else None
+        effective = min((n for n in (shared, share) if n is not None), default=None)
+        if (
+            not limits.get("mixed")
+            or limits.get("held") != 0
+            or "effective_share" not in limits
+            or limits["effective_share"] != effective
+        ):
+            raise TrialError("priming", "no drained mixed-tenant share")
+    return ids, snapshots
 
 
 def orgs(
@@ -1136,10 +1426,14 @@ def orgs(
     a_rate, b_rate = 2 * share * args.factor, rate / 10
     phase_s = args.seconds / 4
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "orgs") as run:
+        run.diagnostics = getattr(args, "diagnostics", None)
+        run.trial = trial = getattr(args, "trial", None)
+        run.lightweight = getattr(args, "lightweight", False)
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [ORG_A, ORG_B], "people": PROBES_ORG})
         )
         with servers(run, shape.processes):
+            priming = prime(run, made["keys"]) if trial and trial.controlled else None
             first = time.perf_counter() + STARTING_S
             alone = first + WARM_S
             strangers_at = alone + phase_s
@@ -1147,7 +1441,16 @@ def orgs(
             # The stopped writer starts when the phase beside ends, and its phase begins once it
             # has stopped: the streams run on past it for as long as that may take.
             ends = beside + 2 * phase_s + STOPPING_S
-            b = Offer(run.ports, made["keys"][ORG_B], ORG_B, [(first, b_rate)], ends, workers=16)
+            b = Offer(
+                run.ports,
+                made["keys"][ORG_B],
+                ORG_B,
+                [(first, b_rate)],
+                ends,
+                workers=16,
+                diagnostics=run.diagnostics,
+                trial=trial,
+            )
             strangers = Offer(
                 run.ports,
                 "",
@@ -1156,6 +1459,8 @@ def orgs(
                 ends,
                 processes=client_processes(a_rate),
                 strangers=True,
+                diagnostics=run.diagnostics,
+                trial=trial,
             )
             a = Offer(
                 run.ports,
@@ -1164,10 +1469,12 @@ def orgs(
                 [(first, 0.0), (beside, a_rate)],
                 ends,
                 processes=client_processes(a_rate),
+                diagnostics=run.diagnostics,
+                trial=trial,
             )
             watch = pooler_watch(target, upstream, run)
             sleep_until(alone)
-            run.take()
+            warm = run.take()
             if watch is not None:
                 watch.start()
             sleep_until(beside + phase_s)
@@ -1175,12 +1482,15 @@ def orgs(
             with stopped_writer(run) as stopped_at:
                 stopped = time.perf_counter()
                 sleep_until(min(stopped + phase_s, ends))
-                stopped_until = time.perf_counter()
+                # Keep exactly the planned window for paired trials even on a late wake-up.
+                stopped_until = min(stopped + phase_s, ends) if trial else time.perf_counter()
                 during_stop = run.take()
             pooler = watch.stop() if watch is not None else None
             b.collect()
             strangers.collect()
             a.collect()
+            # A session crossing the last boundary reports its hold only after it ends.
+            drained = run.take() if trial else []
         held_stopped = [r - g for server in during_stop for (g, r, _) in server["sessions"]["held"]]
         phases = {
             "alone": (alone, strangers_at),
@@ -1235,18 +1545,61 @@ def orgs(
             "a_offered": offered_found(a_answers, a_rate, a_seconds),
             "strangers_statuses": statuses(told),
             "strangers_misanswered": misanswered_summary(told, expected=401),
-            "b_p99_s": {name: round(p99_answered(answers), 4) for name, answers in b_in.items()},
+            "b_p99_s": {name: p99_answered(answers) for name, answers in b_in.items()},
             "longest_hold_stopped_s": round(max(held_stopped, default=0.0), 3),
             "a_recorded_stopped": len(
                 [x for x in a_in["stopped"] if x.status == 200 and x.decision in held_ids]
             ),
             "misanswered": misanswered_summary(every),
-            "unrecorded": len([x for x in every if x.status == 200 and x.decision not in held_ids]),
+            "unrecorded": unrecorded(run, every, held_ids),
             "verified": checked["ok"],
             "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
+    if trial:
+        holds = [
+            (g, r)
+            for server in (*warm, *before_stop, *during_stop, *drained)
+            for g, r, _ in server["sessions"]["held"]
+        ]
+        found["longest_hold_stopped_s"] = max(
+            (r - g for g, r in holds if g < stopped_until and r > stopped), default=0.0
+        )
+        found["delay_ms"] = shape.delay_ms
+        found["lock_share"] = {
+            name: lock_share_by_second(holds, start, end - start)
+            for name, (start, end) in phases.items()
+        }
+    if run.diagnostics or trial:
+        _aggregate_errors(found)
     found["failures"] = judge_orgs(found)
     found["not_yet_held"] = {"isolation": isolation(found)} if "isolation" in NOT_YET_HELD else {}
+    if trial or run.diagnostics:
+        plans = (
+            {
+                ORG_A: Plan(beside, ends, a_rate, client_processes(a_rate)),
+                ORG_B: Plan(first, ends, b_rate, 1),
+                STRANGERS: Plan(strangers_at, beside, a_rate, client_processes(a_rate)),
+            }
+            if trial
+            else None
+        )
+        _diagnose(
+            found,
+            trial.routing if trial else str(run.diagnostics),
+            during_stop,
+            phases,
+            {
+                ORG_A: (a_rate, a.answers),
+                ORG_B: (b_rate, b.answers),
+                STRANGERS: (a_rate, strangers.answers),
+            },
+            held_ids,
+            experiment=trial,
+            plans=plans,
+            priming=priming,
+            stop_confirmed=run.stop_confirmed if trial else False,
+            lightweight=run.lightweight,
+        )
     return found
 
 
@@ -1270,8 +1623,29 @@ def stopped_writer(run: Run) -> Iterator[float]:
         assert child.stdout is not None
         line = child.stdout.readline().strip()
         if line != "stopping":
+            if run.trial:
+                raise TrialError("stopped writer", "no stop announcement")
             raise RuntimeError(f"the stopped writer said {line!r} ({child.poll()})")
+        if run.diagnostics or run.trial:
+            # The child prints just BEFORE raising SIGSTOP. Measure only from the
+            # kernel's confirmation.
+            while True:
+                pid, status = os.waitpid(child.pid, os.WUNTRACED | os.WNOHANG)
+                if pid and os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP:
+                    break
+                if pid or time.perf_counter() - started >= STOPPING_S:
+                    if run.trial:
+                        raise TrialError("stopped writer", "no kernel stop confirmation")
+                    raise RuntimeError("the harness could not confirm the stopped writer")
+                time.sleep(0.001)
         yield time.perf_counter() - started
+        if run.diagnostics or run.trial:
+            pid, _ = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+            if pid:
+                if run.trial:
+                    raise TrialError("stopped writer", "exited or resumed early")
+                raise RuntimeError("the writer did not stay stopped through the interval")
+            run.stop_confirmed = True
     finally:
         if child.poll() is None:
             os.kill(child.pid, signal.SIGCONT)
@@ -1296,12 +1670,22 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         verdict = "held" if not found["failures"] else "FAILED"
         lines.append(f"**{name}** ({found['target']}, {found['shape']}): {verdict}")
         lines.append("")
+        if trial := found.get("diagnostics"):
+            lines += [f"Diagnostic routing `{trial['routing']}`", ""]
+            if trial.get("aborted"):
+                lines.extend([*found["failures"], ""])
+                continue
+            if bound := trial.get("isolation"):
+                lines += [f"B's 1.20 bound and first arrival `{json.dumps(bound)}`", ""]
         for statement, said in found.get("not_yet_held", {}).items():
             told = "; ".join(said) or "held in this run"
             lines += [f"Not yet held, {statement}: {told}. Why: {NOT_YET_HELD[statement]}", ""]
         lines.append("```")
         lines.append(
-            json.dumps({k: v for k, v in found.items() if k != "connections"}, indent=1)[:6000]
+            json.dumps(
+                {k: v for k, v in found.items() if k not in ("connections", "diagnostics")},
+                indent=1,
+            )[:6000]
         )
         lines.append(
             json.dumps(found["connections"]["budget"])
@@ -1322,9 +1706,52 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--tree", type=Path, default=ROOT)
     parser.add_argument("--setting", action="append", default=[], help="NAME=VALUE, a trial's")
+    parser.add_argument(
+        "--diagnostics",
+        nargs="?",
+        const="natural",
+        choices=("natural", "balanced", "skewed", "segregated"),
+        help="score the synthetic trial and attribute waits (optional two-worker routing)",
+    )
+    parser.add_argument(
+        "--routing",
+        choices=("natural", *PATTERNS),
+        help="audit delivery in orgs (controlled placement requires two workers)",
+    )
+    parser.add_argument("--mirror", action="store_true", help="swap controlled worker numbers")
+    parser.add_argument("--observe", action="store_true", help="time the routing experiment")
+    parser.add_argument("--wire", action="store_true", help="observe database costs by caller")
+    parser.add_argument(
+        "--lightweight",
+        action="store_true",
+        help="skip cursor analysis in the orgs experiment, retaining turns and lock times",
+    )
+    parser.add_argument("--score", action="store_true", help="enforce experiment verdict too")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
+    args.trial = None
+    if args.routing or args.mirror or args.observe or args.score or args.wire or args.lightweight:
+        if args.diagnostics:
+            parser.error("use --diagnostics alone for the original trial")
+        if args.part != ["orgs"]:
+            parser.error("routing experiments need --part orgs alone")
+        if args.routing in PATTERNS and SHAPES[args.shape].processes != 2:
+            parser.error("controlled routing needs --shape two or two-5ms")
+        if args.mirror and args.routing not in PATTERNS:
+            parser.error("--mirror needs controlled --routing")
+        if not all(math.isfinite(n) and n > 0 for n in (args.seconds, args.factor)):
+            parser.error("routing experiments need a positive duration and offer")
+        args.trial = Trial(
+            args.routing or "natural", args.mirror, args.observe or args.wire, args.score, args.wire
+        )
+    if args.diagnostics:
+        if args.diagnostics != "natural" and SHAPES[args.shape].processes != 2:
+            parser.error("controlled routing needs --shape two or two-5ms")
+        if args.diagnostics == "segregated" and args.part != ["orgs"]:
+            parser.error("segregated routing needs --part orgs alone")
+        if not all(math.isfinite(n) and n > 0 for n in (args.seconds, args.factor)):
+            parser.error("diagnostics need a positive duration and offer")
     EXTRA_SETTINGS.update(dict(each.split("=", 1) for each in args.setting))
     args.database_url = os.environ.get("MENDARI_TEST_DATABASE_URL", "").strip()
     if not args.database_url:
@@ -1350,7 +1777,26 @@ def main(argv: list[str] | None = None) -> int:
         logs = Path(folder)
         for part in args.part or ["overload", "orgs"]:
             measure: Callable[..., dict[str, Any]] = overload if part == "overload" else orgs
-            report["parts"][part] = measure(args, baseline, target, upstream, logs)
+            try:
+                report["parts"][part] = measure(args, baseline, target, upstream, logs)
+            except TrialError as error:
+                if not args.trial:
+                    raise
+                report["parts"][part] = {
+                    "shape": args.shape,
+                    "target": target,
+                    "delay_ms": SHAPES[args.shape].delay_ms,
+                    "failures": [str(error)],
+                    "diagnostics": {
+                        "aborted": error.stage,
+                        "routing": args.trial.routing,
+                        "mirrored": args.trial.mirror,
+                        "observed": args.trial.observe,
+                        "wire": args.trial.wire,
+                        "lightweight": args.lightweight,
+                        "scored": args.trial.score,
+                    },
+                }
             load.append(round(os.getloadavg()[0], 1))
             print(json.dumps({part: report["parts"][part]}, indent=1, default=str), flush=True)
     report["minutes"] = round((time.monotonic() - started) / 60, 2)

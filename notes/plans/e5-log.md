@@ -72,7 +72,7 @@ visibility test (phase 0) is run again on it before phase 2 merges, as a check o
 | 3. The site's export and clients: `backups/log/`, `mendari log verify`, `mendari.client`'s last head and export check | with 2 | 0.5.0 | the same raise |
 | 4. The registry's log: its tables, recalled set, hourly heads, `mendari.registry-keys/2`, the root introduction, the pull's checks | after 3 | 0.5.1 | `mendari-registry/4` |
 | 5. The numbers, the trials, the standard's row | with 4 | 0.5.1 | none |
-| 6. The hosted store: the object-store writer, the scheduled export, the hosted root entry | once the owner picks the provider | its own | none |
+| 6. The hosted store: the object-store writer, the scheduled export, the hosted root entry | AWS S3 Object Lock selected 2026-12-12 | its own | none planned |
 
 Phase 4 does not wait for 0.5.0 to be deployed: a 0.5.0 client ignores registry logs, the
 registry requires no client to read one, and the client's check ships with the registry's log
@@ -617,7 +617,7 @@ integrator on the same `core/log/`), the registry's log routes (`/v1/log/head`, 
 of public kinds, `agent.yanked` among them), `hub/registry_keys.json` and
 `mendari.registry-keys/2`, `hub/client.py` (§10.6 in every pull, the archive's digest against
 the published event; the last head; `MENDARI_REGISTRY_MAX_HEAD_AGE_S`, 6 hours by default),
-root `vercel.json` (the registry's hourly head, where the registry runs under `app.py`),
+root `vercel.json` (the registry's half-hourly job, where the registry runs under `app.py`),
 `tests/pins/mendari-registry-4.json`.
 
 **Versions in another form, before the log opens** (spec §10.6). Releases 0.1.0 to 0.4.2 took a
@@ -630,12 +630,13 @@ operator deletes it (`mendari registry delete`; a deletion is listed as a recall
 After it, `recall`, and every other write that chains an event about a version, refuses a
 subject in another form.
 
-**To settle before this phase: what was chained before the log opened.** Spec §10.6 takes the
-recalled set from `agent.yanked` **leaves** and the published event from an `agent.published`
-leaf. Versions published or recalled before the bridge have neither: as written, a pull of one
-published before has no receipt, and one recalled before is in no head's `recalls`. Nothing here
-says which is meant (the registry's whole chain made leaves at the opening, or a rule for what
-the bridge covers).
+**Settled after two independent design reviews, 2026-12-12.** Keep the actual old head as
+the bridge. In the same migration transaction, re-attest listed versions and withdrawals
+by the minimal, chained public statements of spec §10.6. Keep an actor, claim and private
+row evidence in the private event. Only approval makes a pending namespace's statements
+public. Test the old and new paths, the two orders of approval against withdrawal,
+concurrent migrations, and a withdrawal past the first integration batch. No signed head
+may omit a known withdrawal. See ADR-0039 point 10 for the alternatives and limits.
 
 **Tests:**
 
@@ -657,8 +658,68 @@ the bridge covers).
 - `tests/test_registry_acceptance.py` (existing, extended): `mendari.registry-keys/2` read
   beside the shipped list it replaces.
 
+Review follow-up, 2026-12-12. The offline decision checks both a pin and its
+digest in one statement with two indexed lookups. Each organization has a
+separate setting per registry, keyed by hashes of the organization and the
+normalized registry URL from the admitted build. The digest covers the whole
+pin, including its root and signed list. A commit updating the log pin also
+updates that setting on the unchained pool. Legacy versions start observing
+the same binding when their registry first supplies a verified log. The
+engine /5 origin document and chained payloads keep their released shapes.
+This detects the loss or reversion of one side. Reverting both sides needs
+independent evidence at recovery. See `tests/test_registry_cache_withdrawals.py`
+for loss, early replacement, a second organization, restart, interrupted
+directory moves and the approval view. The two signed time bounds and the
+idle final turn after a key change are in `tests/test_registry_log.py`.
+
+The next independent review covered legacy machine copies and restoration
+of the machine pin file alone. Each normalized registry now has a separate
+local checkpoint. Its steady state holds the address digest, public root
+fingerprint and digest of the exact accepted pin. A log change under the
+existing pin lock first saves the predecessor digest, successor state and
+any consistency proof alongside the new binding. The client replaces the
+pin file, then finalizes the small checkpoint. Each replacement syncs the
+file and, on systems that support it, its directory. No HTTP is performed
+while this lock is held. Ordinary publisher updates keep their single write.
+
+Only the exact predecessor can be advanced, after checking key history,
+signed heads, the consistency proof and the old withdrawal set. A pin
+already equal to the successor needs only finalization. Recovery preserves
+other registry and publisher entries. An interrupted write, missing companion
+or stale pin holds decisions. The offline verdict is cached by both files'
+identities and the loaded build's registry and subject. A reader rechecks
+both file identities after a cache miss. Losing or restoring both files
+together remains outside this local check.
+
+The tests cut each file replacement and directory sync while advancing
+the head and withdrawal list, restart in a separate process, and restore an
+old pin beside a current checkpoint. They cover a retained fork, rollback,
+key introduction, a changed consistency proof and a version with different
+capitalization on a case-insensitive volume. The migration command checks
+the configured signing identities before either store changes. A lost
+signing turn reports more work until another turn confirms progress.
+
 **Acceptance:** `mendari pull` refuses each tampered registry; the registry migrates on
 Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
+
+### Registry identity and costs measured on 2026-12-12
+
+The first signer and a later rotation enforce the two public commitments.
+The same check covers an already completed rotation even when the retry
+signs no new head. The registry keeps the acceptance key distinct from the
+engine's current and next keys while log signing is disabled. An older
+unsigned publication may still be counter-signed by the original key.
+
+For publication, approval, counter-signing and a recall signed by the
+registry, the existing opening reads one additional row. It has five
+bounded public fields fetched by primary key, with no case data, private
+key or archive. This closes the interval between an earlier check and
+the signature's commit. The initial implementation returned up to five
+rows. The single-row projection passed 243 focused tests. The measured
+Postgres maxima for counter-signing, claim decisions and publishing rose
+from 10, 22 and 11 rows to 11, 23 and 12. Recall stayed at nine. None of
+the statement, parameter or byte ceilings changed. The two row fixtures
+add only the public `log.acceptance` metadata entry.
 
 ## Phase 5: the numbers and the standard
 
@@ -672,13 +733,27 @@ Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
   limit (`tests/test_threat_model.py`).
 - `scripts/bench_log.py` (new): the measurements below, with the machine's load beside each.
   Built and run for phases 2 and 3 on 2026-12-11 ("As measured", at the end).
-- **A streaming §10.4** in `log_format.verify_log`: memory bounded by what a tile's path needs,
-  not the whole tree (phase 3's re-check measured 0.57 GB at a million leaves, about linear; the
-  TypeScript verifier 1.07 GB, reported to its author), with its numbers in the record.
+- **Streaming §10.4** in `log_format.verify_log`, measured 2026-12-12. Three alternating
+  pairs of runs over a million synthetic events in one stream reduced median peak RSS from
+  532 to 59 MB. Median elapsed time went from 7.52 to 8.30 seconds. Space also depends
+  on distinct streams and withdrawals. Both verifiers accepted the 245-head export.
+  ADR-0039 records the conditions, sizes and separate stream-count trial.
+
+The 10,000-event synthetic trials found a checkpoint walk that seeded only
+the first page's organizations. A stream last seen at leaf 63 next appeared
+at leaf 8,647, beyond the first 4,096 entries of the suffix. The full walk
+passed but the suffix failed. The reader now looks up each new page's
+unseen streams together at the fixed checkpoint boundary. It checks the
+stored stream and predecessor against the event as before. On both SQLite
+and direct Postgres, seeds 41 and 4101 verified all 5,629 events after
+the 4,371-event checkpoint. Both export verifiers accepted all 10,002 leaves.
+The three small-page regressions in `tests/test_log_verify.py` also check
+that changing a returning stream's predecessor is still refused.
 
 ## Phase 6: the hosted store
 
-Once the owner picks the provider: `core/log/export.py`'s object-store writer behind
+The owner selected AWS S3 Object Lock with Neon for the app. See the
+[hosted archive design](e5-hosted-archive.md). The object-store writer behind
 `MENDARI_LOG_EXPORT_URL` (spec §8.2: tiles, `heads/` objects, a versioned `checkpoint`,
 organization bundles under opaque bundle ids; retention locked in compliance mode for 6
 years, versioning on, in an account apart); its read policy (spec §8.2: `tile/`, `heads/`,

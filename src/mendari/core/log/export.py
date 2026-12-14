@@ -228,9 +228,10 @@ def _tiles(tree: Tiles, start: int) -> dict[str, bytes]:
         first = (start >> TILE_HEIGHT * level) // TILE_WIDTH
         for number in range(first, -(-count // TILE_WIDTH)):
             width = min(TILE_WIDTH, count - TILE_WIDTH * number)
-            hashes = tree.tile(level, number)
-            if len(hashes) != width * HASH_BYTES:
-                raise ExportRefused(log_format.TILES, number * TILE_WIDTH << TILE_HEIGHT * level)
+            try:
+                hashes = tree.linked_tile(level, number)
+            except LogRefused as refused:
+                raise _refused(refused) from None
             found[log_format.tile_path(level, number, width)] = hashes
         level += 1
     return found

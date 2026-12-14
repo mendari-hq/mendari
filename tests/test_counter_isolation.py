@@ -60,7 +60,7 @@ from tests.conftest import (
     encrypted_store,
     signed_in,
 )
-from tests.support.released import contents, execute, raise_rule
+from tests.support.released import contents, downgrade, raise_rule
 from tests.support.timing import time_bound
 from tests.test_auth import CLIENT, IDP, FakeIdp, sign_in
 from tests.test_writer_fence import chain_something, opened
@@ -535,7 +535,7 @@ def test_a_store_not_migrated_has_no_counters_and_writes_none(pg: str) -> None:
     """An older store opened without being told to migrate (`NotMigrated`): no counters' pool,
     and every counter is refused with that refusal, leaving nothing."""
     AuditStore(pg).close()
-    execute(pg, "UPDATE settings SET value = 'mendari-engine/2' WHERE name = 'schema'")
+    downgrade(pg, "engine", to=2)
     store = AuditStore(pg)
     try:
         assert isinstance(store._db, PostgresBackend)

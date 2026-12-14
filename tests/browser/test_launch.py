@@ -150,3 +150,49 @@ def test_a_launch_that_replaces_the_window_s_mid_render_is_never_shown(
     assert SECOND not in a.evaluate("window.seen")
     assert windows and windows[0].locator(".patient-name").inner_text() == SECOND
     context.close()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_lost_smart_decision_reply_through_the_real_launch_guard(
+    browser: Browser, site: tuple[str, fake.FakeEhr], replaced: bool
+) -> None:
+    """A second launch can replace the cookie after a cut but cannot inherit the reply."""
+    base, ehr = site
+    context = browser.new_context()
+    try:
+        page = launch(context, base, ehr, FIRST_ID)
+        expect(page.locator(".patient-name")).to_have_text(FIRST)
+        attempts: list[tuple[str, str]] = []
+        decisions: list[str] = []
+        statuses: list[int] = []
+
+        def drop_first(route: Route) -> None:
+            headers = route.request.headers
+            attempts.append((headers["idempotency-key"], headers["x-mendari-launch"]))
+            answer = route.fetch()
+            statuses.append(answer.status)
+            if answer.status == 200:
+                decisions.append(answer.json()["decision"]["id"])
+            if len(attempts) == 1:
+                if replaced:
+                    second = launch(context, base, ehr, SECOND_ID)
+                    expect(second.locator(".patient-name")).to_have_text(SECOND)
+                ehr.requests.clear()
+                route.abort("connectionreset")
+                return
+            route.fulfill(response=answer)
+
+        page.route("**/api/smart/decide", drop_first)
+        page.get_by_role("button", name="Decide").click()
+        if replaced:
+            expect(page.locator(".empty-state h2")).to_have_text(
+                "This window's launch was replaced"
+            )
+            expect(page.locator(".patient-name")).to_have_count(0)
+            assert statuses == [200, 409] and len(decisions) == 1
+        else:
+            expect(page.locator(".decided-id")).to_be_visible()
+            assert statuses == [200, 200] and decisions[0] == decisions[1]
+        assert attempts[0] == attempts[1] and not ehr.requests
+    finally:
+        context.close()

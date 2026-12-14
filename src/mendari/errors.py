@@ -503,6 +503,8 @@ class PartlyDone(Unavailable):
 # a failure Mendari knows for certain arose on its own side.
 CutReason = Literal[
     "stop",
+    "evaluation_deadline",
+    "evaluation_changed",
     "budget_exhausted",
     "quota_exhausted",
     "connections",
@@ -620,6 +622,21 @@ class Cut(Unavailable):
     def advice_of(self, work: FigureWork) -> str:
         """What to do, said of `work`."""
         return voiced(self._advice, work)
+
+
+class EvaluationDeadline(Cut):
+    """The synchronous evaluation ran out of time across cases, including local waits."""
+
+    reason: CutReason = "evaluation_deadline"
+    _advice = "the evaluation reached its time limit. Ask for fewer cases with `limit`"
+
+
+class EvaluationChanged(Cut):
+    """An endpoint changed while the synchronous evaluation was running."""
+
+    status = 409
+    reason: CutReason = "evaluation_changed"
+    _advice = "a provider setting changed. Reconcile earlier calls before starting a new run"
 
 
 class Stopping(Cut):
@@ -979,12 +996,21 @@ def slice_cut(
     return " ".join(said)
 
 
-def slice_unkept(*, decided: int, paid: bool, done: int, total: int, calls_unkept: int) -> str:
+def slice_unkept(
+    *, decided: int, paid: bool, done: int, total: int, calls_unkept: int, uncertain: bool = False
+) -> str:
     """What a job's slice says whose save could not complete (`evals/store_jobs.py`; re-check 8,
     R8-2): it decided `decided` cases whole and could not keep them, the database busy for as
     long as its time allowed; whether their calls were paid for (`paid`: advanced again, the job
     pays for them again, so nothing advances it by itself); what they used; what the job keeps
     (`done` of `total`)."""
+    if uncertain:
+        missing = f" {usage_said(calls_unkept)}" if calls_unkept else ""
+        return (
+            f"A decision ended without a complete usage report.{missing} "
+            f"The job has kept {done} of {total} cases. Advancing again may repeat paid work. "
+            "Check the job and confirm before trying again."
+        )
     them, their = ("it", "its") if decided == 1 else ("them", "their")
     cases = "that case" if decided == 1 else "those cases"
     said = [

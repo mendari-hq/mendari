@@ -187,6 +187,79 @@ def test_the_cache_refuses_a_version_that_leaves_its_folder(tmp_path: Path) -> N
         client._cached_at(cache, "site-a/inbox", "0.2.0")
 
 
+@pytest.mark.parametrize("component", ["namespace", "name", "version"])
+def test_cache_coordinates_cannot_alias_another_local_directory(
+    tmp_path: Path, component: str
+) -> None:
+    cache = tmp_path / "cache"
+    another = cache / "other"
+    another.mkdir(parents=True)
+    path = cache / "alpha" / "inbox" / "1.0.0"
+    linked = {"namespace": path.parent.parent, "name": path.parent, "version": path}[component]
+    linked.parent.mkdir(exist_ok=True, parents=True)
+    linked.symlink_to(another, target_is_directory=True)
+    with pytest.raises(HubError, match="version"):
+        client._cached_at(cache, "alpha/inbox", "1.0.0")
+    assert not list(another.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("agent_id", "version"),
+    [
+        ("Alpha/inbox", "1.0.0"),
+        ("alpha/inbox", "not-a-version"),
+        ("alpha/inbox", "."),
+        ("alpha/", "2.0.0"),
+        ("alpha/inbox/edition", "2.0.0"),
+        ("alpha/inbox", "1.0.0/latest"),
+        ("site" * 16 + "/inbox", "1.0.0"),
+        ("alpha/inbox", "1.0.0+" + "z" * 59),
+    ],
+)
+def test_cache_components_must_be_valid_independent_names(
+    tmp_path: Path, agent_id: str, version: str
+) -> None:
+    with pytest.raises(HubError):
+        client._cached_at(tmp_path, agent_id, version)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "0.0.0",
+        "01.1.2",
+        "1.2.3-rc.1",
+        "2.4.5+build-5",
+        "1.2.3+" + "x" * 58,
+        "1.2.3+" + "x" * 59,
+        "1.0.0+a+b",
+        "1.2.3-rc+build",
+        "1.0.0-",
+        "1.0",
+        "1.0.1_",
+        ".0.0",
+        "1.٢.3",
+        "1.0.0\n",
+        "1.0.0--",
+        "0" * 4096,
+    ],
+)
+def test_registry_version_grammar_agrees_with_the_publication_contract(version: str) -> None:
+    from mendari.hub.publications import valid
+
+    assert client._registry_version(version) == valid("alpha", "inbox", version)
+
+
+def test_a_cache_lock_refuses_a_symbolic_link(tmp_path: Path) -> None:
+    target = tmp_path / "2.0.0"
+    other = tmp_path / "other"
+    other.touch()
+    target.with_name(".2.0.0.lock").symlink_to(other)
+    with pytest.raises(HubError, match="locked"), client._cache_lock(target):
+        pytest.fail("used a link as the cache lock")
+
+
 def test_a_pulled_agents_uploaded_figures_are_not_shown_where_it_is_served(
     hub: Hub, tmp_path: Path
 ) -> None:
@@ -297,6 +370,8 @@ class HostileRegistry:
         if path.startswith("/v1/namespaces/"):
             keys = [{"key_id": self.key_id, "public_pem": self.public.decode()}]
             return httpx.Response(200, json={"keys": keys})
+        if path in {"/v1/log/keys", "/v1/log/head"}:  # a legacy registry
+            return httpx.Response(404)
         if path == "/v1/registry-key":  # it has no signing key, so it counter-signs nothing
             return httpx.Response(404, json={"detail": "this registry has no signing key"})
         meta = {

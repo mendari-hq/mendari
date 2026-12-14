@@ -14,7 +14,9 @@ import datetime
 import io
 import json
 import tarfile
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
+from urllib.parse import unquote
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -25,7 +27,9 @@ from pydantic import ValidationError
 from starlette.datastructures import Headers
 
 from mendari import AuditStore, agent_kit, mcp
+from mendari.client import _registry
 from mendari.core import agent as agents
+from mendari.core.idempotency import KeyRefused
 from mendari.core.log import receipts as log_receipts
 from mendari.errors import (
     AgentValidationError,
@@ -34,9 +38,18 @@ from mendari.errors import (
     MendariError,
     ProviderError,
     ScopeError,
+    SmartError,
     WorkflowRunRefused,
 )
-from mendari.hub import acceptance, archive, evaluations, site_reports, site_signing, yank
+from mendari.hub import (
+    acceptance,
+    admin_history,
+    archive,
+    evaluations,
+    site_reports,
+    site_signing,
+    yank,
+)
 from mendari.hub import checkpoint as hub_checkpoint
 from mendari.providers import agent as agent_provider
 from mendari.providers import agent_calibration, llm
@@ -46,14 +59,18 @@ from mendari.server import (
     auth,
     backend_services,
     cds_clients,
+    cds_replay,
     cors,
+    fhir_replay,
     limits,
     log_routes,
     recalls,
+    registry_retries,
     scopes,
     security_log,
     sessions,
     shared,
+    smart_replay,
 )
 from mendari.server import origin as server_origin
 from tests.conftest import TRIAGE_DIR
@@ -88,6 +105,55 @@ SIGNER = Ed25519PrivateKey.from_private_bytes(KEY)
 PUBLIC = SIGNER.public_key()
 
 # -- a request, before anything checked it --------------------------------------------------------
+
+
+@fuzz(st.uuids().map(str), examples=("00000000-0000-0000-0000-000000000000",))
+def test_hook_instance_spelling_for_retry(instance: str) -> None:
+    """Only the canonical, nonzero UUID form identifies the same retry across letter cases."""
+    expected = None if instance == "00000000-0000-0000-0000-000000000000" else instance
+    assert cds_replay._instance(instance) == cds_replay._instance(instance.upper()) == expected
+    assert cds_replay._instance(instance.replace("-", "")) is None
+
+
+@fuzz(json_bytes, examples=(*JSON_BYTES_FORMS, b"{}", b'{"agent_id":"example/name"}'))
+def test_retry_request_objects(data: bytes) -> None:
+    admin = registry_retries._request_object(data)
+    try:
+        clinical = fhir_replay._request_object(data)
+    except KeyRefused:
+        assert admin is None
+    else:
+        assert isinstance(clinical, dict) and isinstance(admin, dict)
+        assert admin.keys() == clinical.keys()
+
+
+@fuzz(
+    wild_text | json_bytes.map(lambda b: b.decode("utf-8", "replace")),
+    admin_history.Missing,
+    examples=("{}", "[]", LONE, "[" * 4000),
+)
+def test_registry_administrative_history(raw: str) -> None:
+    assert isinstance(admin_history._object(raw), dict)
+
+
+@fuzz(wild_text, ValueError, examples=("example", "", ".", "..", "a/b", LONE, "a?b#c"))
+def test_registry_client_paths(value: str) -> None:
+    method, url = _registry.registry_path("decide_namespace", {"namespace": value})
+    assert method == "POST" and "?" not in url and "#" not in url
+    assert unquote(url.split("/")[-1]) == value
+
+
+@fuzz(
+    st.lists(header_bytes, max_size=3),
+    SmartError,
+    examples=([], [b"valid"], [b"valid", b"valid"], [b"other"]),
+)
+def test_smart_retry_pin(values: list[bytes]) -> None:
+    request = request_with([(b"x-mendari-launch", v) for v in values])
+    launch = SimpleNamespace(session={"launch_id": "valid"}, principal=None)
+    checked = cast(auth.Auth, SimpleNamespace(launch=lambda *a, **kw: launch))
+    smart_replay.SmartWork.admit(request, checked, KEY)
+    assert not values or values == [b"valid"]
 
 
 @fuzz(
