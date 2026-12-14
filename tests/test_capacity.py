@@ -941,3 +941,59 @@ def test_liveness_reads_no_credential_and_no_database(
     monkeypatch.setattr(guard, "run_in_threadpool", refused)
     answer = client.get("/api/health/live", headers={"authorization": "Bearer not-a-key"})
     assert answer.status_code == 200 and answer.json()["status"] == "ok"
+
+
+def test_pre_auth_overload_shed_answers_without_spawning_a_request_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A seen key refused for want of a slot answers directly on the event loop without
+    spawning `to_its_threads_end` or touching the thread pool, and a failure before the
+    spawned task starts still cancels any slot reserved beforehand."""
+    from tests.test_limits import service_key, sign_in_on
+
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "1")
+    sign_in_on(monkeypatch, "off")
+    database = str(tmp_path / "fast-shed.db")
+    app = create_app(db_path=database, agents_paths=[TRIAGE_DIR])
+    headers = service_key(database)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # Warm the process's `Seen` cache for this key.
+        assert client.post(DECIDE, json=message("warm"), headers=headers).status_code == 200
+        # Hold the sole slot so the next request from the seen key sheds pre-auth.
+        held_slot = app.state.model_work.take("default", kind="work")
+        assert isinstance(held_slot, Slot)
+        try:
+            task_calls = 0
+            thread_calls = 0
+            original_task = guard.to_its_threads_end
+            original_thread = guard.run_in_threadpool
+
+            async def counted_task(work: Any) -> None:
+                nonlocal task_calls
+                task_calls += 1
+                await original_task(work)
+
+            async def counted_thread(*args: Any, **kwargs: Any) -> Any:
+                nonlocal thread_calls
+                thread_calls += 1
+                return await original_thread(*args, **kwargs)
+
+            monkeypatch.setattr(guard, "to_its_threads_end", counted_task)
+            monkeypatch.setattr(guard, "run_in_threadpool", counted_thread)
+            shed = client.post(DECIDE, json=message("shed"), headers=headers)
+            assert shed.status_code == 503 and shed.json()["error"] == "Overloaded"
+            assert 1 <= int(shed.headers["retry-after"]) <= 3
+            assert task_calls == 0 and thread_calls == 0
+        finally:
+            app.state.model_work.release(held_slot)
+
+        # If task creation/entry fails after `pre_thread_refusal` reserved a slot,
+        # the outer `finally` still cancels the reservation so no slot leaks.
+        async def aborted_task(work: Any) -> None:
+            raise RuntimeError("cancelled before task start")
+
+        monkeypatch.setattr(guard, "to_its_threads_end", aborted_task)
+        failed = client.post(DECIDE, json=message("aborted"), headers=headers)
+        assert failed.status_code == 500
+    assert app.state.model_work.held() == 0 and app.state.model_work._shared == 0

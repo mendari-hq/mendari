@@ -1083,11 +1083,20 @@ def _pipelined(
     armed = None if client_s is None else _WATCHDOG.arm(connection, client_s)
     try:
         with connection.pipeline():
-            for _, sql, params in statements:
-                cursor = connection.cursor()
-                cursor.execute(_pg_sql(sql, bool(params)), params or None)
-                cursors.append(cursor)
-        rows = [list(cursor.fetchall()) if cursor.description else [] for cursor in cursors]
+            utility: Any = None
+            for role, sql, params in statements:
+                if role in ("begin", "read_commit"):
+                    # Utility statements take no parameters and return no rows;
+                    # reuse one cursor to avoid per-statement Cursor churn.
+                    if utility is None:
+                        utility = connection.cursor()
+                    utility.execute(sql)
+                    cursors.append(None)
+                else:
+                    cursor = connection.cursor()
+                    cursor.execute(_pg_sql(sql, bool(params)), params or None)
+                    cursors.append(cursor)
+        rows = [list(cursor.fetchall()) if cursor is not None else [] for cursor in cursors]
         if armed is not None and statements and statements[-1][0] == "read_commit":
             # Sync can finish while the client deadline fires. This read
             # is safe to repeat, but its late result cannot be returned.
@@ -1101,7 +1110,12 @@ def _pipelined(
             raise StoreBusy("statement") from None  # the server stopped answering
         armed = None
         failed = next(
-            (n for n, cursor in enumerate(cursors) if cursor.pgresult is None), len(cursors)
+            (
+                n
+                for n, cursor in enumerate(cursors)
+                if cursor is not None and cursor.pgresult is None
+            ),
+            len(cursors),
         )
         if (
             isinstance(error, psycopg.errors.LockNotAvailable)

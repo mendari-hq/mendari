@@ -218,3 +218,32 @@ def test_failpoints_surround_one_whole_reader_pipeline(target: str) -> None:
         "db.statement.after",
         "db.commit.after",
     ]
+
+
+def test_pipelined_reuses_one_cursor_for_begin_and_read_commit(
+    target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Utility statements (`begin`, `read_commit`) share one cursor per pipeline while each
+    read keeps its own cursor so row fetching and lock-failure attribution stay intact."""
+    with AuditStore(target) as store:
+        assert isinstance(store._db, db.PostgresBackend)
+        created = 0
+        original = db._pipelined
+
+        def counted(connection: Any, statements: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal created
+            real_cursor = connection.cursor
+
+            def make_cursor(*cargs: Any, **ckwargs: Any) -> Any:
+                nonlocal created
+                created += 1
+                return real_cursor(*cargs, **ckwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(connection, "cursor", make_cursor)
+                return original(connection, statements, *args, **kwargs)
+
+        monkeypatch.setattr(db, "_pipelined", counted)
+        assert store._db.select(Read("SELECT ? AS n", (9,))) == [{"n": 9}]
+        # One shared utility cursor for BEGIN/SET LOCAL/COMMIT + one cursor for SELECT.
+        assert created == 2

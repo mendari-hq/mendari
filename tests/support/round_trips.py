@@ -398,7 +398,7 @@ class RoundTrips:
         # The statements queued in each pipeline under way: (thread, connection) -> statements.
         self._pipelines: dict[tuple[int, int], list[str]] = {}
         # The statement each cursor last ran, and its session: the rows it returns are its.
-        self._cursors: weakref.WeakKeyDictionary[Any, tuple[SessionTrips, Statement]] = (
+        self._cursors: weakref.WeakKeyDictionary[Any, tuple[SessionTrips, Statement | None]] = (
             weakref.WeakKeyDictionary()
         )
 
@@ -573,13 +573,20 @@ class RoundTrips:
         session = self._session_of(connection)
         if session is None or _ends(sql) or session._phase == _CLOSING:
             return
-        count, size = parameters_of(params)
         under_lock = session._phase == _STATEMENTS
+        if not under_lock:
+            # Opening statements only contribute fetched rows (`opening_rows`); skip
+            # statement analysis and skip single-statement BEGIN/SET that return no rows.
+            if ";" not in sql and sql.lstrip()[:4].upper() in ("BEGI", "SET "):
+                return
+            with self._guard:
+                self._cursors[cursor] = (session, None)
+            return
+        count, size = parameters_of(params)
         statement = Statement(shape(sql), count, size, under_lock, writes=written(sql))
-        if under_lock:
-            session.ran(statement)
-            if _migrating():  # a migration's read changes nothing, and is still the migration's
-                session.schema = True
+        session.ran(statement)
+        if _migrating():  # a migration's read changes nothing, and is still the migration's
+            session.schema = True
         with self._guard:
             self._cursors[cursor] = (session, statement)
 
@@ -589,11 +596,11 @@ class RoundTrips:
         if found is None or not rows:
             return
         session, statement = found
-        statement.rows += rows
-        if statement.under_lock:
-            session.rows += rows
-        else:
+        if statement is None:
             session.opening_rows += rows
+            return
+        statement.rows += rows
+        session.rows += rows
 
 
 def _ends(statement: str) -> bool:

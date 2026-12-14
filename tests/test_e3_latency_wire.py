@@ -98,6 +98,39 @@ def test_pipeline_turns_and_lock_times_do_not_need_cursor_analysis(
     )
 
 
+def test_opening_statements_skip_statement_analysis_and_still_count_opening_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In full mode, opening statements never populate `shapes` or `parameters`, so they skip
+    regex/parameter analysis and skip single-statement `BEGIN`/`SET LOCAL`, while still
+    counting fetched rows for both standalone `SELECT` and multi-statement `BEGIN; SELECT`."""
+    counter = trips.RoundTrips()
+    conn = object()
+    for fn in ("parameters_of", "shape", "written"):
+        monkeypatch.setattr(trips, fn, lambda *_: pytest.fail("unexpected opening analysis"))
+
+    class Cursor:
+        pass
+
+    session = counter._ask(trips.EXCLUSIVE, exclusive=True)
+    begin_cursor, set_cursor, select_cursor, combined_cursor = (
+        Cursor(),
+        Cursor(),
+        Cursor(),
+        Cursor(),
+    )
+    counter._executed(conn, begin_cursor, "BEGIN ISOLATION LEVEL READ COMMITTED, READ ONLY", None)
+    counter._executed(conn, set_cursor, "SET LOCAL statement_timeout = '5000ms'", None)
+    counter._executed(conn, select_cursor, "SELECT 1", ("unused",))
+    counter._executed(conn, combined_cursor, "BEGIN; SET LOCAL lock_timeout = '1s'; SELECT 1", None)
+    assert begin_cursor not in counter._cursors and set_cursor not in counter._cursors
+    counter._fetched(select_cursor, 2)
+    counter._fetched(combined_cursor, 3)
+    counter._done(session)
+    assert session.opening_rows == 5 and session.rows_under_lock == 5
+    assert session.shapes == {} and session.parameters == 0 and session.param_bytes == 0
+
+
 def test_a_read_only_opening_with_commit_is_one_complete_read_turn() -> None:
     import base64
 
