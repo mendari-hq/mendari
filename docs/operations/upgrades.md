@@ -34,6 +34,74 @@ rate-limit buckets, usage counters, alert deliveries and the alerts they post, t
 jobs' records, checkpoints, capability versions and the agent store's upload parts. Stopping it
 remains your step (below).
 
+## Layout recognition
+
+Before opening a database, the reader compares its physical layout with the
+catalogs included in the installed package. Each writer mark has an initial
+layout. An absent layout marker means that initial layout only if the objects
+agree. The check includes columns, indexes and the trigger that enforces the
+writer mark. A mounted engine and registry share a rate table but have separate
+marks.
+
+New stores and ordinary upgrades use layout zero. The engine also recognizes
+one exact layout at `mendari-engine/5`, revision 1, with two additional
+indexes for an organization's pending queue. It can read a prepared catalog
+on SQLite or Postgres. It never adds those indexes or changes a layout
+marker on startup or during ordinary migration. Expansion requires a
+separate release and compatibility checks.
+
+An equal mark with a missing index or a changed trigger now stops the open.
+The check does not rebuild objects as a side effect. Use `mendari migrate
+--check` with both stores in scope and compare the reported discrepancy
+with the last verified backup before intervening. Keep unrelated tables and
+views in a different schema. Never change a mark by hand to force an open.
+An empty database can still be initialized normally. When adding a store to
+an existing installation, the existing store must match its entire catalog.
+When the registry is mounted and startup migration is enabled, the engine
+and registry are checked together before either store changes.
+
+### Check the intended deployment
+
+For a shared engine and registry, run the following against the serving database.
+
+```sh
+mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both
+```
+
+Use `engine` or `registry` instead of `both` for a single-store deployment.
+Without an expected set the report is an inventory and always returns
+`ready: false` for the deployment and each store. Use an explicit set with
+the deployment's signing configuration
+to check availability of the enrolled keys. Both modes compare each latest
+signed head with its stored size, timestamp and root. Before an opening they
+also check whether the existing events can enter the log and whether the
+registry can establish its initial public statements. The check writes no
+rows or schema objects.
+On Postgres, add `--check-direct` to compare the serving target with
+`DATABASE_URL_UNPOOLED`. The direct transaction must observe a randomly
+chosen transaction lock in the same database and the same schema as the
+serving transaction. Both transactions roll back after the check.
+
+The `mendari.migration-check/1` report gives each store's observed and target
+catalog, required steps, drain and rollback conditions. A missing or unexpected
+store, a damaged catalog, inconsistent signing evidence or a failed probe
+blocks the plan. Unexpected object names and driver errors stay out of the
+report. A successful dry run can still require migration. In that case the
+command returns zero with `ok` true and `ready` false. Use the same options
+with `--expected-plan` and the prior `plan_sha256` to detect drift before
+proceeding. Refresh the plan after the planned migration.
+
+The database and role digests identify an observation. They do not prove
+independent deployment ownership, revoked credentials, a recoverable backup
+or permission to activate a writer. The rehearsal controller remains offline.
+This release grants no activation through `migrate`.
+
+For a mounted registry, check both `checks.database` and `checks.registry`
+at `/api/health/ready`. A known refusal overrides a cached success. The
+probes share one timeout and a skipped probe says `unchecked`. Liveness
+remains independent. The health endpoint checks marks, while the dry run
+and the opening check inspect the full catalog.
+
 ## Upgrading
 
 The order, wherever Mendari runs:
@@ -133,27 +201,47 @@ To have a server migrate when it starts, as a deployment with one database per e
 may, set `MENDARI_MIGRATE=on`; a start whose migration gave up waiting (above) fails, and the
 next start tries again.
 
-**The one-machine install** does it in one command: `./mendari-site upgrade` first asks the new
-image, read-only, whether the database needs migrating (`python -m mendari.install migrate
---check`), verifies the audit trail with it (read-only) and reads the settings with it. When a
-store is due it stops the front, the jobs and the engine, backs up with nothing writing,
-migrates with the new image (`python -m mendari.install migrate`), notes that backup for going
-back (`backups/.upgrade`, which the daily jobs never delete), records the new version and
-starts it. Each store migrates in its own transaction, the engine's first, then the
-registry's where the database holds one: if the engine's fails, the database is as it was and
-the version before starts again; if the registry's fails after the engine's committed, the
-version before can no longer open the engine's store, so nothing is started, and running the
-upgrade again finishes it (the engine's store is done), or going back is a restore of the
-backup it noted. When none is due it backs up and starts the new version in place of the one running,
-which serves until then
-([Install at your site](../guides/install-at-your-site.md#upgrades)).
+**The one-machine install** runs the checks with `./mendari-site upgrade --check`
+and performs the upgrade with `./mendari-site upgrade`. Both images inspect the same
+Postgres database, including any registry tables even if the registry is currently
+disabled. Each compatible image checks its own migration preconditions. A probe error,
+an unreadable mark or disagreement about the database stops the command. The candidate
+also verifies the audit trail, and the jobs check it for forks. With no migration
+due, the running version serves until the new one replaces it.
 
-**Kubernetes and on-premises** ([`deploy/`](https://github.com/mendari-hq/mendari/tree/main/deploy)):
-the same four steps, by hand. On Kubernetes, the Deployment and its CronJob are stopped, the
-database backed up, the Job in `deploy/kubernetes/migrate.yaml` migrates it with the new image,
-then the new release is applied; on-premises, `docker compose stop engine jobs`, a backup,
-`docker compose run --rm migrate` with the new `MENDARI_IMAGE`, then `docker compose up -d`,
-whose `migrate` step the engine and the jobs wait for. Each template's header has the commands.
+If either mark must advance, the front, jobs and engine stop. The script takes a
+backup with writers stopped and records its exact name and SHA-256, both image
+references and local image IDs, the Postgres cluster and database IDs, and both
+pairs of marks, and commitments to both configured log origins and public keys in
+`backups/.upgrade`. In a pair such as `5.0`, zero means the registry
+is absent. The backup and record reach disk **before** the migration runs. The
+script checks both resulting marks and the database identity again before recording
+the new image in `.env`.
+
+**Interrupted migration.** The engine and registry commit separately. A failed command
+or a lost reply can leave either step complete. Keep the services stopped. Once the
+original command and migration container have exited, run
+`./mendari-site upgrade --resume --check` and then `./mendari-site upgrade --resume`.
+The script checks the pending record, image identities, database, marks, original
+backup and public log identities. An interrupted note publication can be completed
+from the pending record before migration. It accepts only the original pair, the engine advanced first, or the final
+pair. It migrates only what is left and keeps the first backup. It will refuse to start
+or switch releases while the upgrade is pending. See
+[Install at your site](../guides/install-at-your-site.md#upgrades) for recovery steps.
+
+**Kubernetes and on-premises** use the [deployment templates](https://github.com/mendari-hq/mendari/tree/main/deploy).
+On Kubernetes, suspend the CronJob and stop the Deployment. [Suspension
+leaves existing Jobs running](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#schedule-suspension).
+Check Job and Pod ownership, including workers created before the current labels
+were installed. Wait for every writer to exit before the backup. The Job in
+`deploy/kubernetes/migrate.yaml` runs the migration with the new image. Keep
+schedules and admission paused until both stores have been checked. A failed
+Job may have committed one or both stores.
+
+On premises, run `docker compose stop engine jobs`, verify the backup,
+then run `docker compose run --rm migrate` with the new `MENDARI_IMAGE`.
+Verify the result before `docker compose up -d`. Each template's header
+has the commands.
 
 **The hosted deployment** (Vercel) migrates its environment's database when a new release
 starts there only where `MENDARI_MIGRATE=on` is set, as every other start: set it for
@@ -170,8 +258,9 @@ new one has migrated it.
 ### From 0.5.0 to 0.5.1
 
 The engine stays on `mendari-engine/5`. The registry moves from `mendari-registry/3`
-to `mendari-registry/4`. A deployment that serves both stores must stop old registry
-writers before migrating. On an engine without a registry there is no registry to migrate.
+to `mendari-registry/4`. An engine-only deployment has no registry to migrate.
+Drain old engine writers as well. Both releases can write engine `/5` and the
+older retry code can release a newer worker's reservation.
 
 1. Verify the registry against the last signed checkpoint held elsewhere. Arrange a
    maintenance window for the final backup and migration.
@@ -179,9 +268,18 @@ writers before migrating. On an engine without a registry there is no registry t
    `MENDARI_REGISTRY_LOG_ORIGIN` and a fresh `MENDARI_REGISTRY_LOG_KEY`, together with
    the existing acceptance key. The [registry guide](registry.md#checking-a-version-against-the-signed-log)
    explains their roles. A copied preview database must never sign with the live key.
-3. Stop the old service and jobs, then back up the database. Keep the backup until the
-   upgrade and an independent pull have succeeded. A rollback across this mark requires
-   that backup. Run the new release's `mendari migrate` with the deployment's settings.
+3. Pause admission, queued retries and schedules. Stop all old writers and reconcile
+   unanswered requests, paid jobs and unfinished uploads before resuming them.
+   Take and verify the final backup and signed checkpoint. For a paired Postgres
+   deployment, run `mendari migrate --db "$DATABASE_URL" --check --json --expect-stores both --check-direct`
+   with the **serving** URL and `DATABASE_URL_UNPOOLED` set to the direct URL.
+   Recheck the saved plan with `--expected-plan` after draining. This dry run does
+   not attest to a drain or an unchanged chain. Independently verify the final
+   checkpoint and use the verified direct target for the named migration.
+   Keep the backup through the independent
+   checks below. After the registry signs a
+   head, restoring this backup could fork the log. Keep the history and repair
+   forward. Run the new release's `mendari migrate` with the deployment's settings.
    If it reports a version with a name outside the log's
    grammar, the registry migration rolled back. Investigate the named version on
    the old release. Preserve the old archive and chain before deciding whether to
@@ -197,24 +295,32 @@ writers before migrating. On an engine without a registry there is no registry t
 
 #### Check the signed registry from a separate machine
 
-With old writers stopped, take a **final** signed registry checkpoint and keep it
-outside the deployment alongside the previous checkpoint. Verify continuity with
-the earlier checkpoint before using the final one. A public chain head alone lacks
-the signature needed here. The [registry guide](registry.md#the-chain) covers
-checkpoint creation.
+**Before migration**, select a listed version on the old deployment. Set
+`REGISTRY` to the registry base URL and `REF` to its exact
+`namespace/name@version`. Save that version's public `checked.accepted`
+object as `accepted.json` on the independent checking machine. Keep its capture
+time and provenance with the pre-upgrade backup. Never replace it with a
+record obtained from the upgraded service.
+
+With old writers stopped, take a **final** signed registry checkpoint and keep
+it outside the deployment alongside the previous checkpoint. Verify continuity
+with the earlier checkpoint. A public chain head alone lacks the signature
+needed here. The [registry guide](registry.md#the-chain) covers checkpoint
+creation. The checker rejects a counter-signature dated after the checkpoint's
+UTC day. Within one day the checkpoint cannot establish the order of the two
+observations. That requires independent evidence of the earlier capture.
 
 After migration, use the matching release's `scripts/check_registry_upgrade.py`
-and install its wheel on the checking machine. Use a version listed before the
-upgrade. Set `REGISTRY` to the registry base URL and `REF` to its exact
-`namespace/name@version`. Save the pre-upgrade version's public `checked.accepted`
-object as `accepted.json`. No operator token, database URL or signing key is needed.
+and install its wheel on the checking machine. The checks need no operator
+token, database URL or signing key.
 
 ```bash
-python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
   --checkpoint final.json --accepted accepted.json > first.json
-# After the next scheduled signing turn, check the next signed head.
-python scripts/check_registry_upgrade.py --registry "$REGISTRY" --ref "$REF" \
-  --checkpoint final.json --accepted accepted.json --previous first.json > next.json
+# During a quiet interval save the next authenticated signing job's response as scheduled.json.
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json \
+  --idle --scheduled scheduled.json > next.json
 ```
 
 Both commands must exit zero. The first checks the public key introduction,
@@ -222,14 +328,37 @@ the bridge's inclusion in the same signed tree as the pull, and the exact
 pre-upgrade chain hash. It checks the downloaded version's counter-signature
 against the checkpoint's exact public key, extracts the archive to a temporary
 directory and removes it afterward. It leaves installed agents and existing
-pins untouched. The second also checks for a later
-signature over the same tree or a consistent extension. Compare the signed times
-with the authenticated job history. The signatures alone cannot establish what
-triggered a signing turn. If a head changes during a check, rerun that command.
-Keep both reports with the independent checkpoint. A newer head over a larger
-tree proves an extension. To demonstrate an idle heartbeat, pass `--idle` with
-`--previous` during a quiet interval. This requires a newer signature over the
-same tree and withdrawal commitment.
+pins untouched. The second requires a later signature over the same tree and
+withdrawal commitment. It checks the original report against the exact signed
+checkpoint, acceptance, reference, archive, trust root and signed head fields.
+
+Save the JSON response to the authenticated `GET /api/internal/log` from the
+trusted scheduler and retain its execution record outside the deployment.
+Keep authorization headers out of the evidence. Require a completed run without
+an alert. Its registry result must set `signed` to true, `more` to false,
+`alert` to null and `leaves` to zero. The checker matches `head_sha256` to
+the public signed note, including its timestamp. A saved response cannot prove
+its own provenance. Confirm the job identity and time independently in the
+scheduler history. Keep both reports with the independent checkpoint.
+
+If the tree grows, retain the original observation. Verify the extension before
+using it as the start of the next quiet interval. Keep writes paused for the
+heartbeat. For example, with one intervening extension, run both commands.
+
+```bash
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json \
+  --extend > growth.json
+# Capture the next authenticated quiet signing response as scheduled.json.
+python scripts/check_registry_upgrade.py --release --registry "$REGISTRY" --ref "$REF" \
+  --checkpoint final.json --accepted accepted.json --previous first.json \
+  --previous growth.json --idle --scheduled scheduled.json > next.json
+```
+
+For each further extension, append another `--previous` in observation order.
+Retain every report. The checker revalidates all earlier signatures and their
+withdrawals against the current head. A missing or replaced withdrawal blocks
+the release. Only a verified idle heartbeat completes this check.
 
 ### From 0.4.2 to 0.5.0
 
@@ -326,17 +455,21 @@ migration starts finishes first; every later one is refused (`WriterFenced`).
 
 ## Going back
 
+For a registry that has signed a log head or whose signing history is unknown,
+keep the current database. The restore paths below cannot safely replace it.
+Follow the [incident runbook](incident-runbook.md#backup-and-restore).
+
 - **To a release with the same mark** (a patch that changed no table): run it. On the
   one-machine install, `./mendari-site rollback`.
 - **Across a mark:** the older release cannot open the database any more, and must not write to
   it under rules it does not know. Going back is a restore of the backup made before the upgrade,
   which drops what was decided since. On the one-machine install, `./mendari-site rollback`
-  first asks the older image, with a read-only command, whether it can open the database, and
-  when it cannot says so and changes nothing; `./mendari-site rollback --restore
-  backups/<the backup the upgrade made>` then asks, restores that backup with the version before
-  and starts it (the upgrade names the file and notes it in `backups/.upgrade`; the daily jobs
-  never delete it), and prints the commands that read what to re-apply from the database it
-  kept, with the newer image, the one that opens it
+  checks both stores and refuses an incompatible return before changing anything.
+  `./mendari-site rollback --restore backups/<the backup the upgrade made>` requires
+  the exact images and dump recorded by the upgrade. It asks for confirmation,
+  verifies the staged database with the previous image, restores and starts it with
+  automation held, then prints the commands to list what to re-apply from the
+  database it kept, using the newer image
   ([the runbook](incident-runbook.md#backup-and-restore), step 3). Elsewhere: restore
   the backup into a new database ([the runbook](incident-runbook.md#backup-and-restore)) and
   run the older release on it.
@@ -347,6 +480,12 @@ migration starts finishes first; every later one is refused (`WriterFenced`).
   migration (Neon's history: a branch made from a point in time before it, given to Production
   as its database), then a deployment of the older release on it; what was decided since is not
   on that branch. Within one mark, Instant Rollback works as it always has.
+
+A restore preserves the stored identity of an unsigned registry even if the
+site originally let Mendari choose the name. The staged and active registry
+origins must agree when both stores have an origin. Recovery checks the
+original database using its recorded image until the swap is confirmed.
+Keep both image digests available through the final verification.
 
 A backup an older release made can also be restored under the newer release: `./mendari-site
 restore` migrates it with the version that will serve it before it writes to it, and elsewhere

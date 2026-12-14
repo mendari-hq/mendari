@@ -50,7 +50,7 @@ from mendari.core.spec import (
 )
 from mendari.core.text import well_formed
 from mendari.errors import AgentValidationError, MendariError, ProviderError, Unavailable
-from mendari.providers import agent_calibration, deadline, fixture, reach
+from mendari.providers import agent_calibration, availability, deadline, fixture, reach
 from mendari.providers.base import (
     MAX_CALL_COST_USD,
     MAX_CALL_TOKENS,
@@ -66,6 +66,7 @@ from mendari.providers.base import (
     store_busy,
     unreadable_token,
 )
+from mendari.providers.draws import Prepared
 from mendari.providers.http import (
     ALLOW_LIST_BUSY,
     allowed_origins,
@@ -192,6 +193,7 @@ class AgentProvider(Provider):
                 actions=self.proposes,
                 outputs=self.outputs,
             )
+        self.can_overlap = self._mock is None
         if self.settings.service_id is not None:
             self.info = replace(self.info, model=self.settings.service_id)
         self.calibration: agent_calibration.Calibration | None = None
@@ -383,7 +385,10 @@ class AgentProvider(Provider):
         (`agent_calibration.calibrated`), and the call repeated when the variant says so
         (`repeat.repeated`). `answer_once` is one call, as the service answered it."""
         return repeated(
-            self, self.settings.repeat, lambda: self._calibrated(self.answer_once(inputs))
+            self,
+            self.settings.repeat,
+            lambda: self._calibrated(self.answer_once(inputs)),
+            prepare=lambda: self._prepare_draw(inputs),
         )
 
     def _calibrated(self, output: ProviderOutput) -> ProviderOutput:
@@ -400,6 +405,16 @@ class AgentProvider(Provider):
                 return self._answer_fixture(inputs)
             raise ProviderError("not_configured", f"set {ENDPOINT_ENV}")
 
+        return self._prepare(inputs, live).serial()
+
+    def _prepare_draw(self, inputs: Mapping[str, Any]) -> Prepared[ProviderOutput]:
+        live = self.live()
+        if live is None:
+            raise ProviderError("not_configured", f"set {ENDPOINT_ENV}")
+        request = self._prepare(inputs, live)
+        return Prepared(request.send, lambda raw: self._calibrated(request.finish(raw)))
+
+    def _prepare(self, inputs: Mapping[str, Any], live: Live) -> Prepared[ProviderOutput]:
         client = self._secure(live)
         refuse_if_over_quota()
         deadline.refuse_if_past()
@@ -419,36 +434,60 @@ class AgentProvider(Provider):
         if len(json.dumps(body)) > MAX_REQUEST_CHARS:
             raise ProviderError("invalid_input", "request exceeds the agent size limit")
 
+        deadline.refuse_if_past()
+        service = self.settings.service_id
+        identity = (
+            (self.agent.id, service)
+            if service
+            else (self.agent.id, self.info.slot, self.info.variant)
+        )
+        timeout_s = self.settings.timeout_seconds
+        permit = availability.admit(self, "agent", live.url, identity, timeout_s)
         self.charge()
         deadline.refuse_if_past()
-        with self.sending():
-            # Derived from the decision, the slot and the run (ADR-0037, section 3): the same call
-            # asked again (a retry here, the record's, a takeover's) sends the same key.
-            headers = {"idempotency-key": upstream_key(self.info.slot)}
-            if live.token:
-                token = live.token
-                if live.source == "deployment":
-                    # The deployment's own token, read from its settings: one no header can carry
-                    # is the deployment's, told apart before any call (ADR-0029, point 4).
-                    # Whatever the service answers it is the agent's: the service is the agent
-                    # under evaluation.
-                    try:
-                        token = sendable(live.token, TOKEN_ENV)
-                    except ProviderError as unsendable:
+        # Derived from the decision, the slot and the run (ADR-0037, section 3): the same call
+        # asked again (a retry here, the record's, a takeover's) sends the same key.
+        headers = {"idempotency-key": upstream_key(self.info.slot)}
+        if live.token:
+            token = live.token
+            if live.source == "deployment":
+                # The deployment's own token, read from its settings: one no header can carry
+                # is the deployment's, told apart before any call (ADR-0029, point 4).
+                # Whatever the service answers it is the agent's: the service is the agent
+                # under evaluation.
+                try:
+                    token = sendable(live.token, TOKEN_ENV)
+                except ProviderError as unsendable:
+                    # Historically this refusal occurred inside sending().
+                    # Preserve its unpriced attempt and a measured run's
+                    # cut_counted marker, without starting a transport.
+                    with self.sending():
                         raise account_refused(unsendable, TOKEN_ENV) from None
-                headers["authorization"] = f"Bearer {token}"
-            raw = post_json(
-                client,
-                live.url,
-                body,
-                headers=headers,
-                timeout_s=self.settings.timeout_seconds,
-                max_bytes=MAX_RESPONSE_BYTES,
-                retries=1,
-                # Off the deployment's list and allowed by an operator: `_secure` just read the
-                # list, checked the host, and gave the client that opens public addresses only.
-                allowed=live.source == "organization" and live.allowed,
-            )
+            headers["authorization"] = f"Bearer {token}"
+
+        def send() -> Any:
+            with self.sending(), availability.transport(permit):
+                return post_json(
+                    client,
+                    live.url,
+                    body,
+                    headers=headers,
+                    timeout_s=timeout_s,
+                    max_bytes=MAX_RESPONSE_BYTES,
+                    retries=1,
+                    # Off the deployment's list and allowed by an operator: `_secure` just read the
+                    # list, checked the host, and gave the client that opens public addresses only.
+                    allowed=live.source == "organization" and live.allowed,
+                )
+
+        def finish(raw: Any) -> ProviderOutput:
+            result = self._finish(raw)
+            availability.accepted(permit)
+            return result
+
+        return Prepared(send, finish)
+
+    def _finish(self, raw: Any) -> ProviderOutput:
         parsed = validate_response(raw, self.questions, actions=self.proposes, outputs=self.outputs)
         usage = parsed["usage"]
         self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])

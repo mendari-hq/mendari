@@ -12,6 +12,7 @@ release run them on the real images (scripts/check_image_licences.py)."""
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import importlib.util
 import io
 import json
@@ -84,6 +85,23 @@ def test_copyleft_components_publish_their_source() -> None:
             assert component.get("corresponding_source"), component["id"]
     for name in ("libxcrypt-4.5.2", "keyutils-1.5.8-3.el7", "keyutils-1.5.10-9.el8"):
         assert any(c["id"] == name and c["corresponding_source"] for c in COMPONENTS["component"])
+
+
+def test_the_archive_sdk_carries_its_notices_and_the_ca_bundle_source_is_pinned() -> None:
+    site = Path(str(importlib.metadata.distribution("botocore").locate_file("")))
+    dists = {d["name"]: d for d in notices.distributions(site, site, "venv")}
+    sdk = dists["botocore"]
+    assert {Path(p).name for p in sdk["licence_files"]} >= {"LICENSE.txt", "NOTICE"}
+    ca = next(c for c in COMPONENTS["component"] if c["id"] == "botocore-ca")
+    assert ca["licence"] == "MPL-2.0"
+    assert ca["version"] == sdk["version"] == LOCKED["botocore"]["version"]
+    (source,) = ca["corresponding_source"]
+    release = LOCKED["botocore"]["sdist"]
+    assert source["url"] == release["url"] and "sha256:" + source["sha256"] == release["hash"]
+    # The image's fallback when the scanner has no expression must also be readable.
+    for name in ("botocore", "jmespath", "python-dateutil", "six", "urllib3"):
+        parts = dists[name]["licence"].split(" AND ")
+        assert check.evaluate(" AND ".join(check.CLASSIFIERS.get(p, p) for p in parts), []) == 2
 
 
 def test_what_psycopg_binary_bundles_is_inventoried_for_both_architectures() -> None:
@@ -614,6 +632,41 @@ def test_a_scanned_sbom_passes_when_every_licence_is_allowed_and_everything_is_l
         "re2like": "https://pypi.org/project/re2like/1.0/",
         "ahash": "https://crates.io/crates/ahash/0.8.12",
     }
+
+
+def test_buildkits_dual_licence_needs_the_reviewed_dateutil_distribution() -> None:
+    site = Path(str(importlib.metadata.distribution("python-dateutil").locate_file("")))
+    (dist,) = (
+        d for d in notices.distributions(site, site, "venv") if d["name"] == "python-dateutil"
+    )
+    name, version = dist["name"], dist["version"]
+    assert version == "2.9.0.post0" == LOCKED[name]["version"]
+    alias = "LicenseRef-Dual-License"
+    package = _package(name, f"pkg:pypi/{name}@{version}", alias)
+    found = {
+        "dists": [dist],
+        "components": [],
+        "crates": [],
+        "sources": [],
+        "debian": {"packages": []},
+    }
+    assert check.scan(_sbom(package), found) == []
+    assert check.evaluate(alias, [], name) == 0
+    change: dict[str, Any]
+    for change in (
+        {"licence": "BSD License"},
+        {"licence_files": []},
+        {"licence_sha256": []},
+        {"licence_sha256": ["a" * 64]},
+        {"licence": "unknown"},
+    ):
+        assert check.scan(_sbom(package), {**found, "dists": [{**dist, **change}]})
+    assert check.scan(_sbom({**package, "licenseConcluded": "NO-SUCH-LICENSE"}), found)
+    assert check.scan(_sbom({**package, "name": "another"}), found)
+    for who, release in (("another", version), (name, "3.0.0")):
+        other = _package(who, f"pkg:pypi/{who}@{release}", alias)
+        mismatch = {**dist, "name": who, "version": release}
+        assert check.scan(_sbom(other), {**found, "dists": [mismatch]})
 
 
 def test_a_scanned_sbom_names_each_package_it_refuses() -> None:

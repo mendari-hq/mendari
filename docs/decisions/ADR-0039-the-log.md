@@ -670,10 +670,13 @@ All organizations of a deployment share one tree, as they share one chain.
     passed every check.
 - **In the hosted service:** the same tiles and heads, and each organization's entries apart
   (spec §8.2), go to a write-once object store: retention locked in compliance mode for 6
-  years, versioning on, in an account apart from the deployment's. Every scheduled run exports
-  the newest committed head, so every head served is in the store within the job's interval.
+  years, versioning on, in an account apart from the deployment's. Each successful scheduled run exports
+  committed heads in order, including heartbeats. A backlog or storage failure can extend
+  the gap. Measure it independently before claiming a bound.
   The owner selected AWS S3 Object Lock for the archive on 2026-12-12. Neon remains
-  the application database. The archive is phase 6 and has its own verification gates.
+  the application database. The phase 6 [archive procedure](../operations/log-export.md#hosted-archive-on-s3)
+  specifies bootstrap, progress receipts, retention, incident handling and recovery.
+  Live acceptance remains separate from synthetic verification.
   - **Who reads it** (spec §8.2). Public, and listable: `tile/` (hashes only), `heads/`,
     `checkpoint`, `log-keys.json` and the root entry. An organization's bundles are readable
     by that organization only, by credentials scoped to its prefix or, where the provider
@@ -894,10 +897,12 @@ the bridge retain their original bytes.
   takes the log's first trust entry from it.
 - **Entries of public kinds** (namespaces, agents, keys, evaluations, recalls: what the registry
   already shows) are public; others are served to the namespace's members.
-- **Clients and registries across versions.** A client of this release pulls from a registry
-  that serves no log, with a warning. Once it has seen a head of that registry it refuses one
-  that stops serving it. A 0.5.0 client ignores registry logs entirely; nothing in the registry
-  requires a client to read one, so the registry's log needs no deployment wait (the plan).
+- **Clients and registries across versions.** Without prior log trust, a client can pull
+  with a warning from a registry that has never served a log. Once the client has a shipped
+  log root or has learned a registry's log key, it requires the signed history. This applies
+  to the first pull from the hosted registry with the 0.5.1 client. A 0.5.0 client ignores
+  the log. Upgrade the registry, verify the migration and observe a scheduled idle heartbeat
+  [before distributing the pinned client](../operations/upgrades.md#from-050-to-051).
 
 ### 11. What it costs, and what it yields
 

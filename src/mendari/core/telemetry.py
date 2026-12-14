@@ -36,7 +36,9 @@ route has no `http.route`. No span has an event or a link.
 **Metrics** (`METRICS`): `mendari.http.requests` and `mendari.http.duration_ms` (method, route
 template, status class); `mendari.decisions` (agent, outcome or `error`, priority, shadow,
 workflow-linked) and `mendari.decision.duration_ms` (agent, outcome); `mendari.provider.calls`
-(agent, slot, variant, outcome); `mendari.db.sessions`, every session, exclusive or not (kind,
+(agent, slot, variant, outcome); during the serving circuit trial, `mendari.provider.draws`
+(agent, slot, variant, draw outcome), `mendari.provider.attempts` (agent, slot, variant)
+and `mendari.provider.breaker` (event). `mendari.db.sessions` counts every session (kind,
 exclusive, outcome); `mendari.store.busy`, each wait on the database that ran out (the wait,
 the kind); `mendari.decide.shed`, work that calls a model refused for want of a slot (why);
 `mendari.decision.rebuilt`, each decision rebuilt because a stop moved while it was made
@@ -153,6 +155,7 @@ DB_OUTCOME: Final = "mendari.db.outcome"
 PROVIDER_SLOT: Final = "mendari.provider.slot"
 PROVIDER_VARIANT: Final = "mendari.provider.variant"
 PROVIDER_OUTCOME: Final = "mendari.provider.outcome"
+PROVIDER_EVENT: Final = "mendari.provider.event"
 STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
 IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
@@ -194,6 +197,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         PROVIDER_SLOT,
         PROVIDER_VARIANT,
         PROVIDER_OUTCOME,
+        PROVIDER_EVENT,
         DB_KIND,
         DB_EXCLUSIVE,
         DB_OUTCOME,
@@ -244,6 +248,9 @@ HTTP_DURATION: Final = "mendari.http.duration_ms"
 DECISIONS: Final = "mendari.decisions"
 DECISION_DURATION: Final = "mendari.decision.duration_ms"
 PROVIDER_CALLS: Final = "mendari.provider.calls"
+PROVIDER_DRAWS: Final = "mendari.provider.draws"
+PROVIDER_ATTEMPTS: Final = "mendari.provider.attempts"
+PROVIDER_BREAKER: Final = "mendari.provider.breaker"
 DB_SESSIONS: Final = "mendari.db.sessions"
 STORE_BUSY: Final = "mendari.store.busy"
 DECIDE_SHED: Final = "mendari.decide.shed"
@@ -277,6 +284,27 @@ METRICS: Final = (
         "{call}",
         "Slots a decision asked, by what each came to: `ok` or its failure's code.",
         frozenset({AGENT_ID, PROVIDER_SLOT, PROVIDER_VARIANT, PROVIDER_OUTCOME}),
+    ),
+    Metric(
+        PROVIDER_DRAWS,
+        "counter",
+        "{draw}",
+        "Remote draws reaching circuit admission or a shared result, by outcome.",
+        frozenset({AGENT_ID, PROVIDER_SLOT, PROVIDER_VARIANT, PROVIDER_OUTCOME}),
+    ),
+    Metric(
+        PROVIDER_ATTEMPTS,
+        "counter",
+        "{attempt}",
+        "HTTP attempts for those draws, including retries.",
+        frozenset({AGENT_ID, PROVIDER_SLOT, PROVIDER_VARIANT}),
+    ),
+    Metric(
+        PROVIDER_BREAKER,
+        "counter",
+        "{event}",
+        "Serving circuit events, once per decision and upstream for each event.",
+        frozenset({PROVIDER_EVENT}),
     ),
     Metric(
         DB_SESSIONS,
@@ -856,17 +884,38 @@ def _slot(meters: _Instruments | None, agent: str, slot: str, variant: str) -> I
                 span.set({PROVIDER_OUTCOME: outcome})
     finally:
         if meters is not None:
-            named = meters.agent(agent)
-            past = named == OTHER  # an agent past the cap: its slots and variants with it
             meters.count(
                 PROVIDER_CALLS,
-                {
-                    AGENT_ID: named,
-                    PROVIDER_SLOT: OTHER if past else slot,
-                    PROVIDER_VARIANT: OTHER if past else variant,
-                    PROVIDER_OUTCOME: outcome,
-                },
+                {**_provider_names(meters, agent, slot, variant), PROVIDER_OUTCOME: outcome},
             )
+
+
+def _provider_names(meters: _Instruments, agent: str, slot: str, variant: str) -> Attributes:
+    named = meters.agent(agent)
+    return {
+        AGENT_ID: named,
+        PROVIDER_SLOT: OTHER if named == OTHER else slot,
+        PROVIDER_VARIANT: OTHER if named == OTHER else variant,
+    }
+
+
+def count_provider_draw(agent: str, slot: str, variant: str, outcome: str, attempts: int) -> None:
+    """A serving draw and each of its HTTP attempts, after all helpers have joined."""
+    meters = _heard()[1]
+    if meters is not None:
+        names = _provider_names(meters, agent, slot, variant)
+        if outcome not in ("ok", "timeout", "inconclusive", "unsent", "refused", "cached"):
+            outcome = ERROR
+        meters.count(PROVIDER_DRAWS, {**names, PROVIDER_OUTCOME: outcome})
+        for _ in range(attempts):
+            meters.count(PROVIDER_ATTEMPTS, names)
+
+
+def count_breaker(event: str) -> None:
+    """An upstream can span several slots. Report the transition without an identity."""
+    meters = _heard()[1]
+    if meters is not None and event in ("open", "refused", "probe", "reopen", "close", "untracked"):
+        meters.count(PROVIDER_BREAKER, {PROVIDER_EVENT: event})
 
 
 def db_session(kind: str, exclusive: bool) -> AbstractContextManager[Observed] | None:

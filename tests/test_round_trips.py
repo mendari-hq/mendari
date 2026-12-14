@@ -361,7 +361,10 @@ def test_the_count_is_what_the_wire_carries(
                     server.decide(example(case))
                 after = wire.counts()
                 assert measured.round_trips == after.round_trips - before.round_trips
-                assert measured.round_trips > 15 and measured.outside == 0
+                # Three two-turn lookups, a counter and a recording session.
+                # Additional turns on cache refresh must still match the proxy.
+                assert len(measured.sessions) >= 5 and measured.round_trips >= 13
+                assert measured.outside == 0
         seen = wire.counts()
     assert life.round_trips == seen.round_trips
     assert life.connections == seen.connections > 0

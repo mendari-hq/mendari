@@ -50,6 +50,7 @@ back from the database once committed (`heads.newest_head`)."""
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
@@ -71,7 +72,7 @@ from mendari.core.db import (
 )
 from mendari.core.log import ENGINE, REGISTRY, Layout, identity
 from mendari.core.log import walked as checkpoint
-from mendari.core.log.heads import REGISTRY_HEAD, Trusted, check_registry_time, verifier_key
+from mendari.core.log.heads import REGISTRY_HEAD, Anchor, Trusted, check_registry_time, verifier_key
 from mendari.core.log.tiles import (
     Checked,
     Tiles,
@@ -183,6 +184,8 @@ class Turn:
     more: bool = False
     ran: bool = True
     seen: int = field(default=0, compare=False)  # what a turn did is the rest
+    # Only a registry turn that committed this exact head can report it to the scheduler.
+    head_sha256: str | None = field(default=None, compare=False)
 
 
 class _Late(Exception):
@@ -275,6 +278,7 @@ class Integrator:
         *,
         origin: str | _AsRead | None = AS_READ,
         exported: Callable[[], str | None] = lambda: None,
+        anchor: Callable[[], Anchor] | None = None,
         introduce_root: Callable[[VerifierKey, int], str] | None = None,
         acceptance_key: bytes | None = None,
     ):
@@ -293,6 +297,8 @@ class Integrator:
         self._named = origin
         self._seeds = [seed for seed in (key, next_key) if seed is not None]
         self._exported = exported
+        self._anchor = anchor
+        self._held: Anchor | None = None
         self._introduce_root = introduce_root
         self._acceptance_key = acceptance_key
         self._published: str | None = None
@@ -338,6 +344,11 @@ class Integrator:
         return ended
 
     def _read_export(self) -> None:
+        if self._anchor is not None:
+            # Every signing turn, before the first SQL transaction, including rotation.
+            self._held = self._anchor()
+            self._published = self._held.note
+            return
         now = clock.monotonic()
         if self._read_at is None or now - self._read_at >= EXPORT_READ_S:
             self._published = self._exported()
@@ -438,7 +449,9 @@ class Integrator:
             if checked.size < size:
                 # A hosted registry can exhaust a scheduled run rechecking a prefix after
                 # rotation. Save authenticated progress independently of publishing a head.
-                if self._layout is REGISTRY and self._walk_key is not None:
+                if (
+                    self._layout is REGISTRY or self._anchor is not None
+                ) and self._walk_key is not None:
                     progress = checkpoint.written(origin, checked, self._walk_key)
                     return _Built(
                         [progress], None, Turn(more=True), checked=checked, saved=checked.size
@@ -447,6 +460,27 @@ class Integrator:
         if begun and Tiles(size, stored.tile).root() != checked.tree.root():
             raise LogRefused(log_format.TILES, size)
         state = self._state(origin, size, begun, checked, said, heads, stored, events, saved)
+        if self._held is not None:
+            held = self._held
+            if (
+                state.trusted is None
+                or state.trusted.root != held.root
+                or state.trusted.introductions[: len(held.introductions)] != held.introductions
+            ):
+                raise LogRefused(log_format.KEYS)
+            if held.note is not None:
+                # A consistency proof alone cannot distinguish histories that have lost
+                # an intermediate signed heartbeat or a prepared note.
+                expected = state.trusted.head(held.note)
+                found_note = db.one(
+                    "SELECT note, root FROM log_heads WHERE size = ? AND time = ?",
+                    (expected.size, expected.time),
+                )
+                if not found_note or (found_note["note"], found_note["root"]) != (
+                    held.note,
+                    expected.root,
+                ):
+                    raise LogRefused(log_format.ROLLED_BACK, expected.size)
         signing = self._signing(state, heartbeat, introduce)
         # A retry may affirm that a rotation is complete without writing a
         # new head. It requires exactly the evidence a new signature needs.
@@ -653,6 +687,7 @@ class Integrator:
                 )
             )
         head = None
+        head_sha256 = None
         if time is not None and trusted is not None:
             head = Head(
                 state.origin,
@@ -662,6 +697,8 @@ class Integrator:
                 walk.recall_hash(checked.size, signing_for=state.origin),
             )
             note = trusted.signed(head, self._seeds)
+            if self._layout is REGISTRY:
+                head_sha256 = hashlib.sha256(note.encode()).hexdigest()
             if failpoints.ENABLED:
                 failpoints.hit("log.sign", note=note)
             said = (head.size, head.time, head.root, note)
@@ -708,6 +745,7 @@ class Integrator:
         turn = Turn(
             leaves=len(rows),
             signed=head is not None,
+            head_sha256=head_sha256,
             introduced=signing.introduce,
             alert=None if signing.held is None else CLOCK,
             why=signing.held,

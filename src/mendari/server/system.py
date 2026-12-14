@@ -29,6 +29,7 @@ deployment is in use.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -752,13 +753,44 @@ def _log(d: Deployment) -> SystemCheck:
             "(log.lagging, log.untrusted, log.order, log.clock); the incident runbook says what "
             "each means.",
         )
+    detail = "The log is signed and follows the audit trail" + (
+        f" ({behind:,} events not yet in a signed head)." if behind else "."
+    )
+    if not log.get("archiving"):
+        return _check("log", AUDIT, label, "ok", detail)
+    run = d.runs.get("archive")
+    at = str(run["ran_at"]) if run else None
+    status = run["outcome"] if run else None
+    progress = re.fullmatch(
+        r"([0-9]{1,20}):([0-9]{1,20}):([0-9]{1,20})", str(run.get("detail") if run else "")
+    )
+    if status == "failed":
+        issue = "The independent archive could not be verified."
+    elif at is not None and _older(at, d.now, LOG_OVERDUE):
+        issue = "The archive has not been checked in the last hour."
+    elif progress is None or not int(progress[1]) or not int(progress[2]):
+        issue = "The independent archive has no verified checkpoint on record."
+    elif int(progress[3]):
+        issue = f"The archive is missing {int(progress[3]):,} signed leaves."
+    elif status != "ok":
+        issue = "The archive job has more work to finish."
+    else:
+        return _check(
+            "log",
+            AUDIT,
+            label,
+            "ok",
+            f"{detail} The independent archive covers {int(progress[1]):,} leaves.",
+            at=at,
+        )
     return _check(
         "log",
         AUDIT,
         label,
-        "ok",
-        "The log is signed and follows the audit trail"
-        + (f" ({behind:,} events not yet in a signed head)." if behind else "."),
+        "attention",
+        f"{detail} {issue}",
+        "Check the scheduled log job and the archive runbook before relying on external coverage.",
+        at=at,
     )
 
 

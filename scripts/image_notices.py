@@ -193,6 +193,10 @@ def distributions(root: Path, site: Path | None, env: str) -> list[dict[str, Any
             continue
         metadata = Parser().parsestr((info / "METADATA").read_text(encoding="utf-8"))
         stated = (metadata.get("License") or "").strip()
+        # Botocore brings python-dateutil into the image. Its two classifiers name both
+        # licences. The License field alone names neither (as in check_licences.py).
+        if canonical(metadata["Name"]) == "python-dateutil" and stated == "Dual License":
+            stated = ""
         classifiers = [
             c.split(" :: ")[-1]
             for c in metadata.get_all("Classifier") or []
@@ -221,6 +225,7 @@ def distributions(root: Path, site: Path | None, env: str) -> list[dict[str, Any
                 "env": env,
                 "licence": " ".join(licence.split()),
                 "licence_files": files,
+                "licence_sha256": [sha256(root / path.lstrip("/")) for path in files],
                 "native": bool(native),
                 "info": info,
             }
@@ -332,12 +337,12 @@ def inventory(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     libraries = []
     for site in (venv_site, base_site):
         for folder in sorted(site.glob("*.libs")) if site else []:
-            dist = canonical(folder.name.removesuffix(".libs"))
+            dist_name = canonical(folder.name.removesuffix(".libs"))
             for library in sorted(p.name for p in folder.iterdir()):
                 owners = [
                     c["id"]
                     for c in components
-                    if any(i["dist"] == dist for i in c["in"])
+                    if any(i["dist"] == dist_name for i in c["in"])
                     and any(fnmatch.fnmatch(library, g) for g in c.get("libs", []))
                 ]
                 if not owners:
@@ -348,22 +353,25 @@ def inventory(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     crates_by_key = {(c["name"], c["version"]): c for c in manifest["crates"]}
     used_crates: dict[tuple[str, str], set[str]] = {}
     purls = {base_purl(c["purl"]): c for c in components if "purl" in c}
-    for dist, entry in embedded_sboms(dists):
+    for dist_name, entry in embedded_sboms(dists):
         purl = entry.get("purl", "")
-        if purl.startswith("pkg:pypi/") and base_purl(purl).split("@")[0] == f"pkg:pypi/{dist}":
+        if (
+            purl.startswith("pkg:pypi/")
+            and base_purl(purl).split("@")[0] == f"pkg:pypi/{dist_name}"
+        ):
             continue  # the package itself
         if purl.startswith("pkg:cargo/"):
             if not entry.get("bom-ref", "").startswith("registry+"):
                 continue  # a crate of the package's own workspace: its code, its licence
             key = (entry["name"], entry["version"])
             if key not in crates_by_key:
-                missing.append(f"{dist}: crate {key[0]} {key[1]} is not in crates.toml")
-            used_crates.setdefault(key, set()).add(dist)
+                missing.append(f"{dist_name}: crate {key[0]} {key[1]} is not in crates.toml")
+            used_crates.setdefault(key, set()).add(dist_name)
             continue
         owner = purls.get(base_purl(purl)) if purl else None
-        if owner is None or not any(i["dist"] == dist for i in owner["in"]):
+        if owner is None or not any(i["dist"] == dist_name for i in owner["in"]):
             label = purl or f"{entry.get('name')} {entry.get('version')}"
-            missing.append(f"{dist}'s SBOM lists {label}: no component in components.toml")
+            missing.append(f"{dist_name}'s SBOM lists {label}: no component in components.toml")
 
     if python and not any(i["dist"] == "cpython" for c in components for i in c["in"]):
         missing.append(f"CPython {python}: no component lists what it incorporates")

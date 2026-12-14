@@ -242,7 +242,16 @@ def test_a_version_0_3_1_admitted_with_no_nul_byte_keeps_its_name_its_authors_an
         promoted: dict[str, Any] = {}
         for version in (mine, his):
             here = job_here(client, version["digest"], author)
-            reports = [theirs[version["digest"]]["report_id"], here["report_id"]]
+            earlier = theirs[version["digest"]]
+            for draft, current in ((here, earlier), (earlier, here)):
+                compared = client.get(
+                    "/api/store/comparisons",
+                    params={"draft": draft["id"], "current": current["id"]},
+                    headers=author,
+                )
+                assert compared.status_code == 200, compared.text
+                assert compared.json()["dataset"]["paired"] == here["total"] == earlier["total"]
+            reports = [earlier["report_id"], here["report_id"]]
             made = client.post(
                 "/api/store/promotions",
                 json={"version": version["digest"], "reports": reports, "reference": REFERENCE},

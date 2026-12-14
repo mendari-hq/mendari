@@ -193,11 +193,18 @@ class EvaluatingSite:
 class World:
     """One deployment, what it holds, and who may ask it for what."""
 
-    def __init__(self, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(
+        self,
+        mode: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        target: str | None = None,
+    ) -> None:
         self.mode, self.signed_in, self.tmp_path = mode, mode != "open", tmp_path
         self.memberships = mode in ("memberships", "registry")
         self.org = ORG if self.memberships else "default"
-        self.db = tmp_path / "contract.db"
+        self.db = target if target is not None else tmp_path / "contract.db"
         self.fresh = itertools.count(1)
         self.callers: dict[tuple[Any, ...], Headers] = {}
         self.made: dict[str, Any] = {}  # what is made once and asked for again
@@ -741,7 +748,7 @@ def _record(world: World) -> dict[str, Any]:
 LOG_KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the contract's own
 
 
-@recipe("GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
+@recipe("GET /api/log/archive", "GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
 def _logged(world: World) -> dict[str, Any]:
     world.logged()
     return {}

@@ -66,9 +66,11 @@ def _env(home: Path, venv: Path) -> dict[str, str]:
     """A new machine's environment: no Mendari or model settings (`_clean_env`), no Python
     path or environment of the clone's, a home nothing has written to, and the new environment's
     commands first on the path, as after activating it."""
-    env = _clean_env()
-    for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"):
-        env.pop(name, None)
+    env = {
+        name: value
+        for name, value in _clean_env().items()
+        if not name.startswith("PYTHON") and name not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT")
+    }
     env["HOME"] = str(home)
     env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
     return env

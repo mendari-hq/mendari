@@ -28,6 +28,7 @@ FUZZED: dict[str, str] = {
     # An agent's files, a decision's input and how deep JSON from outside nests, patterns and
     # templates, a workflow run's ids, sealed values, a signed checkpoint, a proposed action.
     "core/agent.py": CORE,
+    "core/_improvement.py": CORE,
     "core/nesting.py": CORE,
     "core/origin.py": CORE,
     "core/patterns.py": CORE,
@@ -41,6 +42,11 @@ FUZZED: dict[str, str] = {
     "core/decision.py": CORE,
     # An `Idempotency-Key` header, and a keyed request's body as its fingerprint reads it.
     "core/idempotency.py": CORE,
+    "core/layout.py": CORE,
+    "core/layout_catalog.py": CORE,
+    "core/replay_arithmetic.py": CORE,
+    "core/replay.py": CORE,
+    "core/replay_wire.py": CORE,
     "core/telemetry.py": CORE,  # a request's `traceparent` header, and its method
     # A release token a runner sends back, and the key set and introductions it is checked by.
     "release_format.py": CORE,
@@ -48,6 +54,8 @@ FUZZED: dict[str, str] = {
     "log_format.py": LOG,
     "core/log/identity.py": LOG,
     "hub/pull_log.py": LOG,
+    "core/log/s3.py": LOG,
+    "core/log/archive_store.py": LOG,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,
@@ -65,6 +73,7 @@ FUZZED: dict[str, str] = {
     "server/auth.py": SERVER_HUB,
     "server/backend_services.py": SERVER_HUB,
     "server/cds_clients.py": SERVER_HUB,
+    "server/cds_replay.py": SERVER_HUB,
     "server/scopes.py": SERVER_HUB,
     "server/origin.py": SERVER_HUB,
     "server/limits.py": SERVER_HUB,
@@ -85,10 +94,15 @@ FUZZED: dict[str, str] = {
     "hub/site_signing.py": SERVER_HUB,
     "hub/evaluations.py": SERVER_HUB,
     "hub/acceptance.py": SERVER_HUB,
+    "hub/admin_history.py": SERVER_HUB,
+    "client/_registry.py": SERVER_HUB,
     "hub/yank.py": SERVER_HUB,
     "hub/checkpoint.py": SERVER_HUB,
     "mcp.py": SERVER_HUB,
     "agent_kit.py": SERVER_HUB,
+    "server/fhir_replay.py": SERVER_HUB,
+    "server/registry_retries.py": SERVER_HUB,
+    "server/smart_replay.py": SERVER_HUB,
 }
 
 # Untrusted input reaches it only through a fuzzed parser's entry point, named beside it, and
@@ -119,6 +133,7 @@ THROUGH: dict[str, str] = {
 # What it reads of untrusted input was checked by a fuzzed parser first, named beside it: it is
 # handed that parser's result, never the raw input.
 AFTER: dict[str, str] = {
+    "core/policy_view.py": "core/replay_wire.py",
     "core/card.py": "core/agent.py",  # an agent's files, through the agent's own readers
     "providers/judge.py": "providers/llm.py",  # a model judge's answer is a model's
     "server/guard.py": "server/auth.py",  # a caller's credentials and scopes
@@ -139,6 +154,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/action_routes.py",
     "server/agent_routes.py",
     "server/app.py",
+    "server/archive_job.py",  # scheduler authentication before a request-scoped identity
     "server/connection_routes.py",
     "server/decide_routes.py",
     "server/errors.py",
@@ -152,6 +168,7 @@ OVER_HTTP: tuple[str, ...] = (
     "server/smart_check.py",
     "server/smart_routes.py",
     "server/store_routes.py",
+    "server/store_tests.py",  # authenticated version-test requests and aggregate replays
     "server/system_routes.py",
     "server/written_routes.py",
     "hub/registry.py",  # the registry's own routes, mounted under /registry in the fourth mode
@@ -179,7 +196,14 @@ OWN: tuple[str, ...] = (
     "notices.py",
     "settings.py",
     "hub/evaluation_page.py",
+    "hub/admin_approval.py",  # candidate rows from the registry's own opening
+    "hub/admin_keys.py",  # the middleware's typed claim and the database clock
+    "core/store_admin.py",  # the organization's signed-in administration results, from its own rows
+    "core/upload_lease.py",  # generated upload IDs and server-owned lease rows
+    "server/evaluation_replay.py",  # stored key bindings and the chosen evaluation configuration
+    "server/cds_cards.py",  # reconstruct cards from stored decisions and ordered references
     "core/audit/__init__.py",
+    "core/audit/_fhir_replay.py",  # scoped immutable rows and previously validated events
     "core/audit/_accounts.py",
     "core/audit/_administrative_events.py",
     "core/audit/_base.py",
@@ -213,10 +237,14 @@ OWN: tuple[str, ...] = (
     # the engine's log (ADR-0039): the chain's events and the log's own rows, whose heads and
     # introductions `log_format.py` reads
     "core/log/__init__.py",
+    "core/log/archive_stage.py",  # checked database rows under an exact signed head
+    "core/log/archive_session.py",  # encrypted local projection read only after authentication
+    "core/log/hosted.py",  # private progress authenticated by archive_store before decoding
     "core/log/export.py",  # the folder's last head and keys, which `log_format.py` reads
     "core/log/heads.py",
     "core/log/integrator.py",
     "core/log/runner.py",  # the integrator's batches: what a turn says, and the lag
+    "core/preflight.py",  # typed catalog census, already checked log evidence and local settings
     "core/log/tiles.py",
     "core/log/walked.py",
     "core/migration.py",
@@ -237,6 +265,8 @@ OWN: tuple[str, ...] = (
     "client/_client.py",  # the deployment a runner names: its answers; tokens as AFTER says
     # An evaluation the operator runs, on datasets the operator names.
     "evals/__init__.py",
+    "evals/_job_steps.py",  # persisted slice reservations and historical observations
+    "evals/_job_evidence.py",  # persisted job progress, report and first-slice evidence
     "evals/behaviour_tests.py",
     "evals/canonical.py",
     "evals/compare.py",
@@ -291,6 +321,8 @@ NO_INPUT: tuple[str, ...] = (
     "retrying.py",
     "client/__init__.py",
     "core/__init__.py",
+    "core/activation.py",  # typed rehearsal values constructed by the local controller
+    "core/activation_controller.py",  # steps over the checked transition and typed receivers
     "core/clock.py",
     "core/failpoints.py",
     "core/https_only.py",
@@ -302,16 +334,21 @@ NO_INPUT: tuple[str, ...] = (
     "hub/__init__.py",
     "hub/badge.py",
     "hub/opening.py",  # a registry session's reads of its own rows, and the rows it lays out
+    "providers/availability.py",  # typed timing evidence, no request or response parsing
     "providers/batch.py",
     "providers/calibration.py",
     "providers/check.py",
     "providers/credentials.py",
     "providers/deadline.py",
+    "providers/draws.py",  # schedules prepared calls, response parsing stays in each provider
     "providers/pace.py",
     "providers/repeat.py",
     "providers/signals.py",
     "server/__init__.py",
     "server/api_docs.py",
+    "server/fhir_contract.py",  # OpenAPI response schemas
+    "server/registry_contract.py",  # OpenAPI response schemas
+    "server/store_contract.py",  # store OpenAPI response schemas
     "server/asgi.py",
     "server/capacity.py",
     "server/headers.py",

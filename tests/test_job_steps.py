@@ -38,7 +38,7 @@ from mendari.core import tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import Update
 from mendari.core.decision import Decision
-from mendari.errors import EvaluationCut, EvaluationUnrecorded, StoreBusy, Unavailable
+from mendari.errors import EvaluationCut, EvaluationUnrecorded, JobPaused, StoreBusy, Unavailable
 from mendari.evals import store_jobs
 from mendari.evals.ledger import Ledger
 from mendari.evals.store_jobs import JobStore
@@ -102,21 +102,43 @@ class Counted:
             return int(db.one("SELECT COUNT(*) AS n FROM eval_reports")["n"])
 
     def claim_runs_out(self, job_id: str) -> None:
-        """A claim nobody gave back holds its slice for two minutes: said here by moving its end
-        into the past, on the test's own connection, where a caller waits them."""
+        """Move only an active claim's end into the past on the test's own connection."""
         with self.world.db._db.session(exclusive=True) as db:
             db.all(
-                "UPDATE store_jobs SET claimed_until = ? WHERE id = ? AND claim IS NOT NULL",
+                "UPDATE store_jobs SET claimed_until = ? "
+                "WHERE id = ? AND claimed_until IS NOT NULL",
                 (LONG_AGO, job_id),
             )
 
-    def to_its_end(self, job_id: str, after: Callable[[], None] = lambda: None) -> dict[str, Any]:
+    def resume_after_confirmation(self, job_id: str) -> dict[str, Any]:
+        """A test author consents only after an expired claim refuses ordinary progress."""
+        before = self.row(job_id)
+        built = self.built
+        try:
+            return self.advance(job_id)
+        except JobPaused as pause:
+            assert pause.paid_again and "without confirmation" in str(pause)
+            assert before["claimed_until"] == LONG_AGO and before["claim"].startswith("step:")
+            assert self.row(job_id) == before and self.built == built
+        with tenancy.acting_for(ORG_A):
+            return self.jobs.advance(ORG_A, job_id, pay_again=True)
+
+    def to_its_end(
+        self,
+        job_id: str,
+        after: Callable[[], None] = lambda: None,
+        *,
+        confirm_expired: bool = False,
+    ) -> dict[str, Any]:
         """The job advanced as a caller advances it, until it ends: again after a call a busy
         store refused (a `503` with a `Retry-After`), and, where a claim nobody could give back
         holds its slice, once that claim has run out. `after` runs when each call ends."""
+        run = self.resume_after_confirmation if confirm_expired else self.advance
         for _ in range(20 * CASES):
             try:
-                shown = self.advance(job_id)
+                shown = run(job_id)
+            except JobPaused:
+                raise
             except Unavailable:
                 shown = {"state": "refused"}
             finally:
@@ -316,7 +338,7 @@ def test_a_claim_that_could_not_be_given_back_holds_its_slice_until_it_runs_out(
 ) -> None:
     """The store refuses the cases' save for the whole call and the claim's release after it:
     the claim stays, the next call finds the slice held and does nothing, and once the claim has
-    run out the job goes on."""
+    run out the next call needs confirmation even for this synthetic local job."""
     made = Counted(world, monkeypatch)
     wanted = _ledger(world, made.to_its_end(made.a_job())["report_id"])
     job_id = made.a_job()
@@ -337,7 +359,10 @@ def test_a_claim_that_could_not_be_given_back_holds_its_slice_until_it_runs_out(
     held = made.advance(job_id)  # another call's slice, as far as this one can tell
     assert (held["state"], held["done"]) == ("running", 0) and made.built == built
     made.claim_runs_out(job_id)
-    ended = made.to_its_end(job_id)
+    with pytest.raises(JobPaused, match="without confirmation"):
+        made.advance(job_id)
+    assert made.built == built and made.row(job_id)["done"] == 0
+    ended = made.to_its_end(job_id, confirm_expired=True)
     assert ended["state"] == "done" and _ledger(world, ended["report_id"]) == wanted
 
 
@@ -427,7 +452,7 @@ def test_whichever_session_a_busy_store_refuses_the_job_reaches_its_one_report(
     for nth in range(1, sessions + 1):
         job_id, reports = made.a_job(), made.reports()
         busy.begin(nth, running)
-        ended = made.to_its_end(job_id, after=busy.calm)
+        ended = made.to_its_end(job_id, after=busy.calm, confirm_expired=True)
         assert busy.refused, f"session {nth} of {sessions} was never opened"
         assert ended["state"] == "done", (nth, ended)
         assert _ledger(world, ended["report_id"]) == wanted, nth  # each case in it once
@@ -835,7 +860,7 @@ def test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothi
             before = made.row(job_id)
             ended = False
             try:
-                ended = made.advance(job_id)["state"] in ("done", "failed")
+                ended = made.resume_after_confirmation(job_id)["state"] in ("done", "failed")
             except Unavailable as refused:
                 after, said = made.row(job_id), str(refused)
                 if after == before:

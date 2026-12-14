@@ -1,0 +1,123 @@
+{
+  "agents_sha256": "81686ff2d60dd5beb5a03161f8bcee697f3fa5938a945851b0af8ba2731793ca",
+  "backend": "sqlite",
+  "completed": {
+    "export": {
+      "elapsed_ms": 12909.098458,
+      "peak_rss_bytes": 132972544,
+      "typescript_leaves": 1000002,
+      "verified_leaves": 1000002,
+      "wall_ms": 116698.997583
+    },
+    "purge": {
+      "application_readable": 0,
+      "elapsed_ms": 100021.469625,
+      "interrupted_after_inputs": 0,
+      "notes": {
+        "checked": 344460,
+        "erased": 51670,
+        "unchecked": 0
+      },
+      "peak_rss_bytes": 113508352,
+      "remaining_copies": 2,
+      "removed": {
+        "idempotency_keys": 2,
+        "inputs": 100000,
+        "notes": 51670,
+        "written": 4
+      },
+      "turns": 53,
+      "verified_events": 1151673,
+      "wall_ms": 637739.187666
+    },
+    "rebuild": {
+      "database_bytes": 3686858752,
+      "elapsed_ms": 3817741.692375,
+      "notes": {
+        "checked": 396130,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "peak_rss_bytes": 396591104,
+      "turns": 245,
+      "verified_events": 1000000,
+      "wall_ms": 3819095.963167
+    },
+    "seed": {
+      "database_bytes": 3686858752,
+      "elapsed_ms": 3929047.775209,
+      "notes": {
+        "checked": 396130,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "peak_rss_bytes": 340721664,
+      "turns": 245,
+      "verified_events": 1000000,
+      "wall_ms": 3930142.199833
+    },
+    "tail": {
+      "elapsed_ms": 108733.082833,
+      "peak_rss_bytes": 115572736,
+      "verified_events": 570754,
+      "wall_ms": 113968.507875
+    },
+    "verify": {
+      "elapsed_ms": 209874.845541,
+      "notes": {
+        "checked": 396130,
+        "erased": 0,
+        "unchecked": 0
+      },
+      "peak_rss_bytes": 113164288,
+      "verified_events": 1000000,
+      "wall_ms": 214017.578167
+    }
+  },
+  "dependencies_sha256": "415fcced9df84f95ebbf1bbf3cf1e8df242e3543efbb6d5a05330c499e546dde",
+  "engine_sha256": "989a30cee770ac23f90a2ba3271aefd69301263238f99cf9d2d2a4933acbbeb2",
+  "failed": [
+    "queue"
+  ],
+  "format": "mendari-bench-scale/1",
+  "harness_sha256": "f02ccf7df9cf09fa3dfd05feb986a054c90b510057a97e24e5f998b3c7af7232",
+  "limits": {
+    "reserve_mib": 24576,
+    "rss_mib": 3072,
+    "scratch_mib": 12288,
+    "worker_seconds": 7200
+  },
+  "machine": {
+    "arch": "arm64",
+    "cache": "OS cache uncontrolled",
+    "cpus": 10,
+    "python": "3.12.12",
+    "release": "24.6.0",
+    "rss": "fresh worker only",
+    "sqlite": "3.50.4",
+    "system": "Darwin",
+    "workers": 1
+  },
+  "observed": {
+    "minimum_free_bytes": 79978176512,
+    "peak_scratch_bytes": 7707378939,
+    "sampled_group_rss_bytes": 666697728
+  },
+  "qualifying": false,
+  "reason": "worker-failed",
+  "rebuild_sha256": "1a150012b1a8c008e2786a791ecc67e78175c2af00fc973e07d08ae25b08a696",
+  "recipe": {
+    "events": 1000000,
+    "profile": "engine",
+    "seed": 41
+  },
+  "recipe_version": "e7-engineering/1",
+  "scope": "engineering",
+  "taken_utc": "2026-12-12T23:10:33+00:00",
+  "typescript": {
+    "build_ms": 2489.085084,
+    "lock_sha256": "4b946437e6a376b05e02861649e697f4f4e3bcdd7b83ea5af4622c38f66187b8",
+    "node": "v24.22.1"
+  },
+  "typescript_sha256": "a1adef01407bdfea745fe5f9c61f4f6afcc988c667a0915687d03543b625edc4"
+}

@@ -38,6 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
 GATE = (
     "src/mendari/core/policy.py",
+    "src/mendari/core/policy_view.py",
+    "src/mendari/core/replay_arithmetic.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
     "src/mendari/log_format.py",
@@ -1874,7 +1876,11 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     (held,) = handed_on({path: source})
     policy = ast.parse((ROOT / GATE[0]).read_text(encoding="utf-8")).body
     named = {node.name for node in policy if isinstance(node, ast.FunctionDef)}
-    assert held.endswith(f"mendari.core.policy: {', '.join(sorted(named))})")
+    assert held.endswith(
+        f"mendari.core.policy: {', '.join(sorted(named))}; "
+        "mendari.core.policy_view: begin, observed, observed_caps, observed_inputs, "
+        "probability_mass)"
+    )
     for case, source in {**NOT_FOLLOWED, **SHADOWED, **NO_NAMESPACE}.items():
         compile(source, "x.py", "exec")
         assert handed_on({"src/mendari/server/x.py": source}) == [], case

@@ -1,12 +1,12 @@
 # Engineering program status
 
-Updated 2026-12-12. The [engineering standard](../../docs/engineering-standard.md)
+Updated 2026-12-13 UTC. The [engineering standard](../../docs/engineering-standard.md)
 lists the acceptance checks. A release proves only the work its checks cover.
 
 ## Released
 
 - E0, E1 and E2 instrumentation are on main. Production provider concurrency and
-  circuit breakers remain separate under the reserved ADR-0032.
+  circuit breakers remain separate under the proposed ADR-0032.
 - 0.4.0 (#444, `1edf103e`) brought the counter pool, the first E3 write batches,
   the four hold-race fixes, retry support for the first keyed routes, signed
   action releases, effect receipts and the Python client. The E4 pooler trial
@@ -20,6 +20,142 @@ lists the acceptance checks. A release proves only the work its checks cover.
   readiness and public registry all reported 0.5.0. The registry's published
   acceptance key matches the shipped key. The engine log needs sign-in, so its
   first signed head has not yet been independently checked here.
+
+## Local integration
+
+The production baseline remains 0.5.0. The compatible reader keeps
+engine `/5` and accepts registry `/4`. New stores and ordinary upgrades
+use layout zero. A separately prepared engine may also have the two
+exact [queue indexes](e6-layout-bridge.md#queue-layout-recognition).
+There is no automatic expansion, activation or hosted migration here.
+
+[Draft #478](https://github.com/mendari-hq/mendari/pull/478) on
+`eng/program-integration` builds on [the registry
+draft](https://github.com/mendari-hq/mendari/pull/477). Keep previews
+independent of the production database and signing identity. This remains
+a research preview. Five of the fifteen engineering statements have no
+remaining item in the standard. Statements 2, 4–11 and 14 remain open.
+
+| Work | What has been exercised locally | Evidence still needed |
+|---|---|---|
+| E3 | Bounded Postgres reader pipelines reduced signed-in decision trips from 19 to 13 and fresh keyed trips from 26 to 18. The [pressure trial](e3-trials/pressure.md#measured-outcomes-on-december-13) still missed the 1.20× limit on both database paths. | Matched service trials at useful throughput, including the single-worker shape. Keep the 1.20× limit. |
+| E4 | [Application checks](e4-effect-matrix.md) exercised both sides of the business commit for 68 keyed operations on SQLite, Postgres and PgBouncer. The [callback run](e4-trials/callbacks.json) reconciled 886 online starts with calls and durable receipts across 12,013 requests, 1,175 dropped requests or answers and five simulated crashes. No duplicate decisions or repeated effects were observed. The [transport checks](e4-transport-matrix.md) cover 59 JSON methods, nine empty responses and the 37 exceptions to keyed replay. | The direct and pooled tests passed all 408 transaction interruption cases each. Real worker exits passed on three database paths. Drain older writers and reconcile outstanding uploads and unanswered requests before cutover. |
+| E5 | [Signed registry](e5-log.md) migration, withdrawals, first-pull checks and [archive recovery](e5-hosted-archive.md) on synthetic data. Both verifiers accepted an offline million-event archive. The [release test](../../tests/test_registry_upgrade_check.py) matched the prior acceptance and authenticated idle turn on SQLite and Postgres. | Independent deployed trust, scheduled heartbeat, external retention, access isolation and the measured gap to external coverage. |
+| E6 | The [bridge](e6-layout-bridge.md) matched the tagged source and wheel observations with the declared field changes. [Offline replay](e6-replay-trial.md) matched 144 detached historical judgments. All 24 stored `/5` cases stayed legacy. [Private SQLite fixtures](e6-fixture-observer.md#prepared-sqlite-trial) and the [activation controller](e6-activation-authority.md) remain isolated tests. | The [stricter predecessor collector](e6-previous-suite.md#ordinary-predecessor-observations) still needs two clean runs. A released bridge, complete expanded-layout coverage and independent deployment fencing must precede any `/6` write. |
+| E7 | [26 observations](e7-data-lifetime.md) directly examine 79 of 592 fields. The [survey](e7-rotation-survey.md), [head](e7-head-trial.md) and [row trials](e7-row-trial.md) use synthetic data. [Six 100,000-event builds](e7-trials/engineering-100k.md) agreed on the same logical fixture. | Database-enforced ownership, valid row domains, managed keys, cleanup of retained copies, large-scale and sustained operation. A blocked read can still leave a sealed copy. |
+| Providers | [Accounting](provider-accounting.md) and [paired repeats](provider-concurrency-and-availability.md#repeat-only-rest-trial) used simulated calls. With three primary and three checker draws at 20 ms of delay each, increasing the width to two raised p95 from 216.91 to 288.33 ms. Serving remains serial by default with the opt-in circuit off. | Sustained measurement and independent approval before a live trial. Speculative checks and circuit breaking remain disabled. |
+
+## Local build checks
+
+- A source archive and wheel each contained the expected 379 files.
+  Rebuilding from `e8107052` with different paths, source timestamps,
+  locale, time zone and file permissions produced identical bytes.
+  These packages have no release signature or publication provenance.
+- The wheel's own verifier reproduced the documented
+  [registry trust entry](../../docs/operations/registry.md#checking-a-version-against-the-signed-log).
+  The pinned log origin is `openhealth-hub-gray.vercel.app/mendari/registry-log`.
+  The existing acceptance identity is unchanged.
+- [The contract check](../../tests/contracts/README.md) matched the tag,
+  two wheel observations, two selected SQLite tests and an incompatible
+  control. Eight changes to descriptions of retry exceptions are bound
+  to their exact values. No released observation was rewritten.
+- Earlier integration checks passed 581 browser tests at `bb8831fd`
+  and 123 older-release tests at `acc95e88` with one skip. The latter
+  covered the 12 cached published versions through 0.5.0. The integrated
+  browser run at `4555347f` passed all 581 checks.
+  The earlier evidence applies to its recorded revision.
+- The [separate million-event check](e7-trials/queue-recovery.md) verified
+  the expected queue results, 1,000 input reads and 396,130 notes. A
+  request for an empty organization took 20.75 seconds on the loaded host.
+  A [disposable SQL comparison](e7-trials/queue-recovery.md#private-index-comparison)
+  matched all 12 pages. Adding an agent filter to the second index kept
+  a missing-agent lookup fast. The full trial remains incomplete.
+- Strict documentation, exclusions and notices passed for 78 pages.
+  Ruff and all nine import contracts passed. Mypy checked 949 files.
+
+| Local validation artifact | SHA-256 at `e8107052` |
+|---|---|
+| `mendari-0.5.1.tar.gz` | `170dbfadf2a2b93a6833c7ea3bb170f69128f2d363edc176cb4eccc933e62519` |
+| `mendari-0.5.1-py3-none-any.whl` | `5132187859304b0f0dfd781a507cca18e7eb15120a55262326913b00dfe914d9` |
+
+## Integrated verification on 2026-12-13 UTC
+
+The original Python 3.12 run at `32054a08` used six workers, SQLite,
+isolated Postgres 16.16 and PgBouncer. **23,375 passed, 94 skipped and
+five failed** out of 23,474 collected cases. The lock check observed 99
+exclusive sites. Reopening the log reached 11 statements. The ordinary
+guarded business commits retained their one-statement boundary.
+
+All five failures passed in a focused run at `41321608`. It included
+the test files assigned to the worker whose paths showed gaps in the
+coverage report, the affected checks and new controls. **5,079 passed,
+22 skipped and zero failed**. The runs overlap. The entire suite ran
+once, followed by the focused check. Each failed node ID was matched
+to its passing result.
+
+- The deployment inventory now checks the serial repeat default in
+  the operations guide, Compose, the on-premises example and Kubernetes.
+- Two inventory checks now recognize the offline circuit table's local
+  salt. The job check follows a measured slice through its caller to
+  the publisher that handles a cut.
+- A pooled rollback check compared rows returned in different orders.
+  Restoring identical rows in reverse insertion order reproduced it on
+  SQLite. The test now reads every table by its primary key. Its new
+  control also checks that a real append changes the snapshot. Both
+  cases passed on SQLite, direct Postgres and PgBouncer.
+
+The combined report measured **97.29% of statements** (63,134 of 64,894)
+and **93.95% of branches** (19,896 of 21,178). Changed-code coverage was
+96.62% against `5a76ab65` and 96.80% against `079ed81f`. Between the
+two measurements only API help and retry explanations changed in the
+package. The coverage tool raised 20 floors at `3ecebb9a`. Both base
+comparisons passed and all 229 coverage-rule tests passed.
+
+The fresh mutation run at `32054a08` passed **6,244 of 6,244** counted
+mutants. The checker confirmed the 17 existing equivalences separately.
+The six measured modules are unchanged in the final candidate.
+
+The three follow-up reviews completed against `ed7b30d4`. The receipt
+checks now require durable events. The replay trial checks the original
+row digest and the named synthetic input. The queue and retention review
+confirmed the tested semantics and found remaining work on organization
+indexing, reader attribution and diagnostic reproducibility.
+None of these runs proves hosted behavior or constitutes release approval.
+
+### Follow-up evidence for the compatible reader
+
+The [release check](../../scripts/check_registry_upgrade.py) now needs the
+original acceptance, final signed checkpoint, an independent listed pull
+and a later idle signature tied to the authenticated scheduler response.
+Retain every intermediate observation across growth. A larger consistent
+tree must preserve every previously observed withdrawal. Capture the
+acceptance before migration. Its timestamp alone cannot prove the order
+of observations on the same UTC day.
+
+Real 0.5.0 inserts and a deliberately incompatible required column were
+checked on both database engines. The [two-URL startup measurement](e6-layout-bridge.md#complete-startup-over-separate-urls)
+recorded the serving snapshot separately. Each new queue index adds
+one catalog row on open. A long Postgres agent ID still receives a full
+equality check after an indexed prefix lookup. [Kubernetes upgrades](../../deploy/kubernetes/migrate.yaml)
+must drain earlier Jobs and check both stores after interrupted migration.
+
+At `a2163f75` the wheel and source archive each installed in a fresh
+environment and ran the eleven synthetic triage checks. The two builds
+matched byte for byte. An independent comparison of the installed 0.5.0
+wheel and both candidate packages found the same 600 outcomes,
+recommendations, priorities, reasons, answers and usage. All three runs
+automated 326 synthetic cases, including nine wrong automations. The
+[regression](../../tests/test_demo_release.py) also compares the other
+stable decision fields. A later build still needs its own artifact checks.
+
+CI run 49153327278 exposed a test-only cost increase from setting up
+a rollback inside a business transaction. [Moving that setup](e4-effect-matrix.md#losing-the-database-reply)
+kept the one-statement limit. The independent lock check passed on the
+revised sample. Two of three coverage jobs reached the 30-minute limit at
+95% and 94%. The new six-part split assigns every file to one half of its
+previous partition. The saved 23,856 selected nodes partitioned into
+3,034, 3,337, 5,078, 4,014, 3,654 and 4,739. The test population, per-job
+timeout, coverage floors and lock checks remain in force.
 
 ## Remaining acceptance work
 
@@ -36,8 +172,8 @@ lists the acceptance checks. A release proves only the work its checks cover.
   in a separate account with six-year compliance retention. Neon remains the
   application database. Keep live infrastructure evidence distinct from local tests.
 - [ ] E3 and E4 follow-up. Close the tenant latency gap, measure the outstanding
-  workload shapes and implement the remaining `pending` replay routes. The build
-  dependency pins and reproducibility check merged in #476 (`079ed81f`).
+  workload shapes and verify uncertain commits, restarts and mixed writers.
+  The build dependency pins and reproducibility check merged in #476 (`079ed81f`).
 - [ ] E6. Persist replay inputs and release corpora, check versioned contracts,
   drill upgrades and rollback, retain the recovery journal off the database and
   measure actual recovery time and data loss.

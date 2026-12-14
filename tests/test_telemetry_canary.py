@@ -159,6 +159,7 @@ METRIC_ATTRIBUTES = {
     "mendari.store.wait",
     "mendari.shed.reason",
     "mendari.idempotency.state",
+    "mendari.provider.event",
 }
 # Each instrument the record names, with its kind.
 INSTRUMENTS = {
@@ -167,6 +168,9 @@ INSTRUMENTS = {
     "mendari.decisions": "counter",
     "mendari.decision.duration_ms": "histogram",
     "mendari.provider.calls": "counter",
+    "mendari.provider.draws": "counter",
+    "mendari.provider.attempts": "counter",
+    "mendari.provider.breaker": "counter",
     "mendari.db.sessions": "counter",
     "mendari.store.busy": "counter",
     "mendari.decide.shed": "counter",
@@ -190,6 +194,7 @@ def test_the_allow_lists_are_the_records_and_each_signal_declares_only_names_on_
         "mendari.store.wait",
         "mendari.shed.reason",
         "mendari.idempotency.state",
+        "mendari.provider.event",
     }
     assert only_metrics == METRIC_ATTRIBUTES - SPAN_ATTRIBUTES
     # No organization on a metric: one a deployment would keep a series for each of.
@@ -287,6 +292,8 @@ def test_with_nobody_listening_a_hook_reads_no_clock_and_makes_nothing(
     )
     assert all(hook is telemetry.UNOBSERVED for hook in hooks)
     assert telemetry.db_session("sqlite", True) is None
+    telemetry.count_provider_draw("a/b", "slot", "remote", "ok", 1)
+    telemetry.count_breaker("close")
     with telemetry.UNOBSERVED as seen:
         seen.answered(200)
         seen.decided("AUTO", "routine")
@@ -311,6 +318,8 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
         telemetry.count_shed("slots")
         telemetry.count_rebuilt("sqlite")
         telemetry.count_bytes_over("sqlite")
+        telemetry.count_provider_draw("a/b", "slot", "remote", "ok", 1)
+        telemetry.count_breaker("close")
 
     spans_only, measurements_only = Capture(), Capture()
     with telemetry.override(tracer_provider=spans_only.tracer_provider):
@@ -864,17 +873,21 @@ def test_a_metric_names_sixty_four_agents_and_calls_the_rest_other(heard: Captur
     for agent in [*agents, *agents]:  # each twice: one already named keeps its name
         with telemetry.deciding(agent, "1.0.0", shadow=False, linked=False) as seen:
             with telemetry.provider_call(agent, f"slot-of-{agent}", f"variant-of-{agent}"):
-                pass
+                telemetry.count_provider_draw(
+                    agent, f"slot-of-{agent}", f"variant-of-{agent}", "ok", 1
+                )
             seen.decided("AUTO", "routine")
     cap = telemetry.MAX_METRIC_AGENTS
-    for name in ("mendari.decisions", "mendari.decision.duration_ms", "mendari.provider.calls"):
+    providers = ("mendari.provider.calls", "mendari.provider.draws", "mendari.provider.attempts")
+    for name in ("mendari.decisions", "mendari.decision.duration_ms", *providers):
         named = [one.attributes["mendari.agent.id"] for one in heard.measured(name)]
         assert set(named) == {*agents[:cap], "other"}, name
         assert named.count("other") == 12 and named.count(agents[0]) == 2, name
-    calls = heard.measured("mendari.provider.calls")
-    slots = {one.attributes["mendari.provider.slot"] for one in calls}
-    variants = {one.attributes["mendari.provider.variant"] for one in calls}
-    assert len(slots) == len(variants) == cap + 1 and "other" in slots and "other" in variants
+    for name in providers:
+        calls = heard.measured(name)
+        slots = {one.attributes["mendari.provider.slot"] for one in calls}
+        variants = {one.attributes["mendari.provider.variant"] for one in calls}
+        assert len(slots) == len(variants) == cap + 1 and "other" in slots and "other" in variants
     assert {span.attributes["mendari.agent.id"] for span in heard.spans} == set(agents)
     # Another listener starts its own count: the cap is each listener's.
     again = Capture()
@@ -1563,6 +1576,9 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     }
     assert {one.name for one in heard.measurements} >= set(INSTRUMENTS) - {
         "mendari.store.busy",
+        "mendari.provider.draws",  # only in the opt-in trial (tests/test_provider_controls.py)
+        "mendari.provider.attempts",
+        "mendari.provider.breaker",
         "mendari.decide.shed",
         "mendari.decision.rebuilt",  # only when a stop moves while a decision is made
         "mendari.lock.bytes_over",  # only when an invariant is broken
@@ -1584,7 +1600,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
 # What the fourth way of running adds to the first three: sign-in with memberships, the agent
 # registry mounted under the engine, and an organization's agent store: every route there is.
 EVERYTHING = "memberships, registry and store"
-DOCUMENTED = {"off": 98, "hash": 98, "encrypt": 98, EVERYTHING: 195}
+DOCUMENTED = {"off": 98, "hash": 98, "encrypt": 98, EVERYTHING: 196}
 
 
 @pytest.mark.parametrize("mode", list(DOCUMENTED))

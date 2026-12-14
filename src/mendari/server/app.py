@@ -59,15 +59,16 @@ from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
+from mendari.providers import availability, draws, provider_allow_list
 from mendari.providers import http as provider_http
-from mendari.providers import provider_allow_list
-from mendari.server import api_docs, security_log, sessions
+from mendari.server import api_docs, evaluation_replay, security_log, sessions, store_tests
 from mendari.server.action_routes import add_action_routes
 from mendari.server.agent_routes import (
     add_agent_report_routes,
     add_agent_routes,
     add_eval_routes,
     declared_actions,
+    evaluation_answer,
     jobs_on_a_model,
 )
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
@@ -80,6 +81,7 @@ from mendari.server.cors import Cors
 from mendari.server.decide_routes import add_cds_routes, add_decide_routes
 from mendari.server.errors import add_error_handlers, error_response
 from mendari.server.feedback_routes import _NOTE, add_feedback_routes
+from mendari.server.fhir_replay import FhirDecisions
 from mendari.server.fhir_routes import MAX_SEARCH_FORM_BYTES, add_fhir_media_types, add_fhir_routes
 from mendari.server.governance_routes import add_governance_routes
 from mendari.server.guard import BodyCap, add_guard, body_within_s, give_slot_back
@@ -92,12 +94,16 @@ from mendari.server.headers import (
 from mendari.server.health_routes import add_health_routes, health_details_for
 from mendari.server.hub_routes import add_hub_routes
 from mendari.server.idempotency import (
+    ROUTES,
     Idempotency,
     action_replay,
+    approval_replay,
     decision_replay,
     effect_replay,
     hold_replay,
     look_up_first,
+    notice_replay,
+    outcome_replay,
 )
 from mendari.server.limits import DailyCap, Limiter, client_ip, limit_settings
 from mendari.server.log_routes import LogAnswers, add_log_routes
@@ -354,7 +360,9 @@ def create_app(
     work_share = settings.max_decisions_per_org(most_work, threads)
     # Each pool the remote calls go out through holds one connection for every call the slots
     # admit at once, so that no call waits for one: a wait there is the deployment's (ADR-0029).
-    provider_http.size_pools(most_calls(most_work, threads))
+    width = settings.provider_draw_width()
+    breaker = settings.provider_breaker()
+    provider_http.size_pools(most_calls(most_work, threads, width))
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
     stop = Stop(settings.drain_s())  # likewise
     security_log.configure()
@@ -370,9 +378,19 @@ def create_app(
     # Likewise a malformed MENDARI_LOG_KEY, MENDARI_LOG_NEXT_KEY, MENDARI_LOG_BATCH_MS or
     # MENDARI_LOG_LAG_ALERT_S (ADR-0039).
     log_settings = settings.log_settings()
+    if log_settings.archive is not None and (
+        not os.environ.get("VERCEL")
+        or os.environ.get("VERCEL_ENV") != "production"
+        or not cron_secret
+    ):
+        raise MendariError("the hosted log archive requires Vercel production and CRON_SECRET")
     if registry_on:
         # Check the whole configured key set before startup can migrate either store.
         settings.registry_log_settings()
+        if migrating:
+            from mendari.core.migration import check_mounted_start
+
+            check_mounted_start(str(db_path), migrate_url=migrate_url)
     releases = (
         None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
     )
@@ -506,6 +524,9 @@ def create_app(
     )
     # Every served agent, found and built once, here, and never in a request
     # (`server/serving.py`).
+    draw_pool = (
+        draws.Dispatcher(most_work or threads, status_org=status_org) if width == 2 else None
+    )
     serving = start_serving(
         store=store,
         agents_paths=agents_paths,
@@ -520,6 +541,9 @@ def create_app(
         validation=validation,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        draw_pool=draw_pool,
+        circuits=availability.CircuitTable() if breaker else None,
+        status_org=status_org,
     )
     agents, served_here = serving.agents, serving.served_here
     agent_or_404, decision_for = serving.agent_or_404, serving.decision_for
@@ -559,6 +583,8 @@ def create_app(
                 registry_app.state.registry_log.start()
             yield
         finally:
+            if draw_pool is not None:
+                draw_pool.close()
             if registry_app is not None:
                 registry_app.state.registry_log.stop()
             log_runner.stop()
@@ -705,7 +731,20 @@ def create_app(
         releases=releases,
         log=log_answers,
     )
-    add_log_routes(app, receipts, asker=receipt_asker)
+
+    def archive_binding(org: str) -> dict[str, Any] | None:
+        if log_settings.archive is None:
+            return None
+        from mendari.core.log.archive_session import binding
+
+        return binding(store, log_settings.archive, org)
+
+    add_log_routes(
+        app,
+        receipts,
+        asker=receipt_asker,
+        archive_binding=archive_binding if auth.enabled else None,
+    )
     add_action_routes(app, store, decision_for=decision_for, releases=releases)
     add_agent_report_routes(
         app,
@@ -738,12 +777,12 @@ def create_app(
     add_eval_routes(
         app,
         store,
-        agent_or_404=agent_or_404,
         decision_for=decision_for,
         dataset_for=serving.dataset_for,
         budget=budget,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        connections=connection_store if connections_on else None,
         jobs_served=jobs_on_a_model(store_on=store_on, org_limits=org_limits),
     )
 
@@ -856,9 +895,25 @@ def create_app(
         logged_reads=logged_reads,
         phi=phi,
     )
+    keys = store.idempotency
+    key_secret = idempotency.derived_key(phi.hash_key)
+    # A decision's lease: its deadline, its record's first try, its read back and the client's
+    # margin (ADR-0037, section 2, point 5). Evaluations bound the entire run separately.
+    decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+    fhir_decisions = FhirDecisions(
+        store,
+        serving.installed_by_digest,
+        site_maps,
+        connection_store if connections_on else None,
+        receipts,
+        deadline_s,
+    )
     add_cds_routes(
         app,
         store,
+        fhir=fhir_decisions,
+        secret=key_secret,
+        lease_s=decision_lease_s,
         served_here=served_here,
         decision_for=decision_for,
         cds=cds,
@@ -889,27 +944,67 @@ def create_app(
     # Idempotency keys (ADR-0037, section 2): innermost of all, inside the body's cap (whose
     # limits its read of a keyed request's body meets) and inside the guard (which has signed the
     # caller in, and looked the key up before the model's slot and the limits).
-    keys = store.idempotency
-    key_secret = idempotency.derived_key(phi.hash_key)
-    # A decision's lease: its deadline, its record's first try, its read back and the client's
-    # margin (ADR-0037, section 2, point 5); any other keyed route's is a minute.
-    decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+    decision_routes = {
+        f"{method} {path}"
+        for (method, path), route in ROUTES.items()
+        if route.policy == "keyed" and route.result_kind == "decision"
+    }
+    leases = dict.fromkeys(decision_routes, decision_lease_s)
+    leases[f"POST {evaluation_replay.PATH}"] = evaluation_replay.LEASE_S
+    leases[f"POST {store_tests.PATH}"] = evaluation_replay.LEASE_S
     app.add_middleware(
         Idempotency,
         keys=keys,
         secret=key_secret,
+        accepted=store.replay_accepted,
+        fhir=fhir_decisions,
         replays={
+            "evaluation": lambda row: evaluation_answer(store, row),
             "decision": decision_replay(
                 store, NOTICE, tokens=releases is not None, receipts=receipts
             ),
             "action": action_replay(store, NOTICE, tokens=releases is not None),
+            "outcome": outcome_replay(store),
+            "review": lambda row: store.replay_review(row.ids, row.org),
+            "feedback": lambda row: store.replay_feedback(row.ids, row.org),
+            "erase": lambda row: store.replay_erasure(row.ids, row.org),
+            "grade": WrittenStore(store).replay_grade,
+            "notice": notice_replay(store),
+            "create_api_key": store.replay_api_key,
+            "rotate_api_key": store.replay_api_key,
+            "create_invitation": lambda row: store.replay_invitation(row, auth.review_org),
+            "handle_access_request": lambda row: store.replay_access_handled(row, auth.review_org),
+            "set_membership_roles": lambda row: store.replay_roles(row, auth.review_org),
+            "register_client": lambda row: store.replay_client(
+                row, None if backend is None else backend.token_url
+            ),
+            "replace_client_keys": lambda row: store.replay_client(row, None),
+            "clear_connection": lambda row: store.replay_removal(
+                row.ids, row.org, "agent_connection.cleared"
+            ),
+            "revoke_api_key": lambda row: store.replay_removal(row.ids, row.org, "key.revoked"),
+            "revoke_invitation": lambda row: store.replay_removal(
+                row.ids, row.org, "invitation.revoked"
+            ),
+            "revoke_client": lambda row: store.replay_removal(row.ids, row.org, "client.revoked"),
+            "remove_membership": lambda row: store.replay_removal(
+                row.ids, row.org, "membership.removed"
+            ),
+            "approval": approval_replay(store, "governance.approved", "governance"),
+            "revoke_approval": approval_replay(store, "governance.revoked", "governance"),
+            "registry_approval": approval_replay(
+                store, "registry_agent.approved", "registry_approval"
+            ),
+            "revoke_registry_approval": approval_replay(
+                store, "registry_agent.revoked", "registry_approval"
+            ),
             "hold": hold_replay(store, lifted=False),
             "lift": hold_replay(store, lifted=True),
             "start": effect_replay(store, actions.STARTED),
             "receipt": effect_replay(store, actions.EFFECTED),
         },
-        lease_s=lambda name: decision_lease_s if name.endswith("/decide") else 60.0,
-        ids=lambda kind: (str(engine_ids.uuid4()),) if kind == "decision" else (),
+        lease_s=lambda name: leases.get(name, 60.0),
+        ids=lambda kind: (str(engine_ids.uuid4()),) if kind in ("decision", "evaluation") else (),
         routes=lambda: app.router.routes,
     )
     # Innermost, so the route reads through it directly: Starlette's `@app.middleware("http")`
@@ -933,7 +1028,7 @@ def create_app(
         acknowledged=acknowledged,
         work=model_work,
         threads=threads,
-        keyed=partial(look_up_first, keys, key_secret),
+        keyed=partial(look_up_first, keys, key_secret, auth=auth),
     )
 
     # Outside the guard, so a registered origin's preflight is answered before it and its
@@ -976,6 +1071,7 @@ def create_app(
         # tokens; it holds no shared secret (LP-19g).
         registry_store = RegistryStore(db_path, migrate_url=migrate_url, migrate=migrating)
         watch_store(registry_store)
+        serving.readiness.mount_registry(registry_store.ping, lambda: registry_store.writes_refused)
         registry_app = create_registry_app(store=registry_store)
         app.state.registry_log = registry_app.state.registry_log
         # The engine's body limit, innermost in the registry too (as above, and for the same
@@ -1000,7 +1096,12 @@ def create_app(
             claims = app.state.registry_store.claims(org=org, namespace=namespace)
             return any(claim["status"] == "approved" for claim in claims)
 
-        from mendari.evals.store_jobs import JobStore
+        from mendari.evals import _job_steps
+        from mendari.evals.store_jobs import SLICE_REQUEST_S, JobStore
+
+        leases[f"POST {_job_steps.PATH}"] = (
+            SLICE_REQUEST_S + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+        )
 
         agent_store = AgentStore(store)
         app.state.agent_store = agent_store
@@ -1050,6 +1151,7 @@ def create_app(
             served=lambda: agents,
             claimed=claimed_namespace,
             deadline_s=deadline_s,
+            test_budget=None if budget is None else budget.for_evaluation(),
             jobs=store_jobs,
             limits=lambda: org_limits,
             on_promotion=forget_promoted,

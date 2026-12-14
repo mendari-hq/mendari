@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check a migrated registry from a clean client using only its public read endpoints.
 
-Give the client the signed checkpoint taken with old writers stopped. Keep the first
-report outside the deployment. Pass it back with --previous after a scheduled turn.
+Give the client the signed checkpoint taken with old writers stopped. For a release
+use --release and --accepted twice. Keep the first report outside the deployment.
+Repeat with --previous, --idle and --scheduled after a quiet signing turn.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +23,7 @@ import httpx
 from mendari import log_format as fmt
 from mendari.core import clock
 from mendari.errors import HubError, MendariError
-from mendari.hub import acceptance, pull_log
+from mendari.hub import acceptance, pull_log, yank
 from mendari.hub import checkpoint as signed
 from mendari.hub.client import RegistryClient, fetch, pinned_in
 
@@ -96,21 +99,72 @@ def _verify_bridge(data: bytes, note: str, head: fmt.Head, expected: str) -> Non
         raise CheckFailed("the signed bridge does not name the final registry checkpoint")
 
 
+def _digest(value: dict[str, Any]) -> str:
+    return hashlib.sha256(fmt.written(value).encode()).hexdigest()
+
+
+def _heartbeat(path: Path, note: str) -> None:
+    """Match the operator's authenticated scheduler response to the public signed note."""
+    report = _document(path)
+    turn = report.get("registry")
+    if (
+        report.get("more") is not False
+        or report.get("alert", True) is not None
+        or not isinstance(turn, dict)
+        or turn.get("signed") is not True
+        or turn.get("more") is not False
+        or turn.get("alert", True) is not None
+        or turn.get("leaves") != fmt.Number("0")
+        or turn.get("head_sha256") != hashlib.sha256(note.encode()).hexdigest()
+    ):
+        raise CheckFailed("the scheduled registry result does not confirm this idle heartbeat")
+
+
+def _withdrawals(client: RegistryClient, old: fmt.Head, current: Mapping[str, str]) -> None:
+    """A consistency proof covers leaves. Also authenticate the previous withdrawal set."""
+    status, raw = client.log_read("recalls", fmt.MAX_RECALLS_BYTES, size=old.size)
+    if status != 200:
+        raise CheckFailed("previous registry withdrawals unavailable")
+    saved = fmt.read_recalls(raw)
+    if (
+        saved.origin != old.origin
+        or saved.size != old.size
+        or fmt.recalls_hash(saved.recalls) != old.recalls
+        or any(current.get(item.version) != item.event_hash for item in saved.recalls)
+    ):
+        raise CheckFailed("the signed withdrawal history is inconsistent")
+
+
 def verify(
     client: RegistryClient,
     *,
     ref: str,
     checkpoint: Path,
     accepted: Path | None = None,
-    previous: Path | None = None,
+    previous: Path | Sequence[Path] | None = None,
     idle: bool = False,
+    release: bool = False,
+    scheduled: Path | None = None,
+    extend: bool = False,
 ) -> dict[str, Any]:
     """Check the original acceptance key, initial root and a real version at one signed head."""
-    if idle and previous is None:
+    history = (previous,) if isinstance(previous, Path) else tuple(previous or ())
+    if idle and not history:
         raise CheckFailed("an idle heartbeat check needs a previous signed report")
+    if extend and (not release or not history or idle or scheduled is not None):
+        raise CheckFailed("an extension needs prior release evidence and cannot count as idle")
+    if len(history) > 1 and not release:
+        raise CheckFailed("multiple previous reports require a release check")
+    if release and accepted is None:
+        raise CheckFailed("a release check requires the pre-upgrade acceptance")
+    if release and history and not extend and (not idle or scheduled is None):
+        raise CheckFailed("the second release check needs an idle heartbeat and scheduled result")
+    if scheduled is not None and not (release and idle):
+        raise CheckFailed("scheduled evidence requires an idle release check")
     if not fmt._VERSION.fullmatch(ref):
         raise CheckFailed("give a listed namespace/name@version")
     statement = _document(checkpoint)
+    earlier = _document(accepted) if accepted is not None else None
     authority = acceptance.authorities().get(statement.get("key_id", ""))
     if authority is None or authority.log is None or signed.problem(statement, authority.key):
         raise CheckFailed("the checkpoint does not verify under a shipped registry identity")
@@ -145,18 +199,50 @@ def verify(
         )
     ):
         raise CheckFailed("the pulled version does not match the original acceptance key")
-    if accepted is not None and _document(accepted) != record:
+    if earlier is not None and earlier != record:
         raise CheckFailed("the pulled version differs from the earlier acceptance")
+    if release:
+        at = yank.at(record)
+        if at is None or at.date() > date.fromisoformat(statement["date"]):
+            raise CheckFailed("the version was accepted after the final checkpoint day")
     (held,) = pins.pins.values()
-    state, _ = pull_log._kept(held.get(pull_log.PIN))
+    state, recalls = pull_log._kept(held.get(pull_log.PIN))
     head = state.head
     if not pulled.accepted or state.entry != root or head is None:
         raise CheckFailed("the pull did not establish the expected signed history")
     _verify_bridge(_get(client, "entries/0"), state.note, head, statement["head"])
+    identity: dict[str, Any] = {
+        "origin": root.origin,
+        "root": fmt.entry_hash(root).hex(),
+        "bridge": statement["head"],
+        "ref": ref,
+        "archive_sha256": pulled.verified.sha256,
+    }
+    if release:
+        identity["checkpoint_sha256"] = _digest(statement)
+        identity["accepted_sha256"] = _digest(record)
     progress = "initial"
-    if previous is not None:
-        old_note = _document(previous)["note"]
+    previous_digest = None
+    last: fmt.Head | None = None
+    for path in history:
+        saved = _document(path)
+        old_note = saved["note"]
+        if not isinstance(old_note, str):
+            raise CheckFailed("a previous signed note is required")
         old = fmt.verify_head(old_note, root, state.introductions)
+        if release and (
+            any(saved.get(field) != expected for field, expected in identity.items())
+            or saved.get("compared_archive") is not True
+            or saved.get("progress") != ("initial" if last is None else "extension")
+            or "previous_sha256" not in saved
+            or saved["previous_sha256"] != previous_digest
+            or saved.get("scheduled_heartbeat") is not False
+            or saved.get("signed_ms") != fmt.Number(str(old.time))
+            or saved.get("log_size") != fmt.Number(str(old.size))
+        ):
+            raise CheckFailed("the saved release history does not match this upgrade")
+        if last is not None and (old.size <= last.size or old.time <= last.time):
+            raise CheckFailed("the saved extension is out of order")
         if head.time <= old.time or head.size < old.size:
             raise CheckFailed("a newer signed head is required")
         proof: tuple[bytes, ...] = ()
@@ -168,14 +254,21 @@ def verify(
         if checked.code is not None or checked.client.head != head:
             raise CheckFailed("the new head does not extend the previous signed history")
         progress = "heartbeat" if old.size == head.size else "extension"
-        if idle and progress != "heartbeat":
-            raise CheckFailed("the tree grew. Check an idle heartbeat in a quiet interval")
+        if progress == "extension":
+            _withdrawals(client, old, recalls.versions)
+        # Check each retained note directly against today's head and current
+        # withdrawals. Never trust an intermediate report's verdict alone.
+        previous_digest, last = _digest(saved), old
+    if idle and progress != "heartbeat":
+        raise CheckFailed("the tree grew. Preserve the history and check an idle heartbeat later")
+    if extend and progress != "extension":
+        raise CheckFailed("an extension needs a larger signed tree")
+    if scheduled is not None:
+        _heartbeat(scheduled, state.note)
+    if release:
+        identity.update(scheduled_heartbeat=scheduled is not None, previous_sha256=previous_digest)
     return {
-        "origin": root.origin,
-        "root": fmt.entry_hash(root).hex(),
-        "bridge": statement["head"],
-        "ref": ref,
-        "archive_sha256": pulled.verified.sha256,
+        **identity,
         "compared_archive": accepted is not None,
         "progress": progress,
         "log_size": head.size,
@@ -190,7 +283,19 @@ def main() -> int:
     parser.add_argument("--ref", required=True, help="a listed namespace/name@version")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--accepted", type=Path, help="require the pre-upgrade acceptance record")
-    parser.add_argument("--previous", type=Path, help="also require a newer, consistent head")
+    parser.add_argument(
+        "--previous",
+        type=Path,
+        action="append",
+        help="prior report, repeated in order for every retained extension",
+    )
+    parser.add_argument(
+        "--extend",
+        action="store_true",
+        help="record a verified extension while waiting for an idle interval",
+    )
+    parser.add_argument("--release", action="store_true", help="require cutover evidence")
+    parser.add_argument("--scheduled", type=Path, help="authenticated idle signing job response")
     parser.add_argument(
         "--idle", action="store_true", help="require a heartbeat over the same tree"
     )
@@ -204,6 +309,9 @@ def main() -> int:
                 accepted=args.accepted,
                 previous=args.previous,
                 idle=args.idle,
+                release=args.release,
+                scheduled=args.scheduled,
+                extend=args.extend,
             )
     except (CheckFailed, fmt.LogRefused) as refused:
         print(f"Registry upgrade check failed ({refused})", file=sys.stderr)

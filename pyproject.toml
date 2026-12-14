@@ -38,6 +38,7 @@ dependencies = [
     "pyjwt[crypto]>=2.10.1,<3",
     "cryptography>=51.0.1", # imported directly (signing, PHI keys): the first release with no known advisory (OpenSSL 4.1.1)
     "google-re2>=1.1.20251105", # the bounded engine's patterns: RE2 never backtracks (core/patterns.py)
+    "botocore>=1.42,<2", # hosted archive only: STS web identity and S3 SigV4
 ]
 
 [project.scripts]
@@ -177,6 +178,8 @@ directory = "var/coverage/html"
 source_paths = ["src"]
 only_mutate = [
     "src/mendari/core/policy.py",
+    "src/mendari/core/policy_view.py",
+    "src/mendari/core/replay_arithmetic.py",
     "src/mendari/core/spec.py",
     "src/mendari/core/workflow_runs.py",
     "src/mendari/log_format.py",
@@ -185,6 +188,8 @@ also_copy = ["agents", "docs"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 pytest_add_cli_args_test_selection = [
     "tests/test_policy.py",
+    "tests/test_replay_arithmetic.py",
+    "tests/test_replay_reasons.py",
     "tests/test_caps_together.py",
     "tests/test_second_signal.py",
     "tests/test_actions.py",
@@ -256,7 +261,7 @@ layers = [
     _workflow_runs | _log""",
     "_decisions",
     "_replay",
-    "_write",
+    "_write | _fhir_replay",
     "_notes | _usage | _order",
     "_chain",
     "_base",

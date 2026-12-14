@@ -259,6 +259,15 @@ RETRY_AFTER_SET = {
         "a key another request holds: a 409 whose wait is its lease's, which keeps nothing "
         "(ADR-0037, section 2, point 5)"
     ),
+    ("server/idempotency.py", "prior_hold"): "a 409 for the remaining lease of an active hold",
+    ("server/cds_replay.py", "_settled"): "a pending hook, resumed under its original key",
+    ("server/store_routes.py", "advance_job"): "a settled slice names the wait before a new step",
+    ("server/idempotency.py", "_reply"): "repeats that exact settled job-step wait",
+    ("client/_client.py", "_send"): "reads the server's delay for the SDK caller",
+    ("server/fhir_contract.py", "describe"): "describes the FHIR response in OpenAPI",
+    ("server/fhir_contract.py", "describe_smart"): "describes the SMART response in OpenAPI",
+    ("server/registry_contract.py", "describe"): "describes registry responses in OpenAPI",
+    ("server/store_contract.py", "describe"): "describes store responses in OpenAPI",
 }
 
 

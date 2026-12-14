@@ -40,10 +40,10 @@ MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive 
 uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 # Branch coverage, the subprocesses tests start included (CI: the job coverage-run, the suite in
-# three parts side by side, and the job coverage), held to floors that only rise
+# six parts side by side, and the job coverage), held to floors that only rise
 # (tests/baselines/coverage.json; --update raises them); --base, once for each branch a change
 # merges into (CI: the pull request's base and main), measures the lines a change touched.
-# With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/3: a part.
+# With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/6: a part.
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main

@@ -317,6 +317,20 @@ def test_a_key_that_is_not_the_logs_signs_nothing(
     assert Integrator(store, KEY).turn().leaves == 3
 
 
+def test_log_snapshots_compare_rows_independently_of_insertion_order(
+    store: AuditStore, target: str
+) -> None:
+    chained(store, 12)
+    Integrator(store, KEY).turn()
+    original = taken(target)
+    assert len(original["log_leaves"]) == 13
+    put_back(target, {name: rows[::-1] for name, rows in original.items()})
+    assert taken(target) == original
+    chained(store, 1)
+    Integrator(store, KEY).turn()
+    assert taken(target) != original
+
+
 def test_a_database_rolled_back_before_the_exported_head_is_refused(
     store: AuditStore, target: str
 ) -> None:

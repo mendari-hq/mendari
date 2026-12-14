@@ -55,7 +55,7 @@ def preflight(origin: str, method: str = "POST") -> dict[str, str]:
     return {
         **page_on(origin),
         "access-control-request-method": method,
-        "access-control-request-headers": "authorization,content-type",
+        "access-control-request-headers": "authorization,content-type,idempotency-key",
     }
 
 
@@ -65,7 +65,7 @@ def cors_headers(answer: Any) -> dict[str, str]:  # a TestClient's response
 
 def allowed(origin: str) -> dict[str, str]:
     """What an answer to a registered origin's page carries (a preflight's apart): that origin,
-    and `Retry-After` readable by the page, to know when to try again after a 429 or a 503."""
+    and the replay indicator and retry delay readable by the page."""
     return {"access-control-allow-origin": origin, "access-control-expose-headers": EXPOSE_HEADERS}
 
 
@@ -157,7 +157,7 @@ def test_a_preflight_is_answered_before_the_guard_without_credentials(
     mode: str,
 ) -> None:
     """`OPTIONS` with `Access-Control-Request-Method` from a registered origin, to discovery or a
-    hook: `204` with no body, that origin, the two methods and two headers a CDS client sends,
+    hook: `204` with no body, that origin, the methods and headers a CDS client sends,
     ten minutes, `Vary: Origin` and never `Access-Control-Allow-Credentials`, with the security
     headers every answer has. The guard never sees it: nothing is read, logged as refused,
     claimed or decided. An `OPTIONS` without the request method is not a preflight, and goes to

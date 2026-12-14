@@ -423,7 +423,9 @@ def test_feedback_is_rate_limited_and_not_daily_capped(
     ]
     assert [line["reason"] for line in hits] == ["decide"]
     with AuditStore(db) as store:
-        assert len(card_feedback(store)) == 2
+        # Both deliveries spend the request rate. The one clinical observation
+        # has a single immutable event, even without a supplied request key.
+        assert len(card_feedback(store)) == 1
 
 
 def test_audit_verify_passes_after_feedback(

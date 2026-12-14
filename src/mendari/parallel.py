@@ -25,6 +25,7 @@ def parallel_map(
     workers: int,
     *,
     cancelled: Callable[[], None] | None = None,
+    executor: ThreadPoolExecutor | None = None,
 ) -> list[R]:
     """`[fn(item) for item in items]`, on up to `workers` threads, results in input order. An
     error in any item, as soon as it is raised (whichever items before it are still running),
@@ -33,11 +34,14 @@ def parallel_map(
     first item in input order that had failed by then. `cancelled` is called then, before that
     wait: what tells the tasks under way to end what they wait for (a run given up ends its
     waits for its model account, `providers.base.Run.abandon`), so that a command told to stop
-    does not sit out a minute's wait on each thread."""
+    does not sit out a minute's wait on each thread.
+
+    A caller can own the pool for a sequence of batches. A failed batch
+    still cancels outstanding work and closes that pool before returning."""
     items = list(items)
     if workers <= 1 or len(items) <= 1:
         return [fn(item) for item in items]
-    pool = ThreadPoolExecutor(max_workers=workers)
+    pool = executor if executor is not None else ThreadPoolExecutor(max_workers=workers)
     try:
         futures = [pool.submit(contextvars.copy_context().run, fn, item) for item in items]
         done, _ = wait(futures, return_when=FIRST_EXCEPTION)
@@ -50,5 +54,6 @@ def parallel_map(
             cancelled()
         pool.shutdown(wait=True, cancel_futures=True)
         raise
-    pool.shutdown()
+    if executor is None:
+        pool.shutdown()
     return results

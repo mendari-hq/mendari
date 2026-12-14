@@ -1444,6 +1444,20 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     earlier one migrated); `--check` says what it would do and writes nothing."""
     from mendari.core.migration import migrate_database, refuse_empty
 
+    if args.json or args.expect_stores or args.check_direct or args.expected_plan is not None:
+        if not (args.check and args.json):
+            raise MendariError("the preflight options require migrate --check --json")
+        from mendari.core.preflight import command
+
+        report = command(
+            args.db,
+            expected=args.expect_stores,
+            direct=args.check_direct,
+            expected_plan=args.expected_plan,
+        )
+        _print_json(report)
+        return 0 if report["ok"] else 1
+
     states = migrate_database(
         args.db, check=args.check, each=lambda state: print(state.said(check=args.check))
     )
@@ -1451,6 +1465,89 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     if args.check and any(state.due for state in states):
         print("nothing was written: run it without --check to migrate")
     return 0
+
+
+def cmd_audit_replay(args: argparse.Namespace) -> int:
+    """Re-evaluate local policy facts without opening the database or invoking providers."""
+    from mendari.core.replay import Report
+
+    try:
+        return _audit_replay_file(args)
+    except OSError:
+        # Paths and exception messages can contain private identifiers.
+        with contextlib.suppress(OSError):
+            print(json.dumps(Report("invalid").public()))
+        return 2
+
+
+def _audit_replay_file(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from mendari.core import replay, replay_wire
+
+    name = args.record if args.record is not None else args.records
+    with contextlib.ExitStack() as opened:
+        stream = sys.stdin.buffer if name == "-" else opened.enter_context(Path(name).open("rb"))
+        if args.record is not None:
+            # Keep one delimiter outside the record's size limit.
+            raw = stream.read(replay_wire.MAX_RECORD + 2)
+            checked = replay.document(raw.removesuffix(b"\n"), candidate=args.candidate)
+            try:
+                print(json.dumps(checked.public()))
+            except OSError:
+                return 2
+            return checked.exit_code
+        status = n = 0
+        counts: Counter[str] = Counter()
+        candidates: Counter[str] = Counter()
+        policy_changes = runtime_changes = 0
+        cap = replay_wire.MAX_BYTES + 2
+        incomplete = False
+        while True:
+            try:
+                line = stream.readline(cap)
+                if not line:
+                    break
+                oversized = len(line) == cap
+                if oversized:
+                    while line and not line.endswith(b"\n"):
+                        line = stream.readline(cap)
+            except OSError:
+                # Only complete input lines count. Report preceding results.
+                incomplete = True
+                status = 2
+                break
+            checked = (
+                replay.Report("invalid")
+                if oversized
+                else replay.verify(line.removesuffix(b"\n"), candidate=args.candidate)
+            )
+            try:
+                print(json.dumps({"row": n + 1, **checked.public()}))
+            except OSError:
+                # A failed output channel cannot receive a reliable summary.
+                return 2
+            n += 1
+            counts[checked.status] += 1
+            if args.candidate:
+                candidates[checked.candidate or "not_run"] += 1
+                policy_changes += bool(checked.candidate_differences)
+                runtime_changes += bool(checked.runtime_differences)
+            status = max(status, checked.exit_code)
+        summary: dict[str, Any] = {"rows": n, "counts": dict(counts)}
+        if incomplete:
+            summary["incomplete"] = True
+        if args.candidate:
+            summary.update(
+                candidates=dict(candidates),
+                policy_changes=policy_changes,
+                runtime_changes=runtime_changes,
+            )
+        try:
+            print(json.dumps(summary))
+        except OSError:
+            return 2
+        return status if n else 2
 
 
 def cmd_audit_verify(args: argparse.Namespace) -> int:
@@ -2355,6 +2452,30 @@ LOG_ROTATE_S = 60.0
 LOG_ROTATE_PAUSE_S = 0.05
 
 
+def _archive_token(args: argparse.Namespace) -> str:
+    if not args.archive_token_stdin or sys.stdin.isatty():
+        raise MendariError("the hosted archive requires --archive-token-stdin and a fresh token")
+    token = sys.stdin.readline(20_002).rstrip("\r\n")
+    if not token or len(token) > 20_000:
+        raise MendariError("the hosted archive needs one fresh runtime identity")
+    return token
+
+
+def cmd_log_restore_archive(args: argparse.Namespace) -> int:
+    """A custodian's copy with every stream, checked against the configured public root."""
+    from mendari import settings
+    from mendari.core.log.archive_session import session
+
+    config = settings.archive_recovery_settings()
+    directory = Path(args.dir)
+    if directory.exists():
+        raise MendariError("archive recovery needs a new private directory")
+    with session(config, _archive_token(args), clock.monotonic() + 840) as archive:
+        report = archive.restore(directory)
+    print(f"Verified {report.leaves:,} leaves and {report.heads:,} heads in {directory}")
+    return 0
+
+
 def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     """The next key of the log introduced (ADR-0039, point 4, "A rotation", step 2): a leaf at the
     next batch whose note both keys sign, and the head over it signed by the next key. It turns
@@ -2381,13 +2502,22 @@ def cmd_log_rotate_key(args: argparse.Namespace) -> int:
     target = _given_target(args.db)
     tables = ("hub_events", "hub_meta", "hub_log_leaves") if args.registry else None
     shown = _servers_database(target, used=False, tables=tables)
-    with RegistryStore(target) if args.registry else AuditStore(target) as store:
+    with contextlib.ExitStack() as opened:
+        store = opened.enter_context(RegistryStore(target) if args.registry else AuditStore(target))
+        ends = clock.monotonic() + LOG_ROTATE_S
+        anchor = None
+        if log.archive is not None:
+            from mendari.core.log.archive_session import session
+
+            archive = opened.enter_context(session(log.archive, _archive_token(args), ends))
+            anchor = archive.anchor
+        elif args.archive_token_stdin:
+            raise MendariError("an archive token requires a configured engine archive")
         integrator = (
             RegistryLog(store).integrator()
             if isinstance(store, RegistryStore)
-            else Integrator(store, log.key, log.next_key, origin=log.origin)
+            else Integrator(store, log.key, log.next_key, origin=log.origin, anchor=anchor)
         )
-        ends = clock.monotonic() + LOG_ROTATE_S
         while True:
             turn = integrator.turn(introduce=True)
             if turn.alert is not None:
@@ -4840,11 +4970,35 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument(
         "--check", action="store_true", help="say what it would do, and write nothing"
     )
+    migrate.add_argument(
+        "--json", action="store_true", help="print a read-only catalog report with --check"
+    )
+    migrate.add_argument(
+        "--expect-stores",
+        choices=("engine", "registry", "both"),
+        help="require exactly the declared stores in the JSON check",
+    )
+    migrate.add_argument(
+        "--check-direct",
+        action="store_true",
+        help="verify DATABASE_URL_UNPOOLED against --db in the JSON check",
+    )
+    migrate.add_argument("--expected-plan", help="reject drift from a previous JSON check digest")
     migrate.set_defaults(handler=cmd_migrate)
 
     audit = sub.add_parser("audit", help="audit trail tools").add_subparsers(
         dest="audit_command", required=True
     )
+    replay = audit.add_parser(
+        "replay", help="check offline policy facts without running a provider"
+    )
+    choice = replay.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--record", help="canonical stored record or replay member, or - for stdin")
+    choice.add_argument("--records", help="one replay member per line, or - for stdin")
+    replay.add_argument(
+        "--candidate", action="store_true", help="also compare the installed policy and runtime"
+    )
+    replay.set_defaults(handler=cmd_audit_replay)
     verify = audit.add_parser("verify", help="verify the audit hash chain")
     verify.add_argument("--db", default="var/mendari.db", help="SQLite path or postgresql:// URL")
     checked = verify.add_mutually_exclusive_group()
@@ -5248,7 +5402,22 @@ def build_parser() -> argparse.ArgumentParser:
     rotate_log.add_argument(
         "--registry", action="store_true", help="rotate the registry log's key in this database"
     )
+    rotate_log.add_argument(
+        "--archive-token-stdin",
+        action="store_true",
+        help="read a fresh archive identity from stdin",
+    )
     rotate_log.set_defaults(handler=cmd_log_rotate_key)
+    restore_log = log_cmd.add_parser(
+        "restore-archive", help="verify and recover a private copy of the hosted log"
+    )
+    restore_log.add_argument("--dir", required=True, help="new directory for all private streams")
+    restore_log.add_argument(
+        "--archive-token-stdin",
+        action="store_true",
+        help="read a fresh archive identity from stdin",
+    )
+    restore_log.set_defaults(handler=cmd_log_restore_archive)
     reopen_log = log_cmd.add_parser(
         "reopen",
         help="a new log of a new name on a database restored from a backup",

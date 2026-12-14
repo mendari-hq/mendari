@@ -1,0 +1,1236 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "enum": [
+                "online",
+                "offline"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Check"
+        },
+        "disposition": {
+          "enum": [
+            "released",
+            "held",
+            "blocked",
+            "denied"
+          ],
+          "title": "Disposition",
+          "type": "string"
+        },
+        "position": {
+          "maximum": 16383,
+          "minimum": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "reason": {
+          "enum": [
+            "with_decision",
+            "automated",
+            "confirmed",
+            "awaiting_review",
+            "undeclared",
+            "invalid_arguments",
+            "composite_member",
+            "agent_changed",
+            "decision_blocked",
+            "no_recommendation",
+            "no_reviewer",
+            "not_automated",
+            "earlier_refusal",
+            "review_closed",
+            "overridden",
+            "reviewer_denied",
+            "not_named"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "position",
+        "disposition",
+        "reason",
+        "check"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "pattern": "^[a-f0-9]{16}$",
+          "title": "Confidence",
+          "type": "string"
+        },
+        "label": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Label",
+          "type": "integer"
+        },
+        "probabilities": {
+          "items": {
+            "$ref": "#/$defs/Probability"
+          },
+          "title": "Probabilities",
+          "type": "array"
+        },
+        "question": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Question",
+          "type": "integer"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Score"
+        }
+      },
+      "required": [
+        "question",
+        "label",
+        "confidence",
+        "score",
+        "probabilities"
+      ],
+      "title": "Answer",
+      "type": "object"
+    },
+    "Binding": {
+      "additionalProperties": false,
+      "description": "References for names already present in a record, in sorted name order.",
+      "properties": {
+        "labels": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 255,
+          "title": "Labels",
+          "type": "array"
+        },
+        "question": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Question",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "question",
+        "labels"
+      ],
+      "title": "Binding",
+      "type": "object"
+    },
+    "Bindings": {
+      "additionalProperties": false,
+      "properties": {
+        "outputs": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Binding"
+          },
+          "maxItems": 256,
+          "title": "Questions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions",
+        "outputs"
+      ],
+      "title": "Bindings",
+      "type": "object"
+    },
+    "Cap": {
+      "additionalProperties": false,
+      "properties": {
+        "group": {
+          "maximum": 16383,
+          "minimum": 0,
+          "title": "Group",
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "calibration",
+            "repeat",
+            "check"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "group"
+      ],
+      "title": "Cap",
+      "type": "object"
+    },
+    "Condition": {
+      "additionalProperties": false,
+      "properties": {
+        "labels": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "mass": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Mass"
+        },
+        "max_score": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Score"
+        },
+        "min_confidence": {
+          "pattern": "^[a-f0-9]{16}$",
+          "title": "Min Confidence",
+          "type": "string"
+        },
+        "min_probability": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Min Probability"
+        },
+        "min_score": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Min Score"
+        },
+        "order": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Order",
+          "type": "array"
+        },
+        "outcome": {
+          "enum": [
+            "BLOCK",
+            "HUMAN_REVIEW",
+            "AUTO",
+            "ABSTAIN"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "routine",
+                "urgent",
+                "asap",
+                "stat"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Priority"
+        },
+        "question": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Question",
+          "type": "integer"
+        },
+        "recommendation": {
+          "anyOf": [
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Recommendation"
+        }
+      },
+      "required": [
+        "question",
+        "labels",
+        "min_confidence",
+        "min_probability",
+        "min_score",
+        "max_score",
+        "order",
+        "mass",
+        "outcome",
+        "recommendation",
+        "priority"
+      ],
+      "title": "Condition",
+      "type": "object"
+    },
+    "Evaluation": {
+      "additionalProperties": false,
+      "properties": {
+        "answers": {
+          "items": {
+            "$ref": "#/$defs/Answer"
+          },
+          "title": "Answers",
+          "type": "array"
+        },
+        "auto": {
+          "pattern": "^[a-f0-9]{16}$",
+          "title": "Auto",
+          "type": "string"
+        },
+        "canned": {
+          "title": "Canned",
+          "type": "boolean"
+        },
+        "caps": {
+          "items": {
+            "$ref": "#/$defs/Cap"
+          },
+          "maxItems": 2048,
+          "title": "Caps",
+          "type": "array"
+        },
+        "failures": {
+          "items": {
+            "$ref": "#/$defs/Failure"
+          },
+          "title": "Failures",
+          "type": "array"
+        },
+        "governance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Override"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "holds": {
+          "items": {
+            "enum": [
+              "operator",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "title": "Holds",
+          "type": "array"
+        },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/Label"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "origin": {
+          "items": {
+            "enum": [
+              "unapproved",
+              "unavailable",
+              "withdrawn",
+              "untrusted",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "title": "Origin",
+          "type": "array"
+        },
+        "primary": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Primary",
+          "type": "integer"
+        },
+        "proposals": {
+          "items": {
+            "$ref": "#/$defs/Proposal"
+          },
+          "maxItems": 512,
+          "title": "Proposals",
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "maximum": 255,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Questions",
+          "type": "array"
+        },
+        "quota": {
+          "title": "Quota",
+          "type": "boolean"
+        },
+        "review": {
+          "pattern": "^[a-f0-9]{16}$",
+          "title": "Review",
+          "type": "string"
+        },
+        "risk": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Risk",
+          "type": "integer"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "maxItems": 512,
+          "title": "Rules",
+          "type": "array"
+        },
+        "translated": {
+          "items": {
+            "maximum": 16383,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Translated",
+          "type": "array"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/Variant"
+          },
+          "maxItems": 256,
+          "title": "Variants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "primary",
+        "risk",
+        "questions",
+        "labels",
+        "review",
+        "auto",
+        "rules",
+        "answers",
+        "failures",
+        "variants",
+        "governance",
+        "holds",
+        "origin",
+        "quota",
+        "translated",
+        "canned",
+        "caps",
+        "proposals"
+      ],
+      "title": "Evaluation",
+      "type": "object"
+    },
+    "Facts": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16,
+          "title": "After",
+          "type": "array"
+        },
+        "declares_actions": {
+          "title": "Declares Actions",
+          "type": "boolean"
+        },
+        "evaluation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Evaluation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "title": "Fallback",
+          "type": "boolean"
+        },
+        "limits": {
+          "items": {
+            "maximum": 16383,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Limits",
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "priority": {
+          "enum": [
+            "routine",
+            "urgent",
+            "asap",
+            "stat"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "rejections": {
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Rejections",
+          "type": "integer"
+        },
+        "shadow": {
+          "title": "Shadow",
+          "type": "boolean"
+        },
+        "unreadable": {
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Unreadable",
+          "type": "integer"
+        },
+        "upstream": {
+          "items": {
+            "$ref": "#/$defs/Upstream"
+          },
+          "maxItems": 199,
+          "title": "Upstream",
+          "type": "array"
+        }
+      },
+      "required": [
+        "shadow",
+        "priority",
+        "fallback",
+        "rejections",
+        "unreadable",
+        "limits",
+        "upstream",
+        "after",
+        "declares_actions",
+        "outputs",
+        "evaluation"
+      ],
+      "title": "Facts",
+      "type": "object"
+    },
+    "Failure": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "enum": [
+            "unavailable",
+            "timeout",
+            "invalid",
+            "quota",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "question": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Question",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "question",
+        "category"
+      ],
+      "title": "Failure",
+      "type": "object"
+    },
+    "Label": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_auto": {
+          "title": "Allow Auto",
+          "type": "boolean"
+        },
+        "label": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Label",
+          "type": "integer"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{16}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Threshold"
+        }
+      },
+      "required": [
+        "label",
+        "allow_auto",
+        "threshold"
+      ],
+      "title": "Label",
+      "type": "object"
+    },
+    "Member": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Agent Digest",
+          "type": "string"
+        },
+        "arithmetic": {
+          "enum": [
+            "left64/1",
+            "compensated64/1"
+          ],
+          "title": "Arithmetic",
+          "type": "string"
+        },
+        "bindings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bindings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "branch": {
+          "enum": [
+            "policy",
+            "refused",
+            "unreadable"
+          ],
+          "title": "Branch",
+          "type": "string"
+        },
+        "engine": {
+          "enum": [
+            "0.5.1"
+          ],
+          "title": "Engine",
+          "type": "string"
+        },
+        "facts": {
+          "$ref": "#/$defs/Facts"
+        },
+        "format": {
+          "const": "mendari.policy-replay/1",
+          "title": "Format",
+          "type": "string"
+        },
+        "observed": {
+          "$ref": "#/$defs/Observed"
+        },
+        "policy": {
+          "const": "mendari.policy/1",
+          "title": "Policy",
+          "type": "string"
+        },
+        "spec": {
+          "const": "0.4",
+          "title": "Spec",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "policy",
+        "engine",
+        "arithmetic",
+        "spec",
+        "agent_digest",
+        "branch",
+        "facts",
+        "observed"
+      ],
+      "title": "Member",
+      "type": "object"
+    },
+    "Observed": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "maxItems": 512,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Actions"
+        },
+        "fallback": {
+          "title": "Fallback",
+          "type": "boolean"
+        },
+        "held_from": {
+          "anyOf": [
+            {
+              "enum": [
+                "BLOCK",
+                "HUMAN_REVIEW",
+                "AUTO",
+                "ABSTAIN"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Held From"
+        },
+        "outcome": {
+          "enum": [
+            "BLOCK",
+            "HUMAN_REVIEW",
+            "AUTO",
+            "ABSTAIN"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/Output"
+          },
+          "maxItems": 8,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "priority": {
+          "enum": [
+            "routine",
+            "urgent",
+            "asap",
+            "stat"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "maxItems": 4096,
+          "title": "Reasons",
+          "type": "array"
+        },
+        "recommendation": {
+          "anyOf": [
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Recommendation"
+        },
+        "review": {
+          "enum": [
+            "pending",
+            "not_required"
+          ],
+          "title": "Review",
+          "type": "string"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "maximum": 16383,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rule"
+        }
+      },
+      "required": [
+        "outcome",
+        "recommendation",
+        "priority",
+        "rule",
+        "fallback",
+        "held_from",
+        "review",
+        "reasons",
+        "outputs",
+        "actions"
+      ],
+      "title": "Observed",
+      "type": "object"
+    },
+    "Omitted": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "const": "unavailable",
+          "title": "Branch",
+          "type": "string"
+        },
+        "code": {
+          "enum": [
+            "bounds",
+            "no_basis"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "format": {
+          "const": "mendari.policy-replay/1",
+          "title": "Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "branch",
+        "code"
+      ],
+      "title": "Omitted",
+      "type": "object"
+    },
+    "Output": {
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Output",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "held",
+            "not_released"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "output",
+        "state"
+      ],
+      "title": "Output",
+      "type": "object"
+    },
+    "Override": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_auto": {
+          "title": "Allow Auto",
+          "type": "boolean"
+        },
+        "source": {
+          "enum": [
+            "fixed",
+            "stored",
+            "external"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "allow_auto"
+      ],
+      "title": "Override",
+      "type": "object"
+    },
+    "Probability": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Label",
+          "type": "integer"
+        },
+        "p": {
+          "pattern": "^[a-f0-9]{16}$",
+          "title": "P",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "p"
+      ],
+      "title": "Probability",
+      "type": "object"
+    },
+    "Proposal": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 16,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Action"
+        },
+        "allow_auto": {
+          "title": "Allow Auto",
+          "type": "boolean"
+        },
+        "disputed": {
+          "title": "Disputed",
+          "type": "boolean"
+        },
+        "effect": {
+          "anyOf": [
+            {
+              "enum": [
+                "read",
+                "draft",
+                "write",
+                "contact",
+                "order"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Effect"
+        },
+        "free_text": {
+          "title": "Free Text",
+          "type": "boolean"
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "enum": [
+                "undeclared",
+                "invalid_arguments",
+                "composite_member"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Refusal"
+        }
+      },
+      "required": [
+        "action",
+        "effect",
+        "allow_auto",
+        "refusal",
+        "disputed",
+        "free_text"
+      ],
+      "title": "Proposal",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "maximum": 16383,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "causes": {
+          "items": {
+            "enum": [
+              "quota",
+              "origin_unapproved",
+              "origin_unavailable",
+              "origin_withdrawn",
+              "origin_untrusted",
+              "origin_unknown",
+              "operator",
+              "unavailable",
+              "shadow"
+            ],
+            "type": "string"
+          },
+          "maxItems": 9,
+          "title": "Causes",
+          "type": "array"
+        },
+        "changed": {
+          "default": false,
+          "title": "Changed",
+          "type": "boolean"
+        },
+        "code": {
+          "enum": [
+            "rule",
+            "absent",
+            "below_review",
+            "auto",
+            "review",
+            "unapproved_block",
+            "translated_block",
+            "limited_block",
+            "canned_block",
+            "recommendation",
+            "label",
+            "provider",
+            "variant",
+            "governance",
+            "risk",
+            "translated",
+            "limit",
+            "canned",
+            "hold",
+            "calibration_cap",
+            "repeat_cap",
+            "check_cap",
+            "action_invalid",
+            "action_undeclared",
+            "action_composite",
+            "action_disabled",
+            "action_effect",
+            "action_free_text",
+            "workflow_waits",
+            "workflow_blocked",
+            "workflow_other",
+            "workflow_waits_more",
+            "workflow_blocked_more",
+            "workflow_other_more",
+            "refused",
+            "unreadable"
+          ],
+          "title": "Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "at"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "Upstream": {
+      "additionalProperties": false,
+      "properties": {
+        "position": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "prefix": {
+          "anyOf": [
+            {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prefix"
+        },
+        "state": {
+          "enum": [
+            "settled",
+            "waits",
+            "blocked"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "version": {
+          "enum": [
+            "same",
+            "other"
+          ],
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "position",
+        "state",
+        "version"
+      ],
+      "title": "Upstream",
+      "type": "object"
+    },
+    "Variant": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed": {
+          "items": {
+            "maximum": 16383,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Allowed",
+          "type": "array"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "maximum": 16383,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Running"
+        },
+        "slot": {
+          "maximum": 255,
+          "minimum": 0,
+          "title": "Slot",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "slot",
+        "allowed",
+        "running"
+      ],
+      "title": "Variant",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Member"
+    },
+    {
+      "$ref": "#/$defs/Omitted"
+    }
+  ]
+}

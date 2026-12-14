@@ -32,8 +32,7 @@ with a `Retry-After`. Not asked again:
 the number of times it is sent: a resend is answered from the first (a replay, `Idempotent-
 Replayed: true`), or `409` with a `Retry-After` while another request holds the key (ADR-0037,
 section 2). So it is asked again, until its deadline (`deadline_s`, `DEADLINE_S` by default:
-longer than the longest lease a route gives a key, so a crashed claimant's key is taken over
-before the caller gives up), and not `TRIES` times:
+overridden by `KEYED_DEADLINE_S` for evaluations and job steps), and not `TRIES` times:
 
 - after **a connection error or a timeout** (its answer never came), with jittered exponential
   backoff (`BACKOFF_FIRST_S` doubling to `LONGEST_WAIT_S`, each drawn from its upper half);
@@ -47,6 +46,11 @@ The key is the caller's, kept across every try (the request is sent again as it 
 gives a fresh one (`new_key`) to each mutating request a client sends without one, where the
 route takes one (`mendari.client` sends its own; the registry's client gives each of its writes
 one).
+
+With `READ_KEYED_BYTES`, the transport consumes a complete bounded JSON reply
+or a 204 within the retry budget, including the end of the stream. A zero
+retry budget permits one attempt with its ordinary timeout. A fresh action
+judgment uses a new key and shares the initial deadline through `KEYED_UNTIL`.
 
 **An answer is read within a time in all** (`read_within`, ADR-0029): httpx's timeout bounds
 each step of a request, a read of its answer among them, never the whole, so a host that sends
@@ -63,6 +67,7 @@ client the package builds to it.
 
 from __future__ import annotations
 
+import json
 import random
 import ssl
 import time
@@ -79,8 +84,8 @@ TRIES = 3
 # The longest `Retry-After` waited out at a time, in seconds: Mendari's `503`s say 1 to 3 s, and
 # a `409` for a key in progress at most 30.
 LONGEST_WAIT_S = 30.0
-# A keyed request's deadline: above the longest lease a route gives a key (a decision's at the
-# longest deadline, 287 s; ADR-0037, section 2, point 5).
+# The ordinary keyed deadline covers a decision's lease (at most 287 s).
+# Longer operations such as job advances choose their own budget below.
 DEADLINE_S = 300.0
 # The first pause after a keyed request's answer never came; each next one doubles.
 BACKOFF_FIRST_S = 0.5
@@ -91,6 +96,26 @@ _KEYED_STATUSES = frozenset({409, 429, 503})
 # A request's own bound on reading its answer, in seconds (`read_within`), where the client's
 # would end a longer one too soon (a registry's archive, a Bulk file).
 READ_WITHIN = "mendari.read_within_s"
+# Opt in to receiving a complete, bounded JSON object (or HTTP 204) inside
+# a keyed try. Streaming callers without this limit keep the normal contract.
+READ_KEYED_BYTES = "mendari.read_keyed_bytes"
+# An SDK operation declares whether success is an empty 204 or a JSON object.
+KEYED_EMPTY = "mendari.keyed_empty"
+# A synchronous evaluation or job step can need time for a lease to lapse and recovery.
+KEYED_DEADLINE_S = "mendari.keyed_deadline_s"
+# A later action judgment can need a new key within the original time limit.
+KEYED_UNTIL = "mendari.keyed_until"
+# An advance refusal can itself be a settled result. Its wait is for a new step.
+JOB_STEP = "mendari.job_step"
+# A registered CDS client signs a new, single-use assertion for every wire
+# attempt, including one after a connection cut or a partial response body.
+CDS_ASSERTION = "mendari.cds_assertion"
+# Bound a decision reply (including any held text), for the client and sandbox.
+MAX_ANSWER_BYTES = 16 * 2**20
+
+
+class AnswerTooLarge(Exception):
+    """Stop reading a successful answer as soon as it exceeds the client's byte limit."""
 
 
 def _pause(seconds: float) -> None:
@@ -161,6 +186,10 @@ class Retrying(httpx.BaseTransport):
         self._deadline_s = deadline_s
         self._keys = keys
 
+    def keyed_deadline(self) -> float | None:
+        """Share this transport's retry clock across a series of related requests."""
+        return _now() + self._deadline_s if self._deadline_s > 0 else None
+
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         # A body held whole can be sent again; one read from a stream as it goes cannot (asked
         # before the first send, which a stream's reader may turn into one held whole).
@@ -188,19 +217,56 @@ class Retrying(httpx.BaseTransport):
 
     def _keyed(self, request: httpx.Request) -> httpx.Response:
         """A request with a key, asked again until its deadline."""
-        until = _now() + self._deadline_s
+        seconds = request.extensions.get(KEYED_DEADLINE_S, self._deadline_s)
+        until = _now() + seconds
+        if KEYED_UNTIL in request.extensions:
+            until = min(until, request.extensions[KEYED_UNTIL])
+        once = seconds <= 0
         attempt = 0
+        limit = request.extensions.get(READ_KEYED_BYTES)
         while True:
+            if not once and limit is not None and _now() >= until:
+                raise httpx.ReadTimeout("the retry deadline has passed", request=request)
             try:
                 _begin(request)
+                if limit is not None:
+                    held = request.extensions.get(_HELD)
+                    reading = (
+                        held
+                        if isinstance(held, _Reading)
+                        else _Reading(
+                            request, self._deadline_s if self._deadline_s > 0 else DEADLINE_S, _now
+                        )
+                    )
+                    # A zero retry budget still allows one ordinary, bounded read.
+                    if not once:
+                        remaining = until - _now()
+                        if remaining <= 0:
+                            raise reading.late()
+                        reading.until = min(reading.until, reading.monotonic() + remaining)
                 response = self._transport.handle_request(request)
+                settled = (
+                    request.extensions.get(JOB_STEP)
+                    and response.headers.get("Mendari-Job-Step") == "settled"
+                )
+                if limit is not None and (response.is_success or settled):
+                    return _received(
+                        response, reading, int(limit), request.extensions.get(KEYED_EMPTY)
+                    )
             except httpx.TransportError:  # its answer never came: the key makes asking safe
                 wait = backoff_s(attempt)
                 attempt += 1
-                if _now() + wait > until:
+                if once or _now() + wait > until:
                     raise
                 _pause(wait)
                 continue
+            # httpx can hand us a fully buffered refusal. It need never
+            # enter the response stream, and it still owes the same deadline.
+            if limit is not None and reading.monotonic() > reading.until:
+                response.close()
+                raise reading.late()
+            if once or settled:
+                return response
             wait_s = keyed_wait_s(response)
             if wait_s is None or _now() + wait_s > until:
                 return response
@@ -211,16 +277,70 @@ class Retrying(httpx.BaseTransport):
         self._transport.close()
 
 
+def _received(
+    response: httpx.Response, reading: _Reading, limit: int, empty: bool | None
+) -> httpx.Response:
+    """Consume a bounded success or final step refusal while a cut is retryable.
+
+    Keep the original status and media type. httpx has already decoded these bytes,
+    so never ask the outer client to decompress the answer a second time.
+    """
+    data = bytearray()
+    try:
+        for block in response.iter_bytes():
+            if len(data) + len(block) > limit:
+                raise AnswerTooLarge(f"an answer is {limit} bytes at most")
+            if reading.monotonic() > reading.until:
+                raise reading.late()
+            data.extend(block)
+        # There may be no block at all (204), or the peer may take its
+        # remaining time between the last complete JSON token and EOF.
+        if reading.monotonic() > reading.until:
+            raise reading.late()
+    finally:
+        response.close()
+    # Preserve the size and time ceilings even for a mismatched success.
+    # An oversized body is terminal, so it cannot trigger another large read.
+    if response.is_success and empty is not None and empty != (response.status_code == 204):
+        raise httpx.RemoteProtocolError("wrong response kind for this operation")
+    headers = httpx.Headers(response.headers)
+    declared = headers.get("content-length")
+    if (
+        declared is not None
+        and "content-encoding" not in headers
+        and (declared.strip().lstrip("0") or "0") != str(len(data))
+    ):
+        raise httpx.RemoteProtocolError("the answer ended at a different length")
+    # A streamed reply can end cleanly before the last JSON token without
+    # providing a declared length. A transport success alone proves nothing
+    # about the body. Keep this check inside the same keyed deadline.
+    if response.status_code == 204:
+        if data:
+            raise httpx.RemoteProtocolError("a 204 answer must be empty")
+    else:
+        try:
+            complete = isinstance(json.loads(data), dict)
+        except (ValueError, RecursionError):
+            complete = False
+        if not complete:
+            raise httpx.RemoteProtocolError("the answer was not a complete JSON object")
+    for name in ("content-encoding", "content-length", "transfer-encoding"):
+        headers.pop(name, None)
+    return httpx.Response(
+        response.status_code, headers=headers, content=bytes(data), extensions=response.extensions
+    )
+
+
 class _Reading:
     """One try of a request held to `bound_s` in all, on `clock`: from when it is sent (`begin`,
     again at each try, `Retrying`) to the last byte of its answer."""
 
     def __init__(self, request: httpx.Request, bound_s: float, clock: Callable[[], float]) -> None:
-        self.request, self.bound_s, self.clock = request, bound_s, clock
+        self.request, self.bound_s, self.monotonic = request, bound_s, clock
         self.until = clock() + bound_s
 
     def begin(self) -> None:
-        self.until = self.clock() + self.bound_s
+        self.until = self.monotonic() + self.bound_s
 
     def late(self) -> httpx.ReadTimeout:
         return httpx.ReadTimeout(
@@ -230,7 +350,7 @@ class _Reading:
     def left(self, timeout: float | None, late: type[Exception]) -> float:
         """What is left of the bound, or `timeout` if that is less; `late` (httpcore's timeout of
         the step) once nothing is left, so that no step starts after the bound."""
-        left = self.until - self.clock()
+        left = self.until - self.monotonic()
         if left <= 0:
             raise late(f"the answer took longer than {self.bound_s:g} s in all")
         return left if timeout is None else min(timeout, left)
@@ -253,6 +373,17 @@ def _begin(request: httpx.Request) -> None:
     reading = request.extensions.get(_HELD)
     if isinstance(reading, _Reading):
         reading.begin()
+    assertion = request.extensions.get(CDS_ASSERTION)
+    if assertion is not None:
+        token = assertion()
+        if (
+            not isinstance(token, str)
+            or not token.isascii()
+            or not token.isprintable()
+            or not token.strip()
+        ):
+            raise ValueError("expected a fresh CDS assertion")
+        request.headers["authorization"] = f"Bearer {token}"
 
 
 class _Held(httpcore.SyncBackend):
@@ -358,11 +489,15 @@ class _Within(httpx.SyncByteStream):
             try:
                 part = next(parts)
             except StopIteration:
+                # A terminal refusal is streamed to the caller. Its last
+                # read can exceed the same bound without yielding a block.
+                if self._reading.monotonic() > self._reading.until:
+                    raise self._reading.late() from None
                 return
             finally:
                 _READING.reset(token)
             yield part
-            if self._reading.clock() > self._reading.until:
+            if self._reading.monotonic() > self._reading.until:
                 raise self._reading.late()
 
     def close(self) -> None:

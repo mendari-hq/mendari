@@ -1,0 +1,550 @@
+{
+  "source": "a92963cbd82a83625af30973be040bb7817fd216",
+  "scope": "single mounted constructor, populated catalogs, no schema changes, no server lifespan, localhost, shared host",
+  "pool": 1,
+  "session_columns": [
+    "kind",
+    "exclusive",
+    "round_trips",
+    "statements",
+    "opening_rows"
+  ],
+  "observations": [
+    {
+      "layout": 0,
+      "serving": "direct",
+      "migrate": false,
+      "serving_wire": {
+        "turns": 14,
+        "connections": 8,
+        "handshakes": 24
+      },
+      "direct_wire": {
+        "turns": 4,
+        "connections": 2,
+        "handshakes": 6
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ]
+      ],
+      "ms": 2380.742
+    },
+    {
+      "layout": 0,
+      "serving": "direct",
+      "migrate": true,
+      "serving_wire": {
+        "turns": 19,
+        "connections": 9,
+        "handshakes": 27
+      },
+      "direct_wire": {
+        "turns": 9,
+        "connections": 3,
+        "handshakes": 9
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ]
+      ],
+      "ms": 2324.408
+    },
+    {
+      "layout": 0,
+      "serving": "pooler",
+      "migrate": false,
+      "serving_wire": {
+        "turns": 14,
+        "connections": 8,
+        "handshakes": 24
+      },
+      "direct_wire": {
+        "turns": 4,
+        "connections": 2,
+        "handshakes": 6
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ]
+      ],
+      "ms": 1238.134
+    },
+    {
+      "layout": 0,
+      "serving": "pooler",
+      "migrate": true,
+      "serving_wire": {
+        "turns": 19,
+        "connections": 9,
+        "handshakes": 24
+      },
+      "direct_wire": {
+        "turns": 9,
+        "connections": 3,
+        "handshakes": 9
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          314
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          314
+        ]
+      ],
+      "ms": 596.2
+    },
+    {
+      "layout": 1,
+      "serving": "direct",
+      "migrate": false,
+      "serving_wire": {
+        "turns": 14,
+        "connections": 8,
+        "handshakes": 21
+      },
+      "direct_wire": {
+        "turns": 4,
+        "connections": 2,
+        "handshakes": 6
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ]
+      ],
+      "ms": 1154.897
+    },
+    {
+      "layout": 1,
+      "serving": "direct",
+      "migrate": true,
+      "serving_wire": {
+        "turns": 19,
+        "connections": 9,
+        "handshakes": 26
+      },
+      "direct_wire": {
+        "turns": 9,
+        "connections": 3,
+        "handshakes": 9
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ]
+      ],
+      "ms": 1921.708
+    },
+    {
+      "layout": 1,
+      "serving": "pooler",
+      "migrate": false,
+      "serving_wire": {
+        "turns": 14,
+        "connections": 8,
+        "handshakes": 24
+      },
+      "direct_wire": {
+        "turns": 4,
+        "connections": 2,
+        "handshakes": 6
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ]
+      ],
+      "ms": 1375.258
+    },
+    {
+      "layout": 1,
+      "serving": "pooler",
+      "migrate": true,
+      "serving_wire": {
+        "turns": 19,
+        "connections": 9,
+        "handshakes": 27
+      },
+      "direct_wire": {
+        "turns": 9,
+        "connections": 3,
+        "handshakes": 9
+      },
+      "sessions": [
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "shared",
+          false,
+          4,
+          1,
+          0
+        ],
+        [
+          "snapshot",
+          false,
+          1,
+          0,
+          316
+        ],
+        [
+          "open",
+          true,
+          2,
+          0,
+          316
+        ]
+      ],
+      "ms": 1481.709
+    }
+  ]
+}

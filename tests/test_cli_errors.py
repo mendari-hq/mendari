@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Every `mendari` command answers a broken input with one line per problem (`error: ...`) and
-exit 1, never a traceback; `--debug` (or MENDARI_DEBUG=1) lets the error through with its
-traceback (LP-15). Every command has a case here: a command added without one fails
+"""Ordinary command errors use one line per problem and exit 1. Report commands
+return a structured verdict with the documented exit status. Only an exception
+gets a traceback with --debug (LP-15). Every command has a case here. A missing case fails
 `test_every_command_has_a_broken_input`."""
 
 from __future__ import annotations
 
 import argparse
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "card": (["no/such-agent"], {}),
     "schema": (["no/such-agent"], {}),
     "serve": (["--db", "{not_db}"], {}),
+    "audit replay": (["--record", "{missing}"], {}),
     "audit verify": (["--db", "{missing_db}"], {}),
     "audit checkpoint": (["--db", "{not_db}"], {}),
     "audit export": (["--db", "{missing_db}"], {}),
@@ -112,6 +114,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "keys generate": (["--out", "{file}"], {}),
     "keys register": (["--namespace", "x", "--public-key", "{missing}", "--registry", DEAD], {}),
     "log rotate-key": (["--db", "{missing_db}"], {}),
+    "log restore-archive": (["--dir", "{missing}"], {}),
     "log reopen": (["--new-log", "--db", "{missing_db}"], {}),
     "log export": (["--dir", "{missing}", "--db", "{missing_db}"], {}),
     "log verify": (["--dir", "{missing}", "--entry", "{missing}"], {}),
@@ -220,9 +223,9 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
 # Commands whose broken input is refused by the command line itself, before the command runs:
 # those that take no input of their own.
 USAGE = {"list", "demo"}
-# Commands whose answer to a broken input is their check report, one problem a line on stdout,
-# and exit 1, as for any failed check: the report is the result, not an error.
-REPORTS = {"smart check"}
+# A check report is the result even under --debug. Replay distinguishes
+# incomplete input (2) from a historical difference (1).
+REPORTS = {"smart check": 1, "audit replay": 2}
 
 
 def argv_for(command: str, places: dict[str, str]) -> list[str]:
@@ -246,8 +249,14 @@ def test_a_broken_input_is_one_line_and_exit_1(
     code = main(argv_for(command, places))
     out, err = capsys.readouterr()
     lines = [line for line in err.splitlines() if line.strip()]
-    assert code == 1, (command, err)
+    assert code == REPORTS.get(command, 1), (command, err)
     assert "Traceback" not in out + err
+    if command == "audit replay":
+        assert not err and places["missing"] not in out
+        report = json.loads(out)
+        assert report["status"] == "invalid" and report["authenticated"] is False
+        assert report["differences"] == [] and report["candidate"] is None
+        return
     if command in REPORTS:
         assert ("error" in out or "fail" in out) and not err
         return
@@ -268,7 +277,7 @@ def test_debug_lets_the_error_through(
     for name, value in BROKEN[command][1].items():
         monkeypatch.setenv(name, value)
     if command in REPORTS:  # a report, not an error: --debug changes nothing
-        assert main([*argv_for(command, places), "--debug"]) == 1
+        assert main([*argv_for(command, places), "--debug"]) == REPORTS[command]
         return
     with pytest.raises(Exception) as raised:
         main([*argv_for(command, places), "--debug"])

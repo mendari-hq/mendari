@@ -46,7 +46,7 @@ from mendari.core.db import Bounds
 from mendari.errors import MendariError, StoreBusy
 from tests.conftest import ROOT
 from tests.support import round_trips
-from tests.support.released import postgres
+from tests.support.released import catalog, postgres
 from tests.support.timing import time_bound
 
 # What a wait may take beyond its bound here: a thread to wake, a statement to come back.
@@ -653,15 +653,17 @@ def test_an_open_whose_schema_is_current_waits_for_no_table(
     assert took() < time_bound(0.5), took()
 
 
-def test_an_open_makes_what_a_current_schema_lacks(db_target: str) -> None:
-    """A current schema missing one of its indexes (dropped by hand) gets it back at the next
-    open, which runs only what is missing."""
+def test_an_open_refuses_to_repair_a_current_catalog(db_target: str) -> None:
+    """An equal writer mark no longer authorizes an index rebuild (ADR-0040)."""
     AuditStore(db_target).close()
     with AuditStore(db_target) as store, store._db.session(exclusive=True) as db:
         db.all("DROP INDEX rate_limits_expiry")
         assert "rate_limits_expiry" not in db.indexes("rate_limits")
-    with AuditStore(db_target) as store, store._db.session(exclusive=False) as db:
-        assert "rate_limits_expiry" in db.indexes("rate_limits")
+    before = catalog(db_target)
+    for migrating in (False, True):
+        with pytest.raises(MendariError, match=r"layout.*missing.*rate_limits_expiry"):
+            AuditStore(db_target, migrate=migrating).close()
+        assert catalog(db_target) == before
 
 
 def test_the_in_memory_database_is_waited_for_a_bounded_time(

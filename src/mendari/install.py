@@ -1241,8 +1241,8 @@ _UNDONE = {
     "settings": "the settings could not be made, and the settings file is as it was",
     "summary": "the summary could not be shown",
     "check": "the server could not be built on these settings",
-    "migrate": "the database could not be opened or brought up to date: it was left as it was, "
-    "and the engine is not started on it",
+    "migrate": "the database could not be opened or brought up to date. A store may have "
+    "committed, and the engine is not started on it",
     "image": "the image could not be recorded, and the settings file is as it was",
 }
 

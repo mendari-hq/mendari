@@ -6,18 +6,33 @@ period, each erasure chained."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from mendari.core import clock, idempotency
 from mendari.core.audit._base import _now, _scope
-from mendari.core.audit._chain import _Chain
 from mendari.core.audit._decisions import _decision_found, _decision_read, _held_input
+from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
-from mendari.core.db import Delete, Read, Update, Write
+from mendari.core.db import GUARD, Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.core.idempotency import IdempotencyKeys
 from mendari.errors import NoteError
+
+
+def _before(days: int, at: datetime | None) -> str:
+    """The exclusive UTC bound for all stored millisecond timestamps in a purge.
+
+    Text comparison of '.123+00:00' and '.123000+00:00' would delete equality.
+    Keep the writer's precision at a tick. Between ticks a stored value at the
+    preceding millisecond really is older. Zero days includes the current tick.
+    """
+    instant = (at if at is not None else clock.utc_now()) - timedelta(days=days)
+    if days == 0:
+        instant += timedelta(milliseconds=1)
+    if days and instant.microsecond % 1000:
+        return instant.isoformat(timespec="microseconds")
+    return instant.isoformat(timespec="milliseconds")
 
 
 def _last_purge(db: _Session) -> dict[str, Any] | None:
@@ -35,7 +50,7 @@ def _last_purge(db: _Session) -> dict[str, Any] | None:
 _ERASED = ("sealed", "erased_at", "erased_by")
 
 
-class _Retention(_Chain):
+class _Retention(_Replays):
     def erase_note(self, note_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
         """Erase a note (`mendari notes erase`): its row keeps its id, decision and when, and
         loses its text and salt, so the commitment chained on its event is noise from now on;
@@ -66,10 +81,10 @@ class _Retention(_Chain):
             db.commit_with([erased], "")
         return {**payload, "decision_id": row["decision_id"], "erased_at": erased_at}
 
-    def purge_notes(self, older_than_days: int) -> int:
+    def purge_notes(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention, with inputs (`purge`): erase notes older than N days, in batches of
         `PURGE_BATCH`, each chained with its `note.erased` events."""
-        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
+        cutoff = _before(older_than_days, _at)
         retention = {"reason": "retention", "retention_days": older_than_days}
         total = 0
         while True:
@@ -113,24 +128,31 @@ class _Retention(_Chain):
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not erased_by.strip() or len(erased_by) > 200 or not erased_by.isprintable():
             raise NoteError("who erases is a name or identifier of at most 200 characters")
+        claim = self.keyed("erase")
+        kept_input = Read(
+            "SELECT decision_id AS kept_input FROM decision_inputs WHERE decision_id = ?",
+            (decision_id,),
+        )
         reads = [
             _decision_read(self._db.kind, decision_id),
-            Read("SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (decision_id,)),
             Read(
                 "SELECT id FROM notes WHERE decision_id = ? AND sealed IS NOT NULL "
                 "ORDER BY created_at, id",
                 (decision_id,),
             ),
+            self.key_lookup(claim, kept_input),
         ]
         # The decision, its sealed input and its notes in the opening; the input's deletion,
         # the notes' erasure and their events in one write sent with its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, inputs, noted = db.found
+            found, noted, inputs = db.found
+            if claim is not None:
+                claim.check_opening(inputs[0])
             item = _decision_found(db, found)
             if item is None:
                 raise NoteError(f"no decision {decision_id}")
             in_chain = _held_input(item)
-            kept = inputs[0] if inputs else None
+            kept = inputs[0]["kept_input"] if inputs else None
             notes = [row["id"] for row in noted]
             if kept is None and not notes:
                 if in_chain:
@@ -140,23 +162,37 @@ class _Retention(_Chain):
                         "removes (docs/deploying-with-phi.md)"
                     )
                 raise NoteError(f"decision {decision_id} keeps no input or note to erase")
-            erased_at = _now()
-            writes: list[Write] = []
-            if kept is not None:
-                writes.append(Delete("decision_inputs", ("decision_id",), ((decision_id,),)))
-            if notes:
-                rows = tuple((note, None, erased_at, erased_by) for note in notes)
-                writes.append(Update("notes", ("id",), _ERASED, rows))
             who = {"reason": reason, "erased_by": erased_by}
             org = item["org"]
-            self._append_many(
+            group = self._append_many(
                 db,
                 "note.erased",
                 [(decision_id, self._bound({"note_id": note, **who}, org)) for note in notes],
             )
             if kept is not None:
-                self._append(db, decision_id, "input.erased", self._bound(who, org))
+                group.extend(
+                    self._append_many(db, "input.erased", [(decision_id, self._bound(who, org))])
+                )
+            # The keyed answer and the erased note rows use the same immutable clock
+            # reading. This works even for an input-only erasure with no note left.
+            erased_at = group[0]["created_at"] if claim is not None else _now()
+            answered = (
+                decision_id,
+                group[0]["prev_hash"],
+                group[-1]["prev_hash"],
+                group[-1]["hash"],
+            )
+            when = None if claim is None else GUARD
+            writes: list[Write] = self.key_written(db, claim, answered)
+            if kept is not None:
+                writes.append(
+                    Delete("decision_inputs", ("decision_id",), ((decision_id,),), when=when)
+                )
+            if notes:
+                rows = tuple((note, None, erased_at, erased_by) for note in notes)
+                writes.append(Update("notes", ("id",), _ERASED, rows, when=when))
             db.commit_with(writes, "")
+            self.key_settled(db, claim, answered)
         return {
             "decision_id": decision_id,
             "input": kept is not None,
@@ -172,8 +208,10 @@ class _Retention(_Chain):
         """Retention (`mendari phi purge`, the scheduled purge): delete kept inputs and erase
         notes older than N days (0: all of them), each deletion chained, then chain a summary
         (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back."""
-        inputs, notes = self.purge_inputs(older_than_days), self.purge_notes(older_than_days)
-        written = self.purge_written(older_than_days)
+        at = clock.utc_now()
+        inputs = self.purge_inputs(older_than_days, _at=at)
+        notes = self.purge_notes(older_than_days, _at=at)
+        written = self.purge_written(older_than_days, _at=at)
         keys = self.purge_keys()
         summary = {
             "retention_days": older_than_days,
@@ -205,14 +243,14 @@ class _Retention(_Chain):
         with self._db.session(exclusive=False) as db:
             return _last_purge(db)
 
-    def purge_written(self, older_than_days: int) -> int:
+    def purge_written(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention, with inputs and notes (`purge`): erase the written outputs a grading round
         still keeps (`written_items.body`: a text and its context) that are older than N days
         (0: all of them), a round at a time, each round's erasure chained (`written.erased`: the
         round, how many, never an item's text). Closing a round erases its texts at once
         (`core/written.py`); this is the backstop for a round left open. An item whose text is
         gone is no longer shown to its grader."""
-        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
+        cutoff = _before(older_than_days, _at)
         total = 0
         while True:
             read = Read(
@@ -252,11 +290,11 @@ class _Retention(_Chain):
                 db.commit_with([gone], "")
             total += len(doomed)
 
-    def purge_inputs(self, older_than_days: int) -> int:
+    def purge_inputs(self, older_than_days: int, *, _at: datetime | None = None) -> int:
         """Retention: delete kept (encrypted) inputs older than N days (0: all of them), in
         batches of `PURGE_BATCH`, each chained with its `input.purged` events; the chain is
         untouched. Notes have their own purge (`purge_notes`); `purge` runs both."""
-        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
+        cutoff = _before(older_than_days, _at)
         purged = {"retention_days": older_than_days}
         total = 0
         while True:

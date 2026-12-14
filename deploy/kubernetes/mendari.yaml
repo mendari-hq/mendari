@@ -8,19 +8,13 @@
 #     --from-literal=MENDARI_PHI_KEY='...' \
 #     --from-literal=MENDARI_INPUT_HASH_KEY='...'
 # (the two keys differ: each 32 random bytes, base64)
-# Set `image:` (twice below) to a release image, e.g. ghcr.io/mendari-hq/mendari-engine:v0.1.0
-# (the tag is `v` and the package version; v0.1.0 is the first release),
-# or an image that serves one agent. No release is published yet: until then,
-# build and push your own (`docker build --build-arg AGENT=... .`, see deploy/README.md).
-# Deploy by digest, not by tag: `ghcr.io/...:v0.1.0@sha256:<digest>` (find it with
-# `docker buildx imagetools inspect <image>:<tag>`), so a re-pushed tag never changes what runs.
-# then: kubectl apply -f mendari.yaml
-#
-# An upgrade to a release that migrates the database (ADR-0028: its notes say so) is not a
-# rolling update: a pod of the new release is never ready on a database nobody migrated, and the
-# pods of the older release write nothing once it is migrated. The older release is stopped,
-# the database backed up, a Job of the new release migrates it, and only then is the new
-# release applied here: migrate.yaml gives the commands.
+# Deploy by digest, not by tag: set both `image:` fields to a tested release digest
+# (`ghcr.io/...:<tag>@sha256:<digest>`, found with `docker buildx imagetools inspect`)
+# before applying this file, so a re-pushed tag never changes what runs.
+# For an initial install use kubectl apply -f mendari.yaml.
+# For upgrades use migrate.yaml. Stop all prior writers and verify the backup
+# before changing versions. A shared engine mark cannot exclude an old engine.
+# Keep the CronJob suspended through the cutover and account for existing Jobs.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -63,6 +57,8 @@ data:
   # MENDARI_DB_UNCHAINED: "2"            # connections for unchained writes kept together, each
   #                                      # store, opened only while in use
   # MENDARI_THREADS: "40"                # the engine's thread pool
+  # MENDARI_PROVIDER_DRAW_WIDTH: "1"     # serial repeats, keep at 1 for ordinary service
+  # MENDARI_PROVIDER_BREAKER: "off"      # opt in only for an approved provider trial
   # MENDARI_MAX_DECISIONS: "32"          # work that calls a model at once (threads less 8 at most)
   # MENDARI_MAX_DECISIONS_PER_ORG: "16"  # one organization's share of it (half, unless set)
   # MENDARI_DRAIN_S: "30"                # a stop; terminationGracePeriodSeconds (below) is the
@@ -142,11 +138,15 @@ spec:
   schedule: "15 3 * * *"
   concurrencyPolicy: Forbid
   jobTemplate:
+    metadata:
+      labels: {app.kubernetes.io/component: mendari-daily}
     spec:
       # Never re-run: a re-run would post every organization's alert again (the command line
       # records nothing). A failed job shows; the next day's runs both again.
       backoffLimit: 0
       template:
+        metadata:
+          labels: {app.kubernetes.io/component: mendari-daily}
         spec:
           restartPolicy: Never
           securityContext:

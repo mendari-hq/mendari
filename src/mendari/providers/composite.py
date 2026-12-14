@@ -21,7 +21,7 @@ from mendari.core.actions import Proposed
 from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.errors import AgentValidationError
-from mendari.providers.base import Answer, Provider, ProviderInfo, ProviderOutput, prefixed
+from mendari.providers.base import METER, Answer, Provider, ProviderInfo, ProviderOutput, prefixed
 from mendari.providers.signals import Signals, merged
 
 
@@ -134,7 +134,11 @@ class CompositeProvider(Provider):
     def ask(self, name: str, inputs: Mapping[str, Any]) -> ProviderOutput:
         member = self.members[name]
         member.preflight()
-        return member.answer(inputs)
+        output = member.answer(inputs)
+        meter = METER.get()
+        if meter is not None and meter.decision is not None:
+            meter.decision.local(member, output)
+        return output
 
     def combined(self, member: str, answer: Answer, evidence: tuple[str, ...]) -> Answer:
         """An answer attributed to this slot, recording which member it came from."""

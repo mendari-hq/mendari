@@ -503,9 +503,9 @@ def test_every_page_sends_mendaris_own_header(tmp_path: Path) -> None:
     assert sorted(fetching) == [
         "docs.js",
         "invite.js",
+        "patient.js",
         "reference.js",
         "status.js",
-        "store.js",
         "ui.js",
     ]
     assert all("OWN_REQUEST" in text for text in fetching.values())
