@@ -290,7 +290,7 @@ def test_failure_keeps_only_completed_cold_evidence_and_reclaims_every_copy(
     progress = [json.loads(line) for line in captured.err.splitlines()]
     assert [p["stage"] for p in progress if p["state"] == "started"] == seen
     assert [p["stage"] for p in progress if p["state"] == "completed"] == seen[:-1]
-    assert seen == ["seed", "rebuild", "verify", "purge"]
+    assert seen == ["seed", "rebuild", "verify", "purge"], report
     assert report["failed"] == ["purge"] and report["qualifying"] is False
     assert report["limits"]["worker_seconds"] == 7200
     assert list(report["completed"]) == seen[:-1]

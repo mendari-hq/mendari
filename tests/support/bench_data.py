@@ -143,7 +143,24 @@ def rss_bytes(peak: int, system: str) -> int:
     return peak if system == "darwin" else peak * 1024
 
 
+def _linux_peak_kib(status: str) -> int:
+    """Parse VmHWM (KiB) from Linux /proc/self/status: this process's own post-exec peak RSS."""
+    for line in status.splitlines():
+        if line.startswith("VmHWM:"):
+            parts = line.split()
+            if len(parts) == 3 and parts[2] == "kB":
+                return int(parts[1])
+            raise ValueError("unexpected VmHWM format")
+    raise ValueError("missing VmHWM")
+
+
 def peak_bytes() -> int:
+    if sys.platform == "linux":
+        # On Linux, execve() folds the parent's hiwater_rss into the child's ru_maxrss
+        # before replacing mm_struct, so RUSAGE_SELF reflects a larger parent (such as a
+        # long-lived pytest worker) instead of the fresh worker. /proc/self/status VmHWM
+        # measures only this process's own post-exec peak resident set size.
+        return rss_bytes(_linux_peak_kib(Path("/proc/self/status").read_text()), "linux")
     import resource
 
     return rss_bytes(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, sys.platform)

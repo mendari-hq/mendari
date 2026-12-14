@@ -92,13 +92,21 @@ def test_postgres_must_be_our_exact_local_container() -> None:
             bench.postgres_port(identity, owners, ports)
 
 
-def test_peak_residency_units_and_nearest_ranks() -> None:
+def test_peak_residency_units_and_nearest_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert bench.rss_bytes(1234, "darwin") == 1234
     assert bench.rss_bytes(1234, "linux") == 1234 * 1024
     with pytest.raises(ValueError):
         bench.rss_bytes(0, "darwin")
     with pytest.raises(ValueError):
         bench.rss_bytes(100, "unknown")
+    status = "Name:\tpython\nVmHWM:\t   12345 kB\nVmRSS:\t   10000 kB\n"
+    assert bench._linux_peak_kib(status) == 12345
+    for malformed in ("Name:\tpython\n", "VmHWM:\t12345 MB\n", "VmHWM:\t12345\n"):
+        with pytest.raises(ValueError):
+            bench._linux_peak_kib(malformed)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(Path, "read_text", lambda self: "VmHWM:\t   2048 kB\n")
+    assert bench.peak_bytes() == 2048 * 1024
     with pytest.raises(ValueError):
         bench.latencies([])
     assert bench.latencies(list(range(20, 0, -1))) == {
