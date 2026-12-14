@@ -14,7 +14,8 @@
 # what the server says of itself (tests/test_supply_chain.py holds every file to it), so a pull
 # request of Dependabot's that moves only the compose files' Postgres fails until a person moves
 # CI's lines, CLAUDE.md's command and that file in it too. That cost is meant: Dependabot cannot
-# see CI's images, and CI is to test the Postgres that ships.
+# see CI's images, and CI is to test the Postgres that ships. (One CI job, postgres-hosted, runs on
+# the hosted deployment's PostgreSQL 18 instead, the file's `hosted` record, moved by hand.)
 version: 2
 updates:
   - package-ecosystem: uv # pyproject.toml and uv.lock

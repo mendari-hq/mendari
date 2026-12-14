@@ -31,6 +31,10 @@ FROM main.sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT {LIMIT + 1}
 # (which retain gaps after DROP COLUMN), sequence values, owner names and the schema's
 # spelling do not identify a layout. Resolve definitions on the server and send only
 # their fingerprints. The index definition contains its schema even on the search path.
+# PostgreSQL 18 also records each NOT NULL column as a constraint of its own (contype 'n').
+# Drop only a validated one: the table's fingerprint already holds it (attnotnull), so the
+# census and its comparison are the same on every major version. Keep a NOT VALID one, which
+# attnotnull cannot tell from a validated one, as an object no manifest names.
 POSTGRES_CATALOG = f"""
 WITH here AS MATERIALIZED (
     SELECT c.* FROM pg_catalog.pg_class c
@@ -57,6 +61,7 @@ WITH here AS MATERIALIZED (
     SELECT 'constraint', t.relname, k.conname,
            json_build_array(k.contype, k.convalidated, pg_get_constraintdef(k.oid))::text
     FROM here t JOIN pg_catalog.pg_constraint k ON k.conrelid = t.oid
+    WHERE k.contype <> 'n' OR NOT k.convalidated
     UNION ALL
     SELECT 'sequence', c.relname, c.relname,
            json_build_array(s.seqtypid, s.seqstart, s.seqincrement, s.seqmax, s.seqmin,

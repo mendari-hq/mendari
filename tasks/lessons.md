@@ -1,5 +1,31 @@
 # Lessons
 
+## 2026-12-14 - testing
+
+### What happened
+0.5.1 added a census of the database layout, compared exactly with manifests made on PostgreSQL
+16, and CI tested it only on 16. The hosted deployment (Vercel with Neon) runs PostgreSQL 18,
+which records each NOT NULL column as a constraint of its own. A fresh store counted some 466
+more objects than on 16, over the census's limit of 512, so every start refused the database and
+production was rolled back to 0.5.0.
+
+### Root cause
+Production's database server was another major version than CI's, and nothing said so. A change
+that reads the system catalogs depends on the server's major version, and it was tested on one
+version only.
+
+### Rule
+A change that introspects the schema (`pg_catalog`, `information_schema`, a layout or catalog
+fingerprint) is tested on the major version of every server it runs on, the hosted deployment's
+included, before it is released. When the hosted server's major version moves, its record moves
+with it.
+
+### Verification
+CI's job `postgres-hosted` runs the layout, migration and backend tests and `-m older` on the
+hosted deployment's PostgreSQL 18, held to `tests/baselines/postgres.json`'s `hosted` record
+(`MENDARI_TEST_POSTGRES=hosted`); `tests/test_layout_manifests.py` checks that both stores census
+exactly as installed there.
+
 ## 2026-12-06 - communication
 
 ### What happened

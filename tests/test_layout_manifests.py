@@ -14,6 +14,7 @@ import pytest
 from mendari import AuditStore
 from mendari.core import preflight
 from mendari.core.audit import ENGINE_SCHEMA
+from mendari.core.layout import LayoutError
 from mendari.core.migration import migrate_database
 from mendari.errors import MendariError
 from mendari.hub.registry import RegistryStore
@@ -192,3 +193,137 @@ def test_catalog_limits_and_ambiguous_identifiers_fail_closed() -> None:
     with pytest.raises(MendariError, match="duplicate") as error:
         census("sqlite", [entry, entry])
     assert "e6_canary" not in str(error.value)
+
+
+# PostgreSQL 18 records each NOT NULL column as a constraint of its own (contype 'n'), which
+# 0.5.1's census counted: a fresh store overflowed `LIMIT` and production, on Neon's
+# PostgreSQL 18, refused to start. CI runs these on the hosted deployment's server too (the
+# job `postgres-hosted`, tests/baselines/postgres.json's `hosted`).
+NOT_NULL_CATALOGED = 180000
+
+
+def _census(target: str) -> dict[str, str]:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from mendari.core.layout_catalog import POSTGRES_CATALOG, census
+
+    with psycopg.connect(target, row_factory=dict_row) as connection:
+        return census("postgres", connection.execute(POSTGRES_CATALOG).fetchall())
+
+
+def _one(target: str, query: str) -> Any:
+    import psycopg
+
+    with psycopg.connect(target) as connection:
+        row = connection.execute(query).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _nullable(target: str) -> str:
+    """The first column of `decisions` the layout leaves nullable."""
+    return str(
+        _one(
+            target,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema ="
+            " current_schema() AND table_name = 'decisions' AND is_nullable = 'YES'"
+            " ORDER BY ordinal_position LIMIT 1",
+        )
+    )
+
+
+def _cataloging_not_null(target: str) -> None:
+    version = int(_one(target, "SHOW server_version_num"))
+    if version < NOT_NULL_CATALOGED:
+        pytest.skip(f"server_version_num {version}: NOT NULL is cataloged as a constraint from 18")
+
+
+def test_a_server_that_catalogs_not_null_censuses_both_stores_as_installed() -> None:
+    """Both stores in one schema, as the hosted deployment runs them: the census is exactly the
+    installed manifests, the server's own NOT NULL constraints never among it, and both reopen."""
+    from mendari.core import layout
+    from mendari.hub.registry import REGISTRY_SCHEMA
+
+    with postgres_target() as target:
+        _cataloging_not_null(target)
+        AuditStore(target, migrate=True).close()
+        RegistryStore(target).close()
+        not_null = _one(
+            target,
+            "SELECT count(*) FROM pg_catalog.pg_constraint WHERE contype = 'n' AND connamespace"
+            " = quote_ident(current_schema())::regnamespace",
+        )
+        assert int(not_null) > 0  # what 0.5.1 counted
+        known = layout.manifests()
+        expected = {
+            **known["postgres", ENGINE_SCHEMA.mark, 0].objects,
+            **known["postgres", REGISTRY_SCHEMA.mark, 0].objects,
+        }
+        assert _census(target) == expected
+        for reading in (False, True):
+            with AuditStore(target, read_only=reading) as store:
+                assert store._db.layout_revision == 0 and store.verify()["ok"]
+            with RegistryStore(target, read_only=reading) as peer:
+                assert peer._db.layout_revision == 0 and peer.verify()["ok"]
+
+
+def test_a_not_valid_not_null_constraint_is_an_unknown_object() -> None:
+    """PostgreSQL 18 lets a NOT NULL constraint be added NOT VALID, which `attnotnull` cannot tell
+    from a validated one: the census keeps it, so recognition fails closed."""
+    with postgres_target() as target:
+        _cataloging_not_null(target)
+        AuditStore(target, migrate=True).close()
+        column = _nullable(target)
+        execute(
+            target, f'ALTER TABLE decisions ADD CONSTRAINT nn_probe NOT NULL "{column}" NOT VALID'
+        )
+        assert "constraint decisions.nn_probe" in _census(target)
+        for reading in (False, True):
+            with pytest.raises(LayoutError, match="unexpected objects"):
+                AuditStore(target, read_only=reading).close()
+
+
+def test_a_not_null_made_not_valid_again_is_an_unknown_object() -> None:
+    """A column the layout holds NOT NULL, its constraint dropped and added again NOT VALID: the
+    table's fingerprint is the same (`attnotnull` stays set), so only the kept constraint shows
+    the change, and recognition fails closed."""
+    with postgres_target() as target:
+        _cataloging_not_null(target)
+        AuditStore(target, migrate=True).close()
+        import psycopg
+
+        with psycopg.connect(target, autocommit=True) as connection:
+            found = connection.execute(
+                "SELECT k.conname, a.attname FROM pg_catalog.pg_constraint k "
+                "JOIN pg_catalog.pg_attribute a ON a.attrelid = k.conrelid "
+                "AND a.attnum = k.conkey[1] WHERE k.contype = 'n' "
+                "AND k.conrelid = 'decisions'::regclass AND NOT EXISTS (SELECT 1 FROM "
+                "pg_catalog.pg_constraint p WHERE p.conrelid = k.conrelid AND p.contype = 'p' "
+                "AND a.attnum = ANY(p.conkey)) ORDER BY a.attnum LIMIT 1"
+            ).fetchone()
+        assert found is not None
+        name, column = found
+        before = _census(target)
+        execute(
+            target,
+            f'ALTER TABLE decisions DROP CONSTRAINT "{name}"',
+            f'ALTER TABLE decisions ADD CONSTRAINT "{name}" NOT NULL "{column}" NOT VALID',
+        )
+        after = _census(target)
+        assert after["table decisions"] == before["table decisions"]
+        assert f"constraint decisions.{name}" in after
+        for reading in (False, True):
+            with pytest.raises(LayoutError, match="unexpected objects"):
+                AuditStore(target, read_only=reading).close()
+
+
+def test_a_validated_not_null_still_changes_the_table() -> None:
+    """Only a validated NOT NULL constraint leaves the census, and the table's fingerprint holds
+    it: setting one on a column the layout leaves nullable is a changed table on every server."""
+    with postgres_target() as target:
+        AuditStore(target, migrate=True).close()
+        execute(target, f'ALTER TABLE decisions ALTER COLUMN "{_nullable(target)}" SET NOT NULL')
+        for reading in (False, True):
+            with pytest.raises(LayoutError, match="changed table decisions"):
+                AuditStore(target, read_only=reading).close()

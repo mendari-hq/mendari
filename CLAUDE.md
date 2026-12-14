@@ -27,6 +27,13 @@ docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
   -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 \
   postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
 MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test uv run pytest -n 6
+# The hosted deployment (Neon) runs PostgreSQL 18: the layout, migration and backend tests and
+# -m older on it, as CI's postgres-hosted job (the file's `hosted` record, MENDARI_TEST_POSTGRES).
+docker run -d --name mendari-pg18-test -e POSTGRES_PASSWORD=mendari-test \
+  -e POSTGRES_DB=mendari_test -p 127.0.0.1:56518:5432 \
+  postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+MENDARI_TEST_POSTGRES=hosted MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56518/mendari_test \
+  uv run pytest -n 6 tests/test_layout_manifests.py tests/test_migrate.py   # e.g.; the job's whole list is in ci.yml; then -m older
 # What a request costs the database, held to baselines (tests/baselines/; CI's round-trips job).
 # Each needs MENDARI_TEST_DATABASE_URL as above; the pooler is PgBouncer in front of that container.
 docker network create mendari-net && docker network connect mendari-net mendari-pg-test

@@ -15,6 +15,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   registry must serve a verified signed history before the new client ships.
   The [upgrade guide](docs/operations/upgrades.md#from-050-to-051) includes
   the preflight, independent pull and scheduled heartbeat checks.
+- **PostgreSQL 18.** The database layout check works on PostgreSQL 18, which
+  records each NOT NULL column as a constraint of its own. CI also tests on
+  the hosted deployment's PostgreSQL 18.
 - **Agent store retention.** File cleanup now compares withdrawal instants
   across timestamp precisions and UTC offsets. Files remain eligible for
   removal only after the full 30-day grace period has elapsed.
