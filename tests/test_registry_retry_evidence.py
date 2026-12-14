@@ -161,10 +161,10 @@ def test_preconditions_and_malformed_json_never_bind_a_retry_key(
     assert Call(f"{REVIEW}/namespaces/missing", APPROVE, review).send(world).status_code == 404
     malformed = world.http.post(
         SITES,
-        content=b'{"name":"bad\\ud800"}',
+        content=b'{"name":"secret-input\\ud800"}',
         headers={**admin, HEADER: KEY, "content-type": "application/json"},
     )
-    assert malformed.status_code == 422 and "bad" not in malformed.text
+    assert malformed.status_code == 422 and "secret-input" not in malformed.text
 
     def busy(*args: Any) -> None:
         raise StoreBusy("connection")
