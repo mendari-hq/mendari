@@ -68,7 +68,7 @@ class Adaptive(ModelWork):
         self._lock = threading.RLock()  # type: ignore[assignment]
         self.local: Counter[str] = Counter()  # includes provisional attribution, no kept hooks
         self.active: Counter[str] = Counter()  # passed guard, currently outside transport
-        self.grants: dict[int, float] = {}  # initial slot times until guard passes or cancels
+        self.grants: dict[int, tuple[str | None, float]] = {}  # unsettled slots only
         self.confirmed: set[int] = set()  # equal Slot values need independent identities
         self.history: OrderedDict[str, History] = OrderedDict()
         self.hot: OrderedDict[str, float] = OrderedDict()
@@ -104,7 +104,7 @@ class Adaptive(ModelWork):
             state = self.history.pop(org, History())
             # Slow sign-ins can finish together or out of order. Date demand at the
             # physical grant and attribute it only to the organization that passed.
-            granted = self.grants.pop(id(slot))
+            _, granted = self.grants.pop(id(slot))
             state.starts = tuple(sorted((*state.starts, granted))[-3:])
             self.history[org] = state
             if len(self.history) > 2 * (self.total - self.kept):
@@ -170,7 +170,7 @@ class Adaptive(ModelWork):
                         super().cancel(grant)
                         return self._shed()
                     self.local[likely] += 1
-                self.grants[id(grant)] = clock.monotonic()
+                self.grants[id(grant)] = likely, clock.monotonic()
             return grant
 
     def _forget(self, reserved: Reserved) -> float | None:
@@ -178,7 +178,7 @@ class Adaptive(ModelWork):
             return None
         if reserved.likely is not None:
             _drop(self.local, reserved.likely)
-        return self.grants.pop(id(reserved))
+        return self.grants.pop(id(reserved))[1]
 
     def cancel(self, reserved: Reserved) -> None:
         with self._lock:
@@ -193,7 +193,7 @@ class Adaptive(ModelWork):
                 super().release(slot)
                 return self._shed()
             self.local[slot.org] += 1
-            self.grants[id(slot)] = clock.monotonic() if granted is None else granted
+            self.grants[id(slot)] = slot.org, clock.monotonic() if granted is None else granted
         return slot
 
     def claim(self, reserved: Reserved, org: str) -> Slot | Shed:
@@ -234,6 +234,36 @@ class Adaptive(ModelWork):
                 self.confirmed.add(id(slot))
 
 
+class Recent(Adaptive):
+    """Compare early admission at a busy owner with the previous reactive control."""
+
+    def __init__(self, total: int, *, per_org: int, several: bool, width: int):
+        if width not in (2, 3):
+            raise ValueError("expected two or three local grants")
+        super().__init__(total, per_org=per_org, several=several)
+        self.width = width
+        self.stats["recent_limit"] = width
+
+    def _excess(self, org: str, stage: str) -> bool:
+        if self.local[org] < self.width:
+            return False
+        now = clock.monotonic()
+        # Provisional demand can restrict only that same hinted organization.
+        # Only a confirmed grant can supply evidence of another caller.
+        history = self.history.get(org)
+        confirmed = sum(0 <= now - at < DEMAND_S for at in history.starts) if history else 0
+        tentative = sum(who == org and 0 <= now - at < DEMAND_S for who, at in self.grants.values())
+        if confirmed + tentative < 3:
+            return False
+        if not any(
+            who != org and 0 <= now - state.starts[-1] < 0.5 for who, state in self.history.items()
+        ):
+            return False
+        self.stats[stage] += 1
+        self.stats["at_two" if self.width == 2 else "at_three"] += 1
+        return True
+
+
 def install(
     meter: str,
     counter: RoundTrips | None,
@@ -244,8 +274,13 @@ def install(
     enabled = os.environ.get("MENDARI_TEST_E3_PRESSURE")
     if enabled is None:
         return
-    if enabled != "1" or meter != "wire" or counter is None or not counter.lightweight:
-        raise ValueError("use --setting MENDARI_TEST_E3_PRESSURE=1 with --wire --lightweight")
+    if (
+        enabled not in ("1", "recent-2", "recent-3")
+        or meter != "wire"
+        or counter is None
+        or not counter.lightweight
+    ):
+        raise ValueError("select pressure 1, recent-2 or recent-3 with --wire --lightweight")
 
     from mendari.providers import http
     from mendari.server import app, guard
@@ -253,7 +288,11 @@ def install(
     def create(total: int, *, per_org: int | None, several: bool = False) -> ModelWork:
         if per_org is None or total - capacity.cds_slots(total) < 2:
             return ModelWork(total, per_org=per_org, several=several)
-        work = Adaptive(total, per_org=per_org, several=several)
+        work = (
+            Adaptive(total, per_org=per_org, several=several)
+            if enabled == "1"
+            else Recent(total, per_org=per_org, several=several, width=int(enabled[-1]))
+        )
         limits["pressure"] = work.stats
         return work
 

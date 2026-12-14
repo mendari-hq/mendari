@@ -125,7 +125,7 @@ The script ends with a summary of what it made and where. It never prints a secr
 |---|---|
 | `.env` | Every setting and every generated secret, readable by its owner only. **Keep a copy where your organization keeps its secrets.** Without `MENDARI_PHI_KEY`, what was sealed cannot be read again. |
 | `tls/` | Your certificate and key, as you put them there (or the self-signed one, with its note). |
-| `backups/` | A database backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade (going back across it is its restore). **Copy them off the machine**: a backup on the same disk does not survive the disk. |
+| `backups/` | The nightly database backups stay for 14 days. The last upgrade backup taken with writers stopped stays until the next such upgrade, including a change of retry protocol. **Copy them off the machine** so a disk failure cannot take the originals and copies together. |
 
 The eight secrets it generated, each from the system's random source: the database's password
 (`POSTGRES_PASSWORD`), the key that seals kept inputs (`MENDARI_PHI_KEY`), the key of each
@@ -296,8 +296,9 @@ pending restore, wait for the original command and its containers to stop, then 
 ./mendari-site restore --resume
 ```
 
-This also resumes the restore step of a rollback. The pending record identifies
-the original and staged databases and the exact backup. The wrapper checks
+This also resumes a confirmed rollback, including an interrupted drain or
+backup before staging. Once a copy is staged and verified, the pending record
+identifies the original and staged databases and the exact backup. The wrapper checks
 the actual database after a lost reply. It resumes the first unfinished step,
 including reopening the log, placing the automation hold, ending restored
 sessions and writing the checkpoint. Ordinary starts stay blocked until those
@@ -308,13 +309,12 @@ force a start.
 ## Upgrades
 
 Update the whole `deploy/site` folder together. Keep the previous image available on
-the machine. If using a release image, give both commands the same
-`--image <image>@sha256:<digest>`.
+the machine. If using a release image, give the check and upgrade the same
+`--image <image>@sha256:<digest>`. Run one site operation at a time.
 
 ```bash
 git pull
 ./mendari-site upgrade --check
-./mendari-site upgrade
 ```
 
 The first command after `git pull` checks the database and audit trail only. It can
@@ -322,29 +322,72 @@ build or pull the image and start the database server to read it. It makes no
 settings, backup or data changes. A site installed with `--no-start` and no database
 yet has nothing to check or back up.
 
-1. The installed and proposed images check the **engine and registry** on the same
+### Crossing from 0.5.0 or earlier to 0.5.1 or later
+
+**Schedule downtime, even on an engine-only site.** Both 0.5.0 and 0.5.1
+write `mendari-engine/5`. An old worker can release a newer worker's retry
+reservation without writing an audit event. A registry migration cannot stop
+that worker. The check reports the releases inside the images and the need
+for a drain, including when you skip releases. The same precautions apply
+when going back.
+
+1. Close external admission and pause client retry queues, job advances,
+   uploaders and schedules. Drain or terminate every other writer and wait for
+   one-off commands to exit. The wrapper controls this Compose project only.
+   Keep the queues paused through any interruption and startup checks.
+2. Preserve `MENDARI_INPUT_HASH_KEY` and the original request identifiers. Match
+   unanswered requests and receipts to the audit trail and any external effects.
+   A replay of an earlier action is never permission to run it. Obtain a fresh
+   authorization for an unresolved action after checking what actually happened.
+3. For a lost job advance, check `GET /api/store/jobs/{job_id}`, usage and provider
+   records. An expired old claim can conceal paid work. Never automatically
+   advance it or send `pay_again`. Get explicit agreement to any repeat charge
+   and follow the [job step instructions](api.md#retrying-one-job-step).
+4. Check for a committed version or dataset before replacing an unfinished
+   multipart upload. Earlier upload IDs cannot accept more parts or complete
+   under the new release. Let the temporary bytes expire. If still needed,
+   start a fresh upload with new keys. A missing upload cannot establish
+   whether completion succeeded. See [upload recovery](api.md#retrying-an-upload-in-parts).
+
+### Applying the upgrade
+
+```bash
+./mendari-site upgrade
+```
+
+1. If the engine is running, its local image ID must match the installed image.
+   The installed and proposed images check the **engine and registry** on the same
    database. For example, 0.5.0 and 0.5.1 share engine mark `/5`, but an existing
    registry must move from `/3` to `/4`. An engine-only site has no registry to migrate.
    The new image verifies the audit trail, and the jobs check for forks.
 2. The upgrade adds any settings the new version needs and checks the result.
-   If neither store needs migration, the current version continues serving while the
-   backup runs. The new version then takes its place.
-3. If either mark must advance, the front, jobs and engine stop before the backup.
-   The script writes `backups/.upgrade`, which identifies that dump, its checksum,
-   the database, the images, the marks and the public identities of both logs.
-   Only then does it migrate the stores.
+   If the marks and retry protocol are compatible, the current version continues
+   serving during the backup. The new version then takes its place.
+3. A migration or retry change stops the front, jobs and engine before the
+   backup. The retry change first records the intended switch in
+   `backups/.upgrade-pending`. The wrapper checks that writers have exited,
+   checks for other database clients and prepared transactions, and reads the
+   whole dump back. It records the exact dump and SHA-256, database identity,
+   images, release numbers, marks, public log identities and a commitment to
+   the input hash key in `backups/.upgrade`. It migrates only the stores that
+   need it.
 4. The script checks the result against the database itself, records the image in
-   `.env`, starts the services and waits for them to become healthy.
+   `.env`, starts the services and waits for the front to become healthy. For a
+   retry change it also verifies the running image ID and engine readiness.
+   Before reopening admission or resuming queues, check `./mendari-site status`
+   for the expected image and `Readiness: ready`. Check both stores if the
+   registry is mounted. Complete the [independent registry checks](../operations/upgrades.md#check-the-signed-registry-from-a-separate-machine)
+   when upgrading the registry.
 
-**Keep the backup and its record.** The jobs retain this dump until the next upgrade
-that migrates a store. Copy it and `backups/.upgrade` off the machine. Keep your
+**Keep the backup and its record.** The jobs retain this dump until the next
+stopped upgrade backup. Copy it and `backups/.upgrade` off the machine. Keep your
 separate copy of `.env` up to date.
 
 ### If the upgrade stops
 
 A lost reply can mean the database committed before the connection failed. If
 `./mendari-site status` reports an unfinished upgrade, **keep writers stopped**.
-Wait for the original upgrade process and its migration container to exit. Check
+Wait for the original command and its one-off containers to exit. Check
 the cause of the interruption, then run these commands in order.
 
 ```bash
@@ -352,9 +395,18 @@ the cause of the interruption, then run these commands in order.
 ./mendari-site upgrade --resume
 ```
 
-Resume uses `backups/.upgrade-pending`, the recorded images and the first backup.
-It checks both stores and the configured log origins, current and next public
-keys and registry acceptance key, even if both marks advanced. If writing
+Resume uses `backups/.upgrade-pending`. A `backup=-` entry records the intended
+drain without a confirmed dump. A stop request may have failed before any
+writer exited. Check for surviving services and keep admission closed.
+Resume repeats the stop and takes a fresh offline backup. Keep any unconfirmed
+file separate. Never guess from the
+newest filename. Once a dump is recorded, resume checks and keeps that exact
+copy. Resume checks the database for other clients and prepared transactions.
+A writer still running after the recorded backup requires investigation.
+Check for intervening writes before proceeding, even if neither mark changed.
+
+Resume checks the images, stores, input key and configured log origins, current
+and next public keys and registry acceptance key. If writing
 `backups/.upgrade` was interrupted before migration, resume can publish it over
 the exact prior note or in its original empty location. The previous note is
 retained as `backups/.upgrade-prior-<digest>`. The check alone writes nothing.
@@ -365,8 +417,12 @@ the pending record, edit the marks or substitute a rebuild or another backup. If
 cannot establish which database or files belong to the upgrade, keep the services
 stopped and follow the [incident runbook](../operations/incident-runbook.md#backup-and-restore).
 
-When the switch has finished and only the new service failed to start, check
-`./mendari-site logs engine`, fix the problem and run `./mendari-site start`.
+Once startup has been requested, **assume the new release may have admitted
+work**, even if startup reported failure. Keep traffic and queues paused.
+Check `./mendari-site status` and `./mendari-site logs engine`. Repair forward
+with the recorded new image. When no operation is pending and the checks
+agree, `./mendari-site start` starts that image. Never edit `.env` to put the old
+reader on the newer database.
 
 ### Going back
 
@@ -374,12 +430,18 @@ When the switch has finished and only the new service failed to start, check
 ./mendari-site rollback
 ```
 
-Both stores must be compatible. If they are, the previous version starts on the
-same database and keeps subsequent work. If returning would advance a mark, the
-command follows the upgrade procedure. If either mark is newer than the previous
-image can read, the command stops before changing the settings or database.
+When both store marks and the retry protocol are compatible, the previous
+version starts on the same database and keeps subsequent work. Returning to a
+newer retry protocol or advancing a mark follows the upgrade procedure.
 
-**Going back across a migration loses work since the backup.** It is unavailable
+**Returning to 0.5.0 or earlier from 0.5.1 or later requires the original
+stopped backup, even with no registry.** An older reader can misinterpret or
+reject newer replay records. A plain rollback and an upgrade aimed at the old
+image both refuse that switch. Prefer forward repair. If a restore is necessary,
+pause admission and queues and follow the [cutover precautions](#crossing-from-050-or-earlier-to-051-or-later)
+first.
+
+**Restoring loses work since the backup.** It is unavailable
 for a signed registry or uncertain signing history. Only the dump named
 by the upgrade, with its original checksum, can be used. Keep the exact two images.
 A missing record or an older record containing only a filename and image names
@@ -390,20 +452,42 @@ cannot establish this match. Preserve the current database and consult the
 ./mendari-site rollback --restore backups/<the backup the upgrade made>
 ```
 
-The command asks for confirmation and restores the dump into a separate database.
+The command asks for confirmation. Across the retry change, it records the
+rollback in `backups/.restore-pending`, drains the newer writers and records a
+separate verified backup of their database before staging the original dump.
+Copy both dumps and the restore receipt off the machine. Only the pre-upgrade
+dump goes to the older image. The separate `-after-0.5.0.dump` copy is for
+recovery with the newer image and follows ordinary backup retention. Preserve
+its name and the restore receipt. The wrapper also checks the receipt's
+checksum to recognize a renamed copy. Keep all newer backups away from
+older readers, including any off-site copy whose provenance the wrapper
+cannot establish.
+
+If the registry signs during the drain, the rollback stops. Run
+`./mendari-site restore --resume` once the command and its containers have
+exited. If it can verify the signed original and confirm the restore never
+reached the swap, it archives the declined intent and returns a failure
+without starting anything. Preserve that database and repair forward on the
+newer image. Unknown history or conflicting evidence keeps the operation
+blocked.
+
+The command restores the original dump into a separate database.
 The previous image checks both stores and verifies the audit trail there before the
 image setting or the live database changes. The prior database stays alongside the
 restored one. Automation is held, everyone is signed out and a checkpoint is made
-before serving. If the restore stops before the swap, the script restarts the
-current version only after confirming the original database and both marks. If
-the swap is uncertain, keep everything stopped and check which database is in use.
+before serving. Keep external admission and queues paused. An interrupted
+retry rollback never restarts services on its own. Verify that every writer
+exited. If the swap is uncertain, keep everything stopped and check which
+database is in use.
 If a restore is pending, finish it with `./mendari-site restore --resume` as above.
 
-What was done after the backup is to be done again (the
-[incident runbook](../operations/incident-runbook.md#backup-and-restore) lists it). It is in the
-database the restore kept (`mendari_before_<time>`), which only the newer version opens: the
-version before refuses it. The rollback ends with the commands that list it, to run in this
-folder with the newer image, such as (`--since` is the time in the backup's name):
+Before reopening, reconcile post-backup holds, revocations, erasures, actions,
+receipts and requests with the database the restore kept (`mendari_before_<time>`).
+Reapply required protections. Check job usage and upload outcomes separately.
+Never blindly repeat operations whose keys or effects may be missing from the
+restored database. Follow the [incident runbook](../operations/incident-runbook.md#backup-and-restore).
+The rollback prints commands to read the kept database with the newer image.
+Use the time in the backup's name for `--since`.
 
 ```bash
 MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari audit export --administrative --since 20261124T020000Z --db "postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/mendari_before_20261124093000"'
@@ -448,7 +532,7 @@ own settings in full, and many more.
 | `MENDARI_LOG_KEY` | Signs the heads of the log over the audit trail ([ADR-0039](../decisions/ADR-0039-the-log.md)), which make each decision's receipt. Made by `mendari-site install`, also for a site installed before it; its first key is kept in the database with the first head, so a lost line signs nothing until it is put back. `mendari log rotate-key` changes it: `MENDARI_LOG_NEXT_KEY` first, on every instance, then the command, then the new key ([the runbook](../operations/incident-runbook.md)). `MENDARI_LOG_BATCH_MS` sets how often a batch is signed, `MENDARI_LOG_LAG_ALERT_S` how far behind it may fall before an alert, and `MENDARI_LOG_ORIGIN` the log's name. The installer writes the name with the key (`mendari-site upgrade` adds both to a site installed before them, before the new version migrates, and draws the name anew whenever that migration opens the log), and an engine signs only the log this name names, and does not start with the key and without the name; a restore opens a log of a new name and writes it here, or, where the restored database holds no log, takes the name out. |
 | `CRON_SECRET` | What the daily jobs show the engine. It is of no use from outside: the front refuses their routes. |
 | `MENDARI_REGISTRY_LOG_ORIGIN`, `MENDARI_REGISTRY_LOG_KEY`, `MENDARI_REGISTRY_LOG_NEXT_KEY`, `MENDARI_REGISTRY_SIGNING_KEY` | A mounted registry's permanent name, log signer, planned rotation and acceptance signer. The upgrade check compares public identities. Keep the original settings through a resume. See [registry signing](../operations/registry.md#checking-a-version-against-the-signed-log). |
-| `BACKUP_KEEP_DAYS` | How many days a backup is kept in `backups/`: all but the one the last upgrade that migrated the database made, kept until the next such upgrade. |
+| `BACKUP_KEEP_DAYS` | Days to keep ordinary backups in `backups/`. The last stopped upgrade backup stays until the next such upgrade. |
 | `MENDARI_ALERT_WEBHOOK`, `MENDARI_ALERT_SECRET` | Where alerts go (empty until you set it; treat it as a secret), and the secret that signs them. |
 | `MENDARI_TIMEZONE` | Calendar days and displayed times. |
 | `MENDARI_RATE_LIMITS` | Limits on costly calls and on sign-in (`on`). |

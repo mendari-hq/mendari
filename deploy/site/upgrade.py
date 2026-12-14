@@ -71,6 +71,11 @@ def commitments(values: Mapping[str, str]) -> tuple[str, str]:
     return f"{keys}.{origin}", registry
 
 
+def request_identity(values: Mapping[str, str]) -> str:
+    """A key change invalidates the fingerprints used to reconcile outstanding requests."""
+    return commitment("input-hash", values.get("MENDARI_INPUT_HASH_KEY", "").strip())
+
+
 def file_settings() -> dict[str, str]:
     from mendari.install import parse
 
@@ -128,6 +133,7 @@ def check_log(db: Any, *, registry: bool) -> None:
             raise Refused("registry signing keys differ from the stored commitments")
     if head is None:
         return
+    assert root is not None  # The paired presence check above already refused a missing root.
     rows = db.all(
         f"SELECT leaf, introduction FROM {log}_leaves WHERE seq IS NULL AND leaf > 0 "
         "ORDER BY leaf LIMIT ?",
@@ -301,7 +307,18 @@ def probe(name: str = "") -> None:
     if writes[0] >= 5:
         log = "fresh" if engine < audit.LOG_OPENED_AT else "keep"
     # Fixed fields only. 0 denotes an absent optional registry, never a writer mark.
-    print("site/2", key, engine, registry, *writes, log, *commitments(os.environ), history)
+    print(
+        "site/3",
+        key,
+        engine,
+        registry,
+        *writes,
+        log,
+        *commitments(os.environ),
+        history,
+        __version__,
+        request_identity(os.environ),
+    )
 
 
 def sync(path: Path) -> None:
@@ -379,17 +396,43 @@ def record(
     engine_log: str,
     registry_log: str,
     seen: str,
+    source_version: str,
+    target_version: str,
+    request: str,
+    retry_cut: str = "",
 ) -> None:
-    if not re.fullmatch(r"mendari-[0-9]{8}T[0-9]{6}Z\.dump", backup):
+    draining = backup == "-"
+    if action == "drain" and (not draining or retry_cut != "forward"):
+        raise Refused("invalid retry drain")
+    if draining:
+        if action not in {"drain", "check", "resume"} or seen != before:
+            raise Refused("no stopped backup for this upgrade")
+    elif not re.fullmatch(r"mendari-[0-9]{8}T[0-9]{6}Z\.dump", backup):
         raise Refused("invalid upgrade backup name")
     if any(not re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in (source_id, target_id)):
         raise Refused("invalid image identity")
     if any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9:./_@-]+", ref) for ref in (source, target)):
         raise Refused("invalid image reference")
-    if commitments(file_settings()) != (engine_log, registry_log):
-        raise Refused("the log identities differ from the settings used by Compose")
-    checksum = digest(BACKUPS / backup, saving=action == "prepare")
-    if action == "prepare":
+    values = file_settings()
+    if commitments(values) != (engine_log, registry_log) or request_identity(values) != request:
+        raise Refused("the log or input key identities differ from the settings used by Compose")
+    installed = values.get("MENDARI_IMAGE")
+    if installed == target:
+        if (
+            draining
+            or action == "prepare"
+            or seen != after
+            or values.get("MENDARI_IMAGE_PREVIOUS") != source
+        ):
+            raise Refused("the recorded image switch does not match this upgrade")
+    elif installed != source or action == "finish":
+        raise Refused("the installed image differs from the upgrade record")
+    writing = action in {"drain", "prepare"}
+    checksum = "-" if draining else digest(BACKUPS / backup, saving=writing)
+    contents = b""
+    if writing:
+        if seen != before:
+            raise Refused("the database changed before the upgrade backup")
         prior = prior_note(save=True)
     else:
         contents = read_record(NOTE if action == "verify" else PENDING)
@@ -397,31 +440,57 @@ def record(
         if not tail:
             raise Refused("missing or invalid upgrade record")
         prior = tail[1].decode("ascii")
-    # Keep the three original fields for operators and the jobs' retention rule.
-    expected = (
-        f"from={source}\nto={target}\nbackup={backup}\nformat=2\n"
-        f"from_id={source_id}\nto_id={target_id}\ndatabase={database}\n"
-        f"before={before}\nafter={after}\nsha256={checksum}\n"
-        f"engine_log={engine_log}\nregistry_log={registry_log}\nprior={prior}\n"
-    ).encode("ascii")
-    if action == "prepare":
-        # The pending record alone describes this operation. It and any
-        # predecessor reach disk before the human-readable note changes.
+    # Format 2 was only ever published for a change of mark. It cannot
+    # attest to a stopped backup on a same-mark retry cutover.
+    legacy = not writing and before != after and b"\nformat=2\n" in contents
+
+    def evidence(name: str, sha256: str) -> bytes:
+        versions = ""
+        if not legacy:
+            versions = f"from_version={source_version}\nto_version={target_version}\n"
+            versions += f"input_hash={request}\n"
+        # Keep the first three fields for operators and the jobs' retention rule.
+        return (
+            f"from={source}\nto={target}\nbackup={name}\nformat={2 if legacy else 3}\n"
+            f"from_id={source_id}\nto_id={target_id}\ndatabase={database}\n"
+            f"before={before}\nafter={after}\nsha256={sha256}\n"
+            f"engine_log={engine_log}\nregistry_log={registry_log}\n{versions}prior={prior}\n"
+        ).encode("ascii")
+
+    expected = evidence(backup, checksum)
+    if writing:
+        # A retry cut fences every ordinary start *before* the first stop.
+        # Only the same operation may advance it to a pinned stopped dump.
+        replace = action == "prepare" and retry_cut == "forward"
+        if replace and read_record(PENDING) != evidence("-", "-"):
+            raise Refused("the pending drain changed before the upgrade backup")
         sync(SITE / ".env")
         sync(SITE)
-        publish(PENDING, expected)
+        publish(PENDING, expected, replace=replace)
         if prior_note(save=False) != prior:
             raise Refused("the previous upgrade note changed during preparation")
-        publish(NOTE, expected, replace=True)
+        if not draining:
+            publish(NOTE, expected, replace=True)
         return
     if contents != expected:
-        raise Refused("the images, database, log identities, marks or backup differ")
+        raise Refused("the releases, images, database, keys, marks or backup differ")
+    if draining:
+        if prior_note(save=False) != prior:
+            raise Refused("the previous upgrade note changed during the drain")
+        if action == "resume":
+            sync(BACKUPS)
+        return
     if action == "verify":
         return
     if not NOTE.exists() or read_record(NOTE) != expected:
         # Publication always precedes migration. Once a store advances, a
         # missing note cannot be explained by this interruption.
-        if action not in {"resume", "check"} or seen != before or prior_note(save=False) != prior:
+        if (
+            action not in {"resume", "check"}
+            or installed != source
+            or seen != before
+            or prior_note(save=False) != prior
+        ):
             raise Refused("the upgrade note is missing or differs from the pending operation")
         if action == "resume":
             publish(NOTE, expected, replace=True)
@@ -440,7 +509,7 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "probe":
             probe(*sys.argv[2:])
-        elif sys.argv[1] in {"prepare", "check", "resume", "verify", "finish"}:
+        elif sys.argv[1] in {"drain", "prepare", "check", "resume", "verify", "finish"}:
             record(*sys.argv[1:])
             print("site-record/1", sys.argv[1])
         else:

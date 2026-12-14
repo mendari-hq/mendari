@@ -1994,6 +1994,12 @@ state["calls"].append(
 if command.endswith("-T migrate"):
     note = SITE / "backups" / ".upgrade"
     state["note_at_migration"] = note.read_text() if note.exists() else None
+if command.startswith("stop ") or "jobs upgrade-backup " in command:
+    stage = "stop" if command.startswith("stop ") else "backup"
+    state[f"running_at_{stage}"] = state["running"]
+    state[f"pending_at_{stage}"] = {
+        f.name: f.read_text() for f in (SITE / "backups").glob(".*-pending")
+    }
 if "jobs swap " in command:
     pending = SITE / "backups" / ".restore-pending"
     state["intent_at_swap"] = pending.read_text() if pending.exists() else None
@@ -2015,22 +2021,32 @@ if ARGS[0] == "compose":
         service = named[-1]
         if "-a" in rest and service == "postgres" and state["database"]:
             done(out="c-postgres\n")
-        if "-a" not in rest and service in state["running"]:
+        if service in state["running"] or (
+            "-a" in rest and service in state.get("nonrunning", {})
+        ):
             done(out=f"c-{service}\n")
     elif verb == "up":
         state["running"] = sorted(set(state["running"]) | set(named or SERVICES))
+        if "engine" in (named or SERVICES):
+            state["serving_image"] = state.get("started_image", image)
     elif verb == "stop":
         state["running"] = [s for s in state["running"] if s not in (named or SERVICES)]
+        state["running"].extend(state.get("survivors", []))
     elif verb in ("run", "exec"):
         while rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in ("-e", "-v") else rest[1:]
         service, asked = rest[0], " ".join(rest[1:])
+        if service == "engine" and "api/health/ready" in asked:
+            done(out=state.get("readiness", "ready") + "\n")
+        if service == "jobs" and asked.startswith("check-stopped "):
+            done(out=state["database_id"] + "\n")
         if service == "jobs" and (asked.endswith("backup") or asked.startswith("upgrade-backup ")):
-            if asked.startswith("upgrade-backup ") and rest[-1] != state["database_id"]:
+            if asked.startswith("upgrade-backup ") and rest[2] != state["database_id"]:
                 done(status=1)
             state["backups"] += 1
-            name = f"mendari-20261128T{state['backups']:06d}Z.dump"
-            (SITE / "backups" / name).write_text("a dump")
+            suffix = "-after-0.5.0" if rest[-1] == "rollback" else ""
+            name = f"mendari-20261128T{state['backups']:06d}Z{suffix}.dump"
+            (SITE / "backups" / name).write_text(f"synthetic dump {state['backups']}")
             state["copies"][name] = state["marks"]
             done(out=f"{name}\n" if asked.startswith("upgrade-backup ") else f"backup: {name}\n")
         if service == "jobs" and asked.startswith("restore-into "):
@@ -2154,8 +2170,14 @@ if ARGS[0] == "compose":
             fresh = "fresh" if state["opens_log"] and not marks.startswith(writer[0]) else "keep"
             if image in state.get("logless", []):
                 fresh = "none"
-            done(out=f"site/2 {database} {marks.replace('.', ' ')} {writer} {fresh} "
-                 f"{identities} {history}\n")
+            # The installed release comes from the image, independent
+            # of the reference and the two marks in the database.
+            version = state.get("versions", {}).get(image)
+            if version is None:
+                version = {"5 3": "0.5.0", "5 4": "0.5.1"}.get(writer, "0.4.2")
+            request = probe["request_identity"](settings())
+            done(out=f"site/3 {database} {marks.replace('.', ' ')} {writer} {fresh} "
+                 f"{identities} {history} {version} {request}\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
         if "log reopen --new-log" in asked:
@@ -2170,6 +2192,13 @@ if ARGS[0] == "compose":
         if "audit checkpoint" in asked:
             state["checkpoint"] = True
 elif ARGS[0] == "inspect":
+    if ARGS[-2] == "{{.Image}}":
+        ref = state.get("serving_image", settings()["MENDARI_IMAGE"])
+        done(out=state.get("ids", {}).get(ref, ref.split("@")[-1]) + "\n")
+    if ARGS[-2] == "{{.State.Status}}":
+        service = ARGS[-1][2:]
+        status = "running" if service in state["running"] else "exited"
+        done(out=state.get("nonrunning", {}).get(service, status) + "\n")
     done(out="healthy\n" if ARGS[-1][2:] in state["running"] else "exited\n")
 elif ARGS[:2] == ["image", "inspect"]:
     ref = ARGS[-1]
@@ -2202,6 +2231,7 @@ elif ARGS[0] == "run":
         if new != now:
             values["MENDARI_IMAGE"], values["MENDARI_IMAGE_PREVIOUS"] = new, now
             (SITE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+            state["marks"] = state.get("marks_at_switch", state["marks"])
         done(out=f"image: {new}\n")
     if installer[0] == "added":  # what a release after the install brought (the log's)
         values = settings()
@@ -2283,7 +2313,13 @@ class Site(Script):
         (self.site / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items() if v))
 
     def run(self, *command: str, stdin: str = "", **more: str) -> subprocess.CompletedProcess[str]:
-        return super().run(*command, stdin=stdin, DOCKER_STATE=str(self.state), **more)
+        return super().run(
+            *command,
+            stdin=stdin,
+            DOCKER_STATE=str(self.state),
+            PYTHONPATH=str(ROOT / "src"),
+            **more,
+        )
 
     def called(self) -> list[dict[str, str]]:
         found: list[dict[str, str]] = json.loads(self.state.read_text())["calls"]
