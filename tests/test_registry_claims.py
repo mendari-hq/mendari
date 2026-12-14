@@ -382,7 +382,7 @@ def test_approved_it_is_listed_and_pulls(
     listed = [
         json.loads(e["payload"])["listed"]
         for e in _events(db_target)
-        if e["event"] == "agent.published"
+        if e["event"] == "agent.submitted"
     ]
     assert listed == [False, True, True]
     with pytest.raises(HubError, match="already approved") as decided:  # decided once
@@ -459,11 +459,16 @@ def test_claim_approval_and_publish_are_chained_with_the_organization(
         "namespace.claimed",
         "token.issued",
         "key.added",
-        "agent.published",
+        "agent.submitted",
         "namespace.approved",
+        "agent.published",
     ]
     payloads = [json.loads(e["payload"]) for e in events]
-    rows = [p.pop("row") for p in payloads]
+    rows = [p.pop("row") for p in payloads[:-1]]
+    assert payloads[-1] == {
+        **{k: payloads[4][k] for k in ("agent", "version", "digest", "archive_sha256")},
+        "source_sha256": rows[4]["sha256"],
+    }
     assert [r["kind"] for r in rows] == [
         "namespaces", "claims", "publisher_tokens", "keys", "versions", "claims",
     ]  # fmt: skip
@@ -547,7 +552,9 @@ def test_a_namespace_with_no_claim_is_listed(registry: Registry, db_target: str)
     assert version["listed"] is True
     namespace = registry.client.get(f"/v1/namespaces/{FIXTURE_NAMESPACE}").json()
     assert namespace["listed"] is True and namespace["claim"] is None
-    assert json.loads(_events(db_target)[-1]["payload"])["org"] is None  # no claim, no link
+    private, public = _events(db_target)[-2:]
+    assert private["event"] == "agent.submitted" and json.loads(private["payload"])["org"] is None
+    assert public["event"] == "agent.published" and "org" not in json.loads(public["payload"])
     assert [p["id"] for p in registry.client.get("/v1/search").json()] == [TRIAGE.id]
     with _client(registry) as client:
         assert pull(TRIAGE.id, client).digest == TRIAGE.digest

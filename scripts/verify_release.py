@@ -254,6 +254,7 @@ class Verifier:
     repository: str = REPOSITORY
     dist: Path | None = None
     require_signatures: bool = False
+    expected_commit: str | None = None
     skip: frozenset[str] = frozenset()
     attempts: int = 1
     wait: float = 30.0
@@ -295,7 +296,7 @@ class Verifier:
     @property
     def must_be_signed(self) -> bool:
         after = release_number(self.version) > release_number(UNSIGNED_UNTIL)
-        return self.require_signatures or after
+        return self.require_signatures or self.expected_commit is not None or after
 
     def image(self, name: str) -> str:
         return f"{REGISTRY}/{self.repository.split('/')[0].lower()}/{name}"
@@ -716,6 +717,7 @@ class Verifier:
             "repository": f"https://github.com/{self.repository}",
             "path": WORKFLOW,
         }
+        other_commit = False
         for line in ran.out.splitlines():
             if not line.strip():
                 continue
@@ -724,6 +726,7 @@ class Verifier:
                 definition = said["predicate"]["buildDefinition"]
                 subjects = {subject["digest"].get("sha256") for subject in said["subject"]}
                 (source,) = definition["resolvedDependencies"]
+                commit = source["digest"]["gitCommit"]
                 where = said["predicate"]["runDetails"]["metadata"]["invocationId"]
             except (ValueError, KeyError, TypeError):
                 continue
@@ -732,8 +735,14 @@ class Verifier:
                 and digest.removeprefix("sha256:") in subjects
                 and definition["externalParameters"].get("workflow") == workflow
             ):
-                commit = source["digest"]["gitCommit"]
+                if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                    continue
+                if self.expected_commit is not None and commit != self.expected_commit:
+                    other_commit = True
+                    continue
                 return f"signed provenance: {self.signer}, commit {commit}, run {where}"
+        if other_commit:
+            raise Wrong(f"the provenance on {digest} does not name commit {self.expected_commit}")
         raise Wrong(f"the provenance on {digest} does not name {self.signer} and this image")
 
     def pull(self, image: str, reference: str) -> str:
@@ -783,6 +792,10 @@ def main(argv: list[str] | None = None) -> int:
         help=f"fail on an unsigned image, also for a release up to {UNSIGNED_UNTIL}",
     )
     parser.add_argument(
+        "--expected-commit",
+        help="require signed provenance for this full Git commit on both image indexes",
+    )
+    parser.add_argument(
         "--skip",
         action="append",
         choices=sorted(SKIPPABLE),
@@ -798,6 +811,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--wait", type=float, default=30.0, help="seconds, each time it waits")
     args = parser.parse_args(argv)
+    if args.expected_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.expected_commit):
+        parser.error("give a full, lowercase, 40-character Git commit hash")
     try:
         release_number(args.version)
     except ValueError as error:
@@ -815,6 +830,7 @@ def main(argv: list[str] | None = None) -> int:
             repository=args.repository,
             dist=args.dist,
             require_signatures=args.require_signatures,
+            expected_commit=args.expected_commit,
             skip=frozenset(args.skip),
             attempts=args.attempts,
             wait=args.wait,

@@ -49,15 +49,14 @@ def test_the_lags_bound_is_60_s_to_two_days(
     assert settings.log_settings().lag_alert_s == s
 
 
-def test_a_hosted_lags_bound_is_past_its_daily_integration(
+def test_a_hosted_lags_bound_includes_the_schedules_jitter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The hosted log is integrated by a job that runs once a day: a bound of five minutes would
-    page every day. Its default is 25 hours, and what is set is taken as anywhere."""
+    """The hosted schedule runs twice an hour, with at most 15 minutes of jitter."""
     hosted(monkeypatch)
-    assert settings.log_settings().lag_alert_s == 90_000
-    monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", "3600")
     assert settings.log_settings().lag_alert_s == 3_600
+    monkeypatch.setenv("MENDARI_LOG_LAG_ALERT_S", "1200")
+    assert settings.log_settings().lag_alert_s == 1_200
 
 
 @pytest.mark.parametrize("value", ["59", "172801", "0", "-1", "1.5", "soon"])

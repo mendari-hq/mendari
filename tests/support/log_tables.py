@@ -21,7 +21,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mendari import log_format
 from mendari.log_format import ENGINE_LOG, Bridge, EventLeaf, KeyLeaf, LogReport, TrustEntry
 
-TABLES = ("log_heads", "log_tiles", "log_leaves", "log_walked")
+# The physical order can change on restore or between two Postgres scans.
+TABLES = {
+    "log_heads": "size, time",
+    "log_tiles": "level, idx",
+    "log_leaves": "leaf",
+    "log_walked": "one",
+}
 SETTINGS = ("log.origin", "log.root")
 
 
@@ -52,11 +58,15 @@ def direct(target: str) -> Iterator[Direct]:
 
 
 def taken(target: str) -> dict[str, list[tuple[Any, ...]]]:
-    """The log's tables and its settings, as they are."""
+    """Keep every row and column, ordered by the table's primary key."""
     with direct(target) as db:
-        found = {table: db.all(f"SELECT * FROM {table}") for table in TABLES}
+        found = {
+            table: db.all(f"SELECT * FROM {table} ORDER BY {key}") for table, key in TABLES.items()
+        }
         marks = ", ".join("?" for _ in SETTINGS)
-        rows = db.all(f"SELECT name, value FROM settings WHERE name IN ({marks})", SETTINGS)
+        rows = db.all(
+            f"SELECT name, value FROM settings WHERE name IN ({marks}) ORDER BY name", SETTINGS
+        )
     return {**found, "settings": rows}
 
 

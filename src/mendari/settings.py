@@ -194,6 +194,19 @@ DEFAULT_MAX_DECISIONS = 32
 DEFAULT_DRAIN_S = 30.0
 
 
+def provider_draw_width() -> int:
+    """How many draws of one eligible live repeat can overlap. Serial by default."""
+    return _count("MENDARI_PROVIDER_DRAW_WIDTH", 1, least=1, most=2)
+
+
+def provider_breaker() -> bool:
+    """Opt in to the process-local provider circuit for served decisions (ADR-0032)."""
+    raw = os.environ.get("MENDARI_PROVIDER_BREAKER", "").strip().lower()
+    if raw in ("", "off", "on"):
+        return raw == "on"
+    raise MendariError("MENDARI_PROVIDER_BREAKER is on or off")
+
+
 def threads() -> int:
     """The size of the server's thread pool ($MENDARI_THREADS; 40), which runs every route and
     the admission check before each: set, not inherited. At least the threads kept for work
@@ -742,14 +755,101 @@ LOG_NEXT_KEY = "MENDARI_LOG_NEXT_KEY"
 LOG_BATCH_MS = "MENDARI_LOG_BATCH_MS"
 LOG_ORIGIN = "MENDARI_LOG_ORIGIN"
 LOG_LAG_ALERT_S = "MENDARI_LOG_LAG_ALERT_S"
+REGISTRY_LOG_KEY = "MENDARI_REGISTRY_LOG_KEY"
+REGISTRY_LOG_NEXT_KEY = "MENDARI_REGISTRY_LOG_NEXT_KEY"
+REGISTRY_LOG_ORIGIN = "MENDARI_REGISTRY_LOG_ORIGIN"
 DEFAULT_LOG_BATCH_MS = 200
 DEFAULT_LOG_LAG_ALERT_S = 300
-# On the hosted service the log is integrated by a daily job (`vercel.json`): a lag of a day is its
-# schedule, so the bound is a day and an hour there unless set. A bound is at most two days.
-HOSTED_LOG_LAG_ALERT_S = 90_000
+# A half-hour hosted integration with up to 15 minutes of jitter leaves a margin of 15 minutes.
+HOSTED_LOG_LAG_ALERT_S = 3_600
 MOST_LOG_LAG_ALERT_S = 172_800
 # The host of a deployment no one reaches by an address of its own, in its log's origin.
 LOCAL_HOST = "localhost"
+
+
+@dataclass(frozen=True, repr=False)
+class ArchiveSettings:
+    """One general-purpose S3 prefix and its independently configured trust root."""
+
+    url: str
+    bucket: str
+    region: str
+    account: str
+    prefix: str
+    role_arn: str
+    inspector_role_arn: str
+    root: log_format.TrustEntry
+    mapping_key: bytes
+
+
+def _archive_settings(
+    origin: str | None,
+    key: bytes | None,
+    following: bytes | None,
+    *,
+    recovering: bool = False,
+) -> ArchiveSettings | None:
+    base = "MENDARI_LOG_ARCHIVE_"
+    url = os.environ.get("MENDARI_LOG_EXPORT_URL", "").strip()
+    if not url and not any(k.startswith(base) for k in os.environ):
+        return None
+    from mendari.core.log import s3
+
+    def setting(name: str) -> str:
+        raw = os.environ.get(base + name, "").strip()
+        if not raw:
+            raise MendariError(f"the hosted log archive needs {base}{name}")
+        return raw
+
+    if (key is None and not recovering) or origin is None:
+        raise MendariError("the hosted log archive requires a signed engine log")
+    try:
+        address = urlsplit(url)
+        if (
+            address.scheme != "https"
+            or not address.hostname
+            or address.username is not None
+            or address.query
+            or address.fragment
+            or address.port not in (None, 443)
+            or any(c.isspace() for c in url)
+            or "\\" in url
+        ):
+            raise ValueError
+        mapping = base64.b64decode(setting("MAPPING_KEY"), validate=True)
+        if len(mapping) != 32 or mapping in (key, following):
+            raise ValueError
+        root = log_format.trust_entry(origin, log_format.ENGINE_LOG, 1, [setting("ROOT")])
+        bucket, region, account = setting("BUCKET"), setting("REGION"), setting("ACCOUNT")
+        role = setting("ROLE_ARN")
+        prefix, inspector, _, _ = s3.destination(
+            bucket,
+            region,
+            account,
+            setting("PREFIX"),
+            role,
+            os.environ.get(base + "INSPECTOR_ROLE_ARN"),
+        )
+        if address.path.rstrip("/") != "/" + prefix:
+            raise ValueError
+    except (s3.ArchiveError, ValueError):
+        raise MendariError(
+            "invalid hosted log archive configuration. Check MENDARI_LOG_EXPORT_URL, "
+            "the S3 prefix, account and roles, the public root and the separate mapping key"
+        ) from None
+    return ArchiveSettings(
+        url.rstrip("/"), bucket, region, account, prefix, role, inspector, root, mapping
+    )
+
+
+def archive_recovery_settings() -> ArchiveSettings:
+    """An operator can recover a copy without a database or a signing key."""
+    if not os.environ.get(LOG_ORIGIN, "").strip():
+        raise MendariError(f"archive recovery needs {LOG_ORIGIN}")
+    config = _archive_settings(log_origin(), None, None, recovering=True)
+    if config is None:
+        raise MendariError("configure the hosted log archive before recovery")
+    return config
 
 
 @dataclass(frozen=True)
@@ -765,6 +865,7 @@ class LogSettings:
     batch_ms: int
     lag_alert_s: int = DEFAULT_LOG_LAG_ALERT_S
     origin: str | None = None
+    archive: ArchiveSettings | None = field(default=None, repr=False)
 
 
 def log_settings() -> LogSettings:
@@ -776,7 +877,7 @@ def log_settings() -> LogSettings:
       one only beside the first, and another than it;
     - the batch: whole milliseconds, 50 to 1,000 (default 200);
     - the lag's bound: whole seconds, 60 to 172,800 (default 300; on the hosted service, whose
-      daily job integrates the log, 90,000, a day and an hour);
+      half-hour schedule integrates the log, 3,600);
     - the log's name (`MENDARI_LOG_ORIGIN`), where it is set: a log's name (`log_origin`); set
       wherever the key is, since a key signs only the log it names (ADR-0039, point 12): a key
       without it, which would sign nothing while the deployment showed a key, stops the server."""
@@ -795,7 +896,8 @@ def log_settings() -> LogSettings:
     bound = HOSTED_LOG_LAG_ALERT_S if os.environ.get("VERCEL") else DEFAULT_LOG_LAG_ALERT_S
     lag_alert_s = _count(LOG_LAG_ALERT_S, bound, least=60, most=MOST_LOG_LAG_ALERT_S)
     origin = log_origin() if os.environ.get(LOG_ORIGIN, "").strip() else None
-    return LogSettings(key, following, batch_ms, lag_alert_s, origin)
+    archive = _archive_settings(origin, key, following)
+    return LogSettings(key, following, batch_ms, lag_alert_s, origin, archive)
 
 
 def _log_seed(name: str) -> bytes | None:
@@ -823,16 +925,56 @@ def log_origin() -> str:
     starts with `mendari.` (the specification keeps it for other texts), as a host often does: that
     host's is `log.<host>/mendari/log/...`, a name under its own.
     Read when a database's log is opened, with its schema, and never after."""
+    return _origin_for(LOG_ORIGIN, "log")
+
+
+def registry_log_origin() -> str:
+    """The registry's permanent name, drawn only when its own log opens."""
+    name = _origin_for(REGISTRY_LOG_ORIGIN, "registry-log")
+    if name == os.environ.get(LOG_ORIGIN, "").strip():
+        raise MendariError(f"{REGISTRY_LOG_ORIGIN} must be different from {LOG_ORIGIN}")
+    return name
+
+
+def registry_log_settings() -> LogSettings:
+    """A registry signs under its own name and keys, never the engine's or its acceptance key."""
+    key, following = _log_seed(REGISTRY_LOG_KEY), _log_seed(REGISTRY_LOG_NEXT_KEY)
+    if following is not None and key in (None, following):
+        raise MendariError(
+            f"{REGISTRY_LOG_NEXT_KEY}: set only beside {REGISTRY_LOG_KEY}, and to another key"
+        )
+    named = os.environ.get(REGISTRY_LOG_ORIGIN, "").strip()
+    # The counter-signing key is independent even before log signing is enabled.
+    acceptance = _log_seed("MENDARI_REGISTRY_SIGNING_KEY")
+    if key is not None:
+        if not named:
+            raise MendariError(f"{REGISTRY_LOG_KEY} requires {REGISTRY_LOG_ORIGIN}")
+        if acceptance is None:
+            raise MendariError(f"{REGISTRY_LOG_KEY} requires MENDARI_REGISTRY_SIGNING_KEY")
+        if acceptance in (key, following):
+            raise MendariError(
+                "the registry log needs a different key from MENDARI_REGISTRY_SIGNING_KEY"
+            )
+    if acceptance is not None:
+        for name in (LOG_KEY, LOG_NEXT_KEY):
+            other = _log_seed(name)
+            if other is not None and other in (key, following, acceptance):
+                raise MendariError(f"the registry needs different signing keys from {name}")
+    return LogSettings(
+        key, following, DEFAULT_LOG_BATCH_MS, origin=registry_log_origin() if named else None
+    )
+
+
+def _origin_for(setting: str, suffix: str) -> str:
     from mendari.core import ids
 
-    given = os.environ.get(LOG_ORIGIN, "").strip()
+    given = os.environ.get(setting, "").strip()
     derived = not given
     if derived:
         address = urlsplit(os.environ.get("MENDARI_PUBLIC_URL", "").strip())
         host = address.netloc.rpartition("@")[2].lower() or LOCAL_HOST
-        given = (
-            f"{'log.' if host.startswith('mendari.') else ''}{host}/mendari/log/{ids.token_hex(4)}"
-        )
+        prefix = "log." if host.startswith("mendari.") else ""
+        given = f"{prefix}{host}/mendari/{suffix}/{ids.token_hex(4)}"
     try:
         return log_format.read_head(
             log_format.head_text(log_format.Head(given, 1, bytes(32), 0)), log_format.ENGINE_LOG
@@ -840,11 +982,12 @@ def log_origin() -> str:
     except log_format.LogRefused:
         if derived:  # nobody set it: say which setting gave it
             raise MendariError(
-                "the log's name drawn from MENDARI_PUBLIC_URL's host (<host>/mendari/log/<8 hex>) "
+                "the log's name drawn from MENDARI_PUBLIC_URL's host "
+                f"(<host>/mendari/{suffix}/<8 hex>) "
                 "is no log's name, such as one past 255 characters or one that is not printable "
-                f"ASCII: set {LOG_ORIGIN} to one, such as decide.example.org/mendari/log"
+                f"ASCII: set {setting} to one, such as decide.example.org/mendari/{suffix}"
             ) from None
         raise MendariError(
-            f"{LOG_ORIGIN} must be the log's name, such as decide.example.org/mendari/log: 1 to "
+            f"{setting} must be the log's name, such as decide.example.org/mendari/{suffix}: 1 to "
             "255 printable ASCII characters with no space or +, not starting with mendari."
         ) from None

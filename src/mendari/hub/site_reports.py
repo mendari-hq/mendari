@@ -290,7 +290,7 @@ class SiteReportStore:
                 subject,
                 {
                     "report_id": report_id,
-                    "agent": f"{namespace}/{name}",
+                    "site_agent": f"{namespace}/{name}",
                     "version": version,
                     "site": ticket["site"],
                     "org": signer["org"],

@@ -95,7 +95,9 @@ class GuardedHttp:
         *,
         allowed: Collection[str] | None = None,
         transport: httpx.BaseTransport | None = None,
+        remaining: Callable[[], float | None] | None = None,
     ):
+        self._remaining = remaining
         self.allowed = allowed_servers() if allowed is None else frozenset(allowed)
         # Each request carries the trace it is made in, where there is one (`traceparent`), and
         # each answer is read within `ANSWER_S` in all (a Bulk file within its own).
@@ -222,7 +224,15 @@ class GuardedHttp:
         self.check(url)
         stop: Callable[[], bool] | None = kwargs.pop("stop", None)
         cap = min(MAX_BYTES, kwargs.pop("max_bytes", MAX_BYTES))
-        deadline = clock.monotonic() + ANSWER_S  # what bounds an answer given no `stop`, too
+        # A reserved SMART decision shares one budget across the focus, every
+        # prefetch page, linked resources and providers, including connection time.
+        bound = ANSWER_S
+        if self._remaining is not None and (left := self._remaining()) is not None:
+            if left <= 0:
+                raise _late()
+            bound = min(bound, left)
+            kwargs["extensions"] = {READ_WITHIN: bound}
+        deadline = clock.monotonic() + bound
         try:
             if failpoints.ENABLED:
                 failpoints.hit("upstream.fhir.before")
@@ -271,8 +281,9 @@ class FhirClient:
         token: str | None = None,
         allowed: Collection[str] | None = None,
         transport: httpx.BaseTransport | None = None,
+        remaining: Callable[[], float | None] | None = None,
     ):
-        self._http = GuardedHttp(allowed=allowed, transport=transport)
+        self._http = GuardedHttp(allowed=allowed, transport=transport, remaining=remaining)
         self._http.check(base_url)
         self.base = base_url.rstrip("/") + "/"
         self._headers = {"accept": "application/fhir+json"}

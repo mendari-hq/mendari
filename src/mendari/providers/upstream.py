@@ -7,13 +7,11 @@ once.
 `mendari-up1-` + base64url(SHA-256(`mendari-upstream-key/1`, then the length-prefixed fields:
 scope, slot, purpose, run, draw)), cut to 43 characters:
 
-- **scope:** the decision's id (`scoped`); for a stored evaluation job's case,
-  `eval:<job id>:<case>` (`case_scope`: the case's place in the job's dataset, whose digest the
-  job holds), the same each time a slice decides the case again, so a case dropped part way and
-  decided again sends the keys it sent; for a connection's check, `check:<id>`, an id drawn for
-  the check (a check asked again is a new check, its purpose). A run of `mendari eval` or of
-  `POST .../evals` is not resumed (one cut short is started over), so its cases are scoped by
-  their decisions' ids;
+- A decision uses its id as its **scope** (`scoped`). A stored evaluation job uses
+  `eval:<job id>:<case>` and a keyed synchronous run uses `eval:<run id>:<case>`.
+  Each case's position in the bound dataset stays fixed across attempts. Unkeyed
+  evaluations use the cases' decision ids. A connection check uses `check:<id>`
+  with a fresh id per check.
 - **slot:** the provider's;
 - **purpose:** `answer`, or `check` for a second signal (`checking`);
 - **run:** the repeat's index, from 0 (`running`);
@@ -67,7 +65,7 @@ def scoped(name: str, *, inner: bool = False) -> Iterator[None]:
 
 
 def case_scope(job_id: str, case: int) -> str:
-    """The scope of a stored evaluation job's case: its job and its place in the dataset."""
+    """One case of a stored job or a reserved evaluation, in dataset order."""
     return f"eval:{job_id}:{case}"
 
 

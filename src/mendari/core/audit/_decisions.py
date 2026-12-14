@@ -8,13 +8,12 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari import log_format
 from mendari.core import actions, clock, idempotency, tenancy
 from mendari.core import ids as engine_ids
-from mendari.core.audit._base import _canonical, _now, _record, _scope, _sha_of_canonical
+from mendari.core.audit._base import _canonical, _instant, _now, _record, _scope, _sha_of_canonical
 from mendari.core.audit._chain import _chainable, _hashed, _held
 from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import (
@@ -30,8 +29,10 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.audit._usage import usage_rows
 from mendari.core.audit._write import (
+    DECISION_COLUMNS,
     Answering,
     Prepared,
+    RecordAttempt,
     Stops,
     StopsMoved,
     Written,
@@ -43,6 +44,7 @@ from mendari.core.db import (
     GUARD,
     Read,
     Write,
+    WriteAttempt,
     chain_head,
     head_of,
     keep_head,
@@ -55,38 +57,57 @@ from mendari.core.db import Session as _Session
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused, Unavailable
+from mendari.errors import InputRefused, PartlyDone, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
 
 
 class _Decisions(_Replays):
-    def chain_input_reads(self, org: str, decision_ids: Sequence[str], *, reader: str) -> int:
+    @staticmethod
+    def input_read_batches(decision_ids: Sequence[str]) -> Iterator[list[str]]:
+        """The unit of commit, also the largest unit a caller may retry."""
+        ids = list(dict.fromkeys(str(decision_id) for decision_id in decision_ids))
+        for start in range(0, len(ids), _APPEND_BATCH):
+            yield ids[start : start + _APPEND_BATCH]
+
+    def chain_input_reads(
+        self,
+        org: str,
+        decision_ids: Sequence[str],
+        *,
+        reader: str,
+        _attempt: WriteAttempt | None = None,
+    ) -> int:
         """One `input.read` by `reader` for each of `org`'s decisions whose input a run of a
         sealed copy opened: a version decided over the improvement dataset (LP-20i), whose cases
         are those decisions' inputs. What the version decides of each is a function of its input
         that the version's author chose, so the run is a read of every input, chained as one
         (I2) with the payload a read of the decision's own input has. A decision of another
         organization, or no longer kept, is skipped. Returns how many were chained."""
-        ids = list(dict.fromkeys(str(decision_id) for decision_id in decision_ids))
-        if not ids:
-            return 0
         chained = 0
         # A part at a time (`_APPEND_BATCH`): which are kept, in the opening; their reads in one
         # write sent with its COMMIT (ADR-0038).
-        for start in range(0, len(ids), _APPEND_BATCH):
-            part = ids[start : start + _APPEND_BATCH]
+        for part in self.input_read_batches(decision_ids):
             marks = ", ".join("?" for _ in part)
             read = Read(f"SELECT id FROM decisions WHERE org = ? AND id IN ({marks})", (org, *part))
-            with self._db.session(exclusive=True, reads=[read]) as db:
-                kept = {row["id"] for row in db.found[0]}
-                entries = [
-                    (decision_id, self._bound({"reader": reader}, org))
-                    for decision_id in part
-                    if decision_id in kept
-                ]
-                self._append_many(db, "input.read", entries)
+            db: _Session | None = None
+            try:
+                with self._db.session(exclusive=True, reads=[read]) as db:
+                    if _attempt is not None:
+                        _attempt.writer = db
+                    kept = {row["id"] for row in db.found[0]}
+                    entries = [
+                        (decision_id, self._bound({"reader": reader}, org))
+                        for decision_id in part
+                        if decision_id in kept
+                    ]
+                    self._append_many(db, "input.read", entries)
+            except StoreBusy:
+                # A late refusal after this batch's confirmed COMMIT cannot
+                # make it safe to append its evidence again.
+                if db is None or not db.committed:
+                    raise
             chained += len(entries)
         return chained
 
@@ -100,6 +121,7 @@ class _Decisions(_Replays):
         store_input: Literal["full", "hash"] = "full",
         stops: Stops | None = None,
         answer: Answering | None = None,
+        attempt: RecordAttempt | None = None,
     ) -> str:
         """Keep a decision and chain its digest, and return the hash its `decision.created` was
         chained with: the event that committed, where this try met an earlier try's commit (read
@@ -138,6 +160,8 @@ class _Decisions(_Replays):
         carries outputs. The `decision.created` payload holds `answer_sha256`, made from the
         result's view (`answer_commitment`) before the lock. None: a salt is drawn here, served
         to nobody (a decision whose answer has no view, docs/spec/log.md section 9.3)."""
+        if attempt is not None:
+            attempt.pending = True  # still preparing: no write can have left yet
         if answer is None:
             answer = Answering(engine_ids.token_bytes(log_format.SALT_BYTES))
         prepared = self._prepared(result, inputs, store_input=store_input, answer=answer)
@@ -146,8 +170,12 @@ class _Decisions(_Replays):
         reads = self._opening_read([prepared], epoch, stops)
         try:
             with self._db.session(exclusive=True, reads=reads) as db:
-                written = self._write(db, [prepared], epoch=epoch, marking=marking, stops=stops)
+                written = self._write(
+                    db, [prepared], epoch=epoch, marking=marking, stops=stops, attempt=attempt
+                )
         except StopsMoved:
+            if attempt is not None:
+                attempt.pending = False  # the next read may find an earlier commit
             committed = self._recorded_already(prepared)
             if not committed:
                 raise
@@ -324,6 +352,7 @@ class _Decisions(_Replays):
         epoch: str | None,
         marking: tuple[str, str] | None,
         stops: Stops | None = None,
+        attempt: RecordAttempt | None = None,
     ) -> Written:
         """Write `prepared` as the session's last step (ADR-0033), from what its opening read
         found (`_opening_read`), with no other round trip: a fact that refuses the write raises
@@ -375,16 +404,31 @@ class _Decisions(_Replays):
                 for write in written
             )
             written = (*claim.guard(), *guarded)
-        db.commit_with(written, "")
-        if claim is not None and not claim.in_write:
-            if db.fenced:
-                claim.fenced = True
-                raise idempotency.ClaimFenced("this request's key was taken over")
-            claim.committed = True
-        keep_head(db, "audit_events", chained[-1][5], created_at)
+        if attempt is not None:
+            attempt.pending = False  # the store now owns usage, including on ClaimFenced
+        try:
+            db.commit_with(written, "")
+        except Exception as error:
+            if attempt is not None and db.failed_before_commit(error):
+                attempt.pending = True
+            # A busy error *after* a confirmed commit cannot give its usage back to the
+            # caller, even on its last try. Finish the same guard and hash handling below.
+            if attempt is None or not db.committed or not isinstance(error, StoreBusy):
+                raise
         created = next(
             (row[5] for row in chained if row[0] == prepared[0].id and row[1] == CREATED), None
         )
+        if claim is not None and not claim.in_write:
+            claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)
+            if db.counts is None and (
+                not created or self._recorded_already(prepared[0]) != created
+            ):
+                # A lost reply requires the exact event as well as the key.
+                # Neither an absent witness nor a busy read proves rollback.
+                raise PartlyDone("connection")
+        keep_head(db, "audit_events", chained[-1][5], created_at)
+        if attempt is not None:
+            attempt.confirmed = created
         return Written(inserts=written, epoch=epoch, created=created)
 
     def _recorded_already(self, prepared: Prepared) -> str | None:
@@ -402,8 +446,8 @@ class _Decisions(_Replays):
             with self._db.session(exclusive=False) as db:
                 return db.one(
                     "SELECT d.record, e.hash FROM decisions d LEFT JOIN audit_events e "
-                    "ON e.decision_id = d.id AND e.event = ? WHERE d.id = ?",
-                    (CREATED, prepared.id),
+                    "ON e.decision_id = d.id AND e.event = ? WHERE d.id = ? AND d.org = ?",
+                    (CREATED, prepared.id, prepared.decision[DECISION_COLUMNS.index("org")]),
                 )
 
         try:
@@ -628,32 +672,54 @@ class _Decisions(_Replays):
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         scope, scoped = _scope()
+        by_org = bool(scoped) and review_status == "pending" and self._db.layout_revision == 1
         clauses, params = [scope], list(scoped)
         for column, value in (
             ("agent_id", agent_id),
             ("outcome", outcome),
             ("review_status", review_status),
         ):
-            if value is not None:
+            if column == "review_status" and by_org:
+                # Both backends must see the partial index predicate when planning.
+                clauses.append("review_status = 'pending'")
+            elif value is not None:
                 clauses.append(f"{column} = ?")
                 params.append(value)
+                if by_org and column == "agent_id" and self._db.kind == "postgres":
+                    # Bound the B-tree key even for long historical identifiers.
+                    # The full predicate above distinguishes equal prefixes.
+                    clauses.append("left(agent_id, 256) = ?")
+                    params.append(value[:256])
         where = f"WHERE {' AND '.join(clauses)}"
         order = (
             f"{_PRIORITY_ORDER}, created_at, id"
             if review_status == "pending"
             else "created_at DESC, id DESC"
         )
-        with self._db.session(exclusive=False) as db:
-            rows = db.all(
-                # Each decision's current ratings (each person's latest), for a rating column.
-                "SELECT d.*, "
-                "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
-                "AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, "
-                "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
-                "AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down "
-                f"FROM decisions d {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                (*params, limit, offset),
-            )
+        if (
+            not by_org
+            and self._db.kind == "sqlite"
+            and review_status == "pending"
+            and 0 < limit <= 500
+        ):
+            with self._db.snapshot() as db:
+                rows = _pending_page(
+                    db, where, params, limit, offset, order, filtered=agent_id is not None
+                )
+        else:
+            source = _WITH_RATINGS
+            if by_org and self._db.kind == "sqlite":
+                index = (
+                    "decisions_pending_org_agent"
+                    if agent_id is not None
+                    else "decisions_pending_org"
+                )
+                source += f" INDEXED BY {index}"
+            with self._db.session(exclusive=False) as db:
+                rows = db.all(
+                    f"{source} {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                    (*params, limit, offset),
+                )
         return [_row(row) for row in rows]
 
     def events(
@@ -804,12 +870,6 @@ def _stops_moved(opened: Mapping[str, Any], stops: Stops, created_at: str) -> St
     )
 
 
-def _instant(stored: str) -> datetime:
-    """A stored time as an instant; one with no offset is UTC (an approval's expiry as given)."""
-    instant = datetime.fromisoformat(stored)
-    return instant if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
-
-
 def _decision(db: _Session, decision_id: str) -> dict[str, Any] | None:
     """One decision row (parsed), if this request's organization may see it, read in `db`."""
     read = _decision_read(db.kind, decision_id)
@@ -844,15 +904,78 @@ def _decision_found(
     return item
 
 
-def _events_read(decision_ids: Sequence[str], *, kinds: Sequence[str] | None = None) -> Read:
+# Each decision's current ratings (each person's latest), for a rating column.
+_WITH_RATINGS = (
+    "SELECT d.*, "
+    "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
+    "AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, "
+    "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
+    "AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down FROM decisions d"
+)
+
+
+def _pending_page(
+    db: _Session,
+    where: str,
+    params: Sequence[str],
+    limit: int,
+    offset: int,
+    order: str,
+    *,
+    filtered: bool,
+) -> list[dict[str, Any]]:
+    """SQLite only. Sort row ids before fetching the record and looking up feedback.
+
+    A deep page needs the whole priority ordering. For the first page, walk
+    the equality prefixes of decisions_queue in the order of _PRIORITY_ORDER,
+    stopping once full. Rows tied on time still sort by decision id. The
+    final group includes every other priority, as the CASE expression does.
+    The caller holds a single read snapshot over all groups.
+    """
+    # An absent agent can be ruled out by one indexed lookup. Otherwise
+    # each priority would inspect a queue full of unrelated work.
+    if filtered and not db.one(
+        f"SELECT 1 AS found FROM decisions d INDEXED BY decisions_agent {where} LIMIT 1", params
+    ):
+        return []
+    if offset:
+        return db.all(
+            f"{_WITH_RATINGS} WHERE d.rowid IN (SELECT d.rowid FROM decisions d "
+            f"{where} ORDER BY {order} LIMIT ? OFFSET ?) ORDER BY {order}",
+            (*params, limit, offset),
+        )
+    rows: list[dict[str, Any]] = []
+    for condition in (
+        "priority = 'stat'",
+        "priority = 'asap'",
+        "priority = 'urgent'",
+        "priority NOT IN ('stat', 'asap', 'urgent')",
+    ):
+        rows.extend(
+            db.all(
+                f"{_WITH_RATINGS} WHERE d.rowid IN (SELECT d.rowid FROM decisions d "
+                f"{where} AND {condition} ORDER BY created_at, id LIMIT ?) ORDER BY created_at, id",
+                (*params, limit - len(rows)),
+            )
+        )
+        if len(rows) == limit:
+            break
+    return rows
+
+
+def _events_read(
+    decision_ids: Sequence[str], *, kinds: Sequence[str] | None = None, by_decision: bool = False
+) -> Read:
     """`_events_of`'s read, for an opening to carry (ADR-0038); its rows go to
     `_events_found`."""
     scope, scoped = _scope()
     marks = ", ".join("?" for _ in decision_ids)
     only = f" AND e.event IN ({', '.join('?' for _ in kinds)})" if kinds else ""
+    # At 50 and 500 ids SQLite otherwise walks all events of those kinds.
+    index = " INDEXED BY audit_events_decision" if by_decision else ""
     return Read(
         "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.prev_hash, e.hash "
-        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+        f"FROM audit_events e{index} JOIN decisions d ON d.id = e.decision_id "
         f"WHERE e.decision_id IN ({marks}){only} AND {scope} ORDER BY e.seq",
         (*decision_ids, *(kinds or ()), *scoped),
     )
@@ -863,7 +986,7 @@ def _events_of(
 ) -> dict[str, list[dict[str, Any]]]:
     """The events of these decisions, by decision, in chain order; scoped through the decision,
     so another organization's decisions come back empty. With `kinds`, only events of those."""
-    read = _events_read(decision_ids, kinds=kinds)
+    read = _events_read(decision_ids, kinds=kinds, by_decision=db.kind == "sqlite" and bool(kinds))
     return _events_found(db.all(read.sql, read.params), decision_ids)
 
 

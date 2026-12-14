@@ -30,7 +30,7 @@ with different arguments`), and the action is held for the decision's reviewer a
 released without one, whatever its effect (`policy.gate_of`). A reason names a declared action
 only, and never an argument.
 
-Every run is the provider's own single call, made in turn: each one is charged to the daily
+Every run is the provider's own single call, admitted in turn. Each is charged to the daily
 budget and the organization's quota, counted and priced by the decision's meter, and held to
 the decision's one deadline, which the N share. Its tokens and cost are the sum of the runs
 that answered; a run that was sent and did not answer leaves the decision's cost unknown, as
@@ -39,6 +39,8 @@ run's error.
 
 Canned answers (an agent's `mock_file`) cannot vary, so repeating them would prove nothing:
 they are asked once, the evidence says so, and no agreement is claimed (`Checked.canned`).
+When a live connection disappears between runs the canned answer ends the sequence.
+An earlier disagreement, failure or missing confirmation still holds.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from mendari.core import actions as proposals
 from mendari.core.spec import AgentManifest
 from mendari.errors import ProviderError
 from mendari.providers.base import Answer, Provider, ProviderOutput
+from mendari.providers.draws import Prepared, ordered
 from mendari.providers.signals import (
     Cap,
     Checked,
@@ -59,10 +62,10 @@ from mendari.providers.signals import (
     merged,
     proposed_what,
 )
-from mendari.providers.upstream import running
 
 MIN_RUNS, MAX_RUNS = 2, 5
 CANNED_NOTE = "repeat: asked once, canned answers cannot vary, so no agreement is claimed"
+FALLBACK_NOTE = "repeat: fell back to a canned answer, so no agreement is claimed"
 
 
 def agreed_reason(agreed: int, runs: int, question: str, failed: list[str]) -> str:
@@ -81,18 +84,18 @@ def _proposals(
     Each distinct proposal (a name with its arguments) once, in the order first proposed; one
     that fewer than `runs` runs proposed is `disputed` (`outputs` are the runs that answered: a
     run that failed proposed nothing). A reason for each action's name the runs differed on."""
-    found: dict[tuple[str, str], proposals.Proposed] = {}
+    found: list[proposals.Proposed] = []
     times: Counter[tuple[str, str]] = Counter()  # the runs that proposed exactly this
     named: Counter[str] = Counter()  # the runs that proposed an action of this name
     for output in outputs:
         own = proposals.distinct(output.actions)
+        found.extend(own)
         for proposal in own:
-            found.setdefault(proposals.key(proposal), proposal)
             times[proposals.key(proposal)] += 1
         named.update({proposal.name for proposal in own})
     combined = tuple(
-        proposal if times[key] == runs else replace(proposal, disputed=True)
-        for key, proposal in found.items()
+        proposal if times[proposals.key(proposal)] == runs else replace(proposal, disputed=True)
+        for proposal in proposals.distinct(found)
     )
     reasons = []
     for name in dict.fromkeys(proposal.name for proposal in combined if proposal.disputed):
@@ -104,8 +107,55 @@ def _proposals(
     return combined, list(dict.fromkeys(reasons))
 
 
+def _fallback(
+    provider: Provider, outputs: list[ProviderOutput], failed: list[str], runs: int
+) -> ProviderOutput:
+    """Retain the canned answer while keeping restrictions from all preceding draws."""
+    fallback = outputs[-1]
+    manifest = provider.agent.manifest
+    deciding = deciding_questions(manifest)
+    disagreed = []
+    caps = []
+    for question in provider.questions:
+        label = fallback.answers[question].label
+        agreed = sum(item.answers[question].label == label for item in outputs)
+        if question in deciding and agreed != runs:
+            disagreed.append(question)
+            caps.append(Cap("repeat", agreed_reason(agreed, runs, question, failed)))
+    proposed, differed = _proposals(manifest, outputs, runs)
+    caps.extend(Cap("repeat", reason) for reason in differed)
+    found = merged(item.signals for item in outputs)
+    checked = Checked(
+        provider.info.slot,
+        provider.info.variant,
+        "repeat",
+        runs,
+        len(outputs) + len(failed) - 1,
+        tuple(disagreed),
+        canned=True,
+        proposals=sum(item.disputed for item in proposed),
+    )
+    return replace(
+        fallback,
+        answers={
+            key: replace(answer, evidence=(FALLBACK_NOTE, *answer.evidence))
+            for key, answer in fallback.answers.items()
+        },
+        actions=proposed,
+        signals=Signals(
+            caps=(*found.caps, *caps),
+            checked=(*found.checked, checked),
+            reported=fallback.signals.reported,
+        ),
+    )
+
+
 def repeated(
-    provider: Provider, runs: int | None, ask: Callable[[], ProviderOutput]
+    provider: Provider,
+    runs: int | None,
+    ask: Callable[[], ProviderOutput],
+    *,
+    prepare: Callable[[], Prepared[ProviderOutput]] | None = None,
 ) -> ProviderOutput:
     """`ask()` once (no `runs`), or `runs` times combined as the module docstring says."""
     if runs is None:
@@ -114,15 +164,14 @@ def repeated(
     outputs: list[ProviderOutput] = []
     failed: list[str] = []
     first_error: ProviderError | None = None
-    for attempt in range(runs):
-        try:
-            with running(attempt):  # each run its own upstream key (ADR-0037, section 3)
-                output = ask()
-        except ProviderError as error:
-            failed.append(error.code)
-            first_error = first_error or error
+    for attempt, output in enumerate(ordered(provider, runs, ask, prepare)):
+        if isinstance(output, ProviderError):
+            failed.append(output.code)
+            first_error = first_error or output
             continue
         if output.canned is not None:
+            if attempt:
+                return _fallback(provider, [*outputs, output], failed, runs)
             noted = {
                 key: replace(answer, evidence=(CANNED_NOTE, *answer.evidence))
                 for key, answer in output.answers.items()

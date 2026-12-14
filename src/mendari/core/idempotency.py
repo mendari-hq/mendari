@@ -12,8 +12,8 @@ request): the process keeps no previous hash key.
 one shape): a row a key, by its scope (the organization and the principal's opaque id) and its
 hash, with the request's fingerprint, its route, its `state` (`reserved`, `released`, `partial`,
 `committed`), a `generation` each takeover raises and a random `claim`, a lease in the
-database's time, the ids its effects will have (drawn when the row is inserted, never changed),
-how many parts it has, what the ids name, the answer's status and its times. A request with
+database's time, stable effect ids plus work or result references as each becomes known,
+the number of parts, what the ids name, the answer's status and its times. A request with
 several effects has one row a part (`idempotency_parts`, `hub_idempotency_parts`). No answer is
 stored: a replay is rebuilt from what the request recorded (`server/idempotency.py`).
 
@@ -27,27 +27,31 @@ makes it again harmlessly, so it is no part of what the request `kept`):
   answer is never "no row" (on Postgres under READ COMMITTED an insert that waited on another's
   insert of the key gets nothing, and its snapshot does not see that row): a fresh read follows,
   a new statement, within `READ_BACK_S`.
+- `bind_decision`: append only two digests to the reserved id and set a versioned kind
+  with two bounded finding counts for a FHIR decision. The id never changes. The update
+  requires the live reservation's original random ownership token and generation.
+- `bind_evaluation`: bind the reserved run to its resolved inputs before the first case.
+  Its guarded save adds the report commitment and its audit event's predecessor.
 - `take_over`: one `UPDATE` raising the generation of a row whose lease has passed, or that was
   given back (`released`) or left part way (`partial`).
 - `release`: a row whose request committed nothing chained is given back (`released`) with its
   ids kept, so a resend asks the agent's service with the same upstream keys; `forget` deletes
   it where nothing upstream was asked.
 
-**The fence.** The chained write that carries the effect sets the row `committed` in the same
-statement (`guard`): `WHERE` the claimant's generation still holds and the row is `reserved` or
-`partial`. Every chained row of that write is conditioned on it (`core/db.py`, `GUARD`): a
+**The fence.** The chained write that carries the effect advances the reservation in the
+same statement (`guard`) while the owner and generation still hold it `reserved`. Only
+the last effect commits the parent. Every chained row is conditioned on it (`GUARD`): a
 claimant taken over writes nothing chained (`Session.fenced`). A route whose only work is its
 one chained write reserves inside that write instead (`reservation`, the write's guard), as
 `committed`, by the same one statement, which takes over a row past its day as `reserve` does.
 
 **The purge** (`purge`, the retention job's) runs on the unchained pool (ADR-0038, point 5),
-never the counters', a batch at a time: one statement deletes the parts of the batch's rows,
-and one more, in a transaction of its own, the rows.
+never the counters'. A fixed batch of parents is cleared in bounded pages of parts,
+then the still-expired parents with no children are removed.
 
-Every write of these tables outside the chain's lock is one statement, but the parts of a
-request of several parts (`reserve`'s and `forget`'s, which no route makes yet): the chain's
-lock meets them through `reservation` and a record's guard, and invariant W holds for them once
-each is sent with its `COMMIT` (`tests/test_lock_tables.py`, `BOTH_WAYS`).
+The CDS hook binds each decision's inputs before the provider, still on counters. Its
+record advances the parent and that exact part in the one held statement. Outside the
+lock each write of either table travels with its COMMIT (invariant W, `test_lock_tables`).
 """
 
 from __future__ import annotations
@@ -56,11 +60,11 @@ import hashlib
 import hmac
 import json
 import secrets
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -68,6 +72,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from mendari.core import clock
 from mendari.core.db import (
     GUARD,
+    MAX_WRITE_PARAMETERS,
     READ_BACK_S,
     Backend,
     Delete,
@@ -78,7 +83,11 @@ from mendari.core.db import (
     repeatable,
 )
 from mendari.core.db import Session as _Session
-from mendari.errors import ChainWriteDiverged, MendariError, StoreBusy
+from mendari.errors import ChainWriteDiverged, MendariError, PartlyDone, StoreBusy, Unavailable
+
+if TYPE_CHECKING:
+    from mendari.core.decision import Decision
+    from mendari.providers.agent import Connection
 
 State = Literal["reserved", "released", "partial", "committed"]
 STATES: tuple[State, ...] = ("reserved", "released", "partial", "committed")
@@ -87,15 +96,20 @@ INFO = b"mendari-idempotency/1"
 # How long a key lives from its reservation (ADR-0037, section 2, point 6), unless the
 # deployment's input retention is shorter.
 KEY_TTL_S = 24 * 3600
+EVALUATION_BOUND = "evaluation/1"
 # The most a `409`'s `Retry-After` says while another request holds the key.
 MOST_RETRY_AFTER_S = 30
 # Expired rows the retention job deletes in one statement (and their parts in one more).
 PURGE_BATCH = 1000
 # A key, as the header carries it: 1 to 255 printable ASCII characters.
 MOST_KEY_CHARS = 255
+# Joining an organization is a person's operation even before they have an
+# organization. This string is outside the organization grammar. Only key
+# rows use it, never business data or the current tenancy.
+PERSON_SCOPE = "@person"
 # What the ids of a row are, as `result_kind` names them.
 ResultKind = Literal[
-    "decision", "decisions", "hold", "lift", "action", "start", "receipt", "record"
+    "decision", "decisions", "hold", "lift", "action", "start", "receipt", "record", "evaluation"
 ]
 
 # The database's time, in milliseconds since the epoch, on each database: a lease is the
@@ -318,14 +332,26 @@ def fingerprint(
     path_params: Mapping[str, Any],
     query: Sequence[tuple[str, str]],
     body: bytes,
+    *,
+    binary: bool = False,
+    ordered_values: bool = False,
 ) -> str:
     """A request's fingerprint (ADR-0037, section 2, point 3): its method, its route's
     template, its path parameters, its query and its body (`canonical_body`), keyed as a key
-    is."""
+    is. Archive bytes never go through a JSON parser. Routes that bind repeated
+    values in order sort only by name, leaving existing fingerprints unchanged."""
     params = json.dumps({k: str(v) for k, v in path_params.items()}, sort_keys=True)
-    listed = json.dumps(sorted([list(pair) for pair in query]))
+    listed = json.dumps(
+        sorted(query, key=lambda pair: pair[0]) if ordered_values else sorted(query)
+    )
     return _keyed(
-        secret, "fingerprint", method.upper(), route, params, listed, canonical_body(body)
+        secret,
+        "fingerprint",
+        method.upper(),
+        route,
+        params,
+        listed,
+        body if binary else canonical_body(body),
     )
 
 
@@ -379,6 +405,19 @@ class KeyRow:
         """The parts not committed yet, by number: their ids."""
         return {n: id_ for n, (id_, state) in self.part_rows.items() if state != "committed"}
 
+    def confirmed_by(self, read: KeyRow | None) -> bool:
+        """After a lost counter reply require the exact expected parent and children.
+
+        Only the time of the fresh read may differ. A reserved row must
+        still be live before the owner may begin any dependent work.
+        """
+        return (
+            read is not None
+            and not read.expired
+            and (self.state != "reserved" or read.live)
+            and self == replace(read, now=self.now)
+        )
+
 
 def _row(found: Mapping[str, Any], parts: Sequence[Mapping[str, Any]] = ()) -> KeyRow:
     return KeyRow(
@@ -430,53 +469,287 @@ class Claim:
     raced: bool = False
     upstream: bool = False
     answered_ids: tuple[str, ...] | None = None
+    # A reserved decision can bind its resolved inputs before the first dependent call.
+    # Its guard and upstream id still belong to the ordinary decision claim.
+    before_decision: Callable[[Claim, Decision, Mapping[str, Any], int, int], None] | None = field(
+        default=None, repr=False
+    )
+    before_fhir: Callable[[Mapping[str, Any], Mapping[str, Any]], None] | None = field(
+        default=None, repr=False
+    )
+    connection_for: Callable[[str, str], Connection | None] | None = field(default=None, repr=False)
+    decision_deadline: float | None = None
+    evaluation_deadline: float | None = None
+    evaluation_current: Callable[[], bool] | None = field(default=None, repr=False)
+    evaluation_paid: bool = False
+    owner: str = field(default="", repr=False)
+    unconfirmed: bool = False
+    committed_kind: str | None = None
+    busy_hold: bool = False
+    previous_hold: tuple[KeyRow, Replay | None] | None = field(default=None, repr=False)
+    # The exact parent a test run or ordered operation owns. A decision in
+    # an ordered operation has only its own id in ids. Keep all ordinals here.
+    bound: KeyRow | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        # A writer owns one identity outside all tries, even if an earlier
+        # result is found before this request needs its conditional insert.
+        if self.in_write and not self.owner:
+            self.owner = ids_claim()
+
+    def check_opening(self, row: Mapping[str, Any]) -> None:
+        """Settle an existing result before a mutable precondition can hide it."""
+        if row.get("key_hash") is None:
+            return
+        previous = _row(row)
+        if previous.expired:
+            return
+        if self.busy_hold:
+            replay = None
+            if row.get("hold_id") is not None:
+                replay = Replay(
+                    body={
+                        k.removeprefix("hold_"): v for k, v in row.items() if k.startswith("hold_")
+                    }
+                )
+            self.previous_hold = (previous, replay)
+        self.raced = True
+        raise KeyRaced("another request with this key was answered first")
+
+    def owns(self) -> str:
+        """Generations can restart at zero after expiry, purge or an abandoned request."""
+        owner = (
+            "generation = ? AND claim = ? AND fingerprint = ? AND route = ? "
+            f"AND state = 'reserved' AND expires_at > {self.keys._now}"
+        )
+        if self.bound is not None:
+            owner += (
+                f" AND lease_until > {self.keys._now} AND status IS NULL "
+                "AND parts = ? AND result_kind = ? AND ids = ?"
+            )
+        return owner
+
+    def identity(self) -> tuple[Any, ...]:
+        owner = (self.generation, self.owner, self.fingerprint, self.route)
+        if self.bound is not None:
+            return (*owner, self.bound.parts, self.bound.result_kind, " ".join(self.bound.ids))
+        return owner
+
+    def _witness(self, row: KeyRow) -> bool:
+        """After a cut COMMIT require this effect, even for a still-reserved parent."""
+        kind = self.committed_kind or self.result_kind
+        ids = self.answered_ids if self.answered_ids is not None else self.ids
+        count, last = 1, True
+        children: dict[int, tuple[str, str]] = {}
+        if self.bound is not None:
+            kind, ids, count = self.bound.result_kind, self.bound.ids, self.bound.parts
+            if count > 1:
+                part = min(self.parts)
+                children = dict(self.bound.part_rows)
+                children[part] = (self.parts[part], "committed")
+                last = part == count - 1
+        return (
+            (row.org, row.principal, row.key_hash)
+            == (self.scope.org, self.scope.principal, self.key_hash)
+            and row.state == ("committed" if last else "reserved")
+            and row.claim == self.owner
+            and row.generation == self.generation
+            and row.fingerprint == self.fingerprint
+            and row.route == self.route
+            and row.result_kind == kind
+            and row.ids == ids
+            and row.status == (self.status if last else None)
+            and row.parts == count
+            and row.part_rows == children
+        )
+
+    def finish_reserved(self, *, fenced: bool, missing_counts: bool) -> None:
+        """A committed PostgreSQL transaction may have written only its usage.
+
+        Without the guard's count, require the same committed reservation,
+        including its owner even when a recycled key has the same generation.
+        An unavailable witness may not start another attempt or release a claim.
+        """
+        if missing_counts:
+            self.unconfirmed = True
+            try:
+                row = self.keys.look_up(self.scope, self.key_hash)
+            except Unavailable:
+                raise PartlyDone("connection") from None
+            if row is None:
+                raise PartlyDone("connection")
+            fenced = fenced or not self._witness(row)
+        if fenced:
+            self.fenced = True
+            raise ClaimFenced("this request's key was taken over")
+        self.unconfirmed = False
+        self.committed = True
+
+    def _parent(self, *, finished: bool) -> Update:
+        """Even a part first takes the parent row, so it cannot race a takeover."""
+        keys, _ = self.keys.tables
+        scope = (self.scope.org, self.scope.principal, self.key_hash)
+        columns = ("state", "status") if finished else ("state",)
+        values: tuple[Any, ...] = ("committed", self.status) if finished else ("reserved",)
+        return Update(
+            keys,
+            ("org", "principal", "key_hash"),
+            columns,
+            ((*scope, *values),),
+            where=self.owns(),
+            where_params=self.identity(),
+            guard=True,
+        )
 
     def guard(self, *, part: int | None = None, last: bool = True) -> list[Update]:
-        """The writes that commit this claim with the effect (the list's guard first): the row
-        set `committed` where the claimant's generation still holds; for a part, the part's row,
-        and, with its last part, the row too."""
+        """Commit the claim with the effect, including a part's row if there is one."""
         keys, parts = self.keys.tables
         scope = (self.scope.org, self.scope.principal, self.key_hash)
+        if self.bound is not None:
+            if self.bound.parts > 1:
+                part = min(self.parts)
+                last = part == self.bound.parts - 1
+            if self.ids != (self.bound.ids[part or 0],):
+                raise ClaimFenced("this decision is not the next reserved part")
+        parent = self._parent(finished=part is None or last)
         if part is None:
-            return [
-                Update(
-                    keys,
-                    ("org", "principal", "key_hash"),
-                    ("state", "status"),
-                    ((*scope, "committed", self.status),),
-                    where="generation = ? AND state IN ('reserved', 'partial')",
-                    where_params=(self.generation,),
-                    guard=True,
+            # Omitting an ordinal must never finish a multi-decision operation.
+            where = parent.where + " AND parts = 1"
+            params = parent.where_params
+            if self.result_kind == "decision" and self.bound is None:
+                # The lease is a commit deadline even before another client takes
+                # over. FHIR and SMART extend their original id with input digests.
+                # State is authoritative. A successful owner overwrites the
+                # response status, which is meaningful only after commit.
+                where += f" AND lease_until > {self.keys._now} AND result_kind = ? AND ids = ?"
+                params = (
+                    *params,
+                    self.committed_kind or self.result_kind,
+                    " ".join(self.answered_ids if self.answered_ids is not None else self.ids),
                 )
-            ]
-        written = [
+            return [replace(parent, where=where, where_params=params)]
+        # The parent UPDATE contends with takeover, including on PostgreSQL. Its
+        # predicate sees the children before any changes in this statement. The
+        # unique ordinal key, count and range prove a full contiguous prefix.
+        joined = (
+            f"p.org = {keys}.org AND p.principal = {keys}.principal "
+            f"AND p.key_hash = {keys}.key_hash"
+        )
+        expected = self.parts.get(part, "")
+        # The bound parent's vector starts with its UUIDs (36 characters
+        # and one space each). Check even siblings that were not just written
+        # without adding one parameter per order to the held statement.
+        sibling = (
+            f" OR p.id <> substr({keys}.ids, 1 + p.part * 37, 36)" if self.bound is not None else ""
+        )
+        progress = (
+            f" AND lease_until > {self.keys._now} AND parts > 1 AND ? >= 0 "
+            f"AND parts {'=' if last else '>'} ? AND ? <> '' "
+            f"AND (SELECT COUNT(*) FROM {parts} p WHERE {joined}) = parts "
+            f"AND NOT EXISTS (SELECT 1 FROM {parts} p WHERE {joined} AND ("
+            f"p.part < 0 OR p.part >= {keys}.parts OR "
+            "p.state <> CASE WHEN p.part < ? THEN 'committed' ELSE 'reserved' END "
+            f"OR (p.part = ? AND p.id <> ?){sibling}))"
+        )
+        return [
+            replace(
+                parent,
+                where=parent.where + progress,
+                where_params=(*parent.where_params, part, part + 1, expected, part, part, expected),
+            ),
             Update(
                 parts,
                 ("org", "principal", "key_hash", "part"),
                 ("state",),
                 ((*scope, part, "committed"),),
-                where=(
-                    "state = 'reserved' AND EXISTS (SELECT 1 FROM "
-                    f"{keys} k WHERE k.org = ? AND k.principal = ? AND k.key_hash = ? "
-                    "AND k.generation = ? AND k.state IN ('reserved', 'partial'))"
-                ),
-                where_params=(*scope, self.generation),
-                guard=True,
-            )
+                where="state = 'reserved' AND id = ?",
+                where_params=(expected,),
+                when=GUARD,
+            ),
         ]
-        if last:
-            written.append(
-                Update(
-                    keys,
-                    ("org", "principal", "key_hash"),
-                    ("state", "status"),
-                    ((*scope, "committed", self.status),),
-                    where="generation = ? AND state IN ('reserved', 'partial')",
-                    where_params=(self.generation,),
-                    when="guard",
-                )
+
+    def evaluation_guard(self, before: str, commitment: str) -> Update:
+        """Commit only the bound run, under the same live owner as its model work."""
+        if self.committed_kind != EVALUATION_BOUND or len(self.ids) != 2:
+            raise ValueError("the evaluation has no input commitment")
+        self.answered_ids = (*self.ids, before, commitment)
+        guard = self._parent(finished=True)
+        return replace(
+            guard,
+            columns=(*guard.columns, "ids"),
+            rows=((*guard.rows[0], " ".join(self.answered_ids)),),
+            where=(
+                f"{guard.where} AND lease_until > {self.keys._now} "
+                "AND parts = 1 AND result_kind = ? AND ids = ? AND status IS NULL"
+            ),
+            where_params=(*guard.where_params, EVALUATION_BOUND, " ".join(self.ids)),
+        )
+
+    def bound_guard(self, references: tuple[str, ...], *, finished: bool) -> Update:
+        """Change a single reservation only while the same owner holds this exact work.
+
+        The first resolution, any dependent pin change and the final draft all
+        compare the *previous* references. Only the last write commits the key.
+        """
+        guard = self._parent(finished=finished)
+        # An exact parent (a version's tests) already compared the lease,
+        # kind and previous references in owns(). Send those values once.
+        if self.bound is None:
+            guard = replace(
+                guard,
+                where=(
+                    f"{guard.where} AND lease_until > {self.keys._now} AND parts = 1 "
+                    "AND status IS NULL AND result_kind = ? AND ids = ?"
+                ),
+                where_params=(*guard.where_params, self.result_kind, " ".join(self.ids)),
             )
-        return written
+        elif (self.bound.parts, self.bound.result_kind, self.bound.ids) != (
+            1,
+            self.result_kind,
+            self.ids,
+        ):
+            raise ValueError("expected a single reservation bound to this exact work")
+        return replace(
+            guard,
+            columns=(*guard.columns, "ids"),
+            rows=((*guard.rows[0], " ".join(references)),),
+        )
+
+
+def commit_reserved(
+    claim: Claim,
+    db: _Session,
+    changes: Sequence[Write],
+    *,
+    result_ids: tuple[str, ...] | None = None,
+    required: Read | None = None,
+    check: Callable[[Sequence[Write]], None] | None = None,
+) -> None:
+    """Settle one pre-reserved operation and its whole effect under the same guard.
+
+    A result known only at commit can replace the reservation's references. Compare
+    the pinned work as well as ownership and require a live lease for that transition.
+    """
+    if claim.in_write or claim.parts:
+        raise ValueError("expected a single reserved operation")
+    if result_ids is None:
+        guard = claim._parent(finished=True)
+    else:
+        claim.answered_ids = result_ids
+        guard = claim.bound_guard(result_ids, finished=True)
+    if required is not None:
+        if required.lock:
+            raise ValueError("a commit condition cannot request a row lock")
+        guard = replace(
+            guard,
+            where=f"{guard.where} AND EXISTS ({required.sql})",
+            where_params=(*guard.where_params, *required.params),
+        )
+    writes: list[Write] = [guard, *(replace(change, when=GUARD) for change in changes)]
+    if check is not None:
+        check(writes)
+    db.commit_with(writes, "")
+    claim.finish_reserved(fenced=db.fenced, missing_counts=db.counts is None)
 
 
 _CLAIM: ContextVar[Claim | None] = ContextVar("mendari_idempotency_claim", default=None)
@@ -513,29 +786,122 @@ class IdempotencyKeys:
     def _now(self) -> str:
         return _NOW_MS[self._db.kind]
 
-    def _read(self, db: _Session, scope: KeyScope, hashed: str) -> KeyRow | None:
+    def _lookup_read(self, scope: KeyScope, hashed: str) -> Read:
         keys, parts = self.tables
-        found = db.one(
-            f"SELECT *, {self._now} AS now FROM {keys} "
-            "WHERE org = ? AND principal = ? AND key_hash = ?",
+        # A single snapshot even on READ COMMITTED. Return the (potentially
+        # long) vector of references just once, and detect stray single parts.
+        columns = ", ".join(f"k.{name}" for name in KEY_COLUMNS if name != "ids")
+        return Read(
+            f"SELECT {columns}, CASE WHEN p.part > 0 THEN NULL ELSE k.ids END AS ids, "
+            f"{self._now} AS now, p.part, p.id, p.state AS part_state FROM {keys} k "
+            f"LEFT JOIN {parts} p ON p.org = k.org AND p.principal = k.principal "
+            "AND p.key_hash = k.key_hash WHERE k.org = ? AND k.principal = ? "
+            "AND k.key_hash = ? ORDER BY p.part",
             (scope.org, scope.principal, hashed),
         )
-        if found is None:
+
+    @staticmethod
+    def _joined(found: list[dict[str, Any]]) -> KeyRow | None:
+        if not found:
             return None
-        rows: list[dict[str, Any]] = []
-        if int(found["parts"]) > 1:
-            rows = db.all(
-                f"SELECT part, id, state FROM {parts} "
-                "WHERE org = ? AND principal = ? AND key_hash = ? ORDER BY part",
-                (scope.org, scope.principal, hashed),
-            )
-        return _row(found, rows)
+        children = [
+            {"part": row["part"], "id": row["id"], "state": row["part_state"]}
+            for row in found
+            if row["part"] is not None
+        ]
+        return _row(found[0], children)
+
+    def _read(self, db: _Session, scope: KeyScope, hashed: str) -> KeyRow | None:
+        read = self._lookup_read(scope, hashed)
+        return self._joined(db.all(read.sql, read.params))
 
     def look_up(self, scope: KeyScope, hashed: str) -> KeyRow | None:
         """The key's row as it stands, on the readers' pool; an expired one is none."""
-        with self._db.session(exclusive=False) as db:
-            found = self._read(db, scope, hashed)
+        found = self._joined(self._db.select(self._lookup_read(scope, hashed)))
         return None if found is None or found.expired else found
+
+    def bind_decision(self, row: KeyRow, kind: str, references: tuple[str, str]) -> bool:
+        """Bind one reserved decision to its work and immutable reference before providers.
+
+        The original id stays first. Only an unbound live owner may append these two
+        digests. A takeover reads them back and must match them instead of rebinding.
+        As for reserve, one counter write travels with COMMIT, outside the chain lock.
+        """
+        if self.tables != ENGINE_TABLES or len(row.ids) != 1:
+            raise ValueError("a single engine decision is required")
+        bound = Update(
+            "idempotency_keys",
+            ("org", "principal", "key_hash"),
+            ("ids", "result_kind"),
+            ((row.org, row.principal, row.key_hash, " ".join((*row.ids, *references)), kind),),
+            where=(
+                "state = 'reserved' AND result_kind = 'decision' AND parts = 1 AND ids = ? "
+                "AND generation = ? AND claim = ? AND fingerprint = ? AND route = ? "
+                f"AND expires_at > {self._now} AND lease_until > {self._now}"
+            ),
+            where_params=(row.ids[0], row.generation, row.claim, row.fingerprint, row.route),
+            guard=True,
+        )
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            db.commit_with([bound], "")
+            return db.counts == [1]
+
+    def bind_evaluation(self, claim: Claim, work: str) -> bool:
+        """A single conditional counter write, never an overwrite on takeover."""
+        if self.tables != ENGINE_TABLES or claim.result_kind != "evaluation" or len(claim.ids) != 1:
+            raise ValueError("expected one reserved evaluation")
+        named = (claim.scope.org, claim.scope.principal, claim.key_hash)
+        keys, _ = self.tables
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            bound = Update(
+                keys,
+                ("org", "principal", "key_hash"),
+                ("ids", "result_kind"),
+                ((*named, " ".join((*claim.ids, work)), EVALUATION_BOUND),),
+                where=(
+                    f"{claim.owns()} AND lease_until > {self._now} AND parts = 1 "
+                    "AND result_kind = 'evaluation' AND ids = ? AND status IS NULL"
+                ),
+                where_params=(*claim.identity(), claim.ids[0]),
+                guard=True,
+            )
+            db.commit_with([bound], "")
+            return db.counts == [1]
+
+    def bind_part(self, claim: Claim, references: tuple[str, ...], *, lease_s: float) -> KeyRow:
+        """Append a part's commitments once, before its first upstream call.
+
+        The current reference vector and progress are compared under the same
+        parent guard as the record. An already bound part can only renew its
+        lease. Each decision gets its own deadline within the original lifetime.
+        """
+        row = claim.bound
+        if row is None or self.tables != ENGINE_TABLES or row.parts < 1:
+            raise ValueError("expected a reserved engine decision")
+        parent = claim.guard()[0]
+        with (
+            repeatable(),
+            self._db.session(
+                exclusive=False, counter=True, reads=[Read(f"SELECT {self._now} AS now")]
+            ) as db,
+        ):
+            now = int(db.found[0][0]["now"])
+            lease = min(row.expires_at, now + int(lease_s * 1000))
+            ids = (*row.ids, *references)
+            updated = replace(
+                parent,
+                columns=("ids", "lease_until"),
+                rows=((row.org, row.principal, row.key_hash, " ".join(ids), lease),),
+            )
+            db.commit_with([updated], "")
+            counts = db.counts
+        expected = replace(row, ids=ids, lease_until=lease, now=now)
+        if counts == [1] or (
+            counts is None and expected.confirmed_by(self.look_up(claim.scope, claim.key_hash))
+        ):
+            return expected
+        claim.fenced = True
+        raise ClaimFenced("the reservation changed before the decision")
 
     def reserve(
         self,
@@ -548,40 +914,55 @@ class IdempotencyKeys:
         ids: Sequence[str],
         lease_s: float,
         ttl_s: float = KEY_TTL_S,
-        part_ids: Sequence[str] = (),
+        part_ids: Sequence[str] | None = None,
     ) -> tuple[KeyRow, bool]:
         """Reserve the key before any work: the row as it stands, and whether this request
         inserted it (it is then the claimant: at generation 0, or, where it took over a row
         past its day in the same statement, one more than that row's). An empty insert is
         followed by a fresh read, a new statement, within `READ_BACK_S`, never taken for "no
         row"; neither inserted nor found by then is `StoreBusy`. With `part_ids`, a row a part,
-        each `reserved` (and any parts an expired row left, deleted first)."""
+        each `reserved` (and any parts an expired row left, deleted first).
+        An explicit empty sequence reserves zero effects. A single decision
+        needs no child row."""
         keys, parts = self.tables
         claim = ids_claim()
         joined = " ".join(ids)
-        count = max(1, len(part_ids))
+        count = 1 if part_ids is None else len(part_ids)
+        children = part_ids if part_ids is not None and count > 1 else ()
+        rows = [
+            {"part": n, "id": part_id, "state": "reserved"} for n, part_id in enumerate(children)
+        ]
         until = clock.monotonic() + READ_BACK_S
         named = (scope.org, scope.principal, hashed)
         while True:
             # One round trip with its `BEGIN` (the database's time, the parts a row past its day
             # left), one with its `COMMIT` (ADR-0038, W's (d)): the row inserted, or taken over
             # where past its day, and only then its parts written (`GUARD`).
-            opening = [Read(f"SELECT {self._now} AS now")]
-            if part_ids:
+            opening = [
+                Read(
+                    f"SELECT {self._now} AS now, p.part FROM (SELECT 1) t "
+                    f"LEFT JOIN {parts} p ON p.org = ? AND p.principal = ? AND p.key_hash = ?",
+                    named,
+                )
+            ]
+            if part_ids is not None:
+                # A hook can prove the generation it inserted even if the
+                # returning row is lost on the way back from PostgreSQL.
                 opening.append(
                     Read(
-                        f"SELECT part FROM {parts} WHERE org = ? AND principal = ? "
+                        f"SELECT generation FROM {keys} WHERE org = ? AND principal = ? "
                         "AND key_hash = ?",
                         named,
                     )
                 )
+            expected = None
             try:
                 with (
                     repeatable(),
                     self._db.session(exclusive=False, counter=True, reads=opening) as db,
                 ):
                     now = int(db.found[0][0]["now"])
-                    left = {int(row["part"]) for row in db.found[1]} if part_ids else set()
+                    left = {int(r["part"]) for r in db.found[0] if r["part"] is not None}
                     row = (
                         *named,
                         fingerprint,
@@ -600,38 +981,47 @@ class IdempotencyKeys:
                     reserved = Insert(
                         keys, KEY_COLUMNS, (row,), taken_if_expired(keys, self._now), guard=True
                     )
-                    writes = [*_parts_written(parts, named, part_ids, left), reserved]
+                    writes = [*_parts_written(parts, named, children, left), reserved]
                     found = db.commit_with(writes, f"*, {self._now} AS now")
+                    if db.counts is None and part_ids is not None:
+                        prior = db.found[1]
+                        generation = int(prior[0]["generation"]) + 1 if prior else 0
+                        values = dict(zip(KEY_COLUMNS, row, strict=True))
+                        expected = _row({**values, "generation": generation, "now": now}, rows)
             except ChainWriteDiverged:
                 # The parts a row past its day left changed since the opening read them (the
                 # retention job purged them): nothing kept, read again.
                 found = []
             inserted = found[0] if found else None
             if inserted is not None:
-                rows = [
-                    {"part": n, "id": part_id, "state": "reserved"}
-                    for n, part_id in enumerate(part_ids)
-                ]
-                return _row(inserted, rows if count > 1 else ()), True
+                return _row(inserted, rows), True
             # The fresh read: a new statement, and so a new snapshot (READ COMMITTED).
             with self._db.session(exclusive=False) as db:
                 read = self._read(db, scope, hashed)
             if read is not None and not read.expired:
-                return read, False
+                return read, expected is not None and expected.confirmed_by(read)
             if clock.monotonic() >= until:
                 raise StoreBusy("row", "the key's row was neither inserted nor found")
 
-    def take_over(self, scope: KeyScope, hashed: str, *, lease_s: float) -> KeyRow | None:
+    def take_over(
+        self,
+        scope: KeyScope,
+        hashed: str,
+        *,
+        lease_s: float,
+        observed: KeyRow | None = None,
+    ) -> KeyRow | None:
         """Take a key over (one write, with its `COMMIT`): a row reserved past its lease, given
-        back (`released`, which becomes `reserved` again) or left part way (`partial`, which
-        stays so), its generation raised and a new claim drawn, where it is still as the opening
-        read it. None: the row was not one to take."""
+        back (`released`) or left part way (`partial`). A new owner has a live reservation
+        with a new generation and token, only if the row still matches the opening read.
+        Returns None when the row was not one to take."""
         keys, _ = self.tables
         named = (scope.org, scope.principal, hashed)
         claim = ids_claim()
         opening = [
             Read(
-                f"SELECT state, generation, lease_until, {self._now} AS now FROM {keys} "
+                f"SELECT state, generation, lease_until, claim, fingerprint, route, expires_at, "
+                f"{self._now} AS now FROM {keys} "
                 "WHERE org = ? AND principal = ? AND key_hash = ?",
                 named,
             )
@@ -641,31 +1031,76 @@ class IdempotencyKeys:
                 return None
             was = db.found[0][0]
             state, now, lease = str(was["state"]), int(was["now"]), int(was["lease_until"])
-            if not ((state == "reserved" and lease < now) or state in ("partial", "released")):
+            if int(was["expires_at"]) <= now:
+                return None
+            if not ((state == "reserved" and lease <= now) or state in ("partial", "released")):
                 return None
             generation = int(was["generation"])
-            then = "partial" if state == "partial" else "reserved"
-            changed = (generation + 1, claim, now + int(lease_s * 1000), then)
+            if observed is not None and (
+                observed.generation,
+                observed.claim,
+                observed.fingerprint,
+                observed.route,
+            ) != (generation, was["claim"], was["fingerprint"], was["route"]):
+                return None
+            changed = (generation + 1, claim, now + int(lease_s * 1000), "reserved")
             taken = Update(
                 keys,
                 ("org", "principal", "key_hash"),
                 ("generation", "claim", "lease_until", "state"),
-                ((*named, *changed, generation, state, lease),),
-                compared=("generation", "state", "lease_until"),
+                (
+                    (
+                        *named,
+                        *changed,
+                        generation,
+                        state,
+                        lease,
+                        was["claim"],
+                        was["fingerprint"],
+                        was["route"],
+                    ),
+                ),
+                compared=("generation", "state", "lease_until", "claim", "fingerprint", "route"),
+                where=f"expires_at > {self._now}",
                 guard=True,
             )
             db.commit_with([taken], "")
-            if db.counts != [1]:
+            lost = db.counts is None and observed is not None
+            if not lost and db.counts != [1]:
                 return None
         with self._db.session(exclusive=False) as db:
             found = self._read(db, scope, hashed)
-        return found if found is not None and found.generation == generation + 1 else None
+        if lost and observed is not None:
+            expected = replace(
+                observed,
+                generation=generation + 1,
+                claim=claim,
+                lease_until=changed[2],
+                state="reserved",
+            )
+            return found if expected.confirmed_by(found) else None
+        if (
+            found is None
+            or found.expired
+            or found.state != "reserved"
+            or found.generation != generation + 1
+            or found.claim != claim
+            or found.fingerprint != was["fingerprint"]
+            or found.route != was["route"]
+        ):
+            return None
+        return found
 
     def release(self, claim: Claim) -> bool:
         """Give a claim's row back, its ids kept (`released`), where its request committed
         nothing chained: one write, sent with its `COMMIT`, fenced by the claimant's
         generation. False: the row was not this claimant's to give back."""
         return self._ended(claim, "released")
+
+    def acknowledge(self, claim: Claim) -> None:
+        """Settle a masked or already satisfied request without taking the chain lock."""
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=[]) as db:
+            commit_reserved(claim, db, [])
 
     def partial(self, claim: Claim) -> bool:
         """A request that stopped part way: its row is `partial`, so the next with its key
@@ -679,17 +1114,21 @@ class IdempotencyKeys:
         named = (claim.scope.org, claim.scope.principal, claim.key_hash)
         opening = [Read(f"SELECT {self._now} AS now")]
         with repeatable(), self._db.session(exclusive=False, counter=True, reads=opening) as db:
+            ended_at = int(db.found[0][0]["now"])
             ended = Update(
                 keys,
                 ("org", "principal", "key_hash"),
                 ("state", "lease_until"),
-                ((*named, state, int(db.found[0][0]["now"])),),
-                where="generation = ? AND state = 'reserved'",
-                where_params=(claim.generation,),
+                ((*named, state, ended_at),),
+                where=claim.owns(),
+                where_params=claim.identity(),
                 guard=True,
             )
             db.commit_with([ended], "")
-            return db.counts == [1]
+            if db.counts is not None or claim.bound is None:
+                return db.counts == [1]
+        expected = replace(claim.bound, state=state, lease_until=ended_at)
+        return expected.confirmed_by(self.look_up(claim.scope, claim.key_hash))
 
     def forget(self, claim: Claim) -> bool:
         """Delete a claim's row (and its parts), where nothing upstream was asked: a resend may
@@ -713,8 +1152,8 @@ class IdempotencyKeys:
                     keys,
                     ("org", "principal", "key_hash"),
                     (named,),
-                    where="generation = ? AND state = 'reserved'",
-                    where_params=(claim.generation,),
+                    where=claim.owns(),
+                    where_params=claim.identity(),
                     guard=True,
                 )
             ]
@@ -722,12 +1161,35 @@ class IdempotencyKeys:
                 key = ("org", "principal", "key_hash", "part")
                 writes.append(Delete(parts, key, tuple((*named, n) for n in left), when=GUARD))
             db.commit_with(writes, "")
-            return db.counts[0] == 1
+            if db.counts is not None:
+                return db.counts[0] == 1
+        # Forgetting precedes any effect. Absence can preserve this refusal
+        # only, never provide authority for a call or a successful answer.
+        return claim.bound is not None and self.look_up(claim.scope, claim.key_hash) is None
 
-    def now_read(self) -> Read:
-        """The database's time, in milliseconds, as an opening reads it (`now`): what a
-        reservation inside a converted write (`reservation`) stamps its row with."""
-        return Read(f"SELECT {self._now} AS now")
+    def now_read(self, claim: Claim) -> Read:
+        """Clock and current key in the existing opening, before route preconditions.
+
+        On a busy reader use the hold writer's opening to recover the original
+        answer too. No extra connection or late statement under the chain lock.
+        """
+        keys, _ = self.tables
+        fields, joined = "", ""
+        if claim.busy_hold:
+            fields = (
+                ", h.id AS hold_id, h.org AS hold_org, h.agent_id AS hold_agent_id, "
+                "h.agent_digest AS hold_agent_digest, h.reason AS hold_reason, "
+                "h.set_by AS hold_set_by, h.set_at AS hold_set_at"
+            )
+            joined = (
+                " LEFT JOIN automation_holds h ON h.id = k.ids AND h.org = k.org "
+                "AND k.result_kind = 'hold' AND k.state = 'committed'"
+            )
+        return Read(
+            f"SELECT {self._now} AS now, k.*{fields} FROM (SELECT 1 AS one) base "
+            f"LEFT JOIN {keys} k ON k.org = ? AND k.principal = ? AND k.key_hash = ?{joined}",
+            (claim.scope.org, claim.scope.principal, claim.key_hash),
+        )
 
     def reservation(self, claim: Claim, answered: Sequence[str], now: int) -> Insert:
         """Reserve a claim's key inside the route's one chained write (ADR-0038): its key inserted
@@ -744,11 +1206,11 @@ class IdempotencyKeys:
             claim.route,
             "committed",
             0,
-            ids_claim(),
+            claim.owner,
             now,
             " ".join(answered),
             1,
-            claim.result_kind,
+            claim.committed_kind or claim.result_kind,
             claim.status,
             now,
             now + int(KEY_TTL_S * 1000),
@@ -769,46 +1231,68 @@ class IdempotencyKeys:
     def purge(self, *, batch: int = PURGE_BATCH) -> int:
         """Delete up to `batch` expired rows and their parts, oldest first: the retention job's,
         in batches, by the index on `expires_at`, on the unchained pool (never the counters',
-        whose connections a decision's rate and quota wait for). Two statements, each in a
-        transaction of its own: the parts of the batch's rows, then the rows. Returns how many
-        rows went."""
+        whose connections a decision's rate and quota wait for). First bound the child
+        pages separately. Only remove parents with no remaining parts."""
+        if batch <= 0:
+            return 0
+        batch = min(batch, (MAX_WRITE_PARAMETERS - 1) // 3)
         keys, parts = self.tables
         chosen = (
             f"SELECT org, principal, key_hash FROM {keys} WHERE expires_at <= {self._now} "
-            "ORDER BY expires_at LIMIT ?"
+            "ORDER BY expires_at, org, principal, key_hash LIMIT ?"
         )
+        # Take the parent only in the statement sent with COMMIT. A renewal that
+        # holds it keeps its children. A concurrent janitor can safely pass it.
+        lock = " FOR UPDATE SKIP LOCKED" if self._db.kind == "postgres" else ""
         expired = (
             f"EXISTS (SELECT 1 FROM {keys} k WHERE k.org = {parts}.org "
             f"AND k.principal = {parts}.principal AND k.key_hash = {parts}.key_hash "
-            f"AND k.expires_at <= {self._now})"
+            f"AND k.expires_at <= {self._now}{lock})"
         )
+        key = ("org", "principal", "key_hash", "part")
+        page = MAX_WRITE_PARAMETERS // len(key)
+        # Pin the batch once. If another writer renews or removes one of these
+        # keys while we clear children, never substitute a different parent.
+        with self._db.unchained([Read(chosen, (batch,))]) as db:
+            gone = tuple((row["org"], row["principal"], row["key_hash"]) for row in db.found[0])
+        if not gone:
+            return 0
+        marks = ", ".join("(?, ?, ?)" for _ in gone)
         opening = [
             Read(
                 f"SELECT org, principal, key_hash, part FROM {parts} "
-                f"WHERE (org, principal, key_hash) IN ({chosen})",
-                (batch,),
+                f"WHERE (org, principal, key_hash) IN (VALUES {marks}) LIMIT ?",
+                (*[value for named in gone for value in named], page),
             )
         ]
-        with self._db.unchained(opening) as db:
-            doomed = tuple(
-                (row["org"], row["principal"], row["key_hash"], int(row["part"]))
-                for row in db.found[0]
-            )
-            if doomed:
-                key = ("org", "principal", "key_hash", "part")
+        # Every reservation's children fit in one page (inserting one
+        # requires more parameters than deleting it). Bound work under churn.
+        for _ in range(batch):
+            with self._db.unchained(opening) as db:
+                doomed = tuple(
+                    (row["org"], row["principal"], row["key_hash"], int(row["part"]))
+                    for row in db.found[0]
+                )
+                if not doomed:
+                    break
                 db.commit_with([Delete(parts, key, doomed, where=expired, guard=True)], "")
-        with self._db.unchained([Read(chosen, (batch,))]) as db:
-            gone = tuple((row["org"], row["principal"], row["key_hash"]) for row in db.found[0])
-            if not gone:
-                return 0
+                if len(doomed) < page or not db.counts or not db.counts[0]:
+                    break
+        with self._db.unchained([]) as db:
             purged = Delete(
                 keys,
                 ("org", "principal", "key_hash"),
                 gone,
-                where=f"expires_at <= {self._now}",
+                where=(
+                    f"expires_at <= {self._now} AND NOT EXISTS (SELECT 1 FROM {parts} p "
+                    f"WHERE p.org = {keys}.org AND p.principal = {keys}.principal "
+                    f"AND p.key_hash = {keys}.key_hash)"
+                ),
                 guard=True,
             )
             db.commit_with([purged], "")
+            if db.counts is None:
+                raise PartlyDone("connection")
             return db.counts[0]
 
 
@@ -818,8 +1302,6 @@ def _parts_written(
     """A reservation's parts (`IdempotencyKeys.reserve`), each `reserved` with its id, written
     only where the reservation's row is (`GUARD`): those a row past its day left set anew, the
     others inserted, and those past the new count deleted."""
-    if not part_ids:
-        return []
     key = ("org", "principal", "key_hash", "part")
     each = [(*named, n, part_id, "reserved") for n, part_id in enumerate(part_ids)]
     kept = tuple(row for row in each if row[3] in left)

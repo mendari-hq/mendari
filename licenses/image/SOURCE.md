@@ -26,7 +26,7 @@ What it holds (its `/sources/README.md` lists every file with its SHA-256):
   the version in the image: psycopg (LGPL-3.0) with psycopg-binary's C implementation, the
   libraries psycopg-binary bundles under the LGPL (libxcrypt and keyutils, with the build
   scripts that compiled libxcrypt), CPython (with the official image's Dockerfile that compiled
-  it), pip and certifi.
+  it), pip, certifi and botocore (which includes Mozilla's CA bundle).
 - `sbom/`: the image's software bill of materials (SPDX), one per architecture, with every
   package's source location.
 

@@ -7,7 +7,7 @@ import { schemaForm, wireSchemaForm } from "./form.js";
 import { codesToggle, isMessageAgent, labelName, named, plainReasons, questionName, statusNotice, wireCodes } from "./manifest.js";
 import { refreshReviewCount, views, wire } from "./router.js";
 import { guardrailTrace } from "./trace.js";
-import { $, api, copyText, emptyState, esc, focusHeading, icon, may, agentPath, outcomeText, pct, PRIORITY_TEXT, state, storageGet, storageSet, toast, toastError, whileBusy } from "./ui.js";
+import { $, api, decisionKey, copyText, emptyState, esc, focusHeading, icon, may, agentPath, outcomeText, pct, PRIORITY_TEXT, state, storageGet, storageSet, toast, toastError, whileBusy } from "./ui.js";
 
 const SAMPLES = [
   { label: "Refill", subject: "Refill request", body: "Hi, I need a refill on my lisinopril. I have about three pills left. Thanks" },
@@ -90,9 +90,10 @@ function decideFhir(button) {
   const shadow = shadowChecked();
   return whileBusy(button, "Deciding…", async () => {
     try {
-      const answer = await api(endpoint, { method: "POST", headers: shadowHeaders(shadow), body: JSON.stringify(input) });
+      const headers = { ...shadowHeaders(shadow), "content-type": "application/fhir+json", "idempotency-key": decisionKey() };
+      const answer = await api(endpoint, { method: "POST", headers, body: JSON.stringify(input) });
       if (state.agentId !== targetAgent || !$("#result")) return;
-      showResult(answer.decision, { task: answer.task, request: { endpoint, body: input, shadow } });
+      showResult(answer.decision, { task: answer.task, replay: answer.replay, request: { endpoint, body: input, shadow } });
     } catch (error) {
       if (state.agentId === targetAgent && $("#fhir-error")) fhirError(error.message);
     }
@@ -370,7 +371,7 @@ function showResult(result, extra = {}) {
 // reads, and each question's answer. The engine's detail (each label's probability, the
 // providers, thresholds and timings, the reasons as the engine gave them) is in the decision
 // record, one link away.
-function decisionView(r, { task = null, request = null } = {}) {
+function decisionView(r, { task = null, replay = null, request = null } = {}) {
   const urgent = r.outcome === "BLOCK" || r.priority === "stat";
   const why = plainReasons(r);
   // Every question the agent asks: an answer by name, or that none came (a provider failed).
@@ -392,6 +393,7 @@ function decisionView(r, { task = null, request = null } = {}) {
       <h2 id="result-title">${icon(headIcon)}${esc(resultHeadline(r))}</h2>
       <p>${r.recommendation ? `${named(questionName(r.primary), r.primary)}: <b>${named(labelName(r.primary, r.recommendation), r.recommendation)}</b>` : "No recommendation"}${certainty}</p>
     </div>
+    ${replay && !replay.complete ? `<p class="callout neutral">This is the original decision. Unavailable on replay: ${esc(Object.keys(replay.unavailable).join(", "))}.</p>` : ""}
     ${guardrailTrace(r)}
     ${r.fallback ? `<div class="callout ${r.outcome === "BLOCK" ? "danger" : "neutral"}"><b>Instead:</b> ${esc(r.fallback)}</div>` : ""}
     ${why.length ? `<h3>Why</h3><ul class="reasons">${why.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}

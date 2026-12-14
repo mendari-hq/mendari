@@ -193,11 +193,18 @@ class EvaluatingSite:
 class World:
     """One deployment, what it holds, and who may ask it for what."""
 
-    def __init__(self, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(
+        self,
+        mode: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        target: str | None = None,
+    ) -> None:
         self.mode, self.signed_in, self.tmp_path = mode, mode != "open", tmp_path
         self.memberships = mode in ("memberships", "registry")
         self.org = ORG if self.memberships else "default"
-        self.db = tmp_path / "contract.db"
+        self.db = target if target is not None else tmp_path / "contract.db"
         self.fresh = itertools.count(1)
         self.callers: dict[tuple[Any, ...], Headers] = {}
         self.made: dict[str, Any] = {}  # what is made once and asked for again
@@ -215,6 +222,8 @@ class World:
             monkeypatch.setenv("MENDARI_AGENT_STORE", "on")
             monkeypatch.setenv("MENDARI_REGISTRY_REVIEW_ORG", ORG)
             monkeypatch.setenv(yank.KEY_ENV, base64.b64encode(b"r" * 32).decode())
+            monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "test.example/mendari/registry-log")
+            monkeypatch.setenv("MENDARI_REGISTRY_LOG_KEY", base64.b64encode(b"l" * 32).decode())
             # The registry's limits are another test's (tests/test_registry_limits.py): here one
             # address asks every operation, many times over.
             monkeypatch.setenv("MENDARI_REGISTRY_RATE_LIMITS", "off")
@@ -739,7 +748,7 @@ def _record(world: World) -> dict[str, Any]:
 LOG_KEY = bytes(range(32))  # the log's key: an Ed25519 seed, the contract's own
 
 
-@recipe("GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
+@recipe("GET /api/log/archive", "GET /api/log/head", "GET /api/log/keys", "GET /api/log/stream")
 def _logged(world: World) -> dict[str, Any]:
     world.logged()
     return {}
@@ -1212,6 +1221,63 @@ def _delete_version(world: World) -> dict[str, Any]:
 
 
 # -- the registry's own routes ------------------------------------------------------------------
+
+
+def _registry_head(world: World) -> Any:
+    """Sign after the first publication and any recall the previous operation made."""
+    world.publisher()
+    writer = world.app.state.registry_log.integrator()
+    while writer.turn().more:
+        pass
+    answer = world.ask({}, "GET", "/registry/v1/log/head")
+    return log_format.read_head(log_format.read_note(answer["note"]).text, "registry")
+
+
+@recipe("GET /registry/v1/log/head", "GET /registry/v1/log/keys", "GET /registry/v1/log/root")
+def _registry_notes(world: World) -> dict[str, Any]:
+    _registry_head(world)
+    return {}
+
+
+@recipe("GET /registry/v1/log/receipts")
+def _registry_receipt(world: World) -> dict[str, Any]:
+    head = _registry_head(world)
+    return {
+        "query": {
+            "version": f"{PULLED}@{world.pulled.version}",
+            "size": head.size,
+            "time": head.time,
+        }
+    }
+
+
+@recipe("GET /registry/v1/log/recalls")
+def _registry_recalls(world: World) -> dict[str, Any]:
+    return {"query": {"size": _registry_head(world).size}}
+
+
+@recipe("GET /registry/v1/log/proof/consistency")
+def _registry_proof(world: World) -> dict[str, Any]:
+    return {"query": {"from": 1, "to": _registry_head(world).size}}
+
+
+@recipe("GET /registry/v1/log/entries/{index}")
+def _registry_entry(world: World) -> dict[str, Any]:
+    _registry_head(world)
+    return {"path": {"index": 0}}
+
+
+@recipe("GET /registry/v1/log/stream")
+def _registry_stream(world: World) -> dict[str, Any]:
+    _registry_head(world)
+    return {"headers": world.publisher().bearer}
+
+
+@recipe("GET /registry/v1/log/tile/{path}")
+def _registry_tile(world: World) -> dict[str, Any]:
+    size = _registry_head(world).size
+    return {"path": {"path": log_format.tile_path(0, 0, min(256, size)).removeprefix("tile/")}}
+
 
 for _path in (
     "namespaces/{namespace}",

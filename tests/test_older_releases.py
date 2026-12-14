@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1 and
-0.4.2, installed from PyPI, against this tree on one database, SQLite and Postgres (ADR-0028,
+"""The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1,
+0.4.2 and 0.5.0, installed from PyPI, against this tree on SQLite and Postgres (ADR-0028,
 point 5): what the database accepts from a release at an older mark once this tree has moved it
 forward, and that a release at this tree's mark shares it with this tree. `uv run pytest -m
 older`: they need the network the first time and take minutes, so they are kept out of the
@@ -24,8 +24,7 @@ A release at an older mark (0.1.2 and 0.2.0 write `mendari-engine/1`, 0.2.1 and 
 - **A newer engine and an older store.** This tree writes nothing to a database an older
   release made until the named migration has run, and writes once it has.
 
-A release at this tree's mark (`AT_THIS_MARK`: none yet, since ADR-0039's log raised the engine's to
-`/5`; the first release that writes it joins `RELEASES` with the one after it):
+A release at this tree's engine mark (`AT_THIS_MARK`: 0.5.0 at `/5`):
 
 - **Both ways.** This tree's named step finds nothing to do on a database the release made and
   writes nothing, and the two then write to it in turn, as an upgrade that rolls out and a
@@ -34,8 +33,8 @@ A release at this tree's mark (`AT_THIS_MARK`: none yet, since ADR-0039's log ra
   release started again after this tree has written opens the database and decides; the chain
   verifies with both.
 
-The registry's mark is as 0.4.1 left it (`mendari-registry/3`), so its registry and this tree's may
-still share one:
+The registry's log raises its mark to `mendari-registry/4` (`tests/test_older_registry.py`).
+The nonce table stays the same across the upgrade:
 
 - **A site's old nonces, 0.4.1 beside this tree** (E3 batch 6; Postgres): 0.4.1 deletes every
   old nonce in a site record's session, under the chain's lock; this tree forgets them after
@@ -72,6 +71,7 @@ from mendari.core import failpoints
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.spec import Outcome
 from mendari.hub import site_signing
+from mendari.hub.registry import RegistryStore
 from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, Registry, message, releasing
 from tests.support.older import (
     DEMO_AGENT,
@@ -95,7 +95,9 @@ from tests.support.older import (
     step,
     verify_with_current,
 )
+from tests.support.released import contents
 from tests.test_held_texts import LETTER, held, writing
+from tests.test_registry_migration import as_released
 from tests.test_site_tickets import _post, _request, _site
 
 pytestmark = pytest.mark.older
@@ -573,11 +575,9 @@ def test_a_running_server_at_this_trees_mark_keeps_writing_beside_this_tree(
     ), f"{version}'s server beside this tree on one database:\n{evidence}"
 
 
-# -- a release whose registry is at this tree's mark: 0.4.1 ----------------------------------------
+# -- the site's nonces across the registry migration --------------------------------------------
 
-# The registry's mark did not rise with the engine's: 0.4.1's registry and this tree's still share
-# one database.
-SAME_REGISTRY = "0.4.1"
+NONCE_WRITER = "0.4.1"
 LOCK_S = 5.0  # the lock's bound
 N_HOLD_S = 1.5  # how long 0.4.1's withdrawal holds what it deleted
 
@@ -681,14 +681,19 @@ def test_0_4_1_and_this_tree_forget_a_sites_old_nonces_side_by_side(
     and fails nothing. The registry's chain verifies after both."""
     if not db_target.startswith("postgres"):
         pytest.skip("row locks held across releases are Postgres's (SQLite: one writer)")
-    release = installed(SAME_REGISTRY)
+    release = installed(NONCE_WRITER)
     evidence = Evidence()
     assert registry.publish().status_code == 201
     site = _site(registry, tmp_path)
     first = _post(registry, _request(site))
     second = _post(registry, _request(site, commitment=site.commitment(b"another set")))
     assert first.status_code == second.status_code == 201, (first.text, second.text)
-    tickets = [first.json()["ticket"]["id"], second.json()["ticket"]["id"]]
+    third = _post(registry, _request(site, commitment=site.commitment(b"a third set")))
+    assert third.status_code == 201
+    tickets = [answer.json()["ticket"]["id"] for answer in (first, second, third)]
+    # Exercise the unchanged, unchained housekeeping code on /3's tables while 0.4.1
+    # can still write to the chain. After the migration even its withdrawal must roll back.
+    as_released(registry.operator, db_target)
 
     def withdrawal(ticket: str) -> dict[str, Any]:
         return site.sign(site_signing.TICKET_WITHDRAWAL, {"ticket": ticket})
@@ -749,9 +754,18 @@ def test_0_4_1_and_this_tree_forget_a_sites_old_nonces_side_by_side(
             and held_ended[0].result.get("answer") == "withdrawn"
             and old_nonces(db_target) == 0
         )
+        with RegistryStore(db_target, migrate=True) as migrated:
+            assert migrated.migrated == (3, 4)
+        plant_old_nonces(db_target, site.id, 3)
+        before = contents(db_target)
+        refused = n1.step(
+            "withdraw_ticket", target=db_target, ticket_id=tickets[2], record=withdrawal(tickets[2])
+        )
+        assert refused.error_type == "WriterFenced", refused
+        assert contents(db_target) == before and old_nonces(db_target) == 3
     not_forgotten = [r.getMessage() for r in caplog.records if "not forgotten" in r.getMessage()]
     verified = registry.operator.verify()
     evidence.add(f"forgettings that failed: {not_forgotten}; the registry's chain: {verified}")
     assert beside_stopped and beside_held and not not_forgotten and verified["ok"] is True, (
-        f"{SAME_REGISTRY} beside this tree, a site's old nonces:\n{evidence}"
+        f"{NONCE_WRITER} beside this tree, a site's old nonces:\n{evidence}"
     )

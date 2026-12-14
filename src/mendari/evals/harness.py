@@ -26,7 +26,9 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from asyncio import CancelledError
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -35,13 +37,17 @@ from typing import TYPE_CHECKING, Any
 from mendari import __version__
 from mendari.core import clock
 from mendari.core.agent import Agent, not_json
-from mendari.core.db import retried, within
+from mendari.core.db import WriteAttempt, retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
+from mendari.core.idempotency import Claim
 from mendari.core.nesting import TOO_DEEP, too_deep
 from mendari.core.spec import AgentManifest
 from mendari.errors import (
+    AccountRefused,
+    Cut,
     FigureWork,
     MendariError,
+    PartlyDone,
     StoreBusy,
     Unavailable,
     cut_refusal,
@@ -52,7 +58,8 @@ from mendari.evals.ledger import Ledger
 from mendari.evals.operating_point import Targets
 from mendari.evals.result import result_from_ledger, result_sha256
 from mendari.parallel import parallel_map
-from mendari.providers.base import Metered, Run, measuring
+from mendari.providers import deadline, upstream
+from mendari.providers.base import Meter, Metered, Run, measuring
 from mendari.providers.deadline import due, within_stop
 from mendari.providers.pace import TOLD_WAIT_S
 
@@ -213,6 +220,54 @@ class Evaluation:
     usage: dict[str, Metered] = field(default_factory=dict)
 
 
+@dataclass
+class ReservedRun:
+    """One HTTP attempt, including sends of cases that never return a result."""
+
+    claim: Claim
+    until: float
+    measured: Meter = field(default_factory=Meter)
+    run: Run | None = None
+
+
+@contextmanager
+def evaluation_attempt(
+    store: AuditStore, claim: Claim | None, *, road: str
+) -> Iterator[ReservedRun | None]:
+    """One fallback for the entire attempt, including exceptions in workers and reducers.
+
+    Once the report transaction might have committed, it owns the usage, even
+    if only the unconditional usage write succeeded. A new claimant has its own
+    meter. Never infer which claimant paid from the shared report id.
+    """
+    if claim is None:
+        yield None
+        return
+    assert claim.evaluation_deadline is not None
+    attempt = ReservedRun(claim, claim.evaluation_deadline)
+    try:
+        yield attempt
+    except (Exception, CancelledError) as error:
+        if claim.committed or claim.fenced or claim.unconfirmed:
+            raise
+        usage = attempt.measured.totals()
+        unkept = counted(store, usage)
+        if isinstance(error, (StoreBusy, Cut)):
+            # A call declined by the account is a measured send, but the
+            # declined send itself is not a reason to warn of a second charge.
+            paid = attempt.run is not None and attempt.run.paid_calls(usage) > 0
+            waited = isinstance(error, AccountRefused) and error.turned is not None
+            warning = "Asking again starts the evaluation over. Model calls may be paid for again."
+            raise cut_refusal(
+                error,
+                calls_unkept=unkept,
+                road=road,
+                kept=warning if paid and not waited else None,
+                paid_again=paid,
+            ) from None
+        raise
+
+
 def evaluation(
     decision: Decision,
     dataset: Dataset,
@@ -222,6 +277,7 @@ def evaluation(
     store: AuditStore | None = None,
     patience_s: float | None = None,
     road: str | None = None,
+    reserved: ReservedRun | None = None,
 ) -> Evaluation:
     """Run every case (as `evaluate`), keeping the ledger to store beside the report. A run the
     deployment cut short (`providers.base.Run`: one of its remote calls not made, or cut,
@@ -247,9 +303,38 @@ def evaluation(
     operating_point.check(decision.agent.manifest, targets)  # before a provider is asked
     inputs = [record["input"] for record in dataset.records]
     with measuring(waits=True, patience_s=patience_s) as run:
-        results = parallel_map(decision.decide, inputs, workers, cancelled=run.abandon)
-    not_cut_short(run, store, usage_of(results), work="evaluation", road=road)
-    return build_evaluation(decision, dataset, results, targets=targets)
+        if reserved is None:
+            results = parallel_map(decision.decide, inputs, workers, cancelled=run.abandon)
+        else:
+            run_id = reserved.claim.ids[0]
+            reserved.run = run
+            run.measured = reserved.measured
+            run.current = reserved.claim.evaluation_current
+
+            def one(case: tuple[int, dict[str, Any]]) -> DecisionResult:
+                # A private draw counter per case, independent of scheduling.
+                if cause := run.cut_short():
+                    raise cause
+                index, data = case
+                with upstream.scoped(upstream.case_scope(run_id, index)):
+                    return decision.decide(data)
+
+            with (
+                deadline.work_deadline(reserved.until),
+                within(partial(within_stop, reserved.until), own=True),
+            ):
+                results = parallel_map(one, enumerate(inputs), workers, cancelled=run.abandon)
+                if cause := run.cut_short():
+                    raise cause
+    if reserved is None:
+        not_cut_short(run, store, usage_of(results), work="evaluation", road=road)
+    return build_evaluation(
+        decision,
+        dataset,
+        results,
+        targets=targets,
+        run_id=None if reserved is None else reserved.claim.ids[0],
+    )
 
 
 def usage_of(results: Sequence[DecisionResult]) -> dict[str, Metered]:
@@ -261,7 +346,13 @@ def usage_of(results: Sequence[DecisionResult]) -> dict[str, Metered]:
     return dict(sorted(usage.items()))
 
 
-def keep(store: AuditStore, run: Evaluation, *, deadline_s: float | None) -> None:
+def keep(
+    store: AuditStore,
+    run: Evaluation,
+    *,
+    deadline_s: float | None,
+    reserved: ReservedRun | None = None,
+) -> None:
     """Save an evaluation that was run, with its ledger and its usage (`save_report`), as a
     decision's record is kept (ADR-0029): its remote calls are paid for, so a save that meets a
     busy store is tried again, after a wait drawn at random, until `deadline_s` from now (the
@@ -271,13 +362,24 @@ def keep(store: AuditStore, run: Evaluation, *, deadline_s: float | None) -> Non
     have `RECORD_FIRST_S` at least."""
     ends = due(deadline_s)
     instant = None if ends is None else partial(within_stop, ends)
+    ledger = run.ledger.dumps()
+
+    def save() -> None:
+        try:
+            store.save_report(run.report, ledger=ledger, usage=run.usage)
+        except StoreBusy:
+            if reserved is not None:
+                if reserved.claim.committed:
+                    return
+                if reserved.claim.unconfirmed or reserved.claim.fenced:
+                    raise PartlyDone("connection") from None
+            raise
+
     try:
-        retried(
-            lambda: store.save_report(run.report, ledger=run.ledger.dumps(), usage=run.usage),
-            until=instant,
-            first_s=RECORD_FIRST_S,
-        )
+        retried(save, until=instant, first_s=RECORD_FIRST_S)
     except StoreBusy as busy:
+        if reserved is not None:
+            raise  # evaluation_attempt owns the fallback
         raise unrecorded(store, run.usage, busy, instant) from None
 
 
@@ -285,6 +387,8 @@ def counted(
     store: AuditStore | None,
     usage: Mapping[str, Metered],
     until: Callable[[], float] | None = None,
+    *,
+    attempt: WriteAttempt | None = None,
 ) -> int:
     """Write what the remote calls of a run that is not kept used (`usage`) to `store`'s usage
     ledger (None: none to write to), for the organization it runs for, its waits ending by
@@ -295,7 +399,10 @@ def counted(
     if store is not None:
         try:
             with within(least if until is None else max(until(), least)):
-                store.add_usage("evaluation", usage)
+                if attempt is None:
+                    store.add_usage("evaluation", usage)
+                else:
+                    store.add_usage("evaluation", usage, _attempt=attempt)
             unkept = 0
         except Unavailable:
             pass
@@ -351,11 +458,12 @@ def build_evaluation(
     results: list[DecisionResult],
     *,
     targets: Targets | None = None,
+    run_id: str | None = None,
 ) -> Evaluation:
     ledger = ledgers.build(decision, dataset, results)
     found = result_from_ledger(ledger)
     run = {
-        "id": str(uuid.uuid4()),
+        "id": run_id if run_id is not None else str(uuid.uuid4()),
         "created_at": clock.utc_iso("seconds"),
         "latency_ms": metrics.percentiles([res.latency_ms for res in results]),
         "engine": __version__,

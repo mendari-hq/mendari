@@ -578,9 +578,11 @@ def test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock(
         older, raised = _open_of(trips, lambda: store(url).close())
         assert raised is None
         held_none(older)
-        migrated, _ = _open_of(trips, lambda: store(url, migrate=True).close())
+        migrated, raised = _open_of(trips, lambda: store(url, migrate=True).close())
+        assert raised is None
         assert migrated.key == f"{STORE_SITES[kind]}{OPEN_SCHEMA_SUFFIX}"
-        assert migrated.statements == bound  # from `/1`: the most a migration runs
+        # An empty registry has no version to attest in a fourth statement.
+        assert migrated.statements == (3 if kind == "registry" else bound)
         again, raised = _open_of(trips, lambda: store(url).close())
         assert raised is None
         held_none(again)
@@ -591,6 +593,25 @@ def test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock(
         assert raised is not None and str(raised) == PRE_RELEASE
         # Its mark's table is not there: the opening's read of it finds none, and fails nothing.
         held_none(pre_release)
+
+
+def test_the_registry_migrates_and_attests_in_four_statements(
+    trips: RoundTrips, schema_url: str, tmp_path: Path
+) -> None:
+    from tests.test_registry_migration import as_released
+    from tests.test_registry_rows import built, pem
+
+    with RegistryStore(schema_url) as store:
+        store.create_namespace("test", "community", "Synthetic")
+        store.add_key("test", pem(1), by="operator")
+        for version in ("1.0.0", "2.0.0"):
+            store.publish("test", "router", version, built(tmp_path, "test/router", version, 1))
+        as_released(store, schema_url, mark=1)
+    migrated, raised = _open_of(trips, lambda: RegistryStore(schema_url, migrate=True).close())
+    assert raised is None
+    assert migrated.key == f"{STORE_SITES['registry']}{OPEN_SCHEMA_SUFFIX}"
+    assert migrated.statements == LOCK_EXEMPTIONS[migrated.key].statements == 4
+    assert migrated.shapes["INSERT hub_events"] == 1
 
 
 @pytest.mark.parametrize(

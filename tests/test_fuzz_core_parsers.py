@@ -21,20 +21,28 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import strategies as st
 
 from mendari import release_format
 from mendari.core import (
+    _improvement,
     actions,
     agent,
+    agent_store,
     checkpoint,
     idempotency,
+    layout,
+    layout_catalog,
     nesting,
     origin,
     patterns,
     phi,
+    replay,
+    replay_arithmetic,
+    replay_wire,
     session_seal,
     telemetry,
     templates,
@@ -77,6 +85,32 @@ SIGNER = Ed25519PrivateKey.from_private_bytes(KEY)
 PUBLIC = SIGNER.public_key()
 
 # -- an agent's files -----------------------------------------------------------------------------
+
+
+@fuzz(
+    json_bytes | st.tuples(json_bytes, json_bytes).map(lambda parts: b"\n".join(parts)),
+    agent_store.StoreError,
+    examples=(
+        *JSON_BYTES_FORMS,
+        b'{"id":"review","input":{}}',
+        b'{"input":{}}',
+        b'{"input":{},"id":"one","id":"two"}',
+        b'{"id":"same","input":{}}\n{"id":"same","input":{}}',
+        b'{"input":{},"provenance":{"primary":{"decision":"review"}}}',
+    ),
+)
+def test_improvement_document(raw: bytes) -> None:
+    for kind in ("improvement", "upload"):
+        try:
+            with agent_store._dataset_evidence():
+                _improvement.check_document(raw, kind)
+                cases = list(_improvement.cases(raw, kind))
+        except agent_store.StoreError as error:
+            assert error.status == 409 and str(error) == agent_store._DATASET_UNAVAILABLE
+            continue
+        assert cases and all(isinstance(case["input"], dict) for case in cases)
+        if kind == "improvement":
+            assert len({case["id"] for case in cases}) == len(cases) <= _improvement.MAX_CASES
 
 
 @fuzz(json_bytes, AgentValidationError, examples=JSON_BYTES_FORMS)
@@ -645,3 +679,45 @@ def test_each_parser_on_the_inventory_is_called_by_a_target_of_its_file() -> Non
         )
     for module, entry in {**fuzz_inventory.THROUGH, **fuzz_inventory.AFTER}.items():
         assert entry in fuzz_inventory.FUZZED, f"{module} rests on {entry}, which no file fuzzes"
+
+
+@fuzz(
+    wild_text | st.text("0123456789abcdef", min_size=16, max_size=16),
+    ValueError,
+    examples=["0" * 16, "8000000000000000", "7ff0000000000000", LONE],
+)
+def test_binary64_replay_operands(value: str) -> None:
+    number = replay_arithmetic.real(value)
+    assert replay_arithmetic.bits(number) == value
+
+
+@fuzz(wild_text, examples=["0", "01", "-1", "0\n", "rehearsal"])
+def test_layout_revisions_must_be_exactly_known(value: str) -> None:
+    mark = "mendari-engine/5"
+    manifest = layout.manifests()["sqlite", mark, 0]
+    if value == "0":
+        assert layout.recognize("sqlite", mark, value, manifest.objects) is manifest
+    else:
+        with pytest.raises(layout.LayoutError):
+            layout.recognize("sqlite", mark, value, manifest.objects)
+
+
+@fuzz(wild_text, UnicodeError, examples=["", "CREATE TABLE t (a TEXT)", "'x  y'", LONE])
+def test_layout_census_keeps_each_definition_as_an_opaque_digest(value: str) -> None:
+    row = {"kind": "table", "owner": "fixture", "name": "fixture", "definition": value}
+    found = layout_catalog.census("sqlite", [row])
+    assert list(found) == ["table fixture"] and len(found["table fixture"]) == 64
+
+
+@fuzz(json_bytes, examples=JSON_BYTES_FORMS)
+def test_detached_replay_documents(value: bytes) -> None:
+    report = replay.verify(value, candidate=True)
+    assert report.exit_code == 2
+    assert report.status in ("invalid", "unsupported", "legacy", "unavailable")
+    assert not report.authenticated
+
+
+@fuzz(json_bytes, ValueError, examples=JSON_BYTES_FORMS)
+def test_replay_wire(value: bytes) -> None:
+    member = replay_wire.read(value)
+    assert member.format == replay_wire.FORMAT

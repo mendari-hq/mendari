@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The registry and the Hub write, row for row, what they wrote before E3's batch 6 made each of
-their exclusive sessions one statement under the chain's lock (notes/plans/e3-completion.md,
-section 5, batch 6; ADR-0038).
+"""The registry and the Hub write the expected rows in one statement under the chain's lock
+(notes/plans/e3-completion.md, section 5, batch 6; ADR-0038).
 
 A scenario (`scenario`) drives every site the batch converts through the branches the suite
 reaches: namespaces made, refused and retyped, tokens minted past their caps and revoked, keys
@@ -16,10 +15,11 @@ superseded (`hub/evaluations.py`). Every draw is fixed (`secrets`, the keys a si
 the clock moves only where the scenario moves it, with the chain stamped from it
 (`clock.override`), so the rows are the same bytes at each run.
 
-Every table's rows, the chain's included, are held equal to what the tree before the batch wrote
-(`tests/fixtures/registry_rows/`, written by that tree with `MENDARI_REGISTRY_ROWS=update`): the
-reference is today's path's own output, kept in the tests. `verify` passes after it. SQLite and
-Postgres, each against its own reference (a value's type is its database's)."""
+Every table's rows, the chain's included, are held equal to the reference
+(`tests/fixtures/registry_rows/`, written with `MENDARI_REGISTRY_ROWS=update`). ADR-0039
+updated only the chain, mark and log tables for registry /4. The other rows are still
+the ones before batch 6. `verify` passes after it. SQLite and Postgres each have their
+own reference (a value's type is its database's)."""
 
 from __future__ import annotations
 
@@ -99,6 +99,7 @@ def fixed_draws(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     )
     monkeypatch.setenv(yank.KEY_ENV, base64.b64encode(REGISTRY_SEED).decode())
     monkeypatch.setenv("MENDARI_REGISTRY_REGRESSION", "off")
+    monkeypatch.setenv("MENDARI_REGISTRY_LOG_ORIGIN", "registry.example/test-log")
     moved = Clock()
     with clock.override(
         utc=lambda: moved.now, monotonic=lambda: moved.now.timestamp(), chain_uses_clock=True
@@ -452,7 +453,7 @@ def dump(target: str) -> dict[str, list[str]]:
 
 
 @pytest.mark.parametrize("kind", ["sqlite", "postgres"])
-def test_every_site_writes_what_it_wrote_before_batch_6(
+def test_every_site_writes_the_rows_of_the_reference(
     kind: str, tmp_path: Path, fixed: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if kind == "sqlite":

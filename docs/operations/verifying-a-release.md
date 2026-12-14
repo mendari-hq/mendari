@@ -80,6 +80,7 @@ It exits 0 when every check passes and 1 when one fails. Its options:
 |---|---|
 | `--dist <folder>` | The files a release run built (`gh run download <run> -n dist`): what PyPI serves must be them, byte for byte. The release workflow uses it. |
 | `--require-signatures` | Fail on an unsigned image, also for a release up to 0.2.1. |
+| `--expected-commit <sha>` | Require the signed provenance for the engine and corresponding source images to identify the same full Git commit. Use the independently reviewed release commit. The release workflow passes its build commit. |
 | `--skip install`, `--skip pull` | Leave out the clean install (it downloads Mendari's dependencies) or the pull (it needs Docker). The output says what was left out. |
 | `--attempts <n> --wait <seconds>` | Right after a release, ask again for what is not served yet, or was not reached. The run waits at most `n` - 1 times in all. A wrong answer, or cosign's verdict, is never waited for. |
 

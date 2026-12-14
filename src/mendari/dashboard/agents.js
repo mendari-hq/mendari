@@ -17,9 +17,8 @@
 import { connectionDialog, connectionWords } from "./connection.js";
 import { holdsFor, originBadge, agentOptions } from "./manifest.js";
 import { views, wire } from "./router.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, time, toast, toastError } from "./ui.js";
+import { $, actionDialog, advanceJob, api, confirmedPause, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, storeWrite, time, toast, toastError } from "./ui.js";
 
-const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const short = (digest) => esc(String(digest ?? "").replace("sha256:", "").slice(0, 12));
 const digestCode = (digest) => `<code title="${esc(digest)}">${short(digest)}</code>`;
 const hubLink = (id) => `#agents/hub/${String(id).split("/").map(encodeURIComponent).join("/")}`;
@@ -312,7 +311,7 @@ async function evaluate(digest, name) {
     run: async (form, relabel, pausing) => {
       const progress = form.querySelector("[data-progress]");
       if (!job) {
-        job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
+        job = await storeWrite("POST", "/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } }, { reserved: true });
         form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
         relabel("Advance again");
       }
@@ -348,7 +347,7 @@ async function evaluate(digest, name) {
             payAgain: i === 0 && payAgain,
           });
         } catch (error) {
-          if (error.body?.paid_again === true) confirmPayAgain = true;
+          confirmPayAgain = confirmedPause(error.body);
           throw error;
         }
         if (!next) return null; // closed while it waited: nothing more is asked
@@ -394,10 +393,10 @@ function startServing(v) {
       const reference = form.reference.value.trim();
       if (!reports.length) throw new Error("Choose at least one evaluation to rely on.");
       if (reference.length < 3) throw new Error("Type where this decision is recorded.");
-      return post("/api/store/promotions", { version: v.digest, reports, reference, automate: !form.recommend.checked });
+      return storeWrite("POST", "/api/store/promotions", { version: v.digest, reports, reference, automate: !form.recommend.checked });
     },
   }).then((made) => {
-    if (made) toast("Now serving: it shows under In use");
+    if (made) toast(made.replay ? "Promotion recorded. Check In use for the current version." : "Now serving: it shows under In use");
     return made;
   });
 }
@@ -408,7 +407,7 @@ function stopServing(promotionId, name) {
     body: `<p>${esc(orgName())} is then served no version of this agent until another is started. Its decisions and its audit trail stay.</p>`,
     action: "Stop serving",
     danger: true,
-    run: () => post(`/api/store/promotions/${encodeURIComponent(promotionId)}/retire`, {}),
+    run: () => storeWrite("POST", `/api/store/promotions/${encodeURIComponent(promotionId)}/retire`, {}),
   });
 }
 
@@ -418,7 +417,7 @@ function withdraw(digest, name) {
     body: "<p>It is taken out of the list and can no longer be evaluated or served. Its record stays in the audit trail; its files are freed after 30 days.</p>",
     action: "Withdraw",
     danger: true,
-    run: () => api(`/api/store/versions/${encodeURIComponent(digest)}`, { method: "DELETE" }),
+    run: () => storeWrite("DELETE", `/api/store/versions/${encodeURIComponent(digest)}`),
   });
 }
 
@@ -606,7 +605,8 @@ function addHtml(found, hub) {
 // files that read as a person's details come with where (never what).
 async function pull(ref, acceptNewKey) {
   try {
-    return { ok: true, body: await post("/api/store/pulls", { ref, accept_new_key: acceptNewKey }) };
+    const body = await storeWrite("POST", "/api/store/pulls", { ref, accept_new_key: acceptNewKey }, { reserved: true });
+    return { ok: true, body };
   } catch (error) {
     if (error.body?.key_changed || error.body?.phi) return { ok: false, body: error.body };
     throw error;
@@ -641,6 +641,12 @@ async function add(agentId, a, found) {
     return;
   }
   $("#hub-add-button")?.remove();
+  if (answer.body.replay) {
+    result.innerHTML = `<div class="callout neutral" role="status"><p>${esc(ref)} was originally saved as a draft for ${esc(orgName())}.
+      Its status may have changed. <a href="#agents">Check its current status under Our agents.</a></p></div>`;
+    toast("Original draft recovered");
+    return;
+  }
   result.innerHTML = `<div class="callout ok" role="status"><p><b>Added and verified.</b> ${esc(ref)} is kept for ${esc(orgName())}, and is not in use yet.</p>
         <p>Next: evaluate it here, then someone other than you starts serving it. <a href="#agents">See it under Our agents.</a></p></div>`;
   toast("Added: not in use yet");

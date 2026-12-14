@@ -309,6 +309,30 @@ And the plan's five decisions:
 - **D5. A reading session whose statements are known before it opens goes in one round trip.**
   Writing sessions keep their trips (the counters' "both or neither"), but W's (d).
 
+### D5 decision reads measured on 2026-12-13
+
+Four lookups now each use the pool's validation trip and one complete
+Postgres read transaction. They check the API key, the idempotency key
+with its ordered parts, encryption key retirement and the current automation
+approval. Each reads a separate snapshot. The transaction sends its
+read-only `BEGIN`, enabled time limits, parameterized `SELECT` and `COMMIT`
+in one pipeline. A failed or late pipeline returns no rows to the caller.
+Credential expiry uses the application clock after checkout and again
+at receipt. Approval expiry checks the same row and timestamp offsets as
+the writer, using the application clock when the result arrives. The
+request key reservation keeps the database clock.
+
+The wire proxy measured two round trips per lookup on direct Postgres
+16.16 and through transaction-pooled PgBouncer. Previously each used
+four. A warm signed-in encrypted decision now takes 13 trips, down from
+19. Supplying a fresh request key takes 18, down from 26. The session
+counts remain five and seven respectively, including one chain write
+with a single statement under its lock. The regression budget fell in
+23 scenarios. SQLite continues to execute each lookup on its ordinary
+connection. No counter or writer transaction was combined with a read.
+These measurements cover round trips. Organization isolation has its own
+[load requirement](../engineering-standard.md).
+
 ## Trials
 
 Each on `mendari-pg-test` (Postgres 16.16) and through `mendari-pgbouncer-test` (PgBouncer

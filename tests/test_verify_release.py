@@ -584,6 +584,23 @@ def test_provenance_must_name_the_image_it_is_attached_to(tmp_path: Path) -> Non
     assert len(world.lines("FAILED")) == 2
 
 
+def test_the_release_commit_is_required_for_both_image_manifests_when_given(tmp_path: Path) -> None:
+    expected = "3a0dee0b37da5045cfdd44f893112ee006742978"
+    assert World("0.3.0", signed=True).checked(tmp_path, expected_commit=expected) == 0
+    different = World("0.3.0", signed=True)
+    assert different.checked(tmp_path, expected_commit="0" * 40) == 1
+    refused = different.lines("FAILED")
+    assert len(refused) == 2 and all("commit" in message for message in refused)
+    assert World("0.2.0").checked(tmp_path, expected_commit=expected) == 1
+
+
+@pytest.mark.parametrize("commit", ["", "v0.5.1", "abcdef1", "0" * 39, "g" * 40])
+def test_invalid_expected_commit_fails_before_fetching(commit: str) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        verify.main(["--version", "0.5.1", "--expected-commit", commit])
+    assert stopped.value.code == 2
+
+
 def test_a_signature_cosign_does_not_verify_fails(tmp_path: Path) -> None:
     world = World("0.3.0", signed=True)
     world.refused = {"verify", "verify-attestation"}
@@ -1118,8 +1135,25 @@ def test_the_command_line_is_what_the_verifier_is_given(
     asked = (
         f"--version 0.3.0 --repository Mendari-HQ/mendari --dist {tmp_path} --require-signatures"
     )
-    assert verify.main([*asked.split(), "--attempts", "11", "--wait", "30", "--skip", "pull"]) == 0
+    expected = "1" * 40
+    assert (
+        verify.main(
+            [
+                *asked.split(),
+                "--attempts",
+                "11",
+                "--wait",
+                "30",
+                "--skip",
+                "pull",
+                "--expected-commit",
+                expected,
+            ]
+        )
+        == 0
+    )
     given = seen[1]
+    assert given.expected_commit == expected
     assert (given.dist, given.require_signatures, given.attempts, given.wait) == (
         tmp_path,
         True,

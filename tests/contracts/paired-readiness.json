@@ -1,0 +1,67 @@
+[
+  {
+    "fields": [
+      {
+        "after": "68b669c1c53be023011a4bf09d24367945b8e5249c0c7e1d6451f0f19f5b3eab",
+        "before": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/health/ready",
+          "claims"
+        ]
+      },
+      {
+        "after": "68b669c1c53be023011a4bf09d24367945b8e5249c0c7e1d6451f0f19f5b3eab",
+        "before": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/health/ready",
+          "hub"
+        ]
+      },
+      {
+        "after": "68b669c1c53be023011a4bf09d24367945b8e5249c0c7e1d6451f0f19f5b3eab",
+        "before": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/health/ready",
+          "memberships"
+        ]
+      },
+      {
+        "after": "db9591222d5664934bc287328405c20f4ffbc4128e18c9c3b30675754494bf55",
+        "before": "00bb1002b7a3d74262b117f45ad36465a7286262f93c3011d8e24dae8a0d5c13",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/health/ready",
+          "open"
+        ]
+      },
+      {
+        "after": "68b669c1c53be023011a4bf09d24367945b8e5249c0c7e1d6451f0f19f5b3eab",
+        "before": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/health/ready",
+          "registry"
+        ]
+      },
+      {
+        "after": "68b669c1c53be023011a4bf09d24367945b8e5249c0c7e1d6451f0f19f5b3eab",
+        "before": "178003fd8700fe5ba277bf7dccf57f3526b2ed4761e1692d784bf79c720e25c0",
+        "path": [
+          "http",
+          "operations",
+          "GET /api/health/ready",
+          "smart"
+        ]
+      }
+    ],
+    "reason": "ADR-0040 documents readiness of the mounted registry alongside the engine. Both probes share one deadline. A skipped check is reported as unchecked. A known refusal from either store makes the deployment unready."
+  }
+]

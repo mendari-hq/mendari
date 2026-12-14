@@ -35,7 +35,7 @@ keyword, a code, a value): it explains the decision to the client that sent the 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -141,6 +141,9 @@ def response(
     agent: Agent,
     provenance: Mapping[str, Any] | None,
     data: Mapping[str, Any],
+    *,
+    schema_findings: Sequence[str] = (),
+    unavailable: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The `collection` Bundle `$decide` returns, linked by `urn:uuid` full URLs. `provenance` is
     the audit trail's Provenance for the decision (`audit_fhir.provenance`; None: it could not be
@@ -152,6 +155,21 @@ def response(
     subject = task.get("for")
     engine = _engine(result)
     issues = _issues(result)
+    # On replay the refusal's own recorded reasons are already labelled. FHIR
+    # reports omissions by an issue, never a non-standard member of the Bundle.
+    issues.extend(
+        {"severity": "error", "code": "processing", "diagnostics": reason}
+        for reason in schema_findings
+    )
+    issues.extend(
+        {
+            "severity": "information",
+            "code": "incomplete",
+            "details": {"text": name, "coding": [{"code": why}]},
+            "diagnostics": f"Replay omitted {name} ({why}).",
+        }
+        for name, why in (unavailable or {}).items()
+    )
     if provenance is None:
         issues.append(
             {

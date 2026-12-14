@@ -37,6 +37,7 @@ from mendari import log_format
 from mendari.core import tenancy
 from mendari.core.audit import LOG_ORIGIN, LOG_ROOT
 from mendari.core.db import Session
+from mendari.core.log import ENGINE, Layout
 from mendari.core.log.heads import NEWEST_HEAD, Trusted
 from mendari.core.log.tiles import LEAVES, Tiles, before_log, entry_of
 from mendari.log_format import ENGINE_LOG, HASH_BYTES, TILE_HEIGHT, TILE_WIDTH, Head, LogRefused
@@ -47,7 +48,6 @@ if TYPE_CHECKING:
 MOST_WAIT_S = 5  # `Prefer: wait=<seconds>`, an integer, 1 to 5 (section 9.2)
 STREAM_PAGE = 256  # leaves of a stream served at a time, unless fewer are asked for
 MOST_STREAM_PAGE = 1_024
-_TILE = "SELECT hashes FROM log_tiles WHERE level = ? AND idx = ?"
 # An organization's last event leaf under a head, by its index (organization, leaf).
 _LAST_PLACE = "SELECT org_n FROM log_leaves WHERE org = ? AND leaf < ? ORDER BY leaf DESC LIMIT 1"
 _SETTING = "SELECT value FROM settings WHERE name = ?"
@@ -167,13 +167,15 @@ def _head_of(row: Mapping[str, Any] | None) -> tuple[str, Head] | None:
     return note, log_format.read_head(log_format.read_note(note).text, ENGINE_LOG)
 
 
-def tiles_at(db: Session, size: int) -> Tiles:
+def tiles_at(db: Session, size: int, *, layout: Layout = ENGINE) -> Tiles:
     """The tree of the first `size` leaves, from the stored tiles, each read once when it is asked
     for and cut to this tree's width: the tree may already be larger than the head that asks."""
 
     @lru_cache(maxsize=64)
     def source(level: int, number: int) -> bytes:
-        row = db.one(_TILE, (level, number))
+        row = db.one(
+            f"SELECT hashes FROM {layout.tiles} WHERE level = ? AND idx = ?", (level, number)
+        )
         if row is None or not isinstance(row["hashes"], bytes):
             raise LogRefused(log_format.TILES)
         return row["hashes"]

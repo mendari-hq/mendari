@@ -9,8 +9,9 @@ deployment sets one deadline per decision (`settings.decision_deadline_s`), whic
 linked data (`standards/linked.py`, a CDS hook's or the SMART launch's) starts it before those
 reads instead, and its providers get what the reads left (`due`, `deadline_until`): one clock
 for the EHR's linked reads and the remote providers together. It does not cover everything a
-request does: the audit write is outside it, and so are the prefetch reads before it (a CDS
-hook's fetch, the SMART launch's decide: threat-model D14, residual), each under the FHIR
+request does: the audit write is outside it. A keyed SMART decision starts its deadline
+at reservation, before the focus and prefetch reads. Other prefetch reads (a CDS
+hook's fetch or an unkeyed SMART decision, threat-model D14) run under the FHIR
 client's own timeouts; and a linked read's wait applies to each step (connecting, then the
 answer's headers), the clocks being checked only once its body arrives.
 
@@ -64,6 +65,9 @@ from mendari.core import clock, patterns
 from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
+# An entire synchronous evaluation's absolute deadline. Unlike the agent's
+# own clock below, neither a database wait nor a rate limit can move it.
+_WORK_END: ContextVar[float | None] = ContextVar("evaluation_deadline", default=None)
 PASSED = "the decision's deadline passed"
 # When this process stops (`stop_by`), an instant of `time.monotonic`; None while it serves.
 _STOP: float | None = None
@@ -140,10 +144,35 @@ def decision_deadline(seconds: float | None) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def work_deadline(instant: float) -> Iterator[None]:
+    """Also clamp each case's remote calls to the time left for the whole run."""
+    outer = _WORK_END.get()
+    token = _WORK_END.set(instant if outer is None else min(outer, instant))
+    try:
+        yield
+    finally:
+        _WORK_END.reset(token)
+
+
+def work_past() -> bool:
+    end = _WORK_END.get()
+    return end is not None and _now() >= end
+
+
+def bound() -> float | None:
+    """Absolute decision or work deadline. The process can start draining at any time."""
+    deadline = _DEADLINE.get()
+    end = _WORK_END.get()
+    if end is not None:
+        deadline = end if deadline is None else min(end, deadline)
+    return deadline
+
+
 def remaining() -> float | None:
     """Seconds left before the deadline (0 or less once it has passed), or None outside one: the
     process's stop when that comes first."""
-    deadline = _DEADLINE.get()
+    deadline = bound()
     return None if deadline is None else within_stop(deadline) - _now()
 
 

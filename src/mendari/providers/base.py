@@ -8,7 +8,7 @@ import hashlib
 import math
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Hashable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
@@ -23,6 +23,8 @@ from mendari.core.text import plain
 from mendari.errors import (
     AccountRefused,
     AgentValidationError,
+    EvaluationChanged,
+    EvaluationDeadline,
     Exhausted,
     ProviderError,
     Stopping,
@@ -186,6 +188,10 @@ class Run:
     # (`Provider.sending`): a call that was not made, or that the account refused, which the
     # case's meter counts all the same, and which is no call the case paid for (`paid_calls`).
     cut_counted: bool = False
+    # A keyed evaluation can lose a whole worker's result to an exception.
+    # Capture its sends on the deciding thread, before that result is needed.
+    measured: Meter | None = field(default=None, repr=False, compare=False)
+    current: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def mark(self, cause: Unavailable) -> None:
@@ -230,6 +236,10 @@ class Run:
         its figures are the agent's."""
         if self.cut is None and stopping():
             self.mark(Stopping())
+        if self.cut is None and deadline.work_past():
+            self.mark(EvaluationDeadline())
+        if self.cut is None and self.current is not None and not self.current():
+            self.mark(EvaluationChanged())
         return self.cut
 
 
@@ -391,9 +401,7 @@ def refuse_if_cut() -> None:
     run = RUN.get()
     if run is None:
         return
-    if run.cut is None and stopping():
-        run.mark(Stopping())
-    if run.cut is not None or run.abandoned:
+    if run.cut_short() is not None or run.abandoned:
         raise ProviderError("unavailable", RUN_CUT)
 
 
@@ -424,9 +432,8 @@ def finite_number(value: Any) -> float | None:
 class Metered:
     """One provider type's remote calls: how many were sent (`sending`), how many answered with
     a price (`priced`), the tokens the answered ones reported, and the cost of the priced ones.
-    A call that failed, whose answer was refused, or whose provider has no price, is counted but
-    not priced, and adds no tokens: its cost is unknown, never zero (the usage ledger,
-    LP-21g)."""
+    Valid usage counts even if its answer cannot be used. A send without a validated price
+    makes the total unknown, even when its token counts are known (the usage ledger, LP-21g)."""
 
     calls: int = 0
     priced: int = 0
@@ -442,14 +449,56 @@ class Metered:
         self.cost_usd += other.cost_usd
 
 
+class DecisionUsage:
+    """A live decision's amounts, independent of which answers make it through the reducers.
+
+    Keep prices in their original groups: sum runs, sum members, then add slots in order.
+    The ledger adds each price as it arrives, which need not give the same float. A shared
+    call has one owner even if that leaf's answer is never read. No answers are held here.
+    """
+
+    def __init__(self, providers: Iterable[Provider]) -> None:
+        self._slots = [tuple(provider.leaves()) for provider in providers]
+        self._prices: dict[Provider, list[float]] = {
+            leaf: [] for slot in self._slots for leaf in slot
+        }
+        self.input_tokens = self.output_tokens = 0
+        self._unknown = False
+
+    def add(
+        self, owner: Provider, input_tokens: int, output_tokens: int, cost_usd: float | None
+    ) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+        if cost_usd is None:
+            self._unknown = True
+        else:
+            self._prices[owner].append(cost_usd)
+
+    def local(self, provider: Provider, output: ProviderOutput) -> None:
+        """A local or canned leaf can report usage without a send, even after live runs.
+        A composite's output includes its members, and a batch hit has already been metered."""
+        if provider in self._prices and (not provider.remote or output.canned is not None):
+            self.add(provider, output.input_tokens, output.output_tokens, output.cost_usd)
+
+    def cost(self) -> float | None:
+        if self._unknown:
+            return None
+        total = 0.0
+        for slot in self._slots:
+            total += sum(sum(self._prices[leaf]) for leaf in slot)
+        return total
+
+
 class Meter:
     """A decision's remote calls by provider type, as its providers make them (`sending`, then
     `metered` once the call answers). Safe across threads; providers never write anywhere:
     the decision's record takes it (`AuditStore.record`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, decision: DecisionUsage | None = None) -> None:
         self._lock = threading.Lock()
         self._types: dict[str, Metered] = {}
+        self.decision = decision
 
     def call(self, provider_type: str) -> None:
         with self._lock:
@@ -467,7 +516,13 @@ class Meter:
                 self._types.setdefault(kind, Metered()).add(metered)
 
     def answered(
-        self, provider_type: str, input_tokens: int, output_tokens: int, cost_usd: float | None
+        self,
+        provider_type: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float | None,
+        *,
+        group: Provider | None = None,
     ) -> None:
         if not all(0 <= tokens <= MAX_CALL_TOKENS for tokens in (input_tokens, output_tokens)):
             input_tokens = output_tokens = 0  # not believed: reported as none
@@ -482,6 +537,9 @@ class Meter:
             if cost_usd is not None:
                 metered.priced += 1
                 metered.cost_usd += cost_usd
+            if self.decision is not None:
+                assert group is not None  # Provider.metered supplies the leaf on a decision
+                self.decision.add(group, input_tokens, output_tokens, cost_usd)
 
     def totals(self) -> dict[str, Metered]:
         with self._lock:
@@ -507,6 +565,8 @@ class Provider(ABC):
     type: ClassVar[str]
     # Remote providers make network calls: they are metered, rate-limited and parallelised.
     remote: bool = False
+    # Only leaves that can separate request preparation, transport and parsing opt in.
+    can_overlap: bool = False
     # Whether its output may propose actions (spec §13.6): an `agent` variant's may.
     proposes: bool = False
 
@@ -590,12 +650,21 @@ class Provider(ABC):
         finally:
             _SENDING.reset(token)
 
-    def metered(self, input_tokens: int, output_tokens: int, cost_usd: float | None) -> None:
-        """Once a charged call answers: its tokens and its cost (None: not priced), whichever
-        providers of a batch it answered for."""
+    def metered(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float | None,
+        *,
+        group: Provider | None = None,
+    ) -> None:
+        """The sender reports its call once. For a shared batch, only the grouping of its
+        price in the decision follows the first valid share (`group`), if there is one."""
         meter = METER.get()
         if meter is not None:
-            meter.answered(self.info.type, input_tokens, output_tokens, cost_usd)
+            meter.answered(
+                self.info.type, input_tokens, output_tokens, cost_usd, group=group or self
+            )
 
     @property
     def call_timeout_s(self) -> float | None:

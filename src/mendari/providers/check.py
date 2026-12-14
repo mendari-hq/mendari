@@ -27,8 +27,9 @@ A first member that fails fails the slot: the member that checks never answers i
 The actions the first member proposes (spec §14.4) are the slot's, as its answers are; the second
 member's own are never taken, since it never answers in the first's place. Where the second
 member is one that proposes actions too (an `agent` variant), the two are held
-against each other (`_proposals`): a proposal of the first that the second did not make, with
-the same arguments, is carried `disputed`, so it is held for the decision's reviewer and never
+against each other (`_proposals`): a proposal of the first that the second did not make with
+the same arguments on every draw is carried `disputed`. A matching key from a failed or
+disputed set of draws cannot establish agreement. It is held for the decision's reviewer and never
 released without one, whatever its effect (`policy.gate_of`); and any difference between the two
 caps the decision, the reason `<first> proposed action <name> and <second> did not` (or the
 other way round, or `... with different arguments`). A second member that failed checked
@@ -147,20 +148,30 @@ class CheckProvider(CompositeProvider):
             said = f"{second} failed, so what {first} proposed to do was not checked"
             return disputed, [said] if disputed else []
         theirs = proposals.distinct(checking.actions)
-        made = {proposals.key(proposal) for proposal in theirs}
+        made = {proposals.key(proposal): proposal for proposal in theirs}
+        # A repeat retains a union of distinct proposals for review. Only the
+        # undisputed subset can confirm the primary's proposal, even for a read.
+        agreed = {
+            key
+            for key, proposal in made.items()
+            if not proposal.disputed and proposal.refused is None
+        }
         taken = tuple(
-            proposal if proposals.key(proposal) in made else replace(proposal, disputed=True)
+            proposal if proposals.key(proposal) in agreed else replace(proposal, disputed=True)
             for proposal in mine
         )
         kept = {proposals.key(proposal) for proposal in mine}
+        different = {name for name, _ in kept ^ made.keys()}
         differing = [proposal.name for proposal in taken if proposal.disputed]
-        differing += [proposal.name for proposal in theirs if proposals.key(proposal) not in kept]
+        differing += [proposal.name for key, proposal in made.items() if key not in kept]
         by_first = {proposal.name for proposal in mine}
         by_second = {proposal.name for proposal in theirs}
         reasons = []
         for name in dict.fromkeys(differing):
             what = proposed_what(manifest, name)
-            if name in by_first and name in by_second:
+            if name not in different:
+                reasons.append(f"the repeated answers did not agree on {what}")
+            elif name in by_first and name in by_second:
                 reasons.append(f"{first} and {second} proposed {what} with different arguments")
             elif name in by_first:
                 reasons.append(f"{first} proposed {what} and {second} did not")

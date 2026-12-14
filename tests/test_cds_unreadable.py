@@ -16,6 +16,7 @@ import base64
 import copy
 import functools
 import json
+import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -332,6 +333,7 @@ def test_the_reason_holds_no_url_query_or_server_text(
     db = tmp_path / "a.db"
     for reason in ("http_status", "not_json", "operation_outcome"):
         request, _ = ehr_failing(monkeypatch, FAULTS[reason])
+        request["hookInstance"] = str(uuid.uuid4())  # exercise each independent read failure
         with TestClient(create_app(db_path=db)) as app:
             response = app.post(SERVICE, json=request)
             [card] = response.json()["cards"]
@@ -372,6 +374,7 @@ def test_a_null_prefetch_value_is_no_data_and_is_not_fetched(
     # With every key sent, null ones included, no server is needed: no 412.
     patient = next(r for r in CASE.resources() if r["resourceType"] == "Patient")
     del request["fhirServer"]
+    request["hookInstance"] = str(uuid.uuid4())  # a new call without an EHR base
     request["prefetch"] = {**dict.fromkeys(KEYS), "patient": patient}
     assert app.post(SERVICE, json=request).status_code == 200
 
@@ -435,6 +438,7 @@ def test_an_empty_value_is_left_out_as_before(
     reasons = recorded(app, card)["record"]["reasons"]
     assert not any(reason.startswith("could not read") for reason in reasons)
     del request["fhirServer"]
+    request["hookInstance"] = str(uuid.uuid4())  # a new call without an EHR base
     response = app.post(SERVICE, json=request)
     assert response.status_code == 412, response.text
     assert "prefetch required for: conditions" in response.text
