@@ -21,16 +21,25 @@ owner and counsel in `notes/legal-pages-open-questions.md`. State in them only w
 docs support, and change the "last updated" date with the text (`tests/test_web_legal.py`).
 Removing the draft marker is the owner's decision, after counsel's review.
 
-The brand: cobalt (`#1F4FC9`) is the one brand colour, and the four outcome colours are the
-dashboard's. Type is Newsreader, Public Sans and IBM Plex Mono, self-hosted from `fonts/` beside
-their SIL Open Font License texts (listed in `NOTICE`); `vercel.json`'s CSP allows `font-src 'self'`
-for them and nothing else from outside. `og.png` is the 1200 × 630 link preview; `favicon.svg`
-is the mark below 32 px, the same diamond the dashboard uses.
+The site uses evergreen (`#08684F` in light mode), Public Sans and IBM Plex Mono. The
+fonts and their SIL Open Font License texts are in `fonts/` and listed in `NOTICE`.
+The existing content security policy keeps fonts and artwork on this origin.
+`orbit.svg` supplies the decorative illustration. `favicon.svg` supplies the brand mark,
+with `favicon.ico` and `apple-touch-icon.png` for other clients. The 1200 × 630
+`og.png` is the social link preview.
 
-The example decision at the top and the demo agent's figure further down (12 of 12 on its bundled
-examples) are typed in: they are what `mendari/portal-message-agent` (`agents/portal-message-agent/`)
-decides on that message and what `mendari eval agents/portal-message-agent --dataset examples`
-prints. Change them when the agent changes (`tests/test_agent_provider.py` checks both).
+The decision in “How it works” and the 12 of 12 bundled example count come from the
+offline `mendari/portal-message-agent` demo. The website displays them as static text.
+`tests/test_agent_provider.py` checks both against the bundled agent. The linked
+published evaluation uses its own dataset.
+
+Run the website checks from the repository root after `uv sync --locked`.
+The browser tests serve `web/` locally and require Playwright Chromium.
+
+```bash
+uv run pytest tests/test_web_legal.py tests/test_site_commands.py tests/test_security_txt.py tests/test_agent_provider.py::test_the_landing_pages_example_is_the_demo_agents_decision
+uv run pytest -m browser tests/browser/test_site.py
+```
 
 `.well-known/security.txt` (RFC 9116) names the repository's private vulnerability reporting form
 as the security contact and links `SECURITY.md`. Its `Expires` is at most a year ahead: renew it
