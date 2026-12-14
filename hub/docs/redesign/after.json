@@ -1,0 +1,126 @@
+{
+  "chromium": "156.0.8078.4",
+  "viewport": "1440x960",
+  "screens": {
+    "catalog": {
+      "median": {
+        "readyMs": 78.57999992370605,
+        "lcpMs": 84.26999998092651,
+        "cls": 0,
+        "inpProxyMs": 48,
+        "htmlBytes": 7818,
+        "jsBytes": 149117,
+        "cssBytes": 10970
+      },
+      "runs": [
+        {
+          "readyMs": 157.79999995231628,
+          "lcpMs": 162.62999999523163,
+          "cls": 0,
+          "inpProxyMs": 48,
+          "htmlBytes": 7818,
+          "jsBytes": 149117,
+          "cssBytes": 10970
+        },
+        {
+          "readyMs": 78.57999992370605,
+          "lcpMs": 84.26999998092651,
+          "cls": 0,
+          "inpProxyMs": 56,
+          "htmlBytes": 7817,
+          "jsBytes": 149117,
+          "cssBytes": 10970
+        },
+        {
+          "readyMs": 75.9449999332428,
+          "lcpMs": 81.29499995708466,
+          "cls": 0,
+          "inpProxyMs": 48,
+          "htmlBytes": 7822,
+          "jsBytes": 149117,
+          "cssBytes": 10970
+        }
+      ]
+    },
+    "list250": {
+      "median": {
+        "readyMs": 214.93500006198883,
+        "lcpMs": 214.1800000667572,
+        "cls": 0,
+        "inpProxyMs": 48,
+        "htmlBytes": 19566,
+        "jsBytes": 149117,
+        "cssBytes": 10970
+      },
+      "runs": [
+        {
+          "readyMs": 214.93500006198883,
+          "lcpMs": 214.1800000667572,
+          "cls": 0,
+          "inpProxyMs": 48,
+          "htmlBytes": 19563,
+          "jsBytes": 149117,
+          "cssBytes": 10970
+        },
+        {
+          "readyMs": 217.37999999523163,
+          "lcpMs": 216.50499999523163,
+          "cls": 0,
+          "inpProxyMs": 48,
+          "htmlBytes": 19567,
+          "jsBytes": 149117,
+          "cssBytes": 10970
+        },
+        {
+          "readyMs": 156.20500004291534,
+          "lcpMs": 163.0550000667572,
+          "cls": 0,
+          "inpProxyMs": 48,
+          "htmlBytes": 19566,
+          "jsBytes": 149117,
+          "cssBytes": 10970
+        }
+      ]
+    },
+    "table200": {
+      "median": {
+        "readyMs": 124.23000001907349,
+        "lcpMs": 129.92000007629395,
+        "cls": 0,
+        "inpProxyMs": null,
+        "htmlBytes": 19247,
+        "jsBytes": 144078,
+        "cssBytes": 7584
+      },
+      "runs": [
+        {
+          "readyMs": 127.5550000667572,
+          "lcpMs": 133.32500004768372,
+          "cls": 0,
+          "inpProxyMs": null,
+          "htmlBytes": 19242,
+          "jsBytes": 144078,
+          "cssBytes": 7584
+        },
+        {
+          "readyMs": 108.48499989509583,
+          "lcpMs": 114.64499998092651,
+          "cls": 0,
+          "inpProxyMs": null,
+          "htmlBytes": 19249,
+          "jsBytes": 144078,
+          "cssBytes": 7584
+        },
+        {
+          "readyMs": 124.23000001907349,
+          "lcpMs": 129.92000007629395,
+          "cls": 0,
+          "inpProxyMs": null,
+          "htmlBytes": 19247,
+          "jsBytes": 144078,
+          "cssBytes": 7584
+        }
+      ]
+    }
+  }
+}

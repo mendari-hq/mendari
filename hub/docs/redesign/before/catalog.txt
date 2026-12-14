@@ -1,0 +1,4 @@
+catalog-desktop-light scrollable-region-focusable .hero-cli > pre, .federated-cmd > pre
+catalog-desktop-dark scrollable-region-focusable .hero-cli > pre, .federated-cmd > pre
+catalog-mobile-light scrollable-region-focusable .hero-cli > pre, .federated-cmd > pre
+catalog-mobile-dark scrollable-region-focusable .hero-cli > pre, .federated-cmd > pre
