@@ -180,7 +180,7 @@ __all__ = [
 ]
 
 # The scheduled jobs' bearer secret (CRON_SECRET, as Vercel Cron sends it): its least length.
-MIN_CRON_SECRET_LENGTH = 16
+CRON_LEAST_CHARS = 16
 # The longest a quota's alert holds the decision that reached the quota: one try.
 QUOTA_ALERT_TIMEOUT_S = 5.0
 
@@ -335,15 +335,13 @@ def create_app(
     # Whether this start migrates an older store (ADR-0028): only when told to.
     migrating = settings.migrate_on_start() if migrate is None else migrate
     cron_secret = os.environ.get("CRON_SECRET", "")  # the scheduled jobs' credential
-    if cron_secret and (
-        len(cron_secret) < MIN_CRON_SECRET_LENGTH or cron_secret != cron_secret.strip()
-    ):
+    if cron_secret and (len(cron_secret) < CRON_LEAST_CHARS or cron_secret != cron_secret.strip()):
         # An optional job never stops the server: the jobs stay off, and health says so.
         phi_logger.warning(
             "CRON_SECRET is not used, so the scheduled purge, monitor and checkpoint are off: it "
             "needs at least %d random characters, with no spaces around them (Vercel Cron sends "
             "it as it is stored)",
-            MIN_CRON_SECRET_LENGTH,
+            CRON_LEAST_CHARS,
         )
         cron_secret = ""
     body_limit = settings.max_body_bytes()  # likewise
