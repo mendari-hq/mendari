@@ -99,12 +99,22 @@ POSTGRES_URL, _WORKER_POSTGRES_DB = _worker_postgres(_BASE_POSTGRES_URL, _XDIST_
 # version and its platform; no server can say its image's digest, so another build of the same
 # version on musl would pass (a limit).
 INSTALLS_POSTGRES = json.loads((ROOT / "tests" / "baselines" / "postgres.json").read_text())
+# MENDARI_TEST_POSTGRES=hosted holds the server to the file's `hosted` record instead: the
+# Postgres the hosted deployment runs on, another major version (CI's job `postgres-hosted`).
+# Any other value stops the session.
+POSTGRES_RECORDS = {"": INSTALLS_POSTGRES, "hosted": INSTALLS_POSTGRES["hosted"]}
 
 
-def not_the_installs_postgres(server_version: str, version: str) -> str:
-    """Why a server is not the Postgres the installs ship, from what it says of itself (`SHOW
-    server_version`, `SELECT version()`), each beside what is recorded; nothing when it is."""
-    recorded = INSTALLS_POSTGRES
+def not_the_installs_postgres(server_version: str, version: str, selected: str = "") -> str:
+    """Why a server is not the Postgres the installs ship (or, `selected` "hosted", the one the
+    hosted deployment runs on), from what it says of itself (`SHOW server_version`, `SELECT
+    version()`), each beside what is recorded; nothing when it is."""
+    if selected not in POSTGRES_RECORDS:
+        return (
+            f"MENDARI_TEST_POSTGRES is {selected!r}: it names a Postgres "
+            "tests/baselines/postgres.json records, 'hosted', or is unset"
+        )
+    recorded = POSTGRES_RECORDS[selected]
     wrong = []
     if server_version != recorded["server_version"]:
         wrong.append(f"its version is {server_version!r}, not {recorded['server_version']!r}")
@@ -112,8 +122,9 @@ def not_the_installs_postgres(server_version: str, version: str) -> str:
         wrong.append(f"its version() names no {recorded['platform']!r}: {version!r}")
     if not wrong:
         return ""
+    which = "the hosted deployment runs on" if selected else "the installs ship"
     return (
-        "the Postgres MENDARI_TEST_DATABASE_URL reaches is not the one the installs ship, "
+        f"the Postgres MENDARI_TEST_DATABASE_URL reaches is not the one {which}, "
         f"{recorded['image']} (tests/baselines/postgres.json): {'; '.join(wrong)}. Run the tests "
         "on that image; or, where the installs moved, move that file with them, as it says"
     )
@@ -227,7 +238,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         import psycopg
 
         try:
-            problem = not_the_installs_postgres(*_postgres_says(_BASE_POSTGRES_URL))
+            problem = not_the_installs_postgres(
+                *_postgres_says(_BASE_POSTGRES_URL), os.environ.get("MENDARI_TEST_POSTGRES", "")
+            )
         except psycopg.Error as error:
             problem = f"MENDARI_TEST_DATABASE_URL names a Postgres that cannot be asked: {error}"
         if problem:

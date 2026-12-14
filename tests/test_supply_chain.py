@@ -394,13 +394,21 @@ def _naming_postgres() -> list[Path]:
     return [ROOT / name for name in listed.stdout.split("\0") if name]
 
 
+# The Postgres the hosted deployment runs on (the file's `hosted` record), another major version,
+# which only CI's job for it and CLAUDE.md's command for its test container name. No install,
+# compose file or other job may: the installs ship one Postgres.
+HOSTED = POSTGRES["hosted"]
+NAMING_HOSTED = (ROOT / ".github" / "workflows" / "ci.yml", ROOT / "CLAUDE.md")
+
+
 def _other_postgres(paths: list[Path]) -> list[str]:
-    """Each Postgres image the files name that is not the one recorded, with its file."""
+    """Each Postgres image the files name that is not the one recorded, with its file: the
+    hosted deployment's is recorded only in `NAMING_HOSTED`."""
     return [
         f"{path.relative_to(ROOT) if path.is_relative_to(ROOT) else path.name}: {image}"
         for path in paths
         for image in POSTGRES_IMAGE.findall(path.read_text(encoding="utf-8"))
-        if image != POSTGRES["image"]
+        if image != POSTGRES["image"] and (image != HOSTED["image"] or path not in NAMING_HOSTED)
     ]
 
 
@@ -408,7 +416,9 @@ def test_every_postgres_image_named_is_the_one_the_installs_ship() -> None:
     """CI's tests run on the Postgres the installs ship (`INSTALLS`). Every Postgres image that a
     YAML file of the repository (a workflow, an action, a compose file, a template), a Dockerfile
     or CLAUDE.md's command for the test container names is the one `tests/baselines/postgres.json`
-    records, written as it writes it, and each install and CI's workflow name it. This is a plain
+    records, written as it writes it, and each install and CI's workflow name it; CI's workflow
+    and CLAUDE.md also name the hosted deployment's, its `hosted` record, and no other file may
+    (`NAMING_HOSTED`). This is a plain
     search of the files (`POSTGRES_IMAGE`), which reads no shell, Docker or GitHub: it catches a
     Postgres moved in one file and not in the others. What holds the server CI's tests reach,
     however a job started it, is the suite itself: on Postgres, each session first asks the server
@@ -433,6 +443,16 @@ def test_every_postgres_image_named_is_the_one_the_installs_ship() -> None:
     )
     for path in (*INSTALLS, ROOT / ".github" / "workflows" / "ci.yml"):
         assert POSTGRES["image"] in POSTGRES_IMAGE.findall(path.read_text(encoding="utf-8")), path
+    for path in NAMING_HOSTED:
+        assert HOSTED["image"] in POSTGRES_IMAGE.findall(path.read_text(encoding="utf-8")), path
+    # In CI's workflow only the job `postgres-hosted` names it and selects its record: the other
+    # jobs, the full suite among them, still test the Postgres that ships.
+    jobs = yaml.safe_load(NAMING_HOSTED[0].read_text(encoding="utf-8"))["jobs"]
+    for name, job in jobs.items():
+        text = yaml.safe_dump(job, width=10_000)
+        named = HOSTED["image"] in text or "MENDARI_TEST_POSTGRES" in text
+        assert named == (name == "postgres-hosted"), name
+    assert jobs["postgres-hosted"]["env"]["MENDARI_TEST_POSTGRES"] == "hosted"
 
 
 # 16.15's digest, which main left behind.
@@ -475,9 +495,16 @@ def test_the_search_finds_each_postgres_image_and_no_connection_s_address(tmp_pa
     ci = ROOT / ".github" / "workflows" / "ci.yml"
     copy = tmp_path / "ci.yml"
     copy.write_text(ci.read_text().replace(POSTGRES["image"], f"postgres:16-alpine{OLD}", 1))
+    # The hosted deployment's Postgres is let through where it is named (`NAMING_HOSTED`), and
+    # nowhere else: not in a copy of CI's workflow outside the repository, nor in a compose file.
     assert _other_postgres([ci]) == [] and _other_postgres([copy]) == [
-        f"ci.yml: postgres:16-alpine{OLD}"
+        f"ci.yml: postgres:16-alpine{OLD}",
+        f"ci.yml: {HOSTED['image']}",
     ]
+    compose = next(path for path in INSTALLS if path.suffix in (".yml", ".yaml"))
+    moved = tmp_path / compose.name
+    moved.write_text(compose.read_text().replace(POSTGRES["image"], HOSTED["image"], 1))
+    assert _other_postgres([moved]) == [f"{compose.name}: {HOSTED['image']}"]
 
 
 def test_the_suite_stops_on_a_postgres_other_than_the_one_the_installs_ship() -> None:
@@ -499,6 +526,15 @@ def test_the_suite_stops_on_a_postgres_other_than_the_one_the_installs_ship() ->
         assert POSTGRES["image"] in problem and "tests/baselines/postgres.json" in problem
         for word in wrong:
             assert word in problem, (said, problem)
+    # MENDARI_TEST_POSTGRES=hosted holds the server to the hosted deployment's record instead,
+    # and nothing else names a record.
+    hosted = HOSTED["server_version"]
+    assert not_the_installs_postgres(hosted, musl.format(hosted), "hosted") == ""
+    for said, selected in ((hosted, ""), (recorded, "hosted")):
+        problem = not_the_installs_postgres(said, musl.format(said), selected)
+        assert repr(said) in problem and "tests/baselines/postgres.json" in problem
+        assert (HOSTED if selected else POSTGRES)["image"] in problem
+    assert "'hosted'" in not_the_installs_postgres(hosted, musl.format(hosted), "neon")
     # Collection runs no test or database fixture: `--collect-only` must not fail when an
     # unreachable Postgres URL is exported in the shell.
     env = {**os.environ, "MENDARI_TEST_DATABASE_URL": "postgresql://postgres:x@127.0.0.1:1/db"}
