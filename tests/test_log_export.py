@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import tarfile
 import time
+import tracemalloc
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -39,8 +40,11 @@ from mendari.core.audit import AuditStore
 from mendari.core.log import export as log_export
 from mendari.core.log import integrator as integrator_module
 from mendari.core.log.integrator import Integrator
+from mendari.core.log.tiles import LEAVES, NO_TREE, Tiles, entry_hash
 from mendari.server.app import create_app
 from tests.conftest import ROOT, postgres_target
+from tests.support import log_writer as w
+from tests.support.log_cases import LOGS, entry_of
 from tests.support.log_tables import direct, heads, notes, put_back, taken, trusted
 from tests.test_log_integrator import chained
 
@@ -96,6 +100,119 @@ def lines_of(folder: Path) -> list[str]:
 
 
 # -- the folder, checked on another copy with no database ----------------------------------------
+
+
+def test_every_full_tile_is_checked_up_to_the_signed_level() -> None:
+    """At 256 squared, even the first upper tile can have a forged lower tree beneath it."""
+    count = 256 * 256
+    hashes = [log_format.leaf_hash(index.to_bytes(8)) for index in range(count)]
+    tree = NO_TREE.grown(count, NO_TREE.appended(hashes))
+    first = list(hashes[:256])
+    first[5] = log_format.leaf_hash(b"changed")
+    changed = {
+        (0, 0): b"".join(first),
+        (1, 0): log_format.tree_levels(first)[-1][0] + tree.tile(1, 0)[32:],
+    }
+    forged = Tiles(
+        count, lambda level, number: changed.get((level, number)) or tree.tile(level, number)
+    )
+    assert tree.root() == forged.root()
+    assert forged.linked_tile(0, 0) == changed[0, 0]  # the adjacent level agrees
+    with pytest.raises(log_export.ExportRefused) as refused:
+        log_export._tiles(forged, 0)
+    assert refused.value.code == "tiles"
+    assert log_export._tiles(tree, 0)[log_format.tile_path(2, 0, 1)] == tree.root()
+
+
+@pytest.mark.parametrize(("initial", "total"), [(0, 256), (0, 257), (256, 512), (255, 257)])
+def test_an_entry_and_its_matching_hash_cannot_change_below_a_signed_parent(
+    store: AuditStore, target: str, tmp_path: Path, initial: int, total: int
+) -> None:
+    """A full tile can agree with every one of its entries and still contradict its parent."""
+    folder = tmp_path / "archive"
+    if initial:
+        chained(store, initial - 1)
+        integrated(store)
+        log_export.export(store, folder)
+    before = files_of(folder)
+    chained(store, total - max(1, initial))
+    integrated(store)
+    assert heads(target)[-1].size == total
+    index = max(initial, 5)
+    number, within = divmod(index, 256)
+    origin = direct_origin(target)
+    with store._db.session(exclusive=False) as db:
+        leaf = db.one(LEAVES + "WHERE l.leaf = ?", (index,))
+        tile = db.one("SELECT hashes FROM log_tiles WHERE level = 0 AND idx = ?", (number,))
+        assert leaf and tile
+        nonce = bytes([leaf["nonce"][0] ^ 1]) + leaf["nonce"][1:]
+        hashes = bytearray(tile["hashes"])
+        hashes[within * 32 : within * 32 + 32] = entry_hash(origin, {**leaf, "nonce": nonce})
+        db.all("UPDATE log_leaves SET nonce = ? WHERE leaf = ?", (nonce, index))
+        db.all(
+            "UPDATE log_tiles SET hashes = ? WHERE level = 0 AND idx = ?", (bytes(hashes), number)
+        )
+    with pytest.raises(log_export.ExportRefused) as refused:
+        log_export.export(store, folder)
+    assert refused.value.code == "tiles"
+    assert files_of(folder) == before
+
+
+def test_verify_log_keeps_neither_the_tree_nor_the_entries_or_heads() -> None:
+    """Measure only the verifier, after the caller made the files. Even the level-0 hashes
+    alone, one bytes object a leaf, would take more than a MiB."""
+    origin, key = "engine.example/mendari/log", w.Key("old")
+    trusted = w.entry(origin, key)
+    leaves = w.laid(
+        w.Opened(origin),
+        [w.Event("engine", i, w.stamp(i), "org", "d", "kind", "{}") for i in range(1, 16_386)],
+    )
+    tree = w.tree_of(leaves)
+    sizes = (1, 255, 256, 257, 511, 512, 513, 8193, 16_384, len(leaves))
+    notes = [w.note(w.head_text(origin, n, tree.root(n), n), origin, key) for n in sizes]
+    # Enough heartbeats that keeping just the parsed heads would break the same bound.
+    size = len(leaves)
+    notes.extend(
+        w.note(w.head_text(origin, size, tree.root(size), size + beat), origin, key)
+        for beat in range(1, 4097)
+    )
+    files = w.exported(leaves, w.log_keys(trusted), notes)
+    tracemalloc.start()
+    try:
+        report = log_format.verify_log(files, entry_of(trusted))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert report == log_format.LogReport(len(leaves), len(notes), 1)
+    assert peak < 1024 * 1024, f"{peak:,} bytes to verify {len(leaves):,} leaves"
+
+
+def test_the_command_reads_heads_one_bounded_line_at_a_time(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A 16 MiB heads file whose lines fit exactly, then one overlong, unterminated line.
+    Neither needs to fit in the verifier's memory (the key document may take 4 MiB)."""
+    folder = tmp_path / "log"
+    shutil.copytree(LOGS / "honest-heads-line", folder)
+    entry = tmp_path / "entry.json"
+    entry.write_text(json.dumps(json.loads((folder / "expect.json").read_bytes())["entry"]))
+    heads = folder / "heads.jsonl"
+    line = heads.read_bytes().splitlines()[-1].ljust(log_format.MAX_HEAD_LINE_BYTES)
+    command = ["log", "verify", "--dir", str(folder), "--entry", str(entry)]
+    for ending in (b"\n", b" "):
+        heads.write_bytes((line + ending) * 128)
+        tracemalloc.start()
+        try:
+            result = main(command)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        said = capsys.readouterr()
+        if ending == b"\n":
+            assert result == 0 and "31 leaves, 128 heads, 3 organizations' streams" in said.out
+        else:
+            assert result == 1 and said.err == "refused: too_large\n"
+        assert peak < 6 * 1024 * 1024, f"{peak:,} bytes to check heads.jsonl"
 
 
 def test_an_export_of_10000_events_verifies_on_a_copy_with_both_verifiers(
@@ -678,6 +795,11 @@ def test_the_folder_read_by_verify_is_its_own_files_only(tmp_path: Path) -> None
     read = _ExportFolder(folder)
     assert "checkpoint" not in read and "tile/0/000" not in read
     assert sorted(read) == ["heads.jsonl"]
+    for name in ("", "../outside/note", "tile/./0", "checkpoint", "tile/0/000", "tile", "absent"):
+        with pytest.raises(KeyError):
+            read(name)
+    with read("heads.jsonl") as source:
+        assert source.read(1) == b""
     assert not hasattr(log_export, "files_of")  # one reading of a folder, the verifier's
 
 

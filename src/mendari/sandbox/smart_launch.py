@@ -36,7 +36,15 @@ from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
-from mendari.retrying import Retrying, get_within, read_within
+from mendari.retrying import (
+    HEADER,
+    MAX_ANSWER_BYTES,
+    READ_KEYED_BYTES,
+    Retrying,
+    get_within,
+    new_key,
+    read_within,
+)
 from mendari.sandbox.code_systems import SANDBOX_TAG
 from mendari.server.origin import OWN_REQUEST
 from mendari.standards.fhir import FhirAdapter
@@ -136,13 +144,21 @@ def run(
         # a read with the cookie and no Fetch Metadata needs (server/origin.py).
         cookie = {"cookie": _cookie(done, COOKIE, "session"), OWN_REQUEST: "1"}
         session = _json(browser.get(f"{engine}/api/smart/session", headers=cookie))
+        pinned = {**cookie, "X-Mendari-Launch": session["launch_id"]}
         items = _json(
-            browser.get(f"{engine}/api/smart/focus", params={"agent_id": agent_id}, headers=cookie)
+            browser.get(f"{engine}/api/smart/focus", params={"agent_id": agent_id}, headers=pinned)
         )
         decided = []
         for item in items[:limit]:
             body = {"agent_id": agent_id, "focus": item["ref"]}
-            result = _json(browser.post(f"{engine}/api/smart/decide", json=body, headers=cookie))
+            result = _json(
+                browser.post(
+                    f"{engine}/api/smart/decide",
+                    json=body,
+                    headers={**pinned, HEADER: new_key()},
+                    extensions={READ_KEYED_BYTES: MAX_ANSWER_BYTES},
+                )
+            )
             decision = result["decision"]
             decided.append(
                 {

@@ -173,8 +173,8 @@ def refusing_the_first_advance(
     page: Page, body: dict[str, object], *, status: int = 429
 ) -> list[float]:
     """The job's first `advance` is answered `status` with `body`, as the server answers at the
-    model account's rate limit: `429` (its `Retry-After` the body's `retry_after`, when it has
-    one), or `200` for a slice that kept cases and says the seconds beside its progress. Every
+    model account's rate limit: a settled `429` with the body's `retry_after` if present,
+    or `200` for a slice that kept cases and says the seconds beside its progress. Every
     later one reaches the server. The list gets the time of each `advance` the console sent."""
     sent: list[float] = []
 
@@ -184,8 +184,10 @@ def refusing_the_first_advance(
             route.continue_()
             return
         headers = {"content-type": "application/json", "cache-control": "no-store"}
-        if status == 429 and "retry_after" in body:
-            headers["retry-after"] = str(body["retry_after"])
+        if status == 429:
+            headers["Mendari-Job-Step"] = "settled"
+            if "retry_after" in body:
+                headers["retry-after"] = str(body["retry_after"])
         route.fulfill(status=status, headers=headers, body=json.dumps(body))
 
     page.route("**/api/store/jobs/*/advance", answer)
@@ -296,12 +298,13 @@ def test_a_job_that_waits_ten_times_in_a_row_is_the_person_s_at_the_eleventh(sit
     row, and no more: the eleventh `JobWaiting` is shown, the job still to run when someone
     decides to. (The count is the loop's own, which this round's rework of the loop touched.)"""
     page = a_job_to_run(site)
-    sent: list[int] = []
+    sent: list[str] = []
 
     def waiting_again(route: Any) -> None:
-        sent.append(1)
+        sent.append(route.request.headers["idempotency-key"])
         body = {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 1}
         headers = {"content-type": "application/json", "cache-control": "no-store"}
+        headers["Mendari-Job-Step"] = "settled"
         headers["retry-after"] = "1"
         route.fulfill(status=429, headers=headers, body=json.dumps(body))
 
@@ -315,7 +318,7 @@ def test_a_job_that_waits_ten_times_in_a_row_is_the_person_s_at_the_eleventh(sit
     expect(page.locator("#toast")).to_have_text("This job is waiting.")
     expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))
     page.wait_for_timeout(300)
-    assert len(sent) == 11 and page.evaluate("window.heldWaits") == 10
+    assert len(sent) == len(set(sent)) == 11 and page.evaluate("window.heldWaits") == 10
     expect(page.locator("button[data-advance]")).to_have_count(1)
 
 
@@ -363,6 +366,7 @@ def test_evaluate_pressed_again_after_a_job_s_refusal_goes_on_with_that_job(site
             route.continue_()
         else:
             headers = {"content-type": "application/json", "cache-control": "no-store"}
+            headers["Mendari-Job-Step"] = "settled"
             route.fulfill(status=429, headers=headers, body=json.dumps(CASE_UNFINISHED))
 
     page.route("**/api/store/jobs", a_job_made)
@@ -871,6 +875,7 @@ def waiting_once(page: Page, wait: str) -> list[int]:
             route.fulfill(status=200, headers=headers, body=json.dumps(body))
             return
         body = {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": HELD_S}
+        headers["Mendari-Job-Step"] = "settled"
         headers["retry-after"] = str(HELD_S)
         route.fulfill(status=429, headers=headers, body=json.dumps(body))
 

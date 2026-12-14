@@ -159,6 +159,13 @@ service in your organization, or, with sign-in on, not one your own credential a
 `404` for all of them. It needs the decide scope and counts against the decide rate limit, not
 the daily cap.
 
+Retry a delivery with the same card, outcome, instant and codes to recover the
+accepted count without recording that observation twice. Conflicting codes
+for one observation refuse the whole batch with `409`. For an exact request
+retry, pass `Idempotency-Key` or call `client.card_feedback(service_id, items, key=key)`.
+Keep the entire body unchanged and supply a fresh CDS token on each delivery.
+See [card feedback](connecting-an-ehr.md#card-feedback) for the retry rules.
+
 <!-- check: skip placeholder: the card's uuid is one a hook gave your EHR -->
 ```bash
 curl -s -X POST "$MENDARI/cds-services/mendari.portal-message-agent/feedback" \
@@ -192,7 +199,129 @@ the site code map the decision read its record with (`MENDARI_SITE_CODES`, its o
 or `null` without one ([Connecting an EHR](connecting-an-ehr.md#site-codes)).
 
 **SMART on FHIR.** When a deployment sets `MENDARI_SMART_CLIENT_ID`, an EHR launches Mendari at
-`/smart/launch`, and the dashboard opens on that patient's work.
+`/smart/launch`, and the dashboard opens on that patient's work. A lost response can be
+[recovered during that launch](#retrying-a-smart-decision).
+
+### Retrying a CDS hook
+
+Send one random UUID in `Idempotency-Key` for a logical call to
+`POST /cds-services/{id}`. Retry with the same service, query and whole JSON body,
+including prefetch and any FHIR access token. A different request under that key
+returns `422`. A registered CDS client signs **each attempt** with a fresh JWT
+and single-use `jti` for the same audience. These assertions travel in the
+Authorization header. The original key and body stay the same.
+
+Without a header, a valid `hookInstance` UUID identifies a call by the same caller
+to the same service. A retry can refresh `prefetch` and `fhirAuthorization`.
+The hook, instance, context and draft orders in order must match. Reusing an
+instance for a different context runs a new unkeyed call and leaves the first
+reservation intact. Missing or invalid instances give no retry protection.
+A different FHIR base cannot inherit an earlier answer.
+
+- A completed retry returns `200`, `Idempotent-Replayed: true` and the original
+  ordered `cards` list. The list can be empty. A decision can be recorded even
+  when the agent suppresses its card. Without the original renderer or a
+  verifiable target, the card warns and offers no Task. Check each card before
+  acting. Deduplicate Task creation in the EHR by decision identifier.
+- An interrupted order hook can return `200` with a warning naming the remaining
+  orders. Resend the same call to complete them. Only outstanding decisions are
+  charged on resume. Completed retries make no EHR reads or new decisions.
+  A retry based on the instance alone still needs an admission slot and request
+  rate unit. A crash can repeat an upstream attempt under the same upstream key.
+- Wait for `Retry-After` on an in-progress `409`. Without it, reconcile the
+  original decisions before starting another call. The selected service,
+  configuration or previously attempted input may have changed. A `410` means
+  the original result is erased or unverifiable. Never drop the key to bypass
+  a refusal, including a `400` from a server without hook retry support.
+
+Both keys last up to 24 hours from reservation within one organization and
+principal. Expiry, changing identity or rotating the input hash key can start
+fresh work. Open mode shares one identity, so keep both identifiers private.
+Use `client.cds_invoke(service_id, request, key=key)` with a service credential.
+For a registered CDS client, use a client without another credential and supply
+`assertion=sign_hook`, a callable that signs a fresh JWT for each attempt.
+
+### Retrying a FHIR decision
+
+Use one random UUID in `Idempotency-Key` per decision. On a lost answer, send the same key,
+organization, principal, route, input, workflow links and shadow setting. Keep the same
+`version` and `focus` when using Parameters. An unkeyed send can create a second decision.
+A key expires one day after reservation. Changing the caller or organization or rotating
+the input hash key can start new work. In open mode all callers share one identity, so keep
+the key private.
+
+| Python call | HTTP request | What a committed retry returns |
+| --- | --- | --- |
+| `client.decide_fhir(agent_id, data, key=key)` | `POST /api/agents/{namespace}/{name}/fhir/decide` | JSON with the original `decision`, proposed `task`, notice and pending or full receipt. Check `replay.unavailable` for omitted fields. |
+| `client.fhir_decide(agent_id, bundle, version=version, focus=focus, key=key)` | `POST /fhir/$decide` | A FHIR R4 collection Bundle with the original proposal and creation Provenance. Informational `OperationOutcome` issues identify unavailable fields. The Bundle has no body receipt. |
+
+Both calls accept `after=[...]` and `shadow=True`. The JSON call accepts `wait=1` through
+`wait=5` and `salt=` with 32 random bytes encoded as unpadded base64url. Keep that salt
+unchanged on retries. A replay returns no salt, drafts or release tokens. Its receipt
+commits to the nested decision. If the first answer was lost and `replay.complete` is true,
+use `client.check_answer(answer, receipt=full, salt=original_bytes)` with the full receipt
+and the original 32 bytes you encoded. Both calls set `Answer.replayed` from
+`Idempotent-Replayed: true`.
+
+A live reservation returns `409` with `Retry-After`. The same key with a different request
+returns `422`. A `410` means the original content was erased or its reference cannot be
+verified. A `409` without a retry time requires reconciliation. This includes changed
+configuration during recovery. If the original Task cannot be reconstructed safely,
+the JSON response omits it and the operation returns a terminal `409` OperationOutcome
+naming the committed decision. Older servers can refuse these keys with `400`. Never
+fall back to resending the write without its key.
+
+The proposed Task differs from the current review state at `GET /fhir/Task/{id}`. When
+sending a Task to another FHIR server, use conditional create by its decision identifier
+or reconcile an uncertain write there. The engine key covers only the decision.
+
+### Retrying a SMART decision
+
+Send `POST /api/smart/decide` with a JSON object such as
+`{"agent_id":"mendari/portal-message-agent","focus":"Communication/synthetic-1"}`.
+Use the engine's SMART session cookie and send `X-Mendari-Launch` with the `launch_id`
+from `GET /api/smart/session`. The dashboard pins each window to its launch and makes a
+new key for each press of **Decide**. It reuses that key if the reply is lost.
+
+A trusted process that already owns a launch can use the Python client. Keep the cookie
+in that process. The browser's cookie is HttpOnly. Never send an EHR access token here.
+
+<!-- check: skip placeholder: cookie and launch_id come from an active SMART launch in your EHR -->
+```python
+from mendari.client import Client, new_key
+
+key = new_key()  # keep for this one decision
+with Client(engine_url) as client:
+    answer = client.smart_decide(
+        agent_id, focus, launch_cookie=cookie, launch_id=launch_id, key=key,
+    )
+decision_id = answer.body["decision"]["id"]
+task = answer.body.get("task")
+```
+
+Pass the one launch cookie as `name=value`. Use HTTPS except on loopback, with no
+bearer token or Mendari sign-in cookie. Only the decision request carries the launch
+credential. For the optional `salt` and `wait` arguments, use the same rules as for
+[JSON FHIR decisions](#retrying-a-fhir-decision). SMART accepts no workflow links
+or shadow mode.
+
+- Resend the same key, body and pin only while the original launch can still decide.
+  The key lasts up to one day from reservation. Expiry, a change of organization or
+  principal, or rotation of the input hash key can start new work. Older servers may
+  refuse the key with `400`. Never resend without it.
+- A committed retry returns `200` and `Idempotent-Replayed: true` with the original
+  nested `decision`, notice, and pending or full receipt without a salt. It makes no
+  EHR or provider call. Check `replay.unavailable` (Python's `answer.unavailable`).
+  If the original mapping or target cannot be proven, the response omits `task`.
+  A proposal gives no new permission to act.
+- Retry a `409`, `429` or `503` only with `Retry-After`. A takeover of unfinished work
+  may read the EHR again. Changed mapped input or configuration requires reconciliation
+  (`409` without a retry time). A stale window pin also gives a terminal `409`. Even
+  without a pin, a different launch or focus under the same caller's key gives `422`.
+- Stop on `401` (launch ended), `403` (permission or patient check failed), or `410`
+  (content gone or unverifiable). A decision may already have committed. Ask an
+  authorized reader to [check the trail](../operations/incident-runbook.md#a-fhir-decision-or-task-lost-its-response)
+  before making a new decision. A new launch cannot recover the prior launch's answer.
 
 ## Authentication
 
@@ -294,9 +423,10 @@ Do not send again:
   `429` too, `EvaluationCut`, whose `detail` says what to raise), and a `4xx` will be refused
   the same way. An evaluation waits this deployment's model provider's rate limit out by
   itself. Where it could not (about two minutes of waiting in all on the evaluation route, or a
-  limit counted by the hour or the day), the `429` carries the provider's own time, and sent
-  again the evaluation starts over and pays again for the calls the account answers: its
-  `detail` says how many it answered, so ask for fewer cases (`limit`), or run it as a job. An
+  limit counted by the hour or the day), the `429` normally carries the provider's own time.
+  A [keyed evaluation](#retrying-an-evaluation) can instead warn of repeat charges.
+  Sending it again restarts the evaluation and can repeat charges. Its `detail` says how
+  many calls the account answered. Ask for fewer cases (`limit`) or run it as a job. An
   evaluation job's `advance` says when to advance it again where the provider turned away a
   case's first call: nothing was paid for that case, the job keeps what it decided, and
   `retry_after` in the body is the seconds to wait (`detail` says it in words). Where the slice
@@ -339,37 +469,174 @@ Do not send again:
   `"paid_again": true`, and advancing again requires `{"pay_again": true}` and pays for those
   calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
   its `Retry-After` where its cause has one, and sent again pays for nothing twice;
-- **a request whose answer never came** (the connection was cut, your client gave up waiting):
-  it may have been done. Send it again with the same `Idempotency-Key` header (1 to 255
-  printable ASCII characters, kept for a day): a decision, an action asked for or a hold that
-  was done is answered as it was first, with `Idempotent-Replayed: true` and a `replay` object
-  that names what could not be rebuilt and why; one still under way is a `409` with
+- **A lost response can leave completed work.** For a keyed operation,
+  send the same request again with the original `Idempotency-Key` header (1 to 255
+  printable ASCII characters, kept for a day). A completed keyed request returns
+  its original result with `Idempotent-Replayed: true`. JSON uses a `replay` object
+  for omissions. [CDS Hooks](#retrying-a-cds-hook) keeps its cards envelope.
+  The [FHIR operation](#retrying-a-fhir-decision) uses an
+  OperationOutcome. A request still under way returns `409` with
   `Retry-After`; the same key with another request is a `422`. Without a key, a decision sent
-  again can be a second decision. A route that does not take a key yet refuses one with a
-  `400` (ADR-0037).
+  again can be a second decision. For [operations without keyed replay](#operations-without-keyed-replay),
+  check the result before trying again.
 
 The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", ...}`) on
 `/api` and CDS Hooks, an OperationOutcome on FHIR routes (`transient`; `no-store` from an
 instance that may not write its database, a `503` with no `Retry-After`; `processing` for a
 request that changed something before it stopped, `PartlyDone`), OAuth's
 `temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
-may read the `Retry-After`.
+may read `Retry-After` and `Idempotent-Replayed`.
+
+### Operations without keyed replay
+
+The 68 keyed operations use the request key to recover a result. The
+following operations have different rules. Supplying `Idempotency-Key`
+does not give them the same guarantee. A **natural** operation uses its
+own identifier, schedule or progress. An **excluded** operation runs
+according to its own read, probe or session rules. On a standalone registry,
+drop the `/registry` prefix from the paths below.
+
+| Policy | Operation | What to do after a lost response |
+|---|---|---|
+| Natural | `PUT /registry/v1/agents/{namespace}/{name}/{version}` | Check the published version and archive digest. An existing version can give a conflict even for the same archive. |
+| Natural | `POST /registry/v1/namespaces/{namespace}/keys` | Check the registered key ID for that namespace. |
+| Natural | `POST /registry/v1/agents/{namespace}/{name}/{version}/evaluations`, `POST /registry/v1/agents/{namespace}/{name}/{version}/reports`, `POST /registry/v1/agents/{namespace}/{name}/{version}/yank` | Inspect the signed record or current version state. A consumed nonce can cause a conflict. |
+| Natural | `POST /registry/v1/tickets`, `POST /registry/v1/tickets/{ticket_id}/withdraw` | Check the site's tickets before acting again. The submission value is shown only once. |
+| Natural | `GET /api/agents/{namespace}/{name}`, `GET /fhir/metadata` | Read again for current information. First sight records the deployment digest or capability version. |
+| Natural | `POST /api/internal/backup`, `GET /api/internal/checkpoint` | Check the reported backup status or that day's checkpoint. |
+| Natural | `GET /api/internal/retention`, `GET /api/internal/monitor`, `GET /api/internal/log` | Check job progress. A later turn can process more work or retry a delivery. |
+| Natural | `POST /api/internal/log/export` | Resume from the last verified head. The next export can extend further. |
+| Excluded | `POST /fhir/AuditEvent/_search`, `POST /fhir/CodeSystem/_search`, `POST /fhir/Provenance/_search`, `POST /fhir/Task/_search` | Run a new search for current results. |
+| Excluded | `GET /api/audit/{decision_id}`, `GET /api/review`, `GET /api/feedback`, `GET /api/agents/{namespace}/{name}/feedback/export`, `GET /api/store/comparisons`, `GET /api/store/versions/{digest}/proposed-tests` | Each read can produce another input access record. Request current data only when needed. |
+| Excluded | `POST /api/connections/{namespace}/{name}/check`, `POST /api/system/audit/verify`, `POST /api/system/ehr-check` | Check the last available result first. Sending again performs a new check. |
+| Excluded | `POST /api/system/alerts/test` | Confirm delivery with the recipient. Repeating the test can send a second alert. |
+| Excluded | `POST /api/auth/organization`, `POST /auth/logout`, `POST /api/smart/logout` | Check which session and organization are active before changing them again. |
+| Excluded | `POST /auth/token`, `GET /auth/login`, `GET /auth/callback`, `GET /smart/launch`, `GET /smart/callback` | Follow the sign-in or launch protocol. Restart a failed exchange that used single-use state. |
+
+## Retrying an evaluation
+
+For `POST /api/agents/{namespace}/{name}/evals`, use one random UUID in
+`Idempotency-Key` per measurement. In Python, use
+`client.evaluate(agent_id, "test", limit=20, key=run_key)`. The client generates
+a UUID if you omit `key`. Keep your own UUID if you need to retry across processes.
+Without the HTTP header each submission starts a new evaluation.
+
+After a lost answer, send the same request and key as the same caller in the same
+organization. With sign-in enabled, use the administrator's existing session
+cookie and active organization. The caller still needs `evaluate` permission. A committed run
+returns `200`, `Idempotent-Replayed: true`, the original report and comparison,
+its figures and `"replay": {"complete": true, "unavailable": {}}`. It uses no
+model calls, even after a new deployment. A different request under that key
+gets `422`. An unverifiable saved report gets `410`. Keys expire after one day.
+Changing the deployment's input hash key also forgets them.
+
+A keyed run has four minutes for lookup, request body, cases and waits. Its reservation
+lasts up to 287 seconds including saving and recovery. A live reservation
+returns `409` with `Retry-After`. The Python client's default retry deadline
+for this operation is ten minutes. A `409` without `Retry-After` means the
+original work could not be resumed. Check History and reconcile the earlier
+calls before starting another measurement.
+
+**An interrupted run restarts from the first case.** The server saves no partial
+report. It reuses the upstream keys for the same cases and draws. Only a service
+that deduplicates them can avoid repeated execution. Direct model calls can be
+billed again. A `409`, `429` or `503` with `"paid_again": true` has no `Retry-After`.
+The client raises `CallFailed` and the console shows the warning. Review the cost
+before explicitly starting over. A crash or a lost refusal can prevent that
+warning from reaching you.
 
 ## Running actions from Python: `mendari.client`
 
 The code that runs an agent's actions can use `mendari.client`, which ships with Mendari and
 holds the retry contract for you ([ADR-0037](../decisions/ADR-0037-the-retry-contract.md),
-section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, `receipt`,
-`hold`, `lift` and `run_action`:
+section 7). `Client(url, token=api_key)` provides `decide`, [`decide_fhir` and
+`fhir_decide`](#retrying-a-fhir-decision), [`cds_invoke`](#retrying-a-cds-hook), `ask_action`, `start`, `receipt`, `outcome`, `hold`,
+`lift` and `run_action`.
 
-- **Every one of those calls carries an `Idempotency-Key`**, one for each logical call (or yours,
-  `key=`), kept across every try. A keyed call is sent again after a cut connection or a timeout
-  (backing off, with jitter), and after a `503`, a `429` or a `409` for a key in progress, each
-  after its `Retry-After`, until its deadline: 300 s by default, longer than the longest lease
-  a key is held for (287 s), so a key held by an instance that died is taken over before the
-  client gives up. It never sends again after any other `4xx`.
-- **A resend is answered as the first**: `Answer.replayed` is true, and `Answer.unavailable`
-  names what the replay does not carry and why, as data, never as an error.
+- A person already signed in can pass a single `session_cookie` and the current
+  `organization` to `Client` instead of a machine token. Keep that cookie in the
+  protected process that owns the session. Use HTTPS except on loopback. The
+  organization is pinned across each attempt, and authorization still runs
+  before the key is checked.
+- `approve_automation` and `approve_registry_agent` return the original grant on
+  a retry, even after revocation. Replaying `revoke_approval` or
+  `revoke_registry_approval` returns the original 204. Neither operation can
+  reinstate or revoke a later grant. Use a fresh key for a new grant.
+- Use `review` for one verdict and `feedback` for one rating. A retry replays
+  the original verdict, including text and action dispositions, or the original
+  rating even if another has superseded it. A note under encryption or erased
+  since the first answer stays unavailable. A replay never opens a sealed note
+  or issues an action token. Read `replay.unavailable` before using the answer.
+- Retry `client.erase(decision_id, reason="request", key=request_id)` with the
+  same key to recover the original erasure time and note ids. Notes added later
+  remain intact. Erasing those notes requires a new key. Check `still_in_chain`
+  for plaintext kept in the immutable decision record. A key cannot remove it.
+- A signed-in labeller can retry `client.grade(assignment_id, labels, key=request_id)`
+  to recover the original number of items remaining. The response contains
+  no grades or text. A person who leaves and rejoins the organization cannot
+  replay a submission made under the old membership.
+- The administrative calls `clear_connection`, `remove_membership`,
+  `revoke_invitation`, `revoke_api_key` and `revoke_client` replay the original
+  empty 204 response. A retry never clears a new connection or revokes
+  a later membership, invitation or credential. It needs the original
+  caller's current permission in the same organization.
+- Use `client.set_connection(agent_id, endpoint, key=request_id)` to save a
+  service address. Omitting `token` keeps the existing credential only on an
+  unchanged address. Passing `token=None` removes it. Use a new key when the
+  address, credential or origin permission changes. A retry needs the same
+  authority as the original request. It returns the original change time and
+  token status. If the revision has since changed, the response omits the old
+  address and lists `connection.endpoint` in `replay.unavailable`. The
+  caller can read the current settings separately. Replaying a save cannot
+  transfer a token or renew a previous origin permission.
+- `handle_access_request` replays a refusal or the membership originally
+  granted, even after a role change or removal. `set_membership_roles` returns
+  the roles assigned by that request. If a pending member has since signed in,
+  the retry omits the personal fields and marks them unavailable. Read the
+  current membership before relying on any present-day permission.
+- To join before choosing an organization, use
+  `Client(url, session_cookie=cookie, joining_only=True)`. This mode permits only
+  `request_access(org, key=...)` and `accept_invitation(token, key=...)`. Each key
+  belongs to the signed-in person across organization changes. Asking returns
+  the same acknowledgement for every valid organization id. A retry after
+  refusal or a closed request cannot create a new request. Use a new key for a
+  new attempt. An invitation retry requires the same verified address and
+  membership and never switches the current session. Read `/api/auth/me` to
+  see the selected organization. Send a single `Idempotency-Key` header.
+- Call `acknowledge_notice` only after the person reviews the current notice.
+  Reuse the key when retrying that acknowledgement. A replay of an earlier
+  version never acknowledges a newer notice.
+- `create_api_key`, `rotate_api_key` and `create_invitation` return the secret
+  or invitation link once. A retry can recover the original metadata after a
+  lost reply. Check `answer.unavailable` for `key` or `link` marked
+  `shown_once`. Revoke an unused credential or invitation whose original
+  answer was lost before deliberately creating a replacement.
+- `register_client` and `replace_client_keys` take public JWK Sets. A retry
+  returns the original key summaries. It cannot invalidate tokens issued
+  after that replacement. A new deployment URL is never substituted for
+  the original registration's token endpoint.
+- Send `client.outcome(decision_id, label, source="ehr", key=request_id)` once per
+  observation. Keep the key across retries. If another observation later corrects
+  the label, the first key returns the original label and recorder and leaves
+  the correction in force. A correction needs a new key.
+
+- **Keep one key per operation.** The SDK generates an `Idempotency-Key` if you omit
+  `key=`. A supplied blank key raises `ValueError` before sending. To recover across
+  processes, save a random UUID before calling and pass it as `key=` on every attempt.
+- **Interrupted replies.** A connection cut, timeout or incomplete successful JSON
+  reply triggers a retry with the same key and body, with jittered backoff.
+  A valid `204` needs no body. An answer larger than 16 MiB raises `AnswerTooLarge`.
+  If the retry budget runs out, the SDK can raise a transport error even after
+  the server committed. Use the saved key and original request to check the result
+  while the key is still valid.
+- **Busy replies.** An unsettled `503`, `429` or `409` with a numeric `Retry-After`
+  allows another attempt within the deadline. The default is 300 seconds,
+  or 600 seconds for synchronous evaluations, version tests and job advances.
+  Set `deadline_s=0` for one attempt bounded by the ordinary request timeout.
+  A settled job refusal gives the wait for the next step. Only confirm another
+  payment against the specific pause you reviewed.
+- **Replays.** `Answer.replayed` tells you that the server returned the earlier
+  result. `Answer.unavailable` lists any omitted fields and why they were withheld.
 - **Release tokens.** Where the deployment signs them (`MENDARI_RELEASE_KEY`), a released
   action's answer carries `release`, a `mendari.release/1` token. The client checks it against
   the deployment's keys (`GET /.well-known/mendari-release-keys`), pinned the first time it
@@ -381,6 +648,12 @@ section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, 
   new key, which judges the stops as they stand and gives a fresh token. A first answer whose
   tokens could not be signed (the database busy once the decision was recorded) is not held
   back: each released action's `release` is `null`, and asking for the action again gives one.
+- **Historical judgments.** On a deployment without signing, an explicit
+  `ask_action(..., key=...)` may return the original release for inspection.
+  A hold can have taken effect since then. Use `run_action` to act. It requires
+  a fresh judgment even when signing is off. If it receives only historical
+  releases, it makes up to five new asks within the original deadline, then
+  refuses to call the effect. Each ask checks the holds in force at that time.
 - **`run_action(decision, name, effect)`** asks for the action (the stops judged now), checks
   its token, takes an online action's start (`POST /api/actions/{id}/start`; a `contact` or an
   `order`, whose answer says `check: online`), calls your `effect(effect_key=<the action's id>)`,
@@ -423,7 +696,7 @@ removes the log's state from the file. `LogCheckFailed` carries the specificatio
 receipt's commitment. `log_receipt(id)` refuses a receipt whose leaf is not that decision's
 (`event_hash`), whether or not this client kept its pending one.
 
-`decide` keeps the answer's pending receipt after the engine recorded the decision, so nothing
+`decide` and `decide_fhir` keep a pending receipt after the engine records the decision, so nothing
 about the state file holds the answer back: where the receipt could not be kept, the answer is
 returned all the same, with `Answer.log_failure` saying why. Act on every one:
 
@@ -459,7 +732,8 @@ With no export configured, the heads that wait for one are cut to the first and 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds
 `agent_author` in an organization keeps that organization's own versions of agents under
 `/api/store` ([the agent store](../operations/agent-store.md)). Every route acts for the
-organization the person acts for; no key or client reaches them.
+organization the person acts for. Use a signed-in session. A machine credential cannot
+administer the store.
 
 | Route | What it does |
 |---|---|
@@ -469,13 +743,14 @@ organization the person acts for; no key or client reaches them.
 | `POST /api/store/versions` | A signed archive (`mendari archive build`) under the body limit |
 | `POST /api/store/uploads`, `PUT …/parts/{n}`, `POST …/complete` | A larger archive in parts |
 | `POST /api/store/copies` | `agent` (the id of an agent served here) and `name`: a draft copy of that agent, renamed `<organization>/<name>` |
+| `POST /api/store/pulls` | Add a verified registry version as a draft. Send `{"ref":"namespace/name@version"}` or omit `@version` for the newest available version. Requires a configured registry. |
 | `POST /api/store/versions/{digest}/edits` | `{files: [{path, content}]}`: a new draft with those text files replaced |
-| `POST /api/store/versions/{digest}/tests` | Run the version's behaviour tests |
+| `POST /api/store/versions/{digest}/tests` | Run the version's behaviour tests. [Recover the counts](#retrying-a-versions-tests) by key. |
 | `DELETE /api/store/versions/{digest}` | Withdraw a draft |
 | `GET`, `POST /api/store/keys`, `DELETE /api/store/keys/{key_id}` | Authors' keys (administrators) |
 | `GET`, `POST /api/store/datasets`, `GET …/{dataset_id}` | Your labelled datasets, checked as a version is |
 | `POST /api/store/jobs`, `GET /api/store/jobs`, `GET …/{job_id}` | Evaluation jobs: a version (or the agent it was copied from) on a dataset |
-| `POST /api/store/jobs/{job_id}/advance` | Run a job's next slice (about 20 s); optional `{"pay_again": true}` confirms resuming after a paid drop; the last writes its report |
+| [`POST /api/store/jobs/{job_id}/advance`](#retrying-one-job-step) | Run one slice or finish the report. Reuse its key to recover the same step. |
 | `GET /api/store/comparisons?draft=…&current=…` | Two finished jobs, paired on the same cases |
 | `POST /api/store/agents/{namespace}/{name}/improvement` | The improvement dataset from reviewers' corrections (needs reading inputs too) |
 | `GET /api/store/versions/{digest}/proposed-tests?dataset=…`, `POST …/proposed-tests/{dataset}/{case}` | The corrections as proposed tests; accept or dismiss one |
@@ -484,6 +759,270 @@ organization the person acts for; no key or client reaches them.
 An upload whose files read as a person's details is refused (`422`) with the detector's report:
 kinds, files and lines, never the text.
 
+An improvement dataset depends on every reviewed source in its version. If an input is
+erased, purged or can no longer be verified, the entire version becomes unavailable.
+Building from stale cases, deciding a proposed test and rerunning or comparing the
+affected cases return `409`. A queued evaluation can end in `failed` without a report.
+Previously committed reports keep their original figures. Build a new version for the
+remaining eligible cases. The application blocks reuse, while previously encrypted
+copies still need separate cleanup.
+
+To evaluate reviewer corrections, set `dataset` to `{"id": "<dataset-id>"}` using the
+improvement dataset's id.
+The store refuses recognizable corrections and feedback exports in ordinary uploads,
+agent files and named datasets, including edits and versions already stored.
+Each attempted case on reviewed inputs is attributed to the person running the job.
+If an improvement step expires without confirmation, advancing it may repeat paid
+calls. Send `{"pay_again": true}` only when you accept that cost.
+
 The dashboard's Agent store view (LP-20j) does all of this for a person who signs in: copy,
 upload, edit, test, run jobs, compare, and, for `governance` and `admin`, promote.
 
+### Retrying a version's tests
+
+Sign in as an author. Send one `Idempotency-Key` for each measurement to
+`POST /api/store/versions/{digest}/tests`. No body is required. In Python,
+call `client.test_version(digest, key=run_key)` with the person's existing
+session cookie and organization. The client generates a UUID when you omit
+`key`. The dashboard uses a new key each time you click **Run the tests**.
+Without the HTTP header, every submission runs the tests again.
+
+If the first response is lost, resend the same path, body and key as the same
+person in the same organization. A completed retry returns `200` and
+`Idempotent-Replayed: true` with the original counts. For example, an author
+who could read reviewed inputs then and still can might receive
+
+```json
+{
+  "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "passed": 8,
+  "failed": 1,
+  "proposed": {"passed": 2, "failed": 0},
+  "replay": {
+    "complete": false,
+    "unavailable": {"cases": "not_kept", "proposed.cases": "not_kept"}
+  }
+}
+```
+
+Otherwise `proposed` is null and only `cases` appears in `replay.unavailable`.
+The first answer includes case details. A replay never reads inputs, calls a
+provider or reruns a case, even if the source has since been erased or the
+accepted proposals have changed. Choose a fresh key to measure again.
+
+The four-minute work budget covers the version's own tests, probe cases,
+accepted corrections and waits together. The lease allows up to 287 seconds
+including publication and recovery. The Python client retries for up to ten
+minutes by default. A live reservation returns `409` with `Retry-After`.
+An interrupted attempt can restart from the first case only with the same
+build, provider configuration, input permission and selection. It reuses the
+service keys for each case and draw. Charges can recur if a provider runs
+those calls again. Review usage before retrying a `paid_again` refusal or
+a conflict without `Retry-After`. A changed request gets `422`, and an
+unverifiable receipt gets `410`. After 24 hours or a change of input hash
+key a retry can start new work. Drain older servers before relying on recovery.
+
+### Recovering a lost draft reply
+
+Sign in as an author and send one `Idempotency-Key` per new draft. The dashboard
+does this for each submission. With `Client(url, session_cookie=cookie, organization=org)`,
+pass `key=` to reuse a UUID across calls. The client keeps the same key through
+automatic retries, including a connection loss while reading the response.
+
+| Python call | What to resend |
+|---|---|
+| `upload_archive(archive)` | The exact signed archive bytes in one request (`application/octet-stream`). Building another archive can change the bytes. |
+| `copy_agent(agent, name)` | The same served agent id and destination name. The first reservation also fixes the source version and digest. |
+| `pull_agent(ref, accept_new_key=False)` | The same reference and signing-key choice. If you omitted the version, omit it again. The first selection fixes the version even if a newer one appears. |
+| `edit_version(digest, files)` | The same parent digest and ordered list of `{path, content}` replacements, including repeated paths. |
+
+A committed retry returns `201`, `Idempotent-Replayed: true` and the original
+draft with `replay.complete` set to `true`. The file list contains paths, sizes
+and hashes. The creation time, checks, `copied_from` and `parent_digest` remain
+as first recorded, even after promotion, withdrawal or file cleanup. Read
+`GET /api/store/agents` for current state. An author must still have access
+under the same identity and organization.
+
+Retry a `409`, `429` or `503` only with `Retry-After`. A changed request under
+the same key returns `422`. A fresh request that passes the other checks still
+gets `409` for an existing digest. If the source changed before a copy finished
+(`409` without a wait) or the server cannot verify the result (`410`), check
+the store before starting a new operation. Keys last 24 hours. Rotating the input
+hash key ends recovery. If an older server refuses the key (`400`), check the store
+before acting again. Never resend without the key to bypass that refusal.
+
+**Registry pulls.** The server reserves the configured registry before fetching.
+It binds the first selection to its exact version, archive hash, build digest and
+publisher key before changing any pins for that version. An interrupted pull
+can fetch that version again and must pass current verification and store checks.
+A changed registry or build returns `409` without `Retry-After`. Check your
+organization's store and the registry listing before starting a new pull.
+
+A `409` with `key_changed` lists the publisher's new key and the keys your
+organization has pinned. Confirm the new key independently with the publisher.
+Accepting it is a new operation. Use a fresh request key and send
+`accept_new_key=true` for the exact version. A recalled version returns `409`,
+a missing or deleted one `404`, and failed verification `422`. If the registry
+cannot be reached (`502`), check connectivity before retrying with the original
+request key. Verified pins may already have advanced even if no draft was added.
+
+After a successful pull, a replay includes the original `pulled` record.
+It makes no registry call or pin change. This is historical evidence. Check
+current status and recalls separately before using the agent.
+
+### Retrying an upload in parts
+
+Start a large archive with `client.begin_upload(size, sha256, key=start_key)`.
+Save the returned `upload` id. For each zero-based part number, choose a
+separate key and call `client.upload_part(upload_id, n, data, key=part_key)`.
+Use the same bytes when retrying. An intentional replacement needs a new key.
+The HTTP routes accept the same `Idempotency-Key` header on
+`POST /api/store/uploads` and `PUT /api/store/uploads/{upload_id}/parts/{n}`.
+Send each part as `application/octet-stream`.
+
+The start receipt gives the original id, size, SHA-256 and creation time.
+The part receipt gives the total bytes received at that write. Replaying an
+earlier part leaves later replacements alone. A receipt can outlive the
+temporary upload. Replaying it never recreates an upload or restores bytes.
+Check the original completion result before starting a new upload.
+
+Use a fresh key for the final step. For a signed archive, call
+`client.complete_upload(upload_id, key=finish_key)`, or send
+`POST /api/store/uploads/{upload_id}/complete`. For a dataset, call
+`client.add_dataset(name, version, upload=upload_id, key=finish_key)`.
+For a small dataset you can use `content=json_lines` instead. Both
+forms use `POST /api/store/datasets`.
+
+Only one request can consume an upload. While another request is joining
+it, wait for `Retry-After` and resend the original request. A lost success
+can be recovered with the original key after the bytes have been removed.
+A permanent rejection uses up the upload too. A retry gives the recorded
+refusal status without repeating the detector report. A daily quota,
+temporary organization storage shortage or confirmed database rollback
+leaves the parts available until expiry. A single object over the write
+limit is a terminal refusal. For an unkeyed completion, a `503 PartlyDone`
+without `Retry-After` means the server could not confirm whether the bytes
+were consumed. Check the stored versions or datasets before trying again.
+The dataset must fit the configured write limit after sealing, including
+the receipt and metadata. The total upload limit can be larger.
+
+### Retrying an improvement dataset
+
+Use `client.build_improvement(agent_id, version, limit=1000, key=build_key)`
+or supply `Idempotency-Key` on
+`POST /api/store/agents/{namespace}/{name}/improvement`. The request pins
+the selected version, its source agents and the ordered candidates. A change
+in those candidates during recovery gives `409`. Review the current selection
+and use a fresh key for an intentional new build.
+
+A completed retry returns the original dataset id, check summary and
+skipped count. It cannot supply case contents or make an erased source
+available for evaluation again. A new read before an interrupted build
+finishes is audited again. Looking up a committed receipt reads no cases.
+Both creation and replay require a signed-in author with input access.
+
+### Retrying a job or proposed test decision
+
+Give each new job its own key. For example,
+`client.create_job({"name": "test"}, version=digest, key=job_key)` runs a
+dataset declared by a stored version. Use `{"id": dataset_id}` for an
+uploaded dataset, or `agent=agent_id` in place of `version=` to select an
+installed agent. The HTTP route is `POST /api/store/jobs`. A committed
+retry returns the original queued state, with zero completed cases and
+the original total. Use `GET /api/store/jobs/{job_id}` for current progress.
+If the selected build or dataset changed during an interrupted request,
+check the job list before deciding whether to start another one.
+
+Use `client.decide_proposed_test(digest, dataset_id, case_id, accept=True, key=choice_key)`
+to accept a case. To dismiss it later, pass `accept=False` with a fresh key.
+Retrying the earlier key returns the original answer and leaves the later
+choice in effect. The signed-in author still needs permission to read inputs
+for both proposed tests and improvement jobs. A committed replay reads the
+saved metadata without rerunning any case.
+
+### Retrying one job step
+
+A signed-in author can call `POST /api/store/jobs/{job_id}/advance` with
+`Idempotency-Key` and `{}`. The Python client sends a fresh UUID by default.
+Keep the key before sending if you need to recover after restarting the client.
+
+<!-- check: skip placeholder: client uses the signed-in author's session and job_id comes from job creation -->
+```python
+from uuid import uuid4
+
+step_key = str(uuid4())
+step = client.advance_job(job_id, key=step_key)
+```
+
+If the reply is lost, repeat that call with the same key, job, organization,
+person and body. A completed retry returns `Idempotent-Replayed: true` and
+the original counts, wait or refusal, even after someone else has finished
+the job. A `409` with `Retry-After` means that key is still in use. A
+different request under the key gets `422`. If the evidence no longer
+verifies, the server returns `410`. Check `GET /api/store/jobs/{job_id}`
+before deciding what to do next. Reviewed jobs require current
+`read_input` permission and eligible sources. A replay runs no cases.
+
+Use a **new key** for each next slice or poll. A held slice, a short slice,
+a lost claim and progress with a provider wait are all completed observations.
+Honor `retry_after`. On a `429` or `503` with `Mendari-Job-Step: settled`,
+the original step has ended. The Python client raises `CallFailed` with
+the original result in `answer`. Read `answer.job_step_settled` and
+`answer.retry_after_s`. The latter preserves the requested delay in
+seconds, or `None` when absent. A settled step's delay applies to the
+next step. A busy report save with a wait and no settlement marker can
+be retried with the original key. After the last cases are saved, recovery can only write
+the report or verify the one another author wrote.
+
+When `paid_again` is true, stop and show the refusal. No automatic advance
+is safe. If the person agrees to pay again, use a fresh key and
+`client.advance_job(job_id, pay_again=True, pause=refusal["pause"], key=confirmation_key)`.
+Over HTTP send `{"pay_again": true}` with the pause identifier in
+`X-Mendari-Job-Pause`. This pin prevents an old confirmation from accepting
+a later pause, even at the same case. The Python client and both dashboard
+controls require it. If the refusal lacks a pause identifier, ask for
+progress without payment consent first. Keep both the pin and the body
+unchanged on a resend. For compatibility an unpinned HTTP confirmation
+binds at reservation. Never retry such a confirmation automatically.
+Every new job claim, including one requested without a key, covers possible
+paid work before the first case runs. If the worker disappears and the claim
+expires, the next poll asks for confirmation even if the worker never reported
+a charge. A worker that confirms a local interruption with no sends can
+release its claim for a normal retry. Any earlier unpaid progress stays saved.
+
+The job claim still lasts at most 290 seconds. The key lease includes
+additional time to save, recover a commit and receive the answer. The
+client's default retry budget for one step is 600 seconds. Without a key,
+a resend can advance a later slice. Drain older job writers and reconcile
+unanswered advances before relying on this behavior across versions.
+An older writer may have saved only the words of a paid pause. If another
+step clears that marker, an old observation of it can return `410`. New
+steps keep typed refusal facts so their original answers remain available
+after the pause ends.
+
+### Retrying a store administration request
+
+Use `Client(url, session_cookie=cookie, organization=org)` with the person's existing
+session. For each operation below, the client sends one UUID, or the `key=` you supply.
+Reuse it with the same request if the response is lost, including during the body read.
+The server checks the person's current permission in that organization on each attempt.
+
+| Python call | Successful status | What a replay recovers |
+|---|---|---|
+| `add_store_key(public_pem)` | 201 | The public key id, who added it and when, with `revoked_at` still null |
+| `revoke_store_key(key_id)` | 200 | That key's original revocation time |
+| `promote_version(version, reports, reference, note=…, automate=…)` | 201 | The original sign-off for that digest, before any retirement |
+| `retire_promotion(promotion_id)` | 200 | The original promotion with its retirement time and actor |
+| `withdraw_version(digest)` | 200 | The organization, digest and original change to `withdrawn` |
+
+A replay carries `Idempotent-Replayed: true` and `"replay": {"complete": true, "unavailable": {}}`.
+For example, retrying a retirement after someone promotes that digest again leaves the
+new promotion in force. Read `GET /api/store/promotions` to find what is served now.
+
+For a direct HTTP call, send one `Idempotency-Key`. The dashboard also pins
+`X-Mendari-Org` and `X-Mendari-Principal` to `org` and `id` from `/api/auth/me`.
+A changed request under that key returns `422`. For `409`, `429` or `503`, retry only
+with `Retry-After`. If an older server refuses a key (`400`) or the result cannot be
+verified (`410`), check the store before acting again. Never drop the key to bypass a
+refusal. Keys expire after 24 hours. Expiry, rotation of the input hash key, or a
+different person or organization can make the next request a new operation.

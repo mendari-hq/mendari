@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import functools
 import json
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -1079,10 +1080,13 @@ def test_a_hook_reads_the_declaration_for_its_fhir_server_and_organization(
 
     def called(server: str) -> tuple[dict[str, Any], dict[str, Any]]:
         """The audited record of the one decision a call for `server` made, and its card."""
+        # Distinct encounters get distinct CDS request identities. Reusing
+        # one hook instance across two FHIR bases is a replay conflict.
+        request = {**hook(server), "hookInstance": str(uuid.uuid4())}
         with TestClient(create_app(db_path=db), base_url=PUBLIC_URL) as app:
             response = app.post(
                 SERVICE,
-                json=hook(server),
+                json=request,
                 headers={"authorization": f"Bearer {token(RSA_EHR, SERVICE)}"},
             )
         assert response.status_code == 200, response.text

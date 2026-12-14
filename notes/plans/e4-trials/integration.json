@@ -1,0 +1,59 @@
+{
+  "source": "adde997d13b311225233dd604566728040bde152",
+  "agent": "tests/fixtures/mini-agents/actions-mini",
+  "seed": 4,
+  "drop": 0.1,
+  "sqlite": {
+    "requests": 10004,
+    "decide_calls": 1783,
+    "decisions": 1783,
+    "releases": 2494,
+    "starts": 711,
+    "receipts": 711,
+    "ran_again": 0,
+    "tokens": false,
+    "tokens_checked": 0,
+    "drops": {
+      "after": 509,
+      "before": 474
+    },
+    "kills_asked": 3,
+    "kills": 3,
+    "recovery_s": [
+      27.61,
+      27.75,
+      29.04
+    ],
+    "duplicates": 0,
+    "after_stop": 0,
+    "trace_refused": 0,
+    "minutes": 10.05,
+    "load": 25.64013671875
+  },
+  "postgres": {
+    "requests": 2004,
+    "decide_calls": 365,
+    "decisions": 365,
+    "releases": 501,
+    "starts": 136,
+    "receipts": 136,
+    "ran_again": 0,
+    "tokens": true,
+    "tokens_checked": 644,
+    "drops": {
+      "after": 105,
+      "before": 87
+    },
+    "kills_asked": 2,
+    "kills": 2,
+    "recovery_s": [
+      27.49,
+      27.91
+    ],
+    "duplicates": 0,
+    "after_stop": 0,
+    "trace_refused": 0,
+    "minutes": 3.46,
+    "load": 70.3642578125
+  }
+}

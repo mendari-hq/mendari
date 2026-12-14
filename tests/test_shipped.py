@@ -181,13 +181,19 @@ CHAINED: dict[Route, tuple[str, ...]] = {
     # The registry's own chain (`hub_events`, LP-18b): only a namespace's publisher writes over
     # its routes (LP-19g); every other act is a reviewer's, below, or the operator's commands.
     (REGISTRY, "POST", "/v1/namespaces/{namespace}/keys"): ("key.added",),
-    (REGISTRY, "PUT", "/v1/agents/{namespace}/{name}/{version}"): ("agent.published",),
+    (REGISTRY, "PUT", "/v1/agents/{namespace}/{name}/{version}"): (
+        "agent.submitted",
+        "agent.published",
+    ),
     # A verified site's signed report, sent with its ticket's secret (LP-22f).
     (REGISTRY, "POST", "/v1/agents/{namespace}/{name}/{version}/reports"): (
         "report.shared",
         "site.ticket_reported",
     ),
-    (REGISTRY, "POST", "/v1/agents/{namespace}/{name}/{version}/yank"): ("agent.yanked",),
+    (REGISTRY, "POST", "/v1/agents/{namespace}/{name}/{version}/yank"): (
+        "agent.recalled",
+        "agent.yanked",
+    ),
     # A publisher's signed evaluation of a listed version (ADR-0020); a later one supersedes.
     (REGISTRY, "POST", "/v1/agents/{namespace}/{name}/{version}/evaluations"): (
         "evaluation.published",
@@ -210,6 +216,8 @@ CHAINED: dict[Route, tuple[str, ...]] = {
     (ENGINE, "POST", "/api/registry/review/namespaces/{namespace}"): (
         "namespace.approved",
         "namespace.refused",
+        "agent.published",
+        "agent.yanked",
     ),
     (ENGINE, "POST", "/api/registry/review/namespaces/{namespace}/publisher-type"): (
         "namespace.publisher_type_set",
@@ -219,10 +227,12 @@ CHAINED: dict[Route, tuple[str, ...]] = {
         "agent.reviewed",
     ),
     (ENGINE, "POST", "/api/registry/review/agents/{namespace}/{name}/{version}/recall"): (
+        "agent.recalled",
         "agent.yanked",
     ),
     (ENGINE, "POST", "/api/registry/review/agents/{namespace}/{name}/{version}/delete"): (
         "agent.deleted",
+        "agent.yanked",
     ),
     (ENGINE, "POST", "/api/governance"): ("governance.approved",),
     (ENGINE, "POST", "/api/registry-approvals"): ("registry_agent.approved",),
@@ -351,7 +361,8 @@ NOT_CHAINED: dict[Route, str] = {
         "one part of an archive under way; the version it makes is chained (LP-20f)"
     ),
     (ENGINE, "POST", "/api/store/versions/{digest}/tests"): (
-        "a read: runs a draft's behaviour tests, stores nothing"
+        "no report or dedicated test event. Each attempted correction chains input.read. "
+        "A keyed run meters its calls and keeps only aggregate counts and proof on its key"
     ),
     (ENGINE, "POST", "/api/connections/{namespace}/{name}/check"): (
         "a read: sends one synthetic example to the agent's service and says what came back; "

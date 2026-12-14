@@ -144,7 +144,12 @@ in the security log. Count the lines by event and `reason` for the window:
   `statement`, `idle`, `connection`, `row`) is a busy store, which stopped one of
   its remote calls (its budget could not be counted, its agent's connection could not be read)
   or kept its report from being saved before its deadline: run it again once the database
-  answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
+  answers, and like `decide.unrecorded` it is to be 0. `evaluation_deadline` means a keyed
+  synchronous run reached its four-minute work limit. For an evaluation request,
+  ask for fewer cases with `limit`. A version's tests run the whole selection.
+  For `evaluation_changed`, reconcile calls made before the provider configuration changed.
+  If `paid_again` is true, review costs before restarting. No partial report was saved.
+  `stop` is an instance told to stop while
   it ran: it is run again elsewhere. `budget_exhausted` and `quota_exhausted` are a daily count
   that ran out part-way (the deployment's budget, an organization's `eval_llm` quota): raise it,
   or run it again tomorrow. `connections` is every connection to the services the instance
@@ -189,9 +194,12 @@ in the security log. Count the lines by event and `reason` for the window:
 - `store.partial`: a request met a busy store after it had changed something (a CDS order hook
   that recorded some of its orders, a write whose answer could not be read back), and was
   answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of
-  the orders it decided and one naming the rest. Its caller is not told to send it again, which
-  could do twice what it did. Read the line beside it (`store.busy`, `decide.unrecorded`) for
-  why.
+  the orders it decided and one naming the rest. Check the adjacent `store.busy` or
+  `decide.unrecorded` line. A [keyed CDS hook](../guides/api.md#retrying-a-cds-hook)
+  can resume the remaining orders. First check the key lifetime, rotation and restore
+  history as below. Keep the same key, caller, FHIR base and request, and sign each
+  attempt afresh. For a call protected by its hook instance alone, keep the original
+  instance and context. Reconcile an unprotected call before sending anything again.
 - `stop.cut`: an instance told to stop still had requests running six seconds after its drain
   (`MENDARI_DRAIN_S`), and cancelled them: their callers got no answer of Mendari's, and a
   decision among them may or may not have been recorded (its id is in the audit trail if it
@@ -201,6 +209,41 @@ in the security log. Count the lines by event and `reason` for the window:
 A hold is tried for a minute before it is refused, so holding automation (First moves, 1) works
 through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:
 a probe does not restart an overloaded engine.
+
+## A version's test run lost its response
+
+1. For a [keyed run](../guides/api.md#retrying-a-versions-tests) within 24 hours,
+   retry the same request as the same author in the same organization. Keep the
+   original key. A completed retry shows the counts without rerunning cases.
+   Clicking **Run the tests** again creates a new key.
+2. Follow `Retry-After` for an active reservation. Stop on `paid_again`, a
+   conflict without a retry time or an unverifiable receipt. Check usage and
+   provider records before approving another attempt. An `input.read` event
+   records an attempted case and cannot establish that the run completed.
+3. If a source was erased or purged, rebuild from eligible reviews. Use a new
+   key for a new selection. Earlier counts do not authorize using the old data.
+
+## A FHIR decision or Task lost its response
+
+1. For a [keyed FHIR decision](../guides/api.md#retrying-a-fhir-decision) less than a
+   day old, retry the same request under the same principal and organization with its
+   original key. First check that no input hash key rotation or restore crossed the
+   request. If one did, check the audit trail before sending anything. Keep keys, salts
+   and case data out of incident reports.
+   For [SMART](../guides/api.md#retrying-a-smart-decision), keep the same active launch,
+   window pin, agent and focus. Stop if the launch ended, changed or lost permission.
+   A refusal can follow a commit if the session ended while the answer was being built.
+   Have an authorized reader check the organization's trail before anyone decides again.
+   Never copy launch credentials into an incident report.
+2. Respect `Retry-After` on a live reservation. Stop on a `409` without a retry time,
+   a `410`, a changed request (`422`) or a server that refuses keys. Check the committed
+   decision by its identifier. A JSON replay can omit the Task. The FHIR operation
+   returns a terminal OperationOutcome when it cannot reconstruct a safe proposal.
+   A later review may have changed the served Task.
+3. If a Task write to the EHR lost its answer, search that EHR by the decision
+   identifier before another write. Keep the Communication claimed until the result
+   is known. Reconcile an existing Task with the workflow owner. Use a conditional
+   create only when the EHR supports it and the work is still authorized.
 
 ## Telling people
 
@@ -214,6 +257,19 @@ a probe does not restart an overloaded engine.
   project's own public deployment holds synthetic data only.
 
 ## Backup and restore
+
+**A signed registry requires forward repair.** Keep the original database, registry
+exports, signed heads, trust entries and client pins together with the incident evidence.
+If the registry has signed a log head, or you cannot establish whether it has, keep
+the registry and its signers isolated. Repair the current history with a compatible
+release. Do not restore a registry snapshot over it, even one from before the log
+existed. A registry `/3` dump has no record of the heads signed after the move to
+`/4`. Repeating that migration with the same origin and keys could sign a second
+history. Removing the key, changing the name by hand or clearing client pins does
+not repair the history. The engine's `log reopen` handles only the engine log.
+The one-machine site's `restore` and `rollback --restore` refuse this path. There
+is no supported registry reopen in this procedure. A same-mark binary switch
+that preserves the database can still be used.
 
 Back up the whole of the database the server writes (`DATABASE_URL`). The chain, the decisions,
 the holds, the keys and the memberships are all in it.
@@ -348,10 +404,13 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
 tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/5`;
-0.4.0 to 0.4.2 wrote `/4`), and so does the registry (`hub_meta` row `schema`: `mendari-registry/3` since 0.4.0). Every start,
-and every command that opens the database, read-only ones included, reads the mark before
-anything else. The engine and the registry may share one database, as the hosted deployment's
-do: each checks only its own tables and mark.
+0.4.0 to 0.4.2 wrote `/4`). The registry uses the `schema` row in `hub_meta`.
+Its current mark is `mendari-registry/4`. Releases 0.4.0 through 0.5.0 wrote
+`mendari-registry/3`. Every open checks the writer and catalog. The engine and
+registry can share one database and migrate in separate transactions. After a
+failed or interrupted migration, keep admission closed and verify both marks.
+If the registry has signed a head or signing is uncertain, preserve the history
+and repair forward. See [Upgrades](upgrades.md#from-050-to-051).
 
 - **"This database was made by a pre-release version of Mendari and cannot be read or
   migrated."** The tables are there without the mark: a version from before the first release
@@ -420,6 +479,17 @@ keeps the log signing.
   256 introductions in its life; the command refuses one more. A key that leaked: rotate at once,
   and tell whoever holds heads (receipts, exports) that heads signed by the old key past the
   introduction's size are not the log's.
+
+### Rotating an engine key with a hosted archive
+
+Keep the original public root and the independent mapping key unchanged.
+Supply the same archive settings and a fresh production identity through a
+private pipe to `mendari log rotate-key --archive-token-stdin --db "$DATABASE_URL"`.
+The command must verify the independent history before writing an introduction.
+Wait for a successful export containing that introduction and compare the new
+head with a client-held head. Keep the old and new public evidence. If a restore
+requires a new origin, preserve the old prefix and prepare a fresh one under
+the [hosted archive procedure](log-export.md#hosted-archive-on-s3).
 
 ## The firewall (the owner's)
 

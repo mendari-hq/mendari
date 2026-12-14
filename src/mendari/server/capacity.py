@@ -90,16 +90,16 @@ def cds_slots(total: int) -> int:
     return min(CDS_SLOTS, total // 4)
 
 
-def most_calls(total: int, threads: int) -> int:
+def most_calls(total: int, threads: int, width: int = 1) -> int:
     """The most remote calls a process's work makes at once, as its slots admit it (ADR-0029,
     point 4): each slot every route shares held by an evaluation, with its `EVAL_WORKERS` calls
-    under way, and each slot CDS Hooks keep by a hook, with one; with no bound on the slots
-    (`total` 0), each of the `threads` an evaluation's. Each pool of connections the calls go
+    under way, and each CDS slot by a hook, with up to `width` repeat calls. With no slot
+    bound (`total` 0), each thread can run an evaluation. Each pool of connections the calls go
     out through holds this many (`providers/http.py` `size_pools`)."""
     if total == 0:
-        return threads * EVAL_WORKERS
+        return threads * max(EVAL_WORKERS, width)
     kept = cds_slots(total)
-    return (total - kept) * EVAL_WORKERS + kept
+    return (total - kept) * max(EVAL_WORKERS, width) + kept * width
 
 
 @dataclass(frozen=True)

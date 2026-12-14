@@ -1,0 +1,55 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyWriterOtherActions",
+      "Effect": "Deny",
+      "NotAction": [
+        "s3:ListBucket",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:GetObjectRetention",
+        "s3:PutObject"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyOutsideArchive",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "NotResource": ["arn:aws:s3:::<BUCKET>", "arn:aws:s3:::<BUCKET>/<PREFIX>/*"]
+    },
+    {
+      "Sid": "DenyOtherOwner",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "Resource": "*",
+      "Condition": {"StringNotEquals": {"s3:ResourceAccount": "<ARCHIVE_ACCOUNT>"}}
+    },
+    {
+      "Sid": "DenyOtherRegion",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "Resource": "*",
+      "Condition": {"StringNotEquals": {"aws:RequestedRegion": "<REGION>"}}
+    },
+    {
+      "Sid": "InspectDedicatedBucket",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::<BUCKET>",
+      "Condition": {
+        "StringEquals": {"s3:ResourceAccount": "<ARCHIVE_ACCOUNT>", "aws:RequestedRegion": "<REGION>"}
+      }
+    },
+    {
+      "Sid": "ReadVerifyAndWrite",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectRetention", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::<BUCKET>/<PREFIX>/*",
+      "Condition": {
+        "StringEquals": {"s3:ResourceAccount": "<ARCHIVE_ACCOUNT>", "aws:RequestedRegion": "<REGION>"}
+      }
+    }
+  ]
+}

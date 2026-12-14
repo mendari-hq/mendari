@@ -164,6 +164,7 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
     from mendari.core.audit import VERDICTS
     from mendari.core.spec import Effect, Outcome, Priority
     from mendari.core.workflow_runs import BLOCKED, OTHER, SAME, SETTLED, WAITS
+    from mendari.hub.publications import Cause
     from mendari.hub.yank import SEVERITIES
 
     effects = (*(effect.value for effect in Effect), None)  # None: an undeclared action's
@@ -198,7 +199,8 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
         },
         "registry": {
             # How grave a recall is: an engine that pulled the version branches on it.
-            "agent.yanked": {"severity": SEVERITIES},
+            "agent.recalled": {"severity": SEVERITIES},
+            "agent.yanked": {"cause": get_args(Cause)},
             "hub_yanks.record": {"severity": SEVERITIES},
         },
     }

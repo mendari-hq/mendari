@@ -1,30 +1,46 @@
-# Mendari on Kubernetes: the step that migrates the database, for an upgrade to a release that
-# raises its schema's mark (ADR-0028, docs/operations/upgrades.md). Not at an install: the first
-# engine makes the database. A release's notes say when it migrates; `mendari migrate --db ...
-# --check`, run with the new release, says so too, and writes nothing.
+# Upgrade an existing installation with every older writer stopped.
+# Follow docs/operations/upgrades.md for the verified backup, registry
+# signing checks and preflight. Moving between 0.5.0 and 0.5.1 requires
+# the same drain even when the engine is the only store and stays at /5.
+# Use the new image digest. Check the cluster and namespace before starting.
 #
-# Until it has run, a pod of the new release opens the database to read only and is never ready,
-# and once it has run, a pod of the older release can write nothing more: so, in this order.
-# Set `image:` below to the new release, by digest, as in mendari.yaml.
+# 1. Stop new requests, automatic retries and schedules. Prevent scaling or
+#    reconciliation from recreating the old pods during maintenance.
+#      kubectl patch cronjob mendari-daily -p '{"spec":{"suspend":true}}'
+#      kubectl scale deployment/mendari --replicas=0
+#      kubectl get jobs -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[*].name,ACTIVE:.status.active,STATE:.status.conditions[*].type'
+#      kubectl get pods -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[*].name,PHASE:.status.phase'
+#    Suspension leaves existing Jobs running. Include older, unlabelled Jobs
+#    owned by mendari-daily and their pods. Confirm every Job is terminal, no
+#    worker is starting, running or terminating, and all other writers have
+#    exited. Account for interrupted requests, payments and uploads. Stop here
+#    if the drain cannot be established.
 #
-#   1. Stop every engine of the older release, and its daily job:
-#        kubectl scale deployment/mendari --replicas=0
-#        kubectl patch cronjob mendari-daily -p '{"spec":{"suspend":true}}'
-#        kubectl wait --for=delete pod -l app=mendari --timeout=5m
-#   2. Back the database up: going back across the migration is its restore
-#      (docs/operations/incident-runbook.md).
-#        pg_dump --format=custom --file mendari-before-upgrade.dump "$DATABASE_URL"
-#   3. Migrate it by name, with the new release, and read what it did:
-#        kubectl delete job mendari-migrate --ignore-not-found
-#        kubectl apply -f migrate.yaml
-#        kubectl wait --for=condition=complete job/mendari-migrate --timeout=15m
-#        kubectl logs job/mendari-migrate
-#   4. Start the new release: both `image:` fields of mendari.yaml set to it, then
-#        kubectl apply -f mendari.yaml
-#        kubectl patch cronjob mendari-daily -p '{"spec":{"suspend":false}}'
+# 2. Take the final checkpoint and verify the quiescent backup by restoring
+#    it in isolation. Use the verified direct database for the dump and Job.
+#      pg_dump --format=custom --file mendari-before-upgrade.dump "$DATABASE_URL"
+#    Recheck the serving and direct preflight plan and both marks.
 #
-# A migration that fails (`kubectl logs job/mendari-migrate` says why) leaves each store as it
-# was: start the older release again (mendari.yaml as it was).
+# 3. For a pending migration, retain the earlier Job's evidence and confirm
+#    that it has finished before removing it. Apply the new migration once.
+#      kubectl delete job mendari-migrate --ignore-not-found
+#      kubectl apply -f migrate.yaml
+#      kubectl wait --for=condition=complete job/mendari-migrate --timeout=15m
+#      kubectl logs job/mendari-migrate
+#    On failure, timeout or lost output, keep writers stopped. The stores
+#    commit independently. Inspect both marks, logs, identities and checkpoint
+#    continuity before retrying. If the registry has signed or its history is
+#    uncertain, preserve the current database and repair forward.
+#
+# 4. After verifying both stores and their chains, set both images in
+#    mendari.yaml to the tested release digest and keep the CronJob's
+#    spec.suspend set to true during rollout. Keep admission closed.
+#      kubectl apply -f mendari.yaml
+#      kubectl rollout status deployment/mendari --timeout=5m
+#    Check readiness, both stores and the required independent signing proof.
+#    Reconcile missed jobs before resuming. A missed run may start immediately.
+#      kubectl patch cronjob mendari-daily -p '{"spec":{"suspend":false}}'
+#    Resume admission only when the cutover checks pass.
 apiVersion: batch/v1
 kind: Job
 metadata:

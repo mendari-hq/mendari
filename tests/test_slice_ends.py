@@ -757,20 +757,27 @@ def test_a_case_its_slice_s_time_ended_says_the_calls_it_could_not_count(
 REFUSALS = {"cut_refusal", "EvaluationUnrecorded", "EvaluationCut"}
 
 
-def test_every_refusal_of_a_slice_says_it_in_the_job_s_own_words() -> None:
-    """Every refusal `evals/store_jobs.py` makes of a slice (`cut_refusal`,
+@pytest.mark.parametrize(
+    ("module", "expected"),
+    [
+        ("store_jobs", ["EvaluationUnrecorded", "EvaluationUnrecorded", "cut_refusal"]),
+        ("_job_steps", ["EvaluationUnrecorded", "cut_refusal"]),
+    ],
+)
+def test_every_refusal_of_a_slice_says_it_in_the_job_s_own_words(
+    module: str, expected: list[str]
+) -> None:
+    """Every first or replayed refusal of a slice (`cut_refusal`,
     `EvaluationUnrecorded`, `EvaluationCut` with `work="slice"`) is given its words (`said`:
     `errors.slice_cut`, `slice_unkept`): the words a refusal of the work in general would have
     ("none of its cases was kept", once) are never a slice's."""
-    tree = ast.parse((ROOT / "src" / "mendari" / "evals" / "store_jobs.py").read_text())
+    tree = ast.parse((ROOT / "src" / "mendari" / "evals" / f"{module}.py").read_text())
     made = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and getattr(node.func, "id", None)
-        in {"cut_refusal", "EvaluationUnrecorded", "EvaluationCut"}
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in REFUSALS
     ]
-    assert len(made) == 2
+    assert sorted(getattr(node.func, "id", "") for node in made) == expected
     for node in made:
         named = {keyword.arg: keyword.value for keyword in node.keywords}
         work = named.get("work")

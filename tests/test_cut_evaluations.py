@@ -304,7 +304,7 @@ def test_a_slice_that_fails_as_the_drain_ends_still_writes_its_job_failed(
         deadline.stop_by(time.monotonic() - 0.01)  # claimed; then the drain ends
         raise StoreError("the agent this job runs is no longer the one it was created for")
 
-    def failed_behind_a_writer(self: JobStore, *args: Any) -> Any:
+    def failed_behind_a_writer(self: JobStore, *args: Any, **kwargs: Any) -> Any:
         held = threading.Event()
 
         def another_writer() -> None:  # its own waits begun before the drain ended
@@ -316,7 +316,7 @@ def test_a_slice_that_fails_as_the_drain_ends_still_writes_its_job_failed(
         writer.start()
         assert held.wait(5)
         try:
-            return real_fail(self, *args)
+            return real_fail(self, *args, **kwargs)
         finally:
             writer.join(5)
 

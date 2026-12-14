@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
-from mendari.core import ids, tenancy
-from mendari.core.audit._base import _now, _record, _scope
+from mendari.core import clock, ids, tenancy
+from mendari.core.audit._base import _now, _record, _scope, _sha
 from mendari.core.audit._decisions import _Decisions
 from mendari.core.audit._schema import Rating
-from mendari.core.db import Insert, Read, Update, Write
-from mendari.errors import ReviewError, UnknownCard
+from mendari.core.db import Insert, Read, Session, Update, Write, within
+from mendari.core.idempotency import KeyRow, Replay
+from mendari.errors import ReviewError, StoreBusy, UnknownCard
+from mendari.log_format import event_hash
 
 # A rating's row (`feedback`), its columns in order.
 FEEDBACK_COLUMNS = (
@@ -28,12 +31,148 @@ FEEDBACK_COLUMNS = (
 )
 
 
+# Use the per-decision sequence index for both ends of a card's history.
+# Filtering the endpoints by event kind can force a scan of all cards.
+_FEEDBACK_PAGE = 128
+_FEEDBACK_SECONDS = 5.0
+_FEEDBACK_FIELDS = (
+    "SELECT seq, decision_id, event, created_at, prev_hash, hash, "
+    "CASE WHEN event='card.feedback' AND length(payload)<=16384 THEN payload END AS payload "
+)
+_INVALID_FEEDBACK = "the recorded card feedback cannot be verified"
+
+
+def _card_read(cards: Sequence[str]) -> Read:
+    scope, scoped = _scope()
+    marks = ", ".join("?" for _ in cards)
+    return Read(
+        "SELECT d.id, d.org, d.agent_id, e.seq, e.event, e.payload, "
+        "(SELECT h.seq FROM audit_events h WHERE h.decision_id=d.id "
+        "ORDER BY h.seq DESC LIMIT 1) AS latest FROM decisions d "
+        "LEFT JOIN audit_events e ON e.seq = (SELECT f.seq FROM audit_events f "
+        "WHERE f.decision_id=d.id ORDER BY f.seq LIMIT 1) "
+        f"WHERE d.id IN ({marks}) AND {scope}",
+        (*cards, *scoped),
+    )
+
+
+def _authorized(
+    rows: Sequence[Mapping[str, Any]], agent_id: str, cards: Sequence[str]
+) -> dict[str, Mapping[str, Any]]:
+    requester = tenancy.requester()
+    allowed = {}
+    for row in rows:
+        if row["agent_id"] != agent_id or row["event"] != "decision.created":
+            continue
+        try:
+            created = json.loads(row["payload"])
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(created, dict) or created.get("org", row["org"]) != row["org"]:
+            continue
+        if requester is None or created.get("requested_by") == requester:
+            allowed[row["id"]] = row
+    unknown = [f"feedback[{at}]" for at, card in enumerate(cards) if card not in allowed]
+    if unknown:
+        raise UnknownCard(f"no card of this service: {', '.join(unknown)}")
+    return allowed
+
+
+def _feedback_time(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise ReviewError(_INVALID_FEEDBACK)
+    try:
+        when = datetime.fromisoformat(value)
+        if when.tzinfo is not None:
+            return when.astimezone(UTC)
+    except (ValueError, OverflowError):
+        pass
+    raise ReviewError(_INVALID_FEEDBACK)
+
+
+def _observation(
+    entry: Mapping[str, Any], row: Mapping[str, Any], service: str, item: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """A match is one recorded observation, including historical UTC spellings.
+    An old disagreement is ambiguous and leaves the entire batch unchanged."""
+    payload = entry["payload"]
+    if (
+        entry["event"] != "card.feedback"
+        or entry["decision_id"] != row["id"]
+        or not isinstance(payload, str)
+        or not isinstance(entry["prev_hash"], str)
+        or not isinstance(entry["created_at"], str)
+        or event_hash(entry["prev_hash"], row["id"], "card.feedback", payload, entry["created_at"])
+        != entry["hash"]
+    ):
+        raise ReviewError(_INVALID_FEEDBACK)
+    try:
+        kept = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise ReviewError(_INVALID_FEEDBACK) from None
+    if not isinstance(kept, dict) or kept.get("org") != row["org"]:
+        raise ReviewError(_INVALID_FEEDBACK)
+    if (
+        kept.get("service") != service
+        or kept.get("outcome") != item["outcome"]
+        or _feedback_time(kept.get("outcome_timestamp"))
+        != _feedback_time(item["outcome_timestamp"])
+    ):
+        return None
+    if kept.get("accepted_suggestions") != list(item.get("accepted_suggestions") or []) or kept.get(
+        "override_reason"
+    ) != item.get("override_reason"):
+        raise ReviewError("the same card outcome and time have conflicting feedback codes")
+    return {**entry, "payload": kept}
+
+
+def _previous_feedback(
+    db: Session,
+    rows: Mapping[str, Mapping[str, Any]],
+    service: str,
+    items: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Read bounded pages for these cards only. Never keep an unrelated event payload."""
+    wanted = {str(item["card"]): item for item in items}
+    ids = [card for card, row in rows.items() if row["latest"] != row["seq"]]
+    if not ids:
+        return {}
+    matches: dict[str, dict[str, Any]] = {}
+    marks = ", ".join("?" for _ in ids)
+    after: tuple[str, int] | None = None
+    while True:
+        more = "" if after is None else " AND (decision_id, seq) > (?, ?)"
+        page = db.all(
+            _FEEDBACK_FIELDS + f"FROM audit_events WHERE decision_id IN ({marks}){more} "
+            "ORDER BY decision_id, seq LIMIT ?",
+            (*ids, *(after or ()), _FEEDBACK_PAGE),
+        )
+        for event in page:
+            if event["event"] != "card.feedback":
+                continue
+            card = event["decision_id"]
+            found = _observation(event, rows[card], service, wanted[card])
+            if found is not None:
+                matches.setdefault(card, found)
+        if len(page) < _FEEDBACK_PAGE:
+            return matches
+        after = page[-1]["decision_id"], page[-1]["seq"]
+
+
+def _card_references(events: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    return (
+        *(e["prev_hash"] for e in events),
+        _sha(["card.feedback/1", *[e["hash"] for e in events]]),
+    )
+
+
 class _Feedback(_Decisions):
     def record_card_feedback(
         self, agent_id: str, service: str, items: Sequence[Mapping[str, Any]]
     ) -> list[dict[str, Any]]:
         """What clinicians did with CDS Hooks cards (`POST /cds-services/{id}/feedback`, LP-23f),
-        one `card.feedback` event per item, all or none, in one transaction. An item is its card
+        one `card.feedback` event per distinct observation. All new events and an optional
+        request key commit together. An item is its card
         (the card's uuid is its decision's id) and what the feedback says, as codes and ids:
         `outcome`, `accepted_suggestions`, `override_reason` (`{system, code}` or None) and
         `outcome_timestamp`. Each chained event also names the `service` and who sent the
@@ -47,42 +186,80 @@ class _Feedback(_Decisions):
         cards = [str(item["card"]) for item in items]
         if not cards:
             return []
-        unique_cards = list(dict.fromkeys(cards))
-        requester = tenancy.requester()
-        scope, scoped = _scope()
-        marks = ", ".join("?" for _ in unique_cards)
-        # The cards' decisions, each with who asked for it (its `decision.created`), in the
-        # opening; their events in one write sent with its COMMIT (ADR-0038).
-        cards_read = Read(
-            "SELECT d.id, d.org, d.agent_id, e.payload FROM decisions d "
-            "LEFT JOIN audit_events e ON e.decision_id = d.id AND e.event = 'decision.created' "
-            f"WHERE d.id IN ({marks}) AND {scope}",
-            (*unique_cards, *scoped),
-        )
-        with self._db.session(exclusive=True, reads=[cards_read]) as db:
-            rows = {row["id"]: row for row in db.found[0] if row["agent_id"] == agent_id}
-            if requester is not None and rows:
-                asked = {
-                    id_: json.loads(row["payload"] or "{}").get("requested_by")
-                    for id_, row in rows.items()
-                }
-                rows = {id_: row for id_, row in rows.items() if asked.get(id_) == requester}
-            unknown = [f"feedback[{at}]" for at, card in enumerate(cards) if card not in rows]
-            if unknown:  # by where each is in the request: an error does not repeat a value
-                raise UnknownCard(f"no card of this service: {', '.join(unknown)}")
-            entries = []
-            for item in items:
-                card = str(item["card"])
-                payload = {
-                    "service": service,
-                    "outcome": item["outcome"],
-                    "accepted_suggestions": list(item.get("accepted_suggestions") or []),
-                    "override_reason": item.get("override_reason"),
-                    "outcome_timestamp": item["outcome_timestamp"],
-                    "reporter": requester,
-                }
-                entries.append((card, self._bound(payload, rows[card]["org"])))
-            return self._append_many(db, "card.feedback", entries)
+        if len(cards) > 50 or len(set(cards)) != len(cards):
+            raise ReviewError("send at most 50 distinct cards")
+        read = _card_read(cards)
+        claim = self.keyed("card_feedback")
+        # History may be long. On overlap only the selected cards' own
+        # sequence witnesses cause a reread. Never wait on a peer's history
+        # while holding the writer, or start a fresh timeout on each pass.
+        ends = clock.monotonic() + _FEEDBACK_SECONDS
+        with within(ends):
+            for _ in range(4):
+                with self._db.snapshot() as db:
+                    checked = _authorized(db.all(read.sql, read.params), agent_id, cards)
+                    prior = _previous_feedback(db, checked, service, items)
+                if clock.monotonic() >= ends:
+                    break
+                with self._db.session(exclusive=True, reads=[read, *self.key_reads(claim)]) as db:
+                    if claim is not None:
+                        claim.check_opening(db.found[-1][0])
+                    rows = _authorized(db.found[0], agent_id, cards)
+                    if checked != rows:
+                        continue
+                    entries = []
+                    for item in items:
+                        card = str(item["card"])
+                        if card in prior:
+                            continue
+                        payload = {
+                            "service": service,
+                            "outcome": item["outcome"],
+                            "accepted_suggestions": list(item.get("accepted_suggestions") or []),
+                            "override_reason": item.get("override_reason"),
+                            "outcome_timestamp": item["outcome_timestamp"],
+                            "reporter": tenancy.requester(),
+                        }
+                        entries.append((card, self._bound(payload, rows[card]["org"])))
+                    fresh = self._append_many(db, "card.feedback", entries)
+                    prior.update({e["decision_id"]: e for e in fresh})
+                    events = [prior[card] for card in cards]
+                    if claim is not None:
+                        ids = _card_references(events)
+                        db.commit_with(self.key_written(db, claim, ids), "")
+                        self.key_settled(db, claim, ids)
+                    return events
+        raise StoreBusy("row", "the card feedback changed while it was being checked")
+
+    def replay_card_feedback(
+        self, key: KeyRow, agent_id: str, service: str, items: Sequence[Mapping[str, Any]]
+    ) -> Replay | None:
+        """Use the ordered indexed predecessors and check every original observation."""
+        cards = [str(item["card"]) for item in items]
+        prior = key.ids[:-1]
+        if not cards or len(prior) != len(cards) or len(set(prior)) != len(cards):
+            return None
+        read = _card_read(cards)
+        with self._db.snapshot() as db:
+            rows = _authorized(db.all(read.sql, read.params), agent_id, cards)
+            if any(row["org"] != key.org for row in rows.values()):
+                return None
+            marks = ", ".join("?" for _ in prior)
+            held = db.all(
+                _FEEDBACK_FIELDS + f"FROM audit_events WHERE prev_hash IN ({marks}) "
+                f"AND decision_id IN ({marks})",
+                (*prior, *cards),
+            )
+        by_before = {e["prev_hash"]: e for e in held}
+        if len(held) != len(cards) or by_before.keys() != set(prior):
+            return None
+        events = [by_before[locator] for locator in prior]
+        if _card_references(events) != key.ids:
+            return None
+        for item, card, event in zip(items, cards, events, strict=True):
+            if _observation(event, rows[card], service, item) is None:
+                return None
+        return Replay({"recorded": len(items)})
 
     def record_feedback(
         self,
@@ -110,24 +287,29 @@ class _Feedback(_Decisions):
         feedback_id = str(ids.uuid4())
         created_at = _now()
         scope, scoped = _scope()
+        claim = self.keyed("feedback")
+        decision = Read(
+            f"SELECT agent_id, record, org AS decision_org FROM decisions d "
+            f"WHERE id = ? AND {scope}",
+            (decision_id, *scoped),
+        )
         reads = [
-            Read(
-                f"SELECT agent_id, record, org FROM decisions d WHERE id = ? AND {scope}",
-                (decision_id, *scoped),
-            ),
             Read(
                 "SELECT id FROM feedback WHERE decision_id = ? AND COALESCE(reporter, '') = ? "
                 "AND superseded_by IS NULL",
                 (decision_id, reporter or ""),
             ),
             *self._note_reads(),
+            self.key_lookup(claim, decision),
         ]
         # The decision, the rating it replaces and the facts a note needs, in the opening; the
         # rating, the replaced one's supersession, the note and the event in one write sent with
         # its COMMIT (ADR-0038).
         with self._db.session(exclusive=True, reads=reads) as db:
-            found, earlier, *noted = db.found
-            if not found:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            earlier, *noted, found = db.found
+            if not found or found[0]["decision_org"] is None:
                 raise ReviewError(f"unknown decision {decision_id}")
             row = found[0]
             answer = None if expected is None else _right_answer(_record(row["record"]), expected)
@@ -158,9 +340,10 @@ class _Feedback(_Decisions):
                 "expected": answer,
                 "replaces": previous["id"] if previous else None,
             }
-            chained = self._bound(payload, row["org"])
-            self._append(db, decision_id, "feedback.recorded", chained)
-            db.commit_with([*writes, *kept], "")
+            chained = self._bound(payload, row["decision_org"])
+            (event,) = self._append_many(db, "feedback.recorded", [(decision_id, chained)])
+            writes.extend(kept)
+            self.commit_event(db, claim, event, writes)
         return {
             "id": feedback_id,
             "decision_id": decision_id,

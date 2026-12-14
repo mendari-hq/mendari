@@ -1,5 +1,17 @@
 {
- "compatible": [],
+ "compatible": [
+  {
+   "document": "written_rounds.report",
+   "keys": [
+    "criteria.*.clinician_agreement.kappa.interval.reason",
+    "criteria.*.judge_agreement.kappa.interval.high",
+    "criteria.*.judge_agreement.kappa.interval.low",
+    "criteria.*.judge_agreement.pass_fail_kappa.interval.high",
+    "criteria.*.judge_agreement.pass_fail_kappa.interval.low"
+   ],
+   "reason": "The published 0.5.0 writer and reader already use these fields. A bootstrap interval gives low and high when estimable, or a reason when any draw is undefined. The existing grade calculation and report format are unchanged."
+  }
+ ],
  "documents": {
   "decisions.record": [
    "agent",

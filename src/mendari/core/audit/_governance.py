@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from mendari.core import ids, tenancy
-from mendari.core.audit._base import _now
+from mendari.core.audit._base import _instant, _now
 from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import NOTICE_EVENT
 from mendari.core.db import GUARD, Insert, Read, Update, read_back, unique_violation, wrote
@@ -64,27 +64,51 @@ class _Governance(_Replays):
             "created_at": _now(),
             "expires_at": expires_at,
         }
-        with self._db.session(exclusive=True, reads=[]) as db:
-            self._append(db, f"governance:{approval['id']}", "governance.approved", approval)
+        claim = self.keyed("approval")
+        with self._db.session(exclusive=True, reads=self.key_reads(claim)) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            (event,) = self._append_many(
+                db, "governance.approved", [(f"governance:{approval['id']}", approval)]
+            )
             row = (tuple(approval.values()),)
-            db.commit_with([Insert("governance_approvals", tuple(approval), row)], "")
+            written = Insert(
+                "governance_approvals",
+                tuple(approval),
+                row,
+            )
+            self.commit_event(db, claim, event, [written])
         return approval
 
-    def acknowledge_notice(self, chain_id: str, *, version: str, actor: str) -> bool:
+    def acknowledge_notice(
+        self, chain_id: str | None, *, version: str, actor: str, required: bool = False
+    ) -> bool:
         """A person's acknowledgement of a notice version (`mendari.notices`), chained once under
         `chain_id` (`notice:<version>:<principal id>`). False: already acknowledged."""
-        if self.notice_acknowledged(chain_id):  # no chain lock for an answer already given
+        claim = self.keyed("notice")
+        if claim is None and (chain_id is None or self.notice_acknowledged(chain_id)):
             return False
         given = Read(
             "SELECT seq FROM audit_events WHERE decision_id = ? AND event = ?",
             (chain_id, NOTICE_EVENT),
         )
-        with self._db.session(exclusive=True, reads=[given]) as db:
-            if db.found[0]:
-                return False
-            payload = {"version": version, "actor": actor, "org": tenancy.current()}
-            self._append(db, chain_id, "notice.acknowledged", payload)  # written as it ends
-        return True
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, given)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[0][0])
+            made = False
+            if chain_id is not None and (not db.found[0] or db.found[0][0]["seq"] is None):
+                payload = {"version": version, "actor": actor, "org": tenancy.current()}
+                self._append(db, chain_id, "notice.acknowledged", payload)
+                made = True
+            if claim is not None:
+                # Even a cached acknowledgement has a version. A later notice must
+                # never be accepted on the strength of a resend of this request.
+                mode = "none" if chain_id is None else "required" if required else "optional"
+                claim.committed_kind = f"notice/1/{mode}"
+                answered = (version,)
+                db.commit_with(self.key_written(db, claim, answered), "")
+                self.key_settled(db, claim, answered)
+            return made
 
     def notice_acknowledged(self, chain_id: str) -> bool:
         with self._db.session(exclusive=False) as db:
@@ -137,6 +161,8 @@ class _Governance(_Replays):
         earlier = [] if hold_id is None else [Read(_HOLD_BY_ID, (hold_id,))]
         try:
             with self._db.session(exclusive=True, reads=[*earlier, *self.key_reads(claim)]) as db:
+                if claim is not None:
+                    claim.check_opening(db.found[-1][0])
                 if earlier and db.found[0]:
                     before = _made_before(dict(db.found[0][0]), hold)
                     wrote()  # an earlier try's commit, found: the request made this hold
@@ -181,6 +207,8 @@ class _Governance(_Replays):
         )
         claim, answered = self.keyed("lift"), (hold_id,)
         with self._db.session(exclusive=True, reads=[active, *self.key_reads(claim)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
             if not db.found[0]:
                 return False
             row = db.found[0][0]
@@ -222,8 +250,11 @@ class _Governance(_Replays):
             "SELECT id FROM governance_approvals WHERE id = ? AND org = ? AND revoked_at IS NULL",
             (approval_id, org),
         )
-        with self._db.session(exclusive=True, reads=[live]) as db:
-            if not db.found[0]:
+        claim = self.keyed("revoke_approval")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if not db.found[0] or db.found[0][0]["id"] is None:
                 return False
             revoked = Update(
                 "governance_approvals",
@@ -233,8 +264,10 @@ class _Governance(_Replays):
                 where="revoked_at IS NULL",
             )
             payload = self._bound({"id": approval_id, "revoked_by": revoked_by}, org)
-            self._append(db, f"governance:{approval_id}", "governance.revoked", payload)
-            db.commit_with([revoked], "")
+            (event,) = self._append_many(
+                db, "governance.revoked", [(f"governance:{approval_id}", payload)]
+            )
+            self.commit_event(db, claim, event, [revoked])
         return True
 
     def approvals(self, agent_id: str | None = None) -> list[dict[str, Any]]:
@@ -272,15 +305,23 @@ class _Governance(_Replays):
             "AND agent_digest = ? AND revoked_at IS NULL",
             (approval["org"], agent_id, agent_digest),
         )
-        with self._db.session(exclusive=True, reads=[live]) as db:
-            if db.found[0]:
+        claim = self.keyed("registry_approval")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if db.found[0] and db.found[0][0]["id"] is not None:
                 # One live approval a digest, so revoking it stops automation at once.
                 raise ReviewError("this digest is approved already: revoke that approval first")
-            self._append(
-                db, f"registry_approval:{approval['id']}", "registry_agent.approved", approval
+            (event,) = self._append_many(
+                db, "registry_agent.approved", [(f"registry_approval:{approval['id']}", approval)]
             )
             row = (tuple(approval.values()),)
-            db.commit_with([Insert("registry_approvals", tuple(approval), row)], "")
+            written = Insert(
+                "registry_approvals",
+                tuple(approval),
+                row,
+            )
+            self.commit_event(db, claim, event, [written])
         return approval
 
     def revoke_registry_approval(self, approval_id: str, *, revoked_by: str) -> bool:
@@ -290,8 +331,11 @@ class _Governance(_Replays):
             "SELECT id FROM registry_approvals WHERE id = ? AND org = ? AND revoked_at IS NULL",
             (approval_id, org),
         )
-        with self._db.session(exclusive=True, reads=[live]) as db:
-            if not db.found[0]:
+        claim = self.keyed("revoke_registry_approval")
+        with self._db.session(exclusive=True, reads=[self.key_lookup(claim, live)]) as db:
+            if claim is not None:
+                claim.check_opening(db.found[-1][0])
+            if not db.found[0] or db.found[0][0]["id"] is None:
                 return False
             revoked = Update(
                 "registry_approvals",
@@ -301,8 +345,10 @@ class _Governance(_Replays):
                 where="revoked_at IS NULL",
             )
             payload = self._bound({"id": approval_id, "revoked_by": revoked_by}, org)
-            self._append(db, f"registry_approval:{approval_id}", "registry_agent.revoked", payload)
-            db.commit_with([revoked], "")
+            (event,) = self._append_many(
+                db, "registry_agent.revoked", [(f"registry_approval:{approval_id}", payload)]
+            )
+            self.commit_event(db, claim, event, [revoked])
         return True
 
     def registry_approvals(self, agent_id: str | None = None) -> list[dict[str, Any]]:
@@ -333,13 +379,18 @@ class _Governance(_Replays):
         two, the one that expires last, as a decision's write reads it under the chain's lock
         (`_write.Stops`, ADR-0037)."""
         org = tenancy.current() or tenancy.DEFAULT_ORG
-        with self._db.session(exclusive=False) as db:
-            return db.one(
+        rows = self._db.select(
+            Read(
                 "SELECT * FROM governance_approvals WHERE org = ? AND agent_id = ? "
-                "AND agent_digest = ? AND revoked_at IS NULL AND expires_at > ? "
+                "AND agent_digest = ? AND revoked_at IS NULL "
                 "ORDER BY expires_at DESC, id LIMIT 1",
-                (org, agent_id, agent_digest, _now()),
+                (org, agent_id, agent_digest),
             )
+        )
+        # Select exactly the row that stop_reads will check at publication.
+        # Text order against a UTC cutoff can reject a still-current offset
+        # time or admit its equivalent once it has already expired.
+        return rows[0] if rows and _instant(rows[0]["expires_at"]) > _instant(_now()) else None
 
     def governance_approval(self, approval_id: str) -> dict[str, Any] | None:
         """One of this request's organization's risk approvals, by its id, in force or not: what

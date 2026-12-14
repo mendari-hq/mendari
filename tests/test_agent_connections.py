@@ -39,7 +39,7 @@ from mendari.core.connections import (
 )
 from mendari.core.connections import PUBLIC as PUBLIC_ONLY
 from mendari.core.phi import PhiPolicy, key_id
-from mendari.errors import MendariError, ProviderError
+from mendari.errors import MendariError, ProviderError, StoreBusy
 from mendari.providers import reach, upstream
 from mendari.providers.agent import ENDPOINT_ENV, TOKEN_ENV, Connection, Live
 from mendari.providers.http import ALLOWED_ORIGINS_ENV
@@ -1062,6 +1062,39 @@ def test_a_check_sends_its_own_scope_s_upstream_key(
         upstream.derive(upstream.check_scope(name), "reader", "answer", 0, 0)
         for name in ("check-one", "check-two")
     ]
+
+
+@pytest.mark.parametrize("failure", ["empty", "without-input", "unreadable", "busy"])
+def test_no_check_is_sent_without_a_usable_synthetic_example(
+    lite: Store, outside: Outside, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    assert put(lite, token=TOKEN).status_code == 200
+
+    def unavailable(*args: Any) -> list[Any]:
+        if failure == "busy":
+            raise StoreBusy("row")
+        if failure == "unreadable":
+            raise MendariError("synthetic unreadable examples")
+        return [] if failure == "empty" else [None, {}, {"input": None}]
+
+    monkeypatch.setattr(connection_routes, "load_cases", unavailable)
+    reply = lite.client.post(f"{AT}/check", headers=lite.as_(ORG_A, "admin"))
+    assert reply.status_code == (503 if failure == "busy" else 409)
+    assert ("retry-after" in reply.headers) == (failure == "busy")
+    assert outside.seen == [] and "synthetic unreadable" not in reply.text
+
+
+def test_an_unusable_example_is_skipped_before_requesting_the_first_usable_one(
+    lite: Store, outside: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert put(lite, token=TOKEN).status_code == 200
+    load = connection_routes.load_cases
+    monkeypatch.setattr(
+        connection_routes, "load_cases", lambda agent: [{"input": None}, *load(agent)]
+    )
+    reply = lite.client.post(f"{AT}/check", headers=lite.as_(ORG_A, "admin"))
+    assert reply.status_code == 200 and reply.json()["ok"] and len(outside.seen) == 1
+    assert reply.json()["example"] == "a refill request goes to the refill queue"
 
 
 def test_the_check_sends_the_agents_own_example_and_says_what_came_back_in_fixed_words(

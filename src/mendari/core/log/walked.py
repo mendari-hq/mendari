@@ -56,8 +56,9 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from mendari.core.canonical import canonical
 from mendari.core.db import Insert, Session
+from mendari.core.log import ENGINE, REGISTRY, Layout
 from mendari.core.log.tiles import Checked, Tiles, Walk, edge_from, right_edge
-from mendari.log_format import TILE_HEIGHT, LogRefused
+from mendari.log_format import TILE_HEIGHT, LogRefused, Recall
 
 FORMAT = "mendari.log-walked/1"
 # The HKDF label of the MAC's key: no other key of Mendari is derived under it.
@@ -90,25 +91,33 @@ def written(origin: str, checked: Checked, key: bytes) -> Insert:
         "keys": [[leaf, note] for leaf, note in walk.keys],
         "edge": [base64.b64encode(tile).decode() for tile in right_edge(checked.tree)],
     }
+    if walk.layout is REGISTRY:
+        # An engine's existing checkpoint stays byte-compatible. A registry cannot resume
+        # from one, even if the two logs were given the same origin and key by mistake.
+        said["recalls"] = [
+            [item.version, item.index, item.event_hash] for item in walk.recalls.values()
+        ]
     data = canonical(said).encode()
     return Insert(
-        "log_walked",
+        walk.layout.walked,
         ("one", "walk", "mac"),
         ((1, data, _mac(key, data)),),
         "ON CONFLICT (one) DO UPDATE SET walk = excluded.walk, mac = excluded.mac",
     )
 
 
-def resumed(db: Session, origin: str, stored: Tiles, key: bytes) -> Checked | None:
+def resumed(
+    db: Session, origin: str, stored: Tiles, key: bytes, *, layout: Layout = ENGINE
+) -> Checked | None:
     """The log as the stored checkpoint has it checked, where it may be taken (the module's
     docstring); None where the walk starts from leaf 0."""
-    row = db.one(READ)
+    row = db.one(f"SELECT walk, mac FROM {layout.walked} WHERE one = 1")
     if row is None or not isinstance(row["walk"], bytes) or not isinstance(row["mac"], bytes):
         return None
     if not hmac.compare_digest(_mac(key, row["walk"]), row["mac"]):
         return None
     try:
-        checked = _read(json.loads(row["walk"]), origin)
+        checked = _read(json.loads(row["walk"]), origin, layout=layout)
         if checked is None or not 0 < checked.size <= stored.size:
             return None
         below = Tiles(checked.size, stored.tile)
@@ -120,11 +129,13 @@ def resumed(db: Session, origin: str, stored: Tiles, key: bytes) -> Checked | No
     return checked
 
 
-def _read(said: Any, origin: str) -> Checked | None:
+def _read(said: Any, origin: str, *, layout: Layout = ENGINE) -> Checked | None:
     """The memory a checkpoint's text holds, where it is of this log and in its form."""
     if not isinstance(said, Mapping) or said.get("format") != FORMAT:
         return None
     if said.get("origin") != origin:
+        return None
+    if ("recalls" in said) != (layout is REGISTRY):
         return None
     size, streams, keys, edge = said["size"], said["streams"], said["keys"], said["edge"]
     counts = said["counts"]
@@ -146,6 +157,18 @@ def _read(said: Any, origin: str) -> Checked | None:
     ):
         return None
     tiles = [base64.b64decode(tile, validate=True) for tile in edge]  # as wide as `edge_from` asks
+    recalled: dict[str, Recall] = {}
+    for version, index, digest in said.get("recalls", []):
+        if not (
+            isinstance(version, str)
+            and version not in recalled
+            and _count(index)
+            and 0 < index < size
+            and isinstance(digest, str)
+            and len(bytes.fromhex(digest)) == 32
+        ):
+            return None
+        recalled[version] = Recall(version, index, digest)
     walk = Walk(
         said["seq"],
         said["chained"],
@@ -154,6 +177,8 @@ def _read(said: Any, origin: str) -> Checked | None:
         dict(streams),
         [(leaf, note) for leaf, note in keys],
         dict(counts),
+        layout,
+        recalled,
     )
     return Checked(walk, edge_from(size, tiles))
 

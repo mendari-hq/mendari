@@ -84,14 +84,132 @@ mendari log verify --dir backups/log --entry entry.json
 
 `mendari log verify` reads the folder with `mendari.log_format` alone. The project's second
 verifier, written apart in TypeScript (`verifiers/log/`), checks the same folder:
-`node dist/src/cli.js verify-dir backups/log --entry entry.json`. Both hold the whole tree in
-memory while they check it, about linearly in its leaves: measured on folders of 300,001 and
-1,000,001 leaves, `mendari log verify` took 0.20 and 0.57 GB of memory (2 and 8 seconds), the second
-verifier 0.48 and 1.07 GB (8 and 25 seconds). Give the machine that checks a folder about 0.6 GB
-per million leaves for the first and 1.1 GB per million for the second: about 6 GB and 10 GB for
-a site of ten million events. A client of the API
+`node dist/src/cli.js verify-dir backups/log --entry entry.json`. Use a stable copy of the folder.
+The Python command streams entries and rereads heads and tiles to check that they have
+not changed. It keeps the unfinished tree path, stream positions and recalled versions.
+On one synthetic stream, peak memory was 57 MB for 300,001 leaves and 59 MB for
+1,000,001 leaves. Median times were 2.44 and 8.30 seconds on an Apple M2 Pro. Allow
+more memory for many distinct streams or recalls. The TypeScript verifier still loads
+the tree, using 0.48 and 1.07 GB in the earlier trial. Allow about 1.1 GB per million
+leaves for that verifier. See [the measurements](../decisions/ADR-0039-the-log.md).
+
+A client of the API
 (`mendari.client`, [Using the API](../guides/api.md)) given the folder's address checks that the
 heads it was served are the ones exported.
+
+## Hosted archive on S3
+
+The hosted engine can export to a dedicated, versioned S3 bucket in a separate
+account. The application database stays on Neon. This feature is opt-in.
+Local tests use synthetic data and a simulated S3 service. No account, role,
+retention lock, distribution or recovery objective is implied by installing it.
+
+**Get approval for the storage cost and irreversible retention before enabling
+this job.** The first successful request can create versions locked for six
+years. Have a separate custodian set up a fresh prefix, the bucket policy, the
+two federation roles and the read-only distribution. The [policy templates and
+acceptance procedure](https://github.com/mendari-hq/mendari/tree/main/deploy/archive)
+describe the account separation and access tests. Never reuse a prefix after
+reopening a log or copying the database to another deployment.
+
+### Production configuration
+
+Configure `MENDARI_LOG_KEY`, `MENDARI_LOG_ORIGIN` and `CRON_SECRET` first.
+Keep all archive settings in the production environment alone. An incomplete
+configuration fails startup so the deployment cannot silently sign without
+its independent history. Leave all of these settings absent on a host that
+does not participate.
+
+| Setting | Required value |
+|---|---|
+| `MENDARI_LOG_EXPORT_URL` | Public HTTPS distribution URL ending in the exact bucket prefix, without credentials, query or fragment. Use the same URL as the client's `LogTrust.export`. |
+| `MENDARI_LOG_ARCHIVE_BUCKET` | Name of the general-purpose bucket with versioning and a default COMPLIANCE lock of at least six calendar years. |
+| `MENDARI_LOG_ARCHIVE_REGION` | Regional endpoint's AWS region. |
+| `MENDARI_LOG_ARCHIVE_ACCOUNT` | Twelve-digit account ID of the independent bucket owner. |
+| `MENDARI_LOG_ARCHIVE_PREFIX` | A new private deployment path. It contains no organization identifier. |
+| `MENDARI_LOG_ARCHIVE_ROLE_ARN` | Dedicated writer in a different account from the owner. |
+| `MENDARI_LOG_ARCHIVE_INSPECTOR_ROLE_ARN` | Optional read-only inspector in the bucket account. The default role name is `mendari-archive-inspector`. |
+| `MENDARI_LOG_ARCHIVE_ROOT` | Exact verifier key text of the first engine signing key. Verify this public value through a separate trusted channel before the first export. |
+| `MENDARI_LOG_ARCHIVE_MAPPING_KEY` | Separate secret of 32 random bytes in base64. Back it up under independent custody. It authenticates progress and protects the organization mapping. Keep it across signing-key rotations. |
+
+The registry has its own history and signing keys. The hosted archive described
+here covers the engine's log. It contains entries and cryptographic evidence.
+It cannot restore a database, the original cases or the state of an external
+operation.
+
+### What a run proves
+
+The authenticated half-hourly job exchanges the production request's fresh
+Vercel OIDC token for two short sessions. The inspector checks bucket defaults
+and versioning. The writer checks the owner and each protected object. There is
+no fallback to a developer token or an ambient AWS profile. Normal decisions
+do not contact storage. The integration stops signing if it cannot authenticate
+the outside root and the prepared or committed head, including during rotation.
+
+Each run checks the next committed heads in size and time order. A private
+create-only preparation binds a single successor to its predecessor. Data and
+page receipts precede the public head. The key document advances before a head
+that needs it. The versioned checkpoint advances last. Concurrent writers must
+agree on immutable bytes and replace only a version whose ETag they checked.
+A restart verifies the checksums, versions and tenant mappings of completed
+pages before advancing. Partial pages, same-size heartbeats and a rotated key
+can all occur in one recovery.
+
+The scheduled job reserves five of its 240 seconds to record status. It
+publishes existing signatures first. A deadline can end the run before
+the local organization binding cache is refreshed. The next job reads
+the confirmed checkpoint again. If the cache remains behind, compare
+the signed and archived positions and the job history. Repeated timeouts
+can prevent even a single checkpoint from completing because each
+invocation must verify its historical data.
+
+If the archive is missing several final page receipts, the writer checks
+that all remaining pages can be reconstructed under the current limits
+before saving a replacement. An incompatible page division stops recovery.
+Keep the original files. Start with the page and stream limits that
+produced the archive. Once a repair writes a receipt, keep the same
+limits through completion, including when resuming after an interruption.
+A different split can need an intermediate bundle that was never stored.
+
+The **Signed log** check reports both signing and independent coverage. A
+partial run is unfinished. A missed hour or failed archive requires investigation.
+On a storage failure preserve the root, every version, the signed notes and
+the independent client state. Restore access and let the next job resume.
+Never erase a preparation, roll back a key document, or replace a binding to
+make the check pass. A successful local test supplies no measurement of the
+longest production gap. Measure the delay from every committed head to its
+verified public checkpoint during the authorized acceptance drill.
+
+### Organization access and recovery
+
+A signed-in administrator requests `GET /api/log/archive` without parameters.
+The server returns only that organization's opaque `bundle_id`, bundle record
+`count` and signed `size` as of a committed checkpoint, or `archive: null` until
+there is one. This response comes from an encrypted, organization-bound copy.
+A restored database can show an older size. Compare it to the independent
+checkpoint. The job refreshes the copy. The authoritative random binding and
+its reverse mapping live only in the independent archive. No browser receives
+the writer identity or chooses a storage path.
+
+The custodian grants a reader role for exactly `org/<bundle_id>/` to the
+organization's authorized principal. Public readers see the trust entry, hashes
+and signed history. Whole-log verification requires the operator's private
+entries and every stream. The custodian can recover a new, private directory
+without the application database or its signing key. Provide a fresh production
+identity through a private pipe to the command, never on the command line.
+
+```sh
+mendari log restore-archive --archive-token-stdin --dir recovered-log
+mendari log verify --dir recovered-log --entry trusted-engine-entry.json
+node dist/src/cli.js verify-dir recovered-log --entry trusted-engine-entry.json
+```
+
+Use an independently retained entry file with both verifiers. The last command
+uses the compiled TypeScript verifier from `verifiers/log`. A recovery must
+finish within the temporary session. A failed attempt can leave partial files.
+Isolate that directory and retry into a new one. Track the expiry of every
+version still needed by later heads. Have the custodian extend its lock before
+expiry. The writer cannot do that.
 
 ## How it grows
 

@@ -30,7 +30,7 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
   trip another of them counted; `held_trips`).
 
 An open has no context manager of the backend's to mark its parts, so they are read from its
-shape: its statements start with `check_baseline`, the first thing an open runs once it has its
+shape: its statements start with `_verified_baseline`, the first thing an open runs once it has its
 transaction (and, writing, the lock: on Postgres its opening, which also read the mark and the
 catalog, so an open of a current schema runs none), and its last round trip is its `COMMIT` (or
 `ROLLBACK`):
@@ -40,7 +40,7 @@ threads of its own. That holds whatever else the open runs, or is told, in betwe
 Each session names its **site**: the function that opened it, as `module:qualified name`, never
 a line. Nothing here reads the audit store (`core/audit/`) or depends on where a function lives
 in it: the database layer is wrapped (`core/db.py`: the backend's four entry points and
-`check_baseline`), and the site is whatever function called it.
+`_verified_baseline`), and the site is whatever function called it.
 
 A round trip belongs to the session of the thread that made it: the one whose connection
 carried it, or, before the session has its connection, the one that thread is opening. A
@@ -379,13 +379,16 @@ class Measured:
 class RoundTrips:
     """The counter. One is installed for the process (`install`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, lightweight: bool = False) -> None:
+        self.lightweight = lightweight
+        self.time_pipelines = lightweight
         self._guard = threading.Lock()
         self._local = threading.local()
         # The session each thread's connection carries: (thread, connection) -> session.
         self._by_connection: dict[tuple[int, int], SessionTrips] = {}
         self._windows: list[Measured] = []
         self._listeners: list[Callable[[SessionTrips], None]] = []
+        self._wire: Callable[[str, float, float], None] | None = None
         self.round_trips = 0  # every round trip since it was installed
         self.outside = 0  # of those, the ones outside any session of a backend
         self.connections = 0  # connections opened since it was installed
@@ -395,7 +398,7 @@ class RoundTrips:
         # The statements queued in each pipeline under way: (thread, connection) -> statements.
         self._pipelines: dict[tuple[int, int], list[str]] = {}
         # The statement each cursor last ran, and its session: the rows it returns are its.
-        self._cursors: weakref.WeakKeyDictionary[Any, tuple[SessionTrips, Statement]] = (
+        self._cursors: weakref.WeakKeyDictionary[Any, tuple[SessionTrips, Statement | None]] = (
             weakref.WeakKeyDictionary()
         )
 
@@ -420,6 +423,12 @@ class RoundTrips:
         """Call `listener` with every session as it ends, on the thread that ran it."""
         with self._guard:
             self._listeners.append(listener)
+
+    def listen_wire(self, listener: Callable[[str, float, float], None]) -> None:
+        """Optional elapsed-time hook for the disposable load server, installed before use.
+        One event per physical turn, on the executing thread. No statements or parameters."""
+        self._wire = listener
+        self.time_pipelines = True
 
     # -- what the wrappers call ------------------------------------------------------------
 
@@ -476,6 +485,11 @@ class RoundTrips:
                 self.outside += 1
         if session is None:
             return
+        if self._wire is not None:
+            phase = ("entry", "statement", "finish")[session._phase]
+            if getattr(self._local, "rolling_back", None) is connection:
+                phase = "finish"
+            self._wire(phase, sent, answered)
         session._last_answered = answered
         if session._phase == _OPENING:
             session.opening += 1
@@ -495,7 +509,9 @@ class RoundTrips:
                 statement
             )
 
-    def _pipeline_trip(self, connection: Any, answered: float) -> None:
+    def _pipeline_trip(
+        self, connection: Any, answered: float, *, sent: float | None = None
+    ) -> None:
         """The pipeline on `connection` ended: one round trip, which carried each statement
         queued in it (none: its Sync alone, counted as one statement). A `COMMIT` or `ROLLBACK`
         among them is the session's closing, answered with the pipeline; the others are its
@@ -514,7 +530,20 @@ class RoundTrips:
         session._last_answered = answered
         ends = sum(1 for statement in queued if _ends(statement))
         ran = len(queued) - ends if queued else 1
+        if self._wire is not None and sent is not None:
+            phase = ("entry", "statement", "finish")[session._phase]
+            if ends:
+                phase = "write_commit" if ran else "finish"
+                if session._phase == _OPENING and not session.exclusive and _read_only(queued):
+                    phase = "read_transaction"
+            self._wire(phase, sent, answered)
         if session._phase == _OPENING:
+            # With pipeline timing enabled, the lock's opening ends at Sync, not at
+            # the preceding checkout check. Leave uninstrumented consumers alone.
+            if sent is not None:
+                if not session.opening:
+                    session.first_sent = sent
+                session.lock_sent, session.lock_answered = sent, answered
             session.opening += ran + ends
         else:
             session.statements += ran
@@ -544,13 +573,20 @@ class RoundTrips:
         session = self._session_of(connection)
         if session is None or _ends(sql) or session._phase == _CLOSING:
             return
-        count, size = parameters_of(params)
         under_lock = session._phase == _STATEMENTS
+        if not under_lock:
+            # Opening statements only contribute fetched rows (`opening_rows`); skip
+            # statement analysis and skip single-statement BEGIN/SET that return no rows.
+            if ";" not in sql and sql.lstrip()[:4].upper() in ("BEGI", "SET "):
+                return
+            with self._guard:
+                self._cursors[cursor] = (session, None)
+            return
+        count, size = parameters_of(params)
         statement = Statement(shape(sql), count, size, under_lock, writes=written(sql))
-        if under_lock:
-            session.ran(statement)
-            if _migrating():  # a migration's read changes nothing, and is still the migration's
-                session.schema = True
+        session.ran(statement)
+        if _migrating():  # a migration's read changes nothing, and is still the migration's
+            session.schema = True
         with self._guard:
             self._cursors[cursor] = (session, statement)
 
@@ -560,16 +596,28 @@ class RoundTrips:
         if found is None or not rows:
             return
         session, statement = found
-        statement.rows += rows
-        if statement.under_lock:
-            session.rows += rows
-        else:
+        if statement is None:
             session.opening_rows += rows
+            return
+        statement.rows += rows
+        session.rows += rows
 
 
 def _ends(statement: str) -> bool:
     """Whether a statement ends its transaction: `COMMIT` or `ROLLBACK`."""
     return statement.strip().rstrip(";").strip().upper() in ("COMMIT", "ROLLBACK")
+
+
+def _read_only(queued: list[str]) -> bool:
+    """D5 sends its entire bounded read, including COMMIT, before the session yields."""
+    begin = queued[0].strip().rstrip(";").upper()
+    return (
+        len(queued) >= 3
+        and begin.startswith("BEGIN ")
+        and begin.endswith("READ ONLY")
+        and queued[-2].lstrip()[:6].upper() == "SELECT"
+        and queued[-1].strip().rstrip(";").upper() == "COMMIT"
+    )
 
 
 # The stores' migrations (`_open_schema`'s `migration`): a statement one sends belongs to an open
@@ -612,13 +660,17 @@ def installed() -> RoundTrips | None:
     return _installed
 
 
-def install() -> RoundTrips:
+def install(*, lightweight: bool = False) -> RoundTrips:
     """Put the counter in place for this process and return it; one already there is shared
-    (each `install` is paired with an `uninstall`)."""
+    (each `install` is paired with an `uninstall`). Only disposable load servers may
+    opt out of statement shapes, parameters and fetch counts. Never downgrade a
+    shared counter, or pass a timing-only one to a full measurement."""
     global _installed, _depth
+    if _installed is not None and _installed.lightweight != lightweight:
+        raise RuntimeError("cannot mix full and lightweight round-trip counters")
     _depth += 1
     if _installed is None:
-        _installed = RoundTrips()
+        _installed = RoundTrips(lightweight=lightweight)
         _wrap_wire(_installed)
         _wrap_backend(_installed)
     return _installed
@@ -684,20 +736,25 @@ def _wrap_wire(counter: RoundTrips) -> None:
     @contextmanager
     def counted_pipeline(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
         connection = self.pgconn
+        sent = time.perf_counter() if counter.time_pipelines else None
         try:
             with pipeline(self, *args, **kwargs) as made:
                 yield made
         finally:
-            counter._pipeline_trip(connection, time.perf_counter())
+            counter._pipeline_trip(connection, time.perf_counter(), sent=sent)
 
     execute = vars(psycopg.Cursor)["execute"]
 
     def counted_execute(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        pipelined = self._conn._pipeline is not None
+        if counter.lightweight and not pipelined:
+            return execute(self, query, *args, **kwargs)
         text = query.decode() if isinstance(query, bytes) else str(query)
-        if self._conn._pipeline is not None:
+        if pipelined:
             counter._pipelined(self._conn.pgconn, text)
-        params = args[0] if args else kwargs.get("params")
-        counter._executed(self._conn.pgconn, self, text, params)
+        if not counter.lightweight:
+            params = args[0] if args else kwargs.get("params")
+            counter._executed(self._conn.pgconn, self, text, params)
         return execute(self, query, *args, **kwargs)
 
     def fetched(name: str, rows_of: Callable[[Any], int]) -> None:
@@ -713,9 +770,10 @@ def _wrap_wire(counter: RoundTrips) -> None:
 
     _replace(psycopg.Connection, "pipeline", counted_pipeline)
     _replace(psycopg.Cursor, "execute", counted_execute)
-    fetched("fetchall", len)
-    fetched("fetchmany", len)
-    fetched("fetchone", lambda row: 0 if row is None else 1)
+    if not counter.lightweight:
+        fetched("fetchall", len)
+        fetched("fetchmany", len)
+        fetched("fetchone", lambda row: 0 if row is None else 1)
 
 
 def _wrap_backend(counter: RoundTrips) -> None:
@@ -724,7 +782,21 @@ def _wrap_backend(counter: RoundTrips) -> None:
     unchained = PostgresBackend.unchained
     ping = PostgresBackend.ping
     open_backend = PostgresBackend.__init__
-    check_baseline = db_module.check_baseline
+    _verified_baseline = db_module._verified_baseline
+    serving_layout = db_module._serving_layout
+    roll_back = db_module._roll_back
+
+    def counted_rollback(connection: Any) -> None:
+        # A failed opening can roll back without ever reaching _enter or
+        # _leave. Change the wire label only, preserving the trip inventory.
+        if counter._wire is None or connection.closed:
+            return roll_back(connection)
+        previous = getattr(counter._local, "rolling_back", None)
+        counter._local.rolling_back = connection.pgconn
+        try:
+            roll_back(connection)
+        finally:
+            counter._local.rolling_back = previous
 
     def in_session(kind: str, exclusive: bool, opened: Any) -> Iterator[Any]:
         """Run a pooled session's context manager, in its three parts."""
@@ -772,6 +844,14 @@ def _wrap_backend(counter: RoundTrips) -> None:
         finally:
             counter._done(counted)
 
+    def counted_serving(*args: Any, **kwargs: Any) -> Any:
+        """The serving probe finishes before the direct connection can take a lock."""
+        counted = counter._ask(SNAPSHOT, exclusive=False)
+        try:
+            return serving_layout(*args, **kwargs)
+        finally:
+            counter._done(counted)
+
     def counted_open(self: PostgresBackend, *args: Any, **kwargs: Any) -> None:
         """A store's open: its schema is made or checked under the chain's lock (read-only: in
         one snapshot), its parts read from its shape (the module's docstring). What it is given
@@ -788,11 +868,13 @@ def _wrap_backend(counter: RoundTrips) -> None:
         opening = getattr(counter._local, "opening", None)
         if opening is not None and opening.kind == OPEN and opening._phase == _OPENING:
             counter._enter(opening)
-        return check_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
+        return _verified_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
+    _replace(db_module, "_roll_back", counted_rollback)
     _replace(PostgresBackend, "snapshot", counted_snapshot)
     _replace(PostgresBackend, "unchained", counted_unchained)
     _replace(PostgresBackend, "ping", counted_ping)
     _replace(PostgresBackend, "__init__", counted_open)
-    _replace(db_module, "check_baseline", counted_check)
+    _replace(db_module, "_serving_layout", counted_serving)
+    _replace(db_module, "_verified_baseline", counted_check)

@@ -70,9 +70,11 @@ def starts(monkeypatch: pytest.MonkeyPatch) -> list[int | None]:
     began: list[int | None] = []
     walked = module.walked
 
-    def spied(db: Any, origin: str, stored: Any, size: int, checked: Any, most: int) -> Any:
+    def spied(
+        db: Any, origin: str, stored: Any, size: int, checked: Any, most: int, **options: Any
+    ) -> Any:
         began.append(None if checked is None else checked.size)
-        return walked(db, origin, stored, size, checked, most)
+        return walked(db, origin, stored, size, checked, most, **options)
 
     monkeypatch.setattr(module, "walked", spied)
     return began

@@ -28,6 +28,8 @@ with real patient data until its external security review is done.
 | File | What it is |
 |---|---|
 | `mendari-site` | The one command: `install`, `status`, `start`, `stop`, `upgrade`, `rollback`, `backup`, `restore`, `verify`, `hold`, `holds`, `lift`, `logs`, `forget`. `./mendari-site help` lists them. |
+| `upgrade.py` | Checks each image's release, engine and registry marks and key identities. Writes and verifies the upgrade record in a separate container without network access. |
+| `restore.py` | Records the restore intent before the database swap. After an interruption, `./mendari-site restore --resume` checks the original evidence and completes the outstanding protections before startup. |
 | `docker-compose.yml` | The five services: `postgres`, `migrate` (runs once at each start: the one step that migrates the database), `engine`, `proxy` and `jobs`. Use `mendari-site`, not this file by hand. |
 | `proxy.conf` | The front: TLS with the certificate in `tls/`, http redirected to https, a limit per address on sign-in, and a log that never holds a query string. |
 | `jobs.sh` | Every minute, the signed log's export to `backups/log/` (below). Once a day, in order: retention, the audit trail's checkpoint, the drift check (called until every organization is checked: six calls that start organizations at most, and a minute between calls while another run holds the rest, five minutes in all at most), the log's export, a backup. A job that fails is said, never passed over. |
@@ -38,9 +40,26 @@ with real patient data until its external security review is done.
 |---|---|
 | `.env` | Every setting and every generated secret, readable by its owner only. Keep a copy where your organization keeps its secrets. |
 | `tls/` | `fullchain.pem` and `privkey.pem`: your certificate and its key, which you put there. With `--self-signed`, a trial certificate and a note that says so. |
-| `backups/` | A backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade: going back across that migration is its restore. And `backups/log/`, the signed log's export, which only grows. Copy them off this machine. |
+| `backups/` | Nightly backups stay for 14 days. The last upgrade backup taken with writers stopped stays until the next such upgrade. The signed log's export in `backups/log/` only grows. Copy them off this machine. |
 
 Git ignores all three.
+
+## Upgrading
+
+Update the whole folder together, including both Python helpers. Run
+`./mendari-site upgrade --check` to inspect the stores and audit trail first.
+Crossing from 0.5.0 or earlier to 0.5.1 or later requires downtime even with
+only engine `/5`. Pause external traffic, retry queues and schedulers. Reconcile
+outstanding requests, paid work and uploads. A retry change or store migration
+stops writers and saves a verified dump and `backups/.upgrade` before switching.
+Copy both off the machine and keep the exact images available locally.
+
+Going back across this change requires the original stopped backup and loses
+subsequent work. A signed registry or uncertain signing history requires forward
+repair. After an interruption, keep writers stopped and follow
+[the upgrade guide](../../docs/guides/install-at-your-site.md#upgrades).
+Use `./mendari-site upgrade --resume` for an unfinished upgrade and
+`./mendari-site restore --resume` for a pending rollback restore.
 
 ## The signed log's export
 

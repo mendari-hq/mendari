@@ -85,6 +85,7 @@ from mendari.core.audit._decisions import (
     _withhold,
 )
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
+from mendari.core.audit._fhir_replay import DecisionReplay
 from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
 from mendari.core.audit._health import HealthFigures, _Health
 from mendari.core.audit._log import LAG, LAG_COUNTED, LOG_CHAIN, _Log, lag_of
@@ -161,6 +162,7 @@ from mendari.core.audit._schema import (
     QuestionLabels,
     Rating,
     _migrate,
+    check_engine_opening,
 )
 from mendari.core.audit._sessions import (
     _SESSION_KIND,
@@ -192,7 +194,7 @@ from mendari.core.audit._verify import (
     store_version_sha256,
 )
 from mendari.core.audit._workflow_runs import _run_decision, _WorkflowRuns
-from mendari.core.audit._write import Answering, Stops, StopsMoved
+from mendari.core.audit._write import Answering, RecordAttempt, Stops, StopsMoved
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Baseline, connect
 from mendari.core.db import Session as _Session

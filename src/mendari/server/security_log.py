@@ -274,6 +274,14 @@ def request_id() -> str | None:
     return None if current is None else current.get("request_id")
 
 
+def request_route() -> tuple[str, str] | None:
+    """The method and matched template, independent of whether the request is logged."""
+    current = _request.get()
+    if current is None or current["route"] is None:
+        return None
+    return current["method"], current["route"]
+
+
 def _text(value: str | None) -> str | None:
     return None if value is None else value[:MAX_TEXT]
 

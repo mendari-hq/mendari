@@ -336,6 +336,12 @@ CASES: list[Case] = [
     ),
     (
         "log",
+        {"health": health(log={"signing": True, "behind": 2, "behind_s": 61, "alert_s": 60})},
+        "attention",
+        "2 events behind the audit trail, the oldest chained 61 seconds ago",
+    ),
+    (
+        "log",
         {"health": health(log={"signing": False, "behind": 9, "behind_s": 900, "alert_s": 300})},
         "not_set",
         "receipt stays pending",
@@ -435,7 +441,24 @@ CASES: list[Case] = [
         "attention",
         "The last run failed for: signing the log over the audit trail",
     ),
-    ("scheduled_jobs", {"log_job": True, "runs": {**healthy().runs, "log": run()}}, "ok", "ran"),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run(minutes=60)}},
+        "ok",
+        "log job ran",
+    ),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run(minutes=61)}},
+        "attention",
+        "log job has not run in the last hour",
+    ),
+    (
+        "scheduled_jobs",
+        {"log_job": True, "runs": {**healthy().runs, "log": run("partial", "more", minutes=20)}},
+        "attention",
+        "log job has more work",
+    ),
     # Backups.
     ("backup", {}, "ok", "backed up and the backup file was read back"),
     ("backup", {"runs": {}}, "not_set", "No backup has been reported"),
@@ -592,6 +615,12 @@ CASES: list[Case] = [
     ("release_tokens", {}, "ok", "Release tokens are signed"),
     ("release_tokens", {"release_key": None}, "attention", "Release tokens: off"),
     ("effects", {}, "ok", "every one released more than an hour ago was started"),
+    (
+        "effects",
+        {"effects": {"started": [{"decision_id": "d", "action_id": "a-8"}], "unstarted": []}},
+        "attention",
+        "1 started more than an hour ago with no outcome reported: a-8",
+    ),
     (
         "effects",
         {"effects": {"started": [], "unstarted": [{"decision_id": "d", "action_id": "a-9"}]}},
@@ -809,3 +838,32 @@ def test_release_tokens_off_and_online_actions_with_no_outcome_need_attention() 
     assert shown.state == "attention"
     assert "a-1" in shown.detail and "a-2" in shown.detail and "and 2 more" in shown.detail
     assert found(healthy(effects=None))["effects"].state == "not_applicable"
+
+
+@pytest.mark.parametrize(
+    ("archived", "status", "fragment"),
+    [
+        (None, "attention", "no verified checkpoint"),
+        (run("failed", "unavailable", minutes=5), "attention", "archive could not be verified"),
+        (run("partial", "93:1234:7", minutes=5), "attention", "7 signed leaves"),
+        # A same-size heartbeat can still need publishing even with no leaf gap.
+        (run("partial", "100:1234:0", minutes=5), "attention", "more work to finish"),
+        (run("ok", "100:0:0", minutes=5), "attention", "no verified checkpoint"),
+        (run("ok", "100:1234:0", minutes=60), "ok", "archive covers 100 leaves"),
+        (
+            {**run("ok", "100:1234:0"), "ran_at": ago(minutes=60, seconds=1).split("+")[0]},
+            "attention",
+            "last hour",
+        ),
+        (run("ok", "100:1234:0", hours=2), "attention", "last hour"),
+        (run("ok", "100:1234:0", minutes=5), "ok", "archive covers 100 leaves"),
+        (run("ok", "bad", minutes=5), "attention", "no verified checkpoint"),
+    ],
+)
+def test_archive_coverage_is_distinct_from_the_signed_head(
+    archived: dict[str, Any] | None, status: str, fragment: str
+) -> None:
+    runs = {} if archived is None else {"archive": archived}
+    deployed = healthy(health=health(log={"signing": True, "archiving": True}), runs=runs)
+    check = found(deployed)["log"]
+    assert check.state == status and fragment in check.detail

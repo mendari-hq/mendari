@@ -22,6 +22,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
+from mendari import log_format as fmt
 from mendari.cli import main
 from mendari.core import checkpoint
 from mendari.core.agent import load_agent
@@ -297,13 +298,15 @@ def test_a_pending_version_is_signed_at_approval_and_a_refused_one_never(
     with RegistryStore(db_target) as store:  # the backfill signs listed versions only
         assert store.countersign(by="operator") == NOTHING_SIGNED
         store.decide_claim("acme", approve=True, by="user:77aa")
-    events = _events(db_target)[-3:]
+    events = _events(db_target)[-5:]
     assert [(e["event"], e["subject"]) for e in events] == [
         ("namespace.approved", "namespace:acme"),
+        ("agent.published", f"acme/inbox@{SHIPPED}"),
+        ("agent.published", "acme/inbox@9.9.9"),
         ("agent.accepted", f"acme/inbox@{SHIPPED}"),
         ("agent.accepted", "acme/inbox@9.9.9"),
     ]
-    assert json.loads(events[1]["payload"])["by"] == "user:77aa"
+    assert json.loads(events[3]["payload"])["by"] == "user:77aa"
     key_id = yank.registry_public(_key())["key_id"]
     for version in (SHIPPED, "9.9.9"):
         record = _record(registry, f"/v1/agents/acme/inbox/{version}")
@@ -539,13 +542,34 @@ def _plant(db_target: str, namespace: str, version: str = "9.9.9") -> None:
 
 def _restart_chain(db_target: str) -> None:
     """Rewrite the unkeyed chain whole, as a writer of the database can: every event deleted,
-    then every row it covers chained anew, one event each, so `verify` passes with the planted
-    rows in it and no event of the chain before is left."""
+    then every row it covers chained anew, including the public statements. The planted
+    rows are in the new chain and no event of the chain before is left."""
     with RegistryStore(db_target) as store, store._db.session(exclusive=True) as db:
         db.all("DELETE FROM hub_events")
         for kind, (table, name) in registry_module.ROWS.items():
             for row in db.all(f"SELECT * FROM {table}"):
                 written = {"kind": kind, "key": name(row), "sha256": registry_module._row_sha(row)}
+                if kind == "versions":
+                    # The /4 verifier requires each listed row's private and public records.
+                    # Keep the archive mismatch as the independent check exercised below.
+                    metadata = json.loads(row["metadata"])
+                    statement = registry_module.publications.publication(row, metadata["digest"])
+                    payload = {
+                        "agent": statement.payload["agent"],
+                        "version": row["version"],
+                        "digest": metadata["digest"],
+                        "archive_sha256": row["archive_sha256"],
+                        "listed": True,
+                        "org": None,
+                        "by": "operator",
+                        "row": written,
+                        "key_id": metadata["key_id"],
+                    }
+                    registry_module.record_event(db, "agent.submitted", name(row), payload)
+                    registry_module.record_event(
+                        db, statement.kind, statement.subject, statement.payload
+                    )
+                    continue
                 # A kind the registry chains: `record_event` takes no other, and an outsider
                 # writing the rows by hand would choose any it likes.
                 registry_module.record_event(db, "namespace.created", "registry", {"row": written})
@@ -628,17 +652,17 @@ def test_approval_never_signs_a_version_planted_while_the_claim_was_pending(
     acme = Claimed(registry, db_target, tmp_path)
     acme.publish()
     _plant(db_target, "acme")
+    before = _events(db_target)
     with RegistryStore(db_target) as store:
-        store.decide_claim("acme", approve=True, by="user:77aa")
-    assert [e["subject"] for e in _events(db_target) if e["event"] == "agent.accepted"] == [
-        f"acme/inbox@{SHIPPED}"
-    ]
-    assert _record(registry, f"/v1/agents/acme/inbox/{SHIPPED}") is not None
-    assert _record(registry, "/v1/agents/acme/inbox/9.9.9") is None
-    with _client(registry) as client:
-        with pytest.raises(HubError, match="is not counter-signed"):
-            pull("acme/inbox", client)  # the planted one is the newest: refused, not skipped
-        assert pulled_record(pull(f"acme/inbox@{SHIPPED}", client).root)["accepted"] is True
+        with pytest.raises(HubError, match="original chained records") as error:
+            store.decide_claim("acme", approve=True, by="user:77aa")
+        assert error.value.status == 409
+        assert store.claims()[0]["status"] == "pending"
+        for number in (SHIPPED, "9.9.9"):
+            assert store.version("acme", "inbox", number, REVIEWER)["checked"]["accepted"] is None
+    assert _events(db_target) == before  # no approval, statement or counter-signature
+    with _client(registry) as client, pytest.raises(HubError, match="no agent"):
+        pull("acme/inbox", client)
 
 
 def test_a_signing_key_that_is_not_one_is_a_clear_error_and_never_shown(
@@ -689,7 +713,8 @@ def test_a_pin_file_that_cannot_be_read_is_refused_and_is_written_whole(
         pins.write_text(broken)
         with _client(registry) as client, pytest.raises(HubError, match="cannot be read") as lost:
             pull(TRIAGE.id, client)
-        assert str(pins) in str(lost.value) and "remove it" in str(lost.value)
+        assert str(pins) in str(lost.value) and "Restore the file" in str(lost.value)
+        assert "matching registry log checkpoints" in str(lost.value)
         assert pins.read_text() == broken and _cached() == []  # never overwritten, nothing pulled
     pins.write_text(whole)
     with _client(registry) as client, pytest.raises(HubError, match="publishes none now"):
@@ -787,19 +812,32 @@ def test_a_machine_can_require_the_counter_signature(
 
 
 def test_the_shipped_file_holds_public_keys_only() -> None:
-    """The file in the wheel: the format and a list of keys, each an id and 32 public bytes.
-    No hostname, no private key. It ships the Mendari registry's key (2026-11-15)."""
+    """The log origin identifies signed notes. The file contains no service URL or secret."""
     assert acceptance.KEYS_FILE.parent == Path(acceptance.__file__).parent
     assert acceptance.KEYS_FILE.name == "registry_keys.json"
     text = acceptance.KEYS_FILE.read_text(encoding="utf-8")
     listing = json.loads(text)
-    assert set(listing) == {"format", "keys"} and listing["format"] == "mendari.registry-keys/1"
+    assert set(listing) == {"format", "keys"} and listing["format"] == "mendari.registry-keys/2"
     for entry in listing["keys"]:
-        assert set(entry) == {"key_id", "public_key"}
+        assert set(entry) in ({"key_id", "public_key"}, {"key_id", "public_key", "log"})
         assert len(base64.b64decode(entry["public_key"], validate=True)) == 32
     assert len(acceptance.shipped_keys()) == len(listing["keys"])
     for word in ("PRIVATE", "seed", "secret", "http", "://", "host", "url"):
         assert word.lower() not in text.lower()
+
+
+def test_the_mendari_registry_keeps_its_original_log_identity() -> None:
+    """Key rotations extend this trust entry. Replacing the root would reset client trust."""
+    authority = acceptance.authorities()["ed25519:85f132e2be678b2c"]
+    root = authority.log
+    assert root is not None
+    assert root.origin == "openhealth-hub-gray.vercel.app/mendari/registry-log"
+    assert (root.kind, root.start) == (fmt.REGISTRY_LOG, 1)
+    (key,) = root.keys
+    assert key.public != authority.key.public_bytes_raw()
+    assert fmt.entry_hash(root).hex() == (
+        "a58a5fa79af487b78e9d63a992ce18148449546cd32b7bbfffe3e001cadeef69"
+    )
 
 
 def test_a_private_key_in_the_keys_file_is_not_read_as_a_public_one(tmp_path: Path) -> None:
@@ -809,5 +847,46 @@ def test_a_private_key_in_the_keys_file_is_not_read_as_a_public_one(tmp_path: Pa
     for entry in ({**listed, "private_key": seed}, {**listed, "public_key": pem}):
         path = tmp_path / "keys.json"
         path.write_text(json.dumps({"format": acceptance.KEYS_FORMAT, "keys": [entry]}))
+        with pytest.raises(HubError, match=r"keys\.json"):
+            acceptance.shipped_keys(path)
+
+
+def test_a_release_adds_the_public_log_root_to_its_acceptance_key(tmp_path: Path) -> None:
+    """A release example. Copy the independently verified public verifier strings (spec
+    section 7.3) under the actual acceptance key. Never ship a log signing seed."""
+    authority = yank.registry_public(_key())
+    origin = "registry.example/mendari/registry-log"
+    verifier = fmt.key_text(fmt.public_of(origin, Ed25519PrivateKey.generate()))
+    root = {"origin": origin, "keys": [verifier]}
+    path = tmp_path / "keys.json"
+
+    def write(version: int, log: Any) -> None:
+        listing = {
+            "format": f"mendari.registry-keys/{version}",
+            "keys": [{**authority, "log": log}],
+        }
+        path.write_text(json.dumps(listing))
+
+    path.write_text(json.dumps({"format": "mendari.registry-keys/1", "keys": [authority]}))
+    assert list(acceptance.shipped_keys(path)) == [authority["key_id"]]
+    write(2, root)
+    assert list(acceptance.shipped_keys(path)) == [authority["key_id"]]
+    write(1, root)
+    with pytest.raises(HubError):
+        acceptance.shipped_keys(path)
+    bad: Any
+    for bad in (
+        None,
+        [],
+        {},
+        {"keys": [verifier]},
+        {**root, "keys": []},
+        {**root, "origin": "another"},
+        {**root, "keys": [verifier, verifier]},
+        {**root, "kind": "engine"},
+        {**root, "keys": ["not a verifier"]},
+        {**root, "from": 2},
+    ):
+        write(2, bad)
         with pytest.raises(HubError, match=r"keys\.json"):
             acceptance.shipped_keys(path)

@@ -199,19 +199,30 @@ def _said(ids: Sequence[str], singular: str, plural: str) -> list[str]:
     return reasons
 
 
-def caps(found: RunLink) -> tuple[str, ...]:
+def caps(found: RunLink, *, trace: dict[str, tuple[str, int]] | None = None) -> tuple[str, ...]:
     """The workflow run cap's reasons, by kind: waits, blocked, then another version."""
     waits = [item.id for item in found.upstream if item.state == WAITS]
     blocked = [item.id for item in found.upstream if item.state == BLOCKED]
     other = [item.id for item in found.upstream if item.version == OTHER]
-    return tuple(
-        [
-            *_said(waits, "waits for a person", "wait for a person"),
-            *_said(blocked, "was blocked", "were blocked"),
-            *_said(
+    grouped = (
+        ("workflow_waits", waits, _said(waits, "waits for a person", "wait for a person")),
+        ("workflow_blocked", blocked, _said(blocked, "was blocked", "were blocked")),
+        (
+            "workflow_other",
+            other,
+            _said(
                 other,
                 "was made by another version of the agent",
                 "were made by another version of the agent",
             ),
-        ]
+        ),
     )
+    if trace is not None:
+        positions = {entry.id: i for i, entry in enumerate(found.upstream)}
+        for group, ids, texts in grouped:
+            for i, text in enumerate(texts):
+                if i == MAX_SAID:
+                    trace[text] = (group + "_more", len(ids) - MAX_SAID)
+                else:
+                    trace.setdefault(text, (group, positions[ids[i]]))
+    return tuple(message for _, _, texts in grouped for message in texts)

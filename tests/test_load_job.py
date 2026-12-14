@@ -262,6 +262,16 @@ def test_organizations_that_keep_every_statement_pass() -> None:
     assert isolation(orgs_found()) == []
 
 
+def test_isolation_and_stopped_limits_compare_before_display_rounding() -> None:
+    times = {"alone": 0.012, "beside": 0.0144, "stopped": 0.2644}
+    assert isolation(orgs_found(b_p99_s=times)) == []
+    assert judge_orgs(orgs_found(b_p99_s=times)) == []
+    assert isolation(orgs_found(b_p99_s={**times, "beside": 0.014400001}))
+    assert judge_orgs(orgs_found(b_p99_s={**times, "stopped": 0.264400001}))
+    before = {"alone": 0.016, "beside": 0.017401, "stopped": 0.267400}
+    assert judge_orgs(orgs_found(b_p99_s=before)) == []
+
+
 @pytest.mark.parametrize(
     ("changed", "said"),
     [
