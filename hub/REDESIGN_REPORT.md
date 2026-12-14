@@ -77,12 +77,12 @@ Only origin/redesign/hub-ui was targeted. The path check ran before each push. T
 
 ## HOW TO REVIEW AND MERGE
 
-Worktree `/Users/marcsaint-jour/Documents/hub-redesign` on `redesign/hub-ui`, based on `079ed81f`. **Nothing was merged.** Review with `git log --oneline main..redesign/hub-ui`, `git diff --name-only main...redesign/hub-ui` and `git diff main...redesign/hub-ui -- hub/app hub/tests` from the worktree root. A human owns the review and merge. No pull request was opened and no deployment performed.
+Run these commands from the repository root of a checkout of the Hub release branch. Use `git log --oneline main..HEAD`, `git diff --name-only main...HEAD` and `git diff main...HEAD -- hub/app hub/tests` to review its changes. The original design work was based on `079ed81f`.
 
 Use Node 24 and matching Playwright Chromium. For fresh previews, use two available ports. The example pair below is already running at handoff. The application reads the trusted public registry over HTTPS. Use only public search terms.
 
 ```sh
-cd /Users/marcsaint-jour/Documents/hub-redesign/hub
+cd hub
 npm ci
 npm run lint && npm run typecheck && npm run build
 REGISTRY_URL=https://openhealth-hub-gray.vercel.app/registry MENDARI_SITE_PREVIEW_PORT=45417 node_modules/.bin/next start -H 127.0.0.1 -p 53804
