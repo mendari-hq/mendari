@@ -75,3 +75,54 @@ condition = "AND"
 paths = ['''^tests/test_deploy\.py$''']
 regexTarget = "match"
 regexes = ['''^JOBS_SECRET = "zq-jobs-secret-0123456789abcdef"$''']
+
+[[allowlists]]
+description = """The three synthetic seed-41 results at 17488581 and 9bb529d2 report the same \
+SHA-256 over the ordered surviving key hashes (bench_data_engine._population). Only this \
+aggregate fingerprint in the three archived reports matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+    '''^notes/plans/e7-trials/engine-100k-41-postgres\.json$''',
+    '''^notes/plans/e7-trials/engine-100k-41-sqlite\.json$''',
+    '''^notes/plans/e7-trials/engine-100k-41-sqlite-queue\.json$''',
+]
+regexTarget = "match"
+regexes = ['''^idempotency_keys":"30e9b898809561567adfa6db1919af63aaf06d56856d21b102da559f55a39527"$''']
+
+[[allowlists]]
+description = """The installed catalog is generated from the database definitions. A line for \
+a table, index, constraint, sequence, function or trigger contains its SHA-256 definition digest. \
+The generic rule sees SQL object names containing key or auth (commit 3928a652)."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/mendari/core/layouts\.json$''']
+regexTarget = "match"
+regexes = ['''^[a-z0-9_.]+": "[0-9a-f]{64}"$''']
+
+[[allowlists]]
+description = """The v0.5.0 contract hashes its public method, path and role rules, \
+as reproduced by tests/support/contract_http.py. Only that single release digest matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/contracts/releases/0\.5\.0/http\.json$''']
+regexTarget = "match"
+regexes = ['''^auth_rules": "7f1d6d9458889650cb74d7b28bc9d095f8f89d43a43933af4790f72235da7e42"$''']
+
+[[allowlists]]
+description = """The synthetic registry benchmark dataclass annotates its signer with the \
+Ed25519PrivateKey class (commit c9413ab8). Only that exact parameter annotation matches."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/support/bench_data_registry\.py$''']
+regexTarget = "match"
+regexes = ['''^key: Ed25519PrivateKey\s*$''']
+
+[[allowlists]]
+description = """The _require_signer parameter in hub/registry.py uses the Python class \
+Ed25519PrivateKey as its type. Commit de2c5f95 contains the type name alone in this match."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/mendari/hub/registry\.py$''']
+regexTarget = "match"
+regexes = ['''^key: Ed25519PrivateKey\s*$''']

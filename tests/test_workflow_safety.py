@@ -505,6 +505,23 @@ def test_the_history_is_scanned_for_secrets() -> None:
     for allowance in config["allowlists"]:
         assert allowance["condition"] == "AND" and allowance["description"]
         assert allowance["paths"] and allowance["regexes"] and allowance["targetRules"]
+    # These two aggregate digests are from the seed-41 controls and v0.5.0
+    # HTTP contract in the history being scanned. Pin them even on branches
+    # without the reports. The catalog and signer entries describe formats.
+    population = "30e9b898809561567adfa6db1919af63aaf06d56856d21b102da559f55a39527"
+    contract = "7f1d6d9458889650cb74d7b28bc9d095f8f89d43a43933af4790f72235da7e42"
+    annotated_type = r"^key: Ed25519PrivateKey\s*$"
+    expected = [
+        f'^idempotency_keys":"{population}"$',
+        r'^[a-z0-9_.]+": "[0-9a-f]{64}"$',
+        f'^auth_rules": "{contract}"$',
+        annotated_type,
+        annotated_type,
+    ]
+    for entry, pattern in zip(config["allowlists"][7:], expected, strict=True):
+        assert entry["targetRules"] == ["generic-api-key"]
+        assert entry["regexTarget"] == "match"
+        assert entry["regexes"] == [pattern]
     assert [a["paths"] for a in config["allowlists"]] == [
         [r"^deploy/onprem/\.env\.example$"],
         [r"^src/mendari/server/connection_routes\.py$"],
@@ -513,6 +530,15 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^tests/vectors/log/keys\.json$"],
         [r"^tests/test_log_format\.py$"],
         [r"^tests/test_deploy\.py$"],
+        [
+            r"^notes/plans/e7-trials/engine-100k-41-postgres\.json$",
+            r"^notes/plans/e7-trials/engine-100k-41-sqlite\.json$",
+            r"^notes/plans/e7-trials/engine-100k-41-sqlite-queue\.json$",
+        ],
+        [r"^src/mendari/core/layouts\.json$"],
+        [r"^tests/contracts/releases/0\.5\.0/http\.json$"],
+        [r"^tests/support/bench_data_registry\.py$"],
+        [r"^src/mendari/hub/registry\.py$"],
     ]
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()
