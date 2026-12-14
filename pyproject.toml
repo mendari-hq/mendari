@@ -29,7 +29,7 @@ dependencies = [
     # arguments by position, and opentelemetry-api 1.46.0 made them keyword-only ("[BREAKING]" in
     # its notes), so every request an install made without uv.lock answers raised TypeError.
     # Lift once a FastAPI release calls it by keyword.
-    "opentelemetry-api<1.46",
+    "opentelemetry-api<1.47",
     "uvicorn>=0.29", # `mendari serve`: one install command runs the whole first five minutes
     "psycopg[binary]>=3.2",
     "psycopg-pool>=3.2", # ConnectionPool(check=...)
@@ -75,18 +75,18 @@ dev = [
     # The gate code's mutation score ([tool.mutmut]), run through scripts/run_mutmut.py. Which
     # mutants there are is its version's and the wrapper's (which makes what mutmut alone skips),
     # and tests/baselines/mutation.json names them: it moves only on purpose.
-    "mutmut==3.8.1",
+    "mutmut==3.10.0",
 ]
 docs = [
     "mkdocs==1.6.1",
-    "mkdocs-material==9.8.0",
+    "mkdocs-material==9.8.2",
 ]
 
 [build-system]
 # Isolated builds of the sdist have no uv.lock. Pin the backend's entire dependency
 # tree here. scripts/check_rebuild.py checks the resolution for every target.
 requires = [
-    "hatchling==1.32.4",
+    "hatchling==1.33.0",
     "packaging==26.4",
     "pathspec==1.1.1",
     "pluggy==1.7.0",
