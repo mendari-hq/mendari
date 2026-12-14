@@ -23,7 +23,8 @@ function valid(f: Figure | null | undefined): f is Figure & { low: number; high:
 }
 
 function interval(figure: Figure) {
-  return shown(figure).split(" [")[1]?.replace("]", "");
+  const label = shown(figure);
+  return label.slice(label.indexOf("["));
 }
 
 function criticalFor(config: Series, label: Label | undefined) {
@@ -118,7 +119,7 @@ function CriticalCases({ item }: { item?: EvaluationCritical }) {
       ) : (
         <div aria-live="polite" aria-atomic="true">
           <div className="critical-number">
-            <strong>{figure.k}</strong> of {figure.n} {measure} <span>[{interval(figure)}]</span>
+            <strong>{figure.k}</strong> of {figure.n} {measure} <span>{interval(figure)}</span>
           </div>
           <CaseGrid figure={figure} />
           <p className="chart-caption">
