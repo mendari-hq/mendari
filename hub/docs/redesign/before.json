@@ -1,0 +1,126 @@
+{
+  "chromium": "156.0.8078.4",
+  "viewport": "1440x960",
+  "screens": {
+    "catalog": {
+      "median": {
+        "readyMs": 134.30000007152557,
+        "lcpMs": 166.58500003814697,
+        "cls": 0.0007126427481694476,
+        "inpProxyMs": 56,
+        "htmlBytes": 6437,
+        "jsBytes": 139592,
+        "cssBytes": 6633
+      },
+      "runs": [
+        {
+          "readyMs": 293.3600000143051,
+          "lcpMs": 324.4599999189377,
+          "cls": 0.0007126427481694476,
+          "inpProxyMs": 48,
+          "htmlBytes": 6437,
+          "jsBytes": 139592,
+          "cssBytes": 6633
+        },
+        {
+          "readyMs": 103.14999997615814,
+          "lcpMs": 133.49499988555908,
+          "cls": 0.0007126427481694476,
+          "inpProxyMs": 64,
+          "htmlBytes": 6438,
+          "jsBytes": 139592,
+          "cssBytes": 6633
+        },
+        {
+          "readyMs": 134.30000007152557,
+          "lcpMs": 166.58500003814697,
+          "cls": 0.0007126427481694476,
+          "inpProxyMs": 56,
+          "htmlBytes": 6437,
+          "jsBytes": 139592,
+          "cssBytes": 6633
+        }
+      ]
+    },
+    "list250": {
+      "median": {
+        "readyMs": 256.8600000143051,
+        "lcpMs": 281.4299999475479,
+        "cls": 0.0008816416548112782,
+        "inpProxyMs": 64,
+        "htmlBytes": 17704,
+        "jsBytes": 139592,
+        "cssBytes": 6633
+      },
+      "runs": [
+        {
+          "readyMs": 210.07999992370605,
+          "lcpMs": 231.39999997615814,
+          "cls": 0.0008816416548112782,
+          "inpProxyMs": 48,
+          "htmlBytes": 17705,
+          "jsBytes": 139592,
+          "cssBytes": 6633
+        },
+        {
+          "readyMs": 256.8600000143051,
+          "lcpMs": 281.4299999475479,
+          "cls": 0.0008816416548112782,
+          "inpProxyMs": 64,
+          "htmlBytes": 17703,
+          "jsBytes": 139592,
+          "cssBytes": 6633
+        },
+        {
+          "readyMs": 260.5349999666214,
+          "lcpMs": 292.0049999952316,
+          "cls": 0.0008816416548112782,
+          "inpProxyMs": 64,
+          "htmlBytes": 17704,
+          "jsBytes": 139592,
+          "cssBytes": 6633
+        }
+      ]
+    },
+    "table200": {
+      "median": {
+        "readyMs": 179.7849999666214,
+        "lcpMs": 194.64999997615814,
+        "cls": 0.0009267694135752235,
+        "inpProxyMs": null,
+        "htmlBytes": 15658,
+        "jsBytes": 139825,
+        "cssBytes": 6633
+      },
+      "runs": [
+        {
+          "readyMs": 230.42499995231628,
+          "lcpMs": 254.58500003814697,
+          "cls": 0.0009267694135752235,
+          "inpProxyMs": null,
+          "htmlBytes": 15660,
+          "jsBytes": 139825,
+          "cssBytes": 6633
+        },
+        {
+          "readyMs": 179.7849999666214,
+          "lcpMs": 194.64999997615814,
+          "cls": 0.0009267694135752235,
+          "inpProxyMs": null,
+          "htmlBytes": 15658,
+          "jsBytes": 139825,
+          "cssBytes": 6633
+        },
+        {
+          "readyMs": 164.11000001430511,
+          "lcpMs": 182.08499991893768,
+          "cls": 0.0009267694135752235,
+          "inpProxyMs": null,
+          "htmlBytes": 15656,
+          "jsBytes": 139825,
+          "cssBytes": 6633
+        }
+      ]
+    }
+  }
+}

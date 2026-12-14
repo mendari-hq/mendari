@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import Link from "next/link";
-import { RegistryUnavailable, RISK_WORDS, search, type AgentSummary } from "@/lib/registry";
+import { Suspense } from "react";
+import { agentEvaluation, RegistryUnavailable, RISK_WORDS, search, type AgentSummary } from "@/lib/registry";
 
+import { EvaluationCharts } from "./evaluation-charts";
+import { Icon } from "./icons";
+import "./catalog.css";
+import { CatalogResults } from "./catalog-results";
 import { SearchBar } from "./search-bar";
 
 export const dynamic = "force-dynamic";
 
 type Params = { q?: string; risk?: string; standard?: string; publisher_type?: string };
-
-const PUBLISHER_BADGE = new Set(["verified", "institutional", "community"]);
 
 // A risk level is a whole number. Anything else in the address (a hand-edited or stale link, or
 // the parameter given twice) is left out of the search: the registry refuses it, and its refusal
@@ -18,16 +21,20 @@ const RISK_LEVEL = /^\d$/;
 export default async function Home({ searchParams }: { searchParams: Promise<Params> }) {
   const given = await searchParams;
   const filters: Params = {
-    ...given,
+    q: typeof given.q === "string" ? given.q : undefined,
+    standard: typeof given.standard === "string" ? given.standard : undefined,
+    publisher_type: typeof given.publisher_type === "string" ? given.publisher_type : undefined,
     risk: typeof given.risk === "string" && RISK_LEVEL.test(given.risk) ? given.risk : undefined,
   };
   let agents: AgentSummary[] = [];
   let unavailable = false;
+  let denied = false;
   try {
     agents = await search(filters);
   } catch (error) {
-    if (error instanceof RegistryUnavailable) unavailable = true;
-    else throw error;
+    if (!(error instanceof RegistryUnavailable)) throw error;
+    unavailable = true;
+    denied = /HTTP (401|403)\./.test(error.message);
   }
   const filtered = Boolean(filters.q || filters.risk || filters.standard || filters.publisher_type);
   const filterKey = `${filters.q ?? ""}|${filters.risk ?? ""}|${filters.standard ?? ""}|${filters.publisher_type ?? ""}`;
@@ -38,182 +45,87 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
   ).size;
   const standardsCount = new Set(agents.flatMap((item) => item.standards)).size;
 
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
   return (
-    <>
-      <section className="hub-hero">
-        <div className="wrap">
-          <div className="hero-grid">
-            <div className="hero-copy">
-              <p className="eyebrow">
-                <span className="eyebrow-dot" aria-hidden="true" />
-                Mendari Agent Hub · Signed Registry
-              </p>
-              <h1>Healthcare AI Agents</h1>
-              <p className="lead">
-                Browse vetted healthcare AI agents with published evals, deterministic risk caps, and multi-site hospital evidence. Builders wrap any LLM, LangGraph, or HTTP agent in Mendari and publish signed scorecards here.
-              </p>
-              <dl className="hero-metrics" aria-label="Registry summary">
-                <div className="hero-metric">
-                  <dt>{filtered ? "Matching agents" : "Published agents"}</dt>
-                  <dd>{unavailable ? "—" : agents.length}</dd>
-                </div>
-                <div className="hero-metric">
-                  <dt>Verified publishers</dt>
-                  <dd>{unavailable ? "—" : verifiedPublishers}</dd>
-                </div>
-                <div className="hero-metric">
-                  <dt>EHR standards</dt>
-                  <dd>{unavailable ? "—" : standardsCount}</dd>
-                </div>
-              </dl>
-            </div>
-            <div className="hero-cli" aria-label="Pull and shadow-test an agent or publish your own">
-              <p className="terminal-bar">
-                <span>Pull to shadow-test · or publish yours</span>
-                <span>Ed25519 verified</span>
-              </p>
-              <pre>
-                <code>
-                  <span className="note" data-note="# Hospital IT: pull & shadow-test locally" />{"\n"}
-                  mendari pull mendari/portal-message-agent{"\n"}
-                  mendari eval mendari/portal-message-agent --dataset your-cases.jsonl{"\n"}
-                  <span className="note" data-note="# AI Builders: wrap an agent & publish scorecard" />{"\n"}
-                  mendari new my-agent --id my-org/my-agent{"\n"}
-                  mendari push my-agent --key keys/publisher.key
-                </code>
-              </pre>
-            </div>
-          </div>
+    <div className="wrap catalog">
+      <header className="catalog-intro">
+        <h1>Healthcare AI Agents</h1>
+        <p>Browse signed agents and review the evidence behind each release.</p>
+      </header>
+      <SearchBar filterKey={filterKey} q={filters.q} risk={filters.risk} standard={filters.standard}
+        publisherType={filters.publisher_type} filtered={filtered} />
 
-          <div className="search-shell">
-            <SearchBar
-              filterKey={filterKey}
-              q={filters.q}
-              risk={filters.risk}
-              standard={filters.standard}
-              publisherType={filters.publisher_type}
-              filtered={filtered}
-            />
-          </div>
+      {unavailable ? (
+        <div className="empty-state" role="alert">
+          <strong>{denied ? "Access denied by the registry" : "Registry temporarily unreachable"}</strong>
+          <p>The catalog could not load. <a href={`/?${query}`}>Try again</a> or <Link href="/">clear the search</Link>.</p>
+        </div>
+      ) : agents.length ? (
+        <CatalogResults key={filterKey} filtered={filtered} publishers={verifiedPublishers} standards={standardsCount}
+          agents={agents.map(({ id, agent_name, name, namespace, summary, version, primary, standards, checked, claimed }) => ({
+            id, title: agent_name, name, namespace, summary, version, primary, standards,
+            publisher: checked.publisher_type, signature: checked.signature.verified,
+            status: checked.status_label, risk: claimed.risk.level, category: RISK_WORDS[claimed.risk.level],
+            review: checked.review.status === "reviewed" ? checked.review.risk_level : null,
+          }))} />
+      ) : (
+        <div className="empty-state" role="status">
+          <Icon name="search" size={28} />
+          {filtered ? <><strong>No agent matches these filters.</strong><Link href="/">Clear filters</Link></>
+            : <strong>No agents are published yet.</strong>}
+        </div>
+      )}
+      {agents.length === 1 && agents[0] && (
+        <Suspense fallback={<p className="reading" role="status">Checking the published evaluation…</p>}>
+          <ReleaseResults entry={agents[0]} />
+        </Suspense>
+      )}
+      <section className="quick-start" aria-labelledby="quick-start">
+        <h2 id="quick-start">Work with the registry</h2>
+        <div>
+          <h3>Evaluate locally</h3>
+          <p>Use synthetic cases to shadow-test the demo before considering a local workflow.</p>
+          <pre><code>mendari pull mendari/portal-message-agent{"\n"}mendari eval mendari/portal-message-agent --dataset your-cases.jsonl</code></pre>
+        </div>
+        <div>
+          <h3>Publish an agent</h3>
+          <p>Package a new agent and sign your release with the publisher key.</p>
+          <pre><code>mendari new my-agent --id my-org/my-agent{"\n"}mendari push my-agent --key keys/publisher.key</code></pre>
+        </div>
+        <div>
+          <h3>Share site evidence</h3>
+          <p>Verified sites can publish signed counts. Check what you are sharing before adding <code>--share</code>.</p>
+          <pre><code>mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share</code></pre>
         </div>
       </section>
-
-      <section className="wrap catalog-section">
-        {unavailable ? (
-          <div className="empty-state" role="alert">
-            <p className="section-kicker">Registry temporarily unreachable</p>
-            <p className="empty">
-              The Hub couldn&apos;t load the live catalog right now. You can still pull known agents via the CLI above, or{" "}
-              <Link href="/">reload the catalog</Link>.
-            </p>
-          </div>
-        ) : agents.length ? (
-          <>
-            <div className="catalog-bar">
-              <h2 className="sr-only">Published agents</h2>
-              <p className="catalog-count">
-                <strong>{agents.length}</strong> {agents.length === 1 ? "agent" : "agents"}{filtered ? " matching filters" : " available"}
-              </p>
-              <p className="muted catalog-hint">
-                Built-in <code>mendari/*</code> entries are tagged as starter demos; risk levels are declared by publishers until reviewed.
-              </p>
-            </div>
-            <ul className="results" aria-label="Agents">
-              {agents.map((item) => <AgentCard key={item.id} item={item} />)}
-            </ul>
-          </>
-        ) : (
-          <div className="empty-state">
-            <p className="empty">
-              {filtered ? (
-                <>No agent matches these filters. <Link href="/">Clear filters</Link></>
-              ) : (
-                "No agents are published yet."
-              )}
-            </p>
-          </div>
-        )}
-      </section>
-
-      <div className="wrap federated-wrap">
-        <section className="federated-banner" aria-labelledby="federated-heading">
-          <div className="federated-copy">
-            <p className="section-kicker">Zero-PHI multi-site hospital evidence</p>
-            <h2 id="federated-heading">Publish local site evals back — without sharing PHI</h2>
-            <p className="federated-text">
-              Verified health systems shadow-test agents on their own chart-reviewed cases and publish
-              cryptographically signed counts (never patient records), so the next hospital starts from
-              real-world evidence instead of vendor claims. Open any agent to inspect its forest plot.
-            </p>
-          </div>
-          <div className="federated-cmd">
-            <p className="terminal-bar">
-              <span>Publish local site eval</span>
-              <span>No PHI leaves site</span>
-            </p>
-            <pre>
-              <code>
-                mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share
-              </code>
-            </pre>
-          </div>
-        </section>
-      </div>
-    </>
+    </div>
   );
 }
 
-function AgentCard({ item }: { item: AgentSummary }) {
-  const starterLabel =
-    item.namespace === "mendari"
-      ? item.name === "portal-message-agent"
-        ? "Demo agent"
-        : "Starter template"
-      : null;
-
-  const publisherBadgeClass =
-    item.checked.publisher_type && PUBLISHER_BADGE.has(item.checked.publisher_type)
-      ? item.checked.publisher_type
-      : null;
-
+// With a single result, use its exact version. Never attach another release's evidence.
+async function ReleaseResults({ entry }: { entry: AgentSummary }) {
+  const href = `/agents/${encodeURIComponent(entry.namespace)}/${encodeURIComponent(entry.name)}/evaluation?version=${encodeURIComponent(entry.version)}`;
+  let result;
+  try {
+    result = await agentEvaluation(entry.namespace, entry.name, entry.version);
+  } catch (error) {
+    if (!(error instanceof RegistryUnavailable)) throw error;
+    return <p role="alert" className="notice">Evaluation unavailable. <a href={href}>Try the evaluation page</a>.</p>;
+  }
+  if (!result || result.state === "none") return <p className="reading">No published results for this release.</p>;
+  if (result.state !== "evaluated" || !result.agent || result.id !== entry.id || !entry.checked.signature.verified ||
+      result.agent.version !== entry.version || !result.agent.digest || result.agent.digest !== entry.checked.digest) {
+    return <p role="alert" className="notice">Results unavailable for this release. <a href={href}>Check evaluation status</a>.</p>;
+  }
   return (
-    <li className="card">
-      <div className="card-top">
-        <div className="card-heading">
-          <h3>
-            <Link href={`/agents/${encodeURIComponent(item.namespace)}/${encodeURIComponent(item.name)}`}>
-              {item.agent_name}
-            </Link>
-          </h3>
-          <p className="card-id mono muted">{item.id}@{item.version}</p>
-        </div>
-        <div className="card-badges">
-          {starterLabel ? <span className="badge demo-tag">{starterLabel}</span> : null}
-          {item.checked.publisher_type ? (
-            <span className={publisherBadgeClass ? `badge ${publisherBadgeClass}` : "badge"}>
-              {item.checked.publisher_type}
-            </span>
-          ) : null}
-          <span
-            className={`badge risk-${item.claimed.risk.level}`}
-            title={`${RISK_WORDS[item.claimed.risk.level]}, declared by the publisher`}
-          >
-            Risk {item.claimed.risk.level} (declared)
-          </span>
-        </div>
+    <div className="single-evaluation">
+      <div className="notice release-warning">
+        <span>{result.agent.status_label || "Check the evaluation limits before relying on these results."}</span>
+        <a href="#results">View charts <Icon name="down" size={14} /></a>
       </div>
-      <p className="card-summary">{item.summary}</p>
-      <div className="card-footer">
-        <div className="card-tags">
-          {item.standards.map((standard) => <span className="chip" key={standard}>{standard}</span>)}
-          {item.primary ? (
-            <span className="card-outcome muted">
-              Decides <code>{item.primary}</code>
-            </span>
-          ) : null}
-        </div>
-        <span className="card-cta" aria-hidden="true">Inspect evals →</span>
-      </div>
-    </li>
+      {result.not_shown.length > 0 && <p className="notice notice-danger">Some records are excluded. <a href={href + "#signature-heading"}>Check signatures</a>.</p>}
+      <EvaluationCharts evaluation={result} href={href} />
+    </div>
   );
 }

@@ -1,0 +1,174 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The comparison is scoped to this publisher's dataset. Keep the signed record and
+   the limits of the evidence reachable from the same page as the verdict. */
+.eval-page .group, .eval-page .panel { margin-block: var(--space-5); }
+.eval-page .group-head { margin-bottom: var(--space-3); }
+.eval-page .group-sub { max-width: 86ch; font-size: .9375rem; }
+.eval-page .trust-strip { font-variant-numeric: tabular-nums; }
+.eval-older, .eval-exclusions, .eval-page .evidence-empty {
+  margin: var(--space-3) 0 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-2);
+  font-size: .9375rem;
+}
+.eval-page .eval-exclusions {
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+  padding: var(--space-3) var(--space-4);
+}
+.eval-exclusions a { color: inherit; font-weight: 600; }
+.eval-source-link, .eval-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* Clinical reading order: finding, critical events, counts, outcomes and reported costs. */
+.eval-compare { container: comparison / inline-size; }
+.eval-verdict {
+  padding: var(--space-5);
+  background: var(--color-sunken);
+  color: var(--color-text);
+  border-radius: var(--radius);
+}
+.eval-verdict p {
+  margin: 0;
+  max-width: 82ch;
+  line-height: 1.6;
+  font-size: .9375rem;
+  font-variant-numeric: tabular-nums;
+}
+.eval-verdict p + p { margin-top: var(--space-2); }
+.eval-verdict .eval-verdict-head {
+  max-width: 64ch;
+  font-weight: 600;
+  font-size: clamp(1.0625rem, 2.2cqi, 1.3125rem);
+  letter-spacing: -.018em;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+.eval-verdict-warn { background: var(--color-warning-soft); }
+.eval-verdict-warn .eval-verdict-head, .eval-critical .eval-flag { color: var(--color-warning); }
+.eval-verdict-ok { background: var(--color-ok-soft); }
+.eval-verdict-ok .eval-verdict-head { color: var(--color-ok); }
+.eval-page :is(.eval-critical, .eval-claimed, .eval-records, .eval-links, .eval-limits) {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.eval-page :is(.eval-critical, .eval-claimed, .eval-links) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-4) var(--space-6);
+  margin-top: var(--space-4);
+  font-size: .9375rem;
+  font-variant-numeric: tabular-nums;
+}
+.eval-page :is(.eval-critical, .eval-claimed) li {
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+.eval-page .eval-claimed .mono { font-size: var(--text-sm); font-weight: 500; }
+.eval-page .eval-h3 { margin: var(--space-6) 0 var(--space-3); }
+
+/* Semantic rows keep counts and intervals together when the available width narrows. */
+.eval-page :is(th, td) {
+  white-space: normal;
+  vertical-align: top;
+  padding: var(--space-4) var(--space-3);
+}
+.eval-page .eval-stack thead th { color: var(--color-text); vertical-align: bottom; }
+.eval-page th[scope="row"] { width: 28%; }
+.eval-page .eval-stack td.num { font: 500 var(--text-sm)/1.55 var(--font-mono); }
+.eval-page .eval-line { display: block; }
+.eval-page .eval-line + .eval-line { margin-top: var(--space-3); }
+.eval-page .eval-interval {
+  display: block;
+  white-space: nowrap;
+  color: var(--color-muted);
+  font-weight: 400;
+}
+.eval-nowrap { white-space: nowrap; }
+.eval-page .eval-sub {
+  display: block;
+  margin-top: var(--space-1);
+  font: 400 var(--text-sm)/1.5 var(--font-sans);
+  color: var(--color-muted);
+}
+.eval-warn, .eval-page .eval-warn .eval-interval { color: var(--color-warning); font-weight: 600; }
+.eval-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+.eval-name .mono, .eval-stack th .mono { font-size: var(--text-sm); }
+.eval-page .badge.eval-first { color: var(--color-ok); background: var(--color-ok-soft); }
+.eval-hints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-6);
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.eval-hints span:last-child { grid-column: 1 / -1; }
+.eval-hints strong { font-weight: 600; color: var(--color-ink-2); }
+
+/* Below five readable columns, reflow each row while preserving associated headers. */
+@container comparison (max-width: 49rem) {
+  .eval-page .eval-stack, .eval-stack :is(tbody, tr, th, td) { display: block; }
+  .eval-stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .eval-page .eval-stack tbody th[scope="row"] { width: auto; background: var(--color-sunken); }
+  .eval-page .eval-stack tbody td.num {
+    width: auto;
+    text-align: left;
+    padding-block: var(--space-3);
+  }
+  .eval-page .eval-stack .eval-interval { display: inline-block; }
+  .eval-page .eval-stack tbody tr:hover { background: inherit; }
+  .eval-stack td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--color-muted);
+    font: 600 var(--text-sm)/1.5 var(--font-sans);
+    margin-bottom: 4px;
+  }
+}
+@container comparison (max-width: 34rem) {
+  .eval-hints { grid-template-columns: minmax(0, 1fr); }
+  .eval-verdict { padding: var(--space-4); }
+}
+
+/* Supporting records and onward reading. */
+.eval-page .eval-what .item { padding-block: var(--space-4); }
+.eval-page .eval-what .item:last-child { padding-bottom: 0; }
+.eval-page .eval-what dd { max-width: 76ch; }
+.eval-page .eval-what .eval-line { margin-top: var(--space-2); }
+.eval-page .eval-what strong { font-weight: 600; }
+.eval-page .eval-records li, .eval-page .eval-limits li {
+  border-top: 1px solid var(--color-border);
+  font-size: .9375rem;
+  padding-block: var(--space-4);
+}
+.eval-page .eval-records li:last-child { padding-bottom: 0; }
+.eval-page .eval-records li.eval-unverified { color: var(--color-danger); padding-bottom: var(--space-4); }
+.eval-records .badge { vertical-align: baseline; margin-right: var(--space-2); }
+.eval-limits li strong { display: block; margin-bottom: var(--space-1); font-weight: 600; }
+.eval-after { margin: var(--space-3) 0 0; max-width: 82ch; font-size: .9375rem; }
+.eval-page .eval-links li { color: var(--color-muted); }
+.eval-page .eval-links a { display: flex; width: fit-content; font-size: var(--text-md); margin-bottom: 4px; }
+.eval-page :is(.eval-next, .eval-badge) h2 { margin-bottom: var(--space-3); }
+.eval-badge-image { display: block; max-width: 100%; height: auto; margin-block: var(--space-4); }
+.eval-badge-how { margin: 0 0 var(--space-2); font-size: var(--text-sm); }
+.eval-badge .copy-cmd { background: var(--color-sunken); }

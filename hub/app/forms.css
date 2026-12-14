@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Original geometric illustrations. A package's visual identity stays constant across views. */
+.form-6 { --paper: light-dark(#e6f5ef, #102e28); --ink: light-dark(#007763, #5df1c3); --model: url("/forms/0.svg"); }
+.form-5 { --paper: light-dark(#edf1ff, #172342); --ink: light-dark(#3655c2, #93afff); --model: url("/forms/1.svg"); }
+.form-3 { --paper: light-dark(#fff2df, #362715); --ink: light-dark(#b36707, #ffbf65); --model: url("/forms/2.svg"); }
+.form-7 { --paper: light-dark(#f2efff, #281e3f); --ink: light-dark(#7352b9, #bf9fff); --model: url("/forms/3.svg"); }
+.form-4 { --paper: light-dark(#fff0ea, #361f1d); --ink: light-dark(#c55338, #ff9778); --model: url("/forms/4.svg"); }
+.form-1 { --paper: light-dark(#e4f6f7, #102b36); --ink: light-dark(#007b92, #7be2f5); --model: url("/forms/5.svg"); }
+.form-0 { --paper: light-dark(#ecf1fd, #1d283a); --ink: light-dark(#345597, #9dbbff); --model: url("/forms/6.svg"); }
+.form-8 { --paper: light-dark(#edf6de, #223215); --ink: light-dark(#557416, #b4db68); --model: url("/forms/7.svg"); }
+.form-2 { --paper: light-dark(#f8edf7, #361e36); --ink: light-dark(#9e497c, #eb9cec); --model: url("/forms/8.svg"); }
+.art {
+  display: grid;
+  place-items: center;
+  height: var(--height);
+  color: var(--ink);
+  background: radial-gradient(circle at center, color-mix(in srgb, var(--ink) 15%, transparent) .7px, transparent .9px) center / 14px 14px, var(--paper);
+}
+.art::before {
+  content: "";
+  width: 100%;
+  height: 100%;
+  mask: var(--model) center / auto 94% no-repeat;
+  background: var(--ink);
+  transition: transform 280ms cubic-bezier(.16, .75, .3, 1);
+}
+.form-6 .art::before, .art.form-6::before { mask-size: auto 109%; }
+.form-5 .art::before, .art.form-5::before { mask-size: auto 89%; }
+.agent-symbol { float: left; width: 76px; height: 76px; margin: 0 18px 12px 0; border-radius: 14px; }
+@media (max-width: 1050px) {
+  .agent-symbol { width: 52px; height: 52px; margin: 0 10px 5px 0; }
+}
+@media (max-width: 640px) {
+  .agent-symbol { display: none; }
+}
