@@ -292,9 +292,23 @@ The inspector sees what a database holds when it looks. The
 [recorder](../../tests/support/data_lifetime_writes.py) wraps the two ways a session
 writes, for one test, and keeps each value sent with its table, column, operation and
 row key, the ones cleared, replaced, deleted or rolled back since included. It opens them with
-the inspector's own decoders. A statement it cannot follow, a value those decoders
-refuse and a stored value no recorded write explains each fail the test. A field may be
-declared opaque only with a reason, and is then searched as bytes.
+the inspector's own decoders. Each of these fails the test:
+
+- a statement it cannot follow, which includes any text the database would compute or copy
+  from another cell. It reads a lone parameter, a lone literal, and on a conflict the value
+  the insert gave the same column. The database may compute a number column, which is
+  trusted to hold a number;
+- a value those decoders refuse;
+- an upload part sent other bytes than it first had, even if replaced since. Only the last
+  bytes make the upload its digest names, so the earlier ones cannot be opened. The product
+  allows such a part; no witness sends one;
+- a stored value that no recorded write to its own row explains.
+
+The last check has limits. It does not compare number columns, NULLs or deletions, and a
+value put back past the sessions in a cell that once held it looks recorded. A write that
+does not give a row's whole key explains its values in any row of its table.
+
+A field may be declared opaque only with a reason, and is then searched as bytes.
 
 [Ten witnesses](../../tests/test_data_lifetime_writes.py) follow 35 markers. Each marker
 must have reached exactly the fields `writes` in the manifest declares, 26 fields in
@@ -309,7 +323,9 @@ the job moves them to the report. The inventory already listed the copy.
 The negative controls each write content in one transaction and take it away again, so
 that the inspector finds nothing: a member under a JSON path no reader knows, a file's
 bytes, a job row written after its evaluation ended, and an upload part with no parent.
-Each is caught. So are a write made past the sessions, an insert of selected rows and a
+Each is caught. So are a part whose bytes were replaced (by an update, a new insert or the
+store's own second send), a write made past the sessions, one that repeats a value another
+row was given, a text copied or computed in a statement, an insert of selected rows and a
 witness that declares a copy the inventory does not.
 
 ## Reproduce locally
@@ -319,9 +335,9 @@ Run from the checkout root with the cached development environment. Set
 The offline runs used Python 3.12.12 and SQLite 3.50.4 with one worker.
 All 86 baseline lifetime tests passed before the extension. The revised
 135 lifetime tests and the four existing SQLite catalog comparisons passed.
-On 2026-12-15, with one worker on a busy machine, the 297 lifetime tests (the SQLite
-half of each pair included) passed against PostgreSQL 16 and SQLite in 335 seconds.
-Without a Postgres, 192 passed and the 105 on Postgres were skipped, in 22 seconds.
+On 2026-12-15, with four workers, the 325 lifetime tests (the SQLite half of each pair
+included) passed against PostgreSQL 16 and SQLite in 190 seconds. Without a Postgres,
+213 passed and the 112 on Postgres were skipped, in 9 seconds.
 
 ```sh
 (

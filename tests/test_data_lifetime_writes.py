@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mendari import Agent, AuditStore, load_agent
 from mendari.core import clock, tenancy
 from mendari.core.agent_store import AgentStore
+from mendari.core.db import Insert
 from mendari.core.phi import PhiPolicy
 from mendari.core.written import WrittenStore
 from mendari.errors import NoteError
@@ -234,6 +235,57 @@ def test_content_no_reader_knows_is_a_coverage_failure(
         assert _MARK not in str(problem.value)
 
 
+_INSERT_PART = "INSERT INTO store_upload_parts (upload_id, n, data) VALUES (?, 0, ?)"
+_DELETE_PART = "DELETE FROM store_upload_parts WHERE upload_id = ?"
+
+
+@pytest.mark.parametrize(
+    "how", ["updated", "sent again", "replaced by the store", "stored before", "set on conflict"]
+)
+def test_a_part_replaced_since_is_a_coverage_failure(
+    db_target: str, tmp_path: Path, recorded: Start, how: str
+) -> None:
+    """Only the last bytes of a part assemble into the upload its digest names. Any others it
+    was sent are a body no reader can open, so they are refused, never left out."""
+    clean = json.dumps({"text": "synthetic-clear-71"}, ensure_ascii=False).encode()
+    marked = json.dumps({"text": _MARK}, ensure_ascii=False).encode().ljust(len(clean))
+    clean = clean.ljust(len(marked))
+    markers = {"echo": _MARK}
+    with encrypted_store(db_target) as store:
+        agents = AgentStore(store, scratch=tmp_path / "scratch")
+        digest = hashlib.sha256(clean).hexdigest()
+        made = agents.begin_upload(ORG_A, by="author", size=len(clean), sha256=digest)
+        upload = str(made["upload"])
+        if how == "stored before":
+            agents.add_part(ORG_A, upload, 0, marked)
+        recorder = recorded(db_target)
+        agents.add_part(ORG_A, upload, 0, clean)
+        if how != "stored before":
+            agents.add_part(ORG_A, upload, 0, clean)  # the same bytes again hide nothing
+            assert recorder.locations(store.phi, markers) == {"echo": set()}
+        if how == "updated":
+            update = "UPDATE store_upload_parts SET data = ? WHERE upload_id = ?"
+            _brief(store, (update, (marked, upload)), (update, (clean, upload)))
+        elif how == "sent again":
+            _brief(
+                store,
+                (_DELETE_PART, (upload,)),
+                (_INSERT_PART, (upload, marked)),
+                (_DELETE_PART, (upload,)),
+                (_INSERT_PART, (upload, clean)),
+            )
+        elif how == "replaced by the store":
+            agents.add_part(ORG_A, upload, 0, marked)
+            agents.add_part(ORG_A, upload, 0, clean)
+        elif how == "set on conflict":
+            upsert = f"{_INSERT_PART} ON CONFLICT (upload_id, n) DO UPDATE SET data = ?"
+            _brief(store, (upsert, (upload, marked, clean)))
+        assert not inspect_store(db_target, store.phi, markers)  # gone before it looks
+        with pytest.raises(ValueError, match="upload part") as problem:
+            recorder.locations(store.phi, markers)
+        assert _MARK not in str(problem.value)
+
+
 def test_a_brief_blob_is_found_where_it_was(db_target: str, recorded: Start) -> None:
     markers = {"echo": _MARK}
     digest = hashlib.sha256(_PART).hexdigest()
@@ -297,6 +349,42 @@ def test_a_write_past_the_sessions_is_missed_by_name(db_target: str, recorded: S
             recorder.check_complete()
 
 
+def test_a_known_value_put_past_the_sessions_in_another_row_is_missed(
+    db_target: str, recorded: Start
+) -> None:
+    """The value was recorded, in this column, and not for this row."""
+    with encrypted_store(db_target) as store:
+        recorder = recorded(db_target)
+        insert = "INSERT INTO settings (name, value) VALUES (?, ?)"
+        _brief(store, (insert, ("one", _MARK)), (insert, ("two", "synthetic-clear-71")))
+        recorder.check_complete()
+        sql = f"UPDATE settings SET value = '{_MARK}' WHERE name = 'two'"
+        if db_target.startswith("postgresql://"):
+            import psycopg
+
+            with psycopg.connect(db_target) as remote:
+                remote.execute(sql.encode())
+        else:
+            with closing(sqlite3.connect(db_target)) as local, local:
+                local.execute(sql)
+        with pytest.raises(ValueError, match=r"unrecorded write to settings\.value"):
+            recorder.check_complete()
+
+
+def test_a_write_that_names_no_row_explains_its_values_anywhere(
+    db_target: str, recorded: Start
+) -> None:
+    with encrypted_store(db_target) as store:
+        recorder = recorded(db_target)
+        insert = "INSERT INTO settings (name, value) VALUES (?, ?)"
+        _brief(
+            store,
+            (insert, ("one", "a")),
+            ("UPDATE settings SET value = ? WHERE value = ?", ("b", "a")),
+        )
+        recorder.check_complete()
+
+
 def test_a_statement_the_recorder_cannot_follow_stops_it(db_target: str, recorded: Start) -> None:
     with encrypted_store(db_target) as store:
         recorder = recorded(db_target)
@@ -348,7 +436,7 @@ _NUMBERS = {
         ),
         (
             "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) "
-            "DO UPDATE SET value = excluded.value || ? WHERE settings.value <> ? RETURNING name",
+            "DO UPDATE SET value = ? WHERE settings.value <> ? RETURNING name",
             ("a", "b", "c", "d"),
             [Sent("insert", "settings", {"name": ("a",), "value": ("b", "c")}, {})],
         ),
@@ -357,6 +445,17 @@ _NUMBERS = {
             "DO UPDATE SET tat = rate_limits.tat + 1",
             ("a", 1),
             [Sent("insert", "rate_limits", {"bucket": ("a",), "tat": (1,)}, {})],
+        ),
+        (
+            "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) "
+            "DO UPDATE SET value = excluded.value",
+            ("a", "b"),
+            [Sent("insert", "settings", {"name": ("a",), "value": ("b",)}, {})],
+        ),
+        (
+            "UPDATE rate_limits SET tat = tat + ?, expires_at = tat + 1 WHERE bucket = ?",
+            (2, "a"),
+            [Sent("update", "rate_limits", {"tat": (2,)}, {"bucket": "a"})],
         ),
         ("INSERT INTO log_leaves (leaf, seq) SELECT 0, MAX(seq) FROM audit_events", (), []),
         (
@@ -391,6 +490,19 @@ def test_the_statements_the_stores_run_are_read_whole(
 @pytest.mark.parametrize(
     "sql",
     [
+        "UPDATE notes SET sealed = (SELECT value FROM settings WHERE name = ?)",
+        "UPDATE notes SET sealed = (SELECT value FROM settings WHERE name = 'first_admin')",
+        "UPDATE notes SET sealed = event || ?",
+        "UPDATE notes SET sealed = \"event\" || 'x'",
+        "UPDATE notes SET sealed = ? || ?",  # a text in two halves is in neither
+        "UPDATE notes SET sealed = ? FROM settings WHERE name = ?",
+        "INSERT INTO notes (id, sealed) VALUES (?, (SELECT value FROM settings WHERE name = ?))",
+        "INSERT INTO notes (id, sealed) VALUES (?, ?) ON CONFLICT (id) "
+        "DO UPDATE SET sealed = excluded.id",
+        "INSERT INTO notes (id, sealed) VALUES (?, ?) ON CONFLICT (id) "
+        "DO UPDATE SET sealed = notes.event || excluded.sealed",
+        "INSERT OR REPLACE INTO notes (id) VALUES (?)",
+        'UPDATE "notes" SET sealed = ?',
         "INSERT INTO notes SELECT * FROM notes",
         "INSERT INTO notes (id, sealed) SELECT id, sealed FROM notes",
         "WITH moved AS (SELECT 1) UPDATE notes SET sealed = 'x'",
@@ -400,7 +512,22 @@ def test_the_statements_the_stores_run_are_read_whole(
 )
 def test_a_write_it_cannot_read_is_never_taken_for_a_read(sql: str) -> None:
     with pytest.raises(interception.Unread):
-        interception.statement(sql, (), lambda _: frozenset())
+        interception.statement(sql, ("a", "b", "c"), lambda _: frozenset())
+
+
+def test_a_listed_conflict_is_read_as_a_statement_is() -> None:
+    def listed(then: str) -> list[Sent]:
+        return interception.listed(
+            Insert("settings", ("name", "value"), (("a", "b"),), then), lambda _: frozenset()
+        )
+
+    conflict = "ON CONFLICT (name) DO UPDATE SET value = "
+    assert listed(f"{conflict}'c'") == [
+        Sent("insert", "settings", {"name": ("a",), "value": ("b", "c")}, {})
+    ]
+    for computed in ("excluded.name", "(SELECT MAX(id) FROM notes)", "settings.value || 'c'"):
+        with pytest.raises(interception.Unread):
+            listed(conflict + computed)
 
 
 @pytest.mark.parametrize("change", ["undeclared", "unknown", "repeated", "no marker"])

@@ -7,10 +7,11 @@ cleared, replaced or deleted is gone before it looks. Here the two ways a store 
 wrapped for one test, and each value is kept with its table, column, operation and row key. A
 value counts once it is sent, whether or not its transaction is then kept.
 
-Nothing is passed over in silence. A statement that writes and is not read here, a value the
-inspector's decoders do not open and a stored value no recorded write explains are each a
-coverage failure. A field may be declared opaque, with a reason: it is then searched as the
-bytes it is, not decoded."""
+A statement that writes and is not read here, a text the database would compute or copy for
+itself, a value the inspector's decoders do not open, an upload part sent other bytes than it
+first had and a stored value no recorded write to its row explains are each a coverage failure
+(`check_complete` says what the last cannot tell). A field may be declared opaque, with a
+reason: it is then searched as the bytes it is, not decoded."""
 
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from tests.support.data_lifetime_scan import check_key, locations, opened, uploa
 Operation = Literal["insert", "update", "delete"]
 Key = tuple[Any, ...]
 Row = dict[str, Any]
+_PARTS = "store_upload_parts"
 
 
 @dataclass(frozen=True)
@@ -64,30 +66,33 @@ class Unread(ValueError):
 # -- one statement --------------------------------------------------------------------------
 
 _WRITES = re.compile(
-    r"\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|REPLACE\s+INTO|MERGE\s+INTO)\b", re.I
+    r"^\s*(INSERT|UPDATE|DELETE|REPLACE|MERGE)\b"
+    r"|\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|REPLACE\s+INTO|MERGE\s+INTO)\b",
+    re.I,
 )
 _DEFINES = re.compile(r"^\s*(CREATE|DROP|ALTER)\b", re.I)
 _DELETE = re.compile(r"^\s*DELETE\s+FROM\s+(\w+)\b(?:\s+WHERE\s+(.*))?$", re.I | re.S)
 _TEXT = re.compile(r"'(?:[^']|'')*'")
 _NUMBER = re.compile(r"-?\d+")
-# What a column is set to from the row that met the conflict: the value already given for it.
-_EXCLUDED = re.compile(r"excluded\.(\w+)", re.I)
 _EQUAL = re.compile(r"^\s*(?:\w+\.)?(\w+)\s*=\s*\?\s*$", re.S)
 
 
-def _values(column: str, expression: str, params: Iterator[Any]) -> tuple[Any, ...]:
-    """What an expression can bring into a column: its parameter, its literals, or each
-    parameter of a longer expression, whatever is then computed from them."""
+def _values(
+    column: str, expression: str, params: Iterator[Any], *, number: bool = False
+) -> tuple[Any, ...]:
+    """What an expression brings into a column: a lone parameter, a lone literal, or the value
+    an insert already gave the same column. Any other is computed by the database, from cells
+    or halves this reader does not see, and only a number column may be (`number`): it then
+    gives the parameters it takes."""
     taken = tuple(next(params) for _ in range(writer_pin._marks(expression)))
-    if taken:
+    if expression == "?" or (taken and number):
         return taken
     if expression.upper() == "NULL":
         return (None,)
-    if _EXCLUDED.fullmatch(expression):
+    if expression.lower() == f"excluded.{column}":
         return ()
-    texts = [text[1:-1].replace("''", "'") for text in _TEXT.findall(expression)]
-    if texts:
-        return tuple(texts)
+    if _TEXT.fullmatch(expression):
+        return (expression[1:-1].replace("''", "'"),)
     if _NUMBER.fullmatch(expression):
         return (int(expression),)
     raise Unread(f"computed value for {column}")
@@ -101,7 +106,7 @@ def _assigned(
         column, _, expression = assignment.partition("=")
         name = column.strip().lower()
         try:
-            found[name] = _values(name, expression.strip(), params)
+            found[name] = _values(name, expression.strip(), params, number=name in counted)
         except Unread:
             if name not in counted:  # a number moved by the database holds no text
                 raise
@@ -171,11 +176,28 @@ def statement(
         expressions = writer_pin._split(group[0])
         if len(expressions) != len(columns):
             raise Unread("an insert of another width than its columns")
-        rows.append({c: _values(c, e, given) for c, e in zip(columns, expressions, strict=True)})
+        numbers = counted(table)
+        rows.append(
+            {
+                c: _values(c, e, given, number=c in numbers)
+                for c, e in zip(columns, expressions, strict=True)
+            }
+        )
         body = body[group[1] :].lstrip().removeprefix(",")
     if not rows:
         raise Unread("an insert of no row read here")
     _, conflict = _before(body, "UPDATE")
+    return _met(table, rows, conflict, given, counted)
+
+
+def _met(
+    table: str,
+    rows: list[dict[str, tuple[Any, ...]]],
+    conflict: str,
+    given: Iterator[Any],
+    counted: Callable[[str], frozenset[str]],
+) -> list[Sent]:
+    """An insert's rows, each with what its conflict would set instead (what follows `UPDATE`)."""
     if conflict:
         setting, _ = _before(conflict[conflict.upper().index("SET") + 3 :], "WHERE", "RETURNING")
         for column, extra in _assigned(setting, given, counted(table)).items():
@@ -184,7 +206,7 @@ def statement(
     return [Sent("insert", table, row, {}) for row in rows]
 
 
-def listed(write: db.Write) -> list[Sent]:
+def listed(write: db.Write, counted: Callable[[str], frozenset[str]]) -> list[Sent]:
     """The rows of one write of a `commit_with` list, as its own class holds them."""
     if isinstance(write, db.Delete):
         if not write.keys:
@@ -210,7 +232,7 @@ def listed(write: db.Write) -> list[Sent]:
     _, conflict = _before(write.then, "UPDATE")
     if conflict and "?" in conflict:
         raise Unread("a listed insert whose conflict takes a parameter")
-    return [Sent("insert", write.table, row, {}) for row in rows]
+    return _met(write.table, rows, conflict, iter(()), counted)
 
 
 # -- one test -------------------------------------------------------------------------------
@@ -301,7 +323,7 @@ class Recorder:
             table = sent.table
             for column, values in sent.given.items():
                 name = f"{table}.{column}"
-                if name == "store_upload_parts.data":
+                if name == f"{_PARTS}.data":
                     continue  # below, as one body
                 for value in values:
                     if value is None:
@@ -317,9 +339,7 @@ class Recorder:
                     cells[name].append(
                         opened(self._rules, table, column, {**row, column: value}, phi, secrets)
                     )
-        cells["store_upload_parts.data"].extend(
-            uploads(*(self._ever(table) for table in ("store_uploads", "store_upload_parts")))
-        )
+        cells[f"{_PARTS}.data"].extend(uploads(self._ever("store_uploads"), self._parts()))
         hits = locations(cells, markers)
         return {name: plain[name] | set(hits.get(name, ())) for name in markers}
 
@@ -333,23 +353,41 @@ class Recorder:
                 rows[key] = row
         return list(rows.values())
 
+    def _parts(self) -> list[Row]:
+        """Every upload part ever there, once each. One sent other bytes than it had is refused:
+        only one of the two bodies can be the upload its digest names, and the other, which no
+        reader can open, might hold anything."""
+        had = {self._key(_PARTS, row): row["data"] for row in self._opening.get(_PARTS, ())}
+        for sent, key, _ in self._told():
+            if sent.table != _PARTS or sent.operation == "delete":
+                continue
+            if sent.operation == "update" or key is None:
+                raise ValueError("an upload part changed in place")
+            if any(data != had.setdefault(key, data) for data in sent.given["data"]):
+                raise ValueError("an upload part sent again with other bytes")
+        return self._ever(_PARTS)
+
     def check_complete(self) -> None:
-        """Every value stored now that a store is known to write was seen being written: a write
-        that reached the database some other way would be missing here."""
-        known: dict[lifetime.Key, set[Any]] = defaultdict(set)
+        """Every value stored now was seen being written to its row, or was there at the start: a
+        write that reached the database some other way would be missing here. A write that does
+        not give its row's whole key explains its values in any row of the table. What this
+        cannot tell: a number column (the database numbers its rows and moves its counters), a
+        NULL, a deletion, and a value put back where it was once seen."""
+        known: dict[tuple[str, str, Key | None], set[Any]] = defaultdict(set)
         for table, rows in self._opening.items():
             for row in rows:
                 for column, value in row.items():
-                    known[table, column].add(value)
+                    known[table, column, self._key(table, row)].add(value)
         for write in self.writes():
-            known[write.table, write.column].add(write.value)
+            known[write.table, write.column, write.key].add(write.value)
         with lifetime.reading(self.target) as reader:
             for table, rows in _tables(reader).items():
                 for row in rows:
+                    key = self._key(table, row)
                     for column, value in row.items():
                         if column in self.counted(table) or value is None:
-                            continue  # the database numbers its rows and moves its counters
-                        if value not in known[table, column]:
+                            continue
+                        if not any(value in known[table, column, k] for k in (key, None)):
                             raise ValueError(f"unrecorded write to {table}.{column}")
 
 
@@ -387,7 +425,9 @@ def _wrap(monkeypatch: pytest.MonkeyPatch, session: Any, recorder: Recorder) -> 
 
     def commit_with(self: Any, writes: Any, returning: str) -> list[Row]:
         planned, _ = self._planned(writes, returning)
-        recorder.take(lambda: [sent for write in planned.writes for sent in listed(write)])
+        recorder.take(
+            lambda: [sent for write in planned.writes for sent in listed(write, recorder.counted)]
+        )
         return list(committing(self, writes, returning))
 
     monkeypatch.setattr(session, "all", all_)
