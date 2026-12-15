@@ -97,6 +97,84 @@ A client of the API
 (`mendari.client`, [Using the API](../guides/api.md)) given the folder's address checks that the
 heads it was served are the ones exported.
 
+## Following a log from outside
+
+A head says nothing of what the engine showed someone else. Whoever keeps the heads they were served,
+and compares them with the export, finds a second history, a rollback or an export that stopped.
+`follow`, a command of the second verifier (`verifiers/log/`), does that from files alone, with no
+code of the engine's, and measures the longest time a head it was served went without an export that
+covers it.
+
+Run it on a machine the deployment's administrators do not control. It needs Node 24, `curl`, `jq`,
+the verifier built (`npm ci`, then `npm run build`), the log's root trust entry received through
+another channel than the engine, and an API key that may read the audit trail. In a folder of its own,
+put the entry in `entry.json` and the line `Authorization: Bearer <key>` in `header.txt`, readable by
+you alone. Then, every few minutes:
+
+```bash
+#!/bin/sh
+# ENGINE: the engine's address; EXPORT: the published export's, which is not the engine's.
+set -eu
+ENGINE=https://mendari.example.org
+EXPORT=https://log.example.net/a-deployment
+FOLLOW="node /srv/verifiers/log/dist/src/cli.js follow --entry entry.json --state state.json"
+cd /srv/mendari-follow
+engine() { curl -fsS --max-time 30 -H @header.txt "$ENGINE/api/log/$1"; }
+# The proof between two sizes, the smaller first. One the engine does not give proves nothing.
+proof() {
+    if [ "$1" -eq 0 ]; then echo '{"proof": []}'; return; fi # no head kept yet
+    if [ "$1" -lt "$2" ]; then pair="from=$1&to=$2"; else pair="from=$2&to=$1"; fi
+    engine "proof/consistency?$pair" || echo '{"proof": []}'
+}
+rm -rf new
+mkdir -p new/export
+KEPT=$(cat kept.txt 2>/dev/null || echo 0)
+set --
+# An engine that serves no head does not put off the export's check.
+if engine head > new/head.json && engine keys > new/keys.json; then
+    jq -rj .note new/head.json > new/head
+    HEAD=$(sed -n 2p new/head)
+    proof "$KEPT" "$HEAD" > new/proof
+    set -- --head new/head --proof new/proof --log-keys new/keys.json
+    if [ "$HEAD" -gt "$KEPT" ]; then KEPT=$HEAD; fi
+fi
+# The export, never through the engine: the checkpoint first, then the keys that cover it.
+curl -fsS --max-time 30 "$EXPORT/checkpoint" > new/export/checkpoint
+curl -fsS --max-time 30 "$EXPORT/log-keys.json" > new/export/log-keys.json
+EXPORTED=$(sed -n 2p new/export/checkpoint)
+proof "$KEPT" "$EXPORTED" > new/export-proof
+code=0
+$FOLLOW "$@" --export new/export --export-proof new/export-proof > new/said || code=$?
+cat new/said
+size=$(sed -n 's/^kept: \([0-9][0-9]*\)$/\1/p' new/said)
+if [ -n "$size" ]; then echo "$size" > kept.txt; fi
+exit "$code"
+```
+
+At a one-machine install, whose export is a folder, copy the two files from `backups/log/` in the same
+order instead of the two `curl` lines.
+
+Exit 0 is `valid`. Exit 20 is a refusal with its code: on `fork`, `rolled_back` or `stale_export`
+keep a copy of `state.json` and follow the [incident runbook](incident-runbook.md). A `consistency`
+can also be a proof the engine did not give: it holds only if the next runs say it too. Any other exit
+is no verdict, and a follower that gives none for an hour needs a person as much as a refusal does.
+
+```text
+valid
+kept: 1840213
+longest uncovered: 1912044 at size 1795520
+uncovered now: 61007 at size 1840213
+```
+
+The last two lines are milliseconds by the follower's clock, from the run that accepted a head to the
+run that found it covered, or to now. They are as fine as the time between two runs. The
+[verifier's README](https://github.com/mendari-hq/mendari/blob/main/verifiers/log/README.md#following-a-log)
+says what is measured and what the state holds.
+
+**No deployment has been followed this way yet.** `follow` is tested on synthetic logs. Until a live
+run against a deployment's own archive is made and recorded, its longest gap to external coverage is
+not known, and this page claims none.
+
 ## Hosted archive on S3
 
 The hosted engine can export to a dedicated, versioned S3 bucket in a separate

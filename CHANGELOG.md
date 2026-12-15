@@ -24,6 +24,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   counted as `legacy`, and the scan exits 2. A stopped scan resumes with
   `--resume` and `--end`. See
   [offline policy replay](docs/spec/replay.md#scanning-a-store).
+- **Following a log from outside.** The log's second verifier has a command,
+  `follow`, that keeps the last head an engine served it from run to run,
+  compares it with the published export and measures the longest time a head
+  went without an export that covers it. It reads files alone. No live
+  deployment has been followed with it yet. See
+  [the log's export](docs/operations/log-export.md#following-a-log-from-outside).
 - **Audit verification.** An event past a stop whose `writer` is no version
   mark, such as a superscript digit, is reported as legacy. `audit verify`
   used to stop with an error there.

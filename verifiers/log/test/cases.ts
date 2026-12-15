@@ -353,7 +353,15 @@ function shownEvidence(evidence: log.Evidence | null): unknown {
 
 type Advance = (state: log.ClientState) => Promise<log.Step>;
 
-/** Runs steps from an empty state. The state after each, the code and the place it gave with it. */
+/** What a follower that kept this state in a file reads back. */
+async function reread(client: log.ClientState): Promise<log.ClientState> {
+  const { entry } = client;
+  const bytes = log.writeFollower({ ...log.newFollower(entry), client });
+  return (await log.readFollower(bytes, entry)).client;
+}
+
+/** Runs steps from an empty state, written and read back between two of them. The state after each,
+ * the code and the place it gave with it. */
 async function sequence(input: Members, read: (step: Members) => Advance): Promise<Check> {
   const entry = await input.entry();
   const steps = input.each("steps", read);
@@ -362,7 +370,7 @@ async function sequence(input: Members, read: (step: Members) => Advance): Promi
     const after: unknown[] = [];
     for (const advance of steps) {
       const step = await advance(state);
-      state = step.state;
+      state = await reread(step.state);
       after.push({
         K: shownKept(state),
         I: state.introductions.map(({ from }) => from),

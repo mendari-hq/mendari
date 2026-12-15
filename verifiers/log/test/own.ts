@@ -448,6 +448,118 @@ async function headsInParts(): Promise<void> {
   ok(asked === 2, `${asked} parts of 64 KiB before the one that passes 128`);
 }
 
+/** The proofs the tiles give are RFC 9162's, of each size to each larger one, and across the second
+ * level of them. A directory they are not whole in gives none. */
+async function exportedProofs(): Promise<void> {
+  const key = await signer();
+  const entries = Array.from({ length: 600 }, (_, i) => text(`${i}`));
+  const below = (second: number): number[] => Array.from({ length: second - 1 }, (_, i) => i + 1);
+  const sizes = below(17).map((i): [number, number[]] => [i + 1, below(i + 1)]);
+  for (const [second, firsts] of [...sizes, [600, [1, 255, 256, 257, 512, 599]] as const]) {
+    const files = await exportOf(key, entries.slice(0, second));
+    const checkpoint = files["checkpoint"]!;
+    for (const first of firsts) {
+      const proof = await log.exportedProof(held(files), checkpoint, BigInt(first));
+      const wanted = await consistencyOf(first, entries.slice(0, second));
+      ok(equal(concat(...proof), concat(...wanted)), `${first} to ${second}`);
+    }
+    const none = await log.exportedProof(held({ checkpoint }), checkpoint, 1n);
+    ok(none.length === 0, "a proof of no tiles");
+  }
+  const files = held(await exportOf(key, entries.slice(0, 5)));
+  const none = async (note: Bytes, kept: bigint): Promise<void> =>
+    ok((await log.exportedProof(files, note, kept)).length === 0, "a proof of no larger head");
+  await none(text(await signed(headText(5, ROOT), key)), 5n);
+  await none(text(await signed(headText(5, ROOT), key)), 9n);
+  await none(text("no head"), 1n);
+  // A size no tile is of ends at the first tile asked for.
+  const five = await signed(headText(5, ROOT), key);
+  await none(text(five.replace("\n5\n", `\n${2n ** 63n - 1n}\n`)), 1n);
+}
+
+const heads = (follower: log.Follower): string =>
+  follower.client.uncovered.map(({ size, received }) => `${size}:${received}`).join(" ");
+
+/** How long each head waited, the caps, and what is no state. */
+async function followers(): Promise<void> {
+  const key = await signer();
+  const entry = await entryOf(key);
+  const roots = await Promise.all(
+    [1, 2, 3, 4, 5].map((size) => rootOf(ENTRIES.slice(0, size))),
+  );
+  const note = async (size: number): Promise<Bytes> =>
+    text(await signed(headText(size, roots[size - 1]!), key));
+  const at = async (size: number, first: number, clock: bigint) => ({
+    note: await note(size),
+    clock,
+    proof:
+      first === 0 || first === size
+        ? []
+        : await consistencyOf(Math.min(first, size), ENTRIES.slice(0, Math.max(first, size))),
+  });
+  const keys = { logKeys: text(logKeys(key)) };
+  const gap = (covered: log.Covered | null): string =>
+    covered === null ? "none" : `${covered.ms} at ${covered.size}`;
+
+  let follower = log.newFollower(entry);
+  for (const [size, kept, clock] of [
+    [2, 0, 100n],
+    [3, 2, 50n], // the clock was set back
+    [5, 3, 300n],
+  ] as const)
+    ({ follower } = await log.followHead(follower, await at(size, kept, clock)));
+  ok(heads(follower) === "2:100 3:50 5:300", heads(follower));
+  ok(gap(log.openGap(follower, 400n)) === "350 at 3", "the longest open gap is not the first's");
+  ok(gap(log.openGap(follower, 0n)) === "0 at 2", "a clock set back gives a time below zero");
+  ({ follower } = await log.followExport(follower, { ...(await at(3, 5, 400n)), ...keys }));
+  ok(heads(follower) === "5:300" && follower.covered.length === 2, "two were covered");
+  ok(gap(follower.longest) === "350 at 3", gap(follower.longest));
+  ({ follower } = await log.followExport(follower, { ...(await at(5, 5, 301n)), ...keys }));
+  ok(gap(follower.longest) === "350 at 3" && heads(follower) === "", "a shorter one is longest");
+
+  // Past its cap a history drops its first, and never the longest of all.
+  const many = Array.from({ length: 1_000 }, () => ({ size: 1n, ms: 1n }));
+  const uncovered = [{ size: 2n, received: 0n }];
+  const full = { ...follower, covered: many, client: { ...follower.client, uncovered } };
+  const next = (await log.followExport(full, { ...(await at(5, 5, 7n)), ...keys })).follower;
+  ok(next.covered.length === 1_000 && gap(next.covered.at(-1)!) === "7 at 2", "the last is kept");
+  ok(gap(next.longest) === "350 at 3", "the longest was dropped");
+
+  // Past theirs the heads that wait keep the first and the last, and say how many were dropped.
+  const waiting = Array.from({ length: 10_000 }, (_, i) => ({ size: BigInt(i + 1), received: 9n }));
+  const crowded = { ...follower, client: { ...follower.client, kept: null, uncovered: waiting } };
+  const { follower: cut } = await log.followHead(crowded, await at(5, 0, 10n));
+  const sizes = cut.client.uncovered.map(({ size }) => size);
+  ok(sizes.length === 10_000 && sizes[0] === 1n && sizes.at(-2) === 9_999n, `${sizes.length}`);
+  ok(sizes.at(-1) === 5n && cut.unmeasured === 1n, `${cut.unmeasured} not measured`);
+
+  const written = new TextDecoder().decode(log.writeFollower(next));
+  const reading = (document: string, by = entry) => () => log.readFollower(text(document), by);
+  const same = await log.readFollower(text(written), entry);
+  ok(equal(log.writeFollower(same), text(written)), "another state is read back");
+  await ends("RangeError", reading(written, await entryOf(await signer())), "another entry");
+  const forged = text(await signed(headText(5, ROOT), await signer()));
+  for (const [from, to] of [
+    ["mendari.log-follower/1", "mendari.log-follower/2"],
+    ['"unmeasured":0', '"unmeasured":-1'],
+    ['"unmeasured":0', '"unmeasured":0,"more":1'],
+    ['"unmeasured":0', '"unmeasured":0,"unmeasured":0'],
+    ['"uncovered":[]', '"uncovered":[{"size":6,"received":1}]'], // past the head kept
+    ['"uncovered":[]', '"uncovered":[{"size":2,"received":1},{"size":2,"received":1}]'],
+    ['"longest":{"ms":350', '"longest":{"ms":6'], // shorter than one that was covered
+    ['"fork":null', '"fork":{}'],
+    ['"fork":null', '"fork":{"lists":[[]]}'],
+    ['"fork":null', '"fork":{"introductions":[],"notes":["",""],"proof":["AA"]}'],
+    ['"introductions":[]', '"introductions":["AA"]'],
+    [/"kept":"[^"]*"/, `"kept":"${log.toBase64(forged).replace(/=+$/, "")}"`],
+    [/"covered":\[/, '"covered":[{"ms":1,"size":1},'], // one past the cap,
+  ] as const) {
+    const changed = written.replace(from, to);
+    ok(changed !== written, `${from}`);
+    await ends("RangeError", reading(changed), `${to}`.slice(0, 80));
+  }
+}
+
 /** A bridge and the events after it, all of one stream. */
 function chainOf(size: number): Bytes[] {
   const hash = (i: number): string => `${i}`.padStart(64, "0");
@@ -505,4 +617,6 @@ export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<
   "the third level of the tiles is held": thirdLevel,
   "heads.jsonl is read in parts, and no further than its first line past the cap": headsInParts,
   "a reader may use one buffer for every file": oneBuffer,
+  "an export's tiles give the proof from a smaller head": exportedProofs,
+  "a follower measures how long each head waited, and reads back only its own state": followers,
 };
