@@ -351,6 +351,56 @@
       "status": "retained",
       "fields": ["store_jobs.id", "store_jobs.target", "store_jobs.dataset", "store_jobs.dataset_sha256", "store_jobs.header", "store_jobs.report_id", "eval_reports.id", "eval_reports.dataset", "eval_reports.ledger", "eval_reports.report", "store_datasets.data"],
       "scope": "After withdrawal and file purge the two-case job still linked the target, dataset and report. The first 64 characters of a declared subgroup survived as a report key and ledger value. Both kept the misclassified case hash. The suffix, original case id and message were found only inside the sealed dataset"
+    },
+    "invitation_address": {
+      "status": "retained",
+      "fields": ["invitations.email", "invitations.token_sha256", "invitations.accepted_at", "invitations.accepted_by", "invitations.revoked_at", "invitations.revoked_by", "invitations.created_by", "users.email"],
+      "scope": "An accepted and a revoked invitation each kept the invited address, the token's digest and who ended it, after a zero-day purge and reopening. The person who accepted kept the same address on their own row. Neither token was stored and neither address reached an event"
+    },
+    "bound_address": {
+      "status": "covered",
+      "fields": ["memberships.pending_email"],
+      "scope": "Binding a pending membership at sign-in cleared the address from its row. The person's own row then held it"
+    },
+    "removed_membership": {
+      "status": "retained",
+      "fields": ["memberships.user_id", "memberships.pending_email", "memberships.roles", "memberships.removed_at", "memberships.removed_by", "users.email"],
+      "scope": "Removal ended both memberships. The bound row kept the person's id, the pending row kept the address, and both kept their roles and who removed them after reopening"
+    },
+    "api_keys": {
+      "status": "retained",
+      "fields": ["api_keys.name", "api_keys.key_sha256", "api_keys.scopes", "api_keys.revoked_at", "api_keys.revoked_by", "audit_events.payload"],
+      "scope": "A revoked key and one expired at equality were both refused. Each kept its label, digest and scope on its row, and its label in an event. Neither secret was stored"
+    },
+    "access_tokens": {
+      "status": "covered",
+      "fields": ["oauth_tokens.token_sha256", "oauth_tokens.client_id", "oauth_tokens.scope", "oauth_tokens.expires_at", "oauth_tokens.keys_version"],
+      "scope": "Revoking a client deleted its token's row and kept another client's. The next issuance, at the other token's expiry second, deleted that row too"
+    },
+    "expired_token": {
+      "status": "retained",
+      "fields": ["oauth_tokens.token_sha256", "oauth_tokens.client_id", "oauth_tokens.scope", "oauth_tokens.expires_at"],
+      "scope": "With no later issuance, a token 30 days past its expiry was refused and its row stayed through a scheduled purge and reopening. The secret was never stored"
+    },
+    "sessions": {
+      "status": "covered",
+      "fields": ["smart_sessions.data", "smart_sessions.key_sha256", "smart_sessions.kind"],
+      "scope": "Logout, a one-time take and ending every session each deleted the rows of the five kinds that hold data. The two kinds of used claim kept only a digest, outlived every logout, and went at the first sweep at or after their expiry"
+    },
+    "idle_sessions": {
+      "status": "retained",
+      "fields": ["smart_sessions.data", "smart_sessions.kind"],
+      "scope": "With no later sign-in or claim, rows of all seven kinds stayed 400 days past expiry, through a scheduled purge and reopening. Every reader was refused. The cookie still opened each sealed body"
+    },
+    "alerts": {
+      "status": "retained",
+      "fields": ["alert_deliveries.body", "alert_deliveries.last_error", "alert_deliveries.status", "alert_deliveries.attempts", "alert_deliveries.last_status"],
+      "scope": "A delivered and a failed alert each kept the whole body sent, with its status, count and answer code, 400 days on and through a scheduled purge. Success cleared the last failure. Neither the recipient's answer nor the address was stored"
+    },
+    "rotation_settings": {
+      "status": "retained",
+      "fields": ["settings.name", "settings.value"],
+      "scope": "Two rotations re-sealed the input under the third key and moved the target to it. One setting for each of the two retired keys stayed, its id in the name. The first seal was on no row and each rotation's event named its key"
     }
   },
   "tables": {
@@ -446,19 +496,21 @@
           "variants": {
             "mendari": "Source, delivery, event, organization and alert list",
             "slack": "Escaped message text and lines"
-          }
+          },
+          "proofs": ["alerts"]
         },
-        "status": {"sql": "TEXT", "check": "scalar"},
-        "attempts": {"sql": "INTEGER", "check": "number"},
+        "status": {"sql": "TEXT", "check": "scalar", "proofs": ["alerts"]},
+        "attempts": {"sql": "INTEGER", "check": "number", "proofs": ["alerts"]},
         "next_attempt_at": {"sql": "TEXT", "check": "scalar"},
-        "last_status": {"sql": "INTEGER", "check": "number"},
+        "last_status": {"sql": "INTEGER", "check": "number", "proofs": ["alerts"]},
         "last_error": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Retry failure reason or status label. Check for exception text"}
+          "variants": {"value": "Retry failure reason or status label. Check for exception text"},
+          "proofs": ["alerts"]
         }
       }
     },
@@ -479,7 +531,8 @@
           "check": "identity",
           "key": "Lookup digest, no plaintext credential expected",
           "max_bytes": "64 hex characters for SHA-256",
-          "encoding": "SHA-256 text"
+          "encoding": "SHA-256 text",
+          "proofs": ["api_keys"]
         },
         "name": {
           "sql": "TEXT",
@@ -487,23 +540,25 @@
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Machine display label also present in registration history"}
+          "variants": {"value": "Machine display label also present in registration history"},
+          "proofs": ["api_keys"]
         },
         "role": {"sql": "TEXT", "check": "scalar"},
         "org": {"sql": "TEXT", "check": "identity"},
         "created_by": {"sql": "TEXT", "check": "identity"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_at": {"sql": "TEXT", "check": "scalar"},
+        "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["api_keys"]},
         "scopes": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "UTF-8 text",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "Space-separated scope names, potentially resource-specific"}
+          "variants": {"value": "Space-separated scope names, potentially resource-specific"},
+          "proofs": ["api_keys"]
         },
         "expires_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"},
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["api_keys"]},
         "replaced_by": {"sql": "TEXT", "check": "identity"},
         "preset": {"sql": "TEXT", "check": "scalar"}
       }
@@ -541,7 +596,7 @@
         "payload": {
           "sql": "TEXT",
           "check": "content",
-          "proofs": ["proposal", "verdict", "feedback", "governance", "grade_history", "uploaded_cases", "withdrawal"],
+          "proofs": ["proposal", "verdict", "feedback", "governance", "grade_history", "uploaded_cases", "withdrawal", "api_keys"],
           "encoding": "JSON",
           "key": "Hash chain and log commitments preserve original bytes. No general payload seal",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
@@ -1884,10 +1939,11 @@
           "check": "identity",
           "key": "Lookup digest, no plaintext credential expected",
           "max_bytes": "64 hex characters for SHA-256",
-          "encoding": "SHA-256 text"
+          "encoding": "SHA-256 text",
+          "proofs": ["invitation_address"]
         },
         "org": {"sql": "TEXT", "check": "identity"},
-        "email": {"sql": "TEXT", "check": "identity"},
+        "email": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
         "roles": {
           "sql": "TEXT",
           "check": "content",
@@ -1896,13 +1952,13 @@
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
           "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"}
         },
-        "created_by": {"sql": "TEXT", "check": "identity"},
+        "created_by": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "expires_at": {"sql": "TEXT", "check": "scalar"},
-        "accepted_at": {"sql": "TEXT", "check": "scalar"},
-        "accepted_by": {"sql": "TEXT", "check": "identity"},
-        "revoked_at": {"sql": "TEXT", "check": "scalar"},
-        "revoked_by": {"sql": "TEXT", "check": "identity"}
+        "accepted_at": {"sql": "TEXT", "check": "scalar", "proofs": ["invitation_address"]},
+        "accepted_by": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]},
+        "revoked_at": {"sql": "TEXT", "check": "scalar", "proofs": ["invitation_address"]},
+        "revoked_by": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address"]}
       }
     },
     "log_heads": {
@@ -2035,20 +2091,21 @@
       "columns": {
         "id": {"sql": "TEXT", "check": "identity"},
         "org": {"sql": "TEXT", "check": "identity"},
-        "user_id": {"sql": "TEXT", "check": "identity"},
-        "pending_email": {"sql": "TEXT", "check": "identity"},
+        "user_id": {"sql": "TEXT", "check": "identity", "proofs": ["removed_membership"]},
+        "pending_email": {"sql": "TEXT", "check": "identity", "proofs": ["bound_address", "removed_membership"]},
         "roles": {
           "sql": "TEXT",
           "check": "content",
           "encoding": "JSON",
           "key": "No cell seal. Inspect plaintext before storage and disclosure",
           "max_bytes": "Unknown per-cell limit. A request or transaction limit does not establish one",
-          "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"}
+          "variants": {"value": "List of role identifiers. Check every grant against the declared vocabulary"},
+          "proofs": ["removed_membership"]
         },
         "created_by": {"sql": "TEXT", "check": "identity"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
-        "removed_at": {"sql": "TEXT", "check": "scalar"},
-        "removed_by": {"sql": "TEXT", "check": "identity"}
+        "removed_at": {"sql": "TEXT", "check": "scalar", "proofs": ["removed_membership"]},
+        "removed_by": {"sql": "TEXT", "check": "identity", "proofs": ["removed_membership"]}
       }
     },
     "monitor_days": {
@@ -2178,12 +2235,13 @@
           "check": "identity",
           "key": "Lookup digest, no plaintext credential expected",
           "max_bytes": "64 hex characters for SHA-256",
-          "encoding": "SHA-256 text"
+          "encoding": "SHA-256 text",
+          "proofs": ["access_tokens", "expired_token"]
         },
-        "client_id": {"sql": "TEXT", "check": "identity"},
-        "scope": {"sql": "TEXT", "check": "identity"},
-        "expires_at": {"sql": "INTEGER", "check": "number"},
-        "keys_version": {"sql": "INTEGER", "check": "number"}
+        "client_id": {"sql": "TEXT", "check": "identity", "proofs": ["access_tokens", "expired_token"]},
+        "scope": {"sql": "TEXT", "check": "identity", "proofs": ["access_tokens", "expired_token"]},
+        "expires_at": {"sql": "INTEGER", "check": "number", "proofs": ["access_tokens", "expired_token"]},
+        "keys_version": {"sql": "INTEGER", "check": "number", "proofs": ["access_tokens"]}
       }
     },
     "org_usage": {
@@ -2350,7 +2408,7 @@
       "copies": ["@api", "@archive", "@auth"],
       "unknowns": "Unknown keys fail. Archive mappings, historical migrations and idle settings need separate validation",
       "columns": {
-        "name": {"sql": "TEXT", "check": "scalar"},
+        "name": {"sql": "TEXT", "check": "scalar", "proofs": ["rotation_settings"]},
         "value": {
           "sql": "TEXT",
           "check": "content",
@@ -2372,7 +2430,8 @@
             "log.alive": "Integrator heartbeat, replaced on update",
             "registry.log-pin.{sha}.{sha}": "Organization and registry derived key, SHA-256 of pinned log data",
             "log.archive.{sha}.{sha}": "Bound stream projection, size prefix and base64 envelope over bundle id, count and size"
-          }
+          },
+          "proofs": ["rotation_settings"]
         }
       }
     },
@@ -2392,9 +2451,10 @@
           "check": "identity",
           "key": "Kind-separated lookup digest",
           "max_bytes": "64",
-          "encoding": "Hex SHA-256"
+          "encoding": "Hex SHA-256",
+          "proofs": ["sessions"]
         },
-        "kind": {"sql": "TEXT", "check": "scalar"},
+        "kind": {"sql": "TEXT", "check": "scalar", "proofs": ["sessions", "idle_sessions"]},
         "expires_at": {"sql": "INTEGER", "check": "number"},
         "data": {
           "sql": "TEXT",
@@ -2410,7 +2470,8 @@
             "oidc-pending": "Clear sign-in state, redirect and verifier",
             "jti": "Empty object for a one-use assertion digest",
             "cds-jti": "Empty object for a CDS replay digest"
-          }
+          },
+          "proofs": ["sessions", "idle_sessions"]
         }
       }
     },
@@ -3012,7 +3073,7 @@
         "id": {"sql": "TEXT", "check": "identity"},
         "issuer": {"sql": "TEXT", "check": "identity"},
         "subject": {"sql": "TEXT", "check": "identity"},
-        "email": {"sql": "TEXT", "check": "identity"},
+        "email": {"sql": "TEXT", "check": "identity", "proofs": ["invitation_address", "removed_membership"]},
         "name": {"sql": "TEXT", "check": "identity"},
         "created_at": {"sql": "TEXT", "check": "scalar"},
         "last_sign_in_at": {"sql": "TEXT", "check": "scalar"}

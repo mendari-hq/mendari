@@ -29,6 +29,7 @@ from mendari.hub import archive
 from mendari.hub.registry import RegistryStore
 from mendari.providers.judge import Judge
 from tests import test_data_lifetime_grading as grading
+from tests import test_data_lifetime_identity as identity
 from tests import test_data_lifetime_text as prose
 from tests import test_data_lifetime_uploads as uploads
 from tests.conftest import INPUT_HASH_KEY, ROOT, encrypted_store, message
@@ -764,6 +765,63 @@ def test_observations_name_only_exercised_dispositions() -> None:
             "hub_events.subject",
             "hub_events.payload",
         },
+        identity.test_retained_invitation_address.__name__: {
+            "invitations.email",
+            "invitations.token_sha256",
+            "invitations.accepted_at",
+            "invitations.accepted_by",
+            "invitations.revoked_at",
+            "invitations.revoked_by",
+            "invitations.created_by",
+            "users.email",
+        },
+        identity.test_covered_bound_address.__name__: {"memberships.pending_email"},
+        identity.test_retained_removed_membership.__name__: {
+            "memberships.user_id",
+            "memberships.pending_email",
+            "memberships.roles",
+            "memberships.removed_at",
+            "memberships.removed_by",
+            "users.email",
+        },
+        identity.test_retained_api_keys.__name__: {
+            "api_keys.name",
+            "api_keys.key_sha256",
+            "api_keys.scopes",
+            "api_keys.revoked_at",
+            "api_keys.revoked_by",
+            "audit_events.payload",
+        },
+        identity.test_covered_access_tokens.__name__: {
+            "oauth_tokens.token_sha256",
+            "oauth_tokens.client_id",
+            "oauth_tokens.scope",
+            "oauth_tokens.expires_at",
+            "oauth_tokens.keys_version",
+        },
+        identity.test_retained_expired_token.__name__: {
+            "oauth_tokens.token_sha256",
+            "oauth_tokens.client_id",
+            "oauth_tokens.scope",
+            "oauth_tokens.expires_at",
+        },
+        identity.test_covered_sessions.__name__: {
+            "smart_sessions.data",
+            "smart_sessions.key_sha256",
+            "smart_sessions.kind",
+        },
+        identity.test_retained_idle_sessions.__name__: {
+            "smart_sessions.data",
+            "smart_sessions.kind",
+        },
+        identity.test_retained_alerts.__name__: {
+            "alert_deliveries.body",
+            "alert_deliveries.last_error",
+            "alert_deliveries.status",
+            "alert_deliveries.attempts",
+            "alert_deliveries.last_status",
+        },
+        identity.test_retained_rotation_settings.__name__: {"settings.name", "settings.value"},
         test_unsupported_immutable_input.__name__: {"decisions.record"},
     }
 
