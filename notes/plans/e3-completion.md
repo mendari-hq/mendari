@@ -1913,6 +1913,39 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
     decisions a second (two of nine runs; the others 82 to 109) the pair took 460 and 531 ms at
     p99, the second failing a change to no server code. Each is now timed on its own and held to
     the same 500 ms, so the job allows a hold and its lift up to twice what it did together.
+  - *Late refusals on CI's slower runners* (2026-12-14): the server's garbage collector is the
+    cause found. On CI that is an inference; the job now measures it.
+    **What CI said.** Of the 43 `load` jobs of the last 60 runs of ci.yml that left a report, 8
+    failed, each on late refusals only (15 to 51 of some 12,000; the latest 122 to 206 ms), one of
+    them on main (job 151383994396). They follow the runner, not the change: the 22 jobs that
+    served 78 decisions a second or more had no refusal over 100 ms, and all 8 failures are among
+    the 21 that served fewer. The late ones of a client come in runs, each some 10 ms quicker than
+    the one before (147, 138, 130, 125, 118 ms): callers let go together at the end of one stall.
+    The clients sent at most 1.0 ms late at p99, and liveness, which the event loop answers with
+    no thread, took up to 118 ms in the same runs.
+    **What stalls.** A full collection holds the interpreter's lock while it walks every object it
+    sees, and the event loop waits for all of it. The server made 4 or 5 in the 60 s, each
+    walking the whole application. Measured by this driver on a shared Mac at load 78 to 98,
+    the two trees in turn, as the CPU the collection took (its wall time there is the machine's):
+    **42 to 62 ms each** on 7e2f5f27 (9 collections in two runs). A stall of 206 ms makes some 28
+    of 268 arrivals a second late, so 15 to 51 are one to four such stalls. That a runner serving
+    50 to 76 a second needs 120 to 206 ms for the same walk is the inference: no CI job has yet
+    timed one.
+    **The fix** (`cli.py` `_run_server`): what the start made is set aside (`gc.freeze`) before the
+    server listens, and given back when it ends. The same collections then took **under 9 ms**
+    (4.0 to 8.7, and 4 of 9 too short for the watch to keep, under 5 ms). It admits, refuses and decides as
+    before. `tests/test_server_collector.py` counts the objects a collection still walks, and
+    fails without it. The hosted engine does not start through `mendari serve`
+    (`server/vercel.py`) and is unchanged.
+    **The measurement** (`tests/support/load_stalls.py`): the overload part reports the stalls of
+    the server (collector and event loop), of each client and of the idle driver, with the CPU
+    and, on Linux, the wait for one; and each late refusal's time before, inside and after the
+    application, put down to the runner, the server's collector, its loop, the client, or left
+    undetermined. A failure says so in its own line. No bound moved, and nothing is retried.
+    **Not settled.** Whether the job now holds on a slow runner: only CI's next runs say. On this
+    Mac thousands of refusals were late in every run, before and after, nearly all behind the
+    event loop's other waits (28 threads of work and the machine's load), so no figure here says
+    the 100 ms is met. If a job still fails, its line says whether that wait is what is left.
   The whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` (`-n 6`, 16:12 to 16:24, load
   4.4 rising to 17.8 from other work): every test passed but
   `test_dependabot_watches_every_manifest`, which fails only here (it walks another task's
