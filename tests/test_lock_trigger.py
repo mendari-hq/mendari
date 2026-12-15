@@ -116,12 +116,18 @@ def test_a_refused_session_adds_no_hold_no_commit_and_no_median() -> None:
     assert only["median_wait_ms"] is only["median_hold_ms"] is None
 
 
-def test_other_and_malformed_lines_are_ignored_and_counted() -> None:
+def test_other_lines_take_nothing_away_and_one_that_may_be_lost_does() -> None:
     other = json.dumps({"ts": "2026-01-05T12:00:00.500Z", "event": "store.busy", "count": 9})
+    plain = "INFO:     Started server process [7]"
     without = line().replace('"lock_wait_ms": 0.1, "lock_held_ms": 1.0', '"count": 1')
     bad = [
-        "not json",
-        "[1]",
+        "[1] lock_held_ms=900.0",
+        "{}",
+        '{"event": 7}',
+        "<14>1 2026-01-05T12:00:00Z host mendari: " + line(),
+        json.dumps({"log": line(held=900.0) + "\n", "stream": "stdout"}),
+        json.dumps({"event": "log", "message": line(held=900.0)}),
+        json.dumps({"event": "request", "message": line(held=900.0)}),
         '{"event": "request"',
         line(ts="yesterday"),
         line(ts="2026-01-05T12:00:00.500"),  # no offset: which second is unknown
@@ -133,16 +139,60 @@ def test_other_and_malformed_lines_are_ignored_and_counted() -> None:
         line(held=1e300),
         line().replace('"lock_held_ms": 1.0', '"lock_held_ms": 1e-999999999'),
     ]
-    made = judged(line(), other, without, "", "  \n", *bad)
+    kept = judged(line(), other, without, "", "  \n", plain)
+    assert kept["condition_2"] == "not_fired" and kept["lines"]["malformed"] == 0
+    made = judged(line(), other, without, "", "  \n", plain, *bad)
     assert made["lines"] == {
-        "read": 3 + len(bad),
+        "read": 4 + len(bad),
         "with_lock_times": 1,
         "refused_or_unknown_hold": 0,
         "requests_without_the_lock": 1,
         "other_events": 1,
+        "other_text": 1,
         "malformed": len(bad),
     }
     assert made["peak_share"] == 0.003
+    for lost in bad:
+        assert judged(line(), lost)["condition_2"] == "undetermined", lost
+
+
+def test_what_is_lost_takes_back_only_the_answer_it_could_change() -> None:
+    # No line that was lost can lower a second's sum. It could lower the median wait.
+    over, waits = line(held=600.0), line(wait=9.0)
+    assert judged(over, "{")["condition_2"] == "fired"
+    assert judged(waits)["condition_2"] == "fired"
+    made = judged(waits, "{")
+    assert made["condition_2"] == "undetermined"
+    assert "1 malformed line" in made["reason"] and "0.5" not in made["reason"]
+
+
+@pytest.mark.parametrize("form", [[], ["--json"]])
+@pytest.mark.parametrize("how", ["wrapped", "prefixed", "text", "no times", "empty"])
+def test_an_instance_whose_file_says_nothing_of_the_lock_leaves_no_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], how: str, form: list[str]
+) -> None:
+    good, other = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    good.write_text(line() + "\n")
+    held = line(held=900.0)
+    other.write_text(
+        {
+            "wrapped": json.dumps({"log": held + "\n", "stream": "stdout"}),
+            "prefixed": f"Jan  5 12:00:00 host mendari[7]: {held}",
+            "text": "INFO:     Application startup complete.",
+            "no times": '{"ts":"2026-01-05T12:00:00.500Z","event":"request","status":200}',
+            "empty": "",
+        }[how]
+    )
+    assert lock_trigger.main(["--commit-ms", "2", *form, str(good), str(other)]) == 2
+    out, err = capsys.readouterr()
+    assert "undetermined" in out and "not_fired" not in out
+    assert str(other) in err and str(good) not in err
+    if form:
+        assert json.loads(out)["files_without_lock_times"] == 1
+    other.write_text(line() + "\n")
+    assert lock_trigger.main(["--commit-ms", "2", *form, str(good), str(other)]) == 0
+    out, err = capsys.readouterr()
+    assert "not_fired" in out and not err
 
 
 def test_a_hold_counts_at_its_requests_end_unless_spread_over_its_latency() -> None:
@@ -155,8 +205,9 @@ def test_a_hold_counts_at_its_requests_end_unless_spread_over_its_latency() -> N
     assert spread["seconds_observed"] == 3 and spread["peak_share"] == 0.8
     assert spread["peak_second"] == "2026-01-05T12:00:01Z"
     assert spread["seconds_over_half"] == 2
-    unknown = line(ts="2026-01-05T12:00:03.000Z", held=1998.0, latency=None)
-    assert judged(unknown, spread=True)["peak_share"] == 2.0
+    for latency in (None, 0):  # unknown, or rounded down to nothing: the hold still counts
+        short = line(ts="2026-01-05T12:00:03.000Z", held=1998.0, latency=latency)
+        assert judged(short, spread=True)["peak_share"] == 2.0
 
 
 def test_the_99th_percentile_is_of_the_observed_seconds_by_nearest_rank() -> None:
@@ -166,14 +217,34 @@ def test_the_99th_percentile_is_of_the_observed_seconds_by_nearest_rank() -> Non
     assert (made["peak_share"], made["p99_share"]) == (0.9, 0.003)
 
 
+def piped(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+
+
+def test_a_byte_that_is_no_text_costs_its_line_alone_from_a_pipe_as_from_a_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = line().encode() + b"\n\xff{\n" + line(held=600.0).encode() + b"\n"
+    path = tmp_path / "a.jsonl"
+    path.write_bytes(data)
+    piped(monkeypatch, data)
+    made = []
+    for files in ([], [str(path)]):
+        assert lock_trigger.main(["--commit-ms", "2", "--json", *files]) == 0
+        made.append(json.loads(capsys.readouterr().out))
+    assert made[0] == made[1] and made[0]["condition_2"] == "fired"
+    assert made[0]["lines"]["malformed"] == 1 and made[0]["lines"]["with_lock_times"] == 2
+
+
 @pytest.mark.parametrize("form", [[], ["--json"]])
 def test_the_output_names_nobody_and_says_what_it_did_not_judge(
     form: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("sys.stdin", io.StringIO(line() + "\n" + line(ts=ACTOR) + "\n"))
-    assert lock_trigger.main(["--commit-ms", "1.8", *form]) == 0
+    piped(monkeypatch, f"{line()}\n{line(ts=ACTOR)}\n".encode())
+    assert lock_trigger.main(["--commit-ms", "1.8", *form]) == 2
     out, err = capsys.readouterr()
-    assert not err and "not_fired" in out and "1.8" in out
+    assert not err and "undetermined" in out and "1.8" in out
+    assert "once a line" in out and "lower bound" in out
     assert "Conditions 3" in out and "not evaluated" in out
     for value in (ACTOR, ORG, ADDRESS, "9d1c", "/api/decisions"):
         assert value not in out

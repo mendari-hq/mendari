@@ -1357,8 +1357,10 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
   sums them into the lock's share of each second across every instance.
   `scripts/lock_trigger.py`, in Mendari's source, reads whether the lock binds at your peak, the
   second condition of group commit's trigger (ADR-0033, section 5), from these lines alone. Give
-  it the peak's JSON lines of every instance that writes to the database, and what a `COMMIT`
-  costs there in milliseconds, which you measure (it has no default):
+  it the peak's JSON lines of every instance that writes to the database, a file each, and what a
+  `COMMIT` costs there in milliseconds, which you measure (it has no default). The lines must be
+  as Mendari writes them: take off any wrapper or prefix first (Docker's json-file driver keeps
+  each line inside `log`, syslog puts its header before it; `docker logs` prints them bare):
 
   ```bash
   python3 scripts/lock_trigger.py --commit-ms 1.8 instance-a.jsonl instance-b.jsonl
@@ -1366,7 +1368,12 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
 
   It prints `condition_2: fired` where the holds, with a `COMMIT` added for each request that
   held the lock, exceed half of some second, or where the wait exceeds the hold at the median;
-  else `not_fired`, and no answer (exit 2) where no line has the lock's times. A line's `ts` is
+  else `not_fired`. It gives no answer (exit 2) where no line has the lock's times, and
+  `undetermined` (exit 2) where one of the files has none, or where a line cannot be read, unless
+  some second is over the bound whatever was lost. The lock's time is a lower bound: the
+  `COMMIT` is added once a request, though ADR-0033 counts each commit and a request may make
+  several, and a hold whose write's answer was cut is logged as 0. So `not_fired` near the bound
+  settles nothing. A line's `ts` is
   its request's end, so a hold counts in that second; `--spread` spreads it back over
   `latency_ms`. `--json` prints one object. It opens no connection, reads no clock and prints no
   actor, organization or address. Conditions 3 and 4 are not evaluated.

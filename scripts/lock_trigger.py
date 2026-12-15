@@ -19,20 +19,30 @@ What to know of the figures:
   in an earlier second is counted late and a second's share may pass 1. `--spread` instead spreads
   a line's hold and its c evenly back over its `latency_ms` (a line with none stays as it is):
   nearer the truth for long requests, and an estimate still, as no line says when it held.
-- c is added once for each line that held the lock. A line sums its request's sessions, so one
-  that committed more than once is counted short, and never over.
+- **The lock's time is a lower bound.** c is added once for each line that held the lock, where
+  ADR-0033 adds it for each commit: a line sums its request's sessions and does not say how many
+  there were. And a hold nobody could measure (its write's answer was cut) is logged as 0. A
+  `not_fired` near the bound therefore settles nothing.
 - A line that waited and held nothing (`lock_held_ms` 0: the lock refused it) adds no hold and no
   c, and stands outside the two medians, which are of the lines' own figures, without c.
 - A second is observed when a line falls in it (or, spread, reaches it). The 99th percentile is of
   those seconds alone: quiet ones never dilute it.
 
-Exit status: 0 for an answer, whichever it is, and 2 for none (no line with the lock's times, or a
-file that cannot be read): missing evidence is never `not_fired`.
+Missing evidence is never `not_fired`. The lines must be as Mendari writes them, one JSON object
+each, with no wrapper (Docker's json-file) or prefix (syslog) around them. Where a named file has
+no line with the lock's times, or a line that may be the log's cannot be read, the answer is
+`undetermined`, unless some second is already over the bound, which nothing lost could undo. Text
+of another kind (a server's start) is counted and takes nothing away. On stdin one instance that
+says nothing cannot be told from the others: name a file each where you can.
+
+Exit status: 0 for `fired` or `not_fired`, and 2 for no answer (`undetermined`, no line at all with
+the lock's times, or a file that cannot be read).
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import sys
@@ -46,8 +56,13 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+LOWER_BOUND = (
+    "The lock's time is a lower bound: c is added once a line, though a request may commit more "
+    "than once, and a hold whose write's answer was cut counts 0."
+)
 HALF = Fraction(1, 2)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+WAIT, HELD = "lock_wait_ms", "lock_held_ms"
 MOST_MS = 86_400_000  # a day: no request's figure, and what bounds the work of spreading one
 NOT_EVALUATED = (
     "Conditions 3 (batches would form) and 4 (c measured where commits are paid, and the choice "
@@ -63,6 +78,7 @@ class Read:
     waits: list[Fraction] = field(default_factory=list)  # of the lines that held, in step
     holds: list[Fraction] = field(default_factory=list)
     lines: Counter[str] = field(default_factory=Counter)
+    silent: int = 0  # named files without one line that has the lock's times
 
 
 def _milliseconds(value: Any) -> Fraction | None:
@@ -94,9 +110,16 @@ def _constant(name: str) -> None:
     raise ValueError(f"{name} is no JSON number")
 
 
-def read(lines: Iterable[str], commit_ms: Fraction, *, spread: bool = False) -> Read:
-    """Every line of every instance, in any order."""
-    found = Read()
+def _unread(text: str) -> str:
+    """What a line that is not the log's counts as: lost, if it could be one of its lines."""
+    return "malformed" if any(mark in text for mark in ("{", "}", HELD)) else "other_text"
+
+
+def read(
+    lines: Iterable[str], commit_ms: Fraction, *, spread: bool = False, into: Read | None = None
+) -> Read:
+    """Every line of every instance, in any order, added to what was read before."""
+    found = Read() if into is None else into
     for text in lines:
         if not text.strip():
             continue
@@ -105,19 +128,23 @@ def read(lines: Iterable[str], commit_ms: Fraction, *, spread: bool = False) -> 
             line = json.loads(text, parse_float=Decimal, parse_constant=_constant)
         except (ValueError, RecursionError, InvalidOperation):
             line = None
-        if not isinstance(line, dict):
-            found.lines["malformed"] += 1
+        if not isinstance(line, dict) or not isinstance(line.get("event"), str):
+            found.lines[_unread(text)] += 1
             continue
-        if line.get("event") != "request":
+        timed = line["event"] == "request" and (WAIT in line or HELD in line)
+        if not timed and HELD in text:
+            found.lines["malformed"] += 1  # the log's line, inside another's
+            continue
+        if line["event"] != "request":
             found.lines["other_events"] += 1
             continue
-        if "lock_wait_ms" not in line and "lock_held_ms" not in line:
+        if not timed:
             found.lines["requests_without_the_lock"] += 1
             continue
         end = _instant(line.get("ts"))
         wait, hold = (
-            _milliseconds(line.get("lock_wait_ms")),
-            _milliseconds(line.get("lock_held_ms")),
+            _milliseconds(line.get(WAIT)),
+            _milliseconds(line.get(HELD)),
         )
         if end is None or wait is None or hold is None:
             found.lines["malformed"] += 1
@@ -158,11 +185,19 @@ def report(found: Read, commit_ms: Fraction, *, spread: bool = False) -> dict[st
     waited = median(found.waits) if found.waits else None
     held = median(found.holds) if found.holds else None
     queues = waited is not None and held is not None and waited > held
+    lost = []
+    if found.silent:
+        lost.append(f"{found.silent} named file(s) without one line that has the lock's times")
+    if bad := found.lines["malformed"]:
+        lost.append(f"{bad} malformed line{'s' * (bad > 1)}")
+    undetermined = bool(lost) and not over
     reasons = []
     if over:
         reasons.append(f"the lock's share exceeds 0.5 in {over} of {len(ranked)} seconds observed")
     if queues:
         reasons.append("the wait exceeds the hold at the median")
+    if undetermined:
+        reasons = [f"evidence is missing: {', '.join(lost)}"]
     if not reasons:
         reasons.append("no second's share exceeds 0.5, and the median wait is within the hold's")
     return {
@@ -177,9 +212,11 @@ def report(found: Read, commit_ms: Fraction, *, spread: bool = False) -> dict[st
                 "refused_or_unknown_hold",
                 "requests_without_the_lock",
                 "other_events",
+                "other_text",
                 "malformed",
             )
         },
+        "files_without_lock_times": found.silent,
         "seconds_observed": len(ranked),
         "seconds_over_half": over,
         "peak_share": _shown(ranked[-1]),
@@ -187,8 +224,13 @@ def report(found: Read, commit_ms: Fraction, *, spread: bool = False) -> dict[st
         "p99_share": _shown(ranked[math.ceil(len(ranked) * 99 / 100) - 1]),
         "median_wait_ms": _shown(waited),
         "median_hold_ms": _shown(held),
-        "condition_2": "fired" if over or queues else "not_fired",
+        "condition_2": "undetermined"
+        if undetermined
+        else "fired"
+        if over or queues
+        else "not_fired",
         "reason": "; ".join(reasons),
+        "lower_bound": LOWER_BOUND,
         "not_evaluated": NOT_EVALUATED,
     }
 
@@ -209,6 +251,7 @@ def text(made: dict[str, Any]) -> str:
             f"median wait {_ms(made['median_wait_ms'])}, median hold {_ms(made['median_hold_ms'])} "
             "(lines that held, without c)",
             "lines: " + ", ".join(f"{name} {count}" for name, count in lines.items()),
+            made["lower_bound"],
             made["not_evaluated"],
         )
     )
@@ -228,12 +271,20 @@ def _commit_ms(value: str) -> Fraction:
     return given
 
 
-def _lines(files: Sequence[Path]) -> Iterator[str]:
+def _read_all(files: Sequence[Path], commit_ms: Fraction, *, spread: bool) -> Read:
+    found = Read()
     if not files:
-        yield from sys.stdin
+        if isinstance(sys.stdin, io.TextIOWrapper):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        read(sys.stdin, commit_ms, spread=spread, into=found)
     for path in files:
+        before = found.lines["with_lock_times"]
         with path.open(encoding="utf-8", errors="replace") as source:
-            yield from source
+            read(source, commit_ms, spread=spread, into=found)
+        if found.lines["with_lock_times"] == before:
+            found.silent += 1
+            print(f"lock_trigger: no line with the lock's times in {path}", file=sys.stderr)
+    return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -258,13 +309,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len({path.resolve() for path in args.files}) != len(args.files):
         parser.error("a file is named twice: its holds would count twice")
     try:
-        found = read(_lines(args.files), args.commit_ms, spread=args.spread)
+        found = _read_all(args.files, args.commit_ms, spread=args.spread)
         made = report(found, args.commit_ms, spread=args.spread)
     except (OSError, ValueError) as error:
         print(f"lock_trigger: {error}", file=sys.stderr)
         return 2
     print(json.dumps(made) if args.json else text(made))
-    return 0
+    return 2 if made["condition_2"] == "undetermined" else 0
 
 
 if __name__ == "__main__":
