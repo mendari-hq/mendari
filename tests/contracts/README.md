@@ -1,13 +1,19 @@
 # E6 phase 0 contract evidence
 
-This is an observation of published Mendari 0.5.0 and a comparison with the
-local candidate. The release writes engine `/5` and registry `/3`. The candidate
-writes engine `/5` and registry `/4`. This check changes no writer or service.
+These are observations of published Mendari 0.5.0 and 0.5.1, and a comparison of the
+local candidate with each. 0.5.0 writes engine `/5` and registry `/3`. 0.5.1 and the
+candidate write engine `/5` and registry `/4`. This check changes no writer or service.
 All examples use synthetic data in disposable SQLite files.
+
+**A new release adds a baseline and replaces none.** `PREDECESSORS` in
+`scripts/contract_snapshot.py` holds each reviewed release's tag, commit, tree and pin, and
+`BASELINES` in `scripts/check_contracts.py` its evidence and the reviewed differences from it.
+Until the newest stable pin of `tests/support/older.py` is in both, nothing compares.
+What follows describes 0.5.0 first. [What 0.5.1 changed](#what-051-changed) is at the end.
 
 ## Run from the repository root
 
-Use a checkout with the annotated `v0.5.0` tag, uv and Python 3.12. The
+Use a checkout with the annotated `v0.5.0` and `v0.5.1` tags, uv and Python 3.12. The
 `older-releases` job runs this comparison. To reproduce it locally, use these commands.
 
 ```sh
@@ -30,8 +36,10 @@ the application, site packages or the producer.
 
 ```sh
 scratch=$(mktemp -d)
-uv run --frozen python scripts/contract_snapshot.py predecessor --out "$scratch/release"
-diff -r -x provenance tests/contracts/releases/0.5.0 "$scratch/release"
+for release in 0.5.0 0.5.1; do
+  uv run --frozen python scripts/contract_snapshot.py predecessor --release "$release" --out "$scratch/$release"
+  diff -r -x provenance "tests/contracts/releases/$release" "$scratch/$release"
+done
 uv run --frozen python scripts/contract_snapshot.py candidate --out "$scratch/candidate"
 python3 -I -S scripts/check_contracts.py --compare "$scratch/candidate"
 ```
@@ -44,9 +52,9 @@ where its files came from. Only the full command collects provenance again.
 [The index](releases/0.5.0/index.json) records the annotated tag, commit,
 source tree, lock digest, release URL, wheel hash, upload cutoff, both writer
 marks, observations and tagged test results. The newest stable entry in
-`tests/support/older.py` selects the predecessor by numeric version. Its
-identity is fixed independently of the checkout's version. A new stable
-pin needs review. This check does not query a live publication index or
+`tests/support/older.py`, by numeric version, has to be among the reviewed releases. Their
+identities are fixed independently of the checkout's version. A new stable
+pin needs review. The check does not query a live publication index or
 verify a signed container image. The next one does.
 
 The generator checks the cached wheel bytes and installed Mendari files
@@ -196,11 +204,12 @@ To see every difference with its digest, call `http_inclusion.differences`.
 To collect the released operations again, write them to a new file:
 
 ```sh
-uv run --frozen python scripts/contract_snapshot.py predecessor --out "$scratch/again" --documents "$scratch/openapi.json"
+uv run --frozen python scripts/contract_snapshot.py predecessor --release 0.5.0 --out "$scratch/again" --documents "$scratch/openapi.json"
 cmp tests/contracts/openapi-0.5.0.json "$scratch/openapi.json"
 ```
 
-**The tag has no layout hook.** The external test adapter in
+**Neither tag has the hook of a whole suite.** 0.5.1 ships the adapter below, a trial of two
+tests and no more, so its index says `layout_hook: false` as 0.5.0's does. The external test adapter in
 `tests/support/next_layout.py` runs two named tests from the tagged source.
 After the original `db_target` fixture supplies a private path, the adapter
 copies an empty, unchanged store created by the predecessor into it. It
@@ -208,7 +217,8 @@ checks the catalog, trigger and mark before and after the test and verifies
 the resulting hash chain independently. The engine test writes two events
 and the registry test writes seven. In a separate run, an additional required
 column without a default must cause that same engine test to fail on the
-specific SQLite insert with zero committed events. A skip, no result, another
+specific SQLite insert with zero committed events. 0.5.1 checks its layout, so there the
+same control has to be refused earlier, at the open, by the exact layout error. A skip, no result, another
 failure or a passing negative control fails the check.
 
 This evidence does not establish expanded-layout compatibility. The full
@@ -216,6 +226,29 @@ predecessor suite, Postgres and in-memory coverage, migration and rollback
 proofs, mixed-version client
 tests, independent release signatures, policy replay and recovery drills remain
 separate work. Existing writer-pin, older-release and E5 checks still apply.
+
+## What 0.5.1 changed
+
+Against 0.5.1 this tree has no difference to review: its decisions, events, agent protocol and
+HTTP observations are the candidate's, byte for byte. What the
+[lists above](#comparison-and-layout-boundaries) review against 0.5.0 therefore all shipped
+in 0.5.1, and a test compares the two releases with those same lists. The only entries of
+[its own HTTP list](http-compatibility-0.5.1.json) are the 26 operations with no published schema.
+
+HTTP behavior 0.5.1 has and 0.5.0 lacked:
+
+- 19 operations: the registry's public log (head, entries, keys, receipts, root, recalls,
+  stream, consistency proofs and tiles, under `/v1/log` on a standalone registry and
+  `/registry/v1/log` on a mounted one) and `GET /api/log/archive`. 0.5.0's 247 operations are
+  all still there, so 0.5.1 has 266.
+- Keyed replay: of the 59 routes where 0.5.0 refused an `Idempotency-Key` as pending, 43 now
+  claim it in the write itself, 15 keep the answer and one derives its identity.
+  Three more went from naturally repeatable to a claim in the write.
+- The statuses, headers and error bodies that go with a key, and others 0.5.0 gave without
+  documenting them.
+
+The historical examples still reproduce on 0.5.1, except that one organization can no longer
+replay another's decision.
 
 ## The stored record and the chained events
 

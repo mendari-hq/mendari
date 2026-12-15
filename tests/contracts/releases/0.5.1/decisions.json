@@ -1,0 +1,400 @@
+{
+  "cases": {
+    "auto": {
+      "events": [
+        {
+          "kind": "decision.created",
+          "payload": {
+            "answer_sha256": "9d0616536e0ee4c5a2c7b0b1ea2c4c1e4811f154c380c48a651de2313866ffba",
+            "org": "default",
+            "record_sha256": "d3de5d93e93e9381c5037e5bda31abb04173bc541d4c662d4f055c5a5091cfaa"
+          },
+          "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
+        },
+        {
+          "kind": "action.proposed",
+          "payload": {
+            "action_id": "9d598415-87e7-4349-95a8-45673706c112",
+            "arguments_hash": "hmac-sha256:6362e883c1d13c71:ff347692d9aa99e47335c53f67753f0e81ee4dc892a950e2f67dc62b224001e3",
+            "disposition": "released",
+            "effect": "write",
+            "free_text": false,
+            "name": "assign_queue",
+            "note_ref": null,
+            "org": "default",
+            "reason": "automated",
+            "slot": "reader",
+            "source": "answer"
+          },
+          "subject": "b3289859-72bc-473b-b11b-5dbbe70fc50c"
+        }
+      ],
+      "record": {
+        "agent": {
+          "digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "id": "mendari/portal-message-agent",
+          "version": "0.3.0"
+        },
+        "answers": {
+          "request": {
+            "confidence": 0.95,
+            "evidence": [],
+            "label": "refill",
+            "probabilities": {
+              "appointment": 0.025,
+              "other": 0.025,
+              "refill": 0.95
+            },
+            "provider": {
+              "model": "mock-portal-agent",
+              "slot": "reader",
+              "type": "agent",
+              "variant": "agent"
+            }
+          },
+          "urgent_symptoms": {
+            "confidence": 0.97,
+            "evidence": [],
+            "label": "no",
+            "probabilities": {
+              "no": 0.97,
+              "yes": 0.03
+            },
+            "provider": {
+              "model": "mock-portal-agent",
+              "slot": "reader",
+              "type": "agent",
+              "variant": "agent"
+            }
+          }
+        },
+        "confidence": 0.95,
+        "cost_usd": 0.0,
+        "created_at": "2026-12-12T00:00:00.000+00:00",
+        "data_coverage": null,
+        "ehr_declaration": null,
+        "errors": {},
+        "fallback": null,
+        "governance": null,
+        "id": "b3289859-72bc-473b-b11b-5dbbe70fc50c",
+        "input": null,
+        "input_hash": "hmac-sha256:6362e883c1d13c71:bd5049d0c28a35736acf418780c5b1d85a3b4ddfbe7edc1e7e0d163a28016a0b",
+        "input_issues": [],
+        "latency_ms": 0.0,
+        "outcome": "AUTO",
+        "primary": "request",
+        "priority": "routine",
+        "reasons": [
+          "confidence 0.95 >= auto threshold 0.90"
+        ],
+        "recommendation": "refill",
+        "rule": null,
+        "site_codes": null,
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "written": {
+          "acknowledgement": {
+            "state": "not_released"
+          }
+        }
+      },
+      "review_status": "not_required"
+    },
+    "refused": {
+      "events": [
+        {
+          "kind": "decision.created",
+          "payload": {
+            "answer_sha256": "5ebc4ddb95d51073b9c1dd33fdc59a3cf8de36014e9f0eb24229347db90816fd",
+            "org": "default",
+            "record_sha256": "77584e26842d3a4b108aeee125cf91d16fe0a2ae18393b33d194f27f88c4726b"
+          },
+          "subject": "9963f031-a6c6-4454-b876-ae5d0f7c7a7d"
+        }
+      ],
+      "record": {
+        "agent": {
+          "digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "id": "mendari/portal-message-agent",
+          "version": "0.3.0"
+        },
+        "answers": {},
+        "confidence": null,
+        "cost_usd": 0.0,
+        "created_at": "2026-12-12T00:00:00.000+00:00",
+        "data_coverage": null,
+        "ehr_declaration": null,
+        "errors": {},
+        "fallback": "The front desk reads the message.",
+        "governance": null,
+        "id": "9963f031-a6c6-4454-b876-ae5d0f7c7a7d",
+        "input": null,
+        "input_hash": "hmac-sha256:6362e883c1d13c71:77f397f8ac5b2c466fc7d22da7015f98faa2eda946fea45e0c88ca71a819c877",
+        "input_issues": [],
+        "latency_ms": 0.0,
+        "outcome": "BLOCK",
+        "primary": "request",
+        "priority": "routine",
+        "reasons": [
+          "input rejected: (root): message is required"
+        ],
+        "recommendation": null,
+        "rule": null,
+        "site_codes": null,
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      "review_status": "not_required"
+    },
+    "review": {
+      "events": [
+        {
+          "kind": "decision.created",
+          "payload": {
+            "answer_sha256": "8199a2df8ac41b05f2499037603f3a9f617adedbd13e6df6e025a2187a82f666",
+            "org": "default",
+            "record_sha256": "c49dcd914bd5e9782f8eff9730894a3bad2cdebb35343d4a3e4e87a1bec9fef9"
+          },
+          "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+        },
+        {
+          "kind": "output.held",
+          "payload": {
+            "note_ref": null,
+            "org": "default",
+            "output": "acknowledgement"
+          },
+          "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+        },
+        {
+          "kind": "action.proposed",
+          "payload": {
+            "action_id": "d44800fa-a2f5-4fb9-95a6-57d6d6eefc6d",
+            "arguments_hash": "hmac-sha256:6362e883c1d13c71:e6d9d7ec8ce4ff69e30ac0d22c21e6f41e2ec411675a05d9752f382bb38d6f32",
+            "disposition": "held",
+            "effect": "write",
+            "free_text": false,
+            "name": "assign_queue",
+            "note_ref": null,
+            "org": "default",
+            "reason": "awaiting_review",
+            "slot": "reader",
+            "source": "answer"
+          },
+          "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+        },
+        {
+          "kind": "action.proposed",
+          "payload": {
+            "action_id": "9f241665-2d8d-462b-89d1-a8e3e73ad877",
+            "arguments_hash": "hmac-sha256:6362e883c1d13c71:a7609e7e84c27a66afd9eb6ece7137293e96a5ff1deef15f381b3873fc5fa7fa",
+            "disposition": "held",
+            "effect": "contact",
+            "free_text": false,
+            "name": "send_acknowledgement",
+            "note_ref": null,
+            "org": "default",
+            "reason": "awaiting_review",
+            "slot": "reader",
+            "source": "answer"
+          },
+          "subject": "3dbd6c84-d338-4310-a882-9be096001b5e"
+        }
+      ],
+      "record": {
+        "agent": {
+          "digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "id": "mendari/portal-message-agent",
+          "version": "0.3.0"
+        },
+        "answers": {
+          "request": {
+            "confidence": 0.82,
+            "evidence": [],
+            "label": "other",
+            "probabilities": {
+              "appointment": 0.09,
+              "other": 0.82,
+              "refill": 0.09
+            },
+            "provider": {
+              "model": "mock-portal-agent",
+              "slot": "reader",
+              "type": "agent",
+              "variant": "agent"
+            }
+          },
+          "urgent_symptoms": {
+            "confidence": 0.95,
+            "evidence": [],
+            "label": "no",
+            "probabilities": {
+              "no": 0.95,
+              "yes": 0.05
+            },
+            "provider": {
+              "model": "mock-portal-agent",
+              "slot": "reader",
+              "type": "agent",
+              "variant": "agent"
+            }
+          }
+        },
+        "confidence": 0.82,
+        "cost_usd": 0.0,
+        "created_at": "2026-12-12T00:00:00.000+00:00",
+        "data_coverage": null,
+        "ehr_declaration": null,
+        "errors": {},
+        "fallback": null,
+        "governance": null,
+        "id": "3dbd6c84-d338-4310-a882-9be096001b5e",
+        "input": null,
+        "input_hash": "hmac-sha256:6362e883c1d13c71:9e5e193e8af031639f825a8fc13b870349a9e1ec9d3ae47e409765412cf6ab15",
+        "input_issues": [],
+        "latency_ms": 0.0,
+        "outcome": "HUMAN_REVIEW",
+        "primary": "request",
+        "priority": "routine",
+        "reasons": [
+          "confidence 0.82 is below the auto threshold 0.90 for 'other'",
+          "action 'send_acknowledgement' is never released without a person (allow_auto: false); a person decides"
+        ],
+        "recommendation": "other",
+        "rule": null,
+        "site_codes": null,
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "written": {
+          "acknowledgement": {
+            "state": "held"
+          }
+        }
+      },
+      "review_status": "pending"
+    },
+    "shadow": {
+      "events": [
+        {
+          "kind": "decision.created",
+          "payload": {
+            "answer_sha256": "34f26bb5903b847b58f9f86f3b50ddb34deeedf277c48a78ffe368b4fe38afbd",
+            "org": "default",
+            "record_sha256": "779e0cd7ba6bf42a05ea75d05678d974f688941da211ee44babef9d7233ac6c1"
+          },
+          "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+        },
+        {
+          "kind": "output.held",
+          "payload": {
+            "note_ref": null,
+            "org": "default",
+            "output": "acknowledgement"
+          },
+          "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+        },
+        {
+          "kind": "action.proposed",
+          "payload": {
+            "action_id": "8d74a848-5d36-452b-8f8a-3e521799baae",
+            "arguments_hash": "hmac-sha256:6362e883c1d13c71:ff347692d9aa99e47335c53f67753f0e81ee4dc892a950e2f67dc62b224001e3",
+            "disposition": "held",
+            "effect": "write",
+            "free_text": false,
+            "name": "assign_queue",
+            "note_ref": null,
+            "org": "default",
+            "reason": "awaiting_review",
+            "slot": "reader",
+            "source": "answer"
+          },
+          "subject": "86b78e77-ed6a-400f-96e5-7ced3d151538"
+        }
+      ],
+      "record": {
+        "agent": {
+          "digest": "sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629",
+          "id": "mendari/portal-message-agent",
+          "version": "0.3.0"
+        },
+        "answers": {
+          "request": {
+            "confidence": 0.95,
+            "evidence": [],
+            "label": "refill",
+            "probabilities": {
+              "appointment": 0.025,
+              "other": 0.025,
+              "refill": 0.95
+            },
+            "provider": {
+              "model": "mock-portal-agent",
+              "slot": "reader",
+              "type": "agent",
+              "variant": "agent"
+            }
+          },
+          "urgent_symptoms": {
+            "confidence": 0.97,
+            "evidence": [],
+            "label": "no",
+            "probabilities": {
+              "no": 0.97,
+              "yes": 0.03
+            },
+            "provider": {
+              "model": "mock-portal-agent",
+              "slot": "reader",
+              "type": "agent",
+              "variant": "agent"
+            }
+          }
+        },
+        "confidence": 0.95,
+        "cost_usd": 0.0,
+        "created_at": "2026-12-12T00:00:00.000+00:00",
+        "data_coverage": null,
+        "ehr_declaration": null,
+        "errors": {},
+        "fallback": null,
+        "governance": null,
+        "id": "86b78e77-ed6a-400f-96e5-7ced3d151538",
+        "input": null,
+        "input_hash": "hmac-sha256:6362e883c1d13c71:bd5049d0c28a35736acf418780c5b1d85a3b4ddfbe7edc1e7e0d163a28016a0b",
+        "input_issues": [],
+        "latency_ms": 0.0,
+        "outcome": "HUMAN_REVIEW",
+        "primary": "request",
+        "priority": "routine",
+        "reasons": [
+          "confidence 0.95 >= auto threshold 0.90",
+          "automation is on hold: shadow mode: held for clinician comparison"
+        ],
+        "recommendation": "refill",
+        "rule": null,
+        "shadow": {
+          "held_from": "AUTO"
+        },
+        "site_codes": null,
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        },
+        "written": {
+          "acknowledgement": {
+            "state": "held"
+          }
+        }
+      },
+      "review_status": "pending"
+    }
+  },
+  "cross_org_replay": false,
+  "policy_replay": "unavailable"
+}

@@ -22,19 +22,52 @@ from tests.support.older import RELEASES
 
 HERE = Path(__file__).parent / "contracts"
 RELEASE = HERE / "releases" / "0.5.0"
+release = pytest.mark.parametrize("version", check.BASELINES)
+IDENTITY = {
+    "0.5.0": (
+        "99732607858e146aa3134bd4bef9c67493974b1b",
+        "377e501b12f14915d9fe756be8c6a5ddec6ab91e",
+    ),
+    "0.5.1": (
+        "f5a3b8fce90e82dbf152132caff9f716568ad886",
+        "fb84322d3164a44c14a728dfbe5458493589b79d",
+    ),
+}
 
 
 def test_stable_is_chosen_in_version_order_even_on_an_unbumped_development_tree() -> None:
     assert snapshot.stable(["0.5.0", "0.11.0rc1", "0.10.0", "0.9.1"]) == "0.10.0"
-    assert snapshot.stable(RELEASES) == "0.5.0"
+    assert snapshot.stable(RELEASES) == "0.5.1"
     with pytest.raises(ValueError):
         snapshot.stable(["1.0.0a1"])
 
 
-def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(tmp_path: Path) -> None:
-    release = RELEASES["0.5.0"]
+def test_no_release_is_skipped_and_no_reviewed_one_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A newer pin needs a review before anything compares, and evidence of its own."""
+    assert set(check.BASELINES) == set(snapshot.PREDECESSORS) == set(IDENTITY)
+    assert {p.name for p in (HERE / "releases").iterdir()} == set(IDENTITY)
+    snapshot.reviewed(check.BASELINES)
+    for fewer in ({"0.5.0"}, {"0.5.1"}, set()):
+        with pytest.raises(ValueError, match="review the predecessor"):
+            snapshot.reviewed(fewer)
+    later = replace(RELEASES["0.5.1"], version="0.5.2")
+    monkeypatch.setitem(RELEASES, "0.5.2", later)
+    for refused in (lambda: snapshot.reviewed(check.BASELINES), snapshot.identity):
+        with pytest.raises(ValueError, match="review the predecessor"):
+            refused()
+    with pytest.raises(ValueError, match="review the predecessor"):
+        snapshot.check_pin(later)
+
+
+@release
+def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(
+    tmp_path: Path, version: str
+) -> None:
+    release = RELEASES[version]
     with pytest.raises(ValueError, match="tag"):
-        snapshot.identity(tmp_path)
+        snapshot.identity(tmp_path, version)
     for changed in (
         replace(release, sha256="0" * 64),
         replace(release, uploaded="2026-12-12T05:00:00Z"),
@@ -49,15 +82,16 @@ def test_the_tag_and_the_wheel_are_both_bound_before_running_a_driver(tmp_path: 
         snapshot.verify_wheel(wheel, release)
 
 
-def test_the_release_contains_observations_with_an_immutable_identity() -> None:
-    saved = check.release(RELEASE)
-    index = json.loads((RELEASE / "index.json").read_bytes())
+@release
+def test_the_release_contains_observations_with_an_immutable_identity(version: str) -> None:
+    folder = HERE / "releases" / version
+    saved = check.release(version)
+    index = json.loads((folder / "index.json").read_bytes())
     meta = index["release"]
-    assert meta["version"] == "0.5.0"
-    assert meta["commit"] == "99732607858e146aa3134bd4bef9c67493974b1b"
-    assert meta["tree"] == "377e501b12f14915d9fe756be8c6a5ddec6ab91e"
-    assert meta["sha256"] == RELEASES["0.5.0"].sha256
-    assert meta["uploaded"] == RELEASES["0.5.0"].uploaded
+    assert meta["version"] == version
+    assert (meta["commit"], meta["tree"]) == IDENTITY[version]
+    assert meta["sha256"] == RELEASES[version].sha256
+    assert meta["uploaded"] == RELEASES[version].uploaded
     assert not meta["layout_hook"]
     assert meta["image_verification"] == "not checked"
     assert set(saved) == {"agent", "decisions", "events", "http"}
@@ -66,8 +100,7 @@ def test_the_release_contains_observations_with_an_immutable_identity() -> None:
         assert entry["evidence"] == "observations"
         assert all(entry[field] for field in ("producer", "consumer", "direction"))
         assert (
-            entry["sha256"]
-            == hashlib.sha256((RELEASE / f"{surface}.json").read_bytes()).hexdigest()
+            entry["sha256"] == hashlib.sha256((folder / f"{surface}.json").read_bytes()).hexdigest()
         )
 
 
@@ -92,7 +125,7 @@ def test_a_rewritten_or_incomplete_release_is_not_a_baseline(tmp_path: Path, cha
         if change == "symlink":
             path.symlink_to(RELEASE / path.name)
     with pytest.raises(ValueError):
-        check.release(folder)
+        check.release("0.5.0", folder)
 
 
 @pytest.mark.parametrize(
@@ -121,16 +154,36 @@ def test_capture_never_overwrites_an_existing_release(tmp_path: Path) -> None:
     assert protected.read_bytes() == b"keep"
 
 
+def test_one_releases_evidence_is_not_anothers() -> None:
+    with pytest.raises(ValueError):
+        check.release("0.5.1", RELEASE)
+
+
 def test_an_unreviewed_delta_or_a_stale_exception_never_passes() -> None:
-    saved = check.release(RELEASE)
+    saved, later = check.release("0.5.0"), check.release("0.5.1")
+    changes = check.transitions("0.5.0")
     with pytest.raises(ValueError, match=r"stale|transition"):
-        check.compare(saved, saved)
+        check.compare(saved, saved, changes=changes)
+    with pytest.raises(ValueError, match="unclassified change"):
+        check.compare(saved, later, changes=[])
+    check.compare(saved, later, changes=changes)  # 0.5.1 is where those differences shipped
+    # A release that never gave a reader another organization's decision stays that way.
+    assert saved["decisions"]["cross_org_replay"] is True
+    assert later["decisions"]["cross_org_replay"] is False
+
+
+def test_the_template_trial_ran_on_each_release_with_its_own_refusal() -> None:
+    (control,) = check.index("0.5.0")["layout"]["control"].values()
+    assert control["result"] == "insert refused"
+    (control,) = check.index("0.5.1")["layout"]["control"].values()
+    assert (control["result"], control["events_after"]) == ("layout refused", 0)
 
 
 def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     documents: dict[str, Any] = {}
     candidate: dict[str, Any] = snapshot.candidate(documents)
-    saved = check.release(RELEASE)
+    saved = check.release("0.5.0")
+    changes = check.transitions("0.5.0")
     assert saved["events"]["registry"]["mark"] == "mendari-registry/3"
     assert candidate["events"]["registry"]["mark"] == "mendari-registry/4"
     assert saved["events"]["engine"]["mark"] == "mendari-engine/5"
@@ -146,22 +199,23 @@ def test_the_local_candidate_is_a_separate_producer(tmp_path: Path) -> None:
     assert len(candidate["events"]["registry"]["kinds"]) == 29
     assert len(saved["events"]["registry"]["kinds"]) == 27
     assert len(saved["events"]["engine"]["kinds"]) == 65
-    check.compare(saved, candidate)
+    check.compare(saved, candidate, changes=changes)
+    check.compare(check.release("0.5.1"), candidate, changes=check.transitions("0.5.1"))
 
     # Each known difference pins the precise new value, even when it
     # changes an inactive dispatch flag or compatibility metadata.
     changed = deepcopy(candidate)
     changed["events"]["engine"]["compatible"][0]["keys"].append("other")
     with pytest.raises(ValueError, match="unclassified change"):
-        check.compare(saved, changed)
+        check.compare(saved, changed, changes=changes)
     changed = deepcopy(candidate)
     changed["http"]["retry"]["POST /api/store/uploads"]["registry"] = True
     with pytest.raises(ValueError, match="unclassified change"):
-        check.compare(saved, changed)
+        check.compare(saved, changed, changes=changes)
     changed = deepcopy(candidate)
     changed["http"]["permissions"]["GET /api/log/archive"]["viewer"] = ["memberships"]
     with pytest.raises(ValueError, match="unclassified change"):
-        check.compare(saved, changed)
+        check.compare(saved, changed, changes=changes)
 
     # A second, standard-library-only process compares files. No candidate
     # interpreter, test imports or release installation are needed in this mode.

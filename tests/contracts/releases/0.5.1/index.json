@@ -1,0 +1,119 @@
+{
+  "contracts": {
+    "agent": {
+      "consumer": "agent kit and engine",
+      "direction": "both ways",
+      "evidence": "observations",
+      "producer": "engine and agent kit",
+      "sha256": "e393f6bbe054bd587b7bb03694234c684aed43595c724a5ee968291fc2bd6143"
+    },
+    "decisions": {
+      "consumer": "audit reader",
+      "direction": "both ways at the same mark",
+      "evidence": "observations",
+      "producer": "engine",
+      "sha256": "7088be062c0620e653c58624bb7abd64b7c8a4dc065c511fefd9940a2dedbc0f"
+    },
+    "events": {
+      "consumer": "store readers",
+      "direction": "read earlier events",
+      "evidence": "observations",
+      "producer": "engine and registry",
+      "sha256": "a96121db50999129f05df7bab0ed0b9d2bae826c3ac35df898cdd068b3668e64"
+    },
+    "http": {
+      "consumer": "servers and clients",
+      "direction": "accept old requests and replies",
+      "evidence": "observations",
+      "producer": "clients and servers",
+      "sha256": "18b1fe4134c518b52eaf5f3119ee23abf4a18588463c52384f05bf47837ff33e"
+    }
+  },
+  "format": "mendari.contract-observations/1",
+  "historical": {
+    "left_fold": {
+      "cab": "0x1.3333333333334p-1",
+      "cba": "0x1.3333333333333p-1"
+    },
+    "precision": {
+      "confidence": [
+        false,
+        true
+      ],
+      "probability": [
+        false,
+        true
+      ],
+      "score": [
+        false,
+        true
+      ]
+    },
+    "prohibited_first_label": {
+      "named": "HUMAN_REVIEW",
+      "raw_zero": "AUTO"
+    },
+    "request_time_action": {
+      "changed_hash_after_rotation": true,
+      "distinct_action_ids": 3,
+      "distinct_start_ids": 3,
+      "same_decision": true,
+      "same_hash_after_restore": true
+    }
+  },
+  "layout": {
+    "control": {
+      "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]": {
+        "catalog_sha256": "4e9bff4209df3e6c67f7062837bbe931c1cfbc4a2da39b8cc11c9fe83f015cc7",
+        "events": 0,
+        "events_after": 0,
+        "layout": null,
+        "mark": "mendari-engine/5",
+        "objects": 91,
+        "result": "layout refused",
+        "trigger_sha256": "c6740e1e677d5376b5480aac1eb88fed880eb83aa4f968d61103965c77fdec6d"
+      }
+    },
+    "inert": {
+      "tests/test_audit.py::test_confirming_is_not_an_override[sqlite]": {
+        "catalog_sha256": "dcb47e4c499ecece6579c5c70d9cd13464d74203df1541107d51df8154812eca",
+        "events": 0,
+        "events_after": 2,
+        "layout": null,
+        "mark": "mendari-engine/5",
+        "objects": 91,
+        "result": "passed",
+        "trigger_sha256": "c6740e1e677d5376b5480aac1eb88fed880eb83aa4f968d61103965c77fdec6d"
+      },
+      "tests/test_registry.py::test_a_signed_agent_is_published_once_and_read_back[sqlite]": {
+        "catalog_sha256": "e022a15bf24f90966dcc51f7e2074b213d2cb4ad49274138665abef672e4af10",
+        "events": 0,
+        "events_after": 8,
+        "layout": null,
+        "mark": "mendari-registry/4",
+        "objects": 38,
+        "result": "passed",
+        "trigger_sha256": "bc596be05edf1f177c5c5dc8a21f2f47ca4c467c4c384f5e189d223b231cfea5"
+      }
+    }
+  },
+  "release": {
+    "commit": "f5a3b8fce90e82dbf152132caff9f716568ad886",
+    "image_verification": "not checked",
+    "layout_hook": false,
+    "lock_sha256": "415fcced9df84f95ebbf1bbf3cf1e8df242e3543efbb6d5a05330c499e546dde",
+    "mark": "mendari-engine/5",
+    "sha256": "04b335f3a5c91033e5cdc80e24357b309c8d03183f6d994cb9e6c34da67a212b",
+    "tag": "v0.5.1",
+    "tag_object": "58491e22186d7f29d71bcf443511256227e28540",
+    "tree": "fb84322d3164a44c14a728dfbe5458493589b79d",
+    "uploaded": "2026-12-14T08:51:44Z",
+    "url": "https://files.pythonhosted.org/packages/d3/66/0966cb91789a1ef2f561a63d421d40a15fd2ac173c05a0d1a9cfbed967ed/mendari-0.5.1-py3-none-any.whl",
+    "version": "0.5.1",
+    "wheel": "mendari-0.5.1-py3-none-any.whl",
+    "writers": {
+      "engine": "mendari-engine/5",
+      "registry": "mendari-registry/4"
+    }
+  }
+}

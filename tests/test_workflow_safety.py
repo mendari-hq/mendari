@@ -505,16 +505,18 @@ def test_the_history_is_scanned_for_secrets() -> None:
     for allowance in config["allowlists"]:
         assert allowance["condition"] == "AND" and allowance["description"]
         assert allowance["paths"] and allowance["regexes"] and allowance["targetRules"]
-    # These two aggregate digests are from the seed-41 controls and v0.5.0
-    # HTTP contract in the history being scanned. Pin them even on branches
+    # These aggregate digests are from the seed-41 controls and the v0.5.0 and v0.5.1
+    # HTTP contracts in the history being scanned. Pin them even on branches
     # without the reports. The catalog and signer entries describe formats.
     population = "30e9b898809561567adfa6db1919af63aaf06d56856d21b102da559f55a39527"
     contract = "7f1d6d9458889650cb74d7b28bc9d095f8f89d43a43933af4790f72235da7e42"
+    later = "86b3c47a584dd28df20de648d8b74e1f0769288fe0158d804c2e7a2863f25f1e"
     annotated_type = r"^key: Ed25519PrivateKey\s*$"
     expected = [
         f'^idempotency_keys":"{population}"$',
         r'^[a-z0-9_.]+": "[0-9a-f]{64}"$',
         f'^auth_rules": "{contract}"$',
+        f'^auth_rules": "{later}"$',
         annotated_type,
         annotated_type,
     ]
@@ -537,6 +539,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         ],
         [r"^src/mendari/core/layouts\.json$"],
         [r"^tests/contracts/releases/0\.5\.0/http\.json$"],
+        [r"^tests/contracts/releases/0\.5\.1/http\.json$"],
         [r"^tests/support/bench_data_registry\.py$"],
         [r"^src/mendari/hub/registry\.py$"],
     ]
@@ -547,8 +550,8 @@ def test_the_history_is_scanned_for_secrets() -> None:
         assert signer_type["targetRules"] == ["generic-api-key"]
         assert signer_type["regexTarget"] == "match"
         assert signer_type["regexes"] == [rf"^key: {Ed25519PrivateKey.__name__}\s*$"]
-    definitions, rules = config["allowlists"][-4:-2]
-    survivors = config["allowlists"][-5]
+    definitions, *rules = config["allowlists"][-5:-2]
+    survivors = config["allowlists"][-6]
     assert survivors["targetRules"] == ["generic-api-key"]
     assert survivors["regexTarget"] == "match"
     for suffix in ("postgres", "sqlite", "sqlite-queue"):
@@ -556,7 +559,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         digest = json.loads(file.read_bytes())["fixture"]["controls"]["idempotency_keys"]
         assert re.fullmatch(r"[a-f0-9]{64}", digest)
         assert survivors["regexes"] == [f'^idempotency_keys":"{digest}"$']
-    for digest in (definitions, rules):
+    for digest in (definitions, *rules):
         assert digest["targetRules"] == ["generic-api-key"] and digest["regexTarget"] == "match"
     assert definitions["regexes"] == [r'^[a-z0-9_.]+": "[0-9a-f]{64}"$']
     # Only the independently checked catalog's definition digests may
@@ -569,9 +572,10 @@ def test_the_history_is_scanned_for_secrets() -> None:
                 r'[a-z0-9_.]+)": "[0-9a-f]{64}",?',
                 line,
             )
-    release = ROOT / "tests/contracts/releases/0.5.0/http.json"
-    public = json.loads(release.read_bytes())["auth_rules"]
-    assert rules["regexes"] == [f'^auth_rules": "{public}"$']
+    for version, rule in zip(("0.5.0", "0.5.1"), rules, strict=True):
+        release = ROOT / f"tests/contracts/releases/{version}/http.json"
+        public = json.loads(release.read_bytes())["auth_rules"]
+        assert rule["regexes"] == [f'^auth_rules": "{public}"$']
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()
     marker = "gitleaks" + ":allow"

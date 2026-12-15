@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mendari import AuditStore
+from mendari.core.layout import LayoutError
 from mendari.hub.registry import RegistryStore
 from tests.support import next_layout
 
@@ -61,3 +62,21 @@ def test_the_trial_rejects_missing_skipped_or_unrelated_failures() -> None:
     next_layout.require_result(["passed"], control=False)
     with pytest.raises(ValueError):
         next_layout.require_result(["insert refused"], control=False)
+    next_layout.require_result(["layout refused"], control=True, refused="layout refused")
+    with pytest.raises(ValueError):  # a release that checks its layout never reaches the insert
+        next_layout.require_result(["insert refused"], control=True, refused="layout refused")
+
+
+def test_a_refusal_is_known_by_its_exact_error_and_its_place() -> None:
+    column = "NOT NULL constraint failed: decisions.e6_required"
+    layout = "mendari-engine/5 layout mismatch: changed table decisions (1)."
+    assert next_layout.refusal("call", sqlite3.IntegrityError(column)) == "insert refused"
+    assert next_layout.refusal("setup", LayoutError(layout)) == "layout refused"
+    for when, error in (
+        ("setup", sqlite3.IntegrityError(column)),
+        ("call", LayoutError(layout)),
+        ("setup", LayoutError("mendari-engine/5 layout is unknown or malformed.")),
+        ("call", sqlite3.IntegrityError("UNIQUE constraint failed: decisions.id")),
+        ("setup", ValueError(layout)),
+    ):
+        assert next_layout.refusal(when, error) is None

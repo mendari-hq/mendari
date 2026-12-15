@@ -29,9 +29,8 @@ SHA256 = re.compile(r"[a-f0-9]{64}")
 
 
 def release() -> Document:
-    index = check_contracts.read(
-        check_contracts.RELEASE / "index.json", check_contracts.INDEX_SHA256
-    )
+    """The newest reviewed release. Its suite is the one that has to pass on the next layout."""
+    index = check_contracts.index(contract_snapshot.stable(check_contracts.BASELINES))
     # The wheel and image are not inputs to these source runs.
     return {
         key: index["release"][key]
@@ -114,7 +113,7 @@ def checkout(root: Path) -> list[str]:
     if (
         version_problems(pinned["tag"], root=root)
         or hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest() != pinned["lock_sha256"]
-        or (root / "tests/support/next_layout.py").exists() != pinned["layout_hook"]
+        or (root / contract_snapshot.LAYOUT_HOOK).exists() != pinned["layout_hook"]
         or not (root / ".venv/bin/python").is_file()
         or (root / ".venv").is_symlink()
     ):

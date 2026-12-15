@@ -219,19 +219,19 @@ def test_the_committed_files_are_held_to_their_pins(
 def test_the_contract_evidence_admits_that_folder_and_no_other(tmp_path: Path) -> None:
     release = tmp_path / "release"
     release.mkdir()
-    for path in check_contracts.RELEASE.glob("*.json"):
+    for path in check.PROVENANCE.parent.glob("*.json"):
         (release / path.name).write_bytes(path.read_bytes())
-    check_contracts.release(release)
+    check_contracts.release(RELEASE["version"], release)
     (release / "provenance").mkdir()
-    check_contracts.release(release)
+    check_contracts.release(RELEASE["version"], release)
     (release / "other").mkdir()
     with pytest.raises(ValueError, match="unexpected contract file"):
-        check_contracts.release(release)
+        check_contracts.release(RELEASE["version"], release)
     (release / "other").rmdir()
     (release / "provenance").rmdir()
     (release / "provenance").write_bytes(b"{}")
     with pytest.raises(ValueError, match="unexpected contract file"):
-        check_contracts.release(release)
+        check_contracts.release(RELEASE["version"], release)
 
 
 def verifier(

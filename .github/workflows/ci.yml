@@ -1340,12 +1340,12 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0, installed
+    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2, 0.5.0 and 0.5.1, installed
     # from PyPI (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as
     # of its upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
     # older engine mark refuses the migrated database. Neither a running writer nor a
-    # restarting one can commit to it. Release 0.5.0 shares the engine mark /5 and
-    # exercises a rolling upgrade in both directions. The registry moves to /4.
+    # restarting one can commit to it. Releases 0.5.0 and 0.5.1 share the engine mark /5 and
+    # exercise a rolling upgrade in both directions. The registry moves to /4.
     # Its migration preserves the old chain and fences old writers. A 0.5.0 pull
     # still works after opening and rotating the registry log. The old site nonce
     # overlap and the 0.3.1 digest trial still run against the compatible layouts.
@@ -1390,7 +1390,7 @@ jobs:
           cosign-release: "v3.1.6"  # the cosign release.yml signs with
       - name: The predecessor's wheel and image were published by release.yml at the release's tag
         run: uv run --frozen python scripts/check_provenance.py --attempts 7 --wait 10
-      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2 and 0.5.0 against this tree, on SQLite and Postgres
+      - name: The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0, 0.4.1, 0.4.2, 0.5.0 and 0.5.1 against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto
 
   postgres-hosted:

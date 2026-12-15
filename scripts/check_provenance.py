@@ -45,7 +45,8 @@ if __name__ == "__main__":
 from scripts import check_contracts, verify_release  # noqa: E402
 from scripts.verify_release import Wrong  # noqa: E402
 
-PROVENANCE = check_contracts.RELEASE / check_contracts.PROVENANCE
+PREDECESSOR = "0.5.0"
+PROVENANCE = check_contracts.BASE / "releases" / PREDECESSOR / check_contracts.PROVENANCE
 # Pinned apart from the files, as the contract index's digest is.
 WHEEL_SHA256 = "09f8b349dd832bbe07e70f25f39fa13b39c944c594111716bcb4217196d5249d"
 # Sigstore's public-good root, as its TUF repository publishes it (sigstore/root-signing,
@@ -62,10 +63,7 @@ LIMIT = 1 << 20  # bytes of one provenance document
 
 def released() -> dict[str, Any]:
     """The predecessor as the pinned contract index names it."""
-    index = check_contracts.read(
-        check_contracts.RELEASE / "index.json", check_contracts.INDEX_SHA256
-    )
-    found: dict[str, Any] = index["release"]
+    found: dict[str, Any] = check_contracts.index(PREDECESSOR)["release"]
     return found
 
 

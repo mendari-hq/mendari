@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The HTTP API's published contract, 0.5.0 against this tree (ADR-0040, section 2).
+"""The HTTP API's published contract, each reviewed release against this tree (ADR-0040, section 2).
 
 Requests may only widen and responses may only narrow. The comparator is tested first on small
 contracts that have to fail and one that has to pass, then against jsonschema on generated
@@ -24,7 +24,8 @@ from tests.support.schema_inclusion import compare
 
 Document = dict[str, Any]
 ROUTE = "POST /api/notes"
-REVIEWED = check.BASE / "http-compatibility.json"
+REVIEWED = check.BASE / "http-compatibility.json"  # against 0.5.0, the only long one
+release = pytest.mark.parametrize("version", check.BASELINES)
 
 OPERATION: Document = {
     "operationId": "note",
@@ -729,13 +730,14 @@ def test_a_schema_of_the_subset_is_decided_against_itself_and_everything(schema:
     assert all(f.verdict in ("excluded", "unknown") for f in compare(schema, schema))
 
 
-def test_the_released_documents_are_the_ones_the_released_digests_commit_to() -> None:
-    saved = check.release()["http"]
-    documents = check.documents()
+@release
+def test_the_released_documents_are_the_ones_the_released_digests_commit_to(version: str) -> None:
+    saved = check.release(version)["http"]
+    documents = check.documents(version)
     digests = {sha for worlds in saved["operations"].values() for sha in worlds.values()}
     schemes = {world["schemes"] for world in saved["worlds"].values()}
     assert documents.keys() == (digests - {"hidden"}) | schemes
-    folded = check.read(check.BASE / "openapi-0.5.0.json", limit=check.OPENAPI_LIMIT)
+    folded = check.read(check.BASE / f"openapi-{version}.json", limit=check.OPENAPI_LIMIT)
     assert http.unfold(folded) == documents
     folded["definitions"][0][1] = {"description": "private-sentinel"}
     with pytest.raises(ValueError, match="changed or invalid") as caught:
@@ -743,9 +745,10 @@ def test_the_released_documents_are_the_ones_the_released_digests_commit_to() ->
     assert "private-sentinel" not in str(caught.value)
 
 
-def test_every_released_operation_is_compatible_with_itself() -> None:
+@release
+def test_every_released_operation_is_compatible_with_itself(version: str) -> None:
     """So a difference below is a difference, never a keyword the comparator cannot read."""
-    documents = check.documents()
+    documents = check.documents(version)
     graphs = [graph for graph in documents.values() if isinstance(graph, list)]
     assert len(graphs) > 300
     assert all(http.operations(graph, graph) == [] for graph in graphs)
@@ -753,7 +756,7 @@ def test_every_released_operation_is_compatible_with_itself() -> None:
 
 def test_no_released_key_role_could_use_the_operations_that_stopped_naming_a_key() -> None:
     """The reason the list gives for `/security`, from the released facts themselves."""
-    saved = check.release()["http"]
+    saved = check.release("0.5.0")["http"]
     machine = {p for role in ("viewer", "service") for p in saved["roles"][role]}
     (group,) = [
         g
@@ -769,7 +772,7 @@ def test_no_released_key_role_could_use_the_operations_that_stopped_naming_a_key
 def test_a_status_for_a_key_is_reviewed_by_what_the_release_did_with_one() -> None:
     """A `410` needs a key. 0.5.0 refused it (`pending`), but for two operations it ignored it.
     The CDS hook's comes without the header too, so it is in a group of its own."""
-    retry = check.release()["http"]["retry"]
+    retry = check.release("0.5.0")["http"]["retry"]
     policies = [
         {retry[route]["policy"] for entry in g["differences"] for route in entry["operations"]}
         for g in check.read(REVIEWED)
@@ -801,17 +804,32 @@ def test_a_409_is_reviewed_by_what_could_conflict_in_the_release() -> None:
         assert reason.startswith("New for a client that sends no Idempotency-Key too")
 
 
-def test_this_tree_against_the_release_has_only_reviewed_differences() -> None:
+@pytest.fixture(scope="module")
+def tree() -> tuple[Document, Document]:
+    """This tree's observation, and the documents its digests commit to."""
     documents: Document = {}
-    candidate = snapshot.candidate(documents)
-    saved = check.release()
-    check.compatible(saved, candidate, documents)
+    return snapshot.candidate(documents), documents
 
-    reviewed = check.read(REVIEWED, check.COMPATIBILITY_SHA256)
+
+@release
+def test_this_tree_against_each_release_has_only_reviewed_differences(
+    version: str, tree: tuple[Document, Document]
+) -> None:
+    candidate, documents = tree
+    saved = check.release(version)
+    check.compatible(version, saved, candidate, documents)
+
+    name, sha256 = check.BASELINES[version].compatibility
+    reviewed = check.read(check.BASE / name, sha256)
     with pytest.raises(ValueError, match="not shown compatible"):
-        check.compatible(saved, candidate, documents, reviewed=[])
+        check.compatible(version, saved, candidate, documents, reviewed=[])
     with pytest.raises(ValueError, match="stale"):
-        check.compatible(saved, saved, documents, reviewed=reviewed)
+        gone = deepcopy(reviewed[0])
+        gone["differences"][0]["pointer"] = "/gone"
+        check.compatible(version, saved, candidate, documents, reviewed=[*reviewed, gone])
+    if version == "0.5.0":  # what was reviewed there is a difference from it, not of it
+        with pytest.raises(ValueError, match="stale"):
+            check.compatible(version, saved, saved, documents, reviewed=reviewed)
 
     # A real operation made to answer one value more, with its digest moved as a producer would.
     route = "GET /api/health/live"
@@ -822,12 +840,12 @@ def test_this_tree_against_the_release_has_only_reviewed_differences() -> None:
     sha = http.digest(graph)
     changed["http"]["operations"][route]["open"] = sha
     with pytest.raises(ValueError, match="not shown compatible") as caught:
-        check.compatible(saved, changed, {**documents, sha: graph})
+        check.compatible(version, saved, changed, {**documents, sha: graph})
     assert "GET /api/health/live (open) /responses/<new>" in str(caught.value)
     assert "private-sentinel" not in str(caught.value)
     # A digest whose document nobody gave is refused, never passed over.
     with pytest.raises(ValueError, match="missing OpenAPI document"):
-        check.compatible(saved, changed, documents)
+        check.compatible(version, saved, changed, documents)
 
 
 @pytest.mark.parametrize("damage", ["duplicate", "wildcard", "reason", "member", "digest"])
