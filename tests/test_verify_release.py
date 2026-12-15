@@ -120,6 +120,7 @@ class World:
             "repository": "https://github.com/mendari-hq/mendari",
             "path": ".github/workflows/release.yml",
         }
+        self.commit = "3a0dee0b37da5045cfdd44f893112ee006742978"
         self.signature_kind = verify.SIGNATURE
         self.attests_to: str | None = None  # the digest the provenance names; its own, unless set
         self.refused: set[str] = set()  # cosign commands that find nothing valid
@@ -309,7 +310,7 @@ class World:
                         {
                             "uri": "git+https://github.com/mendari-hq/mendari@"
                             + self.workflow["ref"],
-                            "digest": {"gitCommit": "3a0dee0b37da5045cfdd44f893112ee006742978"},
+                            "digest": {"gitCommit": self.commit},
                         }
                     ],
                 },

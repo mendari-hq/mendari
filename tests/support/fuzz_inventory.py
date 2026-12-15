@@ -368,6 +368,13 @@ NO_INPUT: tuple[str, ...] = (
     "standards/task_fhir.py",
 )
 
+# A trial's parser, outside `src/` (its path is from the repository's root) and fuzzed all the
+# same: the recovery journal's draft format (ADR-0040, proposed). It moves to `FUZZED` with the
+# module, if the decision is accepted.
+TRIALS: dict[str, str] = {
+    "tests/support/recovery_journal_format.py": "test_fuzz_recovery_journal_parsers.py",
+}
+
 
 def every_module() -> list[str]:
     """Each module on the list, once for each place it is listed."""

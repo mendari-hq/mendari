@@ -40,6 +40,8 @@ READINESS_SHA256 = "a546fafe491ec122fcf663d6598d1892d437966c230aeea563c6c67ed768
 WRITES_SHA256 = "efeb12b9200dc864fc87407541aa8fabce70bf6148229c4e5ae3f24bb2a3e3cb"
 COMPATIBILITY_SHA256 = "3552925f54261bcfd8ecbf64382458ae98847189851c17edbfa98aa0a85ee2ff"
 SURFACES = {"agent", "decisions", "events", "http"}
+# The release's signed provenance, beside its observations: scripts/check_provenance.py's.
+PROVENANCE = "provenance"
 LIMIT = 1 << 20
 OPENAPI_LIMIT = 4 * LIMIT
 Document = dict[str, Any]
@@ -82,12 +84,15 @@ def read(path: Path, expected: str | None = None, limit: int = LIMIT) -> Any:
     raise ValueError("missing, changed or invalid contract evidence")
 
 
-def _inventory(folder: Path, names: set[str]) -> None:
+def _inventory(folder: Path, names: set[str], beside: str | None = None) -> None:
+    """The folder holds these files and no other, but for one folder (`beside`), where named."""
     expected = {f"{name}.json" for name in names}
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("missing evidence directory")
     with os.scandir(folder) as files:
         for entry in files:
+            if entry.name == beside and entry.is_dir(follow_symlinks=False):
+                continue
             if entry.name not in expected or not entry.is_file(follow_symlinks=False):
                 raise ValueError("unexpected contract file")
             expected.remove(entry.name)
@@ -96,7 +101,7 @@ def _inventory(folder: Path, names: set[str]) -> None:
 
 
 def release(folder: Path = RELEASE) -> Document:
-    _inventory(folder, SURFACES | {"index"})
+    _inventory(folder, SURFACES | {"index"}, beside=PROVENANCE)
     index = read(folder / "index.json", INDEX_SHA256)
     return {
         name: read(folder / f"{name}.json", index["contracts"][name]["sha256"])
