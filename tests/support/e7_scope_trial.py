@@ -11,6 +11,10 @@ binding** that `e7_scope_bind` installs is the scope behind a second HMAC, under
 database that never leaves it, over the login, the transaction's id, the backend's id and the
 scope. It travels in an ordinary setting, which the login may edit: the policies take the scope
 from `e7_scope_owner`, which recomputes that HMAC and answers NULL, so no row, for anything else.
+
+**Single use** is a design of its own (ONCE). A transaction keeps its id when a savepoint is rolled
+back, so a binding copied out of one still authenticates although the record of its proof is gone.
+There the policies ask `e7_scope_once_owner`, which also wants that record to be visible.
 """
 
 from __future__ import annotations
@@ -31,8 +35,8 @@ from psycopg.conninfo import make_conninfo
 
 A, B = "clinic-a", "clinic-b"
 TABLES = ("e7_scope_decisions", "e7_scope_inputs", "e7_scope_notes", "e7_scope_feedback")
-# The rule each design's policies trust. Only "bound" is the candidate.
-BOUND, FIXED, PLAIN = "bound", "fixed", "plain"
+# The rule each design's policies trust. "bound" and "once" are the candidates, the rest controls.
+BOUND, ONCE, FIXED, PLAIN = "bound", "once", "fixed", "plain"
 BINDING = "mendari.e7_scope"  # the setting that carries the authenticated binding
 CHOICE = "mendari.e7_choice"  # a plain setting: what the PLAIN control trusts alone
 LIFETIME_US = 60_000_000  # the longest a proof may have left when it is presented
@@ -77,12 +81,17 @@ END;
 _BIND_ONCE = """
 BEGIN
     PERFORM {s}.e7_scope_bind(scope, request, expires_us, proof);
-    INSERT INTO {s}.e7_scope_uses (request, xid) VALUES (request, pg_current_xact_id())
-        ON CONFLICT DO NOTHING;
+    INSERT INTO {s}.e7_scope_uses (request, xid, scope)
+        VALUES (request, pg_current_xact_id(), scope) ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'scope refused' USING ERRCODE = '28000';
     END IF;
 END;
+"""
+# The binding, while this transaction's record of a spent proof for that scope is there to see.
+_ONCE_OWNER = """
+    SELECT u.scope FROM {s}.e7_scope_uses AS u
+    WHERE u.xid = pg_current_xact_id_if_assigned() AND u.scope = {s}.e7_scope_owner()
 """
 # The control of one login per owner: the mapping decides, and the transaction must agree.
 _FIXED = """
@@ -99,20 +108,21 @@ class Function:
     volatility: str
     definer: bool
     body: str
-    granted: bool  # whether the logins may call it
+    granted: str | None  # the design under which the logins may call it
 
 
 _PROOF_ARGUMENTS = "scope text, request text, expires_us bigint, proof bytea"
 FUNCTIONS = {
     "e7_scope_mac": Function(
-        "which text, parts text[]", "bytea", "sql", "STABLE", False, _MAC, False
+        "which text, parts text[]", "bytea", "sql", "STABLE", False, _MAC, None
     ),
-    "e7_scope_owner": Function("", "text", "sql", "STABLE", True, _OWNER, True),
-    "e7_scope_bind": Function(_PROOF_ARGUMENTS, "void", "plpgsql", "VOLATILE", True, _BIND, True),
+    "e7_scope_owner": Function("", "text", "sql", "STABLE", True, _OWNER, BOUND),
+    "e7_scope_bind": Function(_PROOF_ARGUMENTS, "void", "plpgsql", "VOLATILE", True, _BIND, BOUND),
     "e7_scope_bind_once": Function(
-        _PROOF_ARGUMENTS, "void", "plpgsql", "VOLATILE", True, _BIND_ONCE, True
+        _PROOF_ARGUMENTS, "void", "plpgsql", "VOLATILE", True, _BIND_ONCE, ONCE
     ),
-    "e7_scope_fixed_owner": Function("", "text", "sql", "STABLE", True, _FIXED, True),
+    "e7_scope_once_owner": Function("", "text", "sql", "STABLE", True, _ONCE_OWNER, ONCE),
+    "e7_scope_fixed_owner": Function("", "text", "sql", "STABLE", True, _FIXED, FIXED),
 }
 CONTROL_TABLES = ("e7_scope_keys", "e7_scope_uses", "e7_scope_logins")
 
@@ -187,7 +197,8 @@ class Trial:
         for table, columns in {
             "e7_scope_keys": "name text PRIMARY KEY, inner_pad bytea NOT NULL, "
             "outer_pad bytea NOT NULL",
-            "e7_scope_uses": "request text PRIMARY KEY, xid xid8 NOT NULL UNIQUE",
+            "e7_scope_uses": "request text PRIMARY KEY, xid xid8 NOT NULL UNIQUE, "
+            "scope text NOT NULL",
             "e7_scope_logins": "login text PRIMARY KEY, org text NOT NULL",
         }.items():
             self.admin.execute(f"CREATE TABLE {table} ({columns})")
@@ -203,7 +214,7 @@ class Trial:
                 f"AS $body${self._in(made.body)}$body$"
             )
             self.admin.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
-            if made.granted:
+            if made.granted == self.design:
                 self.admin.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO {logins}")
 
     @property
@@ -211,6 +222,7 @@ class Trial:
         """Whose rows a policy lets through, as an expression."""
         return {
             BOUND: f"(SELECT {self.schema}.e7_scope_owner())",
+            ONCE: f"(SELECT {self.schema}.e7_scope_once_owner())",
             FIXED: f"(SELECT {self.schema}.e7_scope_fixed_owner())",
             PLAIN: f"current_setting('{CHOICE}', true)",
         }[self.design]
@@ -296,11 +308,8 @@ class Trial:
 
     @property
     def bind(self) -> str:
-        return f"SELECT {self.schema}.e7_scope_bind(%s, %s, %s, %s)"
-
-    @property
-    def bind_once(self) -> str:
-        return f"SELECT {self.schema}.e7_scope_bind_once(%s, %s, %s, %s)"
+        name = "e7_scope_bind_once" if self.design == ONCE else "e7_scope_bind"
+        return f"SELECT {self.schema}.{name}(%s, %s, %s, %s)"
 
     def connect(self, login: str = LOGIN, url: str | None = None) -> psycopg.Connection[Any]:
         """A real session of a login that owns nothing, never a role switch. Through a pooler
@@ -322,6 +331,13 @@ class Trial:
 
     def everything(self, org: str | None = None) -> dict[str, list[tuple[Any, ...]]]:
         return {table: self.rows(table, org) for table in TABLES}
+
+    def mac(self, key: str, *parts: str | None) -> bytes | None:
+        """The functions' own digest of `parts`, which no login may ask for."""
+        found: bytes | None = self._value(
+            f"SELECT {self.schema}.e7_scope_mac(%s, %s::text[])", (key, list(parts))
+        )
+        return found
 
     def sessions(self) -> int:
         return int(
@@ -427,6 +443,7 @@ class Trial:
         logins = sorted((login, mate))
         rule = {
             BOUND: f"(org = ( SELECT {self.schema}.e7_scope_owner() AS e7_scope_owner))",
+            ONCE: f"(org = ( SELECT {self.schema}.e7_scope_once_owner() AS e7_scope_once_owner))",
             FIXED: f"(org = ( SELECT {self.schema}.e7_scope_fixed_owner() "
             "AS e7_scope_fixed_owner))",
             PLAIN: f"(org = current_setting('{CHOICE}'::text, true))",
@@ -468,7 +485,10 @@ class Trial:
                 for name, made in FUNCTIONS.items()
             ],
             "function_grants": [
-                (name, role) for name, made in FUNCTIONS.items() if made.granted for role in logins
+                (name, role)
+                for name, made in FUNCTIONS.items()
+                if made.granted == self.design
+                for role in logins
             ],
             "schema_grants": [(role, "USAGE") for role in (own, login, mate)],
             "roles": [(own, False, False), (login, True, False), (mate, True, False)],

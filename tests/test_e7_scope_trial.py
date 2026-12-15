@@ -20,10 +20,12 @@ from tests.support import e7_scope_trial as scope
 from tests.support import round_trips
 from tests.support.e7_scope_trial import (
     BINDING,
+    BOUND,
     CHOICE,
     FIXED,
     LIFETIME_US,
     MATE,
+    ONCE,
     PLAIN,
     TABLES,
     A,
@@ -40,6 +42,8 @@ REFUSED = (
     "scope refused",
     None,
 )  # the one answer to every proof that is not accepted: code, message, detail
+BOTH = pytest.mark.parametrize("made", [BOUND, ONCE], indirect=True)
+SINGLE_USE = pytest.mark.parametrize("made", [ONCE], indirect=True)
 MISSING_POOLED = "MISSING EVIDENCE for ADR-0041 trial A, the pooled path: "
 
 
@@ -51,8 +55,8 @@ def pg_target(db_target: str) -> str:
 
 
 @pytest.fixture
-def made(pg_target: str) -> Iterator[Trial]:
-    with scope.trial(pg_target) as trial:
+def made(pg_target: str, request: pytest.FixtureRequest) -> Iterator[Trial]:
+    with scope.trial(pg_target, getattr(request, "param", BOUND)) as trial:
         yield trial
 
 
@@ -69,6 +73,23 @@ def seen(conn: Login, trial: Trial) -> dict[str, set[str]]:
         table: {row[0] for row in conn.execute(f"SELECT org FROM {trial.schema}.{table}")}
         for table in TABLES
     }
+
+
+def put(conn: Login, value: str, local: bool = True) -> None:
+    conn.execute("SELECT set_config(%s, %s, %s)", (BINDING, value, local))
+
+
+def held(conn: Login) -> str:
+    """The binding, which its login may read and copy."""
+    row = conn.execute("SELECT current_setting(%s)", (BINDING,)).fetchone()
+    assert row is not None
+    return str(row[0])
+
+
+def shown_with_an_id(conn: Login, trial: Trial) -> dict[str, set[str]]:
+    """What is seen once the transaction has an id. One without is unbound whatever it holds."""
+    conn.execute("SELECT pg_current_xact_id()")
+    return seen(conn, trial)
 
 
 def only(*owners: str) -> dict[str, set[str]]:
@@ -104,6 +125,7 @@ def refused(conn: Login, query: str, params: tuple[Any, ...] = ()) -> tuple[Any,
 # -- the catalog, and the controls -----------------------------------------------------------
 
 
+@BOTH
 def test_the_catalog_is_what_the_design_says(made: Trial) -> None:
     assert made.drift() == []
     found = made.catalog()
@@ -177,6 +199,7 @@ def test_a_fixed_login_for_each_owner_confines_too(pg_target: str) -> None:
 # -- what a bound login can reach ------------------------------------------------------------
 
 
+@BOTH
 def test_reads_joins_counts_and_prepared_statements(made: Trial) -> None:
     join = (
         "SELECT d.org, n.org, f.org, i.org, d.id FROM e7_scope_decisions AS d "
@@ -228,6 +251,7 @@ def test_a_callers_own_code_and_settings_see_no_foreign_row(made: Trial) -> None
         conn.execute("ROLLBACK")
 
 
+@BOTH
 def test_writes_stay_with_their_owner_and_tell_nothing_of_another(made: Trial) -> None:
     foreign = made.everything(B)
     with closing(made.connect()) as conn:
@@ -299,6 +323,7 @@ def test_writes_stay_with_their_owner_and_tell_nothing_of_another(made: Trial) -
 # -- the proof -------------------------------------------------------------------------------
 
 
+@BOTH
 def test_only_a_proof_for_this_login_audience_scope_and_time_binds(made: Trial) -> None:
     good = made.prove(A)
     flipped = bytes([good.mac[0] ^ 1]) + good.mac[1:]
@@ -319,12 +344,11 @@ def test_only_a_proof_for_this_login_audience_scope_and_time_binds(made: Trial) 
     }
     with closing(made.connect()) as conn:
         for why, proof in wrong.items():
-            for call in (made.bind, made.bind_once):
-                conn.execute("BEGIN")
-                assert refused(conn, call, proof.params) == REFUSED, why
-                begin(conn, made)
-                assert seen(conn, made) == only(), why
-                conn.execute("COMMIT")
+            conn.execute("BEGIN")
+            assert refused(conn, made.bind, proof.params) == REFUSED, why
+            begin(conn, made)
+            assert seen(conn, made) == only(), why
+            conn.execute("COMMIT")
         for n in range(4):  # a missing argument refuses, and never passes as "not false"
             conn.execute("BEGIN")
             params = tuple(None if n == at else value for at, value in enumerate(good.params))
@@ -347,6 +371,7 @@ def test_only_a_proof_for_this_login_audience_scope_and_time_binds(made: Trial) 
         assert good.mac.hex() not in repr(said) and good.request not in repr(said)
 
 
+@BOTH
 def test_the_key_gone_refuses(made: Trial) -> None:
     made.admin.execute("DELETE FROM e7_scope_keys WHERE name = 'proof'")
     with closing(made.connect()) as conn:
@@ -356,7 +381,7 @@ def test_the_key_gone_refuses(made: Trial) -> None:
 
 def test_a_replayed_proof(made: Trial) -> None:
     """`e7_scope_bind` keeps no record, so a proof binds again until it expires, for its own
-    login and to its own scope only. `e7_scope_bind_once` spends it, at the price of a write."""
+    login and to its own scope only."""
     proof = made.prove(A)
     with closing(made.connect()) as conn, closing(made.connect(MATE)) as mate:
         for _ in range(2):
@@ -366,36 +391,151 @@ def test_a_replayed_proof(made: Trial) -> None:
         mate.execute("BEGIN")
         assert refused(mate, made.bind, proof.params) == REFUSED
 
-        once = made.prove(A)
-        conn.execute("BEGIN")
-        conn.execute(made.bind_once, once.params)
-        conn.execute("ROLLBACK")  # nothing was kept of it, the spending included
-        conn.execute("BEGIN")
-        conn.execute(made.bind_once, once.params)
+
+@SINGLE_USE
+def test_a_single_use_proof_is_spent_by_a_commit(made: Trial) -> None:
+    once = made.prove(A)
+    spent = "SELECT count(*) FROM e7_scope_uses"
+    with closing(made.connect()) as conn:
+        # Pins a gap: whatever rolls the record back leaves the proof unspent, so what was read
+        # under it can be read again until it expires.
+        for undo in ("ROLLBACK", "ROLLBACK TO s; COMMIT"):
+            conn.execute("BEGIN")
+            conn.execute("SAVEPOINT s")
+            conn.execute(made.bind, once.params)
+            assert seen(conn, made) == only(A)
+            conn.execute(undo)
+            assert made.admin.execute(spent).fetchone() == (0,)
+        begin(conn, made, once)
         assert seen(conn, made) == only(A)
         # A second proof in the transaction is refused, even with the first binding cleared.
-        conn.execute("SELECT set_config(%s, '', true)", (BINDING,))
-        assert tried(conn, made.bind_once, made.prove(B).params)[:3] == REFUSED
+        put(conn, "")
+        assert tried(conn, made.bind, made.prove(B).params)[:3] == REFUSED
         conn.execute("COMMIT")
+        assert made.admin.execute(spent).fetchone() == (1,)
         conn.execute("BEGIN")
-        assert refused(conn, made.bind_once, once.params) == REFUSED
+        assert refused(conn, made.bind, once.params) == REFUSED
         conn.execute("BEGIN READ ONLY")
-        assert refused(conn, made.bind_once, made.prove(A).params)[0] == "25006"
+        assert refused(conn, made.bind, made.prove(A).params)[0] == "25006"
 
 
+def copied_out(conn: Login, trial: Trial, proof: Proof) -> str:
+    """The binding `proof` gives, its savepoint rolled back and only the copy kept."""
+    conn.execute("SAVEPOINT s")
+    conn.execute(trial.bind, proof.params)
+    binding = held(conn)
+    assert seen(conn, trial) == only(proof.scope)
+    conn.execute("ROLLBACK TO s")
+    assert seen(conn, trial) == only()
+    return binding
+
+
+def test_a_binding_copied_out_of_a_savepoint_still_binds(made: Trial) -> None:
+    """Pins a gap of the plain binding: the transaction keeps its id, so a copy outlives the
+    savepoint, and a caller that has two proofs goes from one scope to the other."""
+    with closing(made.connect()) as conn:
+        conn.execute("BEGIN")
+        copies = {owner: copied_out(conn, made, made.prove(owner)) for owner in (A, B)}
+        for owner in (A, B, A):
+            put(conn, copies[owner])
+            assert seen(conn, made) == only(owner)
+        conn.execute("COMMIT")
+
+
+@SINGLE_USE
+def test_a_single_use_binding_dies_with_its_record(made: Trial) -> None:
+    """The same copies, where the binding holds only while its proof's record can be seen: no
+    proof is used in a transaction that commits without spending it."""
+    before = made.everything()
+    proofs = {owner: made.prove(owner) for owner in (A, B)}
+    update = "UPDATE e7_scope_notes SET body = 'taken'"
+    with closing(made.connect()) as conn:
+        for _ in range(3):
+            conn.execute("BEGIN")
+            copies = {owner: copied_out(conn, made, proof) for owner, proof in proofs.items()}
+            for copy in copies.values():
+                put(conn, copy)
+                assert seen(conn, made) == only()
+                assert conn.execute(update).rowcount == 0
+            conn.execute("COMMIT")
+        assert made.everything() == before
+        # Another proof's record, in the same transaction, does not revive a copy either.
+        conn.execute("BEGIN")
+        copy = copied_out(conn, made, proofs[A])
+        conn.execute(made.bind, proofs[B].params)
+        put(conn, copy)
+        assert seen(conn, made) == only()
+        # A savepoint that is kept keeps its binding.
+        put(conn, "")
+        conn.execute("ROLLBACK")
+        conn.execute("BEGIN")
+        conn.execute("SAVEPOINT s")
+        conn.execute(made.bind, proofs[B].params)
+        conn.execute("RELEASE s")
+        assert seen(conn, made) == only(B)
+        conn.execute("COMMIT")
+        # Nor does the record an earlier transaction left for the same scope.
+        conn.execute("BEGIN")
+        put(conn, copied_out(conn, made, made.prove(B)))
+        assert seen(conn, made) == only()
+        conn.execute("ROLLBACK")
+
+
+@BOTH
+def test_each_part_of_the_binding_is_checked(made: Trial) -> None:
+    """One part wrong at a time, under the real key. No caller can make these: a transaction's id
+    is never another's, so only the inspector can hold it still and change the login or backend."""
+    with closing(made.connect()) as conn:
+        begin(conn, made, made.prove(A))
+        binding = held(conn)
+        row = conn.execute("SELECT pg_current_xact_id()::text").fetchone()
+        assert row is not None
+        parts = ("e7-scope-binding/1", made.roles[scope.LOGIN], row[0], str(made.backend(conn)), A)
+
+        def forged(key: str, *given: str) -> str:
+            digest = made.mac(key, *given)
+            assert digest is not None
+            return digest.hex() + given[-1]
+
+        assert forged("binding", *parts) == binding
+        put(conn, forged("binding", *parts))
+        assert seen(conn, made) == only(A)
+        wrong = {
+            "version": ("e7-scope-binding/2", *parts[1:]),
+            "login": (parts[0], made.roles[MATE], *parts[2:]),
+            "transaction": (*parts[:2], str(int(parts[2]) + 1), *parts[3:]),
+            "backend": (*parts[:3], str(int(parts[3]) + 1), parts[4]),
+        }
+        for what, given in wrong.items():
+            put(conn, forged("binding", *given))
+            assert seen(conn, made) == only(), what
+        put(conn, forged("proof", *parts))  # the issuer's key makes no binding
+        assert seen(conn, made) == only()
+        conn.execute("ROLLBACK")
+
+
+@BOTH
+def test_a_missing_part_has_no_digest(made: Trial) -> None:
+    """The digest of the parts that are there is not an answer for the parts that are not."""
+    good = made.prove(A)
+    there = (made.roles[scope.LOGIN], made.audience, A, str(good.expires_us))
+    short = made.mac("proof", "e7-scope-proof/1", *there)
+    assert short is not None
+    assert made.mac("proof", "e7-scope-proof/1", *there[:3], None, there[3]) is None
+    with closing(made.connect()) as conn:
+        conn.execute("BEGIN")
+        assert refused(conn, made.bind, (A, None, good.expires_us, short)) == REFUSED
+
+
+@BOTH
 def test_editing_the_setting_after_binding_never_widens(made: Trial) -> None:
-    def put(conn: Login, value: str, local: bool = True) -> None:
-        conn.execute("SELECT set_config(%s, %s, %s)", (BINDING, value, local))
-
     with (
         closing(made.connect()) as conn,
         closing(made.connect()) as other,
         closing(made.connect(MATE)) as mate,
     ):
         begin(conn, made, made.prove(A))
-        found = conn.execute("SELECT current_setting(%s)", (BINDING,)).fetchone()
-        assert found is not None
-        binding = str(found[0])
+        binding = held(conn)
         assert binding.endswith(A)
         digest = binding[:64]
         for value in ("", B, digest, digest + B, "0" * 64 + A, binding + " ", binding.upper()):
@@ -414,14 +554,14 @@ def test_editing_the_setting_after_binding_never_widens(made: Trial) -> None:
         for elsewhere in (other, mate):
             begin(elsewhere, made, None)
             put(elsewhere, binding)
-            assert seen(elsewhere, made) == only()
+            assert shown_with_an_id(elsewhere, made) == only()
             elsewhere.execute("ROLLBACK")
         # Kept for the session, it is nothing in the same backend's next transaction.
         put(conn, binding, local=False)
         conn.execute("COMMIT")
         begin(conn, made)
-        assert conn.execute("SELECT current_setting(%s)", (BINDING,)).fetchone() == (binding,)
-        assert seen(conn, made) == only()
+        assert held(conn) == binding
+        assert shown_with_an_id(conn, made) == only()
         conn.execute("COMMIT")
         assert seen(conn, made) == only()  # nor outside one
 
@@ -456,7 +596,8 @@ def walk(conn: Login, trial: Trial) -> set[int]:
         conn.execute(f"SELECT count(*) FROM {trial.schema}.e7_scope_notes")
     conn.execute("COMMIT")  # an aborted transaction's COMMIT rolls back
     unbound()
-    # A binding made inside a savepoint goes with it, and an edit made inside one is undone.
+    # A savepoint's end puts the setting back as it was. A copy kept by the caller is another
+    # matter: test_a_binding_copied_out_of_a_savepoint_still_binds.
     begin(conn, trial)
     conn.execute("SAVEPOINT s")
     conn.execute(trial.bind, trial.prove(A).params)
@@ -478,20 +619,20 @@ def walk(conn: Login, trial: Trial) -> set[int]:
     return pids
 
 
+@BOTH
 def test_scope_never_outlives_its_transaction_on_one_backend(made: Trial) -> None:
     before = made.everything()
     with closing(made.connect()) as conn:
         assert walk(conn, made) == {conn.info.backend_pid}
         first = conn.info.backend_pid
         begin(conn, made, made.prove(A))
-        found = conn.execute("SELECT current_setting(%s)", (BINDING,)).fetchone()
-        assert found is not None
+        binding = held(conn)
     with closing(made.connect()) as again:
         assert again.info.backend_pid != first
         begin(again, made)
         assert seen(again, made) == only()
-        again.execute("SELECT set_config(%s, %s, true)", (BINDING, found[0]))
-        assert seen(again, made) == only()
+        put(again, binding)
+        assert shown_with_an_id(again, made) == only()
         again.execute("COMMIT")
         # Two owners at once, on two backends of one login.
         with closing(made.connect()) as beside:
@@ -504,6 +645,7 @@ def test_scope_never_outlives_its_transaction_on_one_backend(made: Trial) -> Non
     assert made.everything() == before
 
 
+@BOTH
 def test_the_walk_through_a_pooler(made: Trial) -> None:
     """Through PgBouncer in transaction mode, as a deployment's login. Skipped, the pooled path
     is evidence this trial does not have."""
@@ -633,7 +775,7 @@ def test_a_statement_resolves_its_scope_once(made: Trial) -> None:
 def test_shared_volume_and_peers_stay_visible_to_raw_sql(made: Trial) -> None:
     """Pins a gap, not a protection: whole-table sizes and a shared login's own sessions are in
     the server's catalogs, which no policy of ours covers, and a plan counts the rows a policy
-    removed. Column statistics are withheld."""
+    removed. `pg_stats` itself is withheld."""
     made.admin.execute("ANALYZE e7_scope_decisions")
     with closing(made.connect()) as conn, closing(made.connect()) as peer:
         begin(peer, made, made.prove(B))
@@ -655,6 +797,42 @@ def test_shared_volume_and_peers_stay_visible_to_raw_sql(made: Trial) -> None:
         assert "Rows Removed by Filter: 3" in repr(explained)
         conn.execute("ROLLBACK")
         peer.execute("ROLLBACK")
+
+
+def test_a_plan_confirms_a_guessed_foreign_value(made: Trial) -> None:
+    """Pins a gap: the planner weighs an equality with the whole table's statistics, whoever
+    asks, so its estimate says that a value is there and about how often. Without statistics on
+    the column, the estimate is the same for a value that is there and one that is not."""
+
+    def estimates(conn: Login) -> list[int]:
+        begin(conn, made, made.prove(A))
+        found = []
+        for label in ("secret label", "absent label"):
+            query = "FROM e7_scope_decisions WHERE label = %s"
+            assert conn.execute(f"SELECT count(*) {query}", (label,)).fetchone() == (0,)
+            row = conn.execute(f"EXPLAIN (FORMAT JSON) SELECT * {query}", (label,)).fetchone()
+            assert row is not None
+            found.append(int(row[0][0]["Plan"]["Plan Rows"]))
+        conn.execute("COMMIT")
+        return found
+
+    made.admin.execute(
+        "INSERT INTO e7_scope_decisions SELECT %s, 'n' || g, "
+        "CASE WHEN g %% 2 = 0 THEN 'secret label' ELSE 'l' || g END FROM generate_series(1, 400) g",
+        (B,),
+    )
+    made.admin.execute("ANALYZE e7_scope_decisions")
+    with closing(made.connect()) as conn:
+        conn.prepare_threshold = None
+        present, absent = estimates(conn)
+        assert absent == 1 and present > 50
+        made.admin.execute("ALTER TABLE e7_scope_decisions ALTER COLUMN label SET STATISTICS 0")
+        made.admin.execute(
+            "DELETE FROM pg_statistic WHERE starelid = 'e7_scope_decisions'::regclass"
+        )
+        made.admin.execute("ANALYZE e7_scope_decisions")
+        present, absent = estimates(conn)
+        assert present == absent
 
 
 # -- planted faults --------------------------------------------------------------------------
