@@ -5,12 +5,18 @@ figures; the watches only on what they must record, never on how fast this machi
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import gc
 import http.client
+import json
+import os
+import signal
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,10 +24,26 @@ import uvicorn
 from fastapi import FastAPI
 
 from mendari.server import security_log
+from tests.support import load_job as job
 from tests.support import load_stalls
-from tests.support.load_job import Answer, judge_overload, stalls_found, summary_lines
-from tests.support.load_stalls import HEADER, Watch, attribute, decode, overlap
+from tests.support.load_job import (
+    ROOT,
+    Answer,
+    Offer,
+    Run,
+    judge_overload,
+    servers,
+    stalls_found,
+    summary_lines,
+)
+from tests.support.load_stalls import HEADER, Watch, attribute, decode, joined, overlap
 from tests.test_load_job import overload_found
+
+
+@pytest.fixture(autouse=True)
+def _the_jobs_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The figures here are written, not timed: the bounds hold under the tracer too."""
+    monkeypatch.setattr(job, "time_bound", lambda seconds: seconds)
 
 
 def watched(
@@ -55,8 +77,12 @@ STALL = [(10.0, 10.15)]
         (watched(STALL, STALL), watched(), watched(), "server_gc"),
         (watched(STALL), watched(), watched(), "server_loop"),
         (watched(), watched(STALL), watched(), "client"),
-        # A machine that stalls everything is not the server, whatever the server's own watch says.
-        (watched(STALL), watched(STALL), watched(STALL), "runner"),
+        # Two that each cover half are both said: a runner too busy to wake the driver does not
+        # hide the server's own collection, nor the reverse.
+        (watched(STALL, STALL), watched(), watched(STALL), "runner+server_gc"),
+        (watched(STALL), watched(STALL), watched(STALL), "runner+server_loop+client"),
+        # The driver's own collection is not the machine's stall.
+        (watched(), watched(), watched(STALL, STALL), "undetermined"),
         (watched(), watched(), watched(), "undetermined"),
         # A stall of under half the wait does not explain it.
         (watched([(10.0, 10.05)]), watched(), watched(), "undetermined"),
@@ -82,6 +108,13 @@ def test_a_late_refusals_time_is_split_before_inside_and_after_the_application()
 @pytest.mark.parametrize("header", [None, "", "1.0", "a b", "1 2 3"])
 def test_an_answer_that_does_not_say_is_not_read_as_zero(header: str | None) -> None:
     assert decode(header) is None
+
+
+def test_what_a_later_take_adds_is_the_stalls_not_the_collections_after_the_run() -> None:
+    both = joined(watched(STALL, STALL), watched([(11.0, 11.2)]))
+    assert [each["due"] for each in both["late"]] == [10.0, 11.0]
+    assert both["pauses"] == [(10.0, 10.15, 2, pytest.approx(0.15))]
+    assert both["collections"] == {2: 1}
 
 
 def test_a_failed_run_says_whose_stall_it_was_and_the_summary_reports_every_run() -> None:
@@ -169,6 +202,127 @@ def test_a_server_tells_its_caller_when_it_had_the_request(monkeypatch: pytest.M
     seen = decode(answer.getheader(HEADER))
     assert answer.status == 200 and seen is not None
     assert sent <= seen[0] <= seen[1] <= read
+
+
+def test_stopping_a_watch_keeps_the_stall_its_thread_is_still_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client's last answer can come before its late tick wakes."""
+    slept = threading.Event()
+
+    def sleep(seconds: float) -> None:
+        slept.set()
+        time.sleep(0.1)
+
+    monkeypatch.setattr(load_stalls, "time", SimpleNamespace(**{**vars(time), "sleep": sleep}))
+    watch = Watch().on_thread()
+    assert slept.wait(30)
+    watch.stop()
+    assert watch.take()["late"]
+
+
+def _paused(pid: int) -> None:
+    """Hold a whole process for longer than a tick may be late."""
+    os.kill(pid, signal.SIGSTOP)
+    time.sleep(0.2)
+    os.kill(pid, signal.SIGCONT)
+
+
+def test_each_processs_stalls_reach_the_driver_and_each_answer_says_when_it_was_seen(
+    tmp_path: Path,
+) -> None:
+    """The job's own server and client processes, each stopped for a while by a signal."""
+    run = Run(
+        tree=ROOT,
+        database=str(tmp_path / "load.db"),
+        admin="",
+        name="stalls",
+        env={},
+        logs=tmp_path,
+    )
+    with servers(run, 1):
+        run.take()
+        began = time.perf_counter()
+        offer = Offer(run.ports, "", "org", [(began, 20.0)], began + 4.0, workers=2)
+        (log,) = tmp_path.glob("server-*.log")
+        # Its schedule is offered whole however late the client starts.
+        deadline = time.monotonic() + 60
+        while '"method":"POST"' not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        client = offer._running[0][0]
+        assert client.pid is not None
+        _paused(client.pid)
+        _paused(run.processes[0].pid)
+        answers = offer.collect()
+        (server,) = [each["stalls"] for each in run.take()]
+    assert answers and {each.error for each in answers} == {None}  # whatever each was told
+    for each in answers:
+        seen = decode(each.seen)
+        assert seen is not None and each.sent <= seen[0] <= seen[1] <= each.sent + each.took
+    (told,) = offer.stalls
+    for stalled in (server, told):
+        assert max(each["woke"] - each["due"] for each in stalled["late"]) >= 0.1
+        assert sum(stalled["collections"].values()) > 0
+
+
+def test_the_overload_part_watches_the_driver_and_asks_again_after_the_last_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real part over stand-ins for its processes: a stall still running when the load ends
+    is the server's to tell only once the last answer is in."""
+    ended = threading.Event()
+    ends = 0.0
+
+    def take() -> list[dict[str, Any]]:
+        stalls = watched([(ends - 0.01, ends + 0.19)]) if ended.is_set() else watched()
+        counted = {"most_total": 0, "most": {}, "pools": {}}
+        ended_count = {"most_total": 99, "most": {}, "pools": {}}  # after the run: not its figure
+        return [
+            {
+                "sessions": {"queued": [], "held": []},
+                "connections": ended_count if ended.is_set() else counted,
+                "stalls": stalls,
+            }
+        ]
+
+    class Offered:
+        def __init__(self, *args: Any, **_: Any) -> None:
+            nonlocal ends
+            ends = args[4]
+            self.stalls: list[Any] = []
+
+        def collect(self) -> None:
+            ended.set()
+            self.stalls.append(watched())
+
+        def between(self, began: float, end: float) -> list[Answer]:
+            return [refusal(end - 0.01, 0.2), Answer("o", began, began, 0.01, 200, decision="d")]
+
+    def until(end: float) -> None:
+        time.sleep(max(0.0, end - time.perf_counter()))
+        gc.collect()  # the driver's own, for its watch to count
+
+    run = SimpleNamespace(ports=[1], admin="", env={"MENDARI_MAX_DECISIONS": "12"}, take=take)
+    made = {"ok": True, "keys": {job.LOAD_ORG: "synthetic"}, "people": {}}
+    monkeypatch.setattr(job, "world", lambda *_: nullcontext(run))
+    monkeypatch.setattr(job, "servers", lambda *_: nullcontext(run))
+    monkeypatch.setattr(job, "run_in_tree", lambda *_: made)
+    monkeypatch.setattr(job, "recorded_ids", lambda _: {"d"})
+    monkeypatch.setattr(job, "Probes", lambda *_: SimpleNamespace(summary=dict))
+    monkeypatch.setattr(job, "Offer", Offered)
+    monkeypatch.setattr(job, "sleep_until", until)
+    monkeypatch.setattr(job, "STARTING_S", 0.0)
+    monkeypatch.setattr(job, "WARM_S", 0.0)
+    monkeypatch.setattr(load_stalls, "LATE_S", 0.0)  # every tick of the driver's is kept
+    args = argparse.Namespace(
+        tree=ROOT, shape="install", database_url="", seconds=0.2, factor=1.0, diagnostics=None
+    )
+    found = job.overload(args, json.loads(job.BASELINE.read_text()), "direct", "", tmp_path)
+    stalls = found["stalls"]
+    assert stalls["late_refusals"]["latest"][0]["server_loop_ms"] >= 150
+    assert stalls["runner"]["late_ticks"] > 0
+    assert stalls["runner"]["collections"]["2"] >= 1
+    assert found["connections"]["most_by_process"] == [0]
 
 
 def test_the_wait_for_a_cpu_is_unknown_where_the_system_does_not_say() -> None:

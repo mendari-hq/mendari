@@ -44,7 +44,7 @@ WORST = 5
 Span = tuple[float, float]
 Watched = dict[str, Any]
 
-# What a late answer's time is put down to: the first of these that covers half of it.
+# What a late answer's time is put down to: each of these that covers half of it.
 CAUSES = ("runner", "server_gc", "server_loop", "client")
 
 
@@ -66,6 +66,7 @@ class Watch:
         self.late: list[dict[str, Any]] = []
         self._collecting = (0.0, 0.0)
         self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
         self._task: asyncio.Task[None] | None = None  # kept: the loop holds a task weakly
 
     def collector(self) -> Watch:
@@ -123,11 +124,15 @@ class Watch:
                 time.sleep(TICK_S)
                 self._woke(due, before)
 
-        threading.Thread(target=tick, daemon=True).start()
+        self._thread = threading.Thread(target=tick, daemon=True)
+        self._thread.start()
         return self
 
     def stop(self) -> None:
+        """Stop, once the thread's last tick has woken: a stall it is in is kept too."""
         self._stop.set()
+        if self._thread is not None:
+            self._thread.join(30)
         with suppress(ValueError):
             gc.callbacks.remove(self._collected)
 
@@ -137,6 +142,16 @@ class Watch:
         late, self.late = self.late, []
         collections, self.collections = self.collections, Counter()
         return {"pauses": pauses, "late": late, "collections": dict(collections)}
+
+
+def joined(taken: Watched, rest: Watched) -> Watched:
+    """What a run's `take` recorded with a later one's `rest`: the stalls still running at the
+    first, which are recorded only when they end. The collections counted stay the first's."""
+    return {
+        "pauses": [*taken["pauses"], *rest["pauses"]],
+        "late": [*taken["late"], *rest["late"]],
+        "collections": taken["collections"],
+    }
 
 
 def install(watch: Watch, patch: Callable[[Any, str, Any], None] = setattr) -> None:
@@ -255,19 +270,27 @@ def attribute(
     """Where the time of each of `answers` (the late ones: `sent`, `took`, `worker`, `client`,
     `seen`) went: before the application saw it, in it and after it; and how much of it the
     server's collector, the server's loop, its client and the idle driver were stalled for. Each
-    counts under the first of `CAUSES` that covers at least half of it, else `undetermined`."""
+    counts under every one of `CAUSES` that covers at least half of it, joined by `+` (a
+    collection holds the server's loop too, and is then said alone), else `undetermined`.
+
+    `runner` is the idle driver's late ticks, less its own collections: what a busy machine gives
+    everyone, the server's own use of its CPUs included. So it does not clear the server."""
     causes: Counter[str] = Counter()
+    own = _pauses(driver)
     each_said = []
     for each in answers:
         span = (each.sent, each.sent + each.took)
         server, client = servers[each.worker], clients[each.client]
         covered = {
-            "runner": overlap(span, _late(driver)),
+            "runner": overlap(span, [*_late(driver), *own]) - overlap(span, own),
             "server_gc": overlap(span, _pauses(server)),
             "server_loop": overlap(span, _late(server)),
             "client": overlap(span, [*_late(client), *_pauses(client)]),
         }
-        cause = next((name for name in CAUSES if covered[name] >= each.took / 2), "undetermined")
+        half = [name for name in CAUSES if covered[name] >= each.took / 2]
+        if "server_gc" in half and "server_loop" in half:
+            half.remove("server_loop")
+        cause = "+".join(half) or "undetermined"
         causes[cause] += 1
         seen = decode(each.seen)
         each_said.append(

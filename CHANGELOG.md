@@ -9,8 +9,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 ## Unreleased
 
 - **Shorter stalls under load.** `mendari serve` sets aside what its start made
-  before it listens, so a full garbage collection walks only what requests have
-  made since. Each used to hold up every answer, refusals and liveness
+  before it listens, so a full garbage collection walks only what is made
+  after that. Each used to hold up every answer, refusals and liveness
   included, for as long as it took to walk the whole application.
 - **Outstanding work before a cutover.** `mendari system outstanding` lists,
   read-only and by id, what to reconcile before a retry-protocol cutover or

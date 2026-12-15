@@ -7,6 +7,7 @@ Counted in objects, not timed: a time would be the machine's."""
 from __future__ import annotations
 
 import gc
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,35 @@ import pytest
 import uvicorn
 
 from mendari import cli
+
+
+class _Ring:
+    """Garbage only the collector frees: it refers to itself."""
+
+    def __init__(self) -> None:
+        self.itself = self
+
+
+def test_what_the_start_left_behind_is_freed_not_kept_for_the_servers_life(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left: list[weakref.ref[_Ring]] = []
+    alive: list[bool] = []
+    made = cli._server
+
+    def making(*args: Any, **options: Any) -> uvicorn.Server:
+        server = made(*args, **options)
+        left.append(weakref.ref(_Ring()))
+        return server
+
+    def serving(self: uvicorn.Server, sockets: Any = None) -> None:
+        alive.append(left[0]() is not None)
+        self.started = True
+
+    monkeypatch.setattr(cli, "_server", making)
+    monkeypatch.setattr(uvicorn.Server, "run", serving)
+    assert cli.main(["serve", "--db", str(tmp_path / "served.db")]) == 0
+    assert alive == [False]
 
 
 @pytest.mark.parametrize("ends", [None, KeyboardInterrupt, RuntimeError])

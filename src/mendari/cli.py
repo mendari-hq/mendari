@@ -1429,7 +1429,9 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
         "--port or --host"
     )
     # What the start made (the app, its routes, every module it imports) lives as long as the
-    # server: it is set aside, so that a full collection walks only what requests have made since.
+    # server: what of it is garbage is freed, and the rest set aside, so that a full collection
+    # walks only what is made from here on (by uvicorn's and the app's own start-up, and by
+    # requests).
     # A collection holds the interpreter's lock until it ends, and the event loop, which answers
     # liveness and refuses work under overload, waits for all of it.
     gc.collect()

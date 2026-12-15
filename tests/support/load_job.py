@@ -94,7 +94,7 @@ from tests.support.connection_budget import OPEN, Shape, most_connections, per_p
 from tests.support.e3_latency_routing import PATTERNS, ROUTE_HEADER, Plan, Trial, confirm
 from tests.support.load_server import SETTINGS_CLEARED
 from tests.support.load_stalls import HEADER as SEEN_HEADER
-from tests.support.load_stalls import Watch, Watched, attribute, summary
+from tests.support.load_stalls import Watch, Watched, attribute, joined, summary
 from tests.support.timing import time_bound
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1338,13 +1338,20 @@ def overload(
             run.take()
             if watch is not None:
                 watch.start()
-            idle = None if run.diagnostics else Watch().on_thread()  # the runner's own stalls
+            # The runner's own stalls; a trial times its own requests.
+            idle = None if run.diagnostics else Watch().collector().on_thread()
             sleep_until(ends)
             taken = run.take()
-            if idle is not None:
-                idle.stop()
+            idled = idle.take() if idle is not None else None
             pooler = watch.stop() if watch is not None else None
             stream.collect()
+            if idle is not None and idled is not None:
+                # A stall still running at `ends` is recorded when it ends, and a refusal sent
+                # before `ends` can have waited for it. Only the stalls: the rest is the run's.
+                idle.stop()
+                idled = joined(idled, idle.take())
+                for server, after in zip(taken, run.take(), strict=True):
+                    server["stalls"] = joined(server["stalls"], after["stalls"])
             probed = probes.summary()
         answers = stream.between(began, ends)
         checked = run_in_tree(run, "check", run.admin)
@@ -1368,8 +1375,8 @@ def overload(
             "pool_wait_ms": wait_ms(taken),
             "misanswered": misanswered_summary(answers),
             "stalls": None
-            if idle is None
-            else stalls_found(answers, taken, stream.stalls, idle.take(), began, ends),
+            if idled is None
+            else stalls_found(answers, taken, stream.stalls, idled, began, ends),
             "probes": probed,
             "unrecorded": unrecorded(run, answers, held_ids),
             "verified": checked["ok"],
