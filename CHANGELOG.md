@@ -24,6 +24,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   counted as `legacy`, and the scan exits 2. A stopped scan resumes with
   `--resume` and `--end`. See
   [offline policy replay](docs/spec/replay.md#scanning-a-store).
+- **Registry verification.** `mendari registry verify` reads the chain, the
+  rows and the archives a page at a time, with one archive's bytes in memory,
+  where it used to hold them all. Its answers are the same.
 - **Audit verification.** An event past a stop whose `writer` is no version
   mark, such as a superscript digit, is reported as legacy. `audit verify`
   used to stop with an error there.

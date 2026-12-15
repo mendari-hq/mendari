@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import tempfile
+import tracemalloc
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,7 +17,9 @@ from unittest.mock import patch
 
 from mendari import AuditStore
 from mendari.core.audit import _verify
-from mendari.core.db import Session
+from mendari.core.db import PostgresSession, Session, SqliteSession
+from mendari.core.log.heads import REGISTRY_HEAD
+from mendari.hub.registry import RegistryStore
 from tests.support import bench_data
 from tests.support.bench_data_fixture import Scenario
 
@@ -36,6 +40,22 @@ def _what(sql: str) -> str:
     if " FROM audit_events WHERE " in sql and "ORDER BY seq LIMIT" in sql:
         return "note_events" if "note.erased" in sql else "chain"
     return "other"
+
+
+_PAGED = re.compile(
+    r"SELECT [a-z0-9_, ]+ FROM (hub_\w+)(?: WHERE \([a-z0-9_, ]+\) > \([?, ]+\))? ORDER BY"
+)
+
+
+def registry_stage(sql: str) -> str:
+    """The table a statement of the registry's `verify` pages through, `log` for what its signed
+    tree's walk reads, or `other`."""
+    if sql.startswith(REGISTRY_HEAD) and " ORDER BY size, time LIMIT " in sql:
+        return "hub_log_heads"
+    paged = _PAGED.match(sql)
+    if paged is not None:
+        return paged[1]
+    return "log" if "hub_log_leaves l " in sql or "FROM hub_log_tiles" in sql else "other"
 
 
 def _pg(tree: JSON) -> JSON:
@@ -99,6 +119,40 @@ def plans(db: Session, names: list[str], before: int) -> JSON:
     return result
 
 
+def measure_registry(store: RegistryStore) -> JSON:
+    """Each stage's statements and rows in one `verify`, and the most Python held meanwhile."""
+    kind = SqliteSession if store.backend == "sqlite" else PostgresSession
+    original = kind.all
+    queries: Counter[str] = Counter()
+    returned: Counter[str] = Counter()
+    largest: Counter[str] = Counter()
+
+    def counted(self: Any, sql: str, params: Sequence[Any] = ()) -> list[JSON]:
+        rows: list[JSON] = original(self, sql, params)
+        stage = registry_stage(sql)
+        queries[stage] += 1
+        returned[stage] += len(rows)
+        largest[stage] = max(largest[stage], len(rows))
+        return rows
+
+    tracemalloc.start()
+    try:
+        with patch.object(kind, "all", counted):
+            checked = store.verify(nul_bytes=True)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    if not checked["ok"]:
+        raise RuntimeError("fixture did not verify")
+    return {
+        "checked": checked["events"],
+        "queries": dict(queries),
+        "returned": dict(returned),
+        "largest": dict(largest),
+        "python_peak_bytes": peak,
+    }
+
+
 def measure(store: AuditStore) -> JSON:
     with store._db.snapshot(long=True) as db:
         kind = type(db)
@@ -148,10 +202,11 @@ def measure(store: AuditStore) -> JSON:
 def main() -> int:
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--backend", choices=bench_data.BACKENDS, required=True)
+    args.add_argument("--profile", choices=bench_data.PROFILES, default="engine")
     options = args.parse_args()
     if any(key.startswith(bench_data.SETTINGS) for key in os.environ):
         args.error("use a clean shell")
-    recipe = bench_data.Recipe("engine", 10000, 41)
+    recipe = bench_data.Recipe(options.profile, 10000, 41)
     try:
         with tempfile.TemporaryDirectory() as scratch:
             folder = Path(scratch)
@@ -159,8 +214,9 @@ def main() -> int:
                 target = targets("seed")
                 seeded = bench_data._child(recipe, "seed", target, folder / "seed", {})
                 with Scenario(recipe).open(target, read_only=True) as store:
-                    assert isinstance(store, AuditStore)
-                    result = measure(store)
+                    result = (
+                        measure(store) if isinstance(store, AuditStore) else measure_registry(store)
+                    )
                     result["backend"] = options.backend
                     result["fixture_sha256"] = seeded["fixture"]["sha256"]
         print(json.dumps(result, sort_keys=True))

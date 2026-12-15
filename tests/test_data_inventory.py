@@ -12,7 +12,7 @@ import pytest
 
 from mendari.core.audit import AuditStore
 from mendari.hub.publications import row_sha
-from mendari.hub.registry import RegistryStore
+from mendari.hub.registry import COLUMNS, RegistryStore
 from tests.support import data_inventory as inventory
 
 
@@ -71,21 +71,24 @@ def test_inventory_rejects_each_way_a_field_could_go_unchecked(change: str) -> N
         inventory.checked(data)
 
 
-def test_namespace_evidence_needs_the_original_projection_on_expansion(db_target: str) -> None:
-    """A future owner column must leave the old namespace commitment verifiable."""
+def test_rows_verify_by_their_original_projection_on_expansion(db_target: str) -> None:
+    """A future owner column leaves the old commitments verifiable: the whole row as it is now
+    is no longer the row the chain hashed (what the released /4 verifiers compare), and the
+    columns the mark declares still are."""
     with RegistryStore(db_target) as registry:
         registry.claim("fixture-name", org="alpha", by="author")
-        assert registry.verify()["ok"]
+        before = registry.verify()
+        assert before["ok"]
         with registry._db.session(exclusive=False) as db:
             event = db.one("SELECT payload FROM hub_events WHERE event = 'namespace.created'")
             digest = json.loads(event["payload"])["row"]["sha256"]
             original = db.one("SELECT * FROM hub_namespaces")
-        assert set(original) == {"name", "publisher_type", "display_name", "created_at"}
+        assert tuple(original) == COLUMNS["hub_namespaces"]
         assert row_sha(original) == digest
-        # Only the disposable test database is expanded. The /4 verifier still uses every
-        # physical column. Keep this fixture across the bridge to check both writer eras.
+        # Only the disposable test database is expanded, in two of the tables the chain covers.
         with registry._db.session(exclusive=True) as db:
             db.all("ALTER TABLE hub_namespaces ADD COLUMN owner_org TEXT")
+            db.all("ALTER TABLE hub_claims ADD COLUMN owner_org TEXT")
         with registry._db.session(exclusive=False) as db:
             expanded = db.one("SELECT * FROM hub_namespaces")
             projection = db.one(
@@ -93,8 +96,26 @@ def test_namespace_evidence_needs_the_original_projection_on_expansion(db_target
             )
         assert expanded == {**original, "owner_org": None}
         assert row_sha(expanded) != digest
-        assert (
-            registry.verify()["problem"] == "1 of the namespaces changed since their chained event"
-        )
         assert projection == original and row_sha(projection) == digest
         assert row_sha({**projection, "display_name": "different"}) != digest
+        assert registry.verify() == before  # the head with it
+        with registry._db.session(exclusive=True) as db:
+            db.all("UPDATE hub_namespaces SET owner_org = 'alpha'")
+        assert registry.verify() == before  # no commitment covers the new column yet
+
+        def problem(sql: str) -> str:
+            with registry._db.session(exclusive=True) as db:
+                db.all(sql)
+            return str(registry.verify()["problem"])
+
+        assert problem("UPDATE hub_claims SET org = 'beta'") == (
+            "1 of the claims changed since their chained event"
+        )
+        assert problem("UPDATE hub_namespaces SET display_name = 'different'") == (
+            "1 of the namespaces changed since their chained event"
+        )
+        assert problem("DELETE FROM hub_namespaces") == "1 of the namespaces were removed"
+        assert problem(
+            "INSERT INTO hub_namespaces (name, publisher_type, display_name, created_at) "
+            "VALUES ('extra', 'community', '', '')"
+        ) == ("1 of the namespaces have no chained event")

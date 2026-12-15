@@ -95,9 +95,9 @@ import os
 import re
 import secrets
 import tempfile
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -173,6 +173,7 @@ from mendari.hub import evaluations as publisher_evaluations
 from mendari.hub import site_reports as site_report_store
 from mendari.hub import sites as site_store
 from mendari.hub.opening import Found, Opening, found_in, laid
+from mendari.hub.paging import pages
 from mendari.hub.publications import NAME as _NAME
 from mendari.hub.publications import VERSION as _VERSION
 from mendari.hub.publications import row_sha as _row_sha
@@ -630,6 +631,19 @@ def _schema_columns(schema: str) -> dict[str, tuple[str, ...]]:
 # Every table of the registry, with its columns in their order: what `SELECT *` gives back of a
 # row, which a converted session's projection of a row it writes names whole (`record_event`).
 COLUMNS = _schema_columns(SCHEMA)
+
+
+def _schema_key(table: str) -> tuple[str, ...]:
+    """The columns of `table`'s primary key, as `SCHEMA` declares it."""
+    body = SCHEMA.partition(f"CREATE TABLE IF NOT EXISTS {table} (")[2].partition("\n)")[0]
+    named = re.search(r"PRIMARY KEY \(([^)]*)\)", body)
+    if named is not None:
+        return tuple(named[1].split(", "))
+    return (next(line.split()[0] for line in body.splitlines() if "PRIMARY KEY" in line),)
+
+
+# The primary key of each table `verify` reads by pages: the rows' and the archives'.
+KEYS = {table: _schema_key(table) for table in (*(t for t, _ in ROWS.values()), "hub_archives")}
 
 
 def _projection_problem(kind: str, row: Mapping[str, Any]) -> str | None:
@@ -2396,118 +2410,31 @@ class RegistryStore(
         from mendari.hub.log import check_history
         from mendari.log_format import LogRefused
 
-        # Read the chain, the rows, the archives and the signed tree from the same snapshot.
+        # Read the chain, the rows, the archives and the signed tree from the same snapshot, each
+        # by pages: what is kept of them is named in notes/plans/e7-bounded-verification.md.
         log_problem = None
         with self._db.snapshot(long=True) as db:
-            events = db.all("SELECT * FROM hub_events ORDER BY seq")
+            counted = db.one("SELECT COUNT(*) AS n FROM hub_events")
+            events = int(counted["n"]) if counted else 0
             # A read-only verifier also opens stores from before the log existed.
             bridge = None
             if db.relations(("hub_log_leaves",)):
                 bridge = db.one("SELECT seq FROM hub_log_leaves WHERE leaf = 0")
                 if bridge is None or not isinstance(bridge["seq"], int) or bridge["seq"] < 0:
                     return _broken(None, "the registry log has no bridge", events, GENESIS)
-            rows = {kind: db.all(f"SELECT * FROM {table}") for kind, (table, _) in ROWS.items()}
-            held = {
-                str(r["archive_sha256"]): bytes(r["data"])
-                for r in db.all("SELECT archive_sha256, data FROM hub_archives")
-            }
             try:
                 check_history(db)
             except LogRefused as refused:
                 log_problem = f"the registry log does not verify ({refused.code})"
-        archives = {sha: hashlib.sha256(data).hexdigest() for sha, data in held.items()}
-        checked = self._verified(events, rows, archives, head, bridge["seq"] if bridge else None)
-        if checked["ok"] and log_problem:
-            checked = _broken(None, log_problem, events, checked["head"])
-        if not nul_bytes:
-            return checked
-        return {**checked, "nul_bytes": _nul_byte_versions(rows["versions"], held)}
-
-    @staticmethod
-    def _verified(
-        events: list[dict[str, Any]],
-        rows: dict[str, list[dict[str, Any]]],
-        archives: dict[str, str],
-        head: str | None,
-        bridge: int | None,
-    ) -> dict[str, Any]:
-        """`verify`'s check of the chain and its rows, on what it read (`archives`: each held
-        archive's name and the SHA-256 of its bytes)."""
-        prev = GENESIS
-        chained: dict[tuple[str, str], str] = {}
-        evidence = publications.Evidence(bridge)
-        for event in events:
-            seq = int(event["seq"])
-            if event["prev_hash"] != prev:
-                return _broken(seq, "an event is missing or out of order", events, prev)
-            digest = _chain_hash(
-                prev, event["subject"], event["event"], event["payload"], event["created_at"]
-            )
-            if digest != event["hash"]:
-                return _broken(seq, "an event was changed", events, prev)
-            prev = digest
-            try:
-                payload = evidence.payload(event)
-            except HubError:
-                return _broken(seq, "a registry statement or its source is invalid", events, prev)
-            if isinstance(payload.get("row"), dict):
-                written = payload["row"]
-                chained[(written["kind"], written["key"])] = written["sha256"]
-        since: dict[str, int] = {}
-        if head is not None:
-            at = next((i for i, event in enumerate(events) if event["hash"] == head), None)
-            if at is None:
-                return _broken(None, _NOT_THE_CHECKPOINTS, events, prev)
-            since = {"after_checkpoint": len(events) - 1 - at}
-        found = {
-            (kind, ROWS[kind][1](row)): _row_sha(row)
-            for kind, listed in rows.items()
-            for row in listed
-        }
-        for kind in ROWS:
-            mine = {key for (k, key) in found if k == kind}
-            named = {key for (k, key) in chained if k == kind}
-            if mine - named:
-                return _broken(
-                    None, f"{len(mine - named)} of the {kind} have no chained event", events, prev
-                )
-            if named - mine:
-                return _broken(
-                    None, f"{len(named - mine)} of the {kind} were removed", events, prev
-                )
-            changed = [key for key in mine if found[(kind, key)] != chained[(kind, key)]]
-            if changed:
-                return _broken(
-                    None,
-                    f"{len(changed)} of the {kind} changed since their chained event",
-                    events,
-                    prev,
-                )
-        if not evidence.complete(rows):
-            return _broken(None, "the registry's public statements are incomplete", events, prev)
-        if any(sha != data for sha, data in archives.items()):
-            return _broken(None, "an archive is not the bytes its name hashes", events, prev)
-        gone = {ROWS["deletions"][1](row) for row in rows["deletions"]}
-        if any(
-            str(v["archive_sha256"]) not in archives and ROWS["versions"][1](v) not in gone
-            for v in rows["versions"]
-        ):
-            return _broken(None, "a version's archive is missing", events, prev)
-        for key in rows["keys"]:
-            try:
-                same = archive.key_id(archive.load_public_key(str(key["public_pem"]).encode()))
-            except HubError:
-                same = None
-            if same != key["key_id"]:
-                return _broken(None, "a key is not the key its id names", events, prev)
-        for key in rows["site_keys"]:  # a site's too (LP-22d)
-            try:
-                same = archive.key_id(archive.load_public_key(str(key["public_pem"]).encode()))
-            except HubError:
-                same = None
-            if same != key["key_id"]:
-                return _broken(None, "a site key is not the key its id names", events, prev)
-        return {"ok": True, "seq": None, "problem": None, **_head(events, prev), **since}
+            archives = _Archives(nul_bytes)
+            for page in _table_pages(db, "hub_archives", ("archive_sha256", "data"), 1):
+                archives.take(page)
+            checked = _verified(db, events, archives, head, bridge["seq"] if bridge else None)
+            if checked["ok"] and log_problem:
+                checked = _broken(None, log_problem, events, checked["head"])
+            if not nul_bytes:
+                return checked
+            return {**checked, "nul_bytes": _nul_byte_versions(db, archives.nul)}
 
     def head(self) -> dict[str, Any]:
         """The chain's head: how many events, and the last one's hash (published, so a copy kept
@@ -2635,42 +2562,222 @@ def _attest(db: Session) -> None:
     keep_head(db, "hub_events", head, created)
 
 
-def _broken(
-    seq: int | None, problem: str, events: list[dict[str, Any]], prev: str | None
-) -> dict[str, Any]:
-    return {"ok": False, "seq": seq, "problem": problem, **_head(events, prev)}
+# What `verify` reads of a table at a time: its events, and its rows (which hold more: a stored
+# card, a signed report's body). An archive is read alone.
+_VERIFY_PAGE = 2_000
+_VERIFY_BATCH = 500
+# The columns `verify` checks of an event: every one but `writer`, which is not hashed and which
+# a registry's first releases did not have.
+_EVENT_READ = ("seq", "subject", "event", "payload", "created_at", "prev_hash", "hash")
 
 
-def _nul_byte_versions(
-    versions: list[dict[str, Any]], archives: Mapping[str, bytes]
-) -> list[dict[str, Any]]:
-    """Each version whose archive is held and holds a NUL byte in a file the agent digest
-    covers (ADR-0034), in the order of the versions' keys: its agent, version, recorded digest
-    and the first such file. An archive that does not read is left to `verify`'s own checks."""
-    found = []
-    for version in sorted(versions, key=_key):
-        data = archives.get(str(version["archive_sha256"]))
-        if data is None:  # deleted: its bytes are gone
-            continue
-        try:
-            held = nul_byte_files(archive.files_in(data))
-        except HubError:
-            continue
-        if held:
-            namespace, name, number = _key(version)
-            found.append(
-                {
-                    "agent": f"{namespace}/{name}",
-                    "version": number,
-                    "digest": json.loads(version["metadata"]).get("digest"),
-                    "path": held[0],
-                }
+def _table_pages(
+    db: Session, table: str, columns: tuple[str, ...], size: int
+) -> Iterator[list[dict[str, Any]]]:
+    """The `columns` of every row of `table`, `size` rows at a time in its primary key's order.
+    On SQLite that is the order of its `rowid`: a primary key that is text may hold NULL there,
+    which no later page could follow, and a row planted under one is read all the same."""
+    order = ("rowid",) if db.kind == "sqlite" else KEYS[table]
+    hidden = tuple(column for column in order if column not in columns)
+    select = f"SELECT {', '.join((*columns, *hidden))} FROM {table}"
+    return pages(db, select, order, size, hidden=hidden)
+
+
+@dataclass
+class _Archives:
+    """The archives `verify` has read, one in memory at a time: their names, whether each one's
+    bytes hash to its name and, where asked (`nul_bytes`), the first file the agent digest covers
+    that holds a NUL byte, by the name of its archive (ADR-0034). An archive that does not read
+    is left to the checks of its hash."""
+
+    nul_bytes: bool
+    names: set[str] = field(default_factory=set)
+    sound: bool = True
+    nul: dict[str, str] = field(default_factory=dict)
+
+    def take(self, page: list[dict[str, Any]]) -> None:
+        for row in page:
+            name, data = str(row["archive_sha256"]), bytes(row["data"])
+            self.names.add(name)
+            self.sound &= hashlib.sha256(data).hexdigest() == name
+            if self.nul_bytes:
+                try:
+                    held = nul_byte_files(archive.files_in(data))
+                except HubError:
+                    continue
+                if held:
+                    self.nul[name] = held[0]
+
+
+@dataclass
+class _Chain:
+    """`verify`'s walk of the events: the hash of the last, how many, where the one that hashes
+    to `sought` is (None: not met), and the newest hash the chain holds of each row, by kind and
+    by how it names the row."""
+
+    evidence: publications.Evidence
+    sought: str | None
+    prev: str = GENESIS
+    events: int = 0
+    sought_at: int | None = None
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def follow(self, page: list[dict[str, Any]]) -> tuple[int, str] | None:
+        """Where the chain breaks in `page`, the events after those followed, and why."""
+        for event in page:
+            seq = int(event["seq"])
+            if event["prev_hash"] != self.prev:
+                return seq, "an event is missing or out of order"
+            digest = _chain_hash(
+                self.prev, event["subject"], event["event"], event["payload"], event["created_at"]
             )
-    return found
+            if digest != event["hash"]:
+                return seq, "an event was changed"
+            self.prev = digest
+            self.events += 1
+            if self.sought_at is None and digest == self.sought:
+                self.sought_at = self.events
+            try:
+                payload = self.evidence.payload(event)
+            except HubError:
+                return seq, "a registry statement or its source is invalid"
+            if isinstance(payload.get("row"), dict):
+                written = payload["row"]
+                self.rows.setdefault(written["kind"], {})[written["key"]] = written["sha256"]
+        return None
 
 
-def _head(events: list[dict[str, Any]], head: str | None) -> dict[str, Any]:
-    return {"events": len(events), "head": head}
+@dataclass
+class _Family:
+    """The rows of a `kind` held to the hashes the chain holds of them (`chained`, which loses
+    each row it names as it is met, so that what is left was removed)."""
+
+    kind: str
+    chained: dict[str, Any]
+    unchained: set[str] = field(default_factory=set)
+    changed: int = 0
+    keys_sound: bool = True  # each public key is the one its id names, where the kind has one
+
+    def take(self, page: list[dict[str, Any]], evidence: publications.Evidence) -> None:
+        for row in page:
+            name = ROWS[self.kind][1](row)
+            if name not in self.chained:
+                self.unchained.add(name)
+            elif self.chained.pop(name) != _row_sha(row):
+                self.changed += 1
+            evidence.source(self.kind, row)
+            if "public_pem" in row:
+                self.keys_sound &= _is_its_key(row)
+
+    @property
+    def problem(self) -> str | None:
+        if self.unchained:
+            return f"{len(self.unchained)} of the {self.kind} have no chained event"
+        if self.chained:
+            return f"{len(self.chained)} of the {self.kind} were removed"
+        if self.changed:
+            return f"{self.changed} of the {self.kind} changed since their chained event"
+        return None
+
+
+def _is_its_key(row: Mapping[str, Any]) -> bool:
+    try:
+        named = archive.key_id(archive.load_public_key(str(row["public_pem"]).encode()))
+    except HubError:
+        return False
+    return bool(named == row["key_id"])
+
+
+@dataclass
+class _Versions:
+    """Every version's public statements and its archive, once the other rows were read."""
+
+    evidence: publications.Evidence
+    archives: set[str]
+    stated: bool = True
+    archived: bool = True
+
+    def take(self, page: list[dict[str, Any]]) -> None:
+        for row in page:
+            self.stated &= self.evidence.listed(row)
+            self.archived &= (
+                str(row["archive_sha256"]) in self.archives or _key(row) in self.evidence.deleted
+            )
+
+
+def _verified(
+    db: Session, events: int, archives: _Archives, head: str | None, bridge: int | None
+) -> dict[str, Any]:
+    """`verify`'s check of the chain and the rows it covers, in its snapshot: `events`, how many
+    the chain has; `archives`, those held."""
+    evidence = publications.Evidence(bridge)
+    chain = _Chain(evidence, head)
+    select = f"SELECT {', '.join(_EVENT_READ)} FROM hub_events"
+    for page in pages(db, select, ("seq",), _VERIFY_PAGE):
+        broken = chain.follow(page)
+        if broken is not None:
+            return _broken(*broken, events, chain.prev)
+    since: dict[str, int] = {}
+    if head is not None:
+        if chain.sought_at is None:
+            return _broken(None, _NOT_THE_CHECKPOINTS, events, chain.prev)
+        since = {"after_checkpoint": events - chain.sought_at}
+    keys_sound = {}
+    for kind, (table, _) in ROWS.items():
+        # Every column the chain hashed, as the schema of this mark declares them, never those
+        # the table has by now: one added since leaves the rows' hashes as they were.
+        family = _Family(kind, chain.rows.pop(kind, {}))
+        for page in _table_pages(db, table, COLUMNS[table], _VERIFY_BATCH):
+            family.take(page, evidence)
+        if family.problem is not None:
+            return _broken(None, family.problem, events, chain.prev)
+        keys_sound[kind] = family.keys_sound
+    versions = _Versions(evidence, archives.names)
+    columns = ("namespace", "name", "version", "archive_sha256")
+    for page in _table_pages(db, "hub_versions", columns, _VERIFY_BATCH):
+        versions.take(page)
+    for sound, problem in (
+        (
+            versions.stated and evidence.complete(),
+            "the registry's public statements are incomplete",
+        ),
+        (archives.sound, "an archive is not the bytes its name hashes"),
+        (versions.archived, "a version's archive is missing"),
+        (keys_sound["keys"], "a key is not the key its id names"),
+        (keys_sound["site_keys"], "a site key is not the key its id names"),  # LP-22d
+    ):
+        if not sound:
+            return _broken(None, problem, events, chain.prev)
+    return {"ok": True, "seq": None, "problem": None, "events": events, "head": chain.prev, **since}
+
+
+def _broken(seq: int | None, problem: str, events: int, prev: str | None) -> dict[str, Any]:
+    return {"ok": False, "seq": seq, "problem": problem, "events": events, "head": prev}
+
+
+def _nul_byte_versions(db: Session, nul: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each version whose archive is held and holds a NUL byte in a file the agent digest
+    covers (`nul`, by archive; ADR-0034), in the order of the versions' keys: its agent,
+    version, recorded digest and the first such file."""
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def take(page: list[dict[str, Any]]) -> None:
+        for row in page:
+            path = nul.get(str(row["archive_sha256"]))
+            if path is not None:
+                namespace, name, version = _key(row)
+                found[_key(row)] = {
+                    "agent": f"{namespace}/{name}",
+                    "version": version,
+                    "digest": json.loads(row["metadata"]).get("digest"),
+                    "path": path,
+                }
+
+    if nul:
+        columns = ("namespace", "name", "version", "archive_sha256", "metadata")
+        for page in _table_pages(db, "hub_versions", columns, _VERIFY_BATCH):
+            take(page)
+    return [found[key] for key in sorted(found)]
 
 
 def _key(row: Mapping[str, Any]) -> tuple[str, str, str]:

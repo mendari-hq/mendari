@@ -92,3 +92,69 @@ cannot qualify the proposed eight dedicated cores and 32 GiB profile.
 The 1M and 10M paired latency trials, complete process-tree accounting,
 pooled and high-cardinality controls, and six-hour and release soaks have
 their own gates. Do not infer them from a local lower-cardinality run.
+
+## The registry's verifier, 2026-12-15
+
+`RegistryStore.verify` read each of its tables whole: every event, every row
+of 16 kinds with `SELECT *`, every archive's bytes. It now reads, in the same
+single snapshot (`hub/paging.py`, `hub/registry.py`):
+
+1. the events by `seq`, 2,000 at a time, every column but `writer`;
+2. each kind's rows by primary key (SQLite: by `rowid`, its order, since a
+   text primary key may hold NULL there), 500 at a time, and of them the
+   columns the mark declares (`COLUMNS`), never the live catalog's. A column
+   added later leaves the old commitments verifiable. `SCHEMA` is where the
+   columns are declared, and a test holds them to the mark's pin and to a new
+   store's catalog, so one added to it raises the mark and is decided there;
+3. the archives one at a time, hashed and, for `nul_bytes`, scanned;
+4. the versions again, four columns, for their statements and archives;
+5. the signed heads, 500 at a time (`check_history`, `hub/log.py`).
+
+The answers, the first failure and the messages are the ones it gave before.
+They were frozen on the whole-read code for 75 planted databases
+(`tests/fixtures/registry_verify.json`) and are compared at page sizes 1, 2,
+3, 7 and the default. Two things differ outside an answer. A database whose
+text SQLite cannot decode used to raise always, and now raises only if no
+earlier check fails first. Two rows that the chain would name alike, which
+only names outside the grammar could be, used to count as one and hide the
+other. The second is now a row with no chained event.
+
+**What still grows with the history**, by name:
+
+| Kept | One entry per | Holds |
+|---|---|---|
+| `_Chain.rows` | row the chain names | its key and newest SHA-256, until its kind is checked |
+| `Evidence.sources` | submission, recall and deletion | agent, version, archive hash, digest, row hash |
+| `Evidence.statements` | public statement | kind and subject |
+| `Evidence.hidden`, `deleted`, `withdrawn` | unapproved claim, deleted or recalled version | its name |
+| `_Archives.names` | held archive | its SHA-256 |
+| `Walk` (`check_history`) | stream, key introduction and withdrawal | leaf numbers, notes, hashes |
+
+None holds a payload, a row or an archive, but the first is proportional to
+the rows. So memory no longer follows the bytes of the history, and still
+follows the number of rows. A protected temporary index (ADR-0041, section 4)
+would be needed to remove that, and is not built. One archive is held whole,
+with its files unpacked when scanned (the archive limits bound both). Pages
+are bounded by rows, not yet by bytes.
+
+Measured on the registry profile at 10,000 events (seed 41, 192 archives),
+on SQLite, on a shared machine at a load over 50, with `tracemalloc`:
+
+| Most Python memory held | Before | After |
+|---|---:|---:|
+| `verify(nul_bytes=True)` | 33.4 MB | 12.8 MB |
+| of it, without `check_history` (`nul_bytes` off) | 24.7 MB | 3.9 MB |
+| `check_history` alone | 12.7 MB | 12.7 MB |
+
+`check_history` sets the peak now: one page of 4,096 leaves with their events
+(`core/log/tiles.py`, `PAGE`). Processor time was the same (0.57 s and
+0.54 s). The answer and the head were the same.
+
+Statements by stage there, the same on SQLite and Postgres
+(`uv run python -m tests.support.verification_plan --profile registry --backend sqlite`):
+events 6, rows 27 over the 16 kinds (the versions' second pass with them),
+archives 193, signed heads 1, the log's walk 45, other 7. An archive costs a
+round trip of its own. At 5 ms from the database, 100,000 archives would add
+over eight minutes, so the 300 s budget needs batches by bytes first.
+
+The one million and ten million event gates were not run.
